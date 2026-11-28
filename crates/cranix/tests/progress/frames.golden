@@ -1,0 +1,32 @@
+--- t=0.5
+┏━ Downloads
+┃ ↓ libbaz-5 0 B / 4.0 MiB 0 B/s ⏱ 0.4s
+┗━ ∑ ⏵ 0 │ ✔ 0 │ ⚠ 0 │ ⏸ 0 │ ⏱ 0.5s
+--- t=2
+┏━ Dependency Graph:
+┃       unpacking sources
+┃ ┌─ ⏵ libbar-0.3 ⠋ ⏱ 0.3s
+┃ │     configuring libfoo
+┃ │     checking for cc... cc
+┃ ├─ ⏵ libfoo-1.0 ⠋ ⏱ 0.3s
+┃ ⏸ hello-2.12
+┗━ ∑ ⏵ 2 │ ✔ 0 │ ⚠ 0 │ ⏸ 1 │ ↓ 1 4.0 MiB │ ⏱ 2.0s
+--- t=3.5
+msg: warning: ignoring the client-specified setting 'sandbox'
+┏━ Dependency Graph:
+┃       unpacking sources
+┃       bar.c:12: error: unknown type 'baz_t'
+┃ ┌─ ⚠ libbar-0.3 failed after ⏱ 1.3s
+┃ ├─ ✔ libfoo-1.0 ⏱ 1.5s
+┃ ⏸ hello-2.12
+┣━━━ Uploads
+┃ ↑ libfoo-1.0 0 B / 1.0 MiB 0 B/s ⏱ 0.2s
+┗━ ∑ ⏵ 0 │ ✔ 1 │ ⚠ 1 │ ⏸ 1 │ ↓ 1 4.0 MiB │ ⏱ 3.5s
+--- t=6
+┏━ Dependency Graph:
+┃       unpacking sources
+┃       bar.c:12: error: unknown type 'baz_t'
+┃ ┌─ ⚠ libbar-0.3 failed after ⏱ 1.3s
+┃ ├─ ✔ libfoo-1.0 ⏱ 1.5s
+┃ ⏸ hello-2.12
+┗━ ∑ ⏵ 0 │ ✔ 1 │ ⚠ 1 │ ⏸ 1 │ ↓ 1 4.0 MiB │ ↑ 1 1.0 MiB │ ⏱ 6.0s

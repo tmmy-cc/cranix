@@ -1,0 +1,4 @@
+/nix/store/aaaa-hello-2.12.drv: /nix/store/bbbb-libfoo-1.0.drv /nix/store/cccc-libbar-0.3.drv
+/nix/store/bbbb-libfoo-1.0.drv: /nix/store/dddd-libbaz-5.drv
+/nix/store/cccc-libbar-0.3.drv: /nix/store/dddd-libbaz-5.drv
+/nix/store/dddd-libbaz-5.drv:

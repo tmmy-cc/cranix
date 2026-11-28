@@ -84,6 +84,7 @@ macro_rules! group {
 
 use Arg::*;
 
+const LOG_FORMATS: &[&str] = &["raw", "tree", "internal-json"];
 const SYSTEMS: &[&str] = &["x86_64-linux", "aarch64-linux", "x86_64-darwin", "aarch64-darwin"];
 
 pub const GLOBAL_OPTS: &[Opt] = &[
@@ -95,6 +96,7 @@ pub const GLOBAL_OPTS: &[Opt] = &[
     o!(&["--system"], &[OneOf(SYSTEMS)]),
     o!(&["--pure"], &[]),
     o!(&["--show-trace"], &[]),
+    o!(&["--log-format"], &[OneOf(LOG_FORMATS)]),
     o!(&["--option"], &[Setting, SettingValue]),
     o!(&["--relaxed-sandbox"], &[]),
     o!(&["-h", "--help"], &[]),
@@ -809,6 +811,7 @@ mod tests {
     #[test]
     fn options() {
         assert_eq!(cands("--show-t"), ["--show-trace"]);
+        assert_eq!(cands("build --log-format t"), ["tree"]);
         assert!(cands("build --no-l").contains(&"--no-link".to_string()));
         assert!(cands("eval --imp").contains(&"--impure".to_string()));
         assert!(!cands("hash path --imp").contains(&"--impure".to_string()));

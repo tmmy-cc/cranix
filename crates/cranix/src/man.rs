@@ -97,6 +97,7 @@ const OPT_HELP: &[(&str, &str)] = &[
     ("--system", "the value of builtins.currentSystem"),
     ("--pure", "restrict impure builtins"),
     ("--show-trace", "show the full trace of evaluation errors"),
+    ("--log-format", "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages"),
     ("--option", "set a setting; see cranix-conf(5)"),
     ("--relaxed-sandbox", "set sandbox to relaxed"),
     ("-h", "print the usage"),
