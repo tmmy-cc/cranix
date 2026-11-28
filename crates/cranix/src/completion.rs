@@ -117,6 +117,9 @@ pub const FLAKE_OPTS: &[Opt] = &[
 
 const EXPR: Opt = o!(&["-E", "--expr"], &[Any]);
 const ATTR: Opt = o!(&["-A", "--attr"], &[Any]);
+const PROFILE: Opt = o!(&["--profile"], &[File]);
+const PRIORITY: Opt = o!(&["--priority"], &[Any]);
+const EXPR_ONLY: Opt = o!(&["--expr"], &[Any]);
 const TARGET: &[Opt] = &[EXPR, ATTR];
 const EX_HOST: Opt = o!(&["--exclude-host"], &[Any]);
 const EX_NAME: Opt = o!(&["--exclude-name"], &[Any]);
@@ -275,6 +278,47 @@ pub const COMMANDS: &[Cmd] = &[
     group!("key", &[c!("generate-secret", &[o!(&["--key-name"], &[Any])], None), c!("convert-secret-to-public", &[], None)]),
     group!("config", &[c!("show", &[o!(&["--show-secrets"], &[])], Some(Setting))]),
     c!("daemon", &[o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["--force-trusted"], &[]), o!(&["--force-untrusted"], &[])], None),
+    c!(
+        "nix-env",
+        &[
+            o!(&["-p", "--profile"], &[File]),
+            o!(&["-f", "--file"], &[File]),
+            o!(&["-A", "--attr"], &[]),
+            o!(&["-a", "--available"], &[]),
+            o!(&["--installed"], &[]),
+            o!(&["-P", "--attr-path"], &[]),
+            o!(&["--out-path"], &[]),
+            o!(&["-r", "--remove-all"], &[]),
+            o!(&["--preserve-installed"], &[]),
+            o!(&["--dry-run"], &[]),
+            o!(&["-i", "--install"], &[]),
+            o!(&["-e", "--uninstall"], &[]),
+            o!(&["-u", "--upgrade"], &[]),
+            o!(&["-q", "--query"], &[]),
+            o!(&["--set-flag"], &[]),
+            o!(&["--rollback"], &[]),
+            o!(&["--list-generations"], &[]),
+            o!(&["--delete-generations"], &[]),
+            o!(&["-G", "--switch-generation"], &[Any]),
+        ],
+        Some(Any),
+    ),
+    Cmd {
+        name: "profile",
+        subs: &[
+            fc!("install", &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY], Some(Installable)),
+            fc!("add", &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY], Some(Installable)),
+            c!("remove", &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])], Some(Any)),
+            fc!("upgrade", &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])], Some(Any)),
+            c!("list", &[PROFILE, o!(&["--json"], &[])], None),
+            c!("rollback", &[PROFILE, o!(&["--to"], &[Any]), o!(&["--dry-run"], &[])], None),
+            c!("history", &[PROFILE], None),
+            c!("wipe-history", &[PROFILE, o!(&["--older-than"], &[Any]), o!(&["--dry-run"], &[])], None),
+        ],
+        opts: &[],
+        args: None,
+        flake: false,
+    },
     c!("completion", &[], Some(OneOf(&["bash", "zsh", "fish"]))),
     c!("man", &[o!(&["-o", "--out"], &[File])], None),
 ];
@@ -815,7 +859,7 @@ mod tests {
         }
         // Options handled by the parser but not spelled out in the usage.
         let unlisted = [
-            "completion", "info", "--nix32", "--out", "man", "--base64", "--command", "--cores", "--raw", "--rebuild", "--print-build-logs", "--keep-failed", "--max-jobs", "--out-link", "--attr",
+            "completion", "info", "--older-than", "--regex", "--all", "--priority", "--set-flag", "--query", "--upgrade", "--uninstall", "--install", "--preserve-installed", "--remove-all", "--attr-path", "--installed", "--available", "--file", "--nix32", "--out", "man", "--base64", "--command", "--cores", "--raw", "--rebuild", "--print-build-logs", "--keep-failed", "--max-jobs", "--out-link", "--attr",
             "--recursive", "--key-file", "--no-check-sigs", "--output", "--no-fetch-deps", "--db", "--no-nvd", "--nvd-years",
             "--ecosystems", "--all-systems", "--legacy", "--no-build", "--flake", "--template", "--write",
         ];

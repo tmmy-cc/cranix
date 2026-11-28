@@ -67,6 +67,16 @@ const ABOUT: &[(&str, &str)] = &[
     ("config", "inspect the settings"),
     ("config show", "print the settings in effect"),
     ("daemon", "serve the store to Nix clients"),
+    ("nix-env", "manage a profile with manifest.nix, as nix-env does (also: cranix env)"),
+    ("profile", "manage a profile with manifest.json, as nix profile does"),
+    ("profile install", "add packages to a profile"),
+    ("profile add", "add packages to a profile (an alias of profile install)"),
+    ("profile remove", "remove packages from a profile"),
+    ("profile upgrade", "upgrade the flake packages of a profile"),
+    ("profile list", "list the packages of a profile"),
+    ("profile rollback", "switch a profile to an earlier generation"),
+    ("profile history", "list the generations of a profile and what changed"),
+    ("profile wipe-history", "delete the old generations of a profile"),
     ("completion", "print a shell completion script"),
     ("man", "write the manual pages"),
 ];
@@ -334,7 +344,8 @@ mod tests {
             for cmd in line.split("=>").next().unwrap().split('|') {
                 let cmd = cmd.trim().trim_matches('"');
                 let cmd = cmd.split('"').next().unwrap();
-                if cmd.starts_with('-') {
+                // `env` is an alias that the nix-env page names.
+                if cmd.starts_with('-') || cmd == "env" {
                     continue;
                 }
                 assert!(all.contains(&format!("\\fB{}\\fR", esc(&page_name(cmd)))), "command '{cmd}' has no page");
@@ -350,6 +361,8 @@ mod tests {
             include_str!("vuln_cmd.rs"),
             include_str!("cache_serve.rs"),
             include_str!("remote.rs"),
+            include_str!("nix_env_cmd.rs"),
+            include_str!("profile_cmd.rs"),
         ];
         // Literals that are not options of cranix: the end of options, the
         // ssh entry point, and flags passed to other programs.
