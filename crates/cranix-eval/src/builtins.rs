@@ -249,7 +249,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("fetchGit", 1, crate::fetch::prim_fetch_git),
     prim!("flakeRefToString", 1, crate::flake::prim_flake_ref_to_string),
-    prim!("fetchMercurial", 1, |_, _| err("builtins.fetchMercurial is not supported")),
+    prim!("fetchMercurial", 1, crate::fetch::prim_fetch_mercurial),
     prim!("fetchTarball", 1, crate::fetch::prim_fetch_tarball),
     prim!("fetchTree", 1, crate::fetch::prim_fetch_tree),
     prim!("fetchurl", 1, crate::fetch::prim_fetchurl),
