@@ -40,6 +40,7 @@ impl Store {
                 out.push((link, p));
             }
         }
+        out.extend(self.nix_roots());
         Ok(out)
     }
 
