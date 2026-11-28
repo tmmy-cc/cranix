@@ -13,7 +13,11 @@ top-level directory and an empty directory) and checks that
   --json` agree, and `flake show` (text and JSON, with `--all-systems` and
   `--legacy`) and the `flake metadata` text (in several time zones) print
   the same output,
+* fetchMercurial and `hg` fetchTree inputs (clean, dirty, by revision and
+  by branch) and a flake with an `hg+file` input agree with Nix,
 * `eval nixpkgs#hello.drvPath` agrees.
+
+Mercurial comes from nixpkgs when `hg` is not on PATH.
 
 With --network it also fetches from GitHub (remote Git, shallow Git,
 github: inputs, archive tarballs) and locks a flake with GitHub inputs.
@@ -146,6 +150,95 @@ let r = {repo}; f = x: builtins.removeAttrs x [ "outPath" ] // {{ o = x.outPath;
 """)
     compare_eval("dirty", dirty, tmp)
     sh(["git", "checkout", "-q", "a.txt"], repo)
+
+
+HG_ENV = dict(os.environ, HGUSER="t <t@example.org>", HGPLAIN="1", HGRCPATH="")
+
+
+def find_hg():
+    if shutil.which("hg"):
+        return True
+    p = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "nixpkgs#mercurial"], capture_output=True, text=True)
+    if p.returncode != 0:
+        return False
+    os.environ["PATH"] = os.path.join(p.stdout.strip(), "bin") + os.pathsep + os.environ["PATH"]
+    HG_ENV["PATH"] = os.environ["PATH"]
+    return True
+
+
+def hg_tests(tmp):
+    if not find_hg():
+        print("skipping Mercurial tests: no hg")
+        return
+    repo = os.path.join(tmp, "hgrepo")
+    os.makedirs(os.path.join(repo, "sub"))
+    sh(["hg", "init", repo], env=HG_ENV)
+    with open(os.path.join(repo, "a.txt"), "w") as f:
+        f.write("hello\n")
+    with open(os.path.join(repo, "sub", "b"), "w") as f:
+        f.write("b\n")
+    with open(os.path.join(repo, "untracked"), "w") as f:
+        f.write("u\n")
+    sh(["hg", "add", "a.txt", "sub/b"], repo, HG_ENV)
+    sh(["hg", "commit", "-m", "one", "-d", "1704164645 0"], repo, HG_ENV)
+    first = subprocess.run(["hg", "log", "-r", ".", "--template", "{node}"], cwd=repo, env=HG_ENV, capture_output=True, text=True).stdout
+    sh(["hg", "branch", "feature"], repo, HG_ENV)
+    with open(os.path.join(repo, "a.txt"), "a") as f:
+        f.write("feature\n")
+    sh(["hg", "commit", "-m", "two", "-d", "1704251045 0"], repo, HG_ENV)
+    sh(["hg", "update", "-q", "default"], repo, HG_ENV)
+    with open(os.path.join(repo, "flake.nix"), "w") as f:
+        f.write('{ outputs = { self }: { info = { inherit (self) rev revCount narHash; }; a = builtins.readFile ./a.txt; }; }\n')
+    sh(["hg", "add", "flake.nix"], repo, HG_ENV)
+    sh(["hg", "commit", "-m", "three", "-d", "1704337445 0"], repo, HG_ENV)
+    expr = os.path.join(tmp, "hg.nix")
+    with open(expr, "w") as f:
+        f.write(f"""
+let r = {repo}; f = x: builtins.removeAttrs x [ "outPath" ] // {{ o = x.outPath; }}; in {{
+  clean = f (builtins.fetchMercurial r);
+  url = f (builtins.fetchMercurial "file://{repo}");
+  rev = f (builtins.fetchMercurial {{ url = r; rev = "{first}"; name = "named"; }});
+  branch = f (builtins.fetchMercurial {{ url = r; rev = "feature"; }});
+  tree = f (builtins.fetchTree {{ type = "hg"; url = "file://{repo}"; }});
+  treeRev = f (builtins.fetchTree {{ type = "hg"; url = "file://{repo}"; rev = "{first}"; }});
+  treeUrl = f (builtins.fetchTree "hg+file://{repo}?ref=feature");
+}}
+""")
+    compare_eval("hg", expr, tmp)
+    for attr in [".#info", ".#a"]:
+        nix, _ = run(["nix", "eval", "--json", f"hg+file://{repo}{attr[1:]}"], tmp)
+        ox, p = run([cranix, "eval", "--json", f"hg+file://{repo}{attr[1:]}"], tmp)
+        check(f"hg flake {attr}", nix, ox, f"\n  {p.stderr[-400:]}")
+    top = os.path.join(tmp, "hgtop")
+    os.makedirs(top)
+    write_flake(top, f'''{{
+  inputs.h.url = "hg+file://{repo}";
+  inputs.hb = {{ url = "hg+file://{repo}?ref=feature"; flake = false; }};
+  outputs = {{ self, h, hb }}: {{ a = h.a; b = builtins.readFile "${{hb}}/a.txt"; }};
+}}
+''')
+    copy = top + "-nix"
+    shutil.copytree(top, copy)
+    _, p = run([cranix, "flake", "lock"], top)
+    run(["nix", "flake", "lock"], copy)
+    with open(os.path.join(top, "flake.lock")) as a, open(os.path.join(copy, "flake.lock")) as b:
+        check("hg flake.lock", b.read(), a.read(), f"\n  {p.stderr[-400:]}")
+    for attr in [".#a", ".#b"]:
+        nix, _ = run(["nix", "eval", "--json", attr], copy)
+        ox, _ = run([cranix, "eval", "--json", attr], top)
+        check(f"hg input {attr}", nix, ox)
+    with open(os.path.join(repo, "a.txt"), "a") as f:
+        f.write("dirty\n")
+    dirty = os.path.join(tmp, "hgdirty.nix")
+    with open(dirty, "w") as f:
+        f.write(f"""
+let r = {repo}; f = x: builtins.removeAttrs x [ "outPath" ] // {{ o = x.outPath; }}; in {{
+  dirty = f (builtins.fetchMercurial r);
+  dirtyTree = f (builtins.fetchTree {{ type = "hg"; url = "file://{repo}"; }});
+}}
+""")
+    compare_eval("hg dirty", dirty, tmp)
+    sh(["hg", "revert", "-q", "--no-backup", "a.txt"], repo, HG_ENV)
 
 
 def write_flake(path, text):
@@ -378,6 +471,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cranix-flaketest-") as tmp:
         tmp = os.path.realpath(tmp)
         fetcher_tests(tmp)
+        hg_tests(tmp)
         flake_tests(tmp)
         show_tests(tmp)
         check_tests(tmp)
