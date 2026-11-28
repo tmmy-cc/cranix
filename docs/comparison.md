@@ -302,15 +302,16 @@ Completion of attribute paths keeps the attribute names in the same cache.
 
 ### Choosing between them
 
-* Running NixOS or a production fleet: Nix or Lix. They have years of
-  production use behind the daemon, sandbox, substituters, flakes and remote
-  builders.
-  Pick Lix for its community process and quality focus, Nix for being the
-  upstream reference.
+* Running NixOS or a production fleet: cranix is built for this. It is a
+  drop-in `nix.package` with a NixOS module and daemon, it is compatible with
+  Nix's store, profiles, lock files and binary caches, and its differential
+  test suites pin its behaviour to Nix 2.24's output. Production readiness
+  is tracked in [#37](https://github.com/tmmy-cc/cranix/issues/37): CI with
+  NixOS VM tests, nixpkgs-wide `drvPath` parity, a hardened daemon and
+  sandbox, and soak tests. Until that lands, keep Nix or Lix available as a
+  fallback; switching back is one `nix.package` change.
 * Building infrastructure out of Nix concepts (remote evaluation, alternative
   store backends, a deduplicating content-addressed store, serving caches):
   Snix.
-* Embedding Nix evaluation or derivation handling in a Rust program, or
-  studying how Nix works in a small code base: cranix. Its crates are small
-  enough to read in an afternoon, and its differential test suite pins its
-  behaviour to Nix's output.
+* Embedding Nix evaluation or derivation handling in a Rust program: cranix,
+  whose crates can be used as libraries.
