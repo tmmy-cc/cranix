@@ -9,7 +9,7 @@
 1.6 @nix {"action":"stop","id":3}
 1.7 @nix {"action":"start","fields":["/nix/store/bbbb-libfoo-1.0.drv","",1,1],"id":5,"level":3,"parent":0,"text":"building '/nix/store/bbbb-libfoo-1.0.drv' (1/3)","type":105}
 1.7 @nix {"action":"start","fields":["/nix/store/cccc-libbar-0.3.drv","",1,1],"id":6,"level":3,"parent":0,"text":"building '/nix/store/cccc-libbar-0.3.drv' (2/3)","type":105}
-1.8 @nix {"action":"result","fields":["configuring libfoo"],"id":5,"type":101}
+1.8 @nix {"action":"result","fields":["Running phase: configurePhase"],"id":5,"type":101}
 1.9 @nix {"action":"result","fields":["checking for cc... cc"],"id":5,"type":101}
 1.9 @nix {"action":"result","fields":["unpacking sources"],"id":6,"type":101}
 2.5 @nix {"action":"result","fields":["make: building all"],"id":5,"type":101}

@@ -2,3 +2,5 @@
 /nix/store/bbbb-libfoo-1.0.drv: /nix/store/dddd-libbaz-5.drv
 /nix/store/cccc-libbar-0.3.drv: /nix/store/dddd-libbaz-5.drv
 /nix/store/dddd-libbaz-5.drv:
+out /nix/store/dddd-libbaz-5.drv /nix/store/eeee-libbaz-5
+out /nix/store/bbbb-libfoo-1.0.drv /nix/store/ffff-libfoo-1.0

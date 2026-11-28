@@ -215,10 +215,11 @@ pub fn logger() -> Option<Arc<dyn BuildLogger>> {
 }
 
 /// Tells the tree which derivations were asked for and what each one's
-/// input derivations are, so that it can draw builds as a tree.
-pub fn set_graph(roots: Vec<String>, inputs: BTreeMap<String, Vec<String>>) {
+/// input derivations and output paths are, so that it can draw builds and
+/// downloads as a tree.
+pub fn set_graph(roots: Vec<String>, inputs: BTreeMap<String, Vec<String>>, outputs: BTreeMap<String, Vec<String>>) {
     if let Some(Some(Active::Tree(l))) = ACTIVE.get() {
-        l.0.set_graph(roots, inputs);
+        l.0.set_graph(roots, inputs, outputs);
     }
 }
 

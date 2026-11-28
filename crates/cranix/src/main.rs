@@ -455,17 +455,23 @@ fn build_options(cli: &Cli) -> BuildOptions {
 /// Gives the progress display the derivation graph of `drvs`.
 fn show_graph(store: &Store, drvs: &[StorePath]) {
     let mut inputs = BTreeMap::new();
+    let mut outputs = BTreeMap::new();
     let mut todo: Vec<StorePath> = drvs.to_vec();
     while let Some(d) = todo.pop() {
         let name = store.dir.print(&d);
         if inputs.contains_key(&name) {
             continue;
         }
-        let ins: Vec<StorePath> = store.read_derivation(&d).map(|x| x.input_drvs.keys().cloned().collect()).unwrap_or_default();
+        let Ok(drv) = store.read_derivation(&d) else {
+            inputs.insert(name, Vec::new());
+            continue;
+        };
+        let ins: Vec<StorePath> = drv.input_drvs.keys().cloned().collect();
+        outputs.insert(name.clone(), drv.outputs.values().filter_map(|o| o.path.as_ref()).map(|p| store.dir.print(p)).collect());
         inputs.insert(name, ins.iter().map(|i| store.dir.print(i)).collect());
         todo.extend(ins);
     }
-    progress::set_graph(drvs.iter().map(|d| store.dir.print(d)).collect(), inputs);
+    progress::set_graph(drvs.iter().map(|d| store.dir.print(d)).collect(), inputs, outputs);
 }
 
 fn cwd() -> String {
