@@ -189,20 +189,20 @@
                 <div class="section-header reveal">
                     <p class="section-kicker">Design</p>
                     <h2 id="design-title">Written against Nix’s behaviour, shaped by Rust</h2>
-                    <p>cranix follows the specification of what Nix does: store path fingerprints, ATerm, NAR and the evaluation semantics. It is not a line-by-line translation of the C++ code. Small library crates hold the formats, so other tools can hash, read NARs and handle derivations without pulling in an evaluator.</p>
+                    <p>cranix does what Nix does, with the same store paths, derivations and archives, written fresh in Rust rather than translated from the C++ code. Its formats come as reusable libraries, so your own Rust tools can work with Nix data too.</p>
                 </div>
                 <div class="design-grid" data-stagger>
                     <article class="design-card reveal">
                         <h3>Evaluator</h3>
-                        <p>A hand-written parser feeds a compile pass that resolves every statically bound variable to a <code>(depth, slot)</code> pair, so undefined variables are reported before evaluation starts. Values are 16 bytes; attribute sets are sorted vectors of interned symbols, and <code>a // b</code> on a large <code>a</code> is a layer instead of a copy.</p>
+                        <p>Evaluates nixpkgs and NixOS faster than Nix, with less memory on packages, and reports undefined variables before evaluation even starts.</p>
                     </article>
                     <article class="design-card reveal">
                         <h3>Store</h3>
-                        <p>A store has a logical directory, the one baked into hashes, and a physical one. By default objects live in your home directory while paths stay <code>/nix/store</code>, so results match a regular Nix install without root. Metadata is one small file per path, written atomically.</p>
+                        <p>Real <code>/nix/store</code> paths without root: by default the store lives in your home directory, and its results match a regular Nix install.</p>
                     </article>
                     <article class="design-card reveal">
                         <h3>Builder</h3>
-                        <p>A ready-queue scheduler over a thread pool builds the derivation graph in parallel, after fetching what it can from signed binary caches. Builders run sandboxed with Nix’s environment, or on remote machines; outputs are scanned for references and fixed-output hashes are verified.</p>
+                        <p>Builds in parallel after fetching what it can from signed binary caches, sandboxed or on remote machines, and checks every downloaded source against its hash.</p>
                     </article>
                 </div>
             </div>
@@ -243,7 +243,7 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6 11a3.5 3.5 0 0 0 1 7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M12 10v5m-2.5-2.5L12 15l2.5-2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                 <h3>Binary caches</h3>
-                                <p>Substitution from <code>file://</code>, HTTP and <code>s3://</code> caches with signed <code>.narinfo</code> files, <code>copy</code> to caches Nix reads, and signing keys.</p>
+                                <p>Substitution from <code>file://</code>, HTTP and <code>s3://</code> caches with signatures checked, and <code>copy</code> to caches that Nix reads.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7l8-4 8 4v10l-8 4-8-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M4 7l8 4 8-4M12 11v10" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
@@ -268,7 +268,7 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z" fill="none" stroke="currentColor" stroke-width="1.8"/><path class="accent" d="m8 12 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                 <h3>Build provenance</h3>
-                                <p>Signed SLSA provenance of what was built from which inputs, with which sandbox and limits, stored beside the narinfo in a cache, and <code>build --check</code> to show that an output rebuilds the same.</p>
+                                <p>Signed SLSA provenance of what was built from which inputs, with which sandbox and limits, published with the binaries in your cache, and <code>build --check</code> to show that an output rebuilds the same.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h18v13H3zM5 4h14v3H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M10 11h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -288,12 +288,12 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle class="accent" cx="18" cy="18" r="2" fill="currentColor"/></svg>
                                 <h3>Profiles</h3>
-                                <p><code>nix-env</code> and the <code>profile</code> commands, with generations, rollback and upgrades, on profiles that Nix and cranix can take turns on: the same <code>profile-N-link</code> layout, <code>manifest.nix</code> and <code>manifest.json</code>.</p>
+                                <p><code>nix-env</code> and the <code>profile</code> commands, with generations, rollback and upgrades, on profiles that Nix and cranix can take turns on.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4 7 20M17 4l-2 16M4 9h16M3 15h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle class="accent" cx="12" cy="12" r="2" fill="currentColor"/></svg>
                                 <h3>Content-addressed derivations</h3>
-                                <p>Outputs addressed by what they contain, and impure derivations, with realisations recorded in the store and the same paths as Nix.</p>
+                                <p>Outputs addressed by what they contain, and impure derivations, with the same paths as Nix.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M12 8v3.5M12 13.5v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -303,12 +303,12 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5h18v14H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="m7 10 3 2-3 2M12 15h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                 <h3>Shell completion</h3>
-                                <p>Completion for bash, zsh and fish: commands, options, settings and their values, store paths, and flake attributes after <code>#</code>, read from the evaluation cache.</p>
+                                <p>Completion for bash, zsh and fish: commands, options, settings and their values, store paths, and flake attributes after <code>#</code>, in milliseconds once cached.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 3 5 13h6l-1 8 8-10h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M13 3 5 13h6z" fill="currentColor" opacity="0.5"/></svg>
                                 <h3>Faster repeated evaluation</h3>
-                                <p>Parsed Nix files and flake evaluation results cached on disk: a NixOS system evaluates 14% faster on a warm cache, and a repeated <code>eval</code> or <code>flake check</code> of a locked flake takes milliseconds.</p>
+                                <p>Repeated work is cached: a NixOS system evaluates 14% faster on a warm cache, and a repeated <code>eval</code> or <code>flake check</code> of a locked flake takes milliseconds.</p>
                             </li>
                         </ul>
                     </div>
@@ -365,8 +365,8 @@
                     </table>
                 </div>
                 <div class="perf-notes" data-stagger>
-                    <p class="reveal">Memory is reference counted, with no tracing garbage collector and no global evaluator state. Overlays and bootstrap stages layer over the shared package set instead of copying it, and <code>mapAttrs</code> results share one function and the interned attribute name.</p>
-                    <p class="reveal">Correctness is pinned to Nix: unit tests fix hashes, store paths and <code>.drv</code> paths to the values Nix produces, and a differential suite evaluates the same corpus with both tools, from the builtins to the <code>drvPath</code>s of <code>hello</code>, <code>python3</code> and <code>git</code>.</p>
+                    <p class="reveal">cranix is 35–40&#8202;% faster than Nix here and uses 20–25&#8202;% less memory on packages. A minimal NixOS system evaluates in 1.85&#8202;s against 3.36&#8202;s for Nix, with about 45&#8202;% more memory. For a locked flake, a repeated <code>eval</code> takes under 5&#8202;ms against 0.72&#8202;s for Nix, and <code>flake check</code> 0.03&#8202;s against 2.68&#8202;s.</p>
+                    <p class="reveal">Correctness is pinned to Nix: the test suites check hashes, store paths and <code>.drv</code> paths against the values Nix produces, and evaluate the same code with both tools, from the builtins to the <code>drvPath</code>s of <code>hello</code>, <code>python3</code> and <code>git</code>.</p>
                 </div>
             </div>
         </section>
@@ -413,7 +413,7 @@
                 <div class="cta reveal">
                     <div class="cta-crown" aria-hidden="true"></div>
                     <h2 id="cta-title">Read the code, run the tests.</h2>
-                    <p>Each crate does one job, from hashing and NAR files to the daemon, and the test suites pin their behaviour to Nix’s output. Issues and pull requests are welcome.</p>
+                    <p>The code is small enough to read, and the test suites pin its behaviour to Nix’s output. Issues and pull requests are welcome.</p>
                     <div class="hero-actions">
                         <a class="button button-primary" href="https://github.com/tmmy-cc/cranix">github.com/tmmy-cc/cranix</a>
                         <a class="button button-secondary" href="https://github.com/tmmy-cc/cranix/blob/main/docs/comparison.md">Compare with Nix, Lix and Snix</a>
