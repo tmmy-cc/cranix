@@ -1052,10 +1052,12 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
     r
 }
 
-/// A minimal `nix develop`: the derivation's environment with its inputs
-/// built, `stdenv/setup` sourced, then an interactive bash or `--command`.
+/// `nix develop`: the derivation's environment with its inputs built and
+/// `stdenv/setup` sourced, then its `shellHook`, in an interactive bash
+/// (from the flake's `nixpkgs` input, as in Nix) or running `--command`.
 fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option<Vec<String>>) -> Result<(), String> {
-    let sel = eval_installable(ev, cli, flags, spec, Kind::Develop).map_err(|e| e.to_string())?;
+    let inst = lock_installable(ev, flags, spec).map_err(|e| e.to_string())?;
+    let sel = eval_locked(ev, cli, &inst, Kind::Develop).map_err(|e| e.to_string())?;
     let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
     let (drv_path, _) = drvs.first().ok_or("installable is not a derivation")?;
     let drv = ev.store.read_derivation(drv_path)?;
@@ -1068,7 +1070,7 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
     realise_opt(ev, cli, &inputs, true)?;
     let tmp = std::env::temp_dir().join(format!("cranix-develop-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    let mut rc = String::new();
+    let mut rc = String::from("unset shellHook\n");
     let cwd = crate::cwd();
     for (k, v) in &drv.env {
         let v = if drv.outputs.contains_key(k) { format!("{cwd}/outputs/{k}") } else { v.clone() };
@@ -1079,34 +1081,75 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
         t = shell_quote(&tmp.to_string_lossy())
     ));
     rc.push_str("if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n");
-    rc.push_str("export PATH=\"$PATH:$ORIG_PATH\"\nPS1='\\n\\[\\033[1;32m\\][cranix develop:\\w]\\$\\[\\033[0m\\] '\n");
-    let rcfile = tmp.join("rc");
-    std::fs::File::create(&rcfile).and_then(|mut f| f.write_all(rc.as_bytes())).map_err(|e| e.to_string())?;
-    let bash = drv
-        .env
-        .get("SHELL")
-        .filter(|s| ev.store.resolve(s).exists())
-        .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
-        .unwrap_or_else(|| "bash".into());
-    let mut env = BTreeMap::new();
-    env.insert("ORIG_PATH".into(), std::env::var("PATH").unwrap_or_default());
-    match command {
-        Some(c) if !c.is_empty() => {
-            let script = format!("source {}\n{}", shell_quote(&rcfile.to_string_lossy()), c.iter().map(|x| shell_quote(x)).collect::<Vec<_>>().join(" "));
-            exec(&bash, &["-c".into(), script], &env)
-        }
-        _ => {
-            use std::io::IsTerminal;
-            if std::io::stdin().is_terminal() {
-                exec(&bash, &["--rcfile".into(), rcfile.to_string_lossy().into_owned()], &env)
-            } else {
-                // Commands piped in run in a non-interactive bash, which
-                // reads `$BASH_ENV` instead of an rc file.
-                env.insert("BASH_ENV".into(), rcfile.to_string_lossy().into_owned());
-                exec(&bash, &[], &env)
+    rc.push_str("export PATH=\"$PATH${ORIG_PATH:+:$ORIG_PATH}\"\nunset ORIG_PATH\n");
+    rc.push_str("eval \"${shellHook:-}\"\n");
+    let command = command.filter(|c| !c.is_empty());
+    match &command {
+        Some(c) => rc.push_str(&format!("exec {}\n", c.iter().map(|x| shell_quote(x)).collect::<Vec<_>>().join(" "))),
+        None => {
+            rc = format!("[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n{rc}\nshopt -s expand_aliases\n");
+            // The flake's `nixConfig` overrides the configuration.
+            let setting = |k: &str, dflt: &str| match inst.locked.flake.config.get(k) {
+                Some(flake::ConfigValue::Str(v)) => v.clone(),
+                _ => dflt.to_string(),
+            };
+            let st = &cli.settings;
+            let (p, pre, suf) =
+                (setting("bash-prompt", &st.bash_prompt), setting("bash-prompt-prefix", &st.bash_prompt_prefix), setting("bash-prompt-suffix", &st.bash_prompt_suffix));
+            if !p.is_empty() {
+                rc.push_str(&format!("[ -n \"$PS1\" ] && PS1={};\n", shell_quote(&p)));
+            }
+            if !pre.is_empty() {
+                rc.push_str(&format!("[ -n \"$PS1\" ] && PS1={}\"$PS1\";\n", shell_quote(&pre)));
+            }
+            if !suf.is_empty() {
+                rc.push_str(&format!("[ -n \"$PS1\" ] && PS1+={};\n", shell_quote(&suf)));
             }
         }
     }
+    let rcfile = tmp.join("rc");
+    std::fs::File::create(&rcfile).and_then(|mut f| f.write_all(rc.as_bytes())).map_err(|e| e.to_string())?;
+    let rcpath = rcfile.to_string_lossy().into_owned();
+    let bash = interactive_bash(ev, cli, flags, &inst).unwrap_or_else(|| {
+        drv.env
+            .get("SHELL")
+            .filter(|s| ev.store.resolve(s).exists())
+            .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
+            .unwrap_or_else(|| "bash".into())
+    });
+    let mut env = BTreeMap::new();
+    env.insert("ORIG_PATH".into(), std::env::var("PATH").unwrap_or_default());
+    env.insert("SHELL".into(), bash.clone());
+    if command.is_some() {
+        return exec(&bash, &[rcpath], &env);
+    }
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        exec(&bash, &["--rcfile".into(), rcpath], &env)
+    } else {
+        // Commands piped in run in a non-interactive bash, which reads
+        // `$BASH_ENV` instead of an rc file.
+        env.insert("BASH_ENV".into(), rcpath);
+        exec(&bash, &[], &env)
+    }
+}
+
+/// `bashInteractive` from the flake's `nixpkgs` input (or the `nixpkgs`
+/// registry entry), built if needed, as `nix develop` uses it.
+fn interactive_bash(ev: &Eval, cli: &Cli, flags: &FlakeFlags, inst: &Installable) -> Option<String> {
+    let input = match inst.locked.lock_file.root.inputs.borrow().get("nixpkgs") {
+        Some(flake::lockfile::Edge::Node(n)) => n.locked.as_ref().map(|l| l.locked.to_string()),
+        _ => None,
+    };
+    let spec = format!("{}#legacyPackages.{}.bashInteractive", input.unwrap_or_else(|| "flake:nixpkgs".into()), cli.system());
+    let r: Result<String, String> = (|| {
+        let sel = eval_installable(ev, cli, flags, &spec, Kind::Build).map_err(|e| e.to_string())?;
+        let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
+        let outs = realise(ev, cli, &drvs)?;
+        let bash = ev.store.resolve(&format!("{}/bin/bash", outs.first().ok_or("no output")?));
+        Ok(bash.to_string_lossy().into_owned())
+    })();
+    r.ok().filter(|b| std::path::Path::new(b).exists())
 }
 
 fn shell_quote(s: &str) -> String {
