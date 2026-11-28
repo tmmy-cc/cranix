@@ -409,7 +409,10 @@ cranix --signer 'ssh://signer.example?key=cache-1' build --upload-to s3://bucket
   `pkcs11-pin-file` or a prompt. Tokens need PKCS#11 3.0 Ed25519 (Nitrokey 3,
   YubiKey 5.7+, SoftHSM 2.6+); others are refused. `key generate-secret
   --pkcs11` makes a non-extractable key on the token and `key
-  convert-secret-to-public` reads its public half.
+  convert-secret-to-public` reads its public half. Nix reads
+  `secret-key-files` as file names, so URIs and the new settings go in
+  `cranix.conf` or `CRANIX_CONFIG`; cranix warns about a URI in a file
+  Nix reads.
 * `cranix signer serve` runs on the host with the key, over SSH
   (`--stdio`) or a Unix socket, and answers batched fingerprint requests.
   It signs a path only when it hashed the path's NAR from

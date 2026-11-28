@@ -38,6 +38,15 @@ pkcs11:token=cranix;object=cache-key?x-key-name=cache.example.org-1
 `pin-value` is refused, so a PIN never sits in a configuration file, a
 command line or a shell history.
 
+Nix reads `secret-key-files` as file names and knows none of the settings
+below, so PKCS#11 URIs and the `pkcs11-*`, `signer` and `signer-*`
+settings belong in `~/.config/cranix/cranix.conf` or `CRANIX_CONFIG`,
+which Nix does not read, or on the command line. In `nix.conf` or
+`NIX_CONFIG` a URI makes Nix fail whenever it signs, and the other settings
+make it warn about unknown settings; cranix warns when it finds a URI in
+`secret-key-files` there. Signatures, public keys and narinfos are Nix's
+own formats, so caches signed either way are read by both.
+
 | Setting | Meaning |
 |---|---|
 | `pkcs11-module` | the PKCS#11 library, for example `${pkgs.softhsm}/lib/softhsm/libsofthsm2.so` or OpenSC's `opensc-pkcs11.so` |
