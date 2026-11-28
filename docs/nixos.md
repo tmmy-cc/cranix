@@ -43,15 +43,15 @@ Each name is a small dispatcher over `cranix`:
 
 | Name | Does |
 |------|------|
-| `nix` | `cranix`, including `nix --version`, `nix show-config` and `nix config show --no-net` |
+| `nix` | `cranix`, including `nix profile`, `nix --version`, `nix show-config` and `nix config show --no-net` |
 | `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`) |
 | `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--parse` checks the syntax (it prints nothing) |
 | `nix-build` | `build`, with `--no-out-link` as `--no-link` |
 | `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R` |
 | `nix-prefetch-url URL` | fetches the URL and prints its sha256 |
-| `nix-env` | only `-p PROFILE --set PATH`, which `nixos-rebuild` and `darwin-rebuild` use to switch the system profile |
+| `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild` and `darwin-rebuild` use to switch the system profile, adds a generation in the wrapper |
 | `nix-collect-garbage`, `nix-store --gc` | refuse: cranix's collector reads its own roots, not `/nix/var/nix/gcroots`, so it would not see the system's generations |
-| `nix-shell`, `nix-channel`, the rest of `nix-env` | refuse with a message naming what to use instead |
+| `nix-shell`, `nix-channel` | refuse with a message naming what to use instead |
 
 As root they use the store at `/nix` directly; as other users the daemon.
 Every command that is not implemented exits with an error that says so.
