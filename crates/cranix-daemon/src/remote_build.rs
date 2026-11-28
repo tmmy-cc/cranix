@@ -180,7 +180,7 @@ fn build_on(m: &Machine, store: &Store, drv_path: &StorePath, drv: &Derivation, 
     conn.set_store_dir(sd.clone());
     // The remote build's output becomes this build's output.
     let sink_log = log.clone();
-    conn.set_log(LogOptions { build_logs: true, prefix: String::new(), sink: Some(std::sync::Arc::new(move |l: &str| sink_log.line(l))) });
+    conn.set_log(LogOptions { build_logs: true, prefix: String::new(), sink: Some(std::sync::Arc::new(move |l: &str| sink_log.line(l))), activities: None });
     let copts = ClientOptions { keep_failed: opts.keep_failed, verbose_build: opts.print_logs, max_jobs: 1, cores: opts.cores as u64, ..Default::default() };
     conn.set_options(&copts).map_err(fail)?;
 

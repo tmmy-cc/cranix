@@ -1208,30 +1208,37 @@ impl ClientLogger {
 
 impl cranix_store::build::BuildLogger for ClientLogger {
     fn start(&self, id: u64, drv_path: &str, text: &str) {
+        // Fields of actBuild: derivation, machine, round, total rounds.
+        self.start_activity(id, ACT_BUILD, text, &[drv_path.into(), "".into(), 1.into(), 1.into()], 0);
+    }
+
+    fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[proto::Field], parent: u64) {
         if !self.activities() {
-            return self.send(|w| {
-                w.write_u64(proto::STDERR_NEXT)?;
-                w.write_str(&format!("{text}\n"))
-            });
+            if !text.is_empty() {
+                self.message(text);
+            }
+            return;
         }
         self.send(|w| {
             w.write_u64(proto::STDERR_START_ACTIVITY)?;
             w.write_u64(id)?;
             w.write_u64(LVL_INFO)?;
-            w.write_u64(ACT_BUILD)?;
+            w.write_u64(ty)?;
             w.write_str(text)?;
-            // Fields of actBuild: derivation, machine, round, total rounds.
-            w.write_u64(4)?;
-            w.write_u64(1)?;
-            w.write_str(drv_path)?;
-            w.write_u64(1)?;
-            w.write_str("")?;
-            for _ in 0..2 {
-                w.write_u64(0)?;
-                w.write_u64(1)?;
-            }
-            w.write_u64(0) // parent
+            proto::write_fields(w, fields)?;
+            w.write_u64(parent)
         })
+    }
+
+    fn result(&self, id: u64, ty: u64, fields: &[proto::Field]) {
+        if self.activities() {
+            self.send(|w| {
+                w.write_u64(proto::STDERR_RESULT)?;
+                w.write_u64(id)?;
+                w.write_u64(ty)?;
+                proto::write_fields(w, fields)
+            });
+        }
     }
 
     fn line(&self, id: u64, line: &str) {
