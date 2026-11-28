@@ -47,11 +47,20 @@ in
   unit-tests = cranix.overrideAttrs (old: {
     pname = "cranix-unit-tests";
     doCheck = true;
-    cargoTestFlags = [ "--workspace" ];
+    # The integration tests (crates/*/tests) run builders that use host
+    # tools such as /bin/mkdir and /bin/date, which Nix's Linux sandbox
+    # lacks; on Linux they run through cargo test and tests/sandbox-linux.sh.
+    cargoTestFlags = [
+      "--workspace"
+    ]
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+      "--lib"
+      "--bins"
+    ];
     # The macOS sandbox cannot be entered from inside Nix's own, so the
     # sandbox tests run outside Nix there (cargo test).
-    checkFlags = lib.optionals pkgs.stdenv.hostPlatform.isDarwin (
-      map (t: "--skip=${t}") [
+    checkFlags = map (t: "--skip=${t}") (
+      lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
         "sandbox_isolates_builds"
         "no_chroot_needs_relaxed_mode"
         "build_nix_in_sandbox"
@@ -69,13 +78,16 @@ in
       pkgs.unzip
       pkgs.xz
     ];
-    preCheck = ''
-      export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache
-      mkdir -p $HOME
-      # Nix's Linux sandbox builds in /build, cranix's default build
-      # directory, which then holds the tests' stores.
-      export NIX_CONFIG="sandbox-build-dir = /cranix-build"
-    '';
+    # The tests keep their stores in $TMPDIR, which is /build in Nix's Linux
+    # sandbox and so inside cranix's default sandbox-build-dir.
+    preCheck =
+      lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+        export TMPDIR=/tmp
+      ''
+      + ''
+        export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache
+        mkdir -p $HOME
+      '';
     # Only the test run matters; keep no second copy of the package.
     postInstall = "";
     installPhase = "touch $out";
@@ -101,7 +113,7 @@ in
         ! nix-instantiate --parse -E '{ a = ; }' 2> /dev/null
         test "$(nix-instantiate --eval --strict -E '1 + 2')" = 3
         nix-env -p $TMPDIR/p --list-generations
-    for c in nix-channel nix-collect-garbage nix-shell; do
+        for c in nix-channel nix-collect-garbage nix-shell; do
           ! $c > out 2>&1
           grep -q 'not implemented by cranix' out
         done
