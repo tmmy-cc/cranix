@@ -32,7 +32,7 @@ benchmark section says otherwise.
 | Variable binding       | static (level, displacement)| static                       | static, upvalue capture                | static (depth, slot); `with` dynamic    |
 | Memory management      | Boehm GC                    | Boehm GC                     | reference counting                     | reference counting, cycles live until exit |
 | I/O during evaluation  | synchronous                 | synchronous                  | VM suspends into async I/O             | synchronous                             |
-| Store model            | `/nix/store` + SQLite DB    | same as Nix                  | BLAKE3 Merkle DAG (castore) + PathInfo service; NARs computed on demand | `/nix/store` layout + one metadata file per path |
+| Store model            | `/nix/store` + SQLite DB    | same as Nix                  | BLAKE3 Merkle DAG (castore) + PathInfo service; NARs computed on demand | `/nix/store` layout + Nix's SQLite DB where it exists, else one metadata file per path |
 | Store backends         | local, daemon, binary caches, SSH, S3 | same as Nix          | pluggable (memory, files, object storage, gRPC) | local, daemon, `file://`/`http(s)://`/`s3://` binary caches, GitLab and GitHub package registries, SSH |
 | Daemon protocol        | yes                         | yes, compatible              | partial (via `nix-compat`)             | yes, compatible (server and client, 1.37) |
 | Builder                | goal/worker state machine, sandbox | same, sandbox             | separate build service (OCI / bubblewrap) | thread-pool scheduler, sandbox (macOS `sandbox-exec`, Linux namespaces), remote builders |
@@ -117,9 +117,12 @@ Nix's single-process, single-machine shape:
 * The store separates the logical store directory from where objects live.
   The default is a chroot-style store in the user's home that produces real
   `/nix/store` paths without root, and that reads objects missing from it
-  from the host's `/nix/store`. Metadata is one text file per path written
-  with atomic rename, which removes SQLite at the cost of query features
-  (no referrers index, no transactional multi-path registration).
+  from the host's `/nix/store`. A store of its own keeps metadata as one
+  text file per path written with atomic rename, which avoids SQLite at the
+  cost of query features (no referrers index, no transactional multi-path
+  registration). A store that Nix made keeps using Nix's SQLite database,
+  with Nix's locking, GC roots and temporary roots, so cranix and Nix work
+  on the same store at once without a daemon.
 * The builder is a ready-queue scheduler over a scoped thread pool; it
   implements the parts of the builder environment that nixpkgs relies on
   (`passAsFile`, structured attributes as JSON, `impureEnvVars`),
@@ -159,9 +162,9 @@ Nix's single-process, single-machine shape:
 * A flake packages cranix for the four Nix systems with NixOS and
   nix-darwin modules (`services.cranix`) that make it a system's Nix: the
   `nix-*` names dispatch to cranix, `nix-daemon` runs its daemon under
-  systemd socket activation, and `store load-db`/`dump-db` move path
-  registrations between Nix's database and cranix's so a system can switch
-  over and back. Garbage collection there keeps what Nix's roots in
+  systemd socket activation, and it registers paths in Nix's database, so
+  a system can switch over and back without moving registrations
+  (`store load-db`/`dump-db` remain for stores without one). Garbage collection there keeps what Nix's roots in
   `/nix/var/nix/gcroots` keep. Channels, build users and runtime roots are
   missing.
 * `cranix sbom` writes deterministic CycloneDX 1.6 and SPDX 2.3 SBOMs of a
