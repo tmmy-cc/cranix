@@ -56,10 +56,12 @@ commands:
   flake metadata|show|lock|update|check|init|new [FLAKE] [--json]
   show-derivation DRV                            print a derivation as JSON
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
-  hash path|file PATH [--type ALGO] [--base16|--base32|--sri]
+  hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
+  hash path --mode nar|flat|git PATH   hash a tree as a NAR, a flat file or a Git object
   hash convert HASH [--to base16|nix32|base64|sri]
   nar dump PATH > out.nar | nar restore DEST < in.nar
-  store add PATH | closure PATH... | verify | gc [--dry-run] | ls
+  store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
+  store closure PATH... | verify | gc [--dry-run] | ls
   store path-info [--json] [-r] [-S | --closure-size] PATH...
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
@@ -357,7 +359,7 @@ fn run() -> Result<(), String> {
         "build" => cmd_instantiate(&cli, &args, true),
         "show-derivation" => cmd_show_derivation(&cli, &args),
         "realisation" => cmd_realisation(&cli, &args),
-        "hash" => cmd_hash(&args),
+        "hash" => cmd_hash(&cli, &args),
         "nar" => cmd_nar(&args),
         "store" if args.first().map(String::as_str) == Some("serve") => serve(&cli, &args[1..]),
         "--serve" => serve(&cli, &args),
@@ -880,14 +882,33 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_hash(args: &[String]) -> Result<(), String> {
+/// Parses a `--mode` argument: `flat`, `nar` or `git` (which needs the
+/// `git-hashing` experimental feature).
+fn parse_ingestion(cli: &Cli, m: Option<&String>) -> Result<FileIngestion, String> {
+    match m.map(String::as_str) {
+        Some("flat") => Ok(FileIngestion::Flat),
+        Some("nar") => Ok(FileIngestion::Recursive),
+        Some("git") => {
+            if !cli.settings.experimental_features.contains("git-hashing") {
+                return Err("experimental Nix feature 'git-hashing' is disabled; add '--extra-experimental-features git-hashing' to enable it".into());
+            }
+            Ok(FileIngestion::Git)
+        }
+        Some(m) => Err(format!("Unknown file ingestion method '{m}', expect `flat`, `nar`, or `git`")),
+        None => Err("--mode requires an argument".into()),
+    }
+}
+
+fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut algo = HashAlgo::Sha256;
+    let mut ingestion = FileIngestion::Recursive;
     let mut enc = Encoding::Sri;
     let mut pos = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--type" => algo = HashAlgo::parse(it.next().ok_or("--type requires an argument")?).ok_or("unknown hash type")?,
+            "--type" | "--algo" => algo = HashAlgo::parse(it.next().ok_or("--type requires an argument")?).ok_or("unknown hash type")?,
+            "--mode" => ingestion = parse_ingestion(cli, it.next())?,
             "--base16" => enc = Encoding::Base16,
             "--base32" | "--nix32" => enc = Encoding::Nix32,
             "--base64" => enc = Encoding::Base64,
@@ -907,11 +928,15 @@ fn cmd_hash(args: &[String]) -> Result<(), String> {
     let (mode, items) = pos.split_first().ok_or("hash: missing mode")?;
     for it in items {
         let h = match mode.as_str() {
-            "path" => {
-                let mut sink = HashSink::new(algo);
-                nar::dump(Path::new(it), &mut sink).map_err(|e| format!("{it}: {e}"))?;
-                sink.finish().0
-            }
+            "path" => match ingestion {
+                FileIngestion::Recursive => {
+                    let mut sink = HashSink::new(algo);
+                    nar::dump(Path::new(it), &mut sink).map_err(|e| format!("{it}: {e}"))?;
+                    sink.finish().0
+                }
+                FileIngestion::Flat => Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?),
+                FileIngestion::Git => cranix_core::git::dump_hash(Path::new(it), algo).map_err(|e| format!("{it}: {e}"))?.1,
+            },
             "file" => Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?),
             "convert" => Hash::parse(it, None)?,
             m => return Err(format!("unknown hash mode '{m}'")),
@@ -943,10 +968,29 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     match args.first().map(String::as_str) {
         Some("add") => {
-            for p in &args[1..] {
+            let mut mode = FileIngestion::Recursive;
+            let mut algo = HashAlgo::Sha256;
+            let mut name_opt = None;
+            let mut paths = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--mode" => mode = parse_ingestion(cli, it.next())?,
+                    "--hash-algo" => algo = HashAlgo::parse(it.next().ok_or("--hash-algo requires an argument")?).ok_or("unknown hash algorithm")?,
+                    "-n" | "--name" => name_opt = Some(it.next().ok_or("--name requires an argument")?.clone()),
+                    p => paths.push(p.to_string()),
+                }
+            }
+            if mode == FileIngestion::Git && algo != HashAlgo::Sha1 {
+                return Err("Git file ingestion must use SHA-1 hash".into());
+            }
+            if mode != FileIngestion::Git && algo != HashAlgo::Sha256 {
+                return Err("store add: --hash-algo other than sha256 needs --mode git".into());
+            }
+            for p in &paths {
                 let path = Path::new(p);
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("source".into());
-                let sp = store.add_path(path, &name, FileIngestion::Recursive, None)?;
+                let name = name_opt.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("source".into()));
+                let sp = store.add_path(path, &name, mode, None)?;
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
             }
         }

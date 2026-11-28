@@ -178,7 +178,9 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             c!(
                 "path",
-                &[o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]), o!(&["--base16"], &[]), o!(&["--base32", "--nix32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
+                &[
+                    o!(&["--type", "--algo"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]),
+                    o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]), o!(&["--base16"], &[]), o!(&["--base32", "--nix32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
                 Some(File),
             ),
             c!(
@@ -193,7 +195,15 @@ pub const COMMANDS: &[Cmd] = &[
     group!(
         "store",
         &[
-            c!("add", &[], Some(File)),
+            c!(
+                "add",
+                &[
+                    o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]),
+                    o!(&["--hash-algo"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]),
+                    o!(&["-n", "--name"], &[Any]),
+                ],
+                Some(File)
+            ),
             c!("path-info", &[o!(&["--json"], &[]), o!(&["-r", "--recursive"], &[]), o!(&["-S", "--closure-size"], &[])], Some(StorePath)),
             c!("sign", &[o!(&["-k", "--key-file", "--key"], &[File]), o!(&["--signer"], &[Any]), o!(&["-r", "--recursive"], &[])], Some(StorePath)),
             c!("closure", &[], Some(StorePath)),
