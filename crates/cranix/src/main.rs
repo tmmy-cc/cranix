@@ -60,11 +60,13 @@ commands:
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add PATH | closure PATH... | verify | gc [--dry-run] | ls
   store path-info [--json] [-r] [-S | --closure-size] PATH...
-  store sign -k KEYFILE [-r] PATH...            add signatures to local paths
+  store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
+                                                 KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
         [--to-nars DIR] [--dry-run] [--type TYPES] [--exclude-host GLOB] [--exclude-name GLOB]
         [--exclude-class system|test] [--exclude-local]   choose what is copied
-  cache serve [--listen ADDR:PORT] URL           serve a binary cache (e.g. s3://, gitlab://) over HTTP
+  cache serve [--listen ADDR:PORT] [--sign] URL  serve a binary cache (e.g. s3://, gitlab://) over HTTP
+  signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
   sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
         [--build-time] [--scan-binaries] [--scan-sources] [--merge DOC]   SBOM of a package or NixOS system
   sbom lock Cargo.lock|package-lock.json        SBOM of a lock file
@@ -76,7 +78,8 @@ commands:
   vuln-db update [--db DIR] | vuln-db import [--osv FILE] [--nvd FEED]   vulnerability database
   vuln-scan SBOM [--vex FILE] [--fail-on LEVEL] [--max-db-age 7d] [--report FILE]
                                                  check an SBOM; exits 2 on findings, 3 on an old database
-  key generate-secret --key-name NAME | key convert-secret-to-public < KEY
+  key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY
+  key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
   completion bash|zsh|fish                       print a shell completion script
   man [--out DIR]                                write the manual pages (default: ./man)
   config show [--show-secrets] [--no-net] [NAME] print the settings in effect
