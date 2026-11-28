@@ -276,6 +276,10 @@ pub struct Settings {
     pub fetch: FetchSettings,
     /// The cache builds upload each output to; empty for none.
     pub upload_to: String,
+    /// The prompt of `develop`'s interactive bash, and text around it.
+    pub bash_prompt: String,
+    pub bash_prompt_prefix: String,
+    pub bash_prompt_suffix: String,
     /// How many uploads run at once.
     pub upload_jobs: usize,
     /// Whether a failed upload fails the build.
@@ -320,6 +324,9 @@ impl Default for Settings {
             build: BuildOptions::default(),
             fetch: FetchSettings::default(),
             upload_to: String::new(),
+            bash_prompt: String::new(),
+            bash_prompt_prefix: String::new(),
+            bash_prompt_suffix: String::new(),
             upload_jobs: 4,
             upload_required: false,
             upload_types: Vec::new(),
@@ -444,6 +451,9 @@ impl Settings {
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl = parse_int(name, value)?,
             "netrc-file" => self.netrc_file = value.to_string(),
             "upload-to" => self.upload_to = value.to_string(),
+            "bash-prompt" => self.bash_prompt = value.to_string(),
+            "bash-prompt-prefix" => self.bash_prompt_prefix = value.to_string(),
+            "bash-prompt-suffix" => self.bash_prompt_suffix = value.to_string(),
             "pkcs11-module" => self.pkcs11_module = value.to_string(),
             "pkcs11-pin-file" => self.pkcs11_pin_file = value.to_string(),
             "signer" => self.signer = value.to_string(),
@@ -497,6 +507,9 @@ impl Settings {
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl.to_string(),
             "netrc-file" => self.netrc_file.clone(),
             "upload-to" => self.upload_to.clone(),
+            "bash-prompt" => self.bash_prompt.clone(),
+            "bash-prompt-prefix" => self.bash_prompt_prefix.clone(),
+            "bash-prompt-suffix" => self.bash_prompt_suffix.clone(),
             "pkcs11-module" => self.pkcs11_module.clone(),
             "pkcs11-pin-file" => self.pkcs11_pin_file.clone(),
             "signer" => self.signer.clone(),
