@@ -1,0 +1,98 @@
+//! Activities in Nix's logging model: an activity has an id, a type, a
+//! text and typed fields, may have a parent, receives results while it
+//! runs and ends with a stop. Builds, substitutions and uploads report
+//! through them, so that front ends see the same stream Nix writes.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::build::BuildLogger;
+
+/// Activity types, numbered as in Nix.
+pub mod act {
+    pub const UNKNOWN: u64 = 0;
+    pub const COPY_PATH: u64 = 100;
+    pub const FILE_TRANSFER: u64 = 101;
+    pub const REALISE: u64 = 102;
+    pub const COPY_PATHS: u64 = 103;
+    pub const BUILDS: u64 = 104;
+    pub const BUILD: u64 = 105;
+    pub const SUBSTITUTE: u64 = 108;
+}
+
+/// Result types, numbered as in Nix.
+pub mod res {
+    pub const BUILD_LOG_LINE: u64 = 101;
+    pub const SET_PHASE: u64 = 104;
+    pub const PROGRESS: u64 = 105;
+    pub const SET_EXPECTED: u64 = 106;
+}
+
+/// Verbosity levels, numbered as in Nix.
+pub mod lvl {
+    pub const ERROR: u64 = 0;
+    pub const INFO: u64 = 3;
+}
+
+/// Typed activity fields: 0 is an integer, 1 a string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    Int(u64),
+    Str(String),
+}
+
+impl From<u64> for Field {
+    fn from(n: u64) -> Field {
+        Field::Int(n)
+    }
+}
+
+impl From<&str> for Field {
+    fn from(s: &str) -> Field {
+        Field::Str(s.to_string())
+    }
+}
+
+/// A fresh activity id, unique within this process.
+pub fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A running activity that stops when dropped. Without a logger its text
+/// goes to stderr and results are dropped.
+pub struct Act {
+    logger: Option<Arc<dyn BuildLogger>>,
+    pub id: u64,
+}
+
+impl Act {
+    pub fn start(logger: Option<&Arc<dyn BuildLogger>>, ty: u64, text: &str, fields: &[Field], parent: u64) -> Act {
+        let id = next_id();
+        match logger {
+            Some(l) => l.start_activity(id, ty, text, fields, parent),
+            None if !text.is_empty() => eprintln!("{text}"),
+            None => {}
+        }
+        Act { logger: logger.cloned(), id }
+    }
+
+    pub fn result(&self, ty: u64, fields: &[Field]) {
+        if let Some(l) = &self.logger {
+            l.result(self.id, ty, fields);
+        }
+    }
+
+    /// `done` of `expected` units, as `resProgress`.
+    pub fn progress(&self, done: u64, expected: u64, running: u64, failed: u64) {
+        self.result(res::PROGRESS, &[done.into(), expected.into(), running.into(), failed.into()]);
+    }
+}
+
+impl Drop for Act {
+    fn drop(&mut self) {
+        if let Some(l) = &self.logger {
+            l.stop(self.id);
+        }
+    }
+}

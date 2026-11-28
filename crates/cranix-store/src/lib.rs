@@ -9,6 +9,7 @@
 //! from where objects physically live, so a store rooted at e.g.
 //! `~/.local/share/cranix` can still compute and hold `/nix/store` paths.
 
+pub mod activity;
 pub mod binary_cache;
 pub mod build;
 pub mod buildenv;

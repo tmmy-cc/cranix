@@ -62,7 +62,7 @@ impl Session {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
         let c = &mut self.conn;
-        c.set_log(LogOptions { build_logs: opts.print_logs, ..Default::default() });
+        c.set_log(LogOptions { build_logs: opts.print_logs, activities: opts.logger.clone(), ..Default::default() });
         let copts = ClientOptions {
             keep_failed: opts.keep_failed,
             max_jobs: opts.jobs as u64,

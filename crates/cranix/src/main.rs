@@ -1,6 +1,6 @@
 //! `cranix`: command line front end.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -31,6 +31,7 @@ mod eval_cache;
 mod nix_env_cmd;
 mod profile_cmd;
 mod profiles;
+mod progress;
 
 #[cfg(not(feature = "dhat-heap"))]
 #[global_allocator]
@@ -108,6 +109,10 @@ global options:
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
   --show-trace      show the full trace of evaluation errors
+  --log-format raw|tree|internal-json
+                    build output: plain lines (default), a live progress tree
+                    (falls back to raw off a terminal or with NO_COLOR), or
+                    Nix's `@nix` activity messages, e.g. for `nom --json`
   --option NAME VALUE   set a setting; every setting NAME also has the flags
                     --NAME VALUE, --extra-NAME VALUE (lists) or --NAME/--no-NAME
                     (Booleans), e.g. --sandbox, --timeout N, --substituters URLS,
@@ -233,6 +238,7 @@ fn parse_cli() -> Result<Cli, String> {
             }
             "--pure" => cli.pure = true,
             "--show-trace" => cli.show_trace = true,
+            "--log-format" => progress::init(progress::LogFormat::parse(&val("--log-format")?)?),
             "--option" => {
                 let n = val("--option")?;
                 let v = val("--option")?;
@@ -324,9 +330,12 @@ fn main() -> ExitCode {
     let result = child.join();
     cranix_eval::astcache::flush();
     match result {
-        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Ok(())) => {
+            progress::finish(None);
+            ExitCode::SUCCESS
+        }
         Ok(Err(e)) => {
-            eprintln!("{e}");
+            progress::finish(Some(&e));
             ExitCode::FAILURE
         }
         Err(_) => ExitCode::from(101),
@@ -439,7 +448,31 @@ fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
 }
 
 fn build_options(cli: &Cli) -> BuildOptions {
-    cli.settings.build_options()
+    let mut opts = cli.settings.build_options();
+    opts.logger = progress::logger();
+    opts
+}
+
+/// Gives the progress display the derivation graph of `drvs`.
+fn show_graph(store: &Store, drvs: &[StorePath]) {
+    let mut inputs = BTreeMap::new();
+    let mut outputs = BTreeMap::new();
+    let mut todo: Vec<StorePath> = drvs.to_vec();
+    while let Some(d) = todo.pop() {
+        let name = store.dir.print(&d);
+        if inputs.contains_key(&name) {
+            continue;
+        }
+        let Ok(drv) = store.read_derivation(&d) else {
+            inputs.insert(name, Vec::new());
+            continue;
+        };
+        let ins: Vec<StorePath> = drv.input_drvs.keys().cloned().collect();
+        outputs.insert(name.clone(), drv.outputs.values().filter_map(|o| o.path.as_ref()).map(|p| store.dir.print(p)).collect());
+        inputs.insert(name, ins.iter().map(|i| store.dir.print(i)).collect());
+        todo.extend(ins);
+    }
+    progress::set_graph(drvs.iter().map(|d| store.dir.print(d)).collect(), inputs, outputs);
 }
 
 fn cwd() -> String {
@@ -622,6 +655,7 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     opts.print_logs = t.flags.contains("-L") || t.flags.contains("--print-build-logs");
     opts.keep_failed |= t.flags.contains("-K") || t.flags.contains("--keep-failed");
     let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
+    show_graph(&ev.store, &paths);
     let check = t.flags.contains("--check") || t.flags.contains("--rebuild");
     if check && cli.remote.is_some() {
         return Err("build --check rebuilds in a local store; pass --store DIR".into());
@@ -642,6 +676,7 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if check {
         check_reproducible(&ev.store, &paths, &opts)?;
     }
+    progress::close();
     let link_base = t.opts.iter().find(|(k, _)| k == "-o" || k == "--out-link").map(|(_, v)| v.clone()).unwrap_or("result".into());
     let no_link = t.flags.contains("--no-link");
     for (i, (d, out)) in drvs.iter().enumerate() {

@@ -13,6 +13,7 @@ use cranix_core::signing::SignerRef;
 use cranix_core::StorePath;
 
 use crate::binary_cache::{read_signers, BinaryCache};
+use crate::activity::{act, Act};
 use crate::build::{log_message, BuildLogger};
 use crate::select::{Filter, Selector};
 use crate::settings::Settings;
@@ -258,8 +259,17 @@ impl<'a> Uploads<'a> {
         let store = self.store;
         if !self.cache.file_exists(&format!("{}.narinfo", p.hash_part()))? {
             let info = store.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
-            log_message(self.logger.as_ref(), &format!("copying path '{}' to '{}'...", store.dir.print(p), self.cache.shown()));
+            let (path, to) = (store.dir.print(p), self.cache.shown());
+            let copy = Act::start(
+                self.logger.as_ref(),
+                act::COPY_PATH,
+                &format!("copying path '{path}' to '{to}'..."),
+                &[path.as_str().into(), "local".into(), to.as_str().into()],
+                0,
+            );
+            copy.progress(0, info.nar_size, 0, 0);
             self.cache.add_path(&store.dir, &store.real_path(p), &info, &store.query_sigs(p)?, &self.target.keys)?;
+            copy.progress(info.nar_size, info.nar_size, 0, 0);
         }
         for r in store.realisations_of(&BTreeSet::from([p.clone()]))? {
             self.cache.add_realisation(&r, &self.target.keys)?;

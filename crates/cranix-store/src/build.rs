@@ -68,8 +68,25 @@ pub struct BuildOptions {
 pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     fn start(&self, id: u64, drv_path: &str, text: &str);
     fn line(&self, id: u64, line: &str);
+    /// Ends any activity: a build or one begun with `start_activity`.
     fn stop(&self, id: u64);
     fn message(&self, text: &str);
+    /// Starts an activity other than a build (see [`crate::activity`]).
+    /// Loggers that only show text print the text.
+    fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[crate::activity::Field], parent: u64) {
+        let _ = (id, ty, fields, parent);
+        if !text.is_empty() {
+            self.message(text);
+        }
+    }
+    /// A result of a running activity, such as its progress.
+    fn result(&self, id: u64, ty: u64, fields: &[crate::activity::Field]) {
+        let _ = (id, ty, fields);
+    }
+    /// The build `id` failed with `error`, just before it stops.
+    fn build_failed(&self, id: u64, error: &str) {
+        let _ = (id, error);
+    }
 }
 
 /// Sends `text` to `logger`, or to stderr without one.
@@ -92,8 +109,7 @@ pub struct BuildLog {
 
 impl BuildLog {
     pub(crate) fn start(opts: &BuildOptions, drv_path: &str, name: &str, text: &str) -> BuildLog {
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed) as u64;
+        let id = crate::activity::next_id();
         match &opts.logger {
             Some(l) => l.start(id, drv_path, text),
             None => eprintln!("{text}"),
@@ -107,6 +123,13 @@ impl BuildLog {
             Some(l) => l.line(self.id, line),
             None if self.print => eprintln!("{}> {line}", self.name),
             None => {}
+        }
+    }
+
+    /// Reports that the build failed with `error`.
+    pub fn failed(&self, error: &str) {
+        if let Some(l) = &self.logger {
+            l.build_failed(self.id, error);
         }
     }
 
@@ -311,8 +334,12 @@ impl Store {
         drvs: &[StorePath],
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
+        use crate::activity::{act, Act};
+        let _realise = Act::start(opts.logger.as_ref(), act::REALISE, "", &[], 0);
+        let builds = Act::start(opts.logger.as_ref(), act::BUILDS, "", &[], 0);
+        let _copies = Act::start(opts.logger.as_ref(), act::COPY_PATHS, "", &[], 0);
         crate::upload::with_uploads(self, opts, |up| {
-            let out = self.realise_with(drvs, opts, up)?;
+            let out = self.realise_with(drvs, opts, up, &builds)?;
             if let Some(up) = up {
                 let outputs: Vec<StorePath> = out.values().flat_map(|m| m.values()).cloned().collect();
                 up.submit_final(drvs, &outputs);
@@ -326,6 +353,7 @@ impl Store {
         drvs: &[StorePath],
         opts: &BuildOptions,
         up: Option<&Uploads>,
+        builds: &crate::activity::Act,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         // Discover the subgraph of derivations that have missing outputs.
         // Derivations whose outputs can all be substituted are fetched
@@ -405,7 +433,7 @@ impl Store {
             if !self.can_build() && opts.hook.is_none() {
                 return Err(self.cannot_build());
             }
-            self.run_scheduler(&loaded, &needed, opts, &built, up)?;
+            self.run_scheduler(&loaded, &needed, opts, &built, up, builds)?;
         }
 
         let built = built.into_inner().unwrap();
@@ -458,6 +486,7 @@ impl Store {
         opts: &BuildOptions,
         built: &Built,
         up: Option<&Uploads>,
+        builds: &crate::activity::Act,
     ) -> Result<()> {
         struct Sched {
             waiting: HashMap<StorePath, usize>,
@@ -486,6 +515,15 @@ impl Store {
         }
         let total = needed.len();
         let done = AtomicUsize::new(0);
+        let finished = Mutex::new((0u64, 0u64, 0u64));
+        let report = |d: i64, r: i64, f: u64| {
+            let mut c = finished.lock().unwrap();
+            c.0 = (c.0 as i64 + d) as u64;
+            c.1 = (c.1 as i64 + r) as u64;
+            c.2 += f;
+            builds.progress(c.0, total as u64, c.1, c.2);
+        };
+        report(0, 0, 0);
         let state = Mutex::new(s);
         let cv = Condvar::new();
 
@@ -513,7 +551,12 @@ impl Store {
                         return;
                     };
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    report(0, 1, 0);
                     let r = self.build_one(&p, &drvs[&p], drvs, opts, &format!(" ({n}/{total})"), built, up);
+                    match &r {
+                        Ok(()) => report(1, -1, 0),
+                        Err(_) => report(0, -1, 1),
+                    }
                     let mut g = state.lock().unwrap();
                     g.running -= 1;
                     match r {
@@ -595,61 +638,67 @@ impl Store {
         let drv_s = self.dir.print(drv_path);
         let log = BuildLog::start(opts, &drv_s, &drv.name, &format!("building '{drv_s}'{progress}"));
         let _activity = Activity(&log);
-        for (_, p) in &outputs {
-            self.add_temp_root(p)?;
-            fsutil::remove_all(&self.real_path(p))?;
-        }
-
-        let _slot = match &opts.hook {
-            Some(h) if !drv.builder.starts_with("builtin:") => match h.build(self, drv_path, drv, opts, &log)? {
-                HookOutcome::Built => return self.output_paths(drv_path, drv),
-                HookOutcome::Local(slot) => slot,
-            },
-            _ => None,
-        };
-        if !self.can_build() {
-            return Err(self.cannot_build());
-        }
-
-        let inputs = self.input_closure(drv, all)?;
-        let rewrites: BTreeMap<String, String> =
-            outputs.iter().map(|(n, p)| (hash_placeholder(n), self.dir.print(p))).collect();
-
-        if let Some(b) = drv.builder.strip_prefix("builtin:") {
-            match b {
-                "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, &log)?,
-                "buildenv" => crate::buildenv::run(drv, &self.real_path(&outputs[0].1))?,
-                _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
+        let r = (|| -> Result<BTreeMap<String, StorePath>> {
+            for (_, p) in &outputs {
+                self.add_temp_root(p)?;
+                fsutil::remove_all(&self.real_path(p))?;
             }
-        } else {
-            if !platform_compatible(&drv.platform, &opts.system) {
-                return Err(format!(
-                    "a '{}' is required to build '{}', but this machine is a '{}'",
-                    drv.platform,
-                    self.dir.print(drv_path),
-                    opts.system
-                ));
-            }
-            let outs: Vec<&StorePath> = outputs.iter().map(|(_, p)| p).collect();
-            self.run_builder(drv_path, drv, &inputs, &outs, opts, &log, &rewrites)?;
-        }
 
-        let mut candidates = inputs;
-        candidates.extend(outputs.iter().map(|(_, p)| p.clone()));
-
-        let result = if drv.has_unknown_outputs() {
-            self.register_floating(drv_path, drv, &outputs, &candidates)?
-        } else {
-            self.register_input_addressed(drv_path, drv, &outputs, &candidates)?
-        };
-        if opts.ca_derivations && !drv.is_impure() {
-            let h = self.static_output_hash(drv)?;
-            for (name, p) in &result {
-                let id = crate::realisation::DrvOutput { drv_hash: h.clone(), output: name.clone() };
-                self.register_realisation(&crate::realisation::Realisation::new(id, p.clone()))?;
+            let _slot = match &opts.hook {
+                Some(h) if !drv.builder.starts_with("builtin:") => match h.build(self, drv_path, drv, opts, &log)? {
+                    HookOutcome::Built => return self.output_paths(drv_path, drv),
+                    HookOutcome::Local(slot) => slot,
+                },
+                _ => None,
+            };
+            if !self.can_build() {
+                return Err(self.cannot_build());
             }
+
+            let inputs = self.input_closure(drv, all)?;
+            let rewrites: BTreeMap<String, String> =
+                outputs.iter().map(|(n, p)| (hash_placeholder(n), self.dir.print(p))).collect();
+
+            if let Some(b) = drv.builder.strip_prefix("builtin:") {
+                match b {
+                    "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, &log)?,
+                    "buildenv" => crate::buildenv::run(drv, &self.real_path(&outputs[0].1))?,
+                    _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
+                }
+            } else {
+                if !platform_compatible(&drv.platform, &opts.system) {
+                    return Err(format!(
+                        "a '{}' is required to build '{}', but this machine is a '{}'",
+                        drv.platform,
+                        self.dir.print(drv_path),
+                        opts.system
+                    ));
+                }
+                let outs: Vec<&StorePath> = outputs.iter().map(|(_, p)| p).collect();
+                self.run_builder(drv_path, drv, &inputs, &outs, opts, &log, &rewrites)?;
+            }
+
+            let mut candidates = inputs;
+            candidates.extend(outputs.iter().map(|(_, p)| p.clone()));
+
+            let result = if drv.has_unknown_outputs() {
+                self.register_floating(drv_path, drv, &outputs, &candidates)?
+            } else {
+                self.register_input_addressed(drv_path, drv, &outputs, &candidates)?
+            };
+            if opts.ca_derivations && !drv.is_impure() {
+                let h = self.static_output_hash(drv)?;
+                for (name, p) in &result {
+                    let id = crate::realisation::DrvOutput { drv_hash: h.clone(), output: name.clone() };
+                    self.register_realisation(&crate::realisation::Realisation::new(id, p.clone()))?;
+                }
+            }
+            Ok(result)
+        })();
+        if let Err(e) = &r {
+            log.failed(e);
         }
-        Ok(result)
+        r
     }
 
     /// The closure of a derivation's inputs: what a sandboxed builder can

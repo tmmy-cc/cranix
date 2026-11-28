@@ -1,0 +1,26 @@
+0.0 @nix {"action":"start","id":1,"level":0,"parent":0,"text":"","type":102}
+0.0 @nix {"action":"start","id":2,"level":0,"parent":0,"text":"","type":104}
+0.1 @nix {"action":"start","fields":["/nix/store/eeee-libbaz-5","https://cache.example.org"],"id":3,"level":3,"parent":0,"text":"","type":108}
+0.1 @nix {"action":"start","fields":["/nix/store/eeee-libbaz-5","https://cache.example.org","local"],"id":4,"level":3,"parent":3,"text":"copying path '/nix/store/eeee-libbaz-5' from 'https://cache.example.org'...","type":100}
+0.1 @nix {"action":"result","fields":[0,4194304,0,0],"id":4,"type":105}
+1.1 @nix {"action":"result","fields":[2097152,4194304,0,0],"id":4,"type":105}
+1.6 @nix {"action":"result","fields":[4194304,4194304,0,0],"id":4,"type":105}
+1.6 @nix {"action":"stop","id":4}
+1.6 @nix {"action":"stop","id":3}
+1.7 @nix {"action":"start","fields":["/nix/store/bbbb-libfoo-1.0.drv","",1,1],"id":5,"level":3,"parent":0,"text":"building '/nix/store/bbbb-libfoo-1.0.drv' (1/3)","type":105}
+1.7 @nix {"action":"start","fields":["/nix/store/cccc-libbar-0.3.drv","",1,1],"id":6,"level":3,"parent":0,"text":"building '/nix/store/cccc-libbar-0.3.drv' (2/3)","type":105}
+1.8 @nix {"action":"result","fields":["Running phase: configurePhase"],"id":5,"type":101}
+1.9 @nix {"action":"result","fields":["checking for cc... cc"],"id":5,"type":101}
+1.9 @nix {"action":"result","fields":["unpacking sources"],"id":6,"type":101}
+2.5 @nix {"action":"result","fields":["make: building all"],"id":5,"type":101}
+2.6 @nix {"action":"msg","level":3,"msg":"warning: ignoring the client-specified setting 'sandbox'"}
+2.8 @nix {"action":"result","fields":["bar.c:12: error: unknown type 'baz_t'"],"id":6,"type":101}
+3.0 failed 6 builder for '/nix/store/cccc-libbar-0.3.drv' failed with exit code 2
+3.0 @nix {"action":"stop","id":6}
+3.2 @nix {"action":"stop","id":5}
+3.3 @nix {"action":"start","fields":["/nix/store/ffff-libfoo-1.0","local","s3://bucket"],"id":7,"level":3,"parent":0,"text":"copying path '/nix/store/ffff-libfoo-1.0' to 's3://bucket'...","type":100}
+3.3 @nix {"action":"result","fields":[0,1048576,0,0],"id":7,"type":105}
+4.0 @nix {"action":"result","fields":[1048576,1048576,0,0],"id":7,"type":105}
+4.0 @nix {"action":"stop","id":7}
+4.1 @nix {"action":"stop","id":2}
+4.1 @nix {"action":"stop","id":1}

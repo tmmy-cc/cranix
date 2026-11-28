@@ -607,6 +607,24 @@ target/release/cranix --store ~/oxstore build tests/build.nix -j 8 -L
 target/release/cranix build --expr '(import <nixpkgs> {}).hello' -I nixpkgs=/path/to/nixpkgs
 ```
 
+`--log-format` chooses how a build reports. `raw`, the default, prints
+lines. `tree` is opt-in and draws nix-output-monitor's display natively,
+with no other tool: the dependency graph with inputs above what needs them
+(`⏵` running with a spinner, its phase, its time and the last lines of
+its log, `✔` done, `⚠` failed with the tail of its log, `⏸` waiting for
+N inputs, `↓` downloads with size and rate), other transfers, and a
+table of builds, downloads and uploads per host with a `∑` row and the
+time taken. `tree` prints raw lines when stderr is not a
+terminal, when `NO_COLOR` is set, or when the terminal is smaller than 40
+× 8. `internal-json` writes Nix's `@nix` activity messages (`start`,
+`result`, `stop`, `msg`, with Nix's field names and activity types), so
+nix-output-monitor works as a front end. Builds through a daemon report
+the daemon's activities in the same way.
+
+```bash
+target/release/cranix build tests/build.nix --log-format internal-json 2>&1 | nom --json
+```
+
 ```bash
 target/release/cranix copy --to 'file:///tmp/cache?compression=zstd&secret-key=/path/to/key' ./result
 ```
@@ -939,6 +957,13 @@ hashing mode, `unsafeGetAttrPos` (returns
   uploads of the daemon and of remote builds.
   `tests/upload-while-building.sh` reads such a cache with
   `nix path-info` and `nix store verify`.
+* `tests/log-format.sh` builds a two-step graph with `--log-format
+  internal-json` and compares the stream with Nix's for the same graph
+  (`tests/log-format-compare.py`: field names and action sequence), feeds
+  it to `nom` when `nom` is on PATH or named by `NOM`, checks that a
+  daemon forwards the same activities, and that `tree` falls back to raw
+  lines off a terminal. The tree itself is tested by rendering a recorded
+  stream at a fixed size against `crates/cranix/tests/progress/frames.golden`.
 * `tests/nix-db.sh` shares a scratch Nix store and its database between
   cranix and Nix: paths each adds or builds are valid in the other,
   `nix-store --verify --check-contents` passes after cranix builds, either

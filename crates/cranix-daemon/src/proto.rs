@@ -508,11 +508,23 @@ pub fn read_error(r: &mut (impl Read + ?Sized), version: u64) -> io::Result<Stri
     }
 }
 
-/// Typed activity fields: 0 is an integer, 1 a string.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Field {
-    Int(u64),
-    Str(String),
+pub use cranix_store::activity::Field;
+
+pub fn write_fields(w: &mut (impl Write + ?Sized), fields: &[Field]) -> io::Result<()> {
+    w.write_u64(fields.len() as u64)?;
+    for f in fields {
+        match f {
+            Field::Int(n) => {
+                w.write_u64(0)?;
+                w.write_u64(*n)?;
+            }
+            Field::Str(s) => {
+                w.write_u64(1)?;
+                w.write_str(s)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn read_fields(r: &mut (impl Read + ?Sized)) -> io::Result<Vec<Field>> {

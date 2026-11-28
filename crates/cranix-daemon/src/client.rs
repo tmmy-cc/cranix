@@ -119,6 +119,9 @@ pub struct LogOptions {
     /// Takes build output and messages in place of stderr, e.g. to pass a
     /// remote build's log on to the local build's log.
     pub sink: Option<LogSink>,
+    /// Takes the daemon's activities, results and messages as they come,
+    /// in place of everything above.
+    pub activities: Option<std::sync::Arc<dyn cranix_store::build::BuildLogger>>,
 }
 
 pub struct Connection {
@@ -624,6 +627,9 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
             None => eprintln!("{}{s}", log.prefix),
         }
     };
+    if let Some(l) = &log.activities {
+        return forward_stderr(r, version, l.as_ref());
+    }
     loop {
         match r.read_u64().map_err(&e)? {
             proto::STDERR_LAST => return Ok(()),
@@ -651,6 +657,55 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                     if let Some(Field::Str(s)) = fields.first() {
                         print(s);
                     }
+                }
+            }
+            proto::STDERR_READ | proto::STDERR_WRITE => {
+                return Err("the daemon asked for an unsupported legacy data transfer".into());
+            }
+            m => return Err(format!("unexpected message {m:#x} from the daemon")),
+        }
+    }
+}
+
+/// [`process_stderr`] passing everything to `l`.
+fn forward_stderr(r: &mut (impl Read + ?Sized), version: u64, l: &dyn cranix_store::build::BuildLogger) -> Result<()> {
+    let e = ioe("reading from the daemon");
+    // Activities above the info level (queries, downloads of metadata)
+    // are left out with their results, as Nix does by default.
+    let mut hidden = std::collections::HashSet::new();
+    loop {
+        match r.read_u64().map_err(&e)? {
+            proto::STDERR_LAST => return Ok(()),
+            proto::STDERR_NEXT => {
+                let s = r.read_string().map_err(&e)?;
+                l.message(s.strip_suffix('\n').unwrap_or(&s));
+            }
+            proto::STDERR_ERROR => return Err(proto::read_error(r, version).map_err(&e)?),
+            proto::STDERR_START_ACTIVITY => {
+                let id = r.read_u64().map_err(&e)?;
+                let level = r.read_u64().map_err(&e)?;
+                let ty = r.read_u64().map_err(&e)?;
+                let text = r.read_string().map_err(&e)?;
+                let fields = proto::read_fields(r).map_err(&e)?;
+                let parent = r.read_u64().map_err(&e)?;
+                if level > cranix_store::activity::lvl::INFO || hidden.contains(&parent) {
+                    hidden.insert(id);
+                } else {
+                    l.start_activity(id, ty, &text, &fields, parent);
+                }
+            }
+            proto::STDERR_STOP_ACTIVITY => {
+                let id = r.read_u64().map_err(&e)?;
+                if !hidden.remove(&id) {
+                    l.stop(id);
+                }
+            }
+            proto::STDERR_RESULT => {
+                let id = r.read_u64().map_err(&e)?;
+                let ty = r.read_u64().map_err(&e)?;
+                let fields = proto::read_fields(r).map_err(&e)?;
+                if !hidden.contains(&id) {
+                    l.result(id, ty, &fields);
                 }
             }
             proto::STDERR_READ | proto::STDERR_WRITE => {
