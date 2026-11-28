@@ -217,6 +217,15 @@ impl Store {
         }
     }
 
+    /// Undoes [`Store::add_temp_root`] for `paths`, or for every path
+    /// when `None`, once nothing in this process works on them.
+    pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
+        match &self.nix {
+            Some(db) => db.release_temp_roots(paths),
+            None => Ok(()),
+        }
+    }
+
     pub fn query_info(&self, p: &StorePath) -> Result<Option<PathInfo>> {
         if let Some(db) = &self.nix {
             return Ok(db.query(p)?.map(|r| r.info));

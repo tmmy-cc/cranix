@@ -505,6 +505,35 @@ impl NixDb {
         Ok(())
     }
 
+    /// Stops rooting `paths`, or every path when `None`. The file is
+    /// rewritten in place while holding `gc.lock` shared, so no collector
+    /// reads it half written; while one runs, nothing is dropped.
+    pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let mut guard = self.temp_roots.lock().unwrap();
+        let Some((f, done)) = guard.as_mut() else { return Ok(()) };
+        let before = done.len();
+        match paths {
+            Some(ps) => done.retain(|p| !ps.contains(p)),
+            None => done.clear(),
+        }
+        if done.len() == before {
+            return Ok(());
+        }
+        let gc_lock = Self::open_lock_file(&self.state.join("gc.lock"))?;
+        if flock(&gc_lock, libc::LOCK_SH | libc::LOCK_NB).is_err() {
+            return Ok(());
+        }
+        let text: String = done.iter().map(|p| format!("{}\0", self.dir.print(p))).collect();
+        let err = |e: std::io::Error| format!("rewriting temporary roots: {e}");
+        f.seek(SeekFrom::Start(0)).map_err(err)?;
+        f.write_all(text.as_bytes()).map_err(err)?;
+        f.set_len(text.len() as u64).map_err(err)?;
+        // Later roots are appended after the rewritten ones.
+        f.seek(SeekFrom::End(0)).map_err(err)?;
+        Ok(())
+    }
+
     /// The temporary roots of other live processes. Files of processes
     /// that died are removed, as Nix's `findTempRoots`. This process's own
     /// roots do not count: cranix guards its own work with the store lock
@@ -780,6 +809,32 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         assert!(dead.contains(&temp));
         assert!(!other.exists());
         assert!(store.is_valid(&kept));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn released_temp_roots_leave_the_file() {
+        let (tmp, store) = nix_store("release");
+        let none = BTreeSet::new();
+        let a = store.add_text("a", b"a", &none).unwrap();
+        let b = store.add_text("b", b"b", &none).unwrap();
+        let file = tmp.join("var/nix/temproots").join(std::process::id().to_string());
+        let read = || fs::read_to_string(&file).unwrap();
+        assert!(read().contains(a.base_name()) && read().contains(b.base_name()));
+        store.release_temp_roots(Some(&[a.clone()].into())).unwrap();
+        assert_eq!(read(), format!("{}\0", store.dir.print(&b)));
+        // Rooting again appends after the kept roots.
+        store.add_temp_root(&a).unwrap();
+        assert_eq!(read(), format!("{}\0{}\0", store.dir.print(&b), store.dir.print(&a)));
+        // Nothing is dropped while a collector holds the GC lock.
+        let gc = NixDb::open_lock_file(&tmp.join("var/nix/gc.lock")).unwrap();
+        flock(&gc, libc::LOCK_EX).unwrap();
+        store.release_temp_roots(None).unwrap();
+        assert!(read().contains(b.base_name()));
+        drop(gc);
+        store.add_temp_root(&a).unwrap();
+        store.release_temp_roots(None).unwrap();
+        assert_eq!(read(), "");
         let _ = fs::remove_dir_all(&tmp);
     }
 }
