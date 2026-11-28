@@ -124,7 +124,8 @@ Nix's single-process, single-machine shape:
   implements the parts of the builder environment that nixpkgs relies on
   (`passAsFile`, structured attributes as JSON, `impureEnvVars`),
   reference scanning, content-addressed and impure derivations, the build
-  sandbox and remote builders. A daemon speaks Nix's worker protocol, so
+  sandbox and remote builders (tested against a real builder over
+  `ssh-ng://` and `ssh://`). A daemon speaks Nix's worker protocol, so
   Nix clients can use a cranix store and cranix can use a Nix daemon. The
   daemon substitutes from its binary caches with signature checks, builds
   under its own sandbox settings, and records and serves realisations, so
