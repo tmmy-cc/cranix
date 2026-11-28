@@ -165,3 +165,46 @@ fn file_names_are_checked_before_sending() {
     }
     assert!(server.log().is_empty(), "{:?}", server.log());
 }
+
+#[test]
+fn oci_manifests_get_cosign_signatures() {
+    use cranix_core::hash::{base64_decode, Hash};
+    use cranix_store::registry::{cosign_payload, cosign_tag, COSIGN_ANNOTATION, COSIGN_SIGNATURE_TYPE};
+
+    let root = scratch("cosign");
+    let server = RegistryServer::start(None, None);
+    let key = SecretKey::from_seed("img-1", &[8; 32]);
+    let key_file = root.join("sk");
+    std::fs::write(&key_file, key.to_string()).unwrap();
+    let mut s = cranix_store::settings::Settings::default();
+    s.secret_key_files = vec![key_file.display().to_string()];
+    let url = format!("github://o/r?registry=http://{}&sign-manifests=true", server.addr);
+    let cache = cranix_store::substitute::open_cache(&url, &s).unwrap();
+    let src = Store::open_chroot(&root.join("src")).unwrap();
+    let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
+    cache.init_for_writing(&src.dir).unwrap();
+    upload(&cache, &src, &a, &key).unwrap();
+
+    let st = server.state.lock().unwrap();
+    let files: Vec<(&String, &Vec<u8>)> = st.manifests.iter().filter(|(k, _)| !k.contains(".sig")).collect();
+    assert!(files.len() >= 2, "{:?}", st.manifests.keys().collect::<Vec<_>>());
+    for (name, body) in files {
+        let repo = name.split_once(':').unwrap().0;
+        let digest = format!("sha256:{}", Hash::sha256(body).to_base16());
+        let sig = st.manifests.get(&format!("{repo}:{}", cosign_tag(&digest))).unwrap_or_else(|| panic!("no signature for {name}"));
+        let m: serde_json::Value = serde_json::from_slice(sig).unwrap();
+        let layer = &m["layers"][0];
+        assert_eq!(layer["mediaType"], COSIGN_SIGNATURE_TYPE);
+        let payload = st.blobs.get(&format!("{repo}@{}", layer["digest"].as_str().unwrap())).unwrap();
+        assert_eq!(payload, &cosign_payload(&format!("{}/{repo}", server.addr), &digest));
+        let b64 = layer["annotations"][COSIGN_ANNOTATION].as_str().unwrap();
+        assert!(base64_decode(b64).is_some());
+        assert!(key.to_public().verify(payload, &format!("img-1:{b64}")), "{name}");
+    }
+    drop(st);
+
+    // Only OCI registries carry such signatures.
+    let err = cranix_store::substitute::open_cache(&format!("gitlab://{}/g/p?sign-manifests=true", server.addr), &s).unwrap_err();
+    assert!(err.contains("OCI"), "{err}");
+    remove(&root);
+}
