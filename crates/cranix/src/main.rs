@@ -18,6 +18,7 @@ use cranix_store::Store;
 
 mod cache_serve;
 mod completion;
+mod man;
 mod copy_cmd;
 mod provenance_cmd;
 mod sbom_cmd;
@@ -75,6 +76,7 @@ commands:
                                                  check an SBOM; exits 2 on findings, 3 on an old database
   key generate-secret --key-name NAME | key convert-secret-to-public < KEY
   completion bash|zsh|fish                       print a shell completion script
+  man [--out DIR]                                write the manual pages (default: ./man)
   config show [--show-secrets] [NAME]            print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
   nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | -q [-a] [-P] [--out-path]
@@ -342,6 +344,7 @@ fn run() -> Result<(), String> {
         "cache" => cache_serve::cmd_cache(&cli.settings, &args),
         "key" => cmd_key(&args),
         "completion" => completion::cmd_completion(&args),
+        "man" => man::cmd_man(&args),
         "config" => cmd_config(&cli, &args),
         "daemon" => {
             if cli.remote.is_some() {

@@ -171,12 +171,12 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             c!(
                 "path",
-                &[o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]), o!(&["--base16"], &[]), o!(&["--base32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
+                &[o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]), o!(&["--base16"], &[]), o!(&["--base32", "--nix32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
                 Some(File),
             ),
             c!(
                 "file",
-                &[o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]), o!(&["--base16"], &[]), o!(&["--base32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
+                &[o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]), o!(&["--base16"], &[]), o!(&["--base32", "--nix32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
                 Some(File),
             ),
             c!("convert", &[o!(&["--to"], &[OneOf(&["base16", "nix32", "base64", "sri"])])], Some(Any)),
@@ -276,6 +276,7 @@ pub const COMMANDS: &[Cmd] = &[
     group!("config", &[c!("show", &[o!(&["--show-secrets"], &[])], Some(Setting))]),
     c!("daemon", &[o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["--force-trusted"], &[]), o!(&["--force-untrusted"], &[])], None),
     c!("completion", &[], Some(OneOf(&["bash", "zsh", "fish"]))),
+    c!("man", &[o!(&["-o", "--out"], &[File])], None),
 ];
 
 /// `cranix completion SHELL`.
@@ -814,7 +815,7 @@ mod tests {
         }
         // Options handled by the parser but not spelled out in the usage.
         let unlisted = [
-            "completion", "info", "--base64", "--command", "--cores", "--raw", "--rebuild", "--print-build-logs", "--keep-failed", "--max-jobs", "--out-link", "--attr",
+            "completion", "info", "--nix32", "--out", "man", "--base64", "--command", "--cores", "--raw", "--rebuild", "--print-build-logs", "--keep-failed", "--max-jobs", "--out-link", "--attr",
             "--recursive", "--key-file", "--no-check-sigs", "--output", "--no-fetch-deps", "--db", "--no-nvd", "--nvd-years",
             "--ecosystems", "--all-systems", "--legacy", "--no-build", "--flake", "--template", "--write",
         ];
