@@ -393,6 +393,37 @@ Nix's patch levels and distribution patches are invisible: a package
 patched against a CVE still matches until a VEX statement says `fixed`.
 NVD ranges written for another versioning scheme compare loosely.
 
+**Hardware and remote signing.** Every place that signs (`store sign`,
+`copy --to`, upload while building, `cache serve --sign`, `provenance`,
+realisations and OCI manifests) takes a key file, a PKCS#11 key whose
+secret stays on a token, or a remote signer.
+
+```sh
+cranix --pkcs11-module /path/to/opensc-pkcs11.so key generate-secret --pkcs11 'pkcs11:token=cranix;object=cache-key?x-key-name=cache-1'
+cranix --secret-key-files 'pkcs11:token=cranix;object=cache-key?x-key-name=cache-1' --pkcs11-pin-file ./pin copy --to s3://bucket .#app
+cranix --signer 'ssh://signer.example?key=cache-1' build --upload-to s3://bucket .#app
+```
+
+* `secret-key-files`, a cache's `secret-key` and `store sign --key` take
+  RFC 7512 PKCS#11 URIs, opened with `pkcs11-module` and the PIN from
+  `pkcs11-pin-file` or a prompt. Tokens need PKCS#11 3.0 Ed25519 (Nitrokey 3,
+  YubiKey 5.7+, SoftHSM 2.6+); others are refused. `key generate-secret
+  --pkcs11` makes a non-extractable key on the token and `key
+  convert-secret-to-public` reads its public half.
+* `cranix signer serve` runs on the host with the key, over SSH
+  (`--stdio`) or a Unix socket, and answers batched fingerprint requests.
+  It signs a path only when it hashed the path's NAR from
+  `signer-verify-from` itself or the path's provenance is signed by one of
+  `signer-trusted-builders`, at most `signer-rate-limit` signatures a
+  minute, and appends every decision to `signer-audit-log`. Build machines
+  name it with `signer = ssh://…` or `unix://…` and hold no key.
+* `github://` caches with `sign-manifests=true` push a cosign signature for
+  each manifest, which `cosign verify --key` checks with the key from
+  `key convert-public-to-pem`.
+* [docs/signing.md](docs/signing.md) describes key references, the signer
+  and its policy, and [docs/nitrokey.md](docs/nitrokey.md) a manual check
+  with a Nitrokey 3.
+
 **Build provenance.** `cranix provenance INSTALLABLE` (or a file, `--expr`,
 `-A`) builds the installable and writes, for each output, an in-toto
 Statement v1 with a SLSA Provenance v1 predicate, one per line (JSON Lines):
@@ -877,7 +908,21 @@ hashing mode, `unsafeGetAttrPos` (returns
   `cranix-store`), reads it back with `copy --from`, and with `nix path-info`,
   `nix store verify` and `nix copy` through `cache serve`. The same fake
   registry, which checks read and write tokens and the services' naming
-  rules, backs the `registry_cache` integration test.
+  rules, backs the `registry_cache` integration test. Both push a manifest
+  with `sign-manifests=true`; the script checks its signature with real
+  `cosign verify` and the test against the manifest digest.
+* `tests/pkcs11.sh` generates an Ed25519 key in SoftHSM2 (from nixpkgs)
+  and signs through its PKCS#11 URI with `copy --to`, `store sign --key`
+  and `cache serve --sign`; `nix store verify` accepts each signature. It
+  also tries a wrong PIN and greps every log and cache for the PIN.
+* `tests/remote-signer.sh` builds on a store with no key and signs on two
+  signers, one on a Unix socket holding a SoftHSM2 key and one over SSH
+  (a stand-in `ssh` that runs the command locally) holding a key file,
+  uploads to a `file://` cache, and has real Nix verify and substitute
+  both closures. It checks that paths whose NAR the signer cannot see are
+  refused, batching, the rate limit across `--stdio` processes,
+  `signer-allow`, the audit log, and that neither the PIN nor the key
+  file's secret appears in any output, log or cache file.
 * `tests/s3-cache.sh` starts MinIO (from nixpkgs) with the example keys of
   the AWS documentation, copies a closure to an `s3://` bucket in it, one
   NAR as a multipart upload, reads it back with `copy --from` and with
