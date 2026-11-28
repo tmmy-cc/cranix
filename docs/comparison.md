@@ -156,6 +156,12 @@ Nix's single-process, single-machine shape:
 * `upload-to` uploads each output while later builds run, closure by
   closure, so the cache stays complete even when a build stops half way;
   Nix uploads after the build with `nix copy` or a `post-build-hook`.
+* `--log-format tree` is a built-in progress display in the manner of
+  nix-output-monitor: builds along the derivation graph with timers and
+  log tails, transfers with rates, and a summary. `--log-format
+  internal-json` writes the activity stream of Nix, which `nom --json`
+  reads; substitutions and uploads report as `copyPath` activities, and a
+  daemon forwards its activities to the client.
 * `copy` and uploads take filters by path type, download host, name and
   class (`system`, `test`), spreading name matches to everything built
   from them, so a shared cache can hold the generic builds of a system
