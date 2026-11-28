@@ -446,8 +446,13 @@ impl Show<'_> {
         }
     }
 
-    fn attrs(&self, v: &Value) -> R<Rc<cranix_eval::value::Attrs>> {
-        self.ev.force_attrs(v)
+    /// The attributes of the output at `path`, failing as Nix's evaluation
+    /// cache cursors do for other values.
+    fn attrs(&self, v: &Value, path: &[String]) -> R<Rc<cranix_eval::value::Attrs>> {
+        match self.ev.force(v)? {
+            Value::Attrs(a) => Ok(a),
+            _ => err(format!("'{}' is not an attribute set", path.join("."))),
+        }
     }
 
     fn is_drv(&self, v: &Value) -> R<bool> {
@@ -457,11 +462,15 @@ impl Show<'_> {
         }
     }
 
-    fn get_str(&self, v: &Value, k: &str) -> R<String> {
-        let a = self.attrs(v)?;
+    fn get_str(&self, v: &Value, path: &[String], k: &str) -> R<String> {
+        let a = self.attrs(v, path)?;
         match a.get_str(k) {
             Some(x) => self.ev.force_plain_str(x),
-            None => err(format!("attribute '{k}' missing")),
+            None => {
+                let mut p = path.to_vec();
+                p.push(k.to_string());
+                err(format!("attribute '{}' does not exist", p.join(".")))
+            }
         }
     }
 
@@ -471,7 +480,7 @@ impl Show<'_> {
             let deep = matches!(p0, "apps" | "checks" | "devShells" | "legacyPackages" | "packages") && (path.len() == 1 || path.len() == 2);
             let shallow = path.len() == 1 && matches!(p0, "formatter" | "nixosConfigurations" | "nixosModules" | "overlays");
             if deep || shallow {
-                for (k, x) in self.attrs(v)?.iter() {
+                for (k, x) in self.attrs(v, path)?.iter() {
                     let mut p2 = path.to_vec();
                     p2.push(k.as_str().to_string());
                     if self.has_content(x, &p2) {
@@ -486,9 +495,9 @@ impl Show<'_> {
     }
 
     fn show_drv(&mut self, v: &Value, path: &[String], header: &str, j: &mut serde_json::Map<String, serde_json::Value>) -> R<()> {
-        let name = self.get_str(v, "name")?;
+        let name = self.get_str(v, path, "name")?;
         if self.json {
-            let a = self.attrs(v)?;
+            let a = self.attrs(v, path)?;
             let mut desc = None;
             if let Some(m) = a.get_str("meta") {
                 if let Value::Attrs(m) = self.ev.force(m)? {
@@ -518,7 +527,7 @@ impl Show<'_> {
 
     fn recurse(&mut self, v: &Value, path: &[String], header: &str, next: &str, j: &mut serde_json::Map<String, serde_json::Value>) -> R<()> {
         self.line(header.to_string());
-        let a = self.attrs(v)?;
+        let a = self.attrs(v, path)?;
         let kids: Vec<(String, Value)> = a
             .iter()
             .filter(|(k, x)| {
@@ -596,7 +605,7 @@ impl Show<'_> {
                 Ok(())
             }
         } else if (len == 2 && p0 == "defaultApp") || (len == 3 && p0 == "apps") {
-            let a = self.attrs(v)?;
+            let a = self.attrs(v, path)?;
             let is_app = match a.get_str("type") {
                 Some(t) => self.ev.force_plain_str(t)? == "app",
                 None => false,
@@ -611,7 +620,7 @@ impl Show<'_> {
             }
             Ok(())
         } else if (len == 1 && p0 == "defaultTemplate") || (len == 2 && p0 == "templates") {
-            let d = self.get_str(v, "description")?;
+            let d = self.get_str(v, path, "description")?;
             if self.json {
                 j.insert("type".into(), "template".into());
                 j.insert("description".into(), d.into());
@@ -880,7 +889,7 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         Ok(())
     })();
-    r.map_err(|e| e.to_string())
+    r.map_err(|e| crate::render_error(&ev, cli, &e))
 }
 
 /// `cranix eval INSTALLABLE`.
