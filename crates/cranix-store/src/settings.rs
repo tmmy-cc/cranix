@@ -598,7 +598,19 @@ impl Settings {
     /// the order the module documentation lists.
     pub fn load() -> Result<Settings> {
         let texts: Vec<String> = ["CRANIX_CONFIG", "NIX_CONFIG"].iter().filter_map(|v| std::env::var(v).ok()).collect();
-        Settings::load_from(&config_files(), &texts)
+        let files = config_files();
+        let s = Settings::load_from(&files, &texts)?;
+        if s.secret_key_files.iter().any(|k| crate::signer::is_pkcs11(k)) {
+            let nix_files: Vec<PathBuf> = files.into_iter().filter(|f| *f != config_file()).collect();
+            for place in pkcs11_in_nix_config(&nix_files, std::env::var("NIX_CONFIG").ok().as_deref()) {
+                eprintln!(
+                    "warning: {place} sets a PKCS#11 URI in secret-key-files, which Nix reads as a file name; \
+                     move it to {} or CRANIX_CONFIG",
+                    config_file().display()
+                );
+            }
+        }
+        Ok(s)
     }
 
     /// The filter of `upload-types` and the `upload-exclude-*` settings.
@@ -618,6 +630,27 @@ impl Settings {
         b.upload = crate::upload::UploadTarget::from_settings(self);
         b
     }
+}
+
+/// The Nix configuration sources among `files` and `nix_config` (the text
+/// of `NIX_CONFIG`) that put a PKCS#11 URI into `secret-key-files`. Nix
+/// reads them too and would fail to open the URI as a key file.
+pub fn pkcs11_in_nix_config(files: &[PathBuf], nix_config: Option<&str>) -> Vec<String> {
+    let has = |s: &Settings| s.secret_key_files.iter().any(|k| crate::signer::is_pkcs11(k));
+    let mut out = Vec::new();
+    for f in files {
+        let mut s = Settings::default();
+        if s.apply_file(f).is_ok() && has(&s) {
+            out.push(format!("'{}'", f.display()));
+        }
+    }
+    if let Some(t) = nix_config {
+        let mut s = Settings::default();
+        if s.apply_text(t, Path::new("/")).is_ok() && has(&s) {
+            out.push("NIX_CONFIG".into());
+        }
+    }
+    out
 }
 
 /// `$NIX_CONF_DIR`, by default `/etc/nix`.
@@ -670,6 +703,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn finds_pkcs11_uris_in_files_nix_reads() {
+        let dir = scratch("pkcs11");
+        fs::write(dir.join("nix.conf"), "secret-key-files = /k pkcs11:token=t;object=k\n").unwrap();
+        fs::write(dir.join("plain.conf"), "secret-key-files = /k\n").unwrap();
+        let found = pkcs11_in_nix_config(&[dir.join("nix.conf"), dir.join("plain.conf"), dir.join("missing.conf")], None);
+        assert_eq!(found, [format!("'{}'", dir.join("nix.conf").display())]);
+        assert_eq!(pkcs11_in_nix_config(&[], Some("extra-secret-key-files = pkcs11:object=k")), ["NIX_CONFIG"]);
+        assert!(pkcs11_in_nix_config(&[], Some("secret-key-files = /k")).is_empty());
     }
 
     #[test]
