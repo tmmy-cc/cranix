@@ -34,7 +34,7 @@ pub enum Tree {
     Store(StorePath),
 }
 
-const SCHEMES: &[&str] = &["file", "git", "github", "gitlab", "indirect", "path", "sourcehut", "tarball"];
+const SCHEMES: &[&str] = &["file", "git", "github", "gitlab", "hg", "indirect", "path", "sourcehut", "tarball"];
 
 fn allowed_attrs(ty: &str) -> &'static [&'static str] {
     match ty {
@@ -45,6 +45,7 @@ fn allowed_attrs(ty: &str) -> &'static [&'static str] {
             "name", "dirtyRev", "dirtyShortRev", "verifyCommit", "keytype", "publicKey", "publicKeys",
         ],
         "github" | "gitlab" | "sourcehut" => &["type", "owner", "repo", "ref", "rev", "narHash", "lastModified", "host", "treeHash"],
+        "hg" => &["type", "url", "ref", "rev", "revCount", "narHash", "name"],
         "indirect" => &["type", "id", "ref", "rev", "narHash"],
         _ => &[],
     }
@@ -88,6 +89,7 @@ impl Input {
         }
         match u.scheme.as_str() {
             "git" | "git+http" | "git+https" | "git+ssh" | "git+file" => return git_from_url(u),
+            "hg+http" | "hg+https" | "hg+ssh" | "hg+file" => return hg_from_url(u),
             "github" | "gitlab" | "sourcehut" => return crate::github::from_url(u),
             "flake" => return indirect_from_url(u),
             "path" => return path_from_url(u),
@@ -131,6 +133,14 @@ impl Input {
                 for k in ["shallow", "submodules", "allRefs", "exportIgnore"] {
                     get_bool(&input.attrs, k)?;
                 }
+            }
+            "hg" => {
+                if let Some(r) = input.get_ref()? {
+                    if !url::ref_regex().is_match(&r) {
+                        return Err(format!("invalid Mercurial branch/tag name '{r}'"));
+                    }
+                }
+                parse_url(&req_str(&input.attrs, "url")?)?;
             }
             "github" | "gitlab" | "sourcehut" => {
                 req_str(&input.attrs, "owner")?;
@@ -208,7 +218,7 @@ impl Input {
     pub fn is_locked(&self) -> bool {
         match self.ty().as_str() {
             "file" | "tarball" | "path" => matches!(self.get_nar_hash(), Ok(Some(_))),
-            "git" | "github" | "gitlab" | "sourcehut" => matches!(self.get_rev(), Ok(Some(_))),
+            "git" | "hg" | "github" | "gitlab" | "sourcehut" => matches!(self.get_rev(), Ok(Some(_))),
             _ => false,
         }
     }
@@ -250,6 +260,17 @@ impl Input {
                     if get_bool(a, k)?.unwrap_or(false) {
                         u.query.insert(k.into(), "1".into());
                     }
+                }
+                Ok(u)
+            }
+            "hg" => {
+                let mut u = parse_url(&req_str(a, "url")?)?;
+                u.scheme = format!("hg+{}", u.scheme);
+                if let Some(r) = self.get_rev()? {
+                    u.query.insert("rev".into(), r);
+                }
+                if let Some(r) = self.get_ref()? {
+                    u.query.insert("ref".into(), r);
                 }
                 Ok(u)
             }
@@ -360,6 +381,7 @@ impl Input {
         match self.ty().as_str() {
             "path" => get_str(&self.attrs, "path").ok().flatten(),
             "git" => crate::git::local_path(self),
+            "hg" => crate::hg::local_path(self),
             _ => None,
         }
     }
@@ -372,6 +394,7 @@ impl Input {
                 std::fs::write(&p, contents).map_err(|e| format!("writing '{p}': {e}"))
             }
             "git" => crate::git::put_file(self, rel, contents),
+            "hg" => crate::hg::put_file(self, rel, contents),
             _ => Err(format!("input '{}' does not support modifying file '{rel}'", self.to_string())),
         }
     }
@@ -417,6 +440,7 @@ impl Input {
             }
             "tarball" => fetch_tarball_input(store, self),
             "git" => crate::git::fetch(store, self),
+            "hg" => crate::hg::fetch(store, self),
             "github" | "gitlab" | "sourcehut" => crate::github::fetch(store, self),
             "indirect" => Err(format!("indirect input '{}' cannot be fetched directly", self.to_string())),
             _ => Err(format!("cannot fetch unsupported input '{}'", attrs::to_json_string(&self.attrs))),
@@ -571,6 +595,23 @@ fn git_from_url(u: &ParsedUrl) -> Result<Input> {
             _ => {
                 u2.query.insert(k.clone(), v.clone());
             }
+        }
+    }
+    a.insert("url".into(), Attr::Str(u2.to_url_string()));
+    Input::from_attrs(a)
+}
+
+fn hg_from_url(u: &ParsedUrl) -> Result<Input> {
+    let mut u2 = u.clone();
+    u2.scheme = u.scheme.trim_start_matches("hg+").to_string();
+    u2.query.clear();
+    let mut a = Attrs::new();
+    a.insert("type".into(), "hg".into());
+    for (k, v) in &u.query {
+        if k == "rev" || k == "ref" {
+            a.insert(k.clone(), Attr::Str(v.clone()));
+        } else {
+            u2.query.insert(k.clone(), v.clone());
         }
     }
     a.insert("url".into(), Attr::Str(u2.to_url_string()));

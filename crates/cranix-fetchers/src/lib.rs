@@ -11,6 +11,7 @@ pub mod cache;
 pub mod download;
 pub mod git;
 mod github;
+pub mod hg;
 pub mod input;
 pub mod registry;
 pub mod settings;
