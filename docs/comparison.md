@@ -38,7 +38,7 @@ benchmark section says otherwise.
 | Builder                | goal/worker state machine, sandbox | same, sandbox             | separate build service (OCI / bubblewrap) | thread-pool scheduler, sandbox (macOS `sandbox-exec`, Linux namespaces), remote builders |
 | Substituters / caches  | yes, signed                 | yes                          | yes (serves and consumes NAR/narinfo)  | yes, signed                             |
 | Signing keys           | files                       | files                        | files                                  | files, PKCS#11 tokens, remote signer over SSH or a socket |
-| Profiles               | `nix-env`, `nix profile`    | same as Nix                  | no                                     | `nix-env`, `profile`; profiles shared with Nix |
+| Profiles               | `nix-env`, `nix profile`    | same as Nix                  | no                                     | `nix-env`, `profile`; profiles shared with Nix, Nix's default profile and `~/.nix-defexpr` |
 | Flakes                 | experimental                | experimental                 | no                                     | yes, lock files compatible with Nix     |
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
 | Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |

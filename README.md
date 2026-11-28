@@ -641,9 +641,10 @@ filters of `copy`),
 caches (uploads with `PUT`; filters, `--dry-run` and `--to-nars`), `cache serve`, and
 `key generate-secret|convert-secret-to-public`, `config show [NAME]`, and
 `daemon` (`--stdio`, `--socket`, `--force-trusted`, `--force-untrusted`),
-`nix-env` (`-i`, `-e`, `-u`, `-q`, `--set-flag`, `--rollback`,
+`nix-env` (`-i`, `-e`, `-u`, `--set`, `-q` with `-a`, `-s`, `-P`,
+`--out-path`, `--json` and `--meta`, `--set-flag`, `--rollback`,
 `--switch-generation`, `--list-generations`, `--delete-generations`),
-`profile install|remove|upgrade|list|rollback|history|wipe-history`,
+`profile install|remove|upgrade|list|rollback|history|diff-closures|wipe-history`,
 `completion bash|zsh|fish` and `man [--out DIR]`.
 Global options: `--store`, `-I`, `--arg`, `--argstr`, `--pure`,
 `--show-trace`, `--option NAME VALUE` and the flags of every setting, such
@@ -682,17 +683,30 @@ target/release/cranix flake lock && target/release/cranix flake metadata
 Profiles have Nix's layout: the profile is a symlink to `profile-N-link`
 (relative, in the same directory), and each generation link points at a
 user environment in the store and is registered as an indirect GC root.
-`nix-env` keeps the packages in the environment's `manifest.nix`, the
+`nix-env` keeps the packages in the environment's `manifest.nix`, written
+with Nix's bytes so that both build the same user environment (with
+`drvPath` only under `env-keep-derivations`), the
 `profile` commands in a version 3 `manifest.json` (versions 1 and 2 and
 `nix-env` profiles are read as well), so Nix and cranix can take turns on
 the same profile. Environments are built by the `builtin:buildenv` builder
 from a derivation, with Nix's priorities, collision errors and
-`propagated-user-env-packages`. `-p PROFILE` and `--profile PATH` name the
-profile; the default is `profiles/profile` in the store's state directory.
-`profile install` takes flake installables (their source is recorded for
-`profile upgrade`), store paths and `-f FILE ATTR` or `--expr E ATTR`;
-`nix-env -i` takes names, attribute paths with `-A`, and store paths, from
-the expression given with `-f` (default `<nixpkgs>`).
+`propagated-user-env-packages`; for the `profile` commands, `manifest.json`
+is then added and the result stored as the content-addressed path
+`profile`, as Nix does, so a Nix daemon builds them as well. `-p PROFILE`
+and `--profile PATH` name the profile. The default is Nix 2.24's: the
+target of `~/.nix-profile` (`$XDG_STATE_HOME/nix/profile` with
+`use-xdg-base-directories`), which is first linked to
+`$XDG_STATE_HOME/nix/profiles/profile` when missing, so an existing link
+to `/nix/var/nix/profiles/per-user/$USER/profile` is kept; `nix-env`
+takes `NIX_PROFILE` first. `nix-env --set` makes one package the whole
+generation. `profile install` takes flake installables (their source is
+recorded for `profile upgrade`), store paths and `-f FILE ATTR` or
+`--expr E ATTR`; `nix-env -i` takes names, attribute paths with `-A`, and
+store paths, from the expression given with `-f`, by default
+`~/.nix-defexpr` (`$XDG_STATE_HOME/nix/defexpr`), whose `.nix` files and
+directories, such as the `channels` link, are combined as Nix combines
+them. `nix-env -q --json` and `profile diff-closures` print what Nix
+prints.
 
 ```bash
 target/release/cranix --store ~/oxstore nix-env -p /tmp/p/env -f tests/profiles.nix -iA hello
@@ -857,7 +871,15 @@ hashing mode, `unsafeGetAttrPos` (returns
   `nix profile` read and change profiles made by `cranix nix-env` and
   `cranix profile` and the other way round, and the packages, store paths,
   generations, rollbacks, upgrades, `profile list` output and history
-  agree. Unit tests cover `builtin:buildenv` collisions and priorities,
+  agree; a real Nix daemon on a second scratch store builds the
+  environment of `cranix profile install`, which `nix profile list` reads.
+* `tests/profile-defaults.py` runs `nix-env`, `nix profile` and cranix in
+  separate temporary HOME and XDG directories against one Nix daemon and
+  compares what they choose and leave there: the default profile and
+  `~/.nix-defexpr`, with `use-xdg-base-directories`, `NIX_PROFILE` and an
+  existing per-user link, the packages of a `~/.nix-defexpr` directory,
+  `nix-env --set`, `-q --json`, `--meta`, `-s` and `profile diff-closures`.
+  Unit tests cover `builtin:buildenv` collisions and priorities,
   generation links and version ordering.
 * `tests/build.nix` exercises the builder: parallel leaves, references,
   `passAsFile`, multiple outputs and a fixed-output derivation.

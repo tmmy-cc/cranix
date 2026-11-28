@@ -6,7 +6,8 @@ store directly. Profiles made by `cranix nix-env` and `cranix profile` are
 read and changed by `nix-env` and `nix profile`, and the other way round:
 installed packages, store paths, generations, rollbacks, upgrades and
 history agree, and the user environments that either side builds (with
-`builtin:buildenv`) hold the expected programs.
+`builtin:buildenv`) hold the expected programs. A real Nix daemon on a
+second scratch store builds the environments of `cranix profile`.
 Needs Nix 2.24; nothing outside a temporary directory is changed (HOME
 and the XDG directories point into it, and substituters are disabled).
 """
@@ -49,6 +50,34 @@ def rmtree(d):
 
 def plain(s):
     return re.sub(r"\x1b\[[0-9;]*m", "", s)
+
+
+def nix_daemon_profile(tmp, env):
+    """`cranix profile install` with a Nix daemon building the environment."""
+    root = os.path.join(tmp, "nd")
+    sock = os.path.join(root, "sock")
+    denv = dict(env, NIX_DAEMON_SOCKET_PATH=sock)
+    denv["NIX_CONFIG"] += "\nextra-experimental-features = daemon-trust-override\nbuilders =\nbuild-hook ="
+    local = f"local?store={root}/store&state={root}/var&log={root}/log"
+    daemon = subprocess.Popen(["nix", "daemon", "--force-trusted", "--store", local], env=denv, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(500):
+            if os.path.exists(sock):
+                break
+            time.sleep(0.01)
+        uri = f"unix://{sock}?store={root}/store"
+        p = os.path.join(root, "profile")
+        run([cranix, "--store", uri, "profile", "install", "--profile", p, "-f", pkgs, "hello"], env)
+        check("nix daemon env has manifest.json", [True, False], [os.path.exists(os.path.join(p, f)) for f in ["manifest.json", "manifest.nix"]])
+        theirs = json.loads(run(["nix", "--store", uri, "profile", "list", "--json", "--profile", p], env))
+        check("nix lists a nix-daemon-built cranix profile", ["hello"], list(theirs["elements"]))
+        run(["nix", "--store", uri, "profile", "install", "--profile", p, "-f", pkgs, "cowsay"], env)
+        mine = json.loads(run([cranix, "--store", uri, "profile", "list", "--json", "--profile", p], env))
+        check("cranix reads it after nix changes it", ["cowsay", "hello"], sorted(mine["elements"]))
+        check("program in the nix-daemon-built profile", "hello 1", subprocess.run([os.path.join(p, "bin", "hello")], capture_output=True, text=True).stdout.strip())
+    finally:
+        daemon.kill()
+        daemon.wait()
 
 
 def main():
@@ -140,6 +169,8 @@ def main():
         # nix-env refuses profiles with manifest.json, in both tools.
         bad = subprocess.run(ox + ["nix-env", "-p", p, "-q"], capture_output=True, text=True, env=env)
         check("cranix nix-env refuses a manifest.json profile", True, bad.returncode != 0 and "incompatible" in bad.stderr)
+
+        nix_daemon_profile(tmp, env)
     finally:
         daemon.kill()
         daemon.wait()

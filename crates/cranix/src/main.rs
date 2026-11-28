@@ -84,10 +84,11 @@ commands:
   man [--out DIR]                                write the manual pages (default: ./man)
   config show [--show-secrets] [--no-net] [NAME] print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
-  nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | -q [-a] [-P] [--out-path]
+  nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
+        | -q [-a] [-s] [-P] [--out-path] [--json [--meta]]
         | --rollback | --list-generations | --switch-generation N | --delete-generations old|Nd|+N|N...
                                                  manage a profile with manifest.nix, as nix-env does
-  profile install|remove|upgrade|list|rollback|history|wipe-history [--profile PATH] ...
+  profile install|remove|upgrade|list|rollback|history|diff-closures|wipe-history [--profile PATH] ...
                                                  manage a profile with manifest.json, as nix profile does
   store load-db < REGINFO | store dump-db [PATH...]   read or write path registrations in
                                                  Nix's format (nix-store --load-db/--dump-db)

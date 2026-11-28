@@ -108,6 +108,25 @@ impl Session {
         Ok(out)
     }
 
+    pub fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_valid_paths(ps)
+    }
+
+    pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<cranix_store::PathInfo>, String> {
+        self.conn.query_path_info(p)
+    }
+
+    /// Writes the NAR of `p` on the daemon to `out`.
+    pub fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<(), String> {
+        self.conn.nar_from_path(p, out)
+    }
+
+    /// Adds `info.path` with the contents `nar` to the daemon's store.
+    pub fn add_nar(&mut self, info: &cranix_store::PathInfo, nar: &[u8]) -> Result<(), String> {
+        let nar_of = |_: &cranix_store::PathInfo, w: &mut dyn Write| w.write_all(nar);
+        self.conn.add_paths(std::slice::from_ref(info), &nar_of)
+    }
+
     pub fn add_indirect_root(&mut self, link: &std::path::Path) -> Result<(), String> {
         let abs = std::path::absolute(link).map_err(|e| format!("resolving '{}': {e}", link.display()))?;
         self.conn.add_indirect_root(&abs.to_string_lossy())

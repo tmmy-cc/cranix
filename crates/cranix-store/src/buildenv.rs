@@ -3,8 +3,7 @@
 //!
 //! The derivation passes `derivations` as a flat list of
 //! `active priority n path1 .. pathn` groups and `manifest` as a store
-//! path that is linked into the output as `manifest.nix`, or under the
-//! name in `manifestName` when that is set.
+//! path that is linked into the output as `manifest.nix`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -164,8 +163,7 @@ pub fn run(drv: &Derivation, out: &Path) -> Result<(), String> {
     let packages = parse_packages(drv.env.get("derivations").map(String::as_str).unwrap_or(""))?;
     build_env(out, &packages)?;
     if let Some(manifest) = drv.env.get("manifest").filter(|m| !m.is_empty()) {
-        let name = drv.env.get("manifestName").map(String::as_str).unwrap_or("manifest.nix");
-        let dst = out.join(name);
+        let dst = out.join("manifest.nix");
         symlink(manifest, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
     }
     Ok(())
