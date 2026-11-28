@@ -440,13 +440,9 @@ pub fn build_user_env(
     let mut groups = Vec::new();
     for (paths, active, priority) in packages {
         groups.push(format!("{active} {priority} {}", paths.len()));
-        for p in paths {
-            groups.push(p.clone());
-            if let Some((sp, _)) = store.dir.to_store_path(p) {
-                drv.input_srcs.insert(sp);
-            }
-        }
+        groups.extend(paths.iter().cloned());
     }
+    // As in Nix, the packages are inputs through the manifest's references.
     drv.input_srcs.insert(manifest.clone());
     drv.env.insert("allowSubstitutes".into(), String::new());
     drv.env.insert("builder".into(), drv.builder.clone());

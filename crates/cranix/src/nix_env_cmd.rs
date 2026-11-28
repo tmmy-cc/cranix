@@ -53,13 +53,14 @@ impl Elem {
         !matches!(self.meta.get("active"), Some(J::Bool(false))) && self.meta.get("active") != Some(&J::String("false".into()))
     }
 
-    /// The element in the form `manifest.nix` lists it.
-    fn to_manifest(&self) -> J {
+    /// The element in the form `manifest.nix` lists it; `drvPath` only
+    /// with `env-keep-derivations`, as Nix writes it.
+    fn to_manifest(&self, keep_drv: bool) -> J {
         let mut o = Map::new();
         o.insert("meta".into(), J::Object(self.meta.clone()));
         o.insert("name".into(), J::String(self.name.clone()));
         o.insert("outPath".into(), J::String(self.out_path.clone()));
-        if let Some(d) = &self.drv_path {
+        if let Some(d) = self.drv_path.as_ref().filter(|_| keep_drv) {
             o.insert("drvPath".into(), J::String(d.clone()));
         }
         if let Some(s) = &self.system {
@@ -72,6 +73,41 @@ impl Elem {
         }
         J::Object(o)
     }
+}
+
+/// A meta attribute as JSON when Nix considers it valid: strings,
+/// numbers, Booleans, and lists and sets (not derivations) of valid
+/// values; `null` and functions are not.
+fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
+    if depth > 16 {
+        return Ok(None);
+    }
+    Ok(match ev.force(v)? {
+        Value::Bool(b) => Some(J::Bool(b)),
+        Value::Int(i) => Some(J::from(i)),
+        Value::Float(f) => serde_json::Number::from_f64(f).map(J::Number),
+        Value::Str(s) => Some(J::String(s.s.clone())),
+        Value::List(l) => {
+            let mut out = Vec::new();
+            for x in l.iter() {
+                let Some(j) = meta_json(ev, x, depth + 1)? else { return Ok(None) };
+                out.push(j);
+            }
+            Some(J::Array(out))
+        }
+        Value::Attrs(a) => {
+            if a.get_str("outPath").is_some() {
+                return Ok(None);
+            }
+            let mut m = Map::new();
+            for (k, x) in a.iter() {
+                let Some(j) = meta_json(ev, x, depth + 1)? else { return Ok(None) };
+                m.insert(k.as_str().to_string(), j);
+            }
+            Some(J::Object(m))
+        }
+        _ => None,
+    })
 }
 
 fn get_str(ev: &Eval, a: &cranix_eval::value::Attrs, k: &str) -> cranix_eval::R<Option<String>> {
@@ -90,8 +126,9 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
     if let Some(m) = a.get_str("meta") {
         if let Ok(m) = ev.force_attrs(m) {
             for (k, x) in m.iter() {
-                // Meta attributes that fail to evaluate are left out.
-                if let Ok(Some(j)) = profiles::value_to_json(ev, x, 0) {
+                // Meta attributes that fail to evaluate or that Nix does
+                // not consider valid are left out.
+                if let Ok(Some(j)) = meta_json(ev, x, 0) {
                     meta.insert(k.as_str().to_string(), j);
                 }
             }
@@ -117,6 +154,8 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
         };
         outputs.push((n, p));
     }
+    // Nix lists outputs by name.
+    outputs.sort();
     if outputs.is_empty() {
         outputs.push(("out".into(), out_path.clone()));
     }
@@ -162,13 +201,13 @@ pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> 
         for (_, p) in &e.outputs {
             refs.extend(store.dir.to_store_path(p).map(|(sp, _)| sp));
         }
-        if let Some(d) = &e.drv_path {
+        if let Some(d) = e.drv_path.as_ref().filter(|_| cli.settings.env_keep_derivations) {
             refs.extend(store.dir.to_store_path(d).map(|(sp, _)| sp).filter(|sp| store.is_valid(sp)));
         }
         packages.push((e.outputs.iter().map(|(_, p)| p.clone()).collect(), e.active(), e.priority()));
     }
     let mut text = String::new();
-    profiles::json_to_nix(&J::Array(elems.iter().map(Elem::to_manifest).collect()), &mut text);
+    profiles::json_to_nix(&J::Array(elems.iter().map(|e| e.to_manifest(cli.settings.env_keep_derivations)).collect()), &mut text);
     let manifest = store.add_text("env-manifest.nix", text.as_bytes(), &refs)?;
     profiles::build_user_env(cli, ev, profile, "user-environment", &packages, manifest, None)?;
     Ok(())
@@ -320,12 +359,8 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             let sel: Vec<DrvName> = names.iter().map(|s| DrvName::parse(s)).collect();
             let mut elems = installed(&ev, &profile)?;
             for e in elems.iter_mut().filter(|e| sel.iter().any(|s| s.matches(&e.drv_name()))) {
-                let v = match flag.as_str() {
-                    "priority" => value.parse::<i64>().map(J::from).unwrap_or(J::String(value.clone())),
-                    "active" => J::Bool(value == "true"),
-                    _ => J::String(value.clone()),
-                };
-                e.meta.insert(flag.clone(), v);
+                // Nix stores every flag as a string.
+                e.meta.insert(flag.clone(), J::String(value.clone()));
             }
             create_user_env(cli, &ev, &profile, &elems)
         }
