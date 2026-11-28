@@ -170,8 +170,9 @@ impl Manifest {
             refs.extend(e.store_paths.iter().filter_map(|p| store.dir.to_store_path(p)).map(|(p, _)| p));
             packages.push((e.store_paths.iter().cloned().collect(), e.active, e.priority));
         }
-        let manifest = store.add_text("manifest.json", self.to_json().to_string().as_bytes(), &refs)?;
-        profiles::build_user_env(cli, ev, profile, "profile", &packages, manifest, Some("manifest.json"))?;
+        let json = self.to_json().to_string();
+        let manifest = store.add_text("manifest.json", json.as_bytes(), &refs)?;
+        profiles::build_user_env(cli, ev, profile, "profile", &packages, manifest, Some((&json, &refs)))?;
         Ok(())
     }
 }

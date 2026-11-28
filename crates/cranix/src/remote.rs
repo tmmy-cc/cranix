@@ -108,6 +108,17 @@ impl Session {
         Ok(out)
     }
 
+    /// Writes the NAR of `p` on the daemon to `out`.
+    pub fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<(), String> {
+        self.conn.nar_from_path(p, out)
+    }
+
+    /// Adds `info.path` with the contents `nar` to the daemon's store.
+    pub fn add_nar(&mut self, info: &cranix_store::PathInfo, nar: &[u8]) -> Result<(), String> {
+        let nar_of = |_: &cranix_store::PathInfo, w: &mut dyn Write| w.write_all(nar);
+        self.conn.add_paths(std::slice::from_ref(info), &nar_of)
+    }
+
     pub fn add_indirect_root(&mut self, link: &std::path::Path) -> Result<(), String> {
         let abs = std::path::absolute(link).map_err(|e| format!("resolving '{}': {e}", link.display()))?;
         self.conn.add_indirect_root(&abs.to_string_lossy())

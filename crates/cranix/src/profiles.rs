@@ -304,8 +304,14 @@ pub fn path_name(p: &str) -> String {
 }
 
 /// Builds a user environment holding `packages` (store paths with their
-/// priorities) and `manifest`, linked under `manifest_name`, and makes it
-/// the new generation of `profile`. Returns the environment's path.
+/// priorities) and `manifest`, linked as `manifest.nix`, and makes it the
+/// new generation of `profile`. Returns the environment's path.
+///
+/// With `json`, the environment is the one `nix profile` makes: the
+/// `builtin:buildenv` output with `manifest.nix` replaced by the given
+/// `manifest.json`, added as the content-addressed path `profile` that
+/// refers to `json_refs`. Nix's buildenv never links a package's
+/// `manifest.json`, so the file is added after the build, as Nix adds it.
 pub fn build_user_env(
     cli: &Cli,
     ev: &Eval,
@@ -313,7 +319,7 @@ pub fn build_user_env(
     name: &str,
     packages: &[(Vec<String>, bool, i64)],
     manifest: StorePath,
-    manifest_name: Option<&str>,
+    json: Option<(&str, &BTreeSet<StorePath>)>,
 ) -> Result<String, String> {
     let store = &ev.store;
     let mut drv = Derivation { name: name.into(), platform: "builtin".into(), builder: "builtin:buildenv".into(), ..Default::default() };
@@ -332,9 +338,6 @@ pub fn build_user_env(
     drv.env.insert("builder".into(), drv.builder.clone());
     drv.env.insert("derivations".into(), groups.join(" "));
     drv.env.insert("manifest".into(), store.dir.print(&manifest));
-    if let Some(m) = manifest_name {
-        drv.env.insert("manifestName".into(), m.into());
-    }
     drv.env.insert("name".into(), name.into());
     drv.env.insert("preferLocalBuild".into(), "1".into());
     drv.env.insert("system".into(), drv.platform.clone());
@@ -342,7 +345,7 @@ pub fn build_user_env(
     drv.fill_output_paths(&store.dir, &mut |p| Err(format!("unexpected input derivation '{p}'")))?;
     let drv_path = store.add_text(&format!("{name}.drv"), drv.to_aterm(&store.dir).as_bytes(), &drv.references())?;
     let opts = build_options(cli);
-    let (built, session) = match &cli.remote {
+    let (built, mut session) = match &cli.remote {
         Some(u) => {
             let mut s = remote::Session::open(u)?;
             (s.realise(store, std::slice::from_ref(&drv_path), &opts)?, Some(s))
@@ -354,10 +357,61 @@ pub fn build_user_env(
         }
     };
     let out = built.get(&drv_path).and_then(|o| o.get("out")).ok_or("the user environment has no output")?;
-    let out = store.dir.print(out);
+    let mut out = out.clone();
+    if let Some((text, refs)) = json {
+        out = add_json_manifest(store, session.as_mut(), &out, text, refs)?;
+    }
+    let out = store.dir.print(&out);
     let mut roots = Roots { store, session };
     add_generation(&mut roots, profile, &out)?;
     Ok(out)
+}
+
+/// Adds the `buildenv` output `env` with `manifest.json` in place of
+/// `manifest.nix` as the path `profile`, to the local store or the daemon.
+fn add_json_manifest(
+    store: &Store,
+    session: Option<&mut remote::Session>,
+    env: &StorePath,
+    text: &str,
+    refs: &BTreeSet<StorePath>,
+) -> Result<StorePath, String> {
+    let mut nar = Vec::new();
+    match &session {
+        Some(_) => {}
+        None => cranix_core::nar::dump(&store.real_path(env), &mut nar).map_err(|e| format!("archiving '{}': {e}", store.dir.print(env)))?,
+    }
+    let mut session = session;
+    if let Some(s) = session.as_deref_mut() {
+        s.nar_from_path(env, &mut nar)?;
+    }
+    let tmp = std::env::temp_dir().join(format!("cranix-profile-{}-{}", std::process::id(), env.hash_part()));
+    let _ = fs::remove_dir_all(&tmp);
+    let res = (|| {
+        cranix_core::nar::restore(&nar[..], &tmp).map_err(|e| format!("unpacking '{}': {e}", store.dir.print(env)))?;
+        let _ = fs::remove_file(tmp.join("manifest.nix"));
+        fs::write(tmp.join("manifest.json"), text).map_err(|e| format!("writing manifest.json: {e}"))?;
+        let mut nar = Vec::new();
+        cranix_core::nar::dump(&tmp, &mut nar).map_err(|e| format!("archiving the profile: {e}"))?;
+        Ok::<_, String>(nar)
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    let nar = res?;
+    let nar_hash = cranix_core::hash::Hash::sha256(&nar);
+    let path = store.dir.make_fixed_output_path(cranix_core::FileIngestion::Recursive, &nar_hash, "profile", refs, false)?;
+    let info = cranix_store::PathInfo {
+        path: path.clone(),
+        nar_hash: nar_hash.clone(),
+        nar_size: nar.len() as u64,
+        references: refs.clone(),
+        deriver: None,
+        ca: Some(format!("fixed:r:sha256:{}", nar_hash.to_nix32())),
+    };
+    match session {
+        Some(s) => s.add_nar(&info, &nar)?,
+        None => store.import_nar(&info, &nar[..])?,
+    }
+    Ok(path)
 }
 
 /// Escapes `s` as a Nix string literal.
