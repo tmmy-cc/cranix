@@ -226,7 +226,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             }
             Some("git") => {
                 ev.opts.require_feature("git-hashing")?;
-                return err("git-hashed derivation outputs are not supported");
+                "git:"
             }
             Some(m) => return err(format!("invalid value '{m}' for 'outputHashMode'")),
         };
@@ -251,7 +251,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             }
             Some("git") => {
                 ev.opts.require_feature("git-hashing")?;
-                return err("git-hashed derivation outputs are not supported");
+                "git:"
             }
             Some(m) => return err(format!("invalid value '{m}' for 'outputHashMode'")),
         };
