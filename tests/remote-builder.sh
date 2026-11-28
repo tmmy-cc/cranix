@@ -84,6 +84,10 @@ rest=$*
 key=${2:--}
 host=${uri#*://}
 host=${host%%\?*}
+bare=$host portopt=
+case "$host" in
+  *:*) bare=${host%:*} portopt="-p ${host##*:}" ;;
+esac
 keyparam=
 [ "$key" = - ] || keyparam="?ssh-key=$key"
 if [ "$key" != - ] && [ ! -r "$key" ]; then
@@ -103,12 +107,14 @@ for proto in ssh-ng ssh; do
   [ "$(cat "$XDG_DATA_HOME/cranix$out")" = "dep top" ] || fail "$proto: wrong output"
   "$cranix" store verify > /dev/null 2>&1 || fail "$proto: the local store does not verify"
 
-  # The output's signatures are the builder's (asked with real Nix).
-  sigs() { python3 -c 'import json,sys; d=json.load(sys.stdin); d=list(d.values()) if isinstance(d,dict) else d; print(" ".join(sorted(d[0].get("signatures") or [])))'; }
+  # The output's NAR hash and signatures are the builder's (asked with real Nix).
+  sigs() { python3 -c 'import json,sys; d=json.load(sys.stdin); d=list(d.values()) if isinstance(d,dict) else d; i=d[0]; print(i["narHash"], " ".join(sorted(i.get("signatures") or [])))'; }
   here=$("$cranix" store path-info --json "$out" | sigs)
-  there=$(nix --extra-experimental-features nix-command path-info --json --store "ssh-ng://$host$keyparam" "$out" 2> /dev/null | sigs) \
+  # Older Nix takes no port in the URI, so it goes in NIX_SSHOPTS.
+  there=$(NIX_SSHOPTS="$NIX_SSHOPTS $portopt" nix --extra-experimental-features nix-command path-info --json \
+    --store "ssh-ng://$bare$keyparam" "$out" 2> /dev/null | sigs) \
     || fail "$proto: cannot query the builder"
-  [ "$here" = "$there" ] || fail "$proto: signatures differ from the builder's"
-  n=$(printf '%s' "$here" | wc -w | tr -d ' ')
+  [ "$here" = "$there" ] || fail "$proto: NAR hash or signatures differ from the builder's"
+  n=$(($(printf '%s' "$here" | wc -w) - 1))
   echo "ok: $proto:// builds remotely, streams its log and copies the output back with its $n signature(s)"
 done
