@@ -15,6 +15,7 @@ use cranix_core::signing::SecretKey;
 use cranix_core::{Derivation, NarInfo, StorePath};
 
 use crate::binary_cache::BinaryCache;
+use crate::activity::{act, Act};
 use crate::build::{log_message, BuildLogger};
 use crate::settings::Settings;
 use crate::http::HttpClient;
@@ -366,9 +367,21 @@ impl Store {
         let fetched = Mutex::new(Vec::new());
         parallel(&items, self.subst.jobs, |(p, (i, ni))| {
             let cache = &self.subst.caches[*i];
-            log_message(logger, &format!("copying path '{}' from '{}'...", self.dir.print(p), cache.shown()));
+            let (path, from) = (self.dir.print(p), cache.shown());
+            let _subst = logger.map(|_| Act::start(logger, act::SUBSTITUTE, "", &[path.as_str().into(), from.as_str().into()], 0));
+            let copy = Act::start(
+                logger,
+                act::COPY_PATH,
+                &format!("copying path '{path}' from '{from}'..."),
+                &[path.as_str().into(), from.as_str().into(), "local".into()],
+                _subst.as_ref().map_or(0, |a| a.id),
+            );
+            copy.progress(0, ni.nar_size, 0, 0);
             match self.fetch_one(cache, ni) {
-                Ok(()) => fetched.lock().unwrap().push((*p).clone()),
+                Ok(()) => {
+                    copy.progress(ni.nar_size, ni.nar_size, 0, 0);
+                    fetched.lock().unwrap().push((*p).clone())
+                }
                 Err(e) => log_message(logger, &format!("error: {e}")),
             }
         });
