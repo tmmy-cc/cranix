@@ -152,8 +152,9 @@ fn ioe(ctx: &str) -> impl Fn(io::Error) -> String + '_ {
 /// URI. `program` is the default for the `remote-program` parameter.
 pub(crate) fn ssh_command(host: &str, port: Option<u16>, params: &BTreeMap<String, String>, program: &str, args: &[&str]) -> Result<Command> {
     let program = params.get("remote-program").map(String::as_str).unwrap_or(program);
-    // Like Nix, `localhost` runs the command directly through the shell.
-    if host == "localhost" {
+    // Like Nix, `localhost` runs the command directly through the shell,
+    // unless a port names an SSH server there (such as a builder VM).
+    if host == "localhost" && port.is_none() {
         let mut line: Vec<String> = program.split_whitespace().map(String::from).collect();
         line.extend(args.iter().map(|a| shell_quote(a)));
         if let Some(s) = params.get("remote-store") {
@@ -662,6 +663,16 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn localhost_with_a_port_goes_through_ssh() {
+        let p = BTreeMap::new();
+        assert_eq!(ssh_command("localhost", None, &p, "nix-daemon", &["--stdio"]).unwrap().get_program(), "sh");
+        let c = ssh_command("localhost", Some(2222), &p, "nix-daemon", &["--stdio"]).unwrap();
+        assert_eq!(c.get_program(), "ssh");
+        assert!(c.get_args().any(|a| a == "2222"));
+    }
+
     use super::*;
 
     #[test]
