@@ -50,7 +50,7 @@ case $self in
     for a in "$@"; do
       case $a in
         --store | daemon | /* | unix://* | ssh://* | ssh-ng://*) ;;
-        profile | upgrade-nix | registry | repl | bundle | search | why-depends | edit | log)
+        upgrade-nix | registry | repl | bundle | search | why-depends | edit | log)
           unsupported "$a" ;;
         derivation) unsupported "$a" "use 'cranix show-derivation DRV'" ;;
         -*) ;;
@@ -133,9 +133,13 @@ case $self in
     ;;
   nix-shell) unsupported "" "use 'nix shell INSTALLABLE' or 'nix develop'" ;;
   nix-env)
-    # Only `-p PROFILE --set PATH`, which nixos-rebuild and darwin-rebuild
-    # use to switch the system profile: a new generation link
-    # PROFILE-N-link and PROFILE pointing at it, as Nix lays them out.
+    # cranix nix-env has no --set; nixos-rebuild and darwin-rebuild switch
+    # the system profile with `nix-env -p PROFILE --set PATH`, so that form
+    # is done here: a new generation link PROFILE-N-link and PROFILE
+    # pointing at it, as Nix lays them out.
+    if ! has --set "$@"; then
+      exec "$cranix" nix-env "$@"
+    fi
     profile=
     target=
     while [ $# -gt 0 ]; do
@@ -143,12 +147,11 @@ case $self in
         --store) shift ;;
         -p | --profile) profile=$2; shift ;;
         --set) target=$2; shift ;;
-        *) unsupported "$1" "it needs profiles; only 'nix-env -p PROFILE --set PATH' is" ;;
+        *) unsupported "--set with $1" ;;
       esac
       shift
     done
-    [ -n "$profile" ] && [ -n "$target" ] ||
-      unsupported "" "it needs profiles; only 'nix-env -p PROFILE --set PATH' is"
+    [ -n "$profile" ] && [ -n "$target" ] || unsupported "--set" "it needs -p PROFILE and a path"
     n=0
     for link in "$profile"-*-link; do
       [ -L "$link" ] || continue
@@ -160,6 +163,6 @@ case $self in
     ln -s "$target" "$profile-$n-link"
     ln -sfn "${profile##*/}-$n-link" "$profile"
     ;;
-  nix-channel) unsupported "" "it needs profiles; use flakes or NIX_PATH" ;;
+  nix-channel) unsupported "" "use flakes or NIX_PATH" ;;
   *) unsupported ;;
 esac

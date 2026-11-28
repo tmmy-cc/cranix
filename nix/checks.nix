@@ -100,7 +100,8 @@ in
         nix-instantiate --parse -E '{ a = 1; }'
         ! nix-instantiate --parse -E '{ a = ; }' 2> /dev/null
         test "$(nix-instantiate --eval --strict -E '1 + 2')" = 3
-        for c in "nix-env -i hello" nix-channel nix-collect-garbage nix-shell; do
+        nix-env -p $TMPDIR/p --list-generations
+    for c in nix-channel nix-collect-garbage nix-shell; do
           ! $c > out 2>&1
           grep -q 'not implemented by cranix' out
         done
