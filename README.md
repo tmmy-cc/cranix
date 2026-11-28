@@ -37,7 +37,7 @@ bootstrap graph hashes identically.
 | `cranix-daemon` | 3.6k  | Nix worker protocol (up to 1.37) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
 | `cranix-fetchers` | 2.7k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
 | `cranix-sbom`   | 2.4k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles |
-| `cranix`        | 4.6k  | CLI, flake commands and installables, shell completion |
+| `cranix`        | 5.0k  | CLI, flake commands and installables, shell completion, manual pages |
 
 The core crate has no knowledge of the evaluator or the file system layout of
 a store, so it can be reused by tools that only need hashing, NAR or
@@ -591,8 +591,8 @@ caches (uploads with `PUT`; filters, `--dry-run` and `--to-nars`), `cache serve`
 `daemon` (`--stdio`, `--socket`, `--force-trusted`, `--force-untrusted`),
 `nix-env` (`-i`, `-e`, `-u`, `-q`, `--set-flag`, `--rollback`,
 `--switch-generation`, `--list-generations`, `--delete-generations`),
-`profile install|remove|upgrade|list|rollback|history|wipe-history` and
-`completion bash|zsh|fish`.
+`profile install|remove|upgrade|list|rollback|history|wipe-history`,
+`completion bash|zsh|fish` and `man [--out DIR]`.
 Global options: `--store`, `-I`, `--arg`, `--argstr`, `--pure`,
 `--show-trace`, `--option NAME VALUE` and the flags of every setting, such
 as `--system`, `--builders`, `--sandbox`/`--no-sandbox`, `--timeout`,
@@ -673,6 +673,22 @@ the flake is locked, so `cranix eval nixpkgs#he<TAB>` takes about 0.3 s the
 first time and under 10 ms after that. A command line with an error in it
 completes to nothing.
 
+### Manual pages
+
+`cranix man --out DIR` writes `cranix(1)`, a page per command and
+subcommand (`cranix-build(1)`, `cranix-flake-lock(1)`, …) and the settings
+in `cranix-conf(5)`, from the same command table as completion. The pages
+need no store, network or configuration, and take their date from
+`SOURCE_DATE_EPOCH`:
+
+```bash
+target/release/cranix man --out /tmp/cranix-man && man -M /tmp/cranix-man cranix-flake-lock
+```
+
+```bash
+man -l /tmp/cranix-man/man5/cranix-conf.5
+```
+
 macOS has no shell in the sandbox unless one is listed:
 
 ```bash
@@ -746,6 +762,10 @@ hashing mode and `unsafeGetAttrPos` (returns
   commands, subcommands, options, setting names and values, and that a line
   with an unknown command completes to nothing. A shell that is not
   installed is skipped.
+* `crates/cranix/tests/man.rs` writes the manual pages, lints each with
+  `mandoc -T lint` (or `groff -ww`) and checks that they do not depend on
+  the environment; unit tests check that every command dispatched in
+  `main.rs` and every option literal the parsers match on is in the pages.
 * `crates/cranix/tests/flake_build.rs` runs a flake package with `cranix run`
   and `cranix shell` through a `cranix daemon` that builds it, and checks
   the error without any builder.
