@@ -38,15 +38,9 @@ has() {
   return 1
 }
 
-nogc() {
-  unsupported "$1" "cranix's collector does not read Nix's GC roots in /nix/var/nix/gcroots, so it could delete the running system"
-}
 
 case $self in
   nix)
-    if has store "$@" && has gc "$@"; then
-      nogc "store gc"
-    fi
     for a in "$@"; do
       case $a in
         --store | daemon | /* | unix://* | ssh://* | ssh-ng://*) ;;
@@ -101,7 +95,7 @@ case $self in
       --dump-db) shift; exec "$cranix" $pre store dump-db "$@" ;;
       --add) shift; exec "$cranix" $pre store add "$@" ;;
       --verify) exec "$cranix" $pre store verify ;;
-      --gc | --delete) nogc "$1" ;;
+      --gc) shift; exec "$cranix" $pre store gc "$@" ;;
       --dump) shift; exec "$cranix" $pre nar dump "$@" ;;
       --restore) shift; exec "$cranix" $pre nar restore "$@" ;;
       --serve) shift; exec "$cranix" $pre --serve "$@" ;;
@@ -114,7 +108,17 @@ case $self in
       *) unsupported "${1:-}" ;;
     esac
     ;;
-  nix-collect-garbage) nogc "" ;;
+  nix-collect-garbage)
+    for a in "$@"; do
+      shift
+      case $a in
+        -d | --delete-old | --delete-older-than)
+          unsupported "$a" "delete old generations with 'nix-env -p PROFILE --delete-generations' first" ;;
+        *) set -- "$@" "$a" ;;
+      esac
+    done
+    exec "$cranix" store gc "$@"
+    ;;
   nix-prefetch-url)
     url=
     pre=
