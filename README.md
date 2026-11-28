@@ -564,7 +564,8 @@ input-addressed derivations with `BuildDerivation`.
 `cranix store serve [--write]` (also `cranix --serve`, matching
 `nix-store --serve`) speaks the serve protocol of `ssh://` stores and
 builders, as client and server. As in Nix, `localhost` in an `ssh://` or
-`ssh-ng://` URI runs the remote command directly, without ssh.
+`ssh-ng://` URI runs the remote command directly, without ssh, unless the
+URI names a port (such as a builder VM's `ssh-ng://builder@localhost:2222`).
 
 `--store daemon`, `unix://SOCKET`, `ssh-ng://HOST` or `ssh://HOST` builds
 through a daemon (or `nix-store --serve`): evaluation writes `.drv` files and sources into a local store with
@@ -950,6 +951,23 @@ hashing mode, `unsafeGetAttrPos` (returns
   those checks inside a Nix build, as the unprivileged build user, for
   `aarch64-linux` and `x86_64-linux` on this machine or its remote builders.
   Systems without a builder are skipped.
+* `tests/remote-builder.sh` builds through a real remote builder over SSH,
+  with `ssh-ng://` and with `ssh://`. It checks that the build log is
+  streamed back, and that the output comes back with the builder's NAR hash
+  and signatures, which real Nix reads from the builder. It also checks the
+  fallback to a local build when the only builder is unreachable. Name any
+  builder you can log in to with a key, as one line of a machines file, or
+  `@FILE` to take the first entry of one:
+
+  ```bash
+  CRANIX_TEST_BUILDER='ssh-ng://builder@builder.example:2222 x86_64-linux /path/to/key' tests/remote-builder.sh
+  ```
+
+  The key must be readable by the user who runs the test; the
+  `/etc/nix/builder_ed25519` of a nix-darwin `linux-builder` is readable
+  only by root. Only small derivations are built there, nothing is deleted,
+  and the builder's name is not printed. Without `CRANIX_TEST_BUILDER` only
+  the fallback runs.
 
 ## Profiling
 
