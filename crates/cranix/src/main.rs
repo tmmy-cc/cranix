@@ -17,6 +17,7 @@ use cranix_store::substitute::{open_cache, Substituters};
 use cranix_store::Store;
 
 mod cache_serve;
+mod completion;
 mod copy_cmd;
 mod provenance_cmd;
 mod sbom_cmd;
@@ -73,6 +74,7 @@ commands:
   vuln-scan SBOM [--vex FILE] [--fail-on LEVEL] [--max-db-age 7d] [--report FILE]
                                                  check an SBOM; exits 2 on findings, 3 on an old database
   key generate-secret --key-name NAME | key convert-secret-to-public < KEY
+  completion bash|zsh|fish                       print a shell completion script
   config show [--show-secrets] [NAME]            print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
   nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | -q [-a] [-P] [--out-path]
@@ -312,6 +314,9 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    if completion::hook().is_some() {
+        return Ok(());
+    }
     let cli = parse_cli()?;
     let Some(cmd) = cli.rest.first().cloned() else {
         return Err(USAGE.to_string());
@@ -336,6 +341,7 @@ fn run() -> Result<(), String> {
         "vuln-scan" => vuln_cmd::cmd_vuln_scan(&args),
         "cache" => cache_serve::cmd_cache(&cli.settings, &args),
         "key" => cmd_key(&args),
+        "completion" => completion::cmd_completion(&args),
         "config" => cmd_config(&cli, &args),
         "daemon" => {
             if cli.remote.is_some() {
