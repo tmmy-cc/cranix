@@ -45,6 +45,7 @@ usage: cranix [global options] <command> [args]
 commands:
   eval [FILE | --expr E | INSTALLABLE] [-A ATTR] [--json | --raw] [--lazy]
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
+  instantiate --parse [FILE | - | --expr E]     check the syntax
   build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [-j N] [-L] [--keep-failed] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
@@ -77,7 +78,7 @@ commands:
   key generate-secret --key-name NAME | key convert-secret-to-public < KEY
   completion bash|zsh|fish                       print a shell completion script
   man [--out DIR]                                write the manual pages (default: ./man)
-  config show [--show-secrets] [NAME]            print the settings in effect
+  config show [--show-secrets] [--no-net] [NAME] print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
   nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | -q [-a] [-P] [--out-path]
         | --rollback | --list-generations | --switch-generation N | --delete-generations old|Nd|+N|N...

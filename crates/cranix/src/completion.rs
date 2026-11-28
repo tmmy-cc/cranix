@@ -98,6 +98,7 @@ pub const GLOBAL_OPTS: &[Opt] = &[
     o!(&["--option"], &[Setting, SettingValue]),
     o!(&["--relaxed-sandbox"], &[]),
     o!(&["-h", "--help"], &[]),
+    o!(&["--version"], &[]),
 ];
 
 pub const FLAKE_OPTS: &[Opt] = &[
@@ -128,7 +129,7 @@ const EX_LOCAL: Opt = o!(&["--exclude-local"], &[]);
 
 pub const COMMANDS: &[Cmd] = &[
     fc!("eval", &[EXPR, ATTR, o!(&["--json"], &[]), o!(&["--raw"], &[]), o!(&["--lazy"], &[])], Some(Installable)),
-    c!("instantiate", TARGET, Some(File)),
+    c!("instantiate", &[EXPR, ATTR, o!(&["--parse"], &[])], Some(File)),
     fc!(
         "build",
         &[
@@ -168,6 +169,7 @@ pub const COMMANDS: &[Cmd] = &[
         flake: true,
     },
     c!("show-derivation", &[], Some(StorePath)),
+    c!("show-config", &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])], Some(Any)),
     group!("realisation", &[fc!("info", &[EXPR, ATTR, o!(&["--json"], &[])], Some(Installable))]),
     group!(
         "hash",
@@ -197,6 +199,8 @@ pub const COMMANDS: &[Cmd] = &[
             c!("verify", &[], None),
             c!("gc", &[o!(&["--dry-run"], &[])], None),
             c!("serve", &[o!(&["--write"], &[])], None),
+            c!("load-db", &[], None),
+            c!("dump-db", &[], Some(StorePath)),
         ],
     ),
     c!(
@@ -276,8 +280,8 @@ pub const COMMANDS: &[Cmd] = &[
         Some(File),
     ),
     group!("key", &[c!("generate-secret", &[o!(&["--key-name"], &[Any])], None), c!("convert-secret-to-public", &[], None)]),
-    group!("config", &[c!("show", &[o!(&["--show-secrets"], &[])], Some(Setting))]),
-    c!("daemon", &[o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["--force-trusted"], &[]), o!(&["--force-untrusted"], &[])], None),
+    group!("config", &[c!("show", &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])], Some(Setting))]),
+    c!("daemon", &[o!(&["--daemon"], &[]), o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["--force-trusted"], &[]), o!(&["--force-untrusted"], &[])], None),
     c!(
         "nix-env",
         &[
