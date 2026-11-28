@@ -745,6 +745,7 @@ impl Store {
                         nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
                         sink.finish().0
                     }
+                    FileIngestion::Git => cranix_core::git::dump_hash(&real, want.algo).map_err(|e| format!("hashing output: {e}"))?.1,
                 };
                 if got != want {
                     fsutil::remove_all(&real)?;

@@ -369,6 +369,15 @@ impl Store {
                 let (nh, ns) = sink.finish();
                 (p, nh, ns, format!("fixed:sha256:{}", h.to_nix32()))
             }
+            FileIngestion::Git => {
+                if filter.is_some() {
+                    return Err("Git file ingestion does not support filters".into());
+                }
+                let (_, h) = cranix_core::git::dump_hash(src, HashAlgo::Sha1).map_err(io_err(format!("hashing '{}'", src.display())))?;
+                let p = self.dir.make_fixed_output_path(FileIngestion::Git, &h, name, &BTreeSet::new(), false)?;
+                let (nh, ns) = Store::nar_hash(src)?;
+                (p, nh, ns, format!("fixed:git:sha1:{}", h.to_nix32()))
+            }
         };
         self.add_temp_root(&p)?;
         if self.is_valid(&p) {
@@ -379,7 +388,7 @@ impl Store {
         let tmp = self.real.join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
         fsutil::remove_all(&tmp)?;
         match method {
-            FileIngestion::Recursive => fsutil::copy_tree(src, &tmp, &mut filter)?,
+            FileIngestion::Recursive | FileIngestion::Git => fsutil::copy_tree(src, &tmp, &mut filter)?,
             FileIngestion::Flat => {
                 fs::copy(src, &tmp).map_err(io_err("copying into store"))?;
             }

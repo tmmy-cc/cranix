@@ -266,6 +266,11 @@ fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str
     let r = match method {
         FileIngestion::Recursive => nar::dump(real, &mut w),
         FileIngestion::Flat => fs::read(real).and_then(|d| w.write_all(&d)),
+        // As in Nix, Git hashes are taken without the modulus: outputs
+        // hashed this way cannot refer to themselves.
+        FileIngestion::Git => {
+            return cranix_core::git::dump_hash(real, algo).map(|r| r.1).map_err(|e| format!("hashing '{}': {e}", real.display()))
+        }
     };
     r.and_then(|_| w.flush_carry()).map_err(|e| format!("hashing '{}': {e}", real.display()))?;
     Ok(w.inner.finish().0)
