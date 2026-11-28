@@ -4,7 +4,7 @@
 //! payload type and payload.
 
 use cranix_core::hash::{base64_decode, base64_encode};
-use cranix_core::signing::{PublicKey, SecretKey};
+use cranix_core::signing::{PublicKey, SignerRef};
 use serde_json::{json, Value};
 
 /// The payload type of an in-toto statement.
@@ -18,17 +18,16 @@ pub fn pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 /// An envelope holding `payload` with one signature per key.
-pub fn sign(payload_type: &str, payload: &[u8], keys: &[SecretKey]) -> Value {
+pub fn sign(payload_type: &str, payload: &[u8], keys: &[SignerRef]) -> Result<Value, String> {
     let msg = pae(payload_type, payload);
-    let signatures: Vec<Value> = keys
-        .iter()
-        .map(|k| {
-            let sig = k.sign(&msg);
-            let (_, b64) = sig.split_once(':').unwrap();
-            json!({ "keyid": k.name, "sig": b64 })
-        })
-        .collect();
-    json!({ "payload": base64_encode(payload), "payloadType": payload_type, "signatures": signatures })
+    let mut signatures = Vec::new();
+    for k in keys {
+        for sig in k.sign_data("dsse", &[&msg])? {
+            let (name, b64) = sig.split_once(':').ok_or("a signer returned a malformed signature")?;
+            signatures.push(json!({ "keyid": name, "sig": b64 }));
+        }
+    }
+    Ok(json!({ "payload": base64_encode(payload), "payloadType": payload_type, "signatures": signatures }))
 }
 
 /// A verified envelope: its payload type and payload, and the names of the
@@ -72,6 +71,7 @@ pub fn verify(envelope: &Value, keys: &[PublicKey]) -> Result<Verified, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cranix_core::signing::SecretKey;
 
     #[test]
     fn pae_matches_the_specification() {
@@ -83,7 +83,7 @@ mod tests {
     fn round_trip_and_tampering() {
         let k = SecretKey::from_seed("test-1", &[3; 32]);
         let other = SecretKey::from_seed("test-1", &[4; 32]);
-        let env = sign(IN_TOTO_PAYLOAD_TYPE, b"{\"a\":1}", std::slice::from_ref(&k));
+        let env = sign(IN_TOTO_PAYLOAD_TYPE, b"{\"a\":1}", &[k.clone().signer()]).unwrap();
         let v = verify(&env, &[k.to_public()]).unwrap();
         assert_eq!(v.payload, b"{\"a\":1}");
         assert_eq!(v.keys, ["test-1"]);

@@ -7,7 +7,7 @@ use std::io::Read;
 use cranix_core::signing::PublicKey;
 use cranix_core::StorePath;
 use cranix_sbom::{dsse, provenance};
-use cranix_store::binary_cache::read_secret_keys;
+use cranix_store::binary_cache::read_signers;
 use cranix_store::substitute::{open_cache, trusted_keys};
 use serde_json::Value;
 
@@ -56,7 +56,7 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
     flake_cmd::realise(&ev, cli, &drvs)?;
 
     let keys = if sign || to.is_some() {
-        let keys = read_secret_keys(cli.settings.secret_key_files.iter().map(String::as_str))?;
+        let keys = read_signers(cli.settings.secret_key_files.iter().map(String::as_str), &cli.settings)?;
         if keys.is_empty() {
             return Err("provenance: signing needs a key in 'secret-key-files'".into());
         }
@@ -77,7 +77,7 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
             let line = if keys.is_empty() {
                 payload
             } else {
-                serde_json::to_string(&dsse::sign(dsse::IN_TOTO_PAYLOAD_TYPE, payload.as_bytes(), &keys)).unwrap()
+                serde_json::to_string(&dsse::sign(dsse::IN_TOTO_PAYLOAD_TYPE, payload.as_bytes(), &keys)?).unwrap()
             };
             if let Some(c) = &cache {
                 let tmp = std::env::temp_dir().join(format!("cranix-provenance-{}-{}", std::process::id(), p.hash_part()));

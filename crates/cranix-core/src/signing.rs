@@ -6,7 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use std::sync::Arc;
+
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 
 use crate::hash::{base64_decode, base64_encode, Hash, HashAlgo};
 use crate::{StoreDir, StorePath};
@@ -94,6 +96,13 @@ impl PublicKey {
         Ok(PublicKey { name, key })
     }
 
+    /// A key from its raw 32 bytes, as a token reports `CKA_EC_POINT`.
+    pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<PublicKey, String> {
+        let bytes: [u8; 32] = bytes.try_into().map_err(|_| format!("public key '{name}' has the wrong length"))?;
+        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| format!("public key '{name}' is not a valid point"))?;
+        Ok(PublicKey { name: name.to_string(), key })
+    }
+
     /// Checks `sig` (`name:base64`) over `data`; a signature by a key of
     /// another name does not verify.
     pub fn verify(&self, data: &[u8], sig: &str) -> bool {
@@ -110,6 +119,98 @@ impl std::fmt::Display for PublicKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}:{}", self.name, base64_encode(self.key.as_bytes()))
     }
+}
+
+/// Something that makes Ed25519 signatures in the `name:base64` format:
+/// a key file in memory, a key on a PKCS#11 token, or a remote signer.
+/// Every place that signs takes signers, never raw keys, so the secret
+/// can stay on a token or another host.
+pub trait Signer: Send + Sync {
+    /// The key name, the part of a signature before the colon.
+    fn key_name(&self) -> &str;
+
+    /// The public half, as `trusted-public-keys` lists it.
+    fn public_key(&self) -> Result<PublicKey, String>;
+
+    /// Signs `data`, returning `name:base64(signature)`.
+    fn sign_bytes(&self, data: &[u8]) -> Result<String, String>;
+
+    /// Signs several messages at once. Remote signers send them in one
+    /// request; the rest sign one after the other.
+    fn sign_batch(&self, data: &[&[u8]]) -> Result<Vec<String>, String> {
+        data.iter().map(|d| self.sign_bytes(d)).collect()
+    }
+
+    /// Signs store path fingerprints. A remote signer checks each path
+    /// before it signs, with the evidence the caller can offer.
+    fn sign_paths(&self, items: &[PathToSign]) -> Result<Vec<String>, String> {
+        items.iter().map(|i| self.sign_bytes(i.fingerprint.as_bytes())).collect()
+    }
+
+    /// Signs messages that are not store paths: realisations (`kind`
+    /// "realisation"), DSSE envelopes ("dsse") and image signatures
+    /// ("cosign"). A remote signer signs only the kinds it allows.
+    fn sign_data(&self, kind: &str, data: &[&[u8]]) -> Result<Vec<String>, String> {
+        let _ = kind;
+        self.sign_batch(data)
+    }
+
+    /// Whether [`Signer::sign_paths`] uses the evidence in [`PathToSign`],
+    /// so callers fetch provenance only for signers that look at it.
+    fn wants_evidence(&self) -> bool {
+        false
+    }
+}
+
+/// A store path to sign, with what a remote signer may check it against.
+#[derive(Clone, Debug, Default)]
+pub struct PathToSign {
+    /// `1;<path>;<narHash>;<narSize>;<refs>`.
+    pub fingerprint: String,
+    /// Where the compressed NAR lies in the cache being written, relative
+    /// to the cache root (`nar/<hash>.nar.xz`).
+    pub nar_url: Option<String>,
+    /// The DSSE envelope of the path's build provenance.
+    pub provenance: Option<Vec<u8>>,
+}
+
+impl PathToSign {
+    pub fn new(fingerprint: String) -> PathToSign {
+        PathToSign { fingerprint, ..Default::default() }
+    }
+}
+
+/// A shared signer, as the settings produce them.
+pub type SignerRef = Arc<dyn Signer>;
+
+impl Signer for SecretKey {
+    fn key_name(&self) -> &str {
+        &self.name
+    }
+
+    fn public_key(&self) -> Result<PublicKey, String> {
+        Ok(self.to_public())
+    }
+
+    fn sign_bytes(&self, data: &[u8]) -> Result<String, String> {
+        Ok(self.sign(data))
+    }
+}
+
+impl SecretKey {
+    /// This key as a shared signer.
+    pub fn signer(self) -> SignerRef {
+        Arc::new(self)
+    }
+}
+
+/// Signs the path `item` with each of `signers`.
+pub fn sign_path_all(signers: &[SignerRef], item: &PathToSign) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for s in signers {
+        out.extend(s.sign_paths(std::slice::from_ref(item))?);
+    }
+    Ok(out)
 }
 
 /// Whether any of `sigs` is a valid signature of `data` by one of `keys`.

@@ -129,6 +129,8 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("narinfo-cache-positive-ttl", Value),
         ("netrc-file", Value),
         ("nix-path", List),
+        ("pkcs11-module", Value),
+        ("pkcs11-pin-file", Value),
         ("plugin-files", List),
         ("post-build-hook", Value),
         ("pre-build-hook", Value),
@@ -145,6 +147,7 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("sandbox-fallback", Bool),
         ("sandbox-paths", List),
         ("secret-key-files", List),
+        ("signer", Value),
         ("show-trace", Bool),
         ("ssl-cert-file", Value),
         ("stalled-download-timeout", Value),
@@ -220,6 +223,13 @@ pub struct Settings {
     /// Whether `realise` and `storePath` may use substituters at all.
     pub substitute: bool,
     pub secret_key_files: Vec<String>,
+    /// `pkcs11-module`: the PKCS#11 library that key URIs are opened with.
+    pub pkcs11_module: String,
+    /// `pkcs11-pin-file`: the file holding the token's user PIN.
+    pub pkcs11_pin_file: String,
+    /// `signer`: a remote signer (`ssh://host?key=name` or
+    /// `unix:///path?key=name`) that signs in addition to the keys.
+    pub signer: String,
     pub max_substitution_jobs: usize,
     /// Seconds for which a cache's answer that it has a path, or that it
     /// does not, is remembered.
@@ -263,6 +273,9 @@ impl Default for Settings {
             require_sigs: true,
             substitute: true,
             secret_key_files: Vec::new(),
+            pkcs11_module: String::new(),
+            pkcs11_pin_file: String::new(),
+            signer: String::new(),
             max_substitution_jobs: 16,
             narinfo_cache_positive_ttl: crate::narinfo_cache::DEFAULT_POSITIVE_TTL,
             narinfo_cache_negative_ttl: crate::narinfo_cache::DEFAULT_NEGATIVE_TTL,
@@ -399,6 +412,9 @@ impl Settings {
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl = parse_int(name, value)?,
             "netrc-file" => self.netrc_file = value.to_string(),
             "upload-to" => self.upload_to = value.to_string(),
+            "pkcs11-module" => self.pkcs11_module = value.to_string(),
+            "pkcs11-pin-file" => self.pkcs11_pin_file = value.to_string(),
+            "signer" => self.signer = value.to_string(),
             "upload-jobs" => self.upload_jobs = parse_int(name, value)?,
             "upload-required" => self.upload_required = parse_bool(name, value)?,
             "upload-exclude-local" => self.upload_exclude_local = parse_bool(name, value)?,
@@ -440,6 +456,9 @@ impl Settings {
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl.to_string(),
             "netrc-file" => self.netrc_file.clone(),
             "upload-to" => self.upload_to.clone(),
+            "pkcs11-module" => self.pkcs11_module.clone(),
+            "pkcs11-pin-file" => self.pkcs11_pin_file.clone(),
+            "signer" => self.signer.clone(),
             "upload-jobs" => self.upload_jobs.to_string(),
             "upload-required" => self.upload_required.to_string(),
             "upload-types" => list(&self.upload_types),

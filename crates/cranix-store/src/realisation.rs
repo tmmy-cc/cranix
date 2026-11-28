@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use cranix_core::signing::{PublicKey, SecretKey};
+use cranix_core::signing::{PublicKey, Signer, SignerRef};
 use cranix_core::{Derivation, DrvHash, Hash, StorePath};
 use serde_json::{json, Map, Value};
 
@@ -87,8 +87,10 @@ impl Realisation {
         v.to_string()
     }
 
-    pub fn sign(&mut self, key: &SecretKey) {
-        self.signatures.insert(key.sign(self.fingerprint().as_bytes()));
+    pub fn sign(&mut self, key: &dyn Signer) -> Result<()> {
+        let sig = key.sign_data("realisation", &[self.fingerprint().as_bytes()])?;
+        self.signatures.extend(sig);
+        Ok(())
     }
 
     /// Whether one of the signatures is by one of `keys`.
@@ -109,7 +111,7 @@ impl Store {
     }
 
     /// Signs realisations registered from now on with `keys`.
-    pub fn set_signing_keys(&mut self, keys: Vec<SecretKey>) {
+    pub fn set_signing_keys(&mut self, keys: Vec<SignerRef>) {
         self.signing_keys = crate::SigningKeys(keys);
     }
 
@@ -117,7 +119,7 @@ impl Store {
     pub fn register_realisation(&self, r: &Realisation) -> Result<()> {
         let mut r = r.clone();
         for k in &self.signing_keys.0 {
-            r.sign(k);
+            r.sign(k.as_ref())?;
         }
         fsutil::write_atomic(&self.realisation_file(&r.id), r.to_json().to_string().as_bytes())
     }

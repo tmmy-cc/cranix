@@ -40,7 +40,7 @@ fn open(url: &str) -> BinaryCache {
 fn upload(cache: &BinaryCache, store: &Store, p: &StorePath, key: &SecretKey) -> Result<String, String> {
     let info = store.query_info(p).unwrap().unwrap();
     let info = PathInfo { ca: None, ..info };
-    cache.add_path(&store.dir, &store.real_path(p), &info, &[], std::slice::from_ref(key)).map(|ni| ni.url)
+    cache.add_path(&store.dir, &store.real_path(p), &info, &[], &[key.clone().signer()]).map(|ni| ni.url)
 }
 
 /// Writes the read and write tokens to files and returns the URL
@@ -72,7 +72,7 @@ fn round_trip(root: &Path, url: &str) -> (StorePath, StorePath, Vec<String>) {
 
     let id = DrvOutput::parse(&format!("sha256:{}!out", "ab".repeat(32))).unwrap();
     let r = Realisation { id: id.clone(), out_path: b.clone(), signatures: BTreeSet::new(), dependent_realisations: BTreeMap::new() };
-    cache.add_realisation(&r, std::slice::from_ref(&key)).unwrap();
+    cache.add_realisation(&r, &[key.clone().signer()]).unwrap();
     assert_eq!(cache.query_realisation(&id).unwrap().unwrap().out_path, b);
 
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();

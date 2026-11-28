@@ -223,7 +223,7 @@ fn narinfos(dir: &Path) -> BTreeSet<String> {
 
 fn upload_to(dir: &Path) -> Option<Arc<UploadTarget>> {
     let cache = BinaryCache::open(&format!("file://{}", dir.display())).unwrap();
-    Some(Arc::new(UploadTarget::new(cache, vec![SecretKey::from_seed("up-1", &[7; 32])], 2, true)))
+    Some(Arc::new(UploadTarget::new(cache, vec![SecretKey::from_seed("up-1", &[7; 32]).signer()], 2, true)))
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn daemon_substitutes_signed_paths() {
     let cache = BinaryCache::open(&server.url).unwrap();
     cache.init_for_writing(&sd).unwrap();
     for (p, k) in [(&a, &key), (&b, &key), (&out, &key), (&foreign, &stranger)] {
-        cache.add_path(&sd, &src.real_path(p), &src.query_info(p).unwrap().unwrap(), &[], &[k.clone()]).unwrap();
+        cache.add_path(&sd, &src.real_path(p), &src.query_info(p).unwrap().unwrap(), &[], &[k.clone().signer()]).unwrap();
     }
 
     let dst = substituting_store(&root.join("dst"), &sd, &server.url, &key);

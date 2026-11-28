@@ -12,6 +12,7 @@ pub mod buildenv;
 pub mod check;
 mod ca;
 pub mod settings;
+pub mod signer;
 mod fsutil;
 pub mod gc_roots;
 pub mod http;
@@ -66,11 +67,11 @@ pub struct Store {
 
 /// Secret keys, printed by their names only.
 #[derive(Default)]
-pub(crate) struct SigningKeys(pub(crate) Vec<cranix_core::signing::SecretKey>);
+pub(crate) struct SigningKeys(pub(crate) Vec<cranix_core::signing::SignerRef>);
 
 impl std::fmt::Debug for SigningKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.0.iter().map(|k| k.to_public().to_string())).finish()
+        f.debug_list().entries(self.0.iter().map(|k| k.key_name().to_string())).finish()
     }
 }
 

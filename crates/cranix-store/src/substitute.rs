@@ -9,7 +9,9 @@ use std::fs;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cranix_core::signing::{PublicKey, SecretKey};
+use cranix_core::signing::{PublicKey, SignerRef};
+#[cfg(test)]
+use cranix_core::signing::SecretKey;
 use cranix_core::{Derivation, NarInfo, StorePath};
 
 use crate::binary_cache::BinaryCache;
@@ -458,11 +460,33 @@ impl Store {
     }
 
     /// Signs `p` with each of `keys`.
-    pub fn sign_path(&self, p: &StorePath, keys: &[SecretKey]) -> Result<()> {
-        let info = self.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))?;
-        let fp = cranix_core::signing::fingerprint(&self.dir, p, &info.nar_hash, info.nar_size, &info.references)?;
-        let sigs: Vec<String> = keys.iter().map(|k| k.sign(fp.as_bytes())).collect();
-        self.add_signatures(p, &sigs)
+    pub fn sign_path(&self, p: &StorePath, keys: &[SignerRef]) -> Result<()> {
+        self.sign_paths(std::slice::from_ref(p), keys).map(|_| ())
+    }
+
+    /// Signs `paths` with each of `keys`, asking each signer once for all
+    /// of them, and returns the number of signatures added.
+    pub fn sign_paths(&self, paths: &[StorePath], keys: &[SignerRef]) -> Result<usize> {
+        let mut items = Vec::with_capacity(paths.len());
+        for p in paths {
+            let info = self.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))?;
+            let fp = cranix_core::signing::fingerprint(&self.dir, p, &info.nar_hash, info.nar_size, &info.references)?;
+            items.push(cranix_core::signing::PathToSign::new(fp));
+        }
+        let mut per_path: Vec<Vec<String>> = vec![Vec::new(); paths.len()];
+        for k in keys {
+            let sigs = k.sign_paths(&items)?;
+            if sigs.len() != paths.len() {
+                return Err(format!("signer '{}' returned {} signatures for {} paths", k.key_name(), sigs.len(), paths.len()));
+            }
+            for (slot, s) in per_path.iter_mut().zip(sigs) {
+                slot.push(s);
+            }
+        }
+        for (p, sigs) in paths.iter().zip(&per_path) {
+            self.add_signatures(p, sigs)?;
+        }
+        Ok(paths.len() * keys.len())
     }
 }
 
@@ -485,7 +509,7 @@ mod tests {
             let info = src.query_info(p).unwrap().unwrap();
             // Text paths are content-addressed; drop CA so the signature matters.
             let info = PathInfo { ca: None, ..info };
-            cache.add_path(&src.dir, &src.real_path(p), &info, &[], std::slice::from_ref(&key)).unwrap();
+            cache.add_path(&src.dir, &src.real_path(p), &info, &[], &[key.clone().signer()]).unwrap();
         }
 
         // Without the key nothing is trusted.

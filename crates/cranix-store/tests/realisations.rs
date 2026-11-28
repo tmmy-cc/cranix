@@ -59,7 +59,7 @@ fn realisations_are_signed_uploaded_and_checked() {
     let key = SecretKey::from_seed("builder-1", &[3; 32]);
     let stranger = SecretKey::from_seed("stranger-1", &[4; 32]);
     let mut src = Store::open_at(&root.join("src")).unwrap();
-    src.set_signing_keys(vec![key.clone()]);
+    src.set_signing_keys(vec![key.clone().signer()]);
     let (drv_path, drv) = ca_drv(&src);
     let opts = BuildOptions { ca_derivations: true, ..Default::default() };
     let out = src.realise(&[drv_path.clone()], &opts).unwrap()[&drv_path]["out"].clone();
@@ -78,7 +78,7 @@ fn realisations_are_signed_uploaded_and_checked() {
         cache.add_path(&src.dir, &src.real_path(&out), &info, &[], &[]).unwrap();
         let mut unsigned = r.clone();
         unsigned.signatures.clear();
-        cache.add_realisation(&unsigned, &[signer.clone()]).unwrap();
+        cache.add_realisation(&unsigned, &[signer.clone().signer()]).unwrap();
     }
     assert_eq!(src.realisations_of(&[out.clone()].into()).unwrap(), vec![r.clone()]);
 

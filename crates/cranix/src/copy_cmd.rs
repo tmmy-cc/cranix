@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use cranix_core::nar;
 use cranix_core::StorePath;
-use cranix_store::binary_cache::{read_secret_keys, redact_url};
+use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::select::{Filter, Reason, Selection, Selector};
 use cranix_store::substitute::{open_cache, trusted_keys, Substituters};
 use cranix_store::Store;
@@ -113,7 +113,7 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     cache.init_for_writing(&store.dir)?;
     let mut key_files: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
     key_files.extend(cache.param("secret-key"));
-    let keys = read_secret_keys(key_files)?;
+    let keys = read_signers(key_files, s)?;
     let mut copied = 0;
     let mut taken = BTreeSet::new();
     // References come before the paths that refer to them.

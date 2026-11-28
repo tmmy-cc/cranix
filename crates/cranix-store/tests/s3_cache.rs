@@ -65,7 +65,7 @@ fn s3_round_trip() {
     cache.init_for_writing(&src.dir).unwrap();
     for p in [&a, &b] {
         let info = PathInfo { ca: None, ..src.query_info(p).unwrap().unwrap() };
-        cache.add_path(&src.dir, &src.real_path(p), &info, &[], std::slice::from_ref(&key)).unwrap();
+        cache.add_path(&src.dir, &src.real_path(p), &info, &[], &[key.clone().signer()]).unwrap();
     }
     assert!(cache.file_exists(&format!("{}.narinfo", b.hash_part())).unwrap());
     assert!(!cache.file_exists("00000000000000000000000000000000.narinfo").unwrap());
@@ -74,7 +74,7 @@ fn s3_round_trip() {
 
     let id = DrvOutput::parse(&format!("sha256:{}!out", "ab".repeat(32))).unwrap();
     let r = Realisation { id: id.clone(), out_path: b.clone(), signatures: BTreeSet::new(), dependent_realisations: BTreeMap::new() };
-    cache.add_realisation(&r, std::slice::from_ref(&key)).unwrap();
+    cache.add_realisation(&r, &[key.clone().signer()]).unwrap();
     assert_eq!(cache.query_realisation(&id).unwrap().unwrap().out_path, b);
 
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
