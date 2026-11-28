@@ -76,10 +76,7 @@ class Side:
                     p = os.path.join(d, n)
                     rel = os.path.relpath(p, self.root)
                     if os.path.islink(p):
-                        # cranix writes manifest.nix in a layout of its own,
-                        # so user environments get other hashes.
-                        t = re.sub(r"/[0-9a-z]{32}-user-environment$", "/HASH-user-environment", os.readlink(p))
-                        out.append(f"{rel} -> {t.replace(self.root, 'ROOT')}")
+                        out.append(f"{rel} -> {os.readlink(p).replace(self.root, 'ROOT')}")
                     elif os.path.isdir(p):
                         out.append(f"{rel}/")
         return out
@@ -119,6 +116,17 @@ def main():
             s.run(["-f", pkgs, "-iA", "hello"])
         check("default profile layout", nx.tree(), cx.tree())
         check("default profile contents", nx.run(["-q"]), cx.run(["-q"]))
+
+        # The user environments are the same store paths: manifest.nix has
+        # Nix's bytes, also after flags, removals and multiple outputs.
+        for s in (nx, cx):
+            s.run(["-f", pkgs, "-iA", "cowsay", "hello-alt"])
+            s.run(["--set-flag", "priority", "7", "cowsay"])
+            s.run(["--set-flag", "active", "false", "hello-alt"])
+            s.run(["-e", "cowsay"])
+        manifests = [os.path.realpath(os.path.join(s.root, "xdg-state/nix/profiles/profile/manifest.nix")) for s in (nx, cx)]
+        check("manifest.nix store path", manifests[0], manifests[1])
+        check("manifest.nix bytes", open(manifests[0]).read(), open(manifests[1]).read())
 
         # use-xdg-base-directories puts the link and defexpr in the state dir.
         nx, cx = both("xdg", "nix-env")

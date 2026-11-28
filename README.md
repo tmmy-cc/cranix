@@ -683,7 +683,9 @@ target/release/cranix flake lock && target/release/cranix flake metadata
 Profiles have Nix's layout: the profile is a symlink to `profile-N-link`
 (relative, in the same directory), and each generation link points at a
 user environment in the store and is registered as an indirect GC root.
-`nix-env` keeps the packages in the environment's `manifest.nix`, the
+`nix-env` keeps the packages in the environment's `manifest.nix`, written
+with Nix's bytes so that both build the same user environment (with
+`drvPath` only under `env-keep-derivations`), the
 `profile` commands in a version 3 `manifest.json` (versions 1 and 2 and
 `nix-env` profiles are read as well), so Nix and cranix can take turns on
 the same profile. Environments are built by the `builtin:buildenv` builder
