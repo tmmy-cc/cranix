@@ -108,6 +108,21 @@ slow=$(tail -1 "$tmp/slow-nix.out")
 valid_in_cranix "$slow"
 [ "$(cat "$s/store/${slow#"$s/store/"}")" = nixdep ]
 
+# A cranix daemon roots what its clients add until they disconnect, then
+# Nix's collector may take it.
+cx daemon --socket "$tmp/d.sock" > "$tmp/daemon.log" 2>&1 &
+daemon=$!
+i=0
+while [ ! -S "$tmp/d.sock" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+echo via-daemon > "$tmp/d"
+d=$(nix --extra-experimental-features nix-command --store "unix://$tmp/d.sock?store=$s/store" store add-file "$tmp/d") || { cat "$tmp/daemon.log"; exit 1; }
+valid_in_nix "$d"
+nix-store --store "$url" --gc > /dev/null 2>&1
+! valid_in_nix "$d"
+grep -q . "$s/var/nix/temproots/$daemon" 2>/dev/null && { echo "daemon kept temporary roots"; exit 1; }
+kill "$daemon"
+wait "$daemon" 2> /dev/null || true
+
 # Both tools writing at once.
 i=0
 while [ $i -lt 20 ]; do
