@@ -380,7 +380,15 @@
                 </div>
                 <ol class="steps" data-stagger>
                     <li class="step reveal">
-                        <h3 class="step-title">Build from source</h3>
+                        <h3 class="step-title">Run it with Nix</h3>
+                        <div class="code-block">
+                            <pre id="code-run"><span class="prompt" aria-hidden="true">$ </span><span data-command>nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath</span></pre>
+                            <button class="copy-button" type="button" data-copy-target="code-run" hidden>Copy</button>
+                        </div>
+                        <p>The flake also has NixOS and nix-darwin modules: <code>services.cranix.enable = true</code> makes cranix the system’s Nix.</p>
+                    </li>
+                    <li class="step reveal">
+                        <h3 class="step-title">Or build from source</h3>
                         <div class="code-block">
                             <pre id="code-build"><span class="prompt" aria-hidden="true">$ </span><span data-command>git clone https://github.com/tmmy-cc/cranix.git</span>
 <span class="prompt" aria-hidden="true">$ </span><span data-command>cd cranix</span>

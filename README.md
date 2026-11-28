@@ -39,6 +39,11 @@ bootstrap graph hashes identically.
 | `cranix-sbom`   | 2.4k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles |
 | `cranix`        | 5.0k  | CLI, flake commands and installables, shell completion, manual pages |
 
+`flake.nix` and `nix/` package cranix for Nix: `nix/package.nix` (a
+nixpkgs-style `callPackage` function), the `nix-*` command names
+(`nix/compat.sh`), the NixOS and nix-darwin modules, the flake checks and
+the NixOS VM test.
+
 The core crate has no knowledge of the evaluator or the file system layout of
 a store, so it can be reused by tools that only need hashing, NAR or
 derivation handling.
@@ -695,6 +700,21 @@ macOS has no shell in the sandbox unless one is listed:
 target/release/cranix --store ~/oxstore build tests/build.nix --option sandbox true --option sandbox-paths "/bin/sh /bin/bash /bin/cat /bin/mkdir"
 ```
 
+## NixOS and nix-darwin
+
+```bash
+nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath
+```
+
+`packages.<system>.default` is cranix with the `nix`, `nix-daemon`,
+`nix-store`, `nix-instantiate`, `nix-build`, `nix-env`, `nix-collect-garbage`,
+`nix-channel`, `nix-shell` and `nix-prefetch-url` names, for
+`x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+`nixosModules.default` and `darwinModules.default` make it the system's Nix
+with `services.cranix.enable = true`, and take cranix's own settings in
+`services.cranix.settings`. [docs/nixos.md](docs/nixos.md) describes the
+commands, the two-step switch of a system to cranix and the way back.
+
 ## Scope
 
 Implemented: the Nix language (including `with`, `rec`, formals with
@@ -728,11 +748,15 @@ lines, a short trace (all frames with `--show-trace`), and hints such as
 close names for a missing attribute or an undefined variable.
 
 Not implemented: `fetchMercurial`, the `git`
-hashing mode and `unsafeGetAttrPos` (returns
-`null`).
+hashing mode, `unsafeGetAttrPos` (returns
+`null`), channels, `nix-shell` and build users.
 
 ## Testing
 
+* `nix flake check` builds the package and runs the unit tests, the
+  differential and language tests against Nix 2.24, the `nix-*` names and,
+  on Linux, the NixOS configuration check and VM test (see
+  [docs/nixos.md](docs/nixos.md#checks)).
 * `cargo test` runs unit tests that pin hashes, store paths and `.drv` paths
   to values produced by Nix.
 * `tests/difftest.py` evaluates every expression in `tests/exprs.nix` with
