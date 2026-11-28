@@ -1,0 +1,54 @@
+# Boots NixOS with cranix as its Nix, builds a derivation as an
+# unprivileged user through the daemon and substitutes from a local cache.
+{
+  pkgs,
+  nixosModule,
+}:
+
+let
+  # A path to substitute, served from a file:// cache made on the host.
+  payload = pkgs.writeText "cranix-vm-payload" "substituted\n";
+  cache = pkgs.mkBinaryCache { rootPaths = [ payload ]; };
+
+  drv = pkgs.writeText "build.nix" ''
+    derivation {
+      name = "built-through-the-daemon";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      args = [ "-c" "echo built by $(id -un 2>/dev/null || id -u) > $out" ];
+    }
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "cranix";
+
+  nodes.machine = {
+    imports = [ nixosModule ];
+    services.cranix.enable = true;
+    users.users.alice.isNormalUser = true;
+    virtualisation.writableStore = true;
+  };
+
+  testScript = ''
+    machine.wait_for_unit("sockets.target")
+    machine.succeed("nix --version | grep -q cranix")
+    machine.succeed("nix-instantiate --parse -E '{ a = 1; }'")
+
+    with subtest("the daemon builds for an unprivileged user"):
+        out = machine.succeed("su - alice -c 'nix-build ${drv} --no-out-link'").strip().splitlines()[-1]
+        machine.succeed(f"test -f {out}")
+        machine.succeed(f"grep -q built {out}")
+        machine.succeed("systemctl is-active nix-daemon.service")
+
+    with subtest("paths are substituted from a local cache"):
+        machine.succeed(
+            "su - alice -c 'CRANIX_STORE= cranix --option require-sigs false"
+            " copy --from file://${cache} ${payload}'"
+        )
+        machine.succeed("su - alice -c 'grep -q substituted ~/.local/share/cranix${payload}'")
+
+    with subtest("unsupported commands say so"):
+        machine.fail("nix-collect-garbage")
+        machine.succeed("nix-channel --list 2>&1 | grep -q 'not implemented'")
+  '';
+}
