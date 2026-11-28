@@ -146,8 +146,10 @@ the switch to cranix is also a way back.
 
 `nix flake check` builds the package and runs:
 
-* `unit-tests`: `cargo test --workspace` (on macOS without the six sandbox
-  tests, which cannot enter the macOS sandbox from inside Nix's);
+* `unit-tests`: `cargo test --workspace`. On macOS it leaves out the six
+  sandbox tests, which cannot enter the macOS sandbox from inside Nix's. On
+  Linux it runs the library and binary tests, as the integration tests run
+  builders that use host tools such as `/bin/mkdir`;
 * `difftest`: `tests/difftest.py` against Nix 2.24, from nixos-24.11;
 * `langtest`: Nix 2.24.10's language tests through `tests/langtest.py`;
 * `compat`: the `nix-*` names;
