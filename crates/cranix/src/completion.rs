@@ -193,7 +193,7 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             c!("add", &[], Some(File)),
             c!("path-info", &[o!(&["--json"], &[]), o!(&["-r", "--recursive"], &[]), o!(&["-S", "--closure-size"], &[])], Some(StorePath)),
-            c!("sign", &[o!(&["-k", "--key-file"], &[File]), o!(&["-r", "--recursive"], &[])], Some(StorePath)),
+            c!("sign", &[o!(&["-k", "--key-file", "--key"], &[File]), o!(&["--signer"], &[Any]), o!(&["-r", "--recursive"], &[])], Some(StorePath)),
             c!("closure", &[], Some(StorePath)),
             c!("ls", &[], None),
             c!("verify", &[], None),
@@ -219,7 +219,8 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         Some(StorePath),
     ),
-    group!("cache", &[c!("serve", &[o!(&["--listen"], &[Any])], Some(Any))]),
+    group!("cache", &[c!("serve", &[o!(&["--listen"], &[Any]), o!(&["--sign"], &[])], Some(Any))]),
+    group!("signer", &[c!("serve", &[o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["-k", "--key"], &[File])], None)]),
     Cmd {
         name: "sbom",
         subs: &[c!("lock", &[o!(&["-o", "--output"], &[File])], Some(File))],
@@ -279,7 +280,14 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         Some(File),
     ),
-    group!("key", &[c!("generate-secret", &[o!(&["--key-name"], &[Any])], None), c!("convert-secret-to-public", &[], None)]),
+    group!(
+        "key",
+        &[
+            c!("generate-secret", &[o!(&["--key-name"], &[Any]), o!(&["--pkcs11"], &[Any])], None),
+            c!("convert-secret-to-public", &[o!(&["--pkcs11"], &[Any])], None),
+            c!("convert-public-to-pem", &[], None),
+        ],
+    ),
     group!("config", &[c!("show", &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])], Some(Setting))]),
     c!("daemon", &[o!(&["--daemon"], &[]), o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["--force-trusted"], &[]), o!(&["--force-untrusted"], &[])], None),
     c!(

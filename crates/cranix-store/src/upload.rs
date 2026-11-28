@@ -9,10 +9,10 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
-use cranix_core::signing::SecretKey;
+use cranix_core::signing::SignerRef;
 use cranix_core::StorePath;
 
-use crate::binary_cache::{read_secret_keys, BinaryCache};
+use crate::binary_cache::{read_signers, BinaryCache};
 use crate::build::{log_message, BuildLogger};
 use crate::select::{Filter, Selector};
 use crate::settings::Settings;
@@ -23,7 +23,7 @@ use crate::{Result, Store};
 pub struct UploadTarget {
     /// The cache, or why it could not be opened.
     cache: std::result::Result<BinaryCache, String>,
-    keys: Vec<SecretKey>,
+    keys: Vec<SignerRef>,
     pub jobs: usize,
     /// Whether a failed upload fails the build.
     pub required: bool,
@@ -47,7 +47,7 @@ impl UploadTarget {
         let opened = crate::substitute::open_cache(&s.upload_to, s).and_then(|cache| {
             let mut files: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
             files.extend(cache.param("secret-key"));
-            let keys = read_secret_keys(files)?;
+            let keys = read_signers(files, s)?;
             Ok((cache, keys))
         });
         let (cache, keys) = match opened {
@@ -64,7 +64,7 @@ impl UploadTarget {
     }
 
     /// A target for `cache`, for callers that open the cache themselves.
-    pub fn new(cache: BinaryCache, keys: Vec<SecretKey>, jobs: usize, required: bool) -> UploadTarget {
+    pub fn new(cache: BinaryCache, keys: Vec<SignerRef>, jobs: usize, required: bool) -> UploadTarget {
         UploadTarget { cache: Ok(cache), keys, jobs: jobs.max(1), required, filter: Filter::default() }
     }
 

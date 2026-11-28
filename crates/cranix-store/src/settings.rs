@@ -129,6 +129,8 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("narinfo-cache-positive-ttl", Value),
         ("netrc-file", Value),
         ("nix-path", List),
+        ("pkcs11-module", Value),
+        ("pkcs11-pin-file", Value),
         ("plugin-files", List),
         ("post-build-hook", Value),
         ("pre-build-hook", Value),
@@ -145,6 +147,12 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("sandbox-fallback", Bool),
         ("sandbox-paths", List),
         ("secret-key-files", List),
+        ("signer", Value),
+        ("signer-allow", List),
+        ("signer-audit-log", Value),
+        ("signer-rate-limit", Value),
+        ("signer-trusted-builders", List),
+        ("signer-verify-from", List),
         ("show-trace", Bool),
         ("ssl-cert-file", Value),
         ("stalled-download-timeout", Value),
@@ -220,6 +228,27 @@ pub struct Settings {
     /// Whether `realise` and `storePath` may use substituters at all.
     pub substitute: bool,
     pub secret_key_files: Vec<String>,
+    /// `pkcs11-module`: the PKCS#11 library that key URIs are opened with.
+    pub pkcs11_module: String,
+    /// `pkcs11-pin-file`: the file holding the token's user PIN.
+    pub pkcs11_pin_file: String,
+    /// `signer`: a remote signer (`ssh://host?key=name` or
+    /// `unix:///path?key=name`) that signs in addition to the keys.
+    pub signer: String,
+    /// `signer-verify-from`: the caches in which `signer serve` looks for
+    /// the NAR of a path before it signs the path.
+    pub signer_verify_from: Vec<String>,
+    /// `signer-trusted-builders`: public keys whose signed provenance lets
+    /// `signer serve` sign a path it has not hashed itself.
+    pub signer_trusted_builders: Vec<String>,
+    /// `signer-allow`: what `signer serve` signs besides store paths
+    /// (`realisation`, `dsse`, `cosign`).
+    pub signer_allow: Vec<String>,
+    /// `signer-rate-limit`: signatures per minute `signer serve` makes at
+    /// most; 0 for no limit.
+    pub signer_rate_limit: u64,
+    /// `signer-audit-log`: the append-only log of `signer serve`.
+    pub signer_audit_log: String,
     pub max_substitution_jobs: usize,
     /// Seconds for which a cache's answer that it has a path, or that it
     /// does not, is remembered.
@@ -263,6 +292,14 @@ impl Default for Settings {
             require_sigs: true,
             substitute: true,
             secret_key_files: Vec::new(),
+            pkcs11_module: String::new(),
+            pkcs11_pin_file: String::new(),
+            signer: String::new(),
+            signer_verify_from: Vec::new(),
+            signer_trusted_builders: Vec::new(),
+            signer_allow: Vec::new(),
+            signer_rate_limit: 600,
+            signer_audit_log: String::new(),
             max_substitution_jobs: 16,
             narinfo_cache_positive_ttl: crate::narinfo_cache::DEFAULT_POSITIVE_TTL,
             narinfo_cache_negative_ttl: crate::narinfo_cache::DEFAULT_NEGATIVE_TTL,
@@ -399,6 +436,14 @@ impl Settings {
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl = parse_int(name, value)?,
             "netrc-file" => self.netrc_file = value.to_string(),
             "upload-to" => self.upload_to = value.to_string(),
+            "pkcs11-module" => self.pkcs11_module = value.to_string(),
+            "pkcs11-pin-file" => self.pkcs11_pin_file = value.to_string(),
+            "signer" => self.signer = value.to_string(),
+            "signer-verify-from" => set_list(&mut self.signer_verify_from, extra, value),
+            "signer-trusted-builders" => set_list(&mut self.signer_trusted_builders, extra, value),
+            "signer-allow" => set_list(&mut self.signer_allow, extra, value),
+            "signer-rate-limit" => self.signer_rate_limit = parse_int(name, value)?,
+            "signer-audit-log" => self.signer_audit_log = value.to_string(),
             "upload-jobs" => self.upload_jobs = parse_int(name, value)?,
             "upload-required" => self.upload_required = parse_bool(name, value)?,
             "upload-exclude-local" => self.upload_exclude_local = parse_bool(name, value)?,
@@ -440,6 +485,14 @@ impl Settings {
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl.to_string(),
             "netrc-file" => self.netrc_file.clone(),
             "upload-to" => self.upload_to.clone(),
+            "pkcs11-module" => self.pkcs11_module.clone(),
+            "pkcs11-pin-file" => self.pkcs11_pin_file.clone(),
+            "signer" => self.signer.clone(),
+            "signer-verify-from" => list(&self.signer_verify_from),
+            "signer-trusted-builders" => list(&self.signer_trusted_builders),
+            "signer-allow" => list(&self.signer_allow),
+            "signer-rate-limit" => self.signer_rate_limit.to_string(),
+            "signer-audit-log" => self.signer_audit_log.clone(),
             "upload-jobs" => self.upload_jobs.to_string(),
             "upload-required" => self.upload_required.to_string(),
             "upload-types" => list(&self.upload_types),
@@ -545,7 +598,19 @@ impl Settings {
     /// the order the module documentation lists.
     pub fn load() -> Result<Settings> {
         let texts: Vec<String> = ["CRANIX_CONFIG", "NIX_CONFIG"].iter().filter_map(|v| std::env::var(v).ok()).collect();
-        Settings::load_from(&config_files(), &texts)
+        let files = config_files();
+        let s = Settings::load_from(&files, &texts)?;
+        if s.secret_key_files.iter().any(|k| crate::signer::is_pkcs11(k)) {
+            let nix_files: Vec<PathBuf> = files.into_iter().filter(|f| *f != config_file()).collect();
+            for place in pkcs11_in_nix_config(&nix_files, std::env::var("NIX_CONFIG").ok().as_deref()) {
+                eprintln!(
+                    "warning: {place} sets a PKCS#11 URI in secret-key-files, which Nix reads as a file name; \
+                     move it to {} or CRANIX_CONFIG",
+                    config_file().display()
+                );
+            }
+        }
+        Ok(s)
     }
 
     /// The filter of `upload-types` and the `upload-exclude-*` settings.
@@ -565,6 +630,27 @@ impl Settings {
         b.upload = crate::upload::UploadTarget::from_settings(self);
         b
     }
+}
+
+/// The Nix configuration sources among `files` and `nix_config` (the text
+/// of `NIX_CONFIG`) that put a PKCS#11 URI into `secret-key-files`. Nix
+/// reads them too and would fail to open the URI as a key file.
+pub fn pkcs11_in_nix_config(files: &[PathBuf], nix_config: Option<&str>) -> Vec<String> {
+    let has = |s: &Settings| s.secret_key_files.iter().any(|k| crate::signer::is_pkcs11(k));
+    let mut out = Vec::new();
+    for f in files {
+        let mut s = Settings::default();
+        if s.apply_file(f).is_ok() && has(&s) {
+            out.push(format!("'{}'", f.display()));
+        }
+    }
+    if let Some(t) = nix_config {
+        let mut s = Settings::default();
+        if s.apply_text(t, Path::new("/")).is_ok() && has(&s) {
+            out.push("NIX_CONFIG".into());
+        }
+    }
+    out
 }
 
 /// `$NIX_CONF_DIR`, by default `/etc/nix`.
@@ -617,6 +703,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn finds_pkcs11_uris_in_files_nix_reads() {
+        let dir = scratch("pkcs11");
+        fs::write(dir.join("nix.conf"), "secret-key-files = /k pkcs11:token=t;object=k\n").unwrap();
+        fs::write(dir.join("plain.conf"), "secret-key-files = /k\n").unwrap();
+        let found = pkcs11_in_nix_config(&[dir.join("nix.conf"), dir.join("plain.conf"), dir.join("missing.conf")], None);
+        assert_eq!(found, [format!("'{}'", dir.join("nix.conf").display())]);
+        assert_eq!(pkcs11_in_nix_config(&[], Some("extra-secret-key-files = pkcs11:object=k")), ["NIX_CONFIG"]);
+        assert!(pkcs11_in_nix_config(&[], Some("secret-key-files = /k")).is_empty());
     }
 
     #[test]

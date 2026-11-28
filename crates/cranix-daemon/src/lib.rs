@@ -9,4 +9,4 @@ pub mod remote_build;
 pub mod remote_store;
 pub mod serve;
 pub mod server;
-pub mod wire;
+pub use cranix_core::wire;

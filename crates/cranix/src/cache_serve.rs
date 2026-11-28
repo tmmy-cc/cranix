@@ -1,17 +1,30 @@
 //! `cache serve`: answers `GET` and `HEAD` requests for the files of a
 //! binary cache, so that clients that speak only HTTP, such as Nix, read
-//! a registry cache.
+//! a registry cache. With `--sign`, narinfos go out with an extra
+//! signature by the keys of `secret-key-files` and the `signer`, made
+//! when a narinfo is first asked for.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use cranix_store::binary_cache::BinaryCache;
+use cranix_core::narinfo::NarInfo;
+use cranix_core::signing::{PathToSign, SignerRef};
+use cranix_core::StoreDir;
+use cranix_store::binary_cache::{read_signers, BinaryCache};
 use cranix_store::registry::validate_rel;
 use cranix_store::settings::Settings;
 use cranix_store::substitute::open_cache;
 
-const USAGE: &str = "usage: cranix cache serve [--listen ADDR:PORT] URL";
+const USAGE: &str = "usage: cranix cache serve [--listen ADDR:PORT] [--sign] URL";
+
+/// The keys that sign served narinfos, and the narinfos they signed.
+struct Signing {
+    keys: Vec<SignerRef>,
+    dir: StoreDir,
+    signed: Mutex<HashMap<String, Vec<u8>>>,
+}
 
 pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
     let Some((sub, rest)) = args.split_first() else { return Err(USAGE.into()) };
@@ -20,10 +33,12 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
     }
     let mut listen = "127.0.0.1:5000".to_string();
     let mut url = None;
+    let mut sign = false;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--listen" => listen = it.next().ok_or("--listen requires an argument")?.clone(),
+            "--sign" => sign = true,
             f if f.starts_with('-') => return Err(format!("cache serve: unknown flag '{f}'\n{USAGE}")),
             u if url.is_none() => url = Some(u.to_string()),
             _ => return Err(USAGE.into()),
@@ -31,6 +46,17 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
     }
     let url = url.ok_or(USAGE)?;
     let cache = Arc::new(open_cache(&url, settings)?);
+    let signing = if sign {
+        let mut refs: Vec<&str> = settings.secret_key_files.iter().map(String::as_str).collect();
+        refs.extend(cache.param("secret-key"));
+        let keys = read_signers(refs, settings)?;
+        if keys.is_empty() {
+            return Err("cache serve --sign: set secret-key-files or signer".into());
+        }
+        Some(Arc::new(Signing { keys, dir: StoreDir::new(cache.info()?.store_dir), signed: Mutex::new(HashMap::new()) }))
+    } else {
+        None
+    };
     let listener = TcpListener::bind(&listen).map_err(|e| format!("listening on '{listen}': {e}"))?;
     let addr = listener.local_addr().map_err(|e| format!("listening on '{listen}': {e}"))?;
     println!("http://{addr}");
@@ -38,8 +64,9 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
     eprintln!("serving '{}' on http://{addr}", cache.shown());
     for conn in listener.incoming().flatten() {
         let cache = cache.clone();
+        let signing = signing.clone();
         std::thread::spawn(move || {
-            if let Err(e) = handle(conn, &cache) {
+            if let Err(e) = handle(conn, &cache, signing.as_deref()) {
                 eprintln!("warning: {e}");
             }
         });
@@ -63,7 +90,24 @@ fn status_line(conn: &mut TcpStream, status: u16, reason: &str, extra: &str) -> 
     write!(conn, "HTTP/1.1 {status} {reason}\r\nConnection: close\r\n{extra}\r\n")
 }
 
-fn handle(mut conn: TcpStream, cache: &BinaryCache) -> Result<(), String> {
+/// `data`, a narinfo, with the signatures of `s` added.
+fn sign_narinfo(s: &Signing, rel: &str, data: Vec<u8>) -> Result<Vec<u8>, String> {
+    if let Some(d) = s.signed.lock().unwrap().get(rel) {
+        return Ok(d.clone());
+    }
+    let text = String::from_utf8(data).map_err(|_| format!("narinfo '{rel}' is not UTF-8"))?;
+    let mut ni = NarInfo::parse(&s.dir, &text, rel)?;
+    let mut item = PathToSign::new(ni.fingerprint(&s.dir)?);
+    item.nar_url = Some(ni.url.clone());
+    let mut sigs: std::collections::BTreeSet<String> = ni.sigs.iter().cloned().collect();
+    sigs.extend(cranix_core::signing::sign_path_all(&s.keys, &item)?);
+    ni.sigs = sigs.into_iter().collect();
+    let out = ni.to_text(&s.dir).into_bytes();
+    s.signed.lock().unwrap().insert(rel.to_string(), out.clone());
+    Ok(out)
+}
+
+fn handle(mut conn: TcpStream, cache: &BinaryCache, signing: Option<&Signing>) -> Result<(), String> {
     let io = |e: std::io::Error| format!("serving a request: {e}");
     let mut rd = BufReader::new(conn.try_clone().map_err(io)?);
     let mut line = String::new();
@@ -109,7 +153,11 @@ fn handle(mut conn: TcpStream, cache: &BinaryCache) -> Result<(), String> {
         std::io::copy(&mut body, &mut conn).map_err(io)?;
         return Ok(());
     }
-    match cache.get_file(rel) {
+    let got = match (cache.get_file(rel), signing) {
+        (Ok(Some(d)), Some(s)) if rel.ends_with(".narinfo") => sign_narinfo(s, rel, d).map(Some),
+        (r, _) => r,
+    };
+    match got {
         Ok(Some(d)) => {
             status_line(&mut conn, 200, "OK", &format!("{ct}Content-Length: {}\r\n", d.len())).map_err(io)?;
             conn.write_all(&d).map_err(io)

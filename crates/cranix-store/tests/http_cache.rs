@@ -39,7 +39,7 @@ fn upload(cache: &BinaryCache, store: &Store, p: &StorePath, key: &SecretKey) ->
     let info = store.query_info(p).unwrap().unwrap();
     // Text paths are content-addressed; drop CA so the signature matters.
     let info = PathInfo { ca: None, ..info };
-    cache.add_path(&store.dir, &store.real_path(p), &info, &[], std::slice::from_ref(key)).map(|_| ())
+    cache.add_path(&store.dir, &store.real_path(p), &info, &[], &[key.clone().signer()]).map(|_| ())
 }
 
 fn substituters(server: &CacheServer, key: &SecretKey) -> Substituters {

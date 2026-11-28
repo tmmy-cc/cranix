@@ -83,6 +83,31 @@ struct Reply {
     body: Vec<u8>,
 }
 
+/// Undoes the percent-encoding that clients such as cosign apply to
+/// query values.
+fn pct_decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], v.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(c)) => {
+                out.push(c);
+                i += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn reply(status: u16) -> Reply {
     Reply { status, headers: Vec::new(), body: Vec::new() }
 }
@@ -121,7 +146,7 @@ fn read_request(conn: &mut TcpStream) -> std::io::Result<Request> {
         .filter(|s| !s.is_empty())
         .map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            (k.to_string(), v.to_string())
+            (k.to_string(), pct_decode(v))
         })
         .collect();
     Ok(Request { method, path: path.to_string(), query, headers, body })
@@ -235,6 +260,14 @@ fn digest(data: &[u8]) -> String {
 }
 
 fn oci(st: &mut State, req: &Request, rest: &str) -> Reply {
+    // The version check that registry clients such as cosign start with,
+    // answered with the challenge that names the token endpoint.
+    if rest.is_empty() {
+        let host = req.headers.get("host").cloned().unwrap_or_default();
+        let mut r = oci_error(401, "UNAUTHORIZED");
+        r.headers.push(("WWW-Authenticate".into(), format!(r#"Bearer realm="http://{host}/token",service="{host}""#)));
+        return r;
+    }
     let (repo, kind, arg) = if let Some((r, a)) = rest.split_once("/blobs/uploads/") {
         (r, "upload", a)
     } else if let Some((r, a)) = rest.split_once("/blobs/") {
@@ -249,7 +282,15 @@ fn oci(st: &mut State, req: &Request, rest: &str) -> Reply {
     }
     let push = !matches!(req.method.as_str(), "GET" | "HEAD");
     if !bearer_ok(req, repo, push) {
-        return oci_error(401, "UNAUTHORIZED");
+        // The challenge tells clients such as cosign where to get a token.
+        let mut r = oci_error(401, "UNAUTHORIZED");
+        let host = req.headers.get("host").cloned().unwrap_or_default();
+        let actions = if push { "pull,push" } else { "pull" };
+        r.headers.push((
+            "WWW-Authenticate".into(),
+            format!(r#"Bearer realm="http://{host}/token",service="{host}",scope="repository:{repo}:{actions}""#),
+        ));
+        return r;
     }
     match (kind, req.method.as_str()) {
         ("blob", "GET" | "HEAD") => match st.blobs.get(&format!("{repo}@{arg}")) {

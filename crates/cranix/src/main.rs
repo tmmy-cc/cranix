@@ -10,7 +10,7 @@ use cranix_core::hash::{Encoding, Hash, HashAlgo, HashSink};
 use cranix_core::{nar, FileIngestion, OutputKind, StorePath};
 use cranix_eval::value::{Attrs, Sym};
 use cranix_eval::{print, Eval, Options, RenderOptions, Value};
-use cranix_store::binary_cache::{read_secret_keys, redact_url, BinaryCache};
+use cranix_store::binary_cache::{read_signers, redact_url, BinaryCache};
 use cranix_store::build::{default_root, BuildOptions};
 use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{open_cache, Substituters};
@@ -22,6 +22,7 @@ mod man;
 mod copy_cmd;
 mod provenance_cmd;
 mod sbom_cmd;
+mod signer_cmd;
 mod source_archive_cmd;
 mod vuln_cmd;
 mod remote;
@@ -59,11 +60,13 @@ commands:
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add PATH | closure PATH... | verify | gc [--dry-run] | ls
   store path-info [--json] [-r] [-S | --closure-size] PATH...
-  store sign -k KEYFILE [-r] PATH...            add signatures to local paths
+  store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
+                                                 KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
         [--to-nars DIR] [--dry-run] [--type TYPES] [--exclude-host GLOB] [--exclude-name GLOB]
         [--exclude-class system|test] [--exclude-local]   choose what is copied
-  cache serve [--listen ADDR:PORT] URL           serve a binary cache (e.g. s3://, gitlab://) over HTTP
+  cache serve [--listen ADDR:PORT] [--sign] URL  serve a binary cache (e.g. s3://, gitlab://) over HTTP
+  signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
   sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
         [--build-time] [--scan-binaries] [--scan-sources] [--merge DOC]   SBOM of a package or NixOS system
   sbom lock Cargo.lock|package-lock.json        SBOM of a lock file
@@ -75,7 +78,8 @@ commands:
   vuln-db update [--db DIR] | vuln-db import [--osv FILE] [--nvd FEED]   vulnerability database
   vuln-scan SBOM [--vex FILE] [--fail-on LEVEL] [--max-db-age 7d] [--report FILE]
                                                  check an SBOM; exits 2 on findings, 3 on an old database
-  key generate-secret --key-name NAME | key convert-secret-to-public < KEY
+  key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY
+  key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
   completion bash|zsh|fish                       print a shell completion script
   man [--out DIR]                                write the manual pages (default: ./man)
   config show [--show-secrets] [--no-net] [NAME] print the settings in effect
@@ -302,7 +306,7 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
 fn open_store(cli: &Cli) -> Result<Store, String> {
     let mut store = open_local_store(cli)?;
     store.set_substituters(Substituters::from_settings(&cli.settings)?);
-    store.set_signing_keys(read_secret_keys(cli.settings.secret_key_files.iter().map(String::as_str))?);
+    store.set_signing_keys(read_signers(cli.settings.secret_key_files.iter().map(String::as_str), &cli.settings)?);
     Ok(store)
 }
 
@@ -350,7 +354,8 @@ fn run() -> Result<(), String> {
         "vuln-db" => vuln_cmd::cmd_vuln_db(&cli, &args),
         "vuln-scan" => vuln_cmd::cmd_vuln_scan(&args),
         "cache" => cache_serve::cmd_cache(&cli.settings, &args),
-        "key" => cmd_key(&args),
+        "signer" => signer_cmd::cmd_signer(&cli.settings, default_root().join("var/cranix/signer-audit.jsonl"), &args),
+        "key" => cmd_key(&cli.settings, &args),
         "completion" => completion::cmd_completion(&args),
         "man" => man::cmd_man(&args),
         "config" => cmd_config(&cli, &args),
@@ -909,25 +914,30 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some("dump-db") => return cmd_dump_db(&store, args[1..].iter().map(parse).collect::<Result<_, _>>()?),
         Some("sign") => {
             let mut keys = Vec::new();
+            let mut remote_signer = None;
             let mut recursive = false;
             let mut paths = Vec::new();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "-k" | "--key-file" => keys.push(it.next().ok_or("--key-file requires an argument")?.clone()),
+                    "-k" | "--key-file" | "--key" => keys.push(it.next().ok_or("--key-file requires an argument")?.clone()),
+                    "--signer" => remote_signer = Some(it.next().ok_or("--signer requires an argument")?.clone()),
                     "-r" | "--recursive" => recursive = true,
                     _ => paths.push(parse(a)?),
                 }
             }
+            // --signer is the global setting; read_signers adds it.
+            let mut settings = cli.settings.clone();
+            if let Some(u) = remote_signer {
+                settings.signer = u;
+            }
+            let keys = read_signers(keys.iter().map(String::as_str), &settings)?;
             if keys.is_empty() {
-                return Err("store sign: pass the secret key file with --key-file".into());
+                return Err("store sign: pass a key file or PKCS#11 URI with --key-file, or a remote signer with --signer".into());
             }
-            let keys = read_secret_keys(keys.iter().map(String::as_str))?;
-            let paths = if recursive { store.closure(paths)?.into_iter().collect() } else { paths };
-            for p in &paths {
-                store.sign_path(p, &keys)?;
-            }
-            eprintln!("added {} signatures", paths.len() * keys.len());
+            let paths: Vec<StorePath> = if recursive { store.closure(paths)?.into_iter().collect() } else { paths };
+            let n = store.sign_paths(&paths, &keys)?;
+            eprintln!("added {n} signatures");
         }
         Some("closure") => {
             let roots: Vec<StorePath> = args[1..].iter().map(parse).collect::<Result<_, _>>()?;
@@ -1287,23 +1297,57 @@ fn cmd_dump_db(store: &Store, paths: Vec<cranix_core::StorePath>) -> Result<(), 
     out.flush().map_err(|e| format!("writing stdout: {e}"))
 }
 
-fn cmd_key(args: &[String]) -> Result<(), String> {
+fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
     use cranix_core::signing::SecretKey;
+    use cranix_store::signer::pkcs11;
+    const USAGE: &str = "usage: cranix key generate-secret (--key-name NAME | --pkcs11 URI) \
+                         | key convert-secret-to-public [--pkcs11 URI] < KEY | key convert-public-to-pem < PUBKEY";
     match args.first().map(String::as_str) {
-        Some("generate-secret") => {
-            let name = match &args[1..] {
-                [f, n] if f == "--key-name" => n,
-                _ => return Err("usage: cranix key generate-secret --key-name NAME".into()),
-            };
-            println!("{}", SecretKey::generate(name)?);
-            Ok(())
-        }
+        Some("generate-secret") => match &args[1..] {
+            [f, n] if f == "--key-name" => {
+                println!("{}", SecretKey::generate(n)?);
+                Ok(())
+            }
+            // The secret stays on the token; what is printed is the
+            // reference to it, which goes into secret-key-files as is.
+            [f, uri] if f == "--pkcs11" => {
+                let public = pkcs11::generate(uri, settings)?;
+                eprintln!("generated {} on the token; its public key is {public}", pkcs11::Pkcs11Uri::parse(uri)?.shown());
+                println!("{uri}");
+                Ok(())
+            }
+            _ => Err(USAGE.into()),
+        },
         Some("convert-secret-to-public") => {
-            let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading the secret key: {e}"))?;
-            println!("{}", SecretKey::parse(&s)?.to_public());
+            let s = match &args[1..] {
+                [f, uri] if f == "--pkcs11" => uri.clone(),
+                [] => {
+                    let mut s = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading the secret key: {e}"))?;
+                    s
+                }
+                _ => return Err(USAGE.into()),
+            };
+            let s = s.trim();
+            if cranix_store::signer::is_pkcs11(s) {
+                println!("{}", pkcs11::read_public(s, settings)?);
+            } else {
+                println!("{}", SecretKey::parse(s)?.to_public());
+            }
             Ok(())
         }
-        _ => Err("usage: cranix key generate-secret --key-name NAME | key convert-secret-to-public < KEY".into()),
+        // cosign verify --key wants the key as a PEM SubjectPublicKeyInfo.
+        Some("convert-public-to-pem") => {
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading the public key: {e}"))?;
+            let k = cranix_core::signing::PublicKey::parse(s.trim())?;
+            let raw = k.to_string();
+            let raw = cranix_core::hash::base64_decode(raw.split_once(':').unwrap().1).unwrap();
+            let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+            der.extend_from_slice(&raw);
+            println!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----", cranix_core::hash::base64_encode(&der));
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
     }
 }

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use cranix_core::hash::{HashAlgo, HashSink};
-use cranix_core::signing::SecretKey;
+use cranix_core::signing::{SecretKey, SignerRef};
 use cranix_core::{nar, NarInfo, StoreDir};
 
 use crate::http::HttpClient;
@@ -327,6 +327,15 @@ impl BinaryCache {
         self
     }
 
+    /// Signs the manifests a registry cache pushes (cosign signatures in
+    /// OCI registries) with `signers`.
+    pub fn with_image_signers(mut self, signers: Vec<SignerRef>) -> BinaryCache {
+        if let Location::Registry(r) = &mut self.location {
+            r.set_image_signers(signers);
+        }
+        self
+    }
+
     /// Takes the token of a registry cache from `tokens` (Nix's
     /// `access-tokens`, by host) where its URL names no token file.
     pub fn with_access_tokens(mut self, tokens: &BTreeMap<String, String>) -> BinaryCache {
@@ -496,10 +505,10 @@ impl BinaryCache {
 
     /// Uploads a realisation, signed with `keys` in addition to the
     /// signatures it has.
-    pub fn add_realisation(&self, r: &crate::realisation::Realisation, keys: &[SecretKey]) -> Result<()> {
+    pub fn add_realisation(&self, r: &crate::realisation::Realisation, keys: &[SignerRef]) -> Result<()> {
         let mut r = r.clone();
         for k in keys {
-            r.sign(k);
+            r.sign(k.as_ref())?;
         }
         self.put_bytes(&format!("realisations/{}.doi", r.id), r.to_json().to_string().as_bytes(), "application/json")
     }
@@ -629,7 +638,7 @@ impl BinaryCache {
         real: &Path,
         info: &PathInfo,
         sigs: &[String],
-        keys: &[SecretKey],
+        keys: &[SignerRef],
     ) -> Result<NarInfo> {
         let compression = Compression::parse(self.param("compression").unwrap_or("xz"))?;
         let tmp = std::env::temp_dir().join(tmp_name("nar"));
@@ -667,7 +676,12 @@ impl BinaryCache {
             };
             let fp = ni.fingerprint(dir)?;
             let mut all: BTreeSet<String> = sigs.iter().cloned().collect();
-            all.extend(keys.iter().map(|k| k.sign(fp.as_bytes())));
+            let mut item = cranix_core::signing::PathToSign::new(fp);
+            item.nar_url = Some(ni.url.clone());
+            if keys.iter().any(|k| k.wants_evidence()) {
+                item.provenance = self.get_file(&format!("{}.provenance.json", info.path.hash_part()))?;
+            }
+            all.extend(cranix_core::signing::sign_path_all(keys, &item)?);
             ni.sigs = all.into_iter().collect();
             // The narinfo goes up last, so that a cache never offers a
             // path whose NAR is missing.
@@ -689,8 +703,21 @@ impl std::fmt::Debug for BinaryCache {
     }
 }
 
-/// Reads the secret keys named by `secret-key-files` (or a cache's
-/// `secret-key` parameter).
+/// The signers named by `secret-key-files` (or a cache's `secret-key`
+/// parameter, or `--key`): key files, and PKCS#11 URIs for keys on a
+/// token. The `signer` setting adds a remote signer.
+pub fn read_signers<'a>(refs: impl IntoIterator<Item = &'a str>, s: &crate::settings::Settings) -> Result<Vec<SignerRef>> {
+    let mut out: Vec<SignerRef> = Vec::new();
+    for r in refs {
+        out.push(crate::signer::open_key(r, s)?);
+    }
+    if !s.signer.is_empty() {
+        out.push(crate::signer::open_remote(&s.signer, s)?);
+    }
+    Ok(out)
+}
+
+/// Reads key files only, for callers without settings.
 pub fn read_secret_keys<'a>(files: impl IntoIterator<Item = &'a str>) -> Result<Vec<SecretKey>> {
     files
         .into_iter()
@@ -749,7 +776,7 @@ mod tests {
             let cache = BinaryCache::open(&format!("file://{}/cache-{comp}?compression={comp}", root.display())).unwrap();
             cache.init_for_writing(&dir).unwrap();
             assert_eq!(cache.info().unwrap().store_dir, "/nix/store");
-            let ni = cache.add_path(&dir, &src, &info, &[], std::slice::from_ref(&key)).unwrap();
+            let ni = cache.add_path(&dir, &src, &info, &[], &[key.clone().signer()]).unwrap();
             let back = cache.query_narinfo(&dir, path.hash_part()).unwrap().unwrap();
             assert_eq!(back, ni);
             assert_eq!(back.compression, comp);

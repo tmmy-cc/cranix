@@ -1,7 +1,9 @@
 #!/bin/sh
 # Copies a closure to a GitLab and a GitHub registry cache (a local fake
 # registry) with `cranix copy --to`, reads it back with `cranix copy
-# --from` and with real Nix through `cranix cache serve`.
+# --from` and with real Nix through `cranix cache serve`, and checks the
+# cosign signatures of OCI manifests pushed with sign-manifests=true with
+# real cosign.
 #
 #   tests/registry-cache.sh        (from the repository root, Nix on PATH)
 set -eu
@@ -67,4 +69,23 @@ for url in "gitlab://$addr/group/project?scheme=http&$tokens" \
     XDG_DATA_HOME=$tmp/src$n "$cranix" copy --from "$url" "$src"
     [ -f "$tmp/src$n/cranix$src" ]
 done
+
+# OCI manifests signed with sign-manifests=true verify with cosign.
+cosign=$(nix build --no-link --print-out-paths nixpkgs#cosign)/bin/cosign
+"$cranix" key convert-secret-to-public < "$tmp/sk" | "$cranix" key convert-public-to-pem > "$tmp/cosign.pub"
+leaf=$("$cranix" eval --raw --expr 'builtins.toFile "signed-leaf" "y"')
+"$cranix" copy --to "github://signed/repo?registry=http://$addr&sign-manifests=true&secret-key=$tmp/sk&$tokens" "$leaf"
+h=$(basename "$leaf" | cut -c1-32)
+# cosign reads with the read token, from a Docker config of its own.
+mkdir -p "$tmp/docker"
+printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$addr" "$(printf 'cranix:%s' "$(cat "$tmp/read")" | base64)" > "$tmp/docker/config.json"
+export DOCKER_CONFIG=$tmp/docker
+pre=$(printf '%s' "$h" | cut -c1-2)
+"$cosign" verify --key "$tmp/cosign.pub" --insecure-ignore-tlog --allow-http-registry \
+    "$addr/signed/repo/nix-$pre:v1.$h.narinfo" > "$tmp/cosign.out" 2> "$tmp/cosign.log"
+grep -q '"docker-manifest-digest"' "$tmp/cosign.out"
+"$cranix" key generate-secret --key-name other-1 > "$tmp/other"
+"$cranix" key convert-secret-to-public < "$tmp/other" | "$cranix" key convert-public-to-pem > "$tmp/other.pub"
+if "$cosign" verify --key "$tmp/other.pub" --insecure-ignore-tlog --allow-http-registry \
+    "$addr/signed/repo/nix-$pre:v1.$h.narinfo" > /dev/null 2>&1; then exit 1; fi
 echo "registry caches: ok"

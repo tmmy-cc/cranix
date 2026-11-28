@@ -37,6 +37,7 @@ benchmark section says otherwise.
 | Daemon protocol        | yes                         | yes, compatible              | partial (via `nix-compat`)             | yes, compatible (server and client, 1.37) |
 | Builder                | goal/worker state machine, sandbox | same, sandbox             | separate build service (OCI / bubblewrap) | thread-pool scheduler, sandbox (macOS `sandbox-exec`, Linux namespaces), remote builders |
 | Substituters / caches  | yes, signed                 | yes                          | yes (serves and consumes NAR/narinfo)  | yes, signed                             |
+| Signing keys           | files                       | files                        | files                                  | files, PKCS#11 tokens, remote signer over SSH or a socket |
 | Profiles               | `nix-env`, `nix profile`    | same as Nix                  | no                                     | `nix-env`, `profile`; profiles shared with Nix |
 | Flakes                 | experimental                | experimental                 | no                                     | yes, lock files compatible with Nix     |
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
@@ -176,6 +177,14 @@ Nix's single-process, single-machine shape:
   envelopes with the keys of `secret-key-files`, stores them beside the
   narinfo in a binary cache and verifies them; Nix has no provenance
   command.
+* Signing keys can live on a PKCS#11 token (RFC 7512 URIs in
+  `secret-key-files`, Ed25519 on Nitrokey 3, YubiKey 5.7+ or SoftHSM) or
+  behind `cranix signer serve` on another host, which signs batched
+  fingerprints over SSH or a Unix socket only for paths whose NAR it hashed
+  itself or whose provenance a trusted builder signed, with a rate limit
+  and an append-only audit log. Every signer also signs realisations,
+  provenance and cosign signatures of pushed OCI manifests. Nix reads
+  secret keys from files only.
 * `cranix source-archive` bundles the downloads and local sources of a
   build graph, and with `--drvs` its derivations, into a directory, a
   tarball or any binary cache (`file://`, `s3://`, `gitlab://`, `github://`), with

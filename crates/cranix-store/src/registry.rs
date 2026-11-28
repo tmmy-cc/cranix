@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use cranix_core::hash::{base64_encode, Hash, HashAlgo, HashSink};
+use cranix_core::signing::SignerRef;
 use cranix_core::StorePath;
 
 use crate::binary_cache::redact_url;
@@ -208,6 +209,9 @@ pub trait Registry: Send + Sync {
     fn open(&self, http: &HttpClient, rel: &str) -> Result<Box<dyn Read + Send>>;
     fn exists(&self, http: &HttpClient, rel: &str) -> Result<bool>;
     fn put(&self, http: &HttpClient, rel: &str, src: &Path, content_type: &str) -> Result<()>;
+    /// Signs what this registry pushes from now on, where it can carry
+    /// signatures (OCI manifests get cosign signatures).
+    fn set_image_signers(&mut self, _signers: Vec<SignerRef>) {}
 }
 
 /// Opens `gitlab://…` or `github://…`; `None` for other URLs.
@@ -244,6 +248,7 @@ pub fn open(url: &str, params: &BTreeMap<String, String>) -> Result<Option<Box<d
             version,
             tokens,
             bearer: Mutex::new(BTreeMap::new()),
+            signers: Vec::new(),
         })));
     }
     Ok(None)
@@ -344,6 +349,34 @@ struct Oci {
     tokens: Tokens,
     /// Bearer tokens by `<repository> <actions>`.
     bearer: Mutex<BTreeMap<String, Option<String>>>,
+    /// The keys that sign each pushed manifest, cosign style.
+    signers: Vec<SignerRef>,
+}
+
+/// The media type of a cosign signature layer.
+pub const COSIGN_SIGNATURE_TYPE: &str = "application/vnd.dev.cosign.simplesigning.v1+json";
+/// The layer annotation that holds a cosign signature.
+pub const COSIGN_ANNOTATION: &str = "dev.cosignproject.cosign/signature";
+
+/// The tag of the cosign signatures of the manifest with `digest`
+/// (`sha256:<hex>` becomes `sha256-<hex>.sig`).
+pub fn cosign_tag(digest: &str) -> String {
+    format!("{}.sig", digest.replace(':', "-"))
+}
+
+/// The "simple signing" payload cosign signs for the manifest `digest` of
+/// the image `reference` (`<registry host>/<repository>`).
+pub fn cosign_payload(reference: &str, digest: &str) -> Vec<u8> {
+    serde_json::json!({
+        "critical": {
+            "identity": { "docker-reference": reference },
+            "image": { "docker-manifest-digest": digest },
+            "type": "cosign container image signature",
+        },
+        "optional": null,
+    })
+    .to_string()
+    .into_bytes()
 }
 
 fn sha256_file(path: &Path) -> Result<(String, u64)> {
@@ -355,6 +388,54 @@ fn sha256_file(path: &Path) -> Result<(String, u64)> {
 }
 
 impl Oci {
+    /// Pushes a cosign signature of the manifest `digest`: a manifest
+    /// tagged `sha256-<hex>.sig` whose layers are the signed payload, one
+    /// per key, with the signature in an annotation. `cosign verify --key`
+    /// checks it with the key in PEM form (`cranix key convert-public-to-pem`).
+    fn push_cosign(&self, client: &HttpClient, repo: &str, digest: &str) -> Result<()> {
+        let payload = cosign_payload(&format!("{}/{repo}", self.service), digest);
+        let payload_digest = format!("sha256:{}", Hash::sha256(&payload).to_base16());
+        let mut layers = Vec::new();
+        for k in &self.signers {
+            for sig in k.sign_data("cosign", &[&payload])? {
+                let (_, b64) = sig.split_once(':').ok_or("a signer returned a malformed signature")?;
+                layers.push(serde_json::json!({
+                    "mediaType": COSIGN_SIGNATURE_TYPE,
+                    "digest": payload_digest,
+                    "size": payload.len(),
+                    "annotations": { COSIGN_ANNOTATION: b64 },
+                }));
+            }
+        }
+        let config = serde_json::json!({
+            "architecture": "", "os": "", "config": {},
+            "rootfs": { "type": "layers", "diff_ids": [payload_digest] },
+        })
+        .to_string();
+        let config_digest = format!("sha256:{}", Hash::sha256(config.as_bytes()).to_base16());
+        for (data, d) in [(payload.as_slice(), &payload_digest), (config.as_bytes(), &config_digest)] {
+            let f = tmp_file(data)?;
+            let r = self.put_blob(client, repo, &f, d);
+            let _ = fs::remove_file(&f);
+            r?;
+        }
+        let manifest = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST_TYPE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": config_digest, "size": config.len() },
+            "layers": layers,
+        });
+        let m = tmp_file(manifest.to_string().as_bytes())?;
+        let url = format!("{}/v2/{repo}/manifests/{}", self.base, cosign_tag(digest));
+        let resp = client.send("PUT", &url, &[("Content-Type", MANIFEST_TYPE)], Some(&m));
+        let _ = fs::remove_file(&m);
+        let resp = resp?;
+        match resp.status {
+            200..=299 => Ok(()),
+            s => Err(oci_error("uploading the signature to", &url, &resp, s)),
+        }
+    }
+
     fn repo_tag(&self, rel: &str) -> Result<(String, String)> {
         let p = place(rel, escape_underscore)?;
         let mut tag = format!("{}.{}", self.version, p.file);
@@ -532,9 +613,18 @@ impl Registry for Oci {
         let _ = fs::remove_file(&m);
         let resp = resp?;
         match resp.status {
-            200..=299 => Ok(()),
-            s => Err(oci_error("uploading to", &url, &resp, s)),
+            200..=299 => {}
+            s => return Err(oci_error("uploading to", &url, &resp, s)),
         }
+        if !self.signers.is_empty() {
+            let digest = format!("sha256:{}", Hash::sha256(manifest.to_string().as_bytes()).to_base16());
+            self.push_cosign(&client, &repo, &digest)?;
+        }
+        Ok(())
+    }
+
+    fn set_image_signers(&mut self, signers: Vec<SignerRef>) {
+        self.signers = signers;
     }
 }
 
