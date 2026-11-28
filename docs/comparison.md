@@ -40,6 +40,7 @@ benchmark section says otherwise.
 | Profiles               | `nix-env`, `nix profile`    | same as Nix                  | no                                     | `nix-env`, `profile`; profiles shared with Nix |
 | Flakes                 | experimental                | experimental                 | no                                     | yes, lock files compatible with Nix     |
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
+| Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |
 | Drop-in for `nix`      | —                           | yes                          | no (toolkit)                           | no (subset CLI)                         |
 | nixpkgs `drvPath` parity | reference                 | yes                          | yes for large parts of nixpkgs         | yes for tested attributes (`hello`, `python3`, `git`) |
 
@@ -274,6 +275,13 @@ Nix's evaluation cache does not cover the final value of `nix eval` or
 cached. These changes left the uncached path as it was: with the cache
 off, the tree walker took 0.31, 0.32, 0.43 and 2.18 s with the same peak
 memory before them, and 0.31, 0.32, 0.43 and 2.15 s after.
+
+Completion of attribute paths keeps the attribute names in the same cache.
+`NIX_GET_COMPLETIONS=2 eval nixpkgs#he`, 89 candidates from both:
+
+| | Nix 2.24 | cranix, first time | cranix, cached |
+|-|---------:|-------------------:|---------------:|
+| `nixpkgs#he` | 0.05 s | 0.31 s | 0.007 s |
 
 ### Choosing between them
 
