@@ -84,7 +84,10 @@ commands:
                                                  manage a profile with manifest.nix, as nix-env does
   profile install|remove|upgrade|list|rollback|history|wipe-history [--profile PATH] ...
                                                  manage a profile with manifest.json, as nix profile does
-  daemon [--stdio] [--socket PATH] [--force-trusted|--force-untrusted]
+  store load-db < REGINFO | store dump-db [PATH...]   read or write path registrations in
+                                                 Nix's format (nix-store --load-db/--dump-db)
+  show-config, --version                        as in Nix
+  daemon [--daemon] [--stdio] [--socket PATH] [--force-trusted|--force-untrusted]
                                                  serve the store to Nix clients
 
 global options:
@@ -234,6 +237,10 @@ fn parse_cli() -> Result<Cli, String> {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
+            "--version" if cli.rest.is_empty() => {
+                println!("cranix (Nix) {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             f => match setting_flag(f) {
                 Some((name, None)) => cli.settings.set(&name, if f.starts_with("--no-") { "false" } else { "true" })?,
                 Some((name, Some(()))) => {
@@ -346,6 +353,8 @@ fn run() -> Result<(), String> {
         "completion" => completion::cmd_completion(&args),
         "man" => man::cmd_man(&args),
         "config" => cmd_config(&cli, &args),
+        // The pre-2.20 spelling, which tools that check nix.conf still use.
+        "show-config" => cmd_config(&cli, &[vec!["show".to_string()], args].concat()),
         "daemon" => {
             if cli.remote.is_some() {
                 return Err("cranix daemon serves a local store; pass --store DIR".into());
@@ -570,6 +579,9 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
+    if !build && t.flags.contains("--parse") {
+        return cmd_parse(cli, &t);
+    }
     let installable = t.file.clone().filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
     let ev = match &installable {
         Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
@@ -892,6 +904,8 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
         }
         Some("path-info") => return cmd_path_info(cli, &store, &args[1..]),
+        Some("load-db") => return cmd_load_db(&store),
+        Some("dump-db") => return cmd_dump_db(&store, args[1..].iter().map(parse).collect::<Result<_, _>>()?),
         Some("sign") => {
             let mut keys = Vec::new();
             let mut recursive = false;
@@ -1172,7 +1186,8 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
 /// hidden unless `--show-secrets` is given.
 fn cmd_config(cli: &Cli, args: &[String]) -> Result<(), String> {
     let secrets = args.iter().any(|a| a == "--show-secrets");
-    let rest: Vec<&String> = args.iter().filter(|a| *a != "--show-secrets").collect();
+    // `--no-net` is accepted for Nix compatibility: showing settings never uses the network.
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--show-secrets" && *a != "--no-net").collect();
     let value = |n: &str| if secrets { cli.settings.get(n) } else { cli.settings.get_shown(n) };
     match rest.as_slice() {
         [c] if *c == "show" => {
@@ -1188,6 +1203,87 @@ fn cmd_config(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         _ => Err("usage: cranix config show [--show-secrets] [NAME]".into()),
     }
+}
+
+/// `instantiate --parse`: checks the syntax of a file or expression. Unlike
+/// Nix it prints nothing on success; the exit status is the answer.
+fn cmd_parse(cli: &Cli, t: &Target) -> Result<(), String> {
+    let (src, name, dir) = match (&t.expr, &t.file) {
+        (Some(e), _) => (e.clone(), "«string»".to_string(), cwd()),
+        (None, Some(f)) if f == "-" => {
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading stdin: {e}"))?;
+            (s, "«stdin»".to_string(), cwd())
+        }
+        (None, f) => {
+            let f = f.clone().unwrap_or_else(|| "default.nix".into());
+            let p = if f.starts_with('/') { PathBuf::from(&f) } else { Path::new(&cwd()).join(&f) };
+            let src = std::fs::read_to_string(&p).map_err(|e| format!("reading '{}': {e}", p.display()))?;
+            let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(cwd);
+            (src, p.to_string_lossy().into_owned(), dir)
+        }
+    };
+    let ev = new_eval(cli)?;
+    ev.parse(&src, &name, &dir).map_err(|e| render_error(&ev, cli, &e))?;
+    Ok(())
+}
+
+/// `store load-db`: registers paths that are already in the store from
+/// Nix's registration format on stdin (as written by `closureInfo`): the
+/// path, its NAR hash and size, the deriver, the number of references and
+/// the references, one per line.
+fn cmd_load_db(store: &Store) -> Result<(), String> {
+    use cranix_store::PathInfo;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| format!("reading stdin: {e}"))?;
+    let mut lines = text.lines().peekable();
+    loop {
+        while lines.peek() == Some(&"") {
+            lines.next();
+        }
+        let Some(path) = lines.next() else { return Ok(()) };
+        let mut next = |what: &str| lines.next().ok_or_else(|| format!("registration of '{path}': missing {what}"));
+        let nar_hash = Hash::parse(next("NAR hash")?, Some(HashAlgo::Sha256))?;
+        let nar_size = next("NAR size")?.parse().map_err(|_| "registration: invalid NAR size")?;
+        let deriver = match next("deriver")? {
+            "" => None,
+            d => Some(store.dir.parse(d)?),
+        };
+        let n: usize = next("reference count")?.parse().map_err(|_| "registration: invalid reference count")?;
+        let mut references = BTreeSet::new();
+        for _ in 0..n {
+            references.insert(store.dir.parse(next("reference")?)?);
+        }
+        let path = store.dir.parse(path)?;
+        if !store.is_valid(&path) {
+            store.register(&PathInfo { path, nar_hash, nar_size, references, deriver, ca: None })?;
+        }
+    }
+}
+
+/// `store dump-db [PATH...]`: writes the registration of the valid paths
+/// (or of the given ones) in the format `store load-db` and Nix's
+/// `nix-store --load-db` read, the NAR hash in base16 as Nix writes it.
+fn cmd_dump_db(store: &Store, paths: Vec<cranix_core::StorePath>) -> Result<(), String> {
+    let paths = if paths.is_empty() { store.valid_paths()? } else { paths };
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for p in paths {
+        let info = store.query_info(&p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?;
+        let deriver = info.deriver.as_ref().map(|d| store.dir.print(d)).unwrap_or_default();
+        let mut s = format!(
+            "{}\n{}\n{}\n{deriver}\n{}\n",
+            store.dir.print(&p),
+            info.nar_hash.encode(Encoding::Base16, false),
+            info.nar_size,
+            info.references.len()
+        );
+        for r in &info.references {
+            s.push_str(&store.dir.print(r));
+            s.push('\n');
+        }
+        out.write_all(s.as_bytes()).map_err(|e| format!("writing stdout: {e}"))?;
+    }
+    out.flush().map_err(|e| format!("writing stdout: {e}"))
 }
 
 fn cmd_key(args: &[String]) -> Result<(), String> {
