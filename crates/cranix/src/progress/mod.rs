@@ -222,6 +222,13 @@ pub fn set_graph(roots: Vec<String>, inputs: BTreeMap<String, Vec<String>>) {
     }
 }
 
+/// Ends a live display, so that what follows on the terminal stays.
+pub fn close() {
+    if let Some(Some(Active::Tree(l))) = ACTIVE.get() {
+        l.0.finish();
+    }
+}
+
 /// Ends the display and prints `error`, if any, in the chosen format.
 pub fn finish(error: Option<&str>) {
     match ACTIVE.get().and_then(Option::as_ref) {

@@ -96,11 +96,30 @@ fn size(bytes: u64) -> String {
 }
 
 /// Cuts `s` to `width` characters.
+/// Columns `c` takes in a terminal: the emoji-like symbols take two.
+fn columns(c: char) -> usize {
+    match c {
+        '⏱' | '⏵' | '⏸' | '⚠' | '✔' => 2,
+        _ => 1,
+    }
+}
+
+/// Cuts `s` to `width` terminal columns; the last column stays free so
+/// that no line wraps and the frame's height stays known.
 fn fit(s: &str, width: usize) -> String {
-    if s.chars().count() <= width {
+    let room = width.saturating_sub(1);
+    if s.chars().map(columns).sum::<usize>() <= room {
         return s.to_string();
     }
-    let mut t: String = s.chars().take(width.saturating_sub(1)).collect();
+    let mut t = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        if used + columns(c) + 1 > room {
+            break;
+        }
+        used += columns(c);
+        t.push(c);
+    }
     t.push('…');
     t
 }
@@ -362,10 +381,14 @@ impl Live {
         self.shared.0.lock().unwrap().state.set_graph(roots, inputs);
     }
 
-    /// Stops redrawing and leaves the last frame on screen.
+    /// Stops redrawing and leaves the last frame on screen. Later calls do
+    /// nothing.
     pub fn finish(&self) {
         {
             let mut g = self.shared.0.lock().unwrap();
+            if g.done {
+                return;
+            }
             g.done = true;
             draw(&mut g, self.t0.elapsed().as_secs_f64(), true);
         }
@@ -488,7 +511,7 @@ mod tests {
         }
         let f = st.render(MIN_WIDTH, MIN_HEIGHT, 1.0, false);
         assert_eq!(f.len(), MIN_HEIGHT);
-        assert!(f.iter().all(|l| l.chars().count() <= MIN_WIDTH));
+        assert!(f.iter().all(|l| l.chars().map(columns).sum::<usize>() < MIN_WIDTH));
         assert!(f[0].starts_with("┃ … "));
     }
 }

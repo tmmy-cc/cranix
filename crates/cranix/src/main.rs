@@ -669,6 +669,7 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if check {
         check_reproducible(&ev.store, &paths, &opts)?;
     }
+    progress::close();
     let link_base = t.opts.iter().find(|(k, _)| k == "-o" || k == "--out-link").map(|(_, v)| v.clone()).unwrap_or("result".into());
     let no_link = t.flags.contains("--no-link");
     for (i, (d, out)) in drvs.iter().enumerate() {
