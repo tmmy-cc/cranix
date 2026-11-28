@@ -746,7 +746,9 @@ nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath
 `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
 `nixosModules.default` and `darwinModules.default` make it the system's Nix
 with `services.cranix.enable = true`, and take cranix's own settings in
-`services.cranix.settings`. [docs/nixos.md](docs/nixos.md) describes the
+`services.cranix.settings`. On the system store, garbage collection also
+keeps what Nix's roots in `/nix/var/nix/gcroots` keep.
+[docs/nixos.md](docs/nixos.md) describes the
 commands, the two-step switch of a system to cranix and the way back.
 
 ## Scope

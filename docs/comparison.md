@@ -161,9 +161,9 @@ Nix's single-process, single-machine shape:
   `nix-*` names dispatch to cranix, `nix-daemon` runs its daemon under
   systemd socket activation, and `store load-db`/`dump-db` move path
   registrations between Nix's database and cranix's so a system can switch
-  over and back. Channels and build users are missing, and garbage
-  collection on such a system is refused, as cranix's collector reads its
-  own roots.
+  over and back. Garbage collection there keeps what Nix's roots in
+  `/nix/var/nix/gcroots` keep. Channels, build users and runtime roots are
+  missing.
 * `cranix sbom` writes deterministic CycloneDX 1.6 and SPDX 2.3 SBOMs of a
   package or NixOS system from its runtime closure or build graph, with
   licences from `meta`, ecosystem purls, the crates and Go modules its

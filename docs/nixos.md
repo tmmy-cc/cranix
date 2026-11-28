@@ -50,7 +50,7 @@ Each name is a small dispatcher over `cranix`:
 | `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R` |
 | `nix-prefetch-url URL` | fetches the URL and prints its sha256 |
 | `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild` and `darwin-rebuild` use to switch the system profile, adds a generation in the wrapper |
-| `nix-collect-garbage`, `nix-store --gc` | refuse: cranix's collector reads its own roots, not `/nix/var/nix/gcroots`, so it would not see the system's generations |
+| `nix-collect-garbage`, `nix-store --gc` | `store gc`, which on the system store also keeps what Nix's roots in `/nix/var/nix/gcroots` keep; `-d` and `--delete-older-than` refuse |
 | `nix-shell`, `nix-channel` | refuse with a message naming what to use instead |
 
 As root they use the store at `/nix` directly; as other users the daemon.
@@ -86,7 +86,8 @@ daemon, `nix.settings` and the rest of the Nix module with it.
 `/etc/nix/cranix.conf`, which `nix.conf` includes with `!include`, so Nix
 never reads them after switching back. `services.cranix.package` chooses the
 package. On NixOS the module turns channels off. It refuses
-`nix.gc.automatic` and `nix.optimise.automatic`.
+`nix.gc.options` with `-d` or `--delete-older-than`, and
+`nix.optimise.automatic`.
 
 For nix-darwin, `cranix.darwinModules.default` takes the same options.
 
@@ -159,9 +160,23 @@ the switch to cranix is also a way back.
   from a `file://` cache. It needs a builder with the `kvm` and `nixos-test`
   features.
 
+## Garbage collection
+
+On the store at `/nix/store`, cranix's collector honours its own roots in
+`/nix/var/gcroots` and, when the directory exists, Nix's in
+`/nix/var/nix/gcroots`, read as Nix reads them: directories recursively, a
+symlink into the store as a root, and a symlink elsewhere followed once.
+So `profiles` keeps every generation in `/nix/var/nix/profiles`, and
+`current-system`, `booted-system` and the `auto/` links of `result`
+symlinks keep their paths. cranix never changes Nix's root directory;
+stale links there stay for Nix to remove.
+
 ## Differences from Nix on a system
 
 * The daemon builds as the user it runs as (root) inside its sandbox; it
   reads `build-users-group` but does not switch to the `nixbld` users.
 * `nix-instantiate --parse` checks the syntax without printing the parsed
   expression.
+* The collector does not look for runtime roots: paths that running
+  processes use but nothing roots. Temporary roots of daemon clients are
+  kept.
