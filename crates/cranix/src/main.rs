@@ -22,6 +22,7 @@ mod man;
 mod copy_cmd;
 mod provenance_cmd;
 mod sbom_cmd;
+mod signer_cmd;
 mod source_archive_cmd;
 mod vuln_cmd;
 mod remote;
@@ -350,6 +351,7 @@ fn run() -> Result<(), String> {
         "vuln-db" => vuln_cmd::cmd_vuln_db(&cli, &args),
         "vuln-scan" => vuln_cmd::cmd_vuln_scan(&args),
         "cache" => cache_serve::cmd_cache(&cli.settings, &args),
+        "signer" => signer_cmd::cmd_signer(&cli.settings, default_root().join("var/cranix/signer-audit.jsonl"), &args),
         "key" => cmd_key(&cli.settings, &args),
         "completion" => completion::cmd_completion(&args),
         "man" => man::cmd_man(&args),
@@ -921,10 +923,12 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
                     _ => paths.push(parse(a)?),
                 }
             }
-            let mut no_signer = cli.settings.clone();
-            no_signer.signer.clear();
-            let mut keys = read_signers(keys.iter().map(String::as_str), &no_signer)?;
-            keys.extend(remote_signer.map(|u| cranix_store::signer::open_remote(&u, &cli.settings)).transpose()?);
+            // --signer is the global setting; read_signers adds it.
+            let mut settings = cli.settings.clone();
+            if let Some(u) = remote_signer {
+                settings.signer = u;
+            }
+            let keys = read_signers(keys.iter().map(String::as_str), &settings)?;
             if keys.is_empty() {
                 return Err("store sign: pass a key file or PKCS#11 URI with --key-file, or a remote signer with --signer".into());
             }

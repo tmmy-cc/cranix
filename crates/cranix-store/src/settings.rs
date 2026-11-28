@@ -148,6 +148,11 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("sandbox-paths", List),
         ("secret-key-files", List),
         ("signer", Value),
+        ("signer-allow", List),
+        ("signer-audit-log", Value),
+        ("signer-rate-limit", Value),
+        ("signer-trusted-builders", List),
+        ("signer-verify-from", List),
         ("show-trace", Bool),
         ("ssl-cert-file", Value),
         ("stalled-download-timeout", Value),
@@ -230,6 +235,20 @@ pub struct Settings {
     /// `signer`: a remote signer (`ssh://host?key=name` or
     /// `unix:///path?key=name`) that signs in addition to the keys.
     pub signer: String,
+    /// `signer-verify-from`: the caches in which `signer serve` looks for
+    /// the NAR of a path before it signs the path.
+    pub signer_verify_from: Vec<String>,
+    /// `signer-trusted-builders`: public keys whose signed provenance lets
+    /// `signer serve` sign a path it has not hashed itself.
+    pub signer_trusted_builders: Vec<String>,
+    /// `signer-allow`: what `signer serve` signs besides store paths
+    /// (`realisation`, `dsse`, `cosign`).
+    pub signer_allow: Vec<String>,
+    /// `signer-rate-limit`: signatures per minute `signer serve` makes at
+    /// most; 0 for no limit.
+    pub signer_rate_limit: u64,
+    /// `signer-audit-log`: the append-only log of `signer serve`.
+    pub signer_audit_log: String,
     pub max_substitution_jobs: usize,
     /// Seconds for which a cache's answer that it has a path, or that it
     /// does not, is remembered.
@@ -276,6 +295,11 @@ impl Default for Settings {
             pkcs11_module: String::new(),
             pkcs11_pin_file: String::new(),
             signer: String::new(),
+            signer_verify_from: Vec::new(),
+            signer_trusted_builders: Vec::new(),
+            signer_allow: Vec::new(),
+            signer_rate_limit: 600,
+            signer_audit_log: String::new(),
             max_substitution_jobs: 16,
             narinfo_cache_positive_ttl: crate::narinfo_cache::DEFAULT_POSITIVE_TTL,
             narinfo_cache_negative_ttl: crate::narinfo_cache::DEFAULT_NEGATIVE_TTL,
@@ -415,6 +439,11 @@ impl Settings {
             "pkcs11-module" => self.pkcs11_module = value.to_string(),
             "pkcs11-pin-file" => self.pkcs11_pin_file = value.to_string(),
             "signer" => self.signer = value.to_string(),
+            "signer-verify-from" => set_list(&mut self.signer_verify_from, extra, value),
+            "signer-trusted-builders" => set_list(&mut self.signer_trusted_builders, extra, value),
+            "signer-allow" => set_list(&mut self.signer_allow, extra, value),
+            "signer-rate-limit" => self.signer_rate_limit = parse_int(name, value)?,
+            "signer-audit-log" => self.signer_audit_log = value.to_string(),
             "upload-jobs" => self.upload_jobs = parse_int(name, value)?,
             "upload-required" => self.upload_required = parse_bool(name, value)?,
             "upload-exclude-local" => self.upload_exclude_local = parse_bool(name, value)?,
@@ -459,6 +488,11 @@ impl Settings {
             "pkcs11-module" => self.pkcs11_module.clone(),
             "pkcs11-pin-file" => self.pkcs11_pin_file.clone(),
             "signer" => self.signer.clone(),
+            "signer-verify-from" => list(&self.signer_verify_from),
+            "signer-trusted-builders" => list(&self.signer_trusted_builders),
+            "signer-allow" => list(&self.signer_allow),
+            "signer-rate-limit" => self.signer_rate_limit.to_string(),
+            "signer-audit-log" => self.signer_audit_log.clone(),
             "upload-jobs" => self.upload_jobs.to_string(),
             "upload-required" => self.upload_required.to_string(),
             "upload-types" => list(&self.upload_types),

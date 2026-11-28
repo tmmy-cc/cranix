@@ -11,9 +11,9 @@
 //!
 //! - client: `SIGNER_MAGIC_1`, protocol version;
 //! - signer: `SIGNER_MAGIC_2`, protocol version;
-//! - then requests, each answered by `0` and the results, or `1` and an
-//!   error message:
-//!   - `OP_PUBLIC_KEY key` → the public key text;
+//! - then requests, each answered by `0` and a list of strings, or `1`
+//!   and an error message:
+//!   - `OP_PUBLIC_KEY key` → a list holding the public key text;
 //!   - `OP_SIGN_PATHS key n (fingerprint narUrl provenance)*n` → `n`
 //!     signatures, where `narUrl` and `provenance` may be empty;
 //!   - `OP_SIGN_DATA key kind n data*n` → `n` signatures.
@@ -231,10 +231,11 @@ impl RemoteSigner {
             conn.w.write_u64(OP_PUBLIC_KEY)?;
             conn.w.write_str(&key)?;
             conn.w.flush()?;
-            conn.reply(|r| r.read_string())
+            conn.reply(|r| r.read_strings())
         })()
         .map_err(|e| format!("talking to signer '{shown}': {e}"))?
         .map_err(|e| format!("signer '{shown}': {e}"))?;
+        let text = text.into_iter().next().ok_or_else(|| format!("signer '{shown}' sent no public key"))?;
         let public = PublicKey::parse(&text)?;
         Ok(Arc::new(RemoteSigner {
             name: public.name.clone(),
