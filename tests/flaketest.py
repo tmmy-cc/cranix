@@ -11,7 +11,8 @@ top-level directory and an empty directory) and checks that
   `nix flake lock`, which `nix flake metadata` then leaves unchanged,
 * flake outputs, `self` and `getFlake` attributes and `flake metadata
   --json` agree, and `flake show` (text and JSON, with `--all-systems` and
-  `--legacy`) and the `flake metadata` text (in several time zones) print
+  `--legacy`) on nixpkgs and on flakes with `legacyPackages`, nested
+  `hydraJobs`, non-derivation and broken outputs, and the `flake metadata` text (in several time zones) print
   the same output,
 * fetchMercurial and `hg` fetchTree inputs (clean, dirty, by revision and
   by branch) and a flake with an `hg+file` input agree with Nix,
@@ -348,9 +349,111 @@ SHOW_FLAKE = """{
 """
 
 
+# Flakes with unusual outputs for `flake show`, besides SHOW_FLAKE.
+SHOW_FLAKES = {
+    "legacy": """{
+  outputs = { self }: let
+    drv = name: derivation { inherit name; system = "SYS"; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; };
+  in {
+    legacyPackages.SYS = {
+      hello = drv "hello" // { meta.description = "hi"; };
+      set = { a = drv "a"; inner.b = drv "b"; };
+      recursing = { recurseForDerivations = true; c = drv "c"; deeper = { recurseForDerivations = true; d = drv "d"; }; };
+      value = 42;
+      str = "x";
+      fun = x: x;
+      list = [ (drv "l") ];
+      nul = null;
+      empty = { };
+      bad = throw "broken";
+    };
+    legacyPackages.x86_64-linux.hello = drv "hello";
+    legacyPackages.aarch64-darwin = { };
+  };
+}
+""",
+    "hydra": """{
+  outputs = { self }: let
+    drv = name: derivation { inherit name; system = "SYS"; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; };
+  in {
+    hydraJobs = {
+      build.SYS = drv "build";
+      tests.unit.SYS = drv "unit";
+      tests.integration.big.SYS = drv "big" // { meta.description = "a big one"; };
+      deep.a.b.c.d = drv "d";
+      release = drv "release";
+      empty = { };
+      nested.empty = { };
+    };
+  };
+}
+""",
+    "hydra-bad": """{
+  outputs = { self }: { hydraJobs.x.SYS = 1; };
+}
+""",
+    "values": """{
+  description = "non-derivation outputs";
+  outputs = { self }: {
+    number = 1;
+    float = 1.5;
+    string = "s";
+    bool = true;
+    nul = null;
+    list = [ 1 2 ];
+    fun = x: x;
+    attrs = { a = 1; b.c = "x"; };
+    empty = { };
+    lib = { f = x: x; v = 1; };
+    nixosModules.mod = { };
+    nixosModules.fun = x: { };
+    overlays.set = { };
+    templates.bare = { path = ./.; };
+    homeConfigurations.me = { activationPackage = 1; };
+    darwinConfigurations.mac = { system = 1; };
+  };
+}
+""",
+    "bad-package": """{
+  outputs = { self }: { packages.SYS.p = 1; };
+}
+""",
+    "bad-app": """{
+  outputs = { self }: { apps.SYS.a = { type = "derivation"; }; };
+}
+""",
+    "throw-output": """{
+  outputs = { self }: { packages = throw "packages broken"; };
+}
+""",
+    "fun-outputs": """{
+  outputs = { self }: { packages = system: { }; devShells.SYS = x: x; };
+}
+""",
+}
+
+
 def strip_ansi(s):
     import re
     return re.sub(r"\x1b\[[0-9;]*[mK]", "", s)
+
+
+SHOW_FLAGS = [[], ["--all-systems"], ["--legacy"], ["--legacy", "--all-systems"],
+              ["--json"], ["--json", "--all-systems"], ["--json", "--legacy"], ["--json", "--legacy", "--all-systems"]]
+
+
+def compare_show(label, ref, flags, cwd):
+    for f in flags:
+        n = subprocess.run(["nix", "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
+        o = subprocess.run([cranix, "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
+        # Nix's evaluation cache keeps it from repeating evaluation warnings.
+        skip = ("evaluating", "evaluation warning:")
+        nerr = [l for l in strip_ansi(n.stderr).splitlines() if l.strip() and not l.startswith(skip)]
+        oerr = [l for l in strip_ansi(o.stderr).splitlines() if l.strip() and not l.startswith(skip)]
+        name = f"flake show {label} " + " ".join(f)
+        check(name + " (stdout)", n.stdout, o.stdout)
+        check(name + " (stderr)", nerr, oerr)
+        check(name + " (status)", n.returncode, o.returncode)
 
 
 def show_tests(tmp):
@@ -360,17 +463,16 @@ def show_tests(tmp):
     os.makedirs(d)
     write_flake(d, SHOW_FLAKE.replace("SYS", system))
     ref = f"path:{d}"
-    flags = [[], ["--all-systems"], ["--legacy"], ["--legacy", "--all-systems"],
-             ["--json"], ["--json", "--all-systems"], ["--json", "--legacy", "--all-systems"]]
-    for f in flags:
-        n = subprocess.run(["nix", "flake", "show", ref] + f, capture_output=True, text=True, cwd=tmp)
-        o = subprocess.run([cranix, "flake", "show", ref] + f, capture_output=True, text=True, cwd=tmp)
-        nerr = [l for l in strip_ansi(n.stderr).splitlines() if l.strip() and not l.startswith("evaluating")]
-        oerr = [l for l in strip_ansi(o.stderr).splitlines() if l.strip()]
-        name = "flake show " + " ".join(f)
-        check(name + " (stdout)", n.stdout, o.stdout)
-        check(name + " (stderr)", nerr, oerr)
-        check(name + " (status)", n.returncode, o.returncode)
+    compare_show("show", ref, SHOW_FLAGS, tmp)
+    for name, text in SHOW_FLAKES.items():
+        fd = os.path.join(tmp, "show-" + name)
+        os.makedirs(fd)
+        write_flake(fd, text.replace("SYS", system))
+        compare_show(name, f"path:{fd}", SHOW_FLAGS, tmp)
+    if run(["nix", "eval", "nixpkgs#lib.version"], tmp)[0] is None:
+        print("skipping flake show nixpkgs: nix cannot resolve nixpkgs")
+    else:
+        compare_show("nixpkgs", "nixpkgs", [[], ["--json"], ["--legacy"]], tmp)
     for tz in ["UTC", "Asia/Tokyo", "America/New_York"]:
         env = dict(os.environ, TZ=tz)
         n = subprocess.run(["nix", "flake", "metadata", ref], capture_output=True, text=True, env=env)
