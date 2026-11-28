@@ -90,7 +90,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   postInstall =
     lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
       if $out/bin/cranix man --out "$TMPDIR/man" >/dev/null 2>&1; then
-        installManPage "$TMPDIR"/man/*.[1-8]
+        installManPage "$TMPDIR"/man/man*/*
       fi
       if $out/bin/cranix completion bash >/dev/null 2>&1; then
         installShellCompletion --cmd cranix \
