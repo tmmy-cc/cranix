@@ -82,6 +82,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("profile list", "list the packages of a profile"),
     ("profile rollback", "switch a profile to an earlier generation"),
     ("profile history", "list the generations of a profile and what changed"),
+    ("profile diff-closures", "show how the closures of successive generations of a profile differ"),
     ("profile wipe-history", "delete the old generations of a profile"),
     ("completion", "print a shell completion script"),
     ("man", "write the manual pages"),

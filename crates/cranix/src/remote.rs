@@ -112,6 +112,10 @@ impl Session {
         self.conn.query_valid_paths(ps)
     }
 
+    pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<cranix_store::PathInfo>, String> {
+        self.conn.query_path_info(p)
+    }
+
     /// Writes the NAR of `p` on the daemon to `out`.
     pub fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<(), String> {
         self.conn.nar_from_path(p, out)

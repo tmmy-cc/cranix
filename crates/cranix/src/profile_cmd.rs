@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use cranix_core::StorePath;
 use cranix_eval::Eval;
 use serde_json::{json, Value as J};
 
@@ -20,6 +21,7 @@ commands:
   list [--json]
   rollback [--to N] [--dry-run]
   history
+  diff-closures
   wipe-history [--older-than Nd] [--dry-run]";
 
 /// Where a flake element came from, so that it can be upgraded.
@@ -462,6 +464,24 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "diff-closures" => {
+            let mut prev: Option<(u64, String)> = None;
+            let mut first = true;
+            for g in profiles::generations(&profile)? {
+                let target = std::fs::read_link(&g.path).map_err(|e| format!("reading '{}': {e}", g.path.display()))?;
+                let target = target.to_string_lossy().into_owned();
+                if let Some((n, before)) = &prev {
+                    if !first {
+                        println!();
+                    }
+                    first = false;
+                    println!("Version {n} -> {}:", g.number);
+                    print_closure_diff(cli, &ev.store, before, &target, "  ")?;
+                }
+                prev = Some((g.number, target));
+            }
+            Ok(())
+        }
         "wipe-history" => match &c.older_than {
             Some(t) => profiles::delete_generations_older_than(&profile, profiles::parse_older_than(t)?, c.dry_run),
             None => profiles::delete_old_generations(&profile, c.dry_run),
@@ -476,6 +496,79 @@ fn show_versions(v: &BTreeSet<String>) -> String {
     }
     let v: BTreeSet<&str> = v.iter().map(|s| if s.is_empty() { "ε" } else { s.as_str() }).collect();
     v.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// The closure of the store path `root` with each path's NAR size, from
+/// the local store or the daemon.
+fn closure_sizes(cli: &Cli, store: &cranix_store::Store, root: &str) -> Result<BTreeMap<StorePath, u64>, String> {
+    let (root, _) = store.dir.to_store_path(root).ok_or_else(|| format!("'{root}' is not in the Nix store"))?;
+    let mut session = match &cli.remote {
+        Some(u) => Some(crate::remote::Session::open(u)?),
+        None => None,
+    };
+    let mut out = BTreeMap::new();
+    let mut todo = vec![root];
+    while let Some(p) = todo.pop() {
+        if out.contains_key(&p) {
+            continue;
+        }
+        let info = match &mut session {
+            Some(s) => s.query_path_info(&p)?,
+            None => store.query_info(&p)?,
+        };
+        let info = info.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?;
+        todo.extend(info.references.iter().filter(|r| !out.contains_key(*r)).cloned());
+        out.insert(p, info.nar_size);
+    }
+    Ok(out)
+}
+
+type ClosureInfo = BTreeMap<String, BTreeMap<String, Vec<(StorePath, u64)>>>;
+
+/// A closure grouped by package name and version, as Nix groups it: an
+/// output suffix such as `-bin` or `-lib64` is stripped first.
+fn closure_info(cli: &Cli, store: &cranix_store::Store, root: &str) -> Result<ClosureInfo, String> {
+    static OUTPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new("^(.*)-([a-z]+|lib32|lib64)$").unwrap());
+    let mut out = ClosureInfo::new();
+    for (p, size) in closure_sizes(cli, store, root)? {
+        let name = p.name();
+        let name = OUTPUT.captures(name).map_or(name, |c| c.get(1).unwrap().as_str());
+        let n = profiles::DrvName::parse(name);
+        out.entry(n.name).or_default().entry(n.version).or_default().push((p.clone(), size));
+    }
+    Ok(out)
+}
+
+/// Prints how the closures of `before` and `after` differ, as
+/// `nix store diff-closures` does: version changes and size changes of
+/// at least 8 KiB, per package name.
+fn print_closure_diff(cli: &Cli, store: &cranix_store::Store, before: &str, after: &str, indent: &str) -> Result<(), String> {
+    use std::io::IsTerminal;
+    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
+    let (a, b) = (closure_info(cli, store, before)?, closure_info(cli, store, after)?);
+    let empty = BTreeMap::new();
+    let names: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    let total = |v: &BTreeMap<String, Vec<(StorePath, u64)>>| v.values().flatten().map(|(_, s)| *s).sum::<u64>();
+    for n in names {
+        let (va, vb) = (a.get(n).unwrap_or(&empty), b.get(n).unwrap_or(&empty));
+        let delta = total(vb) as i64 - total(va) as i64;
+        let show_delta = delta.abs() >= 8 * 1024;
+        let removed: BTreeSet<String> = va.keys().filter(|v| !vb.contains_key(*v)).cloned().collect();
+        let added: BTreeSet<String> = vb.keys().filter(|v| !va.contains_key(*v)).cloned().collect();
+        if !show_delta && removed.is_empty() && added.is_empty() {
+            continue;
+        }
+        let mut items = Vec::new();
+        if !removed.is_empty() || !added.is_empty() {
+            items.push(format!("{} \u{2192} {}", show_versions(&removed), show_versions(&added)));
+        }
+        if show_delta {
+            let kib = format!("{:+.1} KiB", delta as f64 / 1024.0);
+            items.push(if color { format!("{}{kib}\x1b[0m", if delta > 0 { "\x1b[31;1m" } else { "\x1b[32;1m" }) } else { kib });
+        }
+        println!("{indent}{n}: {}", items.join(", "));
+    }
+    Ok(())
 }
 
 fn print_diff(prev: &Manifest, cur: &Manifest, indent: &str) {

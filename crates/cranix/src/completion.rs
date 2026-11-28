@@ -329,6 +329,7 @@ pub const COMMANDS: &[Cmd] = &[
             c!("list", &[PROFILE, o!(&["--json"], &[])], None),
             c!("rollback", &[PROFILE, o!(&["--to"], &[Any]), o!(&["--dry-run"], &[])], None),
             c!("history", &[PROFILE], None),
+            c!("diff-closures", &[PROFILE], None),
             c!("wipe-history", &[PROFILE, o!(&["--older-than"], &[Any]), o!(&["--dry-run"], &[])], None),
         ],
         opts: &[],
