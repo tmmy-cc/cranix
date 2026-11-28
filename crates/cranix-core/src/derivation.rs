@@ -86,6 +86,8 @@ impl Output {
             (CaMethod::Nar, a)
         } else if let Some(a) = self.hash_algo.strip_prefix("text:") {
             (CaMethod::Text, a)
+        } else if let Some(a) = self.hash_algo.strip_prefix("git:") {
+            (CaMethod::Git, a)
         } else {
             (CaMethod::Flat, self.hash_algo.as_str())
         };
@@ -111,6 +113,8 @@ pub enum CaMethod {
     Nar,
     /// The bytes of a single file, addressed like `builtins.toFile` text.
     Text,
+    /// The Git blob or tree object.
+    Git,
 }
 
 impl CaMethod {
@@ -120,6 +124,7 @@ impl CaMethod {
             CaMethod::Flat => "",
             CaMethod::Nar => "r:",
             CaMethod::Text => "text:",
+            CaMethod::Git => "git:",
         }
     }
 
@@ -129,6 +134,7 @@ impl CaMethod {
             CaMethod::Flat => "flat",
             CaMethod::Nar => "nar",
             CaMethod::Text => "text",
+            CaMethod::Git => "git",
         }
     }
 
@@ -136,6 +142,7 @@ impl CaMethod {
     pub fn ingestion(self) -> FileIngestion {
         match self {
             CaMethod::Nar => FileIngestion::Recursive,
+            CaMethod::Git => FileIngestion::Git,
             CaMethod::Flat | CaMethod::Text => FileIngestion::Flat,
         }
     }

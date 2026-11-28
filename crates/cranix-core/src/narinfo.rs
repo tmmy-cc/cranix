@@ -129,9 +129,12 @@ pub fn ca_matches_path(dir: &StoreDir, path: &StorePath, ca: &str, refs: &BTreeS
             _ => return false,
         }
     } else if let Some(rest) = ca.strip_prefix("fixed:") {
-        let (method, h) = match rest.strip_prefix("r:") {
-            Some(h) => (FileIngestion::Recursive, h),
-            None => (FileIngestion::Flat, rest),
+        let (method, h) = if let Some(h) = rest.strip_prefix("r:") {
+            (FileIngestion::Recursive, h)
+        } else if let Some(h) = rest.strip_prefix("git:") {
+            (FileIngestion::Git, h)
+        } else {
+            (FileIngestion::Flat, rest)
         };
         let Ok(h) = Hash::parse(h, None) else { return false };
         let self_ref = refs.contains(path);

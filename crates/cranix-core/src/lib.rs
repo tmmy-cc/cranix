@@ -2,6 +2,7 @@
 
 pub mod base32;
 pub mod derivation;
+pub mod git;
 pub mod hash;
 pub mod nar;
 pub mod narinfo;

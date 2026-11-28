@@ -87,6 +87,19 @@ pub enum FileIngestion {
     Flat,
     /// The NAR serialisation of the file system object.
     Recursive,
+    /// The Git blob or tree object (the `git-hashing` experimental feature).
+    Git,
+}
+
+impl FileIngestion {
+    /// The prefix of content addresses and derivation `hashAlgo` fields.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            FileIngestion::Flat => "",
+            FileIngestion::Recursive => "r:",
+            FileIngestion::Git => "git:",
+        }
+    }
 }
 
 /// A store directory such as `/nix/store`. All path arithmetic that needs
@@ -174,10 +187,16 @@ impl StoreDir {
         refs: &BTreeSet<StorePath>,
         self_ref: bool,
     ) -> Result<StorePath, String> {
+        if method == FileIngestion::Git && hash.algo != HashAlgo::Sha1 {
+            return Err("Git file ingestion must use SHA-1 hash".into());
+        }
         if method == FileIngestion::Recursive && hash.algo == HashAlgo::Sha256 {
             self.make_store_path(&self.make_type("source", refs, self_ref), hash, name)
         } else {
-            let prefix = if method == FileIngestion::Recursive { "r:" } else { "" };
+            if self_ref || !refs.is_empty() {
+                return Err(format!("fixed output derivation '{name}' is not allowed to refer to other store paths.\nYou may need to use the 'unsafeDiscardReferences' derivation attribute, see the manual for more details."));
+            }
+            let prefix = method.prefix();
             let inner = format!("fixed:out:{prefix}{}:{}:", hash.algo, hash.to_base16());
             self.make_store_path("output:out", &Hash::sha256(inner.as_bytes()), name)
         }

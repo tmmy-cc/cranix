@@ -772,9 +772,10 @@ impl Conn<'_> {
             return self.info(&p);
         }
         let (method, algo) = match cam.strip_prefix("fixed:") {
-            Some(a) => match a.strip_prefix("r:") {
-                Some(a) => (FileIngestion::Recursive, a),
-                None => (FileIngestion::Flat, a),
+            Some(a) => match (a.strip_prefix("r:"), a.strip_prefix("git:")) {
+                (Some(a), _) => (FileIngestion::Recursive, a),
+                (_, Some(a)) => (FileIngestion::Git, a),
+                _ => (FileIngestion::Flat, a),
             },
             None => return Err(format!("unsupported content-address method '{cam}'")),
         };
@@ -791,6 +792,16 @@ impl Conn<'_> {
                 io::copy(&mut fs::File::open(data).map_err(|e| e.to_string())?, &mut sink).map_err(|e| e.to_string())?;
                 (sink.finish().0, None)
             }
+            // Git-hashed objects arrive as a NAR.
+            FileIngestion::Git => {
+                let tree = data.with_extension("git");
+                let _ = fs::remove_dir_all(&tree);
+                nar::restore(fs::File::open(data).map_err(|e| e.to_string())?, &tree).map_err(|e| e.to_string())?;
+                let h = cranix_core::git::dump_hash(&tree, algo).map_err(|e| e.to_string());
+                let _ = std::process::Command::new("chmod").arg("-R").arg("u+w").arg(&tree).status();
+                let _ = fs::remove_dir_all(&tree).or_else(|_| fs::remove_file(&tree));
+                (h?.1, None)
+            }
         };
         let mut refs = refs.clone();
         let p0 = s.dir.make_fixed_output_path(method, &ca_hash, name, &refs, false)?;
@@ -799,7 +810,7 @@ impl Conn<'_> {
         if self_ref {
             refs.insert(p.clone());
         }
-        let r = if method == FileIngestion::Recursive { "r:" } else { "" };
+        let r = method.prefix();
         let mut info = PathInfo {
             path: p,
             nar_hash: Hash::sha256(b""),

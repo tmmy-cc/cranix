@@ -110,9 +110,12 @@ impl Store {
             }
             self.dir.make_text_path(info.path.name(), &h, &info.references)?
         } else if let Some(rest) = ca.strip_prefix("fixed:") {
-            let (method, h) = match rest.strip_prefix("r:") {
-                Some(h) => (FileIngestion::Recursive, parse(h)?),
-                None => (FileIngestion::Flat, parse(rest)?),
+            let (method, h) = if let Some(h) = rest.strip_prefix("r:") {
+                (FileIngestion::Recursive, parse(h)?)
+            } else if let Some(h) = rest.strip_prefix("git:") {
+                (FileIngestion::Git, parse(h)?)
+            } else {
+                (FileIngestion::Flat, parse(rest)?)
             };
             let got = match method {
                 FileIngestion::Flat => Hash::digest(h.algo, &std::fs::read(&real).map_err(|e| format!("reading '{}': {e}", real.display()))?),
@@ -121,6 +124,7 @@ impl Store {
                     nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
                     sink.finish().0
                 }
+                FileIngestion::Git => cranix_core::git::dump_hash(&real, h.algo).map_err(|e| e.to_string())?.1,
             };
             if got != h {
                 return Err(format!("content of '{}' does not match its content address", self.dir.print(&info.path)));
