@@ -485,6 +485,12 @@ impl Settings {
         }
     }
 
+    /// Every setting name of Nix and cranix, sorted, including those
+    /// cranix accepts without using them.
+    pub fn all_names() -> impl Iterator<Item = &'static str> {
+        NIX_SETTINGS.iter().map(|(n, _)| *n)
+    }
+
     /// The names [`Settings::get`] knows, sorted.
     pub fn names() -> impl Iterator<Item = &'static str> {
         let s = Settings::default();
