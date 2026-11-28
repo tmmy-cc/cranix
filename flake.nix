@@ -1,0 +1,87 @@
+{
+  description = "cranix, a reimplementation of Nix in Rust";
+
+  inputs = {
+    # 26.05 is the last release with all four systems.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Only for the checks: the last nixpkgs with Nix 2.24, the release
+    # cranix follows, which the differential tests compare against.
+    nixpkgs-nix-2-24.url = "github:NixOS/nixpkgs/nixos-24.11";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      nixpkgs-nix-2-24,
+    }:
+    let
+      inherit (nixpkgs) lib;
+
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+
+      forAllSystems =
+        f:
+        lib.genAttrs systems (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              overlays = [ self.overlays.default ];
+            }
+          )
+        );
+
+    in
+    {
+      overlays.default = final: _prev: {
+        cranix = final.callPackage ./nix/package.nix { };
+      };
+
+      packages = forAllSystems (pkgs: {
+        inherit (pkgs) cranix;
+        # For `nix.package`: cranix under the Nix version it speaks.
+        default = pkgs.cranix.nix;
+      });
+
+      apps = forAllSystems (pkgs: {
+        default = {
+          type = "app";
+          program = lib.getExe pkgs.cranix;
+          meta.description = pkgs.cranix.meta.description;
+        };
+      });
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          inputsFrom = [ pkgs.cranix ];
+          packages = with pkgs; [
+            clippy
+            rustfmt
+            rust-analyzer
+            python3
+            nix
+          ];
+        };
+      });
+
+      nixosModules.default = ./nix/nixos-module.nix;
+      darwinModules.default = ./nix/darwin-module.nix;
+
+      checks = forAllSystems (
+        pkgs:
+        import ./nix/checks.nix {
+          inherit pkgs self;
+          referenceNix =
+            nixpkgs-nix-2-24.legacyPackages.${pkgs.stdenv.hostPlatform.system}.nixVersions.nix_2_24;
+        }
+      );
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+    };
+}

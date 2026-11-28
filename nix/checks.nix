@@ -1,0 +1,138 @@
+# The flake's checks: the package, the unit tests, the offline differential
+# tests against Nix, the modules and, on Linux, the NixOS VM test.
+{
+  pkgs,
+  self,
+  referenceNix,
+}:
+
+let
+  inherit (pkgs) lib cranix;
+
+  # Nix's language tests, at the revision tests/langtest.py pins.
+  nixLangTests = pkgs.fetchFromGitHub {
+    owner = "NixOS";
+    repo = "nix";
+    rev = "2.24.10";
+    hash = "sha256-XdeVy1/d6DEIYb3nOA6JIYF4fwMKNxtwJMgT3pHi+ko=";
+  };
+
+  offline =
+    name: script:
+    pkgs.runCommand "cranix-${name}"
+      {
+        nativeBuildInputs = [
+          pkgs.python3
+          referenceNix
+          pkgs.git
+        ];
+        src = cranix.src;
+        CRANIX = lib.getExe cranix;
+      }
+      ''
+        export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache NIX_CONF_DIR=$TMPDIR/etc
+        export NIX_REMOTE="local?root=$TMPDIR/nix"
+        mkdir -p $HOME $NIX_CONF_DIR
+        cp -r $src src && chmod -R u+w src && cd src
+        ${script}
+        touch $out
+      '';
+
+  evalNixos = import "${pkgs.path}/nixos/lib/eval-config.nix";
+in
+{
+  inherit cranix;
+  default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+
+  unit-tests = cranix.overrideAttrs (old: {
+    pname = "cranix-unit-tests";
+    doCheck = true;
+    cargoTestFlags = [ "--workspace" ];
+    # The macOS sandbox cannot be entered from inside Nix's own, so the
+    # sandbox tests run outside Nix there (cargo test).
+    checkFlags = lib.optionals pkgs.stdenv.hostPlatform.isDarwin (
+      map (t: "--skip=${t}") [
+        "sandbox_isolates_builds"
+        "no_chroot_needs_relaxed_mode"
+        "build_nix_in_sandbox"
+        "daemon_builds_use_its_sandbox_setting"
+        "max_silent_time_kills_the_build"
+        "timeout_kills_the_build"
+      ]
+    );
+    nativeCheckInputs = [
+      referenceNix
+      pkgs.curl
+      pkgs.git
+      pkgs.gnutar
+      pkgs.gzip
+      pkgs.unzip
+      pkgs.xz
+    ];
+    preCheck = ''
+      export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache
+      mkdir -p $HOME
+      # Nix's Linux sandbox builds in /build, cranix's default build
+      # directory, which then holds the tests' stores.
+      export NIX_CONFIG="sandbox-build-dir = /cranix-build"
+    '';
+    # Only the test run matters; keep no second copy of the package.
+    postInstall = "";
+    installPhase = "touch $out";
+  });
+
+  difftest = offline "difftest" "python3 tests/difftest.py";
+
+  langtest = offline "langtest" ''
+    mkdir -p $TMPDIR/suites
+    ln -s ${nixLangTests} $TMPDIR/suites/nix-2.24.10
+    python3 tests/langtest.py --dir $TMPDIR/suites --suite nix
+  '';
+
+  # The compat names: what works and what fails clearly.
+  compat =
+    pkgs.runCommand "cranix-compat"
+      { nativeBuildInputs = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ]; }
+      ''
+        export HOME=$TMPDIR CRANIX_STORE=$TMPDIR/store
+        nix --version | grep cranix
+        nix show-config --no-net --option experimental-features nix-command > /dev/null
+        nix-instantiate --parse -E '{ a = 1; }'
+        ! nix-instantiate --parse -E '{ a = ; }' 2> /dev/null
+        test "$(nix-instantiate --eval --strict -E '1 + 2')" = 3
+        for c in "nix-env -i hello" nix-channel nix-collect-garbage nix-shell; do
+          ! $c > out 2>&1
+          grep -q 'not implemented by cranix' out
+        done
+        nix-env -p $TMPDIR/profile --set $TMPDIR
+        nix-env -p $TMPDIR/profile --set $TMPDIR/home
+        test "$(readlink $TMPDIR/profile)" = profile-2-link
+        test "$(readlink $TMPDIR/profile-1-link)" = $TMPDIR
+        touch $out
+      '';
+}
+// lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  nixos-vm = import ./vm-test.nix {
+    inherit pkgs;
+    nixosModule = self.nixosModules.default;
+  };
+
+  # nix.conf as NixOS writes it passes cranix's own check.
+  nixos-config =
+    (evalNixos {
+      inherit (pkgs.stdenv.hostPlatform) system;
+      modules = [
+        self.nixosModules.default
+        {
+          services.cranix.enable = true;
+          services.cranix.settings.upload-required = false;
+          fileSystems."/" = {
+            device = "/dev/null";
+            fsType = "ext4";
+          };
+          boot.loader.grub.enable = false;
+          system.stateVersion = lib.trivial.release;
+        }
+      ];
+    }).config.environment.etc."nix/nix.conf".source;
+}
