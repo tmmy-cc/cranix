@@ -298,6 +298,11 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
         return Err(format!("binary cache '{}' can only be used with 'store path-info'", redact_url(&u)));
     }
     match &cli.store {
+        // Nix's chroot store, `local?root=DIR`: `/nix/store` paths kept
+        // below DIR, with Nix's database when DIR has one.
+        Some(d) if d.to_str().is_some_and(|s| s.starts_with("local?root=")) => {
+            Store::open_chroot(Path::new(&d.to_string_lossy()["local?root=".len()..]))
+        }
         Some(d) => Store::open_at(d),
         None => Store::open_chroot(&default_root()),
     }
