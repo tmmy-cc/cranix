@@ -1,6 +1,6 @@
-//! Serialisation primitives shared by the worker protocol and NARs: every
-//! value is a little-endian u64 or a length-prefixed byte string padded
-//! with zeros to a multiple of 8 bytes.
+//! Serialisation primitives shared by the worker protocol, the remote
+//! signer and NARs: every value is a little-endian u64 or a
+//! length-prefixed byte string padded with zeros to a multiple of 8 bytes.
 
 use std::io::{self, Read, Write};
 
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn copy_nar_stops_at_end() {
         let mut nar = Vec::new();
-        cranix_core::nar::dump_bytes(b"hello world", true, &mut nar).unwrap();
+        crate::nar::dump_bytes(b"hello world", true, &mut nar).unwrap();
         let mut stream = nar.clone();
         stream.extend_from_slice(b"trailing");
         let mut r = &stream[..];
