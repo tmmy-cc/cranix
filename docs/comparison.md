@@ -155,6 +155,13 @@ Nix's single-process, single-machine shape:
   class (`system`, `test`), spreading name matches to everything built
   from them, so a shared cache can hold the generic builds of a system
   image without its configuration; `copy --dry-run` explains each choice.
+* A flake packages cranix for the four Nix systems with NixOS and
+  nix-darwin modules (`services.cranix`) that make it a system's Nix: the
+  `nix-*` names dispatch to cranix, `nix-daemon` runs its daemon under
+  systemd socket activation, and `store load-db`/`dump-db` move path
+  registrations between Nix's database and cranix's so a system can switch
+  over and back. Profiles, channels and build users are missing, so
+  garbage collection on such a system is refused.
 * `cranix sbom` writes deterministic CycloneDX 1.6 and SPDX 2.3 SBOMs of a
   package or NixOS system from its runtime closure or build graph, with
   licences from `meta`, ecosystem purls, the crates and Go modules its

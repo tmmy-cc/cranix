@@ -1,0 +1,165 @@
+# cranix as the Nix of a system
+
+The flake in this repository builds cranix for `x86_64-linux`,
+`aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`, and has NixOS and
+nix-darwin modules that make it the system's Nix: the `nix`, `nix-*`
+commands and the daemon.
+
+## Trying it
+
+Nothing on the system changes:
+
+```bash
+nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath
+```
+
+```bash
+nix shell github:tmmy-cc/cranix
+```
+
+`nix shell` puts `cranix` and the `nix`, `nix-build`, `nix-instantiate`,
+… names on `PATH` in front of the installed Nix. Run as a user, they
+evaluate and build in a store in `~/.local/share/cranix` whose paths are
+real `/nix/store` paths, or, when a daemon is listening on
+`/nix/var/nix/daemon-socket/socket`, build through that daemon.
+`CRANIX_STORE` or `--store` choose another store.
+
+## The packages
+
+| Output | Contents |
+|--------|----------|
+| `packages.<system>.cranix` | `bin/cranix` with `curl`, `git`, `ssh`, `gzip`, `tar`, `unzip` and `xz` on its `PATH`; the `nix-*` names; on Linux the `nix-daemon` systemd units |
+| `packages.<system>.default` | the same, named `cranix-nix-2.24.10`: the Nix version whose protocol and settings cranix follows. NixOS and nix-darwin choose `nix.conf` syntax and commands by `nix.package.version` |
+| `overlays.default` | `pkgs.cranix` |
+| `nixosModules.default`, `darwinModules.default` | `services.cranix` |
+
+`nix/package.nix` is a `callPackage` function in the style of nixpkgs.
+mimalloc, liblzma and libbz2 are built from the crates' bundled sources in
+the sandbox.
+
+## The `nix-*` commands
+
+Each name is a small dispatcher over `cranix`:
+
+| Name | Does |
+|------|------|
+| `nix` | `cranix`, including `nix --version`, `nix show-config` and `nix config show --no-net` |
+| `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`) |
+| `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--parse` checks the syntax (it prints nothing) |
+| `nix-build` | `build`, with `--no-out-link` as `--no-link` |
+| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R` |
+| `nix-prefetch-url URL` | fetches the URL and prints its sha256 |
+| `nix-env` | only `-p PROFILE --set PATH`, which `nixos-rebuild` and `darwin-rebuild` use to switch the system profile |
+| `nix-collect-garbage`, `nix-store --gc` | refuse: cranix's collector reads its own roots, not `/nix/var/nix/gcroots`, so it would not see the system's generations |
+| `nix-shell`, `nix-channel`, the rest of `nix-env` | refuse with a message naming what to use instead |
+
+As root they use the store at `/nix` directly; as other users the daemon.
+Every command that is not implemented exits with an error that says so.
+The list lives in `nix/compat.sh` and `compatNames` in `nix/package.nix`.
+
+## The modules
+
+```nix
+{
+  inputs.cranix.url = "github:tmmy-cc/cranix";
+
+  outputs = { nixpkgs, cranix, ... }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      modules = [
+        cranix.nixosModules.default
+        {
+          services.cranix.enable = true;
+          services.cranix.settings = {
+            upload-to = "s3://example-cache?region=eu-central-1";
+          };
+        }
+        ./configuration.nix
+      ];
+    };
+  };
+}
+```
+
+`services.cranix.enable` sets `nix.package` to cranix, which brings the
+daemon, `nix.settings` and the rest of the Nix module with it.
+`services.cranix.settings` holds the settings only cranix knows; they go to
+`/etc/nix/cranix.conf`, which `nix.conf` includes with `!include`, so Nix
+never reads them after switching back. `services.cranix.package` chooses the
+package. On NixOS the module turns channels off. It refuses
+`nix.gc.automatic` and `nix.optimise.automatic`.
+
+For nix-darwin, `cranix.darwinModules.default` takes the same options.
+
+## Switching a system over
+
+cranix is built with the running Nix, so the switch takes two steps.
+
+1. Build the new system with the running Nix, and give cranix the
+   registrations of the paths Nix already has (cranix keeps its own path
+   metadata in `/nix/var/db`; Nix keeps it in SQLite in `/nix/var/nix/db`):
+
+   ```bash
+   nixos-rebuild build --flake .#host
+   ```
+
+   ```bash
+   sudo nix-store --dump-db | sudo result/sw/bin/cranix --store /nix store load-db
+   ```
+
+2. Activate it:
+
+   ```bash
+   sudo result/bin/switch-to-configuration boot && sudo reboot
+   ```
+
+   `switch` instead of `boot` works too; it restarts `nix-daemon` as
+   cranix. From then on `nixos-rebuild switch --flake .#host` runs on
+   cranix. On macOS, step 2 is `sudo darwin-rebuild switch --flake .#host`.
+
+## Switching back
+
+Paths cranix built are only in its metadata, so hand them to Nix first,
+with the Nix binary of the configuration you return to:
+
+1. Disable `services.cranix` in the configuration and build it with
+   cranix:
+
+   ```bash
+   nixos-rebuild build --flake .#host
+   ```
+
+2. Register cranix's paths with Nix, using the Nix the new configuration
+   contains, then activate it:
+
+   ```bash
+   sudo cranix --store /nix store dump-db | sudo result/sw/bin/nix-store --load-db
+   ```
+
+   ```bash
+   sudo result/bin/switch-to-configuration boot && sudo reboot
+   ```
+
+The previous generations stay in the boot menu, so a generation from before
+the switch to cranix is also a way back.
+
+## Checks
+
+`nix flake check` builds the package and runs:
+
+* `unit-tests`: `cargo test --workspace` (on macOS without the six sandbox
+  tests, which cannot enter the macOS sandbox from inside Nix's);
+* `difftest`: `tests/difftest.py` against Nix 2.24, from nixos-24.11;
+* `langtest`: Nix 2.24.10's language tests through `tests/langtest.py`;
+* `compat`: the `nix-*` names;
+* on Linux, `nixos-config` (the `nix.conf` NixOS writes passes cranix's
+  check) and `nixos-vm`: a NixOS VM with cranix as its Nix builds a
+  derivation for an unprivileged user through the daemon and copies a path
+  from a `file://` cache. It needs a builder with the `kvm` and `nixos-test`
+  features.
+
+## Differences from Nix on a system
+
+* The daemon builds as the user it runs as (root) inside its sandbox; it
+  reads `build-users-group` but does not switch to the `nixbld` users.
+* `nix-instantiate --parse` checks the syntax without printing the parsed
+  expression.
