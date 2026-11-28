@@ -610,10 +610,11 @@ target/release/cranix build --expr '(import <nixpkgs> {}).hello' -I nixpkgs=/pat
 `--log-format` chooses how a build reports. `raw`, the default, prints
 lines. `tree` is opt-in and draws nix-output-monitor's display natively,
 with no other tool: the dependency graph with inputs above what needs them
-(`⏵` running with a spinner, its time and the last lines of its log, `✔`
-done, `⚠` failed with the tail of its log, `⏸` waiting), downloads and
-uploads with size and rate, and the `∑` bar counting running, done,
-failed and waiting builds, transfers and the time taken. `tree` prints raw lines when stderr is not a
+(`⏵` running with a spinner, its phase, its time and the last lines of
+its log, `✔` done, `⚠` failed with the tail of its log, `⏸` waiting for
+N inputs, `↓` downloads with size and rate), other transfers, and a
+table of builds, downloads and uploads per host with a `∑` row and the
+time taken. `tree` prints raw lines when stderr is not a
 terminal, when `NO_COLOR` is set, or when the terminal is smaller than 40
 × 8. `internal-json` writes Nix's `@nix` activity messages (`start`,
 `result`, `stop`, `msg`, with Nix's field names and activity types), so
