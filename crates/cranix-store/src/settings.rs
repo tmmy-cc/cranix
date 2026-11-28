@@ -259,6 +259,9 @@ pub struct Settings {
     /// How many times an HTTP request is tried before giving up.
     pub download_attempts: u32,
     pub experimental_features: BTreeSet<String>,
+    /// `use-xdg-base-directories`: keep the profile link and `nix-env`'s
+    /// default expression in `$XDG_STATE_HOME/nix`.
+    pub use_xdg_base_directories: bool,
     /// Remote builders in the machines format, or `@FILE`.
     pub builders: String,
     /// Users (or `@group`s, or `*`) the daemon trusts.
@@ -306,6 +309,7 @@ impl Default for Settings {
             netrc_file: config_dir().join("netrc").to_string_lossy().into_owned(),
             download_attempts: 5,
             experimental_features: BTreeSet::new(),
+            use_xdg_base_directories: false,
             builders: format!("@{}", nix_conf_dir().join("machines").display()),
             trusted_users: vec!["root".into()],
             allowed_users: vec!["*".into()],
@@ -450,6 +454,7 @@ impl Settings {
             "eval-cache" => self.eval_cache = parse_bool(name, value)?,
             "download-attempts" => self.download_attempts = parse_int(name, value)?,
             "builders" => self.builders = value.to_string(),
+            "use-xdg-base-directories" => self.use_xdg_base_directories = parse_bool(name, value)?,
             "system" => self.build.system = value.to_string(),
             "tarball-ttl" => self.fetch.tarball_ttl = parse_int(name, value)?,
             "flake-registry" => self.fetch.flake_registry = value.to_string(),
@@ -479,6 +484,7 @@ impl Settings {
             "allowed-users" => list(&self.allowed_users),
             "experimental-features" => self.experimental_features.iter().cloned().collect::<Vec<_>>().join(" "),
             "require-sigs" => self.require_sigs.to_string(),
+            "use-xdg-base-directories" => self.use_xdg_base_directories.to_string(),
             "substitute" => self.substitute.to_string(),
             "max-substitution-jobs" => self.max_substitution_jobs.to_string(),
             "narinfo-cache-positive-ttl" => self.narinfo_cache_positive_ttl.to_string(),
