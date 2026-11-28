@@ -16,6 +16,7 @@ mod fsutil;
 pub mod gc_roots;
 pub mod http;
 mod nar_import;
+pub mod nix_roots;
 pub mod narinfo_cache;
 pub mod realisation;
 pub mod refs;
@@ -62,6 +63,8 @@ pub struct Store {
     drv_hashes: Mutex<HashMap<StorePath, DrvHash>>,
     /// `secret-key-files`: keys that sign the realisations registered here.
     signing_keys: SigningKeys,
+    /// Nix's GC roots, honoured as well for the system store.
+    nix_gcroots: Option<PathBuf>,
 }
 
 /// Secret keys, printed by their names only.
@@ -105,7 +108,19 @@ impl Store {
             .open(&lock_path)
             .map_err(io_err(format!("opening '{}'", lock_path.display())))?;
         flock(&lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
-        Ok(Store { dir, real, state, lock, subst: Default::default(), drv_hashes: Mutex::new(HashMap::new()), signing_keys: SigningKeys::default() })
+        let nix_gcroots = (dir.as_str() == "/nix/store" && real == Path::new("/nix/store"))
+            .then(|| PathBuf::from(nix_roots::NIX_GCROOTS))
+            .filter(|d| d.is_dir());
+        Ok(Store {
+            dir,
+            real,
+            state,
+            lock,
+            subst: Default::default(),
+            drv_hashes: Mutex::new(HashMap::new()),
+            signing_keys: SigningKeys::default(),
+            nix_gcroots,
+        })
     }
 
     /// A store where the logical and physical directories coincide; this is
@@ -360,6 +375,7 @@ impl Store {
                 }
             }
         }
+        roots.extend(self.nix_roots().into_iter().map(|(_, p)| p));
         Ok(roots)
     }
 
