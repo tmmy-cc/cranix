@@ -1298,7 +1298,7 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
     use cranix_core::signing::SecretKey;
     use cranix_store::signer::pkcs11;
     const USAGE: &str = "usage: cranix key generate-secret (--key-name NAME | --pkcs11 URI) \
-                         | key convert-secret-to-public [--pkcs11 URI] < KEY";
+                         | key convert-secret-to-public [--pkcs11 URI] < KEY | key convert-public-to-pem < PUBKEY";
     match args.first().map(String::as_str) {
         Some("generate-secret") => match &args[1..] {
             [f, n] if f == "--key-name" => {
@@ -1331,6 +1331,18 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
             } else {
                 println!("{}", SecretKey::parse(s)?.to_public());
             }
+            Ok(())
+        }
+        // cosign verify --key wants the key as a PEM SubjectPublicKeyInfo.
+        Some("convert-public-to-pem") => {
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading the public key: {e}"))?;
+            let k = cranix_core::signing::PublicKey::parse(s.trim())?;
+            let raw = k.to_string();
+            let raw = cranix_core::hash::base64_decode(raw.split_once(':').unwrap().1).unwrap();
+            let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+            der.extend_from_slice(&raw);
+            println!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----", cranix_core::hash::base64_encode(&der));
             Ok(())
         }
         _ => Err(USAGE.into()),

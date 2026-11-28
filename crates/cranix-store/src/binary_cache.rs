@@ -327,6 +327,15 @@ impl BinaryCache {
         self
     }
 
+    /// Signs the manifests a registry cache pushes (cosign signatures in
+    /// OCI registries) with `signers`.
+    pub fn with_image_signers(mut self, signers: Vec<SignerRef>) -> BinaryCache {
+        if let Location::Registry(r) = &mut self.location {
+            r.set_image_signers(signers);
+        }
+        self
+    }
+
     /// Takes the token of a registry cache from `tokens` (Nix's
     /// `access-tokens`, by host) where its URL names no token file.
     pub fn with_access_tokens(mut self, tokens: &BTreeMap<String, String>) -> BinaryCache {

@@ -83,8 +83,25 @@ impl Substituters {
 
 /// Opens the cache `url` with the HTTP client and the registry tokens
 /// configured by `s`.
+///
+/// A registry cache with `sign-manifests=true` signs each manifest it
+/// pushes with the keys of `secret-key-files`, its `secret-key` and the
+/// `signer`, opened when the first manifest goes up.
 pub fn open_cache(url: &str, s: &Settings) -> Result<BinaryCache> {
-    Ok(BinaryCache::open(url)?.with_http(http_client(s)).with_access_tokens(&s.fetch.access_tokens))
+    let cache = BinaryCache::open(url)?.with_http(http_client(s)).with_access_tokens(&s.fetch.access_tokens);
+    if !matches!(cache.param("sign-manifests"), Some("true" | "1")) {
+        return Ok(cache);
+    }
+    if !url.starts_with("github://") {
+        return Err(format!("binary cache '{}': sign-manifests needs an OCI registry cache (github://)", cache.shown()));
+    }
+    let mut refs: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
+    refs.extend(cache.param("secret-key"));
+    let signers = crate::binary_cache::read_signers(refs, s)?;
+    if signers.is_empty() {
+        return Err(format!("binary cache '{}': sign-manifests needs secret-key-files, secret-key or signer", cache.shown()));
+    }
+    Ok(cache.with_image_signers(signers))
 }
 
 /// The HTTP client for caches, configured by `s`.
