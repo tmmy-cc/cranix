@@ -108,6 +108,10 @@ impl Session {
         Ok(out)
     }
 
+    pub fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_valid_paths(ps)
+    }
+
     /// Writes the NAR of `p` on the daemon to `out`.
     pub fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<(), String> {
         self.conn.nar_from_path(p, out)

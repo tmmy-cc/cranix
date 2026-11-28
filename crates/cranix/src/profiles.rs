@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use cranix_core::derivation::{Derivation, Output};
 use cranix_core::StorePath;
 use cranix_eval::Eval;
+use cranix_store::settings::Settings;
 use cranix_store::Store;
 
 use crate::{build_options, remote, Cli};
@@ -23,10 +24,123 @@ pub struct Generation {
     pub created: i64,
 }
 
-/// The profile used when none is given: `profiles/profile` in the store's
-/// state directory, so that cranix leaves Nix's own profiles alone.
-pub fn default_profile(store: &Store) -> PathBuf {
-    store.state_dir().join("profiles/profile")
+fn env_path(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+fn home() -> PathBuf {
+    env_path("HOME").unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// `$XDG_STATE_HOME/nix`, or `~/.local/state/nix`.
+fn nix_user_state_dir() -> PathBuf {
+    env_path("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state")).join("nix")
+}
+
+/// Nix's state directory: `NIX_STATE_DIR` or `/nix/var/nix`, whatever
+/// store `--store` names.
+fn nix_state_dir() -> PathBuf {
+    env_path("NIX_STATE_DIR").unwrap_or_else(|| PathBuf::from("/nix/var/nix"))
+}
+
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn use_xdg(settings: &Settings) -> bool {
+    settings.use_xdg_base_directories
+}
+
+/// The directory of the user's profiles, created if missing:
+/// `$XDG_STATE_HOME/nix/profiles`, or `per-user/root` in Nix's state
+/// directory for root.
+fn profiles_dir() -> Result<PathBuf, String> {
+    let dir = if is_root() { nix_state_dir().join("profiles/per-user/root") } else { nix_user_state_dir().join("profiles") };
+    fs::create_dir_all(&dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Points `link` at `target` (as given) by renaming a new link over it.
+fn force_link(target: &Path, link: &Path) -> Result<(), String> {
+    let tmp = link.with_file_name(format!(".{}-tmp-{}", link.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+    fs::rename(&tmp, link).map_err(|e| format!("replacing '{}': {e}", link.display()))
+}
+
+/// `p` with `.` and `..` components removed lexically.
+fn canon(p: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::Normal(n) => out.push(n),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The profile used when none is given, as Nix 2.24 chooses it: the
+/// target of `~/.nix-profile` (or `$XDG_STATE_HOME/nix/profile` with
+/// `use-xdg-base-directories`), which is first made to point at
+/// `profile` in the user's profiles directory when it does not exist.
+/// Root's profile is also linked as `profiles/default`.
+pub fn default_profile(settings: &Settings) -> PathBuf {
+    let link = if use_xdg(settings) { nix_user_state_dir().join("profile") } else { home().join(".nix-profile") };
+    let resolve = || -> Result<PathBuf, String> {
+        let profile = profiles_dir()?.join("profile");
+        if fs::symlink_metadata(&link).is_err() {
+            if let Some(dir) = link.parent() {
+                fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+            }
+            force_link(&profile, &link)?;
+        }
+        let global = nix_state_dir().join("profiles/default");
+        if is_root() && fs::symlink_metadata(&global).is_err() {
+            force_link(&profile, &global)?;
+        }
+        let target = fs::read_link(&link).map_err(|e| format!("reading '{}': {e}", link.display()))?;
+        Ok(canon(&link.parent().unwrap_or(Path::new("/")).join(target)))
+    };
+    resolve().unwrap_or(link)
+}
+
+/// The profile `nix-env` uses without `-p`: `NIX_PROFILE`, or the default
+/// profile.
+pub fn default_env_profile(settings: &Settings) -> PathBuf {
+    env_path("NIX_PROFILE").unwrap_or_else(|| default_profile(settings))
+}
+
+/// `nix-env`'s default expression, `~/.nix-defexpr` (or
+/// `$XDG_STATE_HOME/nix/defexpr`). Like Nix, this creates it when it is
+/// missing, with `channels` (and `channels_root` for other users than
+/// root) linking to the channel profiles.
+pub fn default_defexpr(settings: &Settings) -> PathBuf {
+    let dir = if use_xdg(settings) { nix_user_state_dir().join("defexpr") } else { home().join(".nix-defexpr") };
+    if fs::symlink_metadata(&dir).is_err() && fs::create_dir_all(&dir).is_ok() {
+        let root_channels = nix_state_dir().join("profiles/per-user/root/channels");
+        if let Ok(p) = profiles_dir() {
+            let _ = force_link(&p.join("channels"), &dir.join("channels"));
+        }
+        if !is_root() {
+            let _ = force_link(&root_channels, &dir.join("channels_root"));
+        }
+    }
+    dir
+}
+
+/// Makes the store path `out` itself the newest generation of `profile`
+/// (`nix-env --set`).
+pub fn set_generation(cli: &Cli, store: &Store, profile: &Path, out: &str) -> Result<u64, String> {
+    let session = match &cli.remote {
+        Some(u) => Some(remote::Session::open(u)?),
+        None => None,
+    };
+    add_generation(&mut Roots { store, session }, profile, out)
 }
 
 /// Makes `p` absolute, keeping its last component a link name.

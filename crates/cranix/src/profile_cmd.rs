@@ -280,7 +280,7 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let ev = flake_cmd::new_eval(cli, flags.impure)?;
     let mut c = Common {
-        profile: profiles::default_profile(&ev.store),
+        profile: PathBuf::new(),
         dry_run: false,
         all: false,
         json: false,
@@ -312,6 +312,9 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             _ => c.rest.push(a.clone()),
         }
+    }
+    if c.profile.as_os_str().is_empty() {
+        c.profile = profiles::default_profile(&cli.settings);
     }
     c.profile = profiles::absolute(&c.profile)?;
     let profile = c.profile.clone();
