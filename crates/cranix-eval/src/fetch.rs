@@ -1,4 +1,5 @@
-//! `builtins.fetchurl`, `fetchTarball`, `fetchGit` and `fetchTree`.
+//! `builtins.fetchurl`, `fetchTarball`, `fetchGit`, `fetchMercurial` and
+//! `fetchTree`.
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
 use cranix_core::{FileIngestion, StorePath};
@@ -253,4 +254,59 @@ pub fn prim_fetch_git(ev: &Eval, a: &[Value]) -> R<Value> {
 
 pub fn prim_fetch_tree(ev: &Eval, a: &[Value]) -> R<Value> {
     fetch_tree(ev, &a[0], &FetchTreeParams { empty_rev_fallback: false, allow_name: false, is_fetch_git: false })
+}
+
+/// `fetchMercurial`, whose `rev` may also name a branch or tag.
+pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
+    let arg = ev.force(&a[0])?;
+    let (mut url, mut rev, mut r#ref, mut name) = (String::new(), None, None, "source".to_string());
+    let plain = CoerceOpts { more: false, copy: false };
+    if let Value::Attrs(at) = &arg {
+        for (k, v) in at.iter() {
+            match k.as_str() {
+                "url" => url = ev.coerce_to_string(&ev.force(v)?, &plain, &mut Context::new())?,
+                "rev" => {
+                    let s = ev.force_plain_str(v)?;
+                    if cranix_fetchers::url::rev_regex().is_match(&s) {
+                        rev = Some(lift(cranix_fetchers::input::parse_rev(&s))?);
+                    } else {
+                        r#ref = Some(s);
+                    }
+                }
+                "name" => name = ev.force_plain_str(v)?,
+                n => return err(format!("unsupported argument '{n}' to 'fetchMercurial'")),
+            }
+        }
+        if url.is_empty() {
+            return err("'url' argument required");
+        }
+    } else {
+        url = ev.coerce_to_string(&arg, &plain, &mut Context::new())?;
+    }
+    if ev.opts.pure && rev.is_none() {
+        return err("in pure evaluation mode, 'fetchMercurial' requires a Mercurial revision");
+    }
+    let mut attrs = fattrs::Attrs::new();
+    attrs.insert("type".into(), "hg".into());
+    attrs.insert("url".into(), Attr::Str(if url.contains("://") { url } else { format!("file://{url}") }));
+    attrs.insert("name".into(), Attr::Str(name));
+    if let Some(r) = r#ref {
+        attrs.insert("ref".into(), Attr::Str(r));
+    }
+    if let Some(r) = rev {
+        attrs.insert("rev".into(), Attr::Str(r));
+    }
+    let input = lift(Input::from_attrs(attrs))?;
+    let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;
+    let mut v: Vec<(Sym, Value)> = vec![(Sym::new("outPath"), store_path_value(ev, &sp))];
+    if let Some(b) = lift(fin.get_ref())? {
+        v.push((Sym::new("branch"), Value::str(b)));
+    }
+    let rev = lift(fin.get_rev())?.unwrap_or_else(|| "0".repeat(40));
+    v.push((Sym::new("shortRev"), Value::str(&rev[..12])));
+    v.push((Sym::new("rev"), Value::str(rev)));
+    if let Some(n) = lift(fin.get_rev_count())? {
+        v.push((Sym::new("revCount"), Value::Int(n as i64)));
+    }
+    Ok(Value::attrs(Attrs::from_unsorted(v)))
 }
