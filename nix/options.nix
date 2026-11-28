@@ -72,8 +72,12 @@ in
 
     assertions = [
       {
-        assertion = !config.nix.gc.automatic;
-        message = "services.cranix: nix.gc.automatic must be off; cranix's collector does not read Nix's GC roots yet.";
+        assertion =
+          config.nix.gc.automatic
+          -> !lib.any (w: w == "-d" || lib.hasPrefix "--delete-old" w) (
+            lib.splitString " " config.nix.gc.options
+          );
+        message = "services.cranix: nix.gc.options cannot delete old generations; cranix's nix-collect-garbage has no -d or --delete-older-than.";
       }
       {
         assertion = !config.nix.optimise.automatic;

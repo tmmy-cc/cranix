@@ -1,5 +1,6 @@
 # Boots NixOS with cranix as its Nix, builds a derivation as an
-# unprivileged user through the daemon and substitutes from a local cache.
+# unprivileged user through the daemon, substitutes from a local cache and
+# collects garbage without touching what Nix's GC roots keep.
 {
   pkgs,
   nixosModule,
@@ -47,8 +48,14 @@ pkgs.testers.runNixOSTest {
         )
         machine.succeed("su - alice -c 'grep -q substituted ~/.local/share/cranix${payload}'")
 
+    with subtest("garbage collection keeps what Nix's GC roots keep"):
+        system = machine.succeed("readlink -f /run/current-system").strip()
+        machine.succeed("nix-collect-garbage")
+        machine.succeed(f"test -x {system}/activate")
+        machine.succeed("nix --version")
+
     with subtest("unsupported commands say so"):
-        machine.fail("nix-collect-garbage")
+        machine.fail("nix-collect-garbage -d")
         machine.succeed("nix-channel --list 2>&1 | grep -q 'not implemented'")
   '';
 }
