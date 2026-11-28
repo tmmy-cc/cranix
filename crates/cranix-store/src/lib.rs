@@ -2,6 +2,9 @@
 //! metadata directory recording which of them are valid, their NAR hashes
 //! and their references.
 //!
+//! A store that Nix made keeps that metadata in Nix's SQLite database
+//! instead (see [`nixdb`]), so both tools share it.
+//!
 //! The logical store directory (the one baked into store paths) may differ
 //! from where objects physically live, so a store rooted at e.g.
 //! `~/.local/share/cranix` can still compute and hold `/nix/store` paths.
@@ -17,6 +20,7 @@ mod fsutil;
 pub mod gc_roots;
 pub mod http;
 mod nar_import;
+mod nixdb;
 pub mod nix_roots;
 pub mod narinfo_cache;
 pub mod realisation;
@@ -66,6 +70,9 @@ pub struct Store {
     signing_keys: SigningKeys,
     /// Nix's GC roots, honoured as well for the system store.
     nix_gcroots: Option<PathBuf>,
+    /// Nix's database, when the store has one; the metadata files in
+    /// `state/db` otherwise.
+    nix: Option<nixdb::NixDb>,
 }
 
 /// Secret keys, printed by their names only.
@@ -109,9 +116,19 @@ impl Store {
             .open(&lock_path)
             .map_err(io_err(format!("opening '{}'", lock_path.display())))?;
         flock(&lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
-        let nix_gcroots = (dir.as_str() == "/nix/store" && real == Path::new("/nix/store"))
-            .then(|| PathBuf::from(nix_roots::NIX_GCROOTS))
-            .filter(|d| d.is_dir());
+        // Nix keeps its state in `var/nix` beside the store directory:
+        // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
+        // chroot store.
+        let nix = match real.parent() {
+            Some(top) => nixdb::NixDb::open(&top.join("var/nix"), &dir)?,
+            None => None,
+        };
+        let nix_gcroots = match &nix {
+            Some(db) => Some(db.state().join("gcroots")),
+            None => (dir.as_str() == "/nix/store" && real == Path::new("/nix/store"))
+                .then(|| PathBuf::from(nix_roots::NIX_GCROOTS))
+                .filter(|d| d.is_dir()),
+        };
         Ok(Store {
             dir,
             real,
@@ -121,6 +138,7 @@ impl Store {
             drv_hashes: Mutex::new(HashMap::new()),
             signing_keys: SigningKeys::default(),
             nix_gcroots,
+            nix,
         })
     }
 
@@ -171,11 +189,47 @@ impl Store {
         self.state.join("db").join(p.base_name())
     }
 
+    /// Whether the store keeps its metadata in Nix's database.
+    pub fn uses_nix_db(&self) -> bool {
+        self.nix.is_some()
+    }
+
+    /// The state directory of Nix (`…/var/nix`) for a store with Nix's
+    /// database.
+    pub fn nix_state_dir(&self) -> Option<&Path> {
+        self.nix.as_ref().map(|db| db.state())
+    }
+
     pub fn is_valid(&self, p: &StorePath) -> bool {
-        self.info_file(p).exists()
+        match &self.nix {
+            Some(db) => db.is_valid(p).unwrap_or(false),
+            None => self.info_file(p).exists(),
+        }
+    }
+
+    /// Keeps `p` from being collected by Nix while this handle lives,
+    /// before it is created or used. Stores without Nix's database rely on
+    /// the store lock instead.
+    pub fn add_temp_root(&self, p: &StorePath) -> Result<()> {
+        match &self.nix {
+            Some(db) => db.add_temp_root(p),
+            None => Ok(()),
+        }
+    }
+
+    /// Undoes [`Store::add_temp_root`] for `paths`, or for every path
+    /// when `None`, once nothing in this process works on them.
+    pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
+        match &self.nix {
+            Some(db) => db.release_temp_roots(paths),
+            None => Ok(()),
+        }
     }
 
     pub fn query_info(&self, p: &StorePath) -> Result<Option<PathInfo>> {
+        if let Some(db) = &self.nix {
+            return Ok(db.query(p)?.map(|r| r.info));
+        }
         let text = match fs::read_to_string(self.info_file(p)) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -208,6 +262,10 @@ impl Store {
     }
 
     pub fn register(&self, info: &PathInfo) -> Result<()> {
+        if let Some(db) = &self.nix {
+            db.add_temp_root(&info.path)?;
+            return db.register(info, &self.drv_outputs(&info.path));
+        }
         let mut s = format!(
             "StorePath: {}\nNarHash: {}\nNarSize: {}\nReferences:",
             self.dir.print(&info.path),
@@ -228,6 +286,23 @@ impl Store {
         fsutil::write_atomic(&self.info_file(&info.path), s.as_bytes())
     }
 
+    /// The output paths of `p` when it is a `.drv` file, which Nix lists
+    /// in `DerivationOutputs`.
+    fn drv_outputs(&self, p: &StorePath) -> std::collections::BTreeMap<String, StorePath> {
+        let Some(name) = p.name().strip_suffix(".drv") else { return Default::default() };
+        let Ok(text) = fs::read_to_string(self.real_path(p)) else { return Default::default() };
+        let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else { return Default::default() };
+        drv.outputs.into_iter().filter_map(|(n, o)| Some((n, o.path?))).collect()
+    }
+
+    /// Forgets that `p` is valid.
+    fn unregister(&self, p: &StorePath) -> Result<()> {
+        match &self.nix {
+            Some(db) => db.unregister(p),
+            None => fs::remove_file(self.info_file(p)).map_err(io_err("unregistering path")),
+        }
+    }
+
     pub fn nar_hash(path: &Path) -> Result<(Hash, u64)> {
         let mut sink = HashSink::new(HashAlgo::Sha256);
         nar::dump(path, &mut sink).map_err(io_err(format!("archiving '{}'", path.display())))?;
@@ -237,6 +312,7 @@ impl Store {
     /// Adds a text object (`builtins.toFile`, `.drv` files).
     pub fn add_text(&self, name: &str, contents: &[u8], refs: &BTreeSet<StorePath>) -> Result<StorePath> {
         let p = self.dir.make_text_path(name, &Hash::sha256(contents), refs)?;
+        self.add_temp_root(&p)?;
         if self.is_valid(&p) {
             return Ok(p);
         }
@@ -293,6 +369,7 @@ impl Store {
                 (p, nh, ns, format!("fixed:sha256:{}", h.to_nix32()))
             }
         };
+        self.add_temp_root(&p)?;
         if self.is_valid(&p) {
             return Ok(p);
         }
@@ -330,6 +407,9 @@ impl Store {
     }
 
     pub fn valid_paths(&self) -> Result<Vec<StorePath>> {
+        if let Some(db) = &self.nix {
+            return db.valid_paths();
+        }
         let mut v = Vec::new();
         for e in fs::read_dir(self.state.join("db")).map_err(io_err("listing metadata"))? {
             let e = e.map_err(io_err("listing metadata"))?;
@@ -342,10 +422,21 @@ impl Store {
     }
 
     /// Registers `link` (e.g. a `result` symlink) as an indirect GC root.
+    /// A store with Nix's database keeps it where Nix does,
+    /// `gcroots/auto/<nix32 SHA-1 of the link>`.
     pub fn add_indirect_root(&self, link: &Path) -> Result<()> {
         let abs = std::path::absolute(link).map_err(io_err("resolving root"))?;
-        let name = Hash::sha256(abs.as_os_str().as_encoded_bytes()).to_nix32();
-        let root = self.state.join("gcroots").join(&name[..32]);
+        let root = match &self.nix {
+            Some(db) => {
+                let auto = db.state().join("gcroots/auto");
+                fs::create_dir_all(&auto).map_err(io_err(format!("creating '{}'", auto.display())))?;
+                auto.join(Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32())
+            }
+            None => {
+                let name = Hash::sha256(abs.as_os_str().as_encoded_bytes()).to_nix32();
+                self.state.join("gcroots").join(&name[..32])
+            }
+        };
         let _ = fs::remove_file(&root);
         std::os::unix::fs::symlink(&abs, &root).map_err(io_err("creating GC root"))
     }
@@ -387,32 +478,11 @@ impl Store {
     pub fn collect_garbage(&self, dry_run: bool) -> Result<(Vec<StorePath>, u64)> {
         flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
             .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
-        let r = self.collect_garbage_locked(dry_run);
+        let none = BTreeSet::new();
+        let action = if dry_run { gc_roots::GcAction::ReturnDead } else { gc_roots::GcAction::DeleteDead };
+        let r = self.gc_locked(action, &none, &none, u64::MAX);
         flock(&self.lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         r
-    }
-
-    fn collect_garbage_locked(&self, dry_run: bool) -> Result<(Vec<StorePath>, u64)> {
-        let live = self.closure(self.roots()?)?;
-        let mut dead = Vec::new();
-        let mut freed = 0;
-        for p in self.valid_paths()? {
-            if live.contains(&p) {
-                continue;
-            }
-            if let Some(info) = self.query_info(&p)? {
-                freed += info.nar_size;
-            }
-            if !dry_run {
-                fs::remove_file(self.info_file(&p)).map_err(io_err("unregistering path"))?;
-                fsutil::remove_all(&self.real_path(&p))?;
-            }
-            dead.push(p);
-        }
-        if !dry_run {
-            self.drop_realisations_of(&dead.iter().cloned().collect())?;
-        }
-        Ok((dead, freed))
     }
 
     pub fn verify(&self, p: &StorePath) -> Result<bool> {

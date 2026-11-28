@@ -259,12 +259,32 @@ impl Daemon {
             opts: self.config.build.clone(),
             substitute: true,
         };
+        // An entry per connection, so the daemon knows when none is left.
+        self.temp_roots.lock().unwrap().entry(id).or_default();
         let res = c.run();
-        self.temp_roots.lock().unwrap().remove(&id);
+        self.release_client_roots(id);
         match res {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
             r => r.map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Forgets the temporary roots of client `id`. On a store with Nix's
+    /// database the daemon's own roots file drops the paths no other
+    /// client holds, and everything once the last client is gone (the
+    /// store roots what it writes for any client, not only these paths).
+    fn release_client_roots(&self, id: u64) {
+        let mut roots = self.temp_roots.lock().unwrap();
+        let mine = roots.remove(&id).unwrap_or_default();
+        let r = if roots.is_empty() {
+            self.store.release_temp_roots(None)
+        } else {
+            let held: BTreeSet<StorePath> = roots.values().flatten().cloned().collect();
+            self.store.release_temp_roots(Some(&mine.difference(&held).cloned().collect()))
+        };
+        if let Err(e) = r {
+            eprintln!("warning: {e}");
         }
     }
 
@@ -284,6 +304,10 @@ impl Conn<'_> {
 
     fn add_temp_root(&self, p: &StorePath) {
         self.d.temp_roots.lock().unwrap().entry(self.id).or_default().insert(p.clone());
+        // Nix's collector sees it as well, on a store with Nix's database.
+        if let Err(e) = self.d.store.add_temp_root(p) {
+            eprintln!("warning: {e}");
+        }
     }
 
     fn run(&mut self) -> io::Result<()> {

@@ -596,6 +596,7 @@ impl Store {
         let log = BuildLog::start(opts, &drv_s, &drv.name, &format!("building '{drv_s}'{progress}"));
         let _activity = Activity(&log);
         for (_, p) in &outputs {
+            self.add_temp_root(p)?;
             fsutil::remove_all(&self.real_path(p))?;
         }
 

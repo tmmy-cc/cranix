@@ -63,18 +63,25 @@ impl Store {
         if deleting {
             flock(&self.lock, libc::LOCK_SH).map_err(|e| format!("locking the store: {e}"))?;
         }
-        r
+        // Nix's `ReturnDead` reports no bytes freed.
+        r.map(|(paths, freed)| (paths, if action == GcAction::ReturnDead { 0 } else { freed }))
     }
 
-    fn gc_locked(
+    /// The collection itself; for `ReturnDead` the bytes are those that
+    /// deleting would free. On a store with Nix's database it holds Nix's
+    /// GC lock, so Nix clients report new temporary roots, which keep their
+    /// closures alive.
+    pub(crate) fn gc_locked(
         &self,
         action: GcAction,
         specific: &BTreeSet<StorePath>,
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
+        let session = self.nix.as_ref().map(|db| db.start_gc()).transpose()?;
         let mut roots = self.roots()?;
         roots.extend(extra_roots.iter().cloned());
+        roots.extend(session.iter().flat_map(|s| s.roots()));
         let live = self.closure(roots)?;
         let valid = self.valid_paths()?;
         if action == GcAction::ReturnLive {
@@ -110,22 +117,69 @@ impl Store {
         let limit = if max_freed == 0 { u64::MAX } else { max_freed };
         let mut out = Vec::new();
         let mut freed = 0;
-        for p in candidates {
+        // Roots that clients add meanwhile, and the paths they keep alive.
+        let mut late = (0, BTreeSet::new());
+        for p in self.deletion_order(candidates)? {
             if action != GcAction::ReturnDead && freed >= limit {
                 break;
+            }
+            if let Some(s) = &session {
+                let r = s.roots();
+                if r.len() != late.0 {
+                    late = (r.len(), self.closure(r)?);
+                }
+                if late.1.contains(&p) {
+                    continue;
+                }
             }
             if let Some(info) = self.query_info(&p)? {
                 freed += info.nar_size;
             }
             if action != GcAction::ReturnDead {
-                fs::remove_file(self.info_file(&p)).map_err(|e| format!("unregistering path: {e}"))?;
+                self.unregister(&p)?;
                 fsutil::remove_all(&self.real_path(&p))?;
             }
             out.push(p);
         }
-        if action == GcAction::ReturnDead {
-            freed = 0;
+        if action != GcAction::ReturnDead && self.nix.is_none() {
+            self.drop_realisations_of(&out.iter().cloned().collect())?;
         }
+        out.sort();
         Ok((out, freed))
     }
+
+    /// Orders `paths` so that each comes before the paths it references,
+    /// as Nix's database requires for deletion.
+    fn deletion_order(&self, paths: Vec<StorePath>) -> Result<Vec<StorePath>> {
+        let set: BTreeSet<StorePath> = paths.iter().cloned().collect();
+        let mut refs = std::collections::BTreeMap::new();
+        let mut referrers: std::collections::BTreeMap<StorePath, usize> = paths.iter().map(|p| (p.clone(), 0)).collect();
+        for p in &paths {
+            let r: Vec<StorePath> = match self.query_info(p)? {
+                Some(i) => i.references.into_iter().filter(|r| r != p && set.contains(r)).collect(),
+                None => Vec::new(),
+            };
+            for q in &r {
+                *referrers.get_mut(q).unwrap() += 1;
+            }
+            refs.insert(p.clone(), r);
+        }
+        let mut ready: BTreeSet<StorePath> = referrers.iter().filter(|(_, n)| **n == 0).map(|(p, _)| p.clone()).collect();
+        let mut out = Vec::with_capacity(paths.len());
+        while let Some(p) = ready.pop_first() {
+            for q in &refs[&p] {
+                let n = referrers.get_mut(q).unwrap();
+                *n -= 1;
+                if *n == 0 {
+                    ready.insert(q.clone());
+                }
+            }
+            out.push(p);
+        }
+        // Reference cycles cannot occur between store paths; keep any
+        // leftovers anyway.
+        out.extend(paths.into_iter().filter(|p| referrers[p] > 0));
+        Ok(out)
+    }
 }
+
