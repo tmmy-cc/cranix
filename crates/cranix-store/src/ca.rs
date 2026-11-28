@@ -175,6 +175,7 @@ impl Store {
                     self.rewrite_path(&real, &[(old.clone(), fin.hash_part().to_string())].into())?;
                 }
                 let dest = self.real_path(&fin);
+                self.add_temp_root(&fin)?;
                 if self.is_valid(&fin) {
                     fsutil::remove_all(&real)?;
                 } else {

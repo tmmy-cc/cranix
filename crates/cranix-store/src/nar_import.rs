@@ -59,6 +59,7 @@ impl Store {
     pub fn import_nar(&self, info: &PathInfo, nar: impl Read) -> Result<()> {
         let _lock = PathLock::take(self.real_path(&info.path).to_string_lossy().into_owned());
         let mut src = Hashing { inner: nar, hasher: Hasher::new(HashAlgo::Sha256), size: 0 };
+        self.add_temp_root(&info.path)?;
         if self.is_valid(&info.path) {
             io::copy(&mut src, &mut io::sink()).map_err(|e| format!("receiving '{}': {e}", info.path))?;
             return Ok(());

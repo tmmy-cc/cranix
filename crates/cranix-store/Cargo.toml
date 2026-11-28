@@ -17,3 +17,4 @@ serde_json.workspace = true
 # PKCS#11 tokens; the module is loaded at runtime by `pkcs11-module`.
 cryptoki = "0.12"
 sha2.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -2,7 +2,8 @@
 //! the derivation's hash modulo its outputs, to the store path a build
 //! produced for it. Content-addressed derivations need them to find their
 //! outputs; each is kept as a JSON file in `state/realisations` in the
-//! format of Nix's `.doi` files.
+//! format of Nix's `.doi` files, or in the `Realisations` table of Nix's
+//! database for a store that has one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -121,11 +122,17 @@ impl Store {
         for k in &self.signing_keys.0 {
             r.sign(k.as_ref())?;
         }
+        if let Some(db) = &self.nix {
+            return db.register_realisation(&r);
+        }
         fsutil::write_atomic(&self.realisation_file(&r.id), r.to_json().to_string().as_bytes())
     }
 
     /// The recorded realisations whose output is one of `paths`.
     pub fn realisations_of(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<Realisation>> {
+        if let Some(db) = &self.nix {
+            return db.realisations_of(paths);
+        }
         let dir = self.state.join("realisations");
         let mut out = Vec::new();
         let entries = match fs::read_dir(&dir) {
@@ -147,6 +154,9 @@ impl Store {
 
     /// The realisation of `id`, if one is recorded and its path is valid.
     pub fn query_realisation(&self, id: &DrvOutput) -> Result<Option<Realisation>> {
+        if let Some(db) = &self.nix {
+            return db.query_realisation(id);
+        }
         let text = match fs::read_to_string(self.realisation_file(id)) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
