@@ -147,6 +147,8 @@ pub fn cmd_daemon(store: Store, args: &[String], settings: &Settings) -> Result<
         let mut val = || it.next().cloned().ok_or_else(|| format!("{a} requires an argument"));
         match a.as_str() {
             "--stdio" => stdio = true,
+            // nix-daemon's flag for serving the socket, which is the default here.
+            "--daemon" => {}
             "--socket" => socket = PathBuf::from(val()?),
             "--force-trusted" => force = Some(true),
             "--force-untrusted" => force = Some(false),

@@ -166,6 +166,34 @@ fn reply_none() -> Reply {
     reply(|_, _, _| Ok(()))
 }
 
+/// The listening socket systemd passes under socket activation (fd 3 with
+/// `LISTEN_PID` naming this process), as for `nix-daemon.socket`.
+fn activated_listener() -> Option<UnixListener> {
+    use std::os::fd::FromRawFd;
+    let pid: u32 = std::env::var("LISTEN_PID").ok()?.parse().ok()?;
+    let fds: u32 = std::env::var("LISTEN_FDS").ok()?.parse().ok()?;
+    if pid != std::process::id() || fds < 1 {
+        return None;
+    }
+    std::env::remove_var("LISTEN_PID");
+    std::env::remove_var("LISTEN_FDS");
+    // SAFETY: systemd hands this process fd 3 as an open listening socket.
+    Some(unsafe { UnixListener::from_raw_fd(3) })
+}
+
+fn bind_socket(socket: &Path) -> Result<UnixListener> {
+    if let Some(dir) = socket.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    }
+    let _ = fs::remove_file(socket);
+    let l = UnixListener::bind(socket).map_err(|e| format!("binding '{}': {e}", socket.display()))?;
+    // Access is decided per connection by `allowed-users`.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o666)).map_err(|e| format!("setting socket permissions: {e}"))?;
+    eprintln!("cranix daemon listening on '{}'", socket.display());
+    Ok(l)
+}
+
 impl Daemon {
     pub fn new(store: Store, config: DaemonConfig) -> Daemon {
         Daemon {
@@ -179,15 +207,13 @@ impl Daemon {
 
     /// Accepts clients on `socket` forever.
     pub fn serve_socket(self: &Arc<Self>, socket: &Path) -> Result<()> {
-        if let Some(dir) = socket.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
-        }
-        let _ = fs::remove_file(socket);
-        let l = UnixListener::bind(socket).map_err(|e| format!("binding '{}': {e}", socket.display()))?;
-        // Access is decided per connection by `allowed-users`.
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(socket, fs::Permissions::from_mode(0o666)).map_err(|e| format!("setting socket permissions: {e}"))?;
-        eprintln!("cranix daemon listening on '{}'", socket.display());
+        let l = match activated_listener() {
+            Some(l) => {
+                eprintln!("cranix daemon listening on the socket passed by systemd");
+                l
+            }
+            None => bind_socket(socket)?,
+        };
         // SAFETY: geteuid has no preconditions.
         let me = unsafe { libc::geteuid() };
         for s in l.incoming() {
