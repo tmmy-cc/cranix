@@ -39,6 +39,8 @@ benchmark section says otherwise.
 | Substituters / caches  | yes, signed                 | yes                          | yes (serves and consumes NAR/narinfo)  | yes, signed                             |
 | Signing keys           | files                       | files                        | files                                  | files, PKCS#11 tokens, remote signer over SSH or a socket |
 | Profiles               | `nix-env`, `nix profile`    | same as Nix                  | no                                     | `nix-env`, `profile`; profiles shared with Nix, Nix's default profile and `~/.nix-defexpr` |
+| Fetchers               | `file`, `tarball`, `path`, Git, Mercurial, GitHub, GitLab, SourceHut | same as Nix | partial                         | same as Nix, with the same store paths and lock entries |
+| Git hashing            | experimental (`git-hashing`); building such derivations fails in 2.24 | no (forked before it) | no | `git-hashing`: store paths, content addresses and builds |
 | Flakes                 | experimental                | experimental                 | no                                     | yes, lock files compatible with Nix     |
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
 | Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |

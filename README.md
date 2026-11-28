@@ -693,6 +693,12 @@ hands builds to the configured remote builders. When the default chroot
 store would have to build and no builders are configured, they say how to
 make building possible.
 
+`develop` runs the dev shell's `shellHook` and opens the `bashInteractive`
+of the flake's `nixpkgs` input, as Nix does, with `~/.bashrc` and the
+`bash-prompt`, `bash-prompt-prefix` and `bash-prompt-suffix` settings (also
+from the flake's `nixConfig`); `--command` runs a program in the
+environment instead.
+
 ```bash
 target/release/cranix eval nixpkgs#hello.drvPath
 target/release/cranix flake lock && target/release/cranix flake metadata
@@ -811,8 +817,10 @@ behind the `ca-derivations` and `impure-derivations` experimental features
 caches (narinfo reading and writing,
 signatures, substitution and `copy`), the daemon protocol (server and
 client), remote builders over `ssh-ng://` and `ssh://`, the fetchers (`fetchurl`, `fetchTarball`,
-`fetchGit`, `fetchTree` with the types `file`, `tarball`, `path`, `git`,
-`github`, `gitlab`, `sourcehut` and `indirect`) and flakes (`flake.nix`,
+`fetchGit`, `fetchMercurial`, `fetchTree` with the types `file`, `tarball`, `path`, `git`,
+`hg`, `github`, `gitlab`, `sourcehut` and `indirect`), the `git` hashing mode
+of the `git-hashing` experimental feature (`outputHashMode = "git"`,
+`hash path --mode git`, `store add --mode git`, through the daemon too) and flakes (`flake.nix`,
 `flake.lock` version 7, flake references, the user, system and global
 registries, `getFlake`, `parseFlakeRef`).
 
@@ -822,15 +830,14 @@ in `~/.cache/cranix/fetcher-cache-v1` (`$XDG_CACHE_HOME` if set), Git clones
 are kept in the store's state directory (`gitv3`), and both expire after
 `tarball-ttl` (read from `nix.conf`). Archives are decompressed
 with `gzip`, `xz`, `bzip2` or `zstd` and Git repositories are read with the
-`git` command line tool.
+`git` command line tool; Mercurial repositories with `hg`, cloned into the
+state directory (`hg`).
 
 Errors are printed like Nix 2.24: the position with the surrounding source
 lines, a short trace (all frames with `--show-trace`), and hints such as
 close names for a missing attribute or an undefined variable.
 
-Not implemented: `fetchMercurial`, the `git`
-hashing mode, `unsafeGetAttrPos` (returns
-`null`), channels, `nix-shell` and build users.
+Not implemented: channels, `nix-shell` and build users.
 
 ## Testing
 
@@ -879,11 +886,27 @@ hashing mode, `unsafeGetAttrPos` (returns
   cannot build, and refuses one signed by an untrusted key.
 * `tests/flaketest.py` compares fetchers and flakes with Nix: store paths
   and attributes of `fetchGit` (clean and dirty trees, export-ignore),
-  `fetchTree`, `fetchTarball` and `fetchurl`; the `flake.lock` of a flake
-  with a `follows` input, which `nix flake metadata` must leave unchanged;
-  flake outputs, `getFlake` and `flake metadata --json`; and
-  `nixpkgs#hello.drvPath`. `--network` adds remote Git and GitHub inputs.
+  `fetchTree`, `fetchTarball` and `fetchurl`; `fetchMercurial` and `hg`
+  inputs of local repositories (clean, unclean, by revision and by branch,
+  with `hg` from nixpkgs if it is not installed); the `flake.lock` of a
+  flake with a `follows` input, which `nix flake metadata` must leave
+  unchanged, and of one with `hg+file` inputs; flake outputs, `getFlake`
+  and `flake metadata --json`; `flake show` on nixpkgs and on flakes with
+  `legacyPackages`, nested `hydraJobs`, non-derivation and broken outputs;
+  and `nixpkgs#hello.drvPath`. `--network` adds remote Git and GitHub inputs.
   The unit tests round-trip a `flake.lock` written by Nix.
+* `tests/git-hashing.py` compares the `git` hashing mode with Nix:
+  `hash path --mode git`, `store add --mode git` and its content
+  addresses, the `.drv` files of git-hashed derivations, the errors for a
+  disabled feature and a SHA-256 hash, and real Nix adding git-hashed
+  objects through `cranix daemon`. Nix 2.24 cannot build git-hashed
+  derivations, so the outputs of cranix's builds are compared with where
+  `nix store add --mode git` puts the same trees.
+* `tests/develop.py` types `develop` commands into bash, zsh and fish on a
+  pseudo-terminal, for `nix` and `cranix`, and compares the prompt
+  (`bash-prompt`, `bash-prompt-prefix`), the dev shell's variables, its
+  `shellHook`, `~/.bashrc`, the packages on PATH, and `--command` with each
+  shell, both with `-c` and interactively.
 * `tests/profiles.py` has Nix and cranix take turns on the same profiles,
   with real Nix using the store through `cranix daemon`: `nix-env` and
   `nix profile` read and change profiles made by `cranix nix-env` and
