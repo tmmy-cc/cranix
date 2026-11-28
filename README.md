@@ -37,7 +37,7 @@ bootstrap graph hashes identically.
 | `cranix-daemon` | 3.6k  | Nix worker protocol (up to 1.37) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
 | `cranix-fetchers` | 2.7k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
 | `cranix-sbom`   | 2.4k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles |
-| `cranix`        | 3.6k  | CLI, flake commands and installables |
+| `cranix`        | 4.6k  | CLI, flake commands and installables, shell completion |
 
 The core crate has no knowledge of the evaluator or the file system layout of
 a store, so it can be reused by tools that only need hashing, NAR or
@@ -590,8 +590,9 @@ caches (uploads with `PUT`; filters, `--dry-run` and `--to-nars`), `cache serve`
 `key generate-secret|convert-secret-to-public`, `config show [NAME]`, and
 `daemon` (`--stdio`, `--socket`, `--force-trusted`, `--force-untrusted`),
 `nix-env` (`-i`, `-e`, `-u`, `-q`, `--set-flag`, `--rollback`,
-`--switch-generation`, `--list-generations`, `--delete-generations`) and
-`profile install|remove|upgrade|list|rollback|history|wipe-history`.
+`--switch-generation`, `--list-generations`, `--delete-generations`),
+`profile install|remove|upgrade|list|rollback|history|wipe-history` and
+`completion bash|zsh|fish`.
 Global options: `--store`, `-I`, `--arg`, `--argstr`, `--pure`,
 `--show-trace`, `--option NAME VALUE` and the flags of every setting, such
 as `--system`, `--builders`, `--sandbox`/`--no-sandbox`, `--timeout`,
@@ -645,6 +646,32 @@ the expression given with `-f` (default `<nixpkgs>`).
 target/release/cranix --store ~/oxstore nix-env -p /tmp/p/env -f tests/profiles.nix -iA hello
 target/release/cranix --store ~/oxstore profile install --profile /tmp/p/new nixpkgs#hello
 ```
+
+### Shell completion
+
+`cranix completion bash|zsh|fish` prints a completion script. It completes
+commands, subcommands, options, setting names after `--option` and the
+values of enumerated settings, file and store paths, flake references from
+the user and system registries, and flake attribute paths after `#`:
+
+```bash
+eval "$(cranix completion bash)"        # ~/.bashrc
+```
+
+```bash
+source <(cranix completion zsh)         # ~/.zshrc, after compinit
+```
+
+```bash
+cranix completion fish > ~/.config/fish/completions/cranix.fish
+```
+
+The scripts call `cranix` with the words of the command line and
+`NIX_GET_COMPLETIONS` set to the index of the word to complete, the
+protocol `nix` uses. Attribute names come from the evaluation cache when
+the flake is locked, so `cranix eval nixpkgs#he<TAB>` takes about 0.3 s the
+first time and under 10 ms after that. A command line with an error in it
+completes to nothing.
 
 macOS has no shell in the sandbox unless one is listed:
 
@@ -714,6 +741,11 @@ hashing mode and `unsafeGetAttrPos` (returns
 * `crates/cranix/tests/settings.rs` checks the precedence of every
   configuration source and of the command line flags through
   `cranix config show`, and that unknown settings warn once.
+* `crates/cranix/tests/completion.rs` loads the script of each of bash, zsh
+  and fish, drives its completion function and checks the candidates for
+  commands, subcommands, options, setting names and values, and that a line
+  with an unknown command completes to nothing. A shell that is not
+  installed is skipped.
 * `crates/cranix/tests/flake_build.rs` runs a flake package with `cranix run`
   and `cranix shell` through a `cranix daemon` that builds it, and checks
   the error without any builder.
