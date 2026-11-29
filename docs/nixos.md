@@ -190,8 +190,8 @@ stale links there stay for Nix to remove.
 
 ## Differences from Nix on a system
 
-* The daemon builds as the user it runs as (root) inside its sandbox; it
-  reads `build-users-group` but does not switch to the `nixbld` users.
+* `auto-allocate-uids` is refused; builds use the `build-users-group`
+  members. See [security-review.md](security-review.md).
 * `nix-instantiate --parse` checks the syntax without printing the parsed
   expression.
 * The collector does not look for runtime roots: paths that running

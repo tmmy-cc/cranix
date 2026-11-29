@@ -175,8 +175,8 @@ Nix's single-process, single-machine shape:
   systemd socket activation, and it registers paths in Nix's database, so
   a system can switch over and back without moving registrations
   (`store load-db`/`dump-db` remain for stores without one). Garbage collection there keeps what Nix's roots in
-  `/nix/var/nix/gcroots` keep. Build users and runtime roots are
-  missing: the daemon builds as root in its sandbox.
+  `/nix/var/nix/gcroots` keep. The daemon builds as the `nixbld`
+  users; runtime roots are missing.
 * The `nix`, `nix-*` names are links to the cranix binary, which maps
   Nix's command line by the name it is called by, so scripts, direnv's
   `use flake` (also through nix-direnv), home-manager and `nixos-rebuild`

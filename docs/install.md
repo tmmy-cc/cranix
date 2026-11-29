@@ -51,9 +51,8 @@ What `install` changes:
 | Shell | `/etc/profile.d/cranix.sh` | `/etc/cranix-shell-hook.sh`, sourced from `/etc/zshrc` and `/etc/bashrc` |
 
 The shell hook puts `~/.nix-profile/bin` and the default profile on
-`PATH`, as Nix's `nix-daemon.sh` does. The daemon builds as root in its
-sandbox; the build users are there for Nix's sake, so that the system can
-go back to Nix.
+`PATH`, as Nix's `nix-daemon.sh` does. The daemon runs each build as one of
+the `nixbld` users, as Nix does.
 
 `--systemd-unit-dir DIR` links the units elsewhere. Units in `/run`, for
 systems whose `/etc/systemd` is read-only, are enabled until the next
