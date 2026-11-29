@@ -29,6 +29,25 @@ const SCHEMA_VERSION: &str = "10";
 /// The `db/ca-schema` version of Nix 2.24.
 const CA_SCHEMA_VERSION: &str = "4";
 
+/// Nix 2.24's `schema.sql`, as a fresh `nix-store --init` writes it.
+const SCHEMA: &str = "
+create table if not exists ValidPaths (
+    id integer primary key autoincrement not null, path text unique not null, hash text not null,
+    registrationTime integer not null, deriver text, narSize integer, ultimate integer, sigs text, ca text);
+create table if not exists Refs (
+    referrer integer not null, reference integer not null, primary key (referrer, reference),
+    foreign key (referrer) references ValidPaths(id) on delete cascade,
+    foreign key (reference) references ValidPaths(id) on delete restrict);
+create index if not exists IndexReferrer on Refs(referrer);
+create index if not exists IndexReference on Refs(reference);
+create trigger if not exists DeleteSelfRefs before delete on ValidPaths
+  begin delete from Refs where referrer = old.id and reference = old.id; end;
+create table if not exists DerivationOutputs (
+    drv integer not null, id text not null, path text not null, primary key (drv, id),
+    foreign key (drv) references ValidPaths(id) on delete cascade);
+create index if not exists IndexDerivationOutputs on DerivationOutputs(path);
+";
+
 /// The tables Nix creates for content-addressed derivations
 /// (`ca-specific-schema.sql` with its migrations up to version 4).
 const CA_SCHEMA: &str = "
@@ -87,18 +106,47 @@ impl std::fmt::Debug for NixDb {
     }
 }
 
+/// Creates the database in `db_dir` with Nix 2.24's schema. The
+/// exclusive `big-lock` keeps two processes from doing it at once; the
+/// `schema` file, written last, marks it done.
+fn init(db_dir: &Path) -> Result<()> {
+    fs::create_dir_all(db_dir).map_err(|e| format!("creating '{}': {e}", db_dir.display()))?;
+    let lock_path = db_dir.join("big-lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("opening '{}': {e}", lock_path.display()))?;
+    flock(&lock, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+    let schema = db_dir.join("schema");
+    if schema.exists() {
+        return Ok(());
+    }
+    let db_file = db_dir.join("db.sqlite");
+    let conn =
+        Connection::open(&db_file).map_err(db_err(format!("creating '{}'", db_file.display())))?;
+    conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
+        .map_err(db_err("configuring the Nix database"))?;
+    conn.execute_batch(&format!("begin immediate; {SCHEMA} {CA_SCHEMA} commit;"))
+        .map_err(db_err(format!("creating '{}'", db_file.display())))?;
+    fs::write(db_dir.join("ca-schema"), CA_SCHEMA_VERSION)
+        .map_err(|e| format!("writing ca-schema: {e}"))?;
+    crate::fsutil::write_atomic(&schema, SCHEMA_VERSION.as_bytes())
+}
+
 fn db_err(ctx: impl std::fmt::Display) -> impl FnOnce(rusqlite::Error) -> String {
     move |e| format!("{ctx}: {e}")
 }
 
 impl NixDb {
-    /// Opens Nix's database below the state directory `state`, or returns
-    /// `None` when there is none.
-    pub fn open(state: &Path, dir: &StoreDir) -> Result<Option<NixDb>> {
+    /// Opens Nix's database below the state directory `state`, creating
+    /// it as `nix-store --init` does when there is none.
+    pub fn open(state: &Path, dir: &StoreDir) -> Result<NixDb> {
         let db_dir = state.join("db");
         let db_file = db_dir.join("db.sqlite");
-        if !db_file.exists() {
-            return Ok(None);
+        if !db_dir.join("schema").exists() {
+            init(&db_dir)?;
         }
         let schema = fs::read_to_string(db_dir.join("schema")).unwrap_or_default();
         if schema.trim() != SCHEMA_VERSION {
@@ -139,13 +187,13 @@ impl NixDb {
             conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
                 .map_err(db_err("configuring the Nix database"))?;
         }
-        Ok(Some(NixDb {
+        Ok(NixDb {
             state: state.to_path_buf(),
             dir: dir.clone(),
             conn: Mutex::new(conn),
             _big_lock: big_lock,
             temp_roots: Mutex::new(None),
-        }))
+        })
     }
 
     pub fn state(&self) -> &Path {
@@ -843,25 +891,6 @@ mod tests {
     use crate::Store;
     use crate::gc_roots::GcAction;
 
-    /// Nix 2.24's `schema.sql`, as a fresh `nix-store --init` writes it.
-    const SCHEMA: &str = "
-create table ValidPaths (
-    id integer primary key autoincrement not null, path text unique not null, hash text not null,
-    registrationTime integer not null, deriver text, narSize integer, ultimate integer, sigs text, ca text);
-create table Refs (
-    referrer integer not null, reference integer not null, primary key (referrer, reference),
-    foreign key (referrer) references ValidPaths(id) on delete cascade,
-    foreign key (reference) references ValidPaths(id) on delete restrict);
-create index IndexReferrer on Refs(referrer);
-create index IndexReference on Refs(reference);
-create trigger DeleteSelfRefs before delete on ValidPaths
-  begin delete from Refs where referrer = old.id and reference = old.id; end;
-create table DerivationOutputs (
-    drv integer not null, id text not null, path text not null, primary key (drv, id),
-    foreign key (drv) references ValidPaths(id) on delete cascade);
-create index IndexDerivationOutputs on DerivationOutputs(path);
-";
-
     /// A store laid out as `nix-store --init` with `local?store=…&state=…`.
     fn nix_store(tag: &str) -> (PathBuf, Store) {
         let tmp = std::env::temp_dir().join(format!("cranix-nixdb-{tag}-{}", std::process::id()));
@@ -871,10 +900,9 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         fs::write(db.join("schema"), "10").unwrap();
         Connection::open(db.join("db.sqlite"))
             .unwrap()
-            .execute_batch(SCHEMA)
+            .execute_batch(super::SCHEMA)
             .unwrap();
         let store = Store::open_at(&tmp).unwrap();
-        assert!(store.uses_nix_db());
         (tmp, store)
     }
 

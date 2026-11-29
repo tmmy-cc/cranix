@@ -1,9 +1,6 @@
-//! A local store: a store directory holding immutable objects, plus a
-//! metadata directory recording which of them are valid, their NAR hashes
-//! and their references.
-//!
-//! A store that Nix made keeps that metadata in Nix's SQLite database
-//! instead (see [`nixdb`]), so both tools share it.
+//! A local store: a store directory holding immutable objects, plus Nix's
+//! SQLite database recording which of them are valid, their NAR hashes and
+//! their references (see [`nixdb`]), so cranix and Nix share every store.
 //!
 //! The logical store directory (the one baked into store paths) may differ
 //! from where objects physically live, so a store rooted at e.g.
@@ -73,9 +70,8 @@ pub struct Store {
     signing_keys: SigningKeys,
     /// Nix's GC roots, honoured as well for the system store.
     nix_gcroots: Option<PathBuf>,
-    /// Nix's database, when the store has one; the metadata files in
-    /// `state/db` otherwise.
-    nix: Option<nixdb::NixDb>,
+    /// Nix's database, `var/nix/db` beside the store directory.
+    nix: nixdb::NixDb,
 }
 
 /// Secret keys, printed by their names only.
@@ -158,13 +154,7 @@ impl Store {
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
         #[cfg(target_os = "linux")]
         make_store_writable(&real)?;
-        for d in [
-            &real,
-            &state.join("db"),
-            &state.join("gcroots"),
-            &state.join("log"),
-            &state.join("realisations"),
-        ] {
+        for d in [&real, &state.join("gcroots"), &state.join("log")] {
             fs::create_dir_all(d).map_err(io_err(format!("creating '{}'", d.display())))?;
         }
         let lock_path = state.join("gc.lock");
@@ -178,17 +168,12 @@ impl Store {
         // Nix keeps its state in `var/nix` beside the store directory:
         // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
         // chroot store.
-        let nix = match real.parent() {
-            Some(top) => nixdb::NixDb::open(&top.join("var/nix"), &dir)?,
-            None => None,
-        };
-        let nix_gcroots = match &nix {
-            Some(db) => Some(db.state().join("gcroots")),
-            None => (dir.as_str() == "/nix/store" && real == Path::new("/nix/store"))
-                .then(|| PathBuf::from(nix_roots::NIX_GCROOTS))
-                .filter(|d| d.is_dir()),
-        };
-        Ok(Store {
+        let top = real
+            .parent()
+            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
+        let nix = nixdb::NixDb::open(&top.join("var/nix"), &dir)?;
+        let nix_gcroots = Some(nix.state().join("gcroots"));
+        let store = Store {
             dir,
             real,
             state,
@@ -198,7 +183,8 @@ impl Store {
             signing_keys: SigningKeys::default(),
             nix_gcroots,
             nix,
-        })
+        };
+        Ok(store)
     }
 
     /// A store where the logical and physical directories coincide; this is
@@ -254,107 +240,34 @@ impl Store {
         PathBuf::from(logical)
     }
 
-    fn info_file(&self, p: &StorePath) -> PathBuf {
-        self.state.join("db").join(p.base_name())
-    }
-
-    /// Whether the store keeps its metadata in Nix's database.
-    pub fn uses_nix_db(&self) -> bool {
-        self.nix.is_some()
-    }
-
-    /// The state directory of Nix (`…/var/nix`) for a store with Nix's
-    /// database.
+    /// The state directory of Nix (`…/var/nix`).
     pub fn nix_state_dir(&self) -> Option<&Path> {
-        self.nix.as_ref().map(|db| db.state())
+        Some(self.nix.state())
     }
 
     pub fn is_valid(&self, p: &StorePath) -> bool {
-        match &self.nix {
-            Some(db) => db.is_valid(p).unwrap_or(false),
-            None => self.info_file(p).exists(),
-        }
+        self.nix.is_valid(p).unwrap_or(false)
     }
 
     /// Keeps `p` from being collected by Nix while this handle lives,
-    /// before it is created or used. Stores without Nix's database rely on
-    /// the store lock instead.
+    /// before it is created or used.
     pub fn add_temp_root(&self, p: &StorePath) -> Result<()> {
-        match &self.nix {
-            Some(db) => db.add_temp_root(p),
-            None => Ok(()),
-        }
+        self.nix.add_temp_root(p)
     }
 
     /// Undoes [`Store::add_temp_root`] for `paths`, or for every path
     /// when `None`, once nothing in this process works on them.
     pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
-        match &self.nix {
-            Some(db) => db.release_temp_roots(paths),
-            None => Ok(()),
-        }
+        self.nix.release_temp_roots(paths)
     }
 
     pub fn query_info(&self, p: &StorePath) -> Result<Option<PathInfo>> {
-        if let Some(db) = &self.nix {
-            return Ok(db.query(p)?.map(|r| r.info));
-        }
-        let text = match fs::read_to_string(self.info_file(p)) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("reading metadata of '{p}': {e}")),
-        };
-        let mut info = PathInfo {
-            path: p.clone(),
-            nar_hash: Hash::sha256(b""),
-            nar_size: 0,
-            references: BTreeSet::new(),
-            deriver: None,
-            ca: None,
-        };
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once(": ") else {
-                continue;
-            };
-            match k {
-                "NarHash" => info.nar_hash = Hash::parse(v, None)?,
-                "NarSize" => info.nar_size = v.parse().map_err(|_| "bad NarSize")?,
-                "References" => {
-                    for r in v.split_whitespace() {
-                        info.references.insert(StorePath::from_base_name(r)?);
-                    }
-                }
-                "Deriver" => info.deriver = Some(StorePath::from_base_name(v)?),
-                "CA" => info.ca = Some(v.to_string()),
-                _ => {}
-            }
-        }
-        Ok(Some(info))
+        Ok(self.nix.query(p)?.map(|r| r.info))
     }
 
     pub fn register(&self, info: &PathInfo) -> Result<()> {
-        if let Some(db) = &self.nix {
-            db.add_temp_root(&info.path)?;
-            return db.register(info, &self.drv_outputs(&info.path));
-        }
-        let mut s = format!(
-            "StorePath: {}\nNarHash: {}\nNarSize: {}\nReferences:",
-            self.dir.print(&info.path),
-            info.nar_hash,
-            info.nar_size
-        );
-        for r in &info.references {
-            s.push(' ');
-            s.push_str(r.base_name());
-        }
-        s.push('\n');
-        if let Some(d) = &info.deriver {
-            s.push_str(&format!("Deriver: {d}\n"));
-        }
-        if let Some(ca) = &info.ca {
-            s.push_str(&format!("CA: {ca}\n"));
-        }
-        fsutil::write_atomic(&self.info_file(&info.path), s.as_bytes())
+        self.nix.add_temp_root(&info.path)?;
+        self.nix.register(info, &self.drv_outputs(&info.path))
     }
 
     /// The output paths of `p` when it is a `.drv` file, which Nix lists
@@ -377,10 +290,7 @@ impl Store {
 
     /// Forgets that `p` is valid.
     fn unregister(&self, p: &StorePath) -> Result<()> {
-        match &self.nix {
-            Some(db) => db.unregister(p),
-            None => fs::remove_file(self.info_file(p)).map_err(io_err("unregistering path")),
-        }
+        self.nix.unregister(p)
     }
 
     pub fn nar_hash(path: &Path) -> Result<(Hash, u64)> {
@@ -546,39 +456,18 @@ impl Store {
     }
 
     pub fn valid_paths(&self) -> Result<Vec<StorePath>> {
-        if let Some(db) = &self.nix {
-            return db.valid_paths();
-        }
-        let mut v = Vec::new();
-        for e in fs::read_dir(self.state.join("db")).map_err(io_err("listing metadata"))? {
-            let e = e.map_err(io_err("listing metadata"))?;
-            if let Ok(p) = StorePath::from_base_name(&e.file_name().to_string_lossy()) {
-                v.push(p);
-            }
-        }
-        v.sort();
-        Ok(v)
+        self.nix.valid_paths()
     }
 
     /// Registers `link` (e.g. a `result` symlink) as an indirect GC root.
-    /// A store with Nix's database keeps it where Nix does,
+    /// It is kept where Nix keeps it,
     /// `gcroots/auto/<nix32 SHA-1 of the link>`.
     pub fn add_indirect_root(&self, link: &Path) -> Result<()> {
         let abs = std::path::absolute(link).map_err(io_err("resolving root"))?;
-        let root = match &self.nix {
-            Some(db) => {
-                let auto = db.state().join("gcroots/auto");
-                fs::create_dir_all(&auto)
-                    .map_err(io_err(format!("creating '{}'", auto.display())))?;
-                auto.join(
-                    Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32(),
-                )
-            }
-            None => {
-                let name = Hash::sha256(abs.as_os_str().as_encoded_bytes()).to_nix32();
-                self.state.join("gcroots").join(&name[..32])
-            }
-        };
+        let auto = self.nix.state().join("gcroots/auto");
+        fs::create_dir_all(&auto).map_err(io_err(format!("creating '{}'", auto.display())))?;
+        let root =
+            auto.join(Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32());
         let _ = fs::remove_file(&root);
         std::os::unix::fs::symlink(&abs, &root).map_err(io_err("creating GC root"))
     }
