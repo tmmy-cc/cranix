@@ -44,7 +44,8 @@ benchmark section says otherwise.
 | Flakes                 | experimental                | experimental                 | no                                     | yes, lock files compatible with Nix     |
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
 | Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |
-| Drop-in for `nix`      | —                           | yes                          | no (toolkit)                           | no (subset CLI)                         |
+| Drop-in for `nix`      | —                           | yes                          | no (toolkit)                           | yes for the commands it has: one binary under the `nix`, `nix-*` names |
+| Installer              | multi-user, Linux and macOS | multi-user, Linux and macOS  | no                                     | multi-user, Linux and macOS; upgrades Nix or Lix in place; uninstall from a receipt |
 | nixpkgs `drvPath` parity | reference                 | yes                          | yes for large parts of nixpkgs         | yes for tested attributes (`hello`, `python3`, `git`) |
 
 ## Nix
@@ -174,8 +175,24 @@ Nix's single-process, single-machine shape:
   systemd socket activation, and it registers paths in Nix's database, so
   a system can switch over and back without moving registrations
   (`store load-db`/`dump-db` remain for stores without one). Garbage collection there keeps what Nix's roots in
-  `/nix/var/nix/gcroots` keep. Channels, build users and runtime roots are
-  missing.
+  `/nix/var/nix/gcroots` keep. Build users and runtime roots are
+  missing: the daemon builds as root in its sandbox.
+* The `nix`, `nix-*` names are links to the cranix binary, which maps
+  Nix's command line by the name it is called by, so scripts, direnv's
+  `use flake` (also through nix-direnv), home-manager and `nixos-rebuild`
+  run cranix unchanged. `nix --version` prints `nix (cranix, compatible
+  with Nix 2.24) 2.24.10`, as Lix names itself, so version checks see the
+  Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d` and
+  `nix-shell -p` work; `nix-shell` with a file, `nix repl` and
+  `nix-store --realise` of a derivation do not.
+* `cranix-installer` installs cranix as a system's Nix on Linux and macOS
+  (build users, `/nix` or an APFS volume, the daemon under systemd or
+  launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in
+  place, keeping the store, its database, profiles and GC roots. Every
+  change goes into a receipt with what reverting it needs, and
+  `uninstall` reverts exactly those changes; Nix's own installer has no
+  uninstall command and documents the steps by hand. `--dry-run` prints the plan and `--root`
+  runs against a fake root.
 * `cranix sbom` writes deterministic CycloneDX 1.6 and SPDX 2.3 SBOMs of a
   package or NixOS system from its runtime closure or build graph, with
   licences from `meta`, ecosystem purls, the crates and Go modules its
