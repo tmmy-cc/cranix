@@ -15,6 +15,7 @@ fn eval() -> Rc<Eval> {
         trace_verbose: false,
         experimental_features: Default::default(),
         resolve_search: None,
+        deprecations: Default::default(),
     };
     Eval::new(store, opts)
 }
@@ -322,4 +323,29 @@ fn colour_marks_the_error_and_caret() {
         "{out:?}"
     );
     assert!(out.contains("\x1b[31;1m^\x1b[0m"), "{out:?}");
+}
+
+#[test]
+fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
+    use cranix_eval::eval::{Deprecation, Lint};
+    let src =
+        "[ http://example.org (let { body = 1; }) __curPos.line { __overrides = 1; }.__overrides ]";
+    let ev = eval();
+    assert!(ev.eval_string(src, "/").is_ok());
+    for d in Deprecation::ALL {
+        let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
+        let opts = Options {
+            search_path: Vec::new(),
+            system: "x86_64-linux".into(),
+            pure: true,
+            trace_verbose: false,
+            experimental_features: Default::default(),
+            resolve_search: None,
+            deprecations: [(d, Lint::Error)].into(),
+        };
+        let ev = Eval::new(Store::open_at(&root).unwrap(), opts);
+        let e = ev.eval_string(src, "/").err().expect("should be rejected");
+        assert_eq!(e.msg, d.message(), "{}", d.name());
+        assert_eq!(Deprecation::from_name(d.name()), Some(d));
+    }
 }

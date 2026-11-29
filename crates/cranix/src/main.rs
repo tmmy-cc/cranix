@@ -506,16 +506,46 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
         trace_verbose: false,
         experimental_features: cli.settings.experimental_features.clone(),
         resolve_search: Some(Box::new(flake_cmd::resolve_search_entry)),
+        deprecations: deprecations(&cli.settings),
     };
     Ok(Eval::new(store, opts))
+}
+
+/// Whether `NO_COLOR` is set to a non-empty value (<https://no-color.org>).
+pub fn no_color() -> bool {
+    std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+}
+
+/// The deprecated constructs `deprecation-warnings` and
+/// `deprecation-errors` name, `all` naming every one. Unknown names are
+/// warned about and skipped; errors win over warnings.
+fn deprecations(
+    s: &cranix_store::settings::Settings,
+) -> BTreeMap<cranix_eval::eval::Deprecation, cranix_eval::eval::Lint> {
+    use cranix_eval::eval::{Deprecation, Lint};
+    let mut out = BTreeMap::new();
+    for (names, lint) in [
+        (&s.deprecation_warnings, Lint::Warn),
+        (&s.deprecation_errors, Lint::Error),
+    ] {
+        for n in names {
+            if n == "all" {
+                out.extend(Deprecation::ALL.map(|d| (d, lint)));
+            } else if let Some(d) = Deprecation::from_name(n) {
+                out.insert(d, lint);
+            } else {
+                eprintln!("warning: unknown deprecation '{n}'");
+            }
+        }
+    }
+    out
 }
 
 /// Renders an evaluation error for stderr, in colour when stderr is a
 /// terminal and `NO_COLOR` is unset.
 pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
     use std::io::IsTerminal;
-    let color = std::io::stderr().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let color = std::io::stderr().is_terminal() && !no_color();
     ev.render_error(
         e,
         &RenderOptions {

@@ -16,6 +16,7 @@ fn eval(name: &str) -> Rc<Eval> {
         trace_verbose: false,
         experimental_features: Default::default(),
         resolve_search: None,
+        deprecations: Default::default(),
     };
     Eval::new(store, opts)
 }

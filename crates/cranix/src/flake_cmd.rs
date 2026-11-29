@@ -97,6 +97,7 @@ pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
             trace_verbose: false,
             experimental_features: cli.settings.experimental_features.clone(),
             resolve_search: None,
+            deprecations: Default::default(),
         },
     );
     Ok(ev)
@@ -512,6 +513,10 @@ fn metadata(ev: &Eval, lf: &LockedFlake, json: bool) -> R<String> {
         s.push_str("\x1b[1mInputs:\x1b[0m\n");
     }
     input_tree(root, "", &mut s, &mut vec![Rc::as_ptr(root)]);
+    // Bold labels, as Nix prints them, unless NO_COLOR asks for none.
+    if crate::no_color() {
+        s = s.replace("\x1b[1m", "").replace("\x1b[0m", "");
+    }
     Ok(s.trim_end().to_string())
 }
 
@@ -838,8 +843,9 @@ fn show(
     legacy: bool,
     json: bool,
 ) -> R<String> {
-    // Nix writes the colours regardless of where stdout goes.
-    let color = !json;
+    // Nix writes the colours regardless of where stdout goes; NO_COLOR
+    // turns them off.
+    let color = !json && !crate::no_color();
     let mut s = Show {
         ev,
         system: cli.system(),

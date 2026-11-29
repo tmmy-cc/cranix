@@ -93,6 +93,8 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("env-keep-derivations", Bool),
         ("eval-cache", Bool),
         ("eval-system", Value),
+        ("deprecation-errors", List),
+        ("deprecation-warnings", List),
         ("experimental-features", List),
         ("extra-platforms", List),
         ("fallback", Bool),
@@ -260,6 +262,10 @@ pub struct Settings {
     /// How many times an HTTP request is tried before giving up.
     pub download_attempts: u32,
     pub experimental_features: BTreeSet<String>,
+    /// cranix only: deprecated language constructs to warn about and to
+    /// reject, by their Lix names (`url-literals`, `cur-pos`, …).
+    pub deprecation_warnings: Vec<String>,
+    pub deprecation_errors: Vec<String>,
     /// `use-xdg-base-directories`: keep the profile link and `nix-env`'s
     /// default expression in `$XDG_STATE_HOME/nix`.
     pub use_xdg_base_directories: bool,
@@ -317,6 +323,8 @@ impl Default for Settings {
             netrc_file: config_dir().join("netrc").to_string_lossy().into_owned(),
             download_attempts: 5,
             experimental_features: BTreeSet::new(),
+            deprecation_warnings: Vec::new(),
+            deprecation_errors: Vec::new(),
             use_xdg_base_directories: false,
             env_keep_derivations: false,
             builders: format!("@{}", nix_conf_dir().join("machines").display()),
@@ -433,6 +441,8 @@ impl Settings {
             "upload-exclude-hosts" => set_list(&mut self.upload_exclude_hosts, extra, value),
             "upload-exclude-names" => set_list(&mut self.upload_exclude_names, extra, value),
             "allowed-users" => set_list(&mut self.allowed_users, extra, value),
+            "deprecation-warnings" => set_list(&mut self.deprecation_warnings, extra, value),
+            "deprecation-errors" => set_list(&mut self.deprecation_errors, extra, value),
             "experimental-features" => {
                 if !extra {
                     self.experimental_features.clear();
@@ -514,6 +524,8 @@ impl Settings {
             "secret-key-files" => list(&self.secret_key_files),
             "trusted-users" => list(&self.trusted_users),
             "allowed-users" => list(&self.allowed_users),
+            "deprecation-warnings" => list(&self.deprecation_warnings),
+            "deprecation-errors" => list(&self.deprecation_errors),
             "experimental-features" => self
                 .experimental_features
                 .iter()

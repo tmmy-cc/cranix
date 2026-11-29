@@ -246,7 +246,7 @@ static ACTIVE: OnceLock<Option<Active>> = OnceLock::new();
 /// Whether stderr can show the tree: a terminal of a usable size, with
 /// colour allowed.
 fn tree_usable() -> bool {
-    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+    if crate::no_color() {
         return false;
     }
     if unsafe { libc::isatty(2) } != 1 {
