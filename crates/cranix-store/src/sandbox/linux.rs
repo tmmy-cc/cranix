@@ -689,3 +689,301 @@ pub(crate) fn supported() -> bool {
         libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
     }
 }
+
+/// A seccomp filter like Nix's (`filter-syscalls`): creating setuid or
+/// setgid files fails with `EPERM`, and setting extended attributes, which
+/// could carry ACLs or file capabilities, with `ENOTSUP`. Covers the native
+/// system call ABI and the 32-bit ones the kernel also accepts (i386 and
+/// x32 on x86_64, ARM on aarch64); other architectures pass unfiltered.
+pub(crate) struct SyscallFilter(Vec<libc::sock_filter>);
+
+/// One system call ABI: its audit architecture, the `chmod`-like calls with
+/// the index of their mode argument, and the `setxattr`-like calls.
+struct Abi {
+    arch: u32,
+    chmods: &'static [(u32, u32)],
+    xattrs: &'static [u32],
+}
+
+const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
+const AUDIT_ARCH_I386: u32 = 0x4000_0003;
+const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
+const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
+/// Set in the numbers of x32 system calls, which share x86_64's arch.
+const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+
+const X86_64: Abi = Abi {
+    arch: AUDIT_ARCH_X86_64,
+    chmods: &[(90, 1), (91, 1), (268, 2), (452, 2)],
+    xattrs: &[188, 189, 190],
+};
+const I386_OR_ARM: [Abi; 2] = [
+    Abi {
+        arch: AUDIT_ARCH_I386,
+        chmods: &[(15, 1), (94, 1), (306, 2), (452, 2)],
+        xattrs: &[226, 227, 228],
+    },
+    Abi {
+        arch: AUDIT_ARCH_ARM,
+        chmods: &[(15, 1), (94, 1), (333, 2), (452, 2)],
+        xattrs: &[226, 227, 228],
+    },
+];
+const AARCH64: Abi = Abi {
+    arch: AUDIT_ARCH_AARCH64,
+    chmods: &[(52, 1), (53, 2), (452, 2)],
+    xattrs: &[5, 6, 7],
+};
+
+const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+
+#[derive(Clone, Copy)]
+enum Target {
+    Next,
+    Label(usize),
+}
+
+enum Ins {
+    Load(u32),
+    Jump(u16, u32, Target, Target),
+    Ret(u32),
+    Label(usize),
+}
+
+impl SyscallFilter {
+    pub fn new() -> SyscallFilter {
+        let abis: Vec<&Abi> = if cfg!(target_arch = "x86_64") {
+            vec![&X86_64, &I386_OR_ARM[0]]
+        } else if cfg!(target_arch = "aarch64") {
+            vec![&AARCH64, &I386_OR_ARM[1]]
+        } else if cfg!(target_arch = "x86") {
+            vec![&I386_OR_ARM[0]]
+        } else if cfg!(target_arch = "arm") {
+            vec![&I386_OR_ARM[1]]
+        } else {
+            Vec::new()
+        };
+        const ALLOW: usize = 0;
+        const EPERM: usize = 1;
+        const ENOTSUP: usize = 2;
+        const JEQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+        const JSET: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+        const JGE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+        let mut label = 3;
+        let mut fresh = || {
+            label += 1;
+            label
+        };
+        let mut p = vec![Ins::Load(4)];
+        let sections: Vec<usize> = abis.iter().map(|_| fresh()).collect();
+        for (abi, l) in abis.iter().zip(&sections) {
+            p.push(Ins::Jump(JEQ, abi.arch, Target::Label(*l), Target::Next));
+        }
+        p.push(Ins::Ret(SECCOMP_RET_ALLOW));
+        for (abi, l) in abis.iter().zip(&sections) {
+            p.push(Ins::Label(*l));
+            p.push(Ins::Load(0));
+            if abi.arch == AUDIT_ARCH_X86_64 {
+                // x32 has its own numbers, so it is refused outright.
+                let x32 = fresh();
+                let next = fresh();
+                p.push(Ins::Jump(
+                    JGE,
+                    X32_SYSCALL_BIT,
+                    Target::Label(x32),
+                    Target::Label(next),
+                ));
+                p.push(Ins::Label(x32));
+                p.push(Ins::Ret(SECCOMP_RET_ERRNO | libc::ENOSYS as u32));
+                p.push(Ins::Label(next));
+            }
+            for (nr, arg) in abi.chmods {
+                let check = fresh();
+                let next = fresh();
+                p.push(Ins::Load(0));
+                p.push(Ins::Jump(
+                    JEQ,
+                    *nr,
+                    Target::Label(check),
+                    Target::Label(next),
+                ));
+                p.push(Ins::Label(check));
+                // The low half of the argument, on these little-endian ABIs.
+                p.push(Ins::Load(16 + 8 * arg));
+                let bits = libc::S_ISUID | libc::S_ISGID;
+                p.push(Ins::Jump(
+                    JSET,
+                    bits,
+                    Target::Label(EPERM),
+                    Target::Label(ALLOW),
+                ));
+                p.push(Ins::Label(next));
+            }
+            p.push(Ins::Load(0));
+            for nr in abi.xattrs {
+                p.push(Ins::Jump(JEQ, *nr, Target::Label(ENOTSUP), Target::Next));
+            }
+            p.push(Ins::Ret(SECCOMP_RET_ALLOW));
+        }
+        p.push(Ins::Label(ALLOW));
+        p.push(Ins::Ret(SECCOMP_RET_ALLOW));
+        p.push(Ins::Label(EPERM));
+        p.push(Ins::Ret(SECCOMP_RET_ERRNO | libc::EPERM as u32));
+        p.push(Ins::Label(ENOTSUP));
+        p.push(Ins::Ret(SECCOMP_RET_ERRNO | libc::ENOTSUP as u32));
+        SyscallFilter(assemble(&p))
+    }
+
+    /// Sets `no_new_privs` and installs the filter. Runs in the forked
+    /// child just before `exec`, on memory the parent prepared.
+    pub fn install(&self) -> io::Result<()> {
+        let prog = libc::sock_fprog {
+            len: self.0.len() as u16,
+            filter: self.0.as_ptr() as *mut libc::sock_filter,
+        };
+        // SAFETY: prctl with a filter program that outlives the call.
+        unsafe {
+            check(
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
+                b"setting no_new_privs",
+                None,
+            )?;
+            check(
+                libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &prog as *const libc::sock_fprog,
+                ),
+                b"installing the seccomp filter",
+                None,
+            )
+        }
+    }
+}
+
+/// Resolves the labels of `p` into a BPF program.
+fn assemble(p: &[Ins]) -> Vec<libc::sock_filter> {
+    let mut at = std::collections::HashMap::new();
+    let mut n = 0;
+    for i in p {
+        match i {
+            Ins::Label(l) => {
+                at.insert(*l, n);
+            }
+            _ => n += 1,
+        }
+    }
+    let mut out = Vec::new();
+    for i in p {
+        let pos = out.len();
+        let rel = |t: Target| -> u8 {
+            match t {
+                Target::Next => 0,
+                Target::Label(l) => {
+                    let d = at[&l] - pos - 1;
+                    u8::try_from(d).expect("seccomp filter jump too far")
+                }
+            }
+        };
+        out.push(match i {
+            Ins::Label(_) => continue,
+            Ins::Load(off) => libc::sock_filter {
+                code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
+                jt: 0,
+                jf: 0,
+                k: *off,
+            },
+            Ins::Jump(code, k, t, f) => libc::sock_filter {
+                code: *code,
+                jt: rel(*t),
+                jf: rel(*f),
+                k: *k,
+            },
+            Ins::Ret(k) => libc::sock_filter {
+                code: (libc::BPF_RET | libc::BPF_K) as u16,
+                jt: 0,
+                jf: 0,
+                k: *k,
+            },
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the filter on one system call, as the kernel would.
+    fn run(f: &SyscallFilter, arch: u32, nr: u32, args: [u64; 6]) -> u32 {
+        let mut data = Vec::new();
+        data.extend(nr.to_le_bytes());
+        data.extend(arch.to_le_bytes());
+        data.extend(0u64.to_le_bytes());
+        for a in args {
+            data.extend(a.to_le_bytes());
+        }
+        let (mut pc, mut acc) = (0usize, 0u32);
+        loop {
+            let i = &f.0[pc];
+            let code = i.code as u32;
+            pc += 1;
+            if code == libc::BPF_LD | libc::BPF_W | libc::BPF_ABS {
+                let o = i.k as usize;
+                acc = u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+            } else if code == libc::BPF_RET | libc::BPF_K {
+                return i.k;
+            } else {
+                let taken = match code & 0xf0 {
+                    c if c == libc::BPF_JEQ => acc == i.k,
+                    c if c == libc::BPF_JGE => acc >= i.k,
+                    c if c == libc::BPF_JSET => acc & i.k != 0,
+                    _ => panic!("unexpected instruction {code:#x}"),
+                };
+                pc += if taken { i.jt } else { i.jf } as usize;
+            }
+        }
+    }
+
+    #[test]
+    fn filter_refuses_setuid_and_xattrs() {
+        let f = SyscallFilter::new();
+        let (arch, fchmodat, setxattr, other) = if cfg!(target_arch = "x86_64") {
+            (AUDIT_ARCH_X86_64, 268, 188, 0)
+        } else if cfg!(target_arch = "aarch64") {
+            (AUDIT_ARCH_AARCH64, 53, 5, 63)
+        } else {
+            return;
+        };
+        let eperm = SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        assert_eq!(run(&f, arch, fchmodat, [0, 0, 0o4755, 0, 0, 0]), eperm);
+        assert_eq!(run(&f, arch, fchmodat, [0, 0, 0o2755, 0, 0, 0]), eperm);
+        assert_eq!(
+            run(&f, arch, fchmodat, [0, 0, 0o755, 0, 0, 0]),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            run(&f, arch, setxattr, [0; 6]),
+            SECCOMP_RET_ERRNO | libc::ENOTSUP as u32
+        );
+        assert_eq!(run(&f, arch, other, [0; 6]), SECCOMP_RET_ALLOW);
+        // The 32-bit ABI is filtered too: i386 or ARM `chmod`.
+        let compat = if arch == AUDIT_ARCH_X86_64 {
+            AUDIT_ARCH_I386
+        } else {
+            AUDIT_ARCH_ARM
+        };
+        assert_eq!(run(&f, compat, 15, [0, 0o6755, 0, 0, 0, 0]), eperm);
+        assert_eq!(
+            run(&f, 0x1234, 15, [0, 0o6755, 0, 0, 0, 0]),
+            SECCOMP_RET_ALLOW
+        );
+        if arch == AUDIT_ARCH_X86_64 {
+            assert_eq!(
+                run(&f, arch, X32_SYSCALL_BIT | 90, [0; 6]),
+                SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+            );
+        }
+    }
+}
