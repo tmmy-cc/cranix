@@ -16,7 +16,11 @@ pub fn fmt_float(f: f64) -> String {
         return if f > 0.0 { "inf".into() } else { "-inf".into() };
     }
     if f == 0.0 {
-        return if f.is_sign_negative() { "-0".into() } else { "0".into() };
+        return if f.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     let exp = f.abs().log10().floor() as i32;
     let sci = format!("{:.5e}", f);
@@ -45,8 +49,12 @@ pub fn is_ident(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
-        && b.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'' || c == b'-')
-        && !matches!(s, "if" | "then" | "else" | "assert" | "with" | "let" | "in" | "rec" | "inherit" | "or")
+        && b.iter()
+            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'' || c == b'-')
+        && !matches!(
+            s,
+            "if" | "then" | "else" | "assert" | "with" | "let" | "in" | "rec" | "inherit" | "or"
+        )
 }
 
 pub fn nix_string(s: &str, out: &mut String) {
@@ -78,7 +86,14 @@ pub fn print_value(ev: &Eval, v: &Value, strict: bool) -> R<String> {
     Ok(out)
 }
 
-fn print_inner(ev: &Eval, v: &Value, strict: bool, out: &mut String, seen: &mut HashSet<usize>, top: bool) -> R<()> {
+fn print_inner(
+    ev: &Eval,
+    v: &Value,
+    strict: bool,
+    out: &mut String,
+    seen: &mut HashSet<usize>,
+    top: bool,
+) -> R<()> {
     // A value is repeated when the same slot, a thunk here, comes again,
     // as Nix compares the addresses of its values.
     let slot = match v {
@@ -194,7 +209,11 @@ fn json_float(f: f64) -> String {
     } else if -4 < n && n <= 0 {
         format!("0.{}{digits}", "0".repeat((-n) as usize))
     } else {
-        let m = if k == 1 { digits.clone() } else { format!("{}.{}", &digits[..1], &digits[1..]) };
+        let m = if k == 1 {
+            digits.clone()
+        } else {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        };
         let e = n - 1;
         format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
     };
@@ -214,7 +233,14 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
             json_string(&s.s, out);
         }
         Value::Path(_) => {
-            let s = ev.coerce_to_string(&v, &CoerceOpts { more: false, copy: true }, ctx)?;
+            let s = ev.coerce_to_string(
+                &v,
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                ctx,
+            )?;
             json_string(&s, out);
         }
         Value::List(l) => {
@@ -229,7 +255,14 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
         }
         Value::Attrs(a) => {
             if a.get(&ev.syms.to_string).is_some() {
-                let s = ev.coerce_to_string(&v, &CoerceOpts { more: false, copy: true }, ctx)?;
+                let s = ev.coerce_to_string(
+                    &v,
+                    &CoerceOpts {
+                        more: false,
+                        copy: true,
+                    },
+                    ctx,
+                )?;
                 json_string(&s, out);
                 return Ok(());
             }
@@ -289,7 +322,9 @@ fn json_depth(s: &str) -> usize {
 
 pub fn from_json(s: &str) -> R<Value> {
     if json_depth(s) > MAX_JSON_DEPTH {
-        return err(format!("invalid JSON: nested deeper than {MAX_JSON_DEPTH} levels"));
+        return err(format!(
+            "invalid JSON: nested deeper than {MAX_JSON_DEPTH} levels"
+        ));
     }
     let mut de = serde_json::Deserializer::from_str(s);
     de.disable_recursion_limit();
@@ -309,9 +344,11 @@ fn convert(j: serde_json::Value) -> Value {
         },
         serde_json::Value::String(s) => Value::str(s),
         serde_json::Value::Array(a) => Value::list(a.into_iter().map(convert).collect()),
-        serde_json::Value::Object(o) => {
-            Value::attrs(Attrs::from_unsorted(o.into_iter().map(|(k, v)| (Sym::new(&k), convert(v))).collect()))
-        }
+        serde_json::Value::Object(o) => Value::attrs(Attrs::from_unsorted(
+            o.into_iter()
+                .map(|(k, v)| (Sym::new(&k), convert(v)))
+                .collect(),
+        )),
     }
 }
 
@@ -371,7 +408,12 @@ mod tests {
     fn deeply_nested_json_parses() {
         // cranix evaluates on a thread with 1 GiB of stack; 8 MiB, a main
         // thread's, is plenty even in a debug build.
-        std::thread::Builder::new().stack_size(8 << 20).spawn(deeply_nested_json_parses_inner).unwrap().join().unwrap();
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(deeply_nested_json_parses_inner)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     fn deeply_nested_json_parses_inner() {

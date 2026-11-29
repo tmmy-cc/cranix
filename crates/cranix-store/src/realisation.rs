@@ -26,16 +26,30 @@ pub struct DrvOutput {
 
 impl DrvOutput {
     pub fn parse(s: &str) -> Result<DrvOutput> {
-        let (h, output) = s.rsplit_once('!').ok_or_else(|| format!("invalid derivation output id '{s}'"))?;
-        let (algo, hex) = h.split_once(':').ok_or_else(|| format!("invalid derivation output id '{s}'"))?;
-        let algo = cranix_core::HashAlgo::parse(algo).ok_or_else(|| format!("unknown hash algorithm in '{s}'"))?;
-        Ok(DrvOutput { drv_hash: Hash::parse_bare(hex, algo)?, output: output.to_string() })
+        let (h, output) = s
+            .rsplit_once('!')
+            .ok_or_else(|| format!("invalid derivation output id '{s}'"))?;
+        let (algo, hex) = h
+            .split_once(':')
+            .ok_or_else(|| format!("invalid derivation output id '{s}'"))?;
+        let algo = cranix_core::HashAlgo::parse(algo)
+            .ok_or_else(|| format!("unknown hash algorithm in '{s}'"))?;
+        Ok(DrvOutput {
+            drv_hash: Hash::parse_bare(hex, algo)?,
+            output: output.to_string(),
+        })
     }
 }
 
 impl std::fmt::Display for DrvOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}!{}", self.drv_hash.algo, self.drv_hash.to_base16(), self.output)
+        write!(
+            f,
+            "{}:{}!{}",
+            self.drv_hash.algo,
+            self.drv_hash.to_base16(),
+            self.output
+        )
     }
 }
 
@@ -50,13 +64,21 @@ pub struct Realisation {
 
 impl Realisation {
     pub fn new(id: DrvOutput, out_path: StorePath) -> Realisation {
-        Realisation { id, out_path, signatures: BTreeSet::new(), dependent_realisations: BTreeMap::new() }
+        Realisation {
+            id,
+            out_path,
+            signatures: BTreeSet::new(),
+            dependent_realisations: BTreeMap::new(),
+        }
     }
 
     /// The JSON object Nix prints, with keys in its order.
     pub fn to_json(&self) -> Value {
-        let deps: Map<String, Value> =
-            self.dependent_realisations.iter().map(|(k, v)| (k.to_string(), json!(v.base_name()))).collect();
+        let deps: Map<String, Value> = self
+            .dependent_realisations
+            .iter()
+            .map(|(k, v)| (k.to_string(), json!(v.base_name())))
+            .collect();
         json!({
             "dependentRealisations": deps,
             "id": self.id.to_string(),
@@ -66,14 +88,32 @@ impl Realisation {
     }
 
     pub fn from_json(v: &Value) -> Result<Realisation> {
-        let field = |k: &str| v.get(k).and_then(Value::as_str).ok_or_else(|| format!("realisation lacks '{k}'"));
-        let mut r = Realisation::new(DrvOutput::parse(field("id")?)?, StorePath::from_base_name(field("outPath")?)?);
-        for s in v.get("signatures").and_then(Value::as_array).into_iter().flatten() {
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("realisation lacks '{k}'"))
+        };
+        let mut r = Realisation::new(
+            DrvOutput::parse(field("id")?)?,
+            StorePath::from_base_name(field("outPath")?)?,
+        );
+        for s in v
+            .get("signatures")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             r.signatures.extend(s.as_str().map(String::from));
         }
-        for (k, p) in v.get("dependentRealisations").and_then(Value::as_object).into_iter().flatten() {
+        for (k, p) in v
+            .get("dependentRealisations")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
             let p = p.as_str().ok_or("invalid dependent realisation")?;
-            r.dependent_realisations.insert(DrvOutput::parse(k)?, StorePath::from_base_name(p)?);
+            r.dependent_realisations
+                .insert(DrvOutput::parse(k)?, StorePath::from_base_name(p)?);
         }
         Ok(r)
     }
@@ -125,7 +165,10 @@ impl Store {
         if let Some(db) = &self.nix {
             return db.register_realisation(&r);
         }
-        fsutil::write_atomic(&self.realisation_file(&r.id), r.to_json().to_string().as_bytes())
+        fsutil::write_atomic(
+            &self.realisation_file(&r.id),
+            r.to_json().to_string().as_bytes(),
+        )
     }
 
     /// The recorded realisations whose output is one of `paths`.
@@ -162,7 +205,8 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("reading realisation '{id}': {e}")),
         };
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("parsing realisation '{id}': {e}"))?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| format!("parsing realisation '{id}': {e}"))?;
         let r = Realisation::from_json(&v)?;
         Ok(self.is_valid(&r.out_path).then_some(r))
     }
@@ -199,18 +243,30 @@ impl Store {
     /// The hash that names the realisations of `drv`'s outputs: its hash
     /// modulo with output paths masked.
     pub fn static_output_hash(&self, drv: &Derivation) -> Result<Hash> {
-        Ok(drv.hash_modulo(&self.dir, true, &mut |q| self.drv_hash(q))?.hash)
+        Ok(drv
+            .hash_modulo(&self.dir, true, &mut |q| self.drv_hash(q))?
+            .hash)
     }
 
     /// The realisation of output `output` of the derivation at `drv_path`.
-    pub fn query_output_realisation(&self, drv: &Derivation, output: &str) -> Result<Option<Realisation>> {
-        let id = DrvOutput { drv_hash: self.static_output_hash(drv)?, output: output.to_string() };
+    pub fn query_output_realisation(
+        &self,
+        drv: &Derivation,
+        output: &str,
+    ) -> Result<Option<Realisation>> {
+        let id = DrvOutput {
+            drv_hash: self.static_output_hash(drv)?,
+            output: output.to_string(),
+        };
         self.query_realisation(&id)
     }
 
     /// The realisations of `roots` and, transitively, of their dependent
     /// realisations.
-    pub fn realisation_closure(&self, roots: Vec<Realisation>) -> Result<BTreeMap<DrvOutput, StorePath>> {
+    pub fn realisation_closure(
+        &self,
+        roots: Vec<Realisation>,
+    ) -> Result<BTreeMap<DrvOutput, StorePath>> {
         let mut seen = BTreeMap::new();
         let mut todo = roots;
         while let Some(r) = todo.pop() {

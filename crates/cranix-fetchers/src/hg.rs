@@ -23,7 +23,11 @@ fn hg(args: &[&str]) -> Result<String> {
         .output()
         .map_err(|e| format!("running hg: {e}"))?;
     if !out.status.success() {
-        return Err(format!("program 'hg' failed ({}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "program 'hg' failed ({}): {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -43,8 +47,12 @@ pub fn local_path(input: &Input) -> Option<String> {
 }
 
 pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
-    let dir = local_path(input)
-        .ok_or_else(|| format!("cannot commit '{rel}' to Mercurial repository '{}' because it's not a working tree", input.to_string()))?;
+    let dir = local_path(input).ok_or_else(|| {
+        format!(
+            "cannot commit '{rel}' to Mercurial repository '{}' because it's not a working tree",
+            input.to_string()
+        )
+    })?;
     let p = Path::new(&dir).join(rel);
     std::fs::write(&p, contents).map_err(|e| format!("writing '{}': {e}", p.display()))?;
     hg(&["add", "-R", &dir, &p.to_string_lossy()])?;
@@ -52,14 +60,21 @@ pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
 }
 
 fn cache_dir(store: &Store, url: &str) -> PathBuf {
-    store.state_dir().join("hg").join(Hash::sha256(url.as_bytes()).to_nix32())
+    store
+        .state_dir()
+        .join("hg")
+        .join(Hash::sha256(url.as_bytes()).to_nix32())
 }
 
 pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
     let mut input = orig.clone();
     let name = input.get_name();
     let (local, url) = actual_url(&input)?;
-    if input.get_ref()?.is_none() && input.get_rev()?.is_none() && local && Path::new(&url).join(".hg").exists() {
+    if input.get_ref()?.is_none()
+        && input.get_rev()?.is_none()
+        && local
+        && Path::new(&url).join(".hg").exists()
+    {
         let clean = hg(&["status", "-R", &url, "--modified", "--added", "--removed"])?.is_empty();
         if !clean {
             let s = crate::settings();
@@ -70,7 +85,16 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
                 crate::warn(format!("Mercurial tree '{url}' is unclean"));
             }
             input.set("ref", hg(&["branch", "-R", &url])?.trim_end().to_string());
-            let files = hg(&["status", "-R", &url, "--clean", "--modified", "--added", "--no-status", "--print0"])?;
+            let files = hg(&[
+                "status",
+                "-R",
+                &url,
+                "--clean",
+                "--modified",
+                "--added",
+                "--no-status",
+                "--print0",
+            ])?;
             let mut keep: BTreeSet<String> = BTreeSet::new();
             for f in files.split('\0').filter(|f| !f.is_empty()) {
                 let mut p = f;
@@ -80,7 +104,11 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
                     keep.insert(p.to_string());
                 }
             }
-            let tree = Tree::Dir { path: PathBuf::from(&url), keep: Some(Box::new(move |r: &str| keep.contains(r))), tmp: None };
+            let tree = Tree::Dir {
+                path: PathBuf::from(&url),
+                keep: Some(Box::new(move |r: &str| keep.contains(r))),
+                tmp: None,
+            };
             return Ok((tree, input));
         }
     }
@@ -90,7 +118,10 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
     let r#ref = input.get_ref()?.unwrap_or_default();
     let rev_key = |rev: &str| -> Attrs {
         [
-            ("store".to_string(), Attr::Str(store.dir.as_str().to_string())),
+            (
+                "store".to_string(),
+                Attr::Str(store.dir.as_str().to_string()),
+            ),
             ("name".to_string(), Attr::Str(name.clone())),
             ("rev".to_string(), Attr::Str(rev.to_string())),
         ]
@@ -100,7 +131,11 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
         input.set("revCount", get_int(info, "revCount")?.unwrap_or(0));
         Ok((tree, input))
     };
-    let ref_key: Attrs = [("url".to_string(), Attr::Str(url.clone())), ("ref".to_string(), Attr::Str(r#ref.clone()))].into();
+    let ref_key: Attrs = [
+        ("url".to_string(), Attr::Str(url.clone())),
+        ("ref".to_string(), Attr::Str(r#ref.clone())),
+    ]
+    .into();
     if input.get_rev()?.is_none() {
         if let Some(v) = cache::lookup_fresh(store, "hgRefToRev", &ref_key) {
             if let Some(rev) = get_str(&v, "rev")? {
@@ -116,7 +151,10 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
     let dir = cache_dir(store, &url);
     let d = dir.to_string_lossy().into_owned();
     let have = match input.get_rev()? {
-        Some(rev) => dir.exists() && hg(&["log", "-R", &d, "-r", &rev, "--template", "1"]).is_ok_and(|s| s == "1"),
+        Some(rev) => {
+            dir.exists()
+                && hg(&["log", "-R", &d, "-r", &rev, "--template", "1"]).is_ok_and(|s| s == "1")
+        }
         None => false,
     };
     if !have {
@@ -128,7 +166,15 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
         }
     }
     let want = input.get_rev()?.unwrap_or_else(|| r#ref.clone());
-    let out = hg(&["log", "-R", &d, "-r", &want, "--template", "{node} {rev} {branch}"])?;
+    let out = hg(&[
+        "log",
+        "-R",
+        &d,
+        "-r",
+        &want,
+        "--template",
+        "{node} {rev} {branch}",
+    ])?;
     let t: Vec<&str> = out.split_whitespace().collect();
     if t.len() != 3 {
         return Err(format!("unexpected output of 'hg log': {out}"));
@@ -136,7 +182,14 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
     let rev = crate::input::parse_rev(t[0])?;
     input.set("rev", rev.clone());
     input.set("ref", t[2]);
-    let info: Attrs = [("revCount".to_string(), Attr::Int(t[1].parse().map_err(|_| format!("bad revision number '{}'", t[1]))?))].into();
+    let info: Attrs = [(
+        "revCount".to_string(),
+        Attr::Int(
+            t[1].parse()
+                .map_err(|_| format!("bad revision number '{}'", t[1]))?,
+        ),
+    )]
+    .into();
     if let Some((info, sp, _)) = cache::lookup_path(store, "hgRev", &rev_key(&rev)) {
         return result(input, &info, Tree::Store(sp));
     }
@@ -146,7 +199,12 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
     let _ = std::fs::remove_file(dest.join(".hg_archival.txt"));
     let (sp, _) = crate::storeutil::add_to_store(store, &dest, &name)?;
     if orig.get_rev()?.is_none() {
-        cache::upsert(store, "hgRefToRev", &ref_key, &[("rev".to_string(), Attr::Str(rev.clone()))].into());
+        cache::upsert(
+            store,
+            "hgRefToRev",
+            &ref_key,
+            &[("rev".to_string(), Attr::Str(rev.clone()))].into(),
+        );
     }
     cache::upsert_path(store, "hgRev", &rev_key(&rev), &info, &sp);
     result(input, &info, Tree::Store(sp))

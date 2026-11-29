@@ -25,7 +25,9 @@ pub struct Generation {
 }
 
 fn env_path(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 fn home() -> PathBuf {
@@ -34,7 +36,9 @@ fn home() -> PathBuf {
 
 /// `$XDG_STATE_HOME/nix`, or `~/.local/state/nix`.
 fn nix_user_state_dir() -> PathBuf {
-    env_path("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state")).join("nix")
+    env_path("XDG_STATE_HOME")
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join("nix")
 }
 
 /// Nix's state directory: `NIX_STATE_DIR` or `/nix/var/nix`, whatever
@@ -56,16 +60,25 @@ fn use_xdg(settings: &Settings) -> bool {
 /// `$XDG_STATE_HOME/nix/profiles`, or `per-user/root` in Nix's state
 /// directory for root.
 fn profiles_dir() -> Result<PathBuf, String> {
-    let dir = if is_root() { nix_state_dir().join("profiles/per-user/root") } else { nix_user_state_dir().join("profiles") };
+    let dir = if is_root() {
+        nix_state_dir().join("profiles/per-user/root")
+    } else {
+        nix_user_state_dir().join("profiles")
+    };
     fs::create_dir_all(&dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
     Ok(dir)
 }
 
 /// Points `link` at `target` (as given) by renaming a new link over it.
 fn force_link(target: &Path, link: &Path) -> Result<(), String> {
-    let tmp = link.with_file_name(format!(".{}-tmp-{}", link.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let tmp = link.with_file_name(format!(
+        ".{}-tmp-{}",
+        link.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(target, &tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+    std::os::unix::fs::symlink(target, &tmp)
+        .map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
     fs::rename(&tmp, link).map_err(|e| format!("replacing '{}': {e}", link.display()))
 }
 
@@ -90,12 +103,17 @@ fn canon(p: &Path) -> PathBuf {
 /// `profile` in the user's profiles directory when it does not exist.
 /// Root's profile is also linked as `profiles/default`.
 pub fn default_profile(settings: &Settings) -> PathBuf {
-    let link = if use_xdg(settings) { nix_user_state_dir().join("profile") } else { home().join(".nix-profile") };
+    let link = if use_xdg(settings) {
+        nix_user_state_dir().join("profile")
+    } else {
+        home().join(".nix-profile")
+    };
     let resolve = || -> Result<PathBuf, String> {
         let profile = profiles_dir()?.join("profile");
         if fs::symlink_metadata(&link).is_err() {
             if let Some(dir) = link.parent() {
-                fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+                fs::create_dir_all(dir)
+                    .map_err(|e| format!("creating '{}': {e}", dir.display()))?;
             }
             force_link(&profile, &link)?;
         }
@@ -103,7 +121,8 @@ pub fn default_profile(settings: &Settings) -> PathBuf {
         if is_root() && fs::symlink_metadata(&global).is_err() {
             force_link(&profile, &global)?;
         }
-        let target = fs::read_link(&link).map_err(|e| format!("reading '{}': {e}", link.display()))?;
+        let target =
+            fs::read_link(&link).map_err(|e| format!("reading '{}': {e}", link.display()))?;
         Ok(canon(&link.parent().unwrap_or(Path::new("/")).join(target)))
     };
     resolve().unwrap_or(link)
@@ -120,7 +139,11 @@ pub fn default_env_profile(settings: &Settings) -> PathBuf {
 /// missing, with `channels` (and `channels_root` for other users than
 /// root) linking to the channel profiles.
 pub fn default_defexpr(settings: &Settings) -> PathBuf {
-    let dir = if use_xdg(settings) { nix_user_state_dir().join("defexpr") } else { home().join(".nix-defexpr") };
+    let dir = if use_xdg(settings) {
+        nix_user_state_dir().join("defexpr")
+    } else {
+        home().join(".nix-defexpr")
+    };
     if fs::symlink_metadata(&dir).is_err() && fs::create_dir_all(&dir).is_ok() {
         let root_channels = nix_state_dir().join("profiles/per-user/root/channels");
         if let Ok(p) = profiles_dir() {
@@ -149,12 +172,18 @@ pub fn absolute(p: &Path) -> Result<PathBuf, String> {
 }
 
 fn link_name(profile: &Path, n: u64) -> PathBuf {
-    let base = profile.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = profile
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     profile.with_file_name(format!("{base}-{n}-link"))
 }
 
 fn parse_number(profile_base: &str, link: &str) -> Option<u64> {
-    let n = link.strip_prefix(profile_base)?.strip_prefix('-')?.strip_suffix("-link")?;
+    let n = link
+        .strip_prefix(profile_base)?
+        .strip_prefix('-')?
+        .strip_suffix("-link")?;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -164,7 +193,10 @@ fn parse_number(profile_base: &str, link: &str) -> Option<u64> {
 /// The generations of `profile`, oldest first.
 pub fn generations(profile: &Path) -> Result<Vec<Generation>, String> {
     let dir = profile.parent().unwrap_or(Path::new("/"));
-    let base = profile.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = profile
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut out = Vec::new();
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -173,13 +205,19 @@ pub fn generations(profile: &Path) -> Result<Vec<Generation>, String> {
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(number) = parse_number(&base, &name) else { continue };
+        let Some(number) = parse_number(&base, &name) else {
+            continue;
+        };
         let path = dir.join(&name);
         let created = fs::symlink_metadata(&path).map(|m| {
             use std::os::unix::fs::MetadataExt;
             m.mtime()
         });
-        out.push(Generation { number, path, created: created.unwrap_or(0) });
+        out.push(Generation {
+            number,
+            path,
+            created: created.unwrap_or(0),
+        });
     }
     out.sort_by_key(|g| g.number);
     Ok(out)
@@ -195,10 +233,19 @@ pub fn current(profile: &Path) -> Option<u64> {
 /// Replaces the symlink `link` with one to `target` atomically; targets
 /// in the same directory are written relative to it, as Nix does.
 fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
-    let target = if target.parent() == link.parent() { PathBuf::from(target.file_name().unwrap()) } else { target.to_path_buf() };
-    let tmp = link.with_file_name(format!(".{}-tmp-{}", link.file_name().unwrap().to_string_lossy(), std::process::id()));
+    let target = if target.parent() == link.parent() {
+        PathBuf::from(target.file_name().unwrap())
+    } else {
+        target.to_path_buf()
+    };
+    let tmp = link.with_file_name(format!(
+        ".{}-tmp-{}",
+        link.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
     let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(&target, &tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+    std::os::unix::fs::symlink(&target, &tmp)
+        .map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
     fs::rename(&tmp, link).map_err(|e| format!("replacing '{}': {e}", link.display()))
 }
 
@@ -209,13 +256,16 @@ pub fn add_generation(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Resul
         fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
     }
     let gens = generations(profile)?;
-    let reuse = gens.last().filter(|g| fs::read_link(&g.path).is_ok_and(|t| t == Path::new(out)));
+    let reuse = gens
+        .last()
+        .filter(|g| fs::read_link(&g.path).is_ok_and(|t| t == Path::new(out)));
     let number = match reuse {
         Some(g) => g.number,
         None => {
             let n = gens.last().map_or(1, |g| g.number + 1);
             let link = link_name(profile, n);
-            std::os::unix::fs::symlink(out, &link).map_err(|e| format!("creating '{}': {e}", link.display()))?;
+            std::os::unix::fs::symlink(out, &link)
+                .map_err(|e| format!("creating '{}': {e}", link.display()))?;
             roots.add(&link)?;
             n
         }
@@ -230,7 +280,10 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
     let gens = generations(profile)?;
     let cur = current(profile);
     let dst = match to {
-        Some(n) => gens.iter().find(|g| g.number == n).ok_or_else(|| format!("generation {n} does not exist"))?,
+        Some(n) => gens
+            .iter()
+            .find(|g| g.number == n)
+            .ok_or_else(|| format!("generation {n} does not exist"))?,
         None => {
             let cur = cur.ok_or("no generation older than the current one exists")?;
             gens.iter()
@@ -239,7 +292,11 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
                 .ok_or_else(|| format!("no generation older than the current ({cur}) exists"))?
         }
     };
-    eprintln!("switching profile from version {} to {}", cur.map_or("?".into(), |c| c.to_string()), dst.number);
+    eprintln!(
+        "switching profile from version {} to {}",
+        cur.map_or("?".into(), |c| c.to_string()),
+        dst.number
+    );
     if dry_run {
         return Ok(());
     }
@@ -248,9 +305,16 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
 
 fn delete_generation(profile: &Path, g: &Generation, dry_run: bool) -> Result<(), String> {
     if current(profile) == Some(g.number) {
-        return Err(format!("cannot delete current version of profile {}'", profile.display()));
+        return Err(format!(
+            "cannot delete current version of profile {}'",
+            profile.display()
+        ));
     }
-    eprintln!("{} profile version {}", if dry_run { "would remove" } else { "removing" }, g.number);
+    eprintln!(
+        "{} profile version {}",
+        if dry_run { "would remove" } else { "removing" },
+        g.number
+    );
     if !dry_run {
         fs::remove_file(&g.path).map_err(|e| format!("removing '{}': {e}", g.path.display()))?;
     }
@@ -258,8 +322,15 @@ fn delete_generation(profile: &Path, g: &Generation, dry_run: bool) -> Result<()
 }
 
 /// Deletes the given generations.
-pub fn delete_generations(profile: &Path, numbers: &BTreeSet<u64>, dry_run: bool) -> Result<(), String> {
-    for g in generations(profile)?.iter().filter(|g| numbers.contains(&g.number)) {
+pub fn delete_generations(
+    profile: &Path,
+    numbers: &BTreeSet<u64>,
+    dry_run: bool,
+) -> Result<(), String> {
+    for g in generations(profile)?
+        .iter()
+        .filter(|g| numbers.contains(&g.number))
+    {
         delete_generation(profile, g, dry_run)?;
     }
     Ok(())
@@ -268,7 +339,10 @@ pub fn delete_generations(profile: &Path, numbers: &BTreeSet<u64>, dry_run: bool
 /// Deletes every generation but the current one.
 pub fn delete_old_generations(profile: &Path, dry_run: bool) -> Result<(), String> {
     let cur = current(profile);
-    for g in generations(profile)?.iter().filter(|g| Some(g.number) != cur) {
+    for g in generations(profile)?
+        .iter()
+        .filter(|g| Some(g.number) != cur)
+    {
         delete_generation(profile, g, dry_run)?;
     }
     Ok(())
@@ -276,7 +350,11 @@ pub fn delete_old_generations(profile: &Path, dry_run: bool) -> Result<(), Strin
 
 /// Deletes the generations older than `cutoff` (seconds since the epoch),
 /// keeping the newest of them, which was active at the cutoff.
-pub fn delete_generations_older_than(profile: &Path, cutoff: i64, dry_run: bool) -> Result<(), String> {
+pub fn delete_generations_older_than(
+    profile: &Path,
+    cutoff: i64,
+    dry_run: bool,
+) -> Result<(), String> {
     let cur = current(profile);
     let gens = generations(profile)?;
     let mut kept_one = false;
@@ -297,12 +375,19 @@ pub fn delete_generations_older_than(profile: &Path, cutoff: i64, dry_run: bool)
 
 /// Parses `Nd`, the `--older-than` argument, into a cutoff time.
 pub fn parse_older_than(s: &str) -> Result<i64, String> {
-    let days: i64 = s.strip_suffix('d').and_then(|d| d.parse().ok()).ok_or_else(|| format!("invalid number of days specifier '{s}', expected something like '14d'"))?;
+    let days: i64 = s
+        .strip_suffix('d')
+        .and_then(|d| d.parse().ok())
+        .ok_or_else(|| {
+            format!("invalid number of days specifier '{s}', expected something like '14d'")
+        })?;
     Ok(now() - days * 24 * 3600)
 }
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// `t` as `YYYY-MM-DD HH:MM:SS`, in local time or UTC.
@@ -317,7 +402,15 @@ pub fn format_time(t: i64, local: bool) -> String {
             libc::gmtime_r(&tt, &mut tm);
         }
     }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
 }
 
 /// Where generation links are registered as GC roots: the local store, or
@@ -349,17 +442,24 @@ impl DrvName {
         let b = s.as_bytes();
         for i in 0..b.len() {
             if b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()) {
-                return DrvName { name: s[..i].to_string(), version: s[i + 1..].to_string() };
+                return DrvName {
+                    name: s[..i].to_string(),
+                    version: s[i + 1..].to_string(),
+                };
             }
         }
-        DrvName { name: s.to_string(), version: String::new() }
+        DrvName {
+            name: s.to_string(),
+            version: String::new(),
+        }
     }
 
     /// Whether `self`, a selector, matches `other`: the name as a regular
     /// expression (or `*`) and the version, when the selector has one.
     pub fn matches(&self, other: &DrvName) -> bool {
         if self.name != "*" {
-            let ok = regex::Regex::new(&format!("^(?:{})$", self.name)).map_or(self.name == other.name, |r| r.is_match(&other.name));
+            let ok = regex::Regex::new(&format!("^(?:{})$", self.name))
+                .map_or(self.name == other.name, |r| r.is_match(&other.name));
             if !ok {
                 return false;
             }
@@ -370,18 +470,23 @@ impl DrvName {
 
 fn next_component(s: &str) -> (&str, &str) {
     let s = s.trim_start_matches(|c: char| c == '.' || c == '-');
-    let Some(first) = s.chars().next() else { return ("", "") };
+    let Some(first) = s.chars().next() else {
+        return ("", "");
+    };
     let end = if first.is_ascii_digit() {
         s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())
     } else {
-        s.find(|c: char| c.is_ascii_digit() || c == '.' || c == '-').unwrap_or(s.len())
+        s.find(|c: char| c.is_ascii_digit() || c == '.' || c == '-')
+            .unwrap_or(s.len())
     };
     (&s[..end], &s[end..])
 }
 
 fn component_lt(a: &str, b: &str) -> bool {
-    let an = (!a.is_empty() && a.bytes().all(|c| c.is_ascii_digit())).then(|| a.parse::<u128>().unwrap_or(u128::MAX));
-    let bn = (!b.is_empty() && b.bytes().all(|c| c.is_ascii_digit())).then(|| b.parse::<u128>().unwrap_or(u128::MAX));
+    let an = (!a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()))
+        .then(|| a.parse::<u128>().unwrap_or(u128::MAX));
+    let bn = (!b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()))
+        .then(|| b.parse::<u128>().unwrap_or(u128::MAX));
     match (an, bn) {
         (Some(x), Some(y)) => x < y,
         _ if a.is_empty() && bn.is_some() => true,
@@ -413,8 +518,13 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 
 /// The name of a store path without its hash part.
 pub fn path_name(p: &str) -> String {
-    let base = Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    base.split_once('-').map(|(_, n)| n.to_string()).unwrap_or(base)
+    let base = Path::new(p)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    base.split_once('-')
+        .map(|(_, n)| n.to_string())
+        .unwrap_or(base)
 }
 
 /// Builds a user environment holding `packages` (store paths with their
@@ -436,7 +546,12 @@ pub fn build_user_env(
     json: Option<(&str, &BTreeSet<StorePath>)>,
 ) -> Result<String, String> {
     let store = &ev.store;
-    let mut drv = Derivation { name: name.into(), platform: "builtin".into(), builder: "builtin:buildenv".into(), ..Default::default() };
+    let mut drv = Derivation {
+        name: name.into(),
+        platform: "builtin".into(),
+        builder: "builtin:buildenv".into(),
+        ..Default::default()
+    };
     let mut groups = Vec::new();
     for (paths, active, priority) in packages {
         groups.push(format!("{active} {priority} {}", paths.len()));
@@ -447,18 +562,28 @@ pub fn build_user_env(
     drv.env.insert("allowSubstitutes".into(), String::new());
     drv.env.insert("builder".into(), drv.builder.clone());
     drv.env.insert("derivations".into(), groups.join(" "));
-    drv.env.insert("manifest".into(), store.dir.print(&manifest));
+    drv.env
+        .insert("manifest".into(), store.dir.print(&manifest));
     drv.env.insert("name".into(), name.into());
     drv.env.insert("preferLocalBuild".into(), "1".into());
     drv.env.insert("system".into(), drv.platform.clone());
     drv.outputs.insert("out".into(), Output::default());
-    drv.fill_output_paths(&store.dir, &mut |p| Err(format!("unexpected input derivation '{p}'")))?;
-    let drv_path = store.add_text(&format!("{name}.drv"), drv.to_aterm(&store.dir).as_bytes(), &drv.references())?;
+    drv.fill_output_paths(&store.dir, &mut |p| {
+        Err(format!("unexpected input derivation '{p}'"))
+    })?;
+    let drv_path = store.add_text(
+        &format!("{name}.drv"),
+        drv.to_aterm(&store.dir).as_bytes(),
+        &drv.references(),
+    )?;
     let opts = build_options(cli);
     let (built, mut session) = match &cli.remote {
         Some(u) => {
             let mut s = remote::Session::open(u)?;
-            (s.realise(store, std::slice::from_ref(&drv_path), &opts)?, Some(s))
+            (
+                s.realise(store, std::slice::from_ref(&drv_path), &opts)?,
+                Some(s),
+            )
         }
         None => {
             let mut opts = opts;
@@ -466,7 +591,10 @@ pub fn build_user_env(
             (store.realise(std::slice::from_ref(&drv_path), &opts)?, None)
         }
     };
-    let out = built.get(&drv_path).and_then(|o| o.get("out")).ok_or("the user environment has no output")?;
+    let out = built
+        .get(&drv_path)
+        .and_then(|o| o.get("out"))
+        .ok_or("the user environment has no output")?;
     let mut out = out.clone();
     if let Some((text, refs)) = json {
         out = add_json_manifest(store, session.as_mut(), &out, text, refs)?;
@@ -489,26 +617,40 @@ fn add_json_manifest(
     let mut nar = Vec::new();
     match &session {
         Some(_) => {}
-        None => cranix_core::nar::dump(&store.real_path(env), &mut nar).map_err(|e| format!("archiving '{}': {e}", store.dir.print(env)))?,
+        None => cranix_core::nar::dump(&store.real_path(env), &mut nar)
+            .map_err(|e| format!("archiving '{}': {e}", store.dir.print(env)))?,
     }
     let mut session = session;
     if let Some(s) = session.as_deref_mut() {
         s.nar_from_path(env, &mut nar)?;
     }
-    let tmp = std::env::temp_dir().join(format!("cranix-profile-{}-{}", std::process::id(), env.hash_part()));
+    let tmp = std::env::temp_dir().join(format!(
+        "cranix-profile-{}-{}",
+        std::process::id(),
+        env.hash_part()
+    ));
     let _ = fs::remove_dir_all(&tmp);
     let res = (|| {
-        cranix_core::nar::restore(&nar[..], &tmp).map_err(|e| format!("unpacking '{}': {e}", store.dir.print(env)))?;
+        cranix_core::nar::restore(&nar[..], &tmp)
+            .map_err(|e| format!("unpacking '{}': {e}", store.dir.print(env)))?;
         let _ = fs::remove_file(tmp.join("manifest.nix"));
-        fs::write(tmp.join("manifest.json"), text).map_err(|e| format!("writing manifest.json: {e}"))?;
+        fs::write(tmp.join("manifest.json"), text)
+            .map_err(|e| format!("writing manifest.json: {e}"))?;
         let mut nar = Vec::new();
-        cranix_core::nar::dump(&tmp, &mut nar).map_err(|e| format!("archiving the profile: {e}"))?;
+        cranix_core::nar::dump(&tmp, &mut nar)
+            .map_err(|e| format!("archiving the profile: {e}"))?;
         Ok::<_, String>(nar)
     })();
     let _ = fs::remove_dir_all(&tmp);
     let nar = res?;
     let nar_hash = cranix_core::hash::Hash::sha256(&nar);
-    let path = store.dir.make_fixed_output_path(cranix_core::FileIngestion::Recursive, &nar_hash, "profile", refs, false)?;
+    let path = store.dir.make_fixed_output_path(
+        cranix_core::FileIngestion::Recursive,
+        &nar_hash,
+        "profile",
+        refs,
+        false,
+    )?;
     let info = cranix_store::PathInfo {
         path: path.clone(),
         nar_hash: nar_hash.clone(),
@@ -545,9 +687,14 @@ pub fn nix_string(s: &str) -> String {
 
 fn is_ident(s: &str) -> bool {
     let mut c = s.chars();
-    c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'' || c == '-')
-        && !matches!(s, "if" | "then" | "else" | "assert" | "with" | "let" | "in" | "rec" | "inherit" | "or")
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'' || c == '-')
+        && !matches!(
+            s,
+            "if" | "then" | "else" | "assert" | "with" | "let" | "in" | "rec" | "inherit" | "or"
+        )
 }
 
 /// Prints a JSON value as a Nix expression, in the layout of
@@ -587,7 +734,11 @@ pub fn json_to_nix(v: &serde_json::Value, out: &mut String) {
 
 /// A value converted to JSON for storing in a manifest; functions and
 /// other values without a JSON form are left out.
-pub fn value_to_json(ev: &Eval, v: &cranix_eval::Value, depth: usize) -> cranix_eval::R<Option<serde_json::Value>> {
+pub fn value_to_json(
+    ev: &Eval,
+    v: &cranix_eval::Value,
+    depth: usize,
+) -> cranix_eval::R<Option<serde_json::Value>> {
     use cranix_eval::Value as V;
     use serde_json::Value as J;
     if depth > 16 {
@@ -600,7 +751,14 @@ pub fn value_to_json(ev: &Eval, v: &cranix_eval::Value, depth: usize) -> cranix_
         V::Float(f) => serde_json::Number::from_f64(f).map_or(J::Null, J::Number),
         V::Str(s) => J::String(s.s.clone()),
         V::Path(p) => J::String(p.to_string()),
-        V::List(l) => J::Array(l.iter().map(|x| value_to_json(ev, x, depth + 1)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()),
+        V::List(l) => J::Array(
+            l.iter()
+                .map(|x| value_to_json(ev, x, depth + 1))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect(),
+        ),
         V::Attrs(a) => {
             if ev.is_derivation(&a)? {
                 return Ok(None);
@@ -623,9 +781,27 @@ mod tests {
 
     #[test]
     fn drv_names() {
-        assert_eq!(DrvName::parse("hello-2.12.1"), DrvName { name: "hello".into(), version: "2.12.1".into() });
-        assert_eq!(DrvName::parse("xorg-server-21.1"), DrvName { name: "xorg-server".into(), version: "21.1".into() });
-        assert_eq!(DrvName::parse("profile"), DrvName { name: "profile".into(), version: String::new() });
+        assert_eq!(
+            DrvName::parse("hello-2.12.1"),
+            DrvName {
+                name: "hello".into(),
+                version: "2.12.1".into()
+            }
+        );
+        assert_eq!(
+            DrvName::parse("xorg-server-21.1"),
+            DrvName {
+                name: "xorg-server".into(),
+                version: "21.1".into()
+            }
+        );
+        assert_eq!(
+            DrvName::parse("profile"),
+            DrvName {
+                name: "profile".into(),
+                version: String::new()
+            }
+        );
         assert!(DrvName::parse("hello").matches(&DrvName::parse("hello-1.0")));
         assert!(DrvName::parse("hel.*").matches(&DrvName::parse("hello-1.0")));
         assert!(!DrvName::parse("hello-2.0").matches(&DrvName::parse("hello-1.0")));
@@ -654,18 +830,31 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let profile = d.join("p");
         let store = Store::open_at(&d.join("root")).unwrap();
-        let mut roots = Roots { store: &store, session: None };
+        let mut roots = Roots {
+            store: &store,
+            session: None,
+        };
         assert_eq!(add_generation(&mut roots, &profile, "/x/a").unwrap(), 1);
         assert_eq!(add_generation(&mut roots, &profile, "/x/a").unwrap(), 1);
         assert_eq!(add_generation(&mut roots, &profile, "/x/b").unwrap(), 2);
         assert_eq!(fs::read_link(&profile).unwrap(), Path::new("p-2-link"));
-        assert_eq!(fs::read_link(d.join("p-1-link")).unwrap(), Path::new("/x/a"));
+        assert_eq!(
+            fs::read_link(d.join("p-1-link")).unwrap(),
+            Path::new("/x/a")
+        );
         switch_generation(&profile, None, false).unwrap();
         assert_eq!(current(&profile), Some(1));
         assert!(switch_generation(&profile, None, false).is_err());
         assert!(delete_generations(&profile, &[1].into(), false).is_err());
         delete_old_generations(&profile, false).unwrap();
-        assert_eq!(generations(&profile).unwrap().iter().map(|g| g.number).collect::<Vec<_>>(), [1]);
+        assert_eq!(
+            generations(&profile)
+                .unwrap()
+                .iter()
+                .map(|g| g.number)
+                .collect::<Vec<_>>(),
+            [1]
+        );
         assert_eq!(add_generation(&mut roots, &profile, "/x/c").unwrap(), 2);
         fs::remove_dir_all(&d).unwrap();
     }

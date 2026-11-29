@@ -33,12 +33,30 @@ impl LogFormat {
 /// One thing a logger is told.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Start { id: u64, ty: u64, text: String, fields: Vec<Field>, parent: u64 },
-    Result { id: u64, ty: u64, fields: Vec<Field> },
-    Stop { id: u64 },
-    Msg { level: u64, text: String },
+    Start {
+        id: u64,
+        ty: u64,
+        text: String,
+        fields: Vec<Field>,
+        parent: u64,
+    },
+    Result {
+        id: u64,
+        ty: u64,
+        fields: Vec<Field>,
+    },
+    Stop {
+        id: u64,
+    },
+    Msg {
+        level: u64,
+        text: String,
+    },
     /// A build failed; Nix's stream has no message for this.
-    Failed { id: u64, error: String },
+    Failed {
+        id: u64,
+        error: String,
+    },
 }
 
 /// The level Nix gives activities of type `ty`.
@@ -65,7 +83,13 @@ impl Event {
         };
         let fields = |fs: &[Field]| Value::Array(fs.iter().map(field_json).collect());
         match self {
-            Event::Start { id, ty, text, fields: fs, parent } => {
+            Event::Start {
+                id,
+                ty,
+                text,
+                fields: fs,
+                parent,
+            } => {
                 put("action", json!("start"));
                 if !fs.is_empty() {
                     put("fields", fields(fs));
@@ -116,10 +140,23 @@ impl Event {
                 .unwrap_or_default()
         };
         Some(match v.get("action")?.as_str()? {
-            "start" => Event::Start { id: u("id"), ty: u("type"), text: s("text"), fields: fields(), parent: u("parent") },
-            "result" => Event::Result { id: u("id"), ty: u("type"), fields: fields() },
+            "start" => Event::Start {
+                id: u("id"),
+                ty: u("type"),
+                text: s("text"),
+                fields: fields(),
+                parent: u("parent"),
+            },
+            "result" => Event::Result {
+                id: u("id"),
+                ty: u("type"),
+                fields: fields(),
+            },
             "stop" => Event::Stop { id: u("id") },
-            "msg" => Event::Msg { level: u("level"), text: s("msg") },
+            "msg" => Event::Msg {
+                level: u("level"),
+                text: s("msg"),
+            },
             _ => return None,
         })
     }
@@ -141,7 +178,13 @@ impl<S> std::fmt::Debug for EventLogger<S> {
 
 impl<S: Sink> BuildLogger for EventLogger<S> {
     fn start(&self, id: u64, drv_path: &str, text: &str) {
-        self.start_activity(id, act::BUILD, text, &[drv_path.into(), "".into(), 1.into(), 1.into()], 0);
+        self.start_activity(
+            id,
+            act::BUILD,
+            text,
+            &[drv_path.into(), "".into(), 1.into(), 1.into()],
+            0,
+        );
     }
     fn line(&self, id: u64, line: &str) {
         self.result(id, res::BUILD_LOG_LINE, &[line.into()]);
@@ -150,16 +193,32 @@ impl<S: Sink> BuildLogger for EventLogger<S> {
         self.0.event(Event::Stop { id });
     }
     fn message(&self, text: &str) {
-        self.0.event(Event::Msg { level: lvl::INFO, text: text.to_string() });
+        self.0.event(Event::Msg {
+            level: lvl::INFO,
+            text: text.to_string(),
+        });
     }
     fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[Field], parent: u64) {
-        self.0.event(Event::Start { id, ty, text: text.to_string(), fields: fields.to_vec(), parent });
+        self.0.event(Event::Start {
+            id,
+            ty,
+            text: text.to_string(),
+            fields: fields.to_vec(),
+            parent,
+        });
     }
     fn result(&self, id: u64, ty: u64, fields: &[Field]) {
-        self.0.event(Event::Result { id, ty, fields: fields.to_vec() });
+        self.0.event(Event::Result {
+            id,
+            ty,
+            fields: fields.to_vec(),
+        });
     }
     fn build_failed(&self, id: u64, error: &str) {
-        self.0.event(Event::Failed { id, error: error.to_string() });
+        self.0.event(Event::Failed {
+            id,
+            error: error.to_string(),
+        });
     }
 }
 
@@ -200,7 +259,9 @@ pub fn init(fmt: LogFormat) {
     let a = match fmt {
         LogFormat::Raw => None,
         LogFormat::InternalJson => Some(Active::Json(Arc::new(EventLogger(JsonSink)))),
-        LogFormat::Tree if tree_usable() => Some(Active::Tree(Arc::new(EventLogger(tree::Live::start())))),
+        LogFormat::Tree if tree_usable() => {
+            Some(Active::Tree(Arc::new(EventLogger(tree::Live::start()))))
+        }
         LogFormat::Tree => None,
     };
     let _ = ACTIVE.set(a);
@@ -217,7 +278,11 @@ pub fn logger() -> Option<Arc<dyn BuildLogger>> {
 /// Tells the tree which derivations were asked for and what each one's
 /// input derivations and output paths are, so that it can draw builds and
 /// downloads as a tree.
-pub fn set_graph(roots: Vec<String>, inputs: BTreeMap<String, Vec<String>>, outputs: BTreeMap<String, Vec<String>>) {
+pub fn set_graph(
+    roots: Vec<String>,
+    inputs: BTreeMap<String, Vec<String>>,
+    outputs: BTreeMap<String, Vec<String>>,
+) {
     if let Some(Some(Active::Tree(l))) = ACTIVE.get() {
         l.0.set_graph(roots, inputs, outputs);
     }
@@ -240,7 +305,10 @@ pub fn finish(error: Option<&str>) {
         }
         Some(Active::Json(l)) => {
             if let Some(e) = error {
-                l.0.event(Event::Msg { level: lvl::ERROR, text: e.to_string() });
+                l.0.event(Event::Msg {
+                    level: lvl::ERROR,
+                    text: e.to_string(),
+                });
             }
         }
         Some(Active::Tree(l)) => {
@@ -270,8 +338,20 @@ mod tests {
             r#"@nix {"action":"start","fields":["/nix/store/x.drv","",1,1],"id":7,"level":3,"parent":0,"text":"building 'x'","type":105}"#
         );
         assert_eq!(Event::from_json(&e.to_json().unwrap()), Some(e));
-        let e = Event::Start { id: 1, ty: act::REALISE, text: String::new(), fields: vec![], parent: 0 };
-        assert_eq!(e.to_json().unwrap(), r#"@nix {"action":"start","id":1,"level":0,"parent":0,"text":"","type":102}"#);
-        assert_eq!(Event::Stop { id: 3 }.to_json().unwrap(), r#"@nix {"action":"stop","id":3}"#);
+        let e = Event::Start {
+            id: 1,
+            ty: act::REALISE,
+            text: String::new(),
+            fields: vec![],
+            parent: 0,
+        };
+        assert_eq!(
+            e.to_json().unwrap(),
+            r#"@nix {"action":"start","id":1,"level":0,"parent":0,"text":"","type":102}"#
+        );
+        assert_eq!(
+            Event::Stop { id: 3 }.to_json().unwrap(),
+            r#"@nix {"action":"stop","id":3}"#
+        );
     }
 }

@@ -228,7 +228,10 @@ pub struct HashSink {
 
 impl HashSink {
     pub fn new(algo: HashAlgo) -> HashSink {
-        HashSink { hasher: Hasher::new(algo), len: 0 }
+        HashSink {
+            hasher: Hasher::new(algo),
+            len: 0,
+        }
     }
     pub fn finish(self) -> (Hash, u64) {
         (self.hasher.finish(), self.len)
@@ -268,7 +271,9 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if b.len() % 2 != 0 {
         return None;
     }
-    b.chunks(2).map(|p| Some(nib(p[0])? << 4 | nib(p[1])?)).collect()
+    b.chunks(2)
+        .map(|p| Some(nib(p[0])? << 4 | nib(p[1])?))
+        .collect()
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -283,8 +288,16 @@ pub fn base64_encode(data: &[u8]) -> String {
         };
         out.push(B64[(n >> 18 & 63) as usize] as char);
         out.push(B64[(n >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { B64[(n >> 6 & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            B64[(n >> 6 & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -316,10 +329,23 @@ mod tests {
     #[test]
     fn sha256_encodings() {
         let h = Hash::sha256(b"hello");
-        assert_eq!(h.to_base16(), "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
-        assert_eq!(h.to_nix32(), "094qif9n4cq4fdg459qzbhg1c6wywawwaaivx0k0x8xhbyx4vwic");
-        assert_eq!(h.to_sri(), "sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=");
-        for s in [h.to_sri(), format!("sha256:{}", h.to_nix32()), format!("sha256:{}", h.to_base16())] {
+        assert_eq!(
+            h.to_base16(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(
+            h.to_nix32(),
+            "094qif9n4cq4fdg459qzbhg1c6wywawwaaivx0k0x8xhbyx4vwic"
+        );
+        assert_eq!(
+            h.to_sri(),
+            "sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="
+        );
+        for s in [
+            h.to_sri(),
+            format!("sha256:{}", h.to_nix32()),
+            format!("sha256:{}", h.to_base16()),
+        ] {
             assert_eq!(Hash::parse(&s, None).unwrap(), h);
         }
     }

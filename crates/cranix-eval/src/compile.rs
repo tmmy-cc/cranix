@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ast::{self, AttrName, Ast, BinOp, Binding, Pos, StrPart};
+use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
 use crate::value::{Sym, Value};
 
 pub enum Key {
@@ -47,22 +47,64 @@ pub struct AttrsDef {
 
 pub enum Expr {
     Const(Value),
-    Local { up: u32, idx: u32 },
-    WithVar { name: Sym, pos: Pos },
-    Select { e: &'static Expr, path: Box<[Key]>, default: Option<&'static Expr>, pos: Pos },
-    HasAttr { e: &'static Expr, path: Box<[Key]> },
+    Local {
+        up: u32,
+        idx: u32,
+    },
+    WithVar {
+        name: Sym,
+        pos: Pos,
+    },
+    Select {
+        e: &'static Expr,
+        path: Box<[Key]>,
+        default: Option<&'static Expr>,
+        pos: Pos,
+    },
+    HasAttr {
+        e: &'static Expr,
+        path: Box<[Key]>,
+    },
     Attrs(AttrsDef),
-    Let { slots: Box<[&'static Expr]>, body: &'static Expr },
+    Let {
+        slots: Box<[&'static Expr]>,
+        body: &'static Expr,
+    },
     List(Box<[&'static Expr]>),
     Lambda(&'static LambdaDef),
-    App { f: &'static Expr, args: Box<[&'static Expr]>, pos: Pos },
-    With { attrs: &'static Expr, body: &'static Expr },
-    If { c: &'static Expr, t: &'static Expr, e: &'static Expr, pos: Pos },
-    Assert { c: &'static Expr, body: &'static Expr, pos: Pos },
-    BinOp { op: BinOp, l: &'static Expr, r: &'static Expr, pos: Pos },
+    App {
+        f: &'static Expr,
+        args: Box<[&'static Expr]>,
+        pos: Pos,
+    },
+    With {
+        attrs: &'static Expr,
+        body: &'static Expr,
+    },
+    If {
+        c: &'static Expr,
+        t: &'static Expr,
+        e: &'static Expr,
+        pos: Pos,
+    },
+    Assert {
+        c: &'static Expr,
+        body: &'static Expr,
+        pos: Pos,
+    },
+    BinOp {
+        op: BinOp,
+        l: &'static Expr,
+        r: &'static Expr,
+        pos: Pos,
+    },
     Not(&'static Expr, Pos),
     Neg(&'static Expr, Pos),
-    Concat { parts: Box<[&'static Expr]>, path: bool, pos: Pos },
+    Concat {
+        parts: Box<[&'static Expr]>,
+        path: bool,
+        pos: Pos,
+    },
     CurPos(Pos),
     /// The expression run as bytecode, compiled on first use.
     Code(&'static crate::vm::Code),
@@ -94,7 +136,13 @@ pub struct CompileError {
 
 impl CompileError {
     fn new(pos: Pos, msg: impl Into<String>) -> CompileError {
-        CompileError { pos, msg: msg.into(), prev: None, hint: None, dup_path: None }
+        CompileError {
+            pos,
+            msg: msg.into(),
+            prev: None,
+            hint: None,
+            dup_path: None,
+        }
     }
 }
 
@@ -137,7 +185,10 @@ fn dup(name: &Sym, pos: Pos, prev: Option<&Node>, incoming: &Node) -> CompileErr
         path.push(k.to_string());
         node = v;
     }
-    let mut e = CompileError::new(pos, format!("attribute '{}' already defined", path.join(".")));
+    let mut e = CompileError::new(
+        pos,
+        format!("attribute '{}' already defined", path.join(".")),
+    );
     e.prev = prev.map(Node::pos);
     e.dup_path = Some(path);
     e
@@ -146,7 +197,10 @@ fn dup(name: &Sym, pos: Pos, prev: Option<&Node>, incoming: &Node) -> CompileErr
 impl Node {
     fn pos(&self) -> Pos {
         match self {
-            Node::Leaf(_, p) | Node::Inherit(_, p) | Node::InheritFrom(_, _, p) | Node::Nested(_, p) => *p,
+            Node::Leaf(_, p)
+            | Node::Inherit(_, p)
+            | Node::InheritFrom(_, _, p)
+            | Node::Nested(_, p) => *p,
         }
     }
 }
@@ -184,7 +238,10 @@ impl Tree {
                 let node = if path.is_empty() {
                     Node::Leaf(value, pos)
                 } else {
-                    let mut sub = Tree { from_path: true, ..Tree::default() };
+                    let mut sub = Tree {
+                        from_path: true,
+                        ..Tree::default()
+                    };
                     sub.add(Binding::Attr(path, value, pos))?;
                     Node::Nested(sub, pos)
                 };
@@ -219,7 +276,14 @@ impl Tree {
         };
         let incoming = match node {
             Node::Nested(t, _) => t,
-            Node::Leaf(Ast::Attrs { rec: false, bindings, .. }, _) => Tree::from_bindings(bindings)?,
+            Node::Leaf(
+                Ast::Attrs {
+                    rec: false,
+                    bindings,
+                    ..
+                },
+                _,
+            ) => Tree::from_bindings(bindings)?,
             node => {
                 let mut e = dup(&name, pos, None, &node);
                 e.prev = Some(prev_pos);
@@ -263,8 +327,14 @@ impl Tree {
 impl Compiler {
     /// `globals` are the names in the base environment, in slot order.
     pub fn new(globals: &[Sym]) -> Compiler {
-        let names = globals.iter().enumerate().map(|(i, s)| (s.clone(), i as u32)).collect();
-        Compiler { scopes: vec![Scope { names, with: false }] }
+        let names = globals
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i as u32))
+            .collect();
+        Compiler {
+            scopes: vec![Scope { names, with: false }],
+        }
     }
 
     pub fn compile(&mut self, ast: Ast) -> R<&'static Expr> {
@@ -286,21 +356,36 @@ impl Compiler {
                 continue;
             }
             if let Some(&idx) = s.names.get(name) {
-                return Ok(Expr::Local { up: depth as u32, idx });
+                return Ok(Expr::Local {
+                    up: depth as u32,
+                    idx,
+                });
             }
         }
         if has_with {
-            Ok(Expr::WithVar { name: name.clone(), pos })
+            Ok(Expr::WithVar {
+                name: name.clone(),
+                pos,
+            })
         } else {
             let mut e = CompileError::new(pos, format!("undefined variable '{name}'"));
-            let names = self.scopes.iter().flat_map(|s| s.names.keys()).map(Sym::as_str).filter(|n| !n.starts_with("__"));
+            let names = self
+                .scopes
+                .iter()
+                .flat_map(|s| s.names.keys())
+                .map(Sym::as_str)
+                .filter(|n| !n.starts_with("__"));
             e.hint = crate::error::did_you_mean(name.as_str(), names);
             Err(e)
         }
     }
 
     fn push(&mut self, names: impl IntoIterator<Item = Sym>) {
-        let names = names.into_iter().enumerate().map(|(i, s)| (s, i as u32)).collect();
+        let names = names
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s, i as u32))
+            .collect();
         self.scopes.push(Scope { names, with: false });
     }
 
@@ -325,7 +410,9 @@ impl Compiler {
                 return Ok(leak(Expr::Const(Value::str(""))));
             }
             if let [StrPart::Lit(_)] = parts.as_slice() {
-                let Some(StrPart::Lit(s)) = parts.into_iter().next() else { unreachable!() };
+                let Some(StrPart::Lit(s)) = parts.into_iter().next() else {
+                    unreachable!()
+                };
                 return Ok(leak(Expr::Const(Value::str(s))));
             }
         }
@@ -350,7 +437,11 @@ impl Compiler {
                 let f = leak(self.resolve(&Sym::new("__findFile"), 0, pos)?);
                 let np = leak(self.resolve(&Sym::new("__nixPath"), 0, pos)?);
                 let s = leak(Expr::Const(Value::str(p)));
-                leak(Expr::App { f, args: Box::new([np, s]), pos })
+                leak(Expr::App {
+                    f,
+                    args: Box::new([np, s]),
+                    pos,
+                })
             }
             Ast::Var(n, pos) => leak(self.resolve(&n, 0, pos)?),
             Ast::CurPos(pos) => leak(Expr::CurPos(pos)),
@@ -361,14 +452,23 @@ impl Compiler {
                     Some(d) => Some(self.expr(*d, None)?),
                     None => None,
                 };
-                leak(Expr::Select { e, path, default, pos })
+                leak(Expr::Select {
+                    e,
+                    path,
+                    default,
+                    pos,
+                })
             }
             Ast::HasAttr(e, path) => {
                 let e = self.expr(*e, None)?;
                 let path = self.keys(path)?;
                 leak(Expr::HasAttr { e, path })
             }
-            Ast::Attrs { rec, bindings, pos: _ } => {
+            Ast::Attrs {
+                rec,
+                bindings,
+                pos: _,
+            } => {
                 let tree = Tree::from_bindings(bindings)?;
                 if rec {
                     self.rec_attrs(tree)?
@@ -377,10 +477,18 @@ impl Compiler {
                 }
             }
             Ast::List(items) => {
-                let items = items.into_iter().map(|i| self.expr(i, None)).collect::<R<_>>()?;
+                let items = items
+                    .into_iter()
+                    .map(|i| self.expr(i, None))
+                    .collect::<R<_>>()?;
                 leak(Expr::List(items))
             }
-            Ast::Lambda { arg, formals, body, pos } => {
+            Ast::Lambda {
+                arg,
+                formals,
+                body,
+                pos,
+            } => {
                 let mut names: Vec<Sym> = Vec::new();
                 if let Some(f) = &formals {
                     names.extend(f.entries.iter().map(|(s, _)| s.clone()));
@@ -391,30 +499,57 @@ impl Compiler {
                 let n_slots = names.len();
                 self.push(names);
                 let formals = match formals {
-                    Some(ast::Formals { entries, ellipsis, positions }) => {
-                        let positions = pos_table(entries.iter().map(|(k, _)| k.clone()).zip(positions).collect());
+                    Some(ast::Formals {
+                        entries,
+                        ellipsis,
+                        positions,
+                    }) => {
+                        let positions = pos_table(
+                            entries
+                                .iter()
+                                .map(|(k, _)| k.clone())
+                                .zip(positions)
+                                .collect(),
+                        );
                         let entries = entries
                             .into_iter()
                             .map(|(s, d)| Ok((s, d.map(|d| self.expr(d, None)).transpose()?)))
                             .collect::<R<_>>()?;
-                        Some(FormalsDef { entries, ellipsis, positions })
+                        Some(FormalsDef {
+                            entries,
+                            ellipsis,
+                            positions,
+                        })
                     }
                     None => None,
                 };
                 let body = self.expr(*body, None);
                 self.pop();
-                let def = leak(LambdaDef { name: name.cloned(), arg, formals, n_slots, body: body?, pos });
+                let def = leak(LambdaDef {
+                    name: name.cloned(),
+                    arg,
+                    formals,
+                    n_slots,
+                    body: body?,
+                    pos,
+                });
                 leak(Expr::Lambda(def))
             }
             Ast::App(f, args, pos) => {
                 let f = self.expr(*f, None)?;
-                let args = args.into_iter().map(|a| self.expr(a, None)).collect::<R<_>>()?;
+                let args = args
+                    .into_iter()
+                    .map(|a| self.expr(a, None))
+                    .collect::<R<_>>()?;
                 leak(Expr::App { f, args, pos })
             }
             Ast::Let(bindings, body, pos) => {
                 let tree = Tree::from_bindings(bindings)?;
                 if !tree.dynamics.is_empty() {
-                    return Err(CompileError::new(pos, "dynamic attributes not allowed in let"));
+                    return Err(CompileError::new(
+                        pos,
+                        "dynamic attributes not allowed in let",
+                    ));
                 }
                 let (slots, _statics) = self.rec_scope(tree)?;
                 let body = self.expr(*body, None);
@@ -425,11 +560,19 @@ impl Compiler {
                 // `let { a = 1; body = a; }` evaluates to the `body` attribute.
                 let tree = Tree::from_bindings(bindings)?;
                 let attrs = self.rec_attrs(tree)?;
-                leak(Expr::Select { e: attrs, path: Box::new([Key::Static(Sym::new("body"))]), default: None, pos })
+                leak(Expr::Select {
+                    e: attrs,
+                    path: Box::new([Key::Static(Sym::new("body"))]),
+                    default: None,
+                    pos,
+                })
             }
             Ast::With(a, body, _) => {
                 let attrs = self.expr(*a, None)?;
-                self.scopes.push(Scope { names: HashMap::new(), with: true });
+                self.scopes.push(Scope {
+                    names: HashMap::new(),
+                    with: true,
+                });
                 let body = self.expr(*body, None);
                 self.pop();
                 leak(Expr::With { attrs, body: body? })
@@ -463,8 +606,16 @@ impl Compiler {
             Node::Inherit(n, pos) => leak(self.resolve(&n, 1, pos)?),
             Node::InheritFrom(i, n, pos) => {
                 let base = sources_base.expect("inherit source without environment");
-                let src = leak(Expr::Local { up: 0, idx: base + i as u32 });
-                leak(Expr::Select { e: src, path: Box::new([Key::Static(n)]), default: None, pos })
+                let src = leak(Expr::Local {
+                    up: 0,
+                    idx: base + i as u32,
+                });
+                leak(Expr::Select {
+                    e: src,
+                    path: Box::new([Key::Static(n)]),
+                    default: None,
+                    pos,
+                })
             }
             Node::Nested(tree, _) if tree.rec => self.rec_attrs(tree)?,
             Node::Nested(tree, _) => self.attrs(tree)?,
@@ -483,7 +634,12 @@ impl Compiler {
         }
         let result = (|| {
             let mut statics = Vec::new();
-            let positions = pos_table(tree.statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
+            let positions = pos_table(
+                tree.statics
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.pos()))
+                    .collect(),
+            );
             for (k, v) in tree.statics {
                 let v = match v {
                     // Without a new scope `inherit x` resolves right here.
@@ -530,14 +686,33 @@ impl Compiler {
     }
 
     fn rec_attrs(&mut self, tree: Tree) -> R<&'static Expr> {
-        let Tree { statics, dynamics: dyn_asts, sources, .. } = tree;
+        let Tree {
+            statics,
+            dynamics: dyn_asts,
+            sources,
+            ..
+        } = tree;
         let positions = pos_table(statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
-        let (slots, names) = self.rec_scope(Tree { statics, dynamics: Vec::new(), sources, rec: true, from_path: false })?;
+        let (slots, names) = self.rec_scope(Tree {
+            statics,
+            dynamics: Vec::new(),
+            sources,
+            rec: true,
+            from_path: false,
+        })?;
         let result = (|| {
             let statics = names
                 .into_iter()
                 .enumerate()
-                .map(|(i, k)| (k, &*leak(Expr::Local { up: 0, idx: i as u32 })))
+                .map(|(i, k)| {
+                    (
+                        k,
+                        &*leak(Expr::Local {
+                            up: 0,
+                            idx: i as u32,
+                        }),
+                    )
+                })
                 .collect();
             let mut dynamics = Vec::new();
             for (k, v) in dyn_asts {
@@ -545,7 +720,14 @@ impl Compiler {
                 let v = self.node(&Sym::new("<dynamic>"), v, None)?;
                 dynamics.push((k, v));
             }
-            Ok(leak(Expr::Attrs(AttrsDef { slots, new_env: true, rec: true, statics, dynamics: dynamics.into_boxed_slice(), positions })))
+            Ok(leak(Expr::Attrs(AttrsDef {
+                slots,
+                new_env: true,
+                rec: true,
+                statics,
+                dynamics: dynamics.into_boxed_slice(),
+                positions,
+            })))
         })();
         self.pop();
         result

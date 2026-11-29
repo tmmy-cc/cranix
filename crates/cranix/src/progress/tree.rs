@@ -160,10 +160,18 @@ struct Line {
 
 impl State {
     pub fn new(start: f64) -> State {
-        State { start, ..State::default() }
+        State {
+            start,
+            ..State::default()
+        }
     }
 
-    pub fn set_graph(&mut self, roots: Vec<String>, inputs: BTreeMap<String, Vec<String>>, outputs: BTreeMap<String, Vec<String>>) {
+    pub fn set_graph(
+        &mut self,
+        roots: Vec<String>,
+        inputs: BTreeMap<String, Vec<String>>,
+        outputs: BTreeMap<String, Vec<String>>,
+    ) {
         self.roots = roots;
         self.inputs = inputs;
         self.outputs = outputs;
@@ -171,8 +179,24 @@ impl State {
 
     pub fn apply(&mut self, e: Event, now: f64) {
         match e {
-            Event::Start { id, ty, text: _, fields, parent: _ } => {
-                let a = Activity { ty, fields, start: now, end: None, failed: false, lines: VecDeque::new(), done: 0, expected: 0, phase: None };
+            Event::Start {
+                id,
+                ty,
+                text: _,
+                fields,
+                parent: _,
+            } => {
+                let a = Activity {
+                    ty,
+                    fields,
+                    start: now,
+                    end: None,
+                    failed: false,
+                    lines: VecDeque::new(),
+                    done: 0,
+                    expected: 0,
+                    phase: None,
+                };
                 match ty {
                     act::BUILD => {
                         self.builds.insert(a.str_field(0).to_string(), id);
@@ -185,7 +209,9 @@ impl State {
                 self.acts.insert(id, a);
             }
             Event::Result { id, ty, fields } => {
-                let Some(a) = self.acts.get_mut(&id) else { return };
+                let Some(a) = self.acts.get_mut(&id) else {
+                    return;
+                };
                 match (ty, fields.as_slice()) {
                     (res::BUILD_LOG_LINE, [Field::Str(l), ..]) => {
                         if let Some(p) = l.strip_prefix("Running phase: ") {
@@ -259,7 +285,12 @@ impl State {
         }
         memo.insert(drv.to_string(), false);
         let s = self.node(drv).is_some()
-            | self.inputs.get(drv).into_iter().flatten().fold(false, |acc, i| self.shown(i, memo) | acc);
+            | self
+                .inputs
+                .get(drv)
+                .into_iter()
+                .flatten()
+                .fold(false, |acc, i| self.shown(i, memo) | acc);
         memo.insert(drv.to_string(), s);
         s
     }
@@ -272,29 +303,91 @@ impl State {
     /// its inputs, drawn top-down; [`State::render`] turns them upside down
     /// so that, as in nix-output-monitor, inputs stand above what needs them.
     #[allow(clippy::too_many_arguments)]
-    fn build_blocks(&self, drv: &str, prefix: &str, last: bool, depth: usize, now: f64, out: &mut Vec<Vec<Line>>, seen: &mut BTreeSet<String>, memo: &mut BTreeMap<String, bool>) {
-        let branch = if depth == 0 { "" } else if last { "┌─ " } else { "├─ " };
-        let cont = if depth == 0 { "" } else if last { "   " } else { "│  " };
+    fn build_blocks(
+        &self,
+        drv: &str,
+        prefix: &str,
+        last: bool,
+        depth: usize,
+        now: f64,
+        out: &mut Vec<Vec<Line>>,
+        seen: &mut BTreeSet<String>,
+        memo: &mut BTreeMap<String, bool>,
+    ) {
+        let branch = if depth == 0 {
+            ""
+        } else if last {
+            "┌─ "
+        } else {
+            "├─ "
+        };
+        let cont = if depth == 0 {
+            ""
+        } else if last {
+            "   "
+        } else {
+            "│  "
+        };
         let name = name_of(drv);
         let again = !seen.insert(drv.to_string());
-        let kids: Vec<&String> = self.inputs.get(drv).into_iter().flatten().filter(|i| self.shown(i, memo)).collect();
+        let kids: Vec<&String> = self
+            .inputs
+            .get(drv)
+            .into_iter()
+            .flatten()
+            .filter(|i| self.shown(i, memo))
+            .collect();
         let (head, code, tail): (String, &'static str, Option<&Activity>) = match self.node(drv) {
-            Some(Node::Build(a)) if a.failed => {
-                (format!("⚠ {name} failed after ⏱ {}", duration(a.end.unwrap_or(now) - a.start)), "1;31", Some(a))
-            }
+            Some(Node::Build(a)) if a.failed => (
+                format!(
+                    "⚠ {name} failed after ⏱ {}",
+                    duration(a.end.unwrap_or(now) - a.start)
+                ),
+                "1;31",
+                Some(a),
+            ),
             Some(Node::Build(a)) if a.running() => {
-                let phase = a.phase.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
-                (format!("⏵ {name}{phase} {} ⏱ {}", self.spinner(now), duration(now - a.start)), "33", Some(a))
+                let phase = a
+                    .phase
+                    .as_ref()
+                    .map(|p| format!(" ({p})"))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "⏵ {name}{phase} {} ⏱ {}",
+                        self.spinner(now),
+                        duration(now - a.start)
+                    ),
+                    "33",
+                    Some(a),
+                )
             }
-            Some(Node::Build(a)) => (format!("✔ {name} ⏱ {}", duration(a.end.unwrap_or(now) - a.start)), "32", None),
+            Some(Node::Build(a)) => (
+                format!("✔ {name} ⏱ {}", duration(a.end.unwrap_or(now) - a.start)),
+                "32",
+                None,
+            ),
             Some(Node::Download(a)) if a.running() => {
                 let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
-                (format!("↓ ⏵ {name} {} / {} {rate}/s ⏱ {}", size(a.done), size(a.expected), duration(now - a.start)), "33", None)
+                (
+                    format!(
+                        "↓ ⏵ {name} {} / {} {rate}/s ⏱ {}",
+                        size(a.done),
+                        size(a.expected),
+                        duration(now - a.start)
+                    ),
+                    "33",
+                    None,
+                )
             }
             Some(Node::Download(a)) => (format!("↓ ✔ {name} {}", size(a.done)), "32", None),
             None => {
                 let open = kids.iter().filter(|k| !self.finished(k)).count();
-                let waiting = if open > 0 { format!(" waiting for {open} ⏵") } else { String::new() };
+                let waiting = if open > 0 {
+                    format!(" waiting for {open} ⏵")
+                } else {
+                    String::new()
+                };
                 (format!("⏸ {name}{waiting}"), "34", None)
             }
         };
@@ -309,24 +402,52 @@ impl State {
             let n = if a.failed { FAILED_TAIL } else { RUNNING_TAIL };
             let skip = a.lines.len().saturating_sub(n);
             for l in a.lines.iter().skip(skip).rev() {
-                block.push(Line { text: format!("┃ {inner}   {l}"), code: if a.failed { "31" } else { "2" } });
+                block.push(Line {
+                    text: format!("┃ {inner}   {l}"),
+                    code: if a.failed { "31" } else { "2" },
+                });
             }
         }
-        block.insert(0, Line { text: format!("┃ {prefix}{branch}{head}"), code });
+        block.insert(
+            0,
+            Line {
+                text: format!("┃ {prefix}{branch}{head}"),
+                code,
+            },
+        );
         out.push(block);
         for (i, k) in kids.iter().enumerate() {
-            self.build_blocks(k, &inner, i + 1 == kids.len(), depth + 1, now, out, seen, memo);
+            self.build_blocks(
+                k,
+                &inner,
+                i + 1 == kids.len(),
+                depth + 1,
+                now,
+                out,
+                seen,
+                memo,
+            );
         }
     }
 
     /// Running copies that are not a node of the graph: downloads of
     /// paths outside it and uploads.
     fn transfer_lines(&self, now: f64, graph: &BTreeSet<&str>, out: &mut Vec<Line>) {
-        for a in self.acts.values().filter(|a| a.ty == act::COPY_PATH && a.running() && !graph.contains(a.str_field(0))) {
+        for a in self
+            .acts
+            .values()
+            .filter(|a| a.ty == act::COPY_PATH && a.running() && !graph.contains(a.str_field(0)))
+        {
             let down = a.str_field(2) == "local";
             let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
             let arrow = if down { "↓" } else { "↑" };
-            let text = format!("┃ {arrow} ⏵ {} {} / {} {rate}/s ⏱ {}", name_of(a.str_field(0)), size(a.done), size(a.expected), duration(now - a.start));
+            let text = format!(
+                "┃ {arrow} ⏵ {} {} / {} {rate}/s ⏱ {}",
+                name_of(a.str_field(0)),
+                size(a.done),
+                size(a.expected),
+                duration(now - a.start)
+            );
             out.push(Line { text, code: "33" });
         }
     }
@@ -347,7 +468,13 @@ impl State {
             up_done: usize,
         }
         let mut hosts: BTreeMap<String, Row> = BTreeMap::new();
-        let host = |h: &str| if h.is_empty() || h == "local" { "localhost".to_string() } else { h.to_string() };
+        let host = |h: &str| {
+            if h.is_empty() || h == "local" {
+                "localhost".to_string()
+            } else {
+                h.to_string()
+            }
+        };
         for a in self.acts.values() {
             match a.ty {
                 act::BUILD => {
@@ -360,18 +487,33 @@ impl State {
                 }
                 act::COPY_PATH if a.str_field(2) == "local" => {
                     let r = hosts.entry(host(a.str_field(1))).or_default();
-                    if a.running() { r.down_run += 1 } else { r.down_done += 1 }
+                    if a.running() {
+                        r.down_run += 1
+                    } else {
+                        r.down_done += 1
+                    }
                 }
                 act::COPY_PATH => {
                     let r = hosts.entry(host(a.str_field(2))).or_default();
-                    if a.running() { r.up_run += 1 } else { r.up_done += 1 }
+                    if a.running() {
+                        r.up_run += 1
+                    } else {
+                        r.up_done += 1
+                    }
                 }
                 _ => {}
             }
         }
         let mut memo = BTreeMap::new();
-        let waiting = self.inputs.keys().filter(|d| self.node(d).is_none() && self.shown(d, &mut memo)).count();
-        let mut sum = Row { wait: waiting, ..Row::default() };
+        let waiting = self
+            .inputs
+            .keys()
+            .filter(|d| self.node(d).is_none() && self.shown(d, &mut memo))
+            .count();
+        let mut sum = Row {
+            wait: waiting,
+            ..Row::default()
+        };
         for r in hosts.values() {
             sum.run += r.run;
             sum.done += r.done;
@@ -412,12 +554,27 @@ impl State {
             t.push_str(&format!(" ┃ {last}"));
             t
         };
-        let mut out = vec![Line { text: row("┣━━━ ", "Builds".into(), "Downloads".into(), "Uploads".into(), "Host"), code: "1" }];
+        let mut out = vec![Line {
+            text: row(
+                "┣━━━ ",
+                "Builds".into(),
+                "Downloads".into(),
+                "Uploads".into(),
+                "Host",
+            ),
+            code: "1",
+        }];
         for (h, r) in &hosts {
-            out.push(Line { text: row("┃    ", builds(r, false), downs(r), ups(r), h), code: "0" });
+            out.push(Line {
+                text: row("┃    ", builds(r, false), downs(r), ups(r), h),
+                code: "0",
+            });
         }
         let total = format!("⏱ {}", duration(now - self.start));
-        out.push(Line { text: row("┗━ ∑ ", builds(&sum, true), downs(&sum), ups(&sum), &total), code: "1" });
+        out.push(Line {
+            text: row("┗━ ∑ ", builds(&sum, true), downs(&sum), ups(&sum), &total),
+            code: "1",
+        });
         out
     }
 
@@ -427,7 +584,12 @@ impl State {
         let mut blocks = Vec::new();
         let mut seen = BTreeSet::new();
         let mut memo = BTreeMap::new();
-        let mut roots: Vec<String> = self.roots.iter().filter(|r| self.shown(r, &mut memo)).cloned().collect();
+        let mut roots: Vec<String> = self
+            .roots
+            .iter()
+            .filter(|r| self.shown(r, &mut memo))
+            .cloned()
+            .collect();
         // Builds outside the known graph, e.g. on a daemon that resolved
         // derivations differently, are listed at the top level.
         let mut reach = BTreeSet::new();
@@ -443,14 +605,29 @@ impl State {
         }
         let mut lines = Vec::new();
         if !blocks.is_empty() {
-            lines.push(Line { text: "┏━ Dependency Graph:".into(), code: "1" });
+            lines.push(Line {
+                text: "┏━ Dependency Graph:".into(),
+                code: "1",
+            });
             lines.extend(blocks.into_iter().rev().flat_map(|b| b.into_iter().rev()));
         }
-        let graph: BTreeSet<&str> = reach.iter().flat_map(|d| self.outputs.get(d).into_iter().flatten()).map(String::as_str).collect();
+        let graph: BTreeSet<&str> = reach
+            .iter()
+            .flat_map(|d| self.outputs.get(d).into_iter().flatten())
+            .map(String::as_str)
+            .collect();
         let mut t = Vec::new();
         self.transfer_lines(now, &graph, &mut t);
         if !t.is_empty() {
-            lines.push(Line { text: if lines.is_empty() { "┏━ Transfers:" } else { "┣━ Transfers:" }.into(), code: "1" });
+            lines.push(Line {
+                text: if lines.is_empty() {
+                    "┏━ Transfers:"
+                } else {
+                    "┣━ Transfers:"
+                }
+                .into(),
+                code: "1",
+            });
             lines.extend(t);
         }
         let table = self.table(now);
@@ -458,11 +635,20 @@ impl State {
         if lines.len() > room {
             let cut = lines.len() - room + 1;
             lines.drain(..cut);
-            lines.insert(0, Line { text: format!("┃ … {cut} more lines"), code: "2" });
+            lines.insert(
+                0,
+                Line {
+                    text: format!("┃ … {cut} more lines"),
+                    code: "2",
+                },
+            );
         }
         lines.extend(table);
         let st = Style { color };
-        lines.iter().map(|l| st.paint(l.code, &fit(&l.text, width))).collect()
+        lines
+            .iter()
+            .map(|l| st.paint(l.code, &fit(&l.text, width)))
+            .collect()
     }
 }
 
@@ -483,7 +669,14 @@ pub struct Live {
 impl Live {
     pub fn start() -> Live {
         let t0 = Instant::now();
-        let shared = Arc::new((Mutex::new(Shared { state: State::new(0.0), drawn: 0, done: false }), Condvar::new()));
+        let shared = Arc::new((
+            Mutex::new(Shared {
+                state: State::new(0.0),
+                drawn: 0,
+                done: false,
+            }),
+            Condvar::new(),
+        ));
         let s = Arc::clone(&shared);
         let thread = std::thread::spawn(move || {
             let (m, cv) = &*s;
@@ -493,11 +686,25 @@ impl Live {
                 g = cv.wait_timeout(g, Duration::from_millis(100)).unwrap().0;
             }
         });
-        Live { shared, t0, thread: Mutex::new(Some(thread)) }
+        Live {
+            shared,
+            t0,
+            thread: Mutex::new(Some(thread)),
+        }
     }
 
-    pub fn set_graph(&self, roots: Vec<String>, inputs: BTreeMap<String, Vec<String>>, outputs: BTreeMap<String, Vec<String>>) {
-        self.shared.0.lock().unwrap().state.set_graph(roots, inputs, outputs);
+    pub fn set_graph(
+        &self,
+        roots: Vec<String>,
+        inputs: BTreeMap<String, Vec<String>>,
+        outputs: BTreeMap<String, Vec<String>>,
+    ) {
+        self.shared
+            .0
+            .lock()
+            .unwrap()
+            .state
+            .set_graph(roots, inputs, outputs);
     }
 
     /// Stops redrawing and leaves the last frame on screen. Later calls do
@@ -569,14 +776,20 @@ mod tests {
         for l in graph.lines().filter(|l| !l.is_empty()) {
             if let Some(o) = l.strip_prefix("out ") {
                 let (d, p) = o.split_once(' ').unwrap();
-                outputs.entry(d.to_string()).or_default().push(p.to_string());
+                outputs
+                    .entry(d.to_string())
+                    .or_default()
+                    .push(p.to_string());
                 continue;
             }
             let (d, ins) = l.split_once(':').unwrap();
             if roots.is_empty() {
                 roots.push(d.trim().to_string());
             }
-            inputs.insert(d.trim().to_string(), ins.split_whitespace().map(String::from).collect());
+            inputs.insert(
+                d.trim().to_string(),
+                ins.split_whitespace().map(String::from).collect(),
+            );
         }
         st.set_graph(roots, inputs, outputs);
         let events: Vec<(f64, Event)> = stream
@@ -586,7 +799,10 @@ mod tests {
                 let (t, j) = l.split_once(' ').unwrap();
                 let e = if let Some(rest) = j.strip_prefix("failed ") {
                     let (id, err) = rest.split_once(' ').unwrap();
-                    Event::Failed { id: id.parse().unwrap(), error: err.into() }
+                    Event::Failed {
+                        id: id.parse().unwrap(),
+                        error: err.into(),
+                    }
                 } else {
                     Event::from_json(j).unwrap()
                 };
@@ -630,13 +846,23 @@ mod tests {
         let mut st = State::new(0.0);
         for i in 0..50 {
             st.apply(
-                Event::Start { id: i, ty: act::BUILD, text: String::new(), fields: vec![format!("/nix/store/h-pkg{i}-with-a-long-name.drv").as_str().into()], parent: 0 },
+                Event::Start {
+                    id: i,
+                    ty: act::BUILD,
+                    text: String::new(),
+                    fields: vec![format!("/nix/store/h-pkg{i}-with-a-long-name.drv")
+                        .as_str()
+                        .into()],
+                    parent: 0,
+                },
                 0.0,
             );
         }
         let f = st.render(MIN_WIDTH, MIN_HEIGHT, 1.0, false);
         assert_eq!(f.len(), MIN_HEIGHT);
-        assert!(f.iter().all(|l| l.chars().map(columns).sum::<usize>() < MIN_WIDTH));
+        assert!(f
+            .iter()
+            .all(|l| l.chars().map(columns).sum::<usize>() < MIN_WIDTH));
         assert!(f[0].starts_with("┃ … "));
     }
 }

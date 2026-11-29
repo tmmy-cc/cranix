@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use cranix_core::signing::SignerRef;
 use cranix_core::StorePath;
 
-use crate::binary_cache::{read_signers, BinaryCache};
 use crate::activity::{act, Act};
+use crate::binary_cache::{read_signers, BinaryCache};
 use crate::build::{log_message, BuildLogger};
 use crate::select::{Filter, Selector};
 use crate::settings::Settings;
@@ -35,7 +35,13 @@ pub struct UploadTarget {
 impl std::fmt::Debug for UploadTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let cache = self.cache.as_ref().map(BinaryCache::shown);
-        write!(f, "UploadTarget({cache:?}, {} keys, jobs {}, required {})", self.keys.len(), self.jobs, self.required)
+        write!(
+            f,
+            "UploadTarget({cache:?}, {} keys, jobs {}, required {})",
+            self.keys.len(),
+            self.jobs,
+            self.required
+        )
     }
 }
 
@@ -61,12 +67,29 @@ impl UploadTarget {
             Err(e) => Err(e.to_string()),
         };
         let filter = filter.unwrap_or_default();
-        Some(Arc::new(UploadTarget { cache, keys, jobs: s.upload_jobs.max(1), required: s.upload_required, filter }))
+        Some(Arc::new(UploadTarget {
+            cache,
+            keys,
+            jobs: s.upload_jobs.max(1),
+            required: s.upload_required,
+            filter,
+        }))
     }
 
     /// A target for `cache`, for callers that open the cache themselves.
-    pub fn new(cache: BinaryCache, keys: Vec<SignerRef>, jobs: usize, required: bool) -> UploadTarget {
-        UploadTarget { cache: Ok(cache), keys, jobs: jobs.max(1), required, filter: Filter::default() }
+    pub fn new(
+        cache: BinaryCache,
+        keys: Vec<SignerRef>,
+        jobs: usize,
+        required: bool,
+    ) -> UploadTarget {
+        UploadTarget {
+            cache: Ok(cache),
+            keys,
+            jobs: jobs.max(1),
+            required,
+            filter: Filter::default(),
+        }
     }
 
     /// Uploads only what `filter` selects.
@@ -110,10 +133,25 @@ pub(crate) struct Uploads<'a> {
 }
 
 impl<'a> Uploads<'a> {
-    pub(crate) fn new(store: &'a Store, target: &'a UploadTarget, logger: Option<Arc<dyn BuildLogger>>) -> Result<Uploads<'a>> {
-        let cache = target.cache.as_ref().map_err(|e| format!("cannot upload build outputs: {e}"))?;
+    pub(crate) fn new(
+        store: &'a Store,
+        target: &'a UploadTarget,
+        logger: Option<Arc<dyn BuildLogger>>,
+    ) -> Result<Uploads<'a>> {
+        let cache = target
+            .cache
+            .as_ref()
+            .map_err(|e| format!("cannot upload build outputs: {e}"))?;
         cache.init_for_writing(&store.dir)?;
-        Ok(Uploads { store, cache, target, logger, selector: Selector::new(store, target.filter.clone()), state: Mutex::new(State::default()), cv: Condvar::new() })
+        Ok(Uploads {
+            store,
+            cache,
+            target,
+            logger,
+            selector: Selector::new(store, target.filter.clone()),
+            state: Mutex::new(State::default()),
+            cv: Condvar::new(),
+        })
     }
 
     pub(crate) fn jobs(&self) -> usize {
@@ -147,7 +185,11 @@ impl<'a> Uploads<'a> {
     /// Queues what the filter takes from the derivation graph of `drvs`
     /// and their `outputs`, once the build is done.
     pub(crate) fn submit_final(&self, drvs: &[StorePath], outputs: &[StorePath]) {
-        let roots: Vec<StorePath> = if self.selector.filter.types.is_empty() { outputs.to_vec() } else { drvs.to_vec() };
+        let roots: Vec<StorePath> = if self.selector.filter.types.is_empty() {
+            outputs.to_vec()
+        } else {
+            drvs.to_vec()
+        };
         match self.selector.candidates(&roots) {
             Ok(c) => self.submit(c.iter().map(|(p, _)| p)),
             Err(e) => self.state.lock().unwrap().errors.push(e),
@@ -164,7 +206,10 @@ impl<'a> Uploads<'a> {
             if refs.is_none() {
                 if let Some(why) = self.selector.reason(&p)? {
                     if why != crate::select::Reason::Missing || p == *root {
-                        log_message(self.logger.as_ref(), &format!("leaving out '{}': {why}", self.store.dir.print(&p)));
+                        log_message(
+                            self.logger.as_ref(),
+                            &format!("leaving out '{}': {why}", self.store.dir.print(&p)),
+                        );
                     }
                     st.status.insert(p, Status::Skipped);
                     st.skipped += 1;
@@ -172,9 +217,17 @@ impl<'a> Uploads<'a> {
                 }
             }
             let Some(refs) = refs else {
-                let info = self.store.query_info(&p)?.ok_or_else(|| format!("path '{}' is not valid", self.store.dir.print(&p)))?;
-                let refs: Vec<StorePath> = info.references.into_iter().filter(|r| *r != p).collect();
-                let todo: Vec<StorePath> = refs.iter().filter(|r| !st.status.contains_key(*r)).cloned().collect();
+                let info = self
+                    .store
+                    .query_info(&p)?
+                    .ok_or_else(|| format!("path '{}' is not valid", self.store.dir.print(&p)))?;
+                let refs: Vec<StorePath> =
+                    info.references.into_iter().filter(|r| *r != p).collect();
+                let todo: Vec<StorePath> = refs
+                    .iter()
+                    .filter(|r| !st.status.contains_key(*r))
+                    .cloned()
+                    .collect();
                 stack.push((p, Some(refs)));
                 stack.extend(todo.into_iter().map(|r| (r, None)));
                 continue;
@@ -192,7 +245,13 @@ impl<'a> Uploads<'a> {
                 }
             }
             if failed {
-                log_message(self.logger.as_ref(), &format!("leaving out '{}': it refers to a path left out", self.store.dir.print(&p)));
+                log_message(
+                    self.logger.as_ref(),
+                    &format!(
+                        "leaving out '{}': it refers to a path left out",
+                        self.store.dir.print(&p)
+                    ),
+                );
                 st.status.insert(p, Status::Skipped);
                 st.skipped += 1;
             } else if waiting == 0 {
@@ -240,7 +299,11 @@ impl<'a> Uploads<'a> {
                     }
                 }
                 Err(e) => {
-                    let msg = format!("uploading '{}' to '{}': {e}", self.store.dir.print(&p), self.cache.shown());
+                    let msg = format!(
+                        "uploading '{}' to '{}': {e}",
+                        self.store.dir.print(&p),
+                        self.cache.shown()
+                    );
                     log_message(self.logger.as_ref(), &format!("warning: {msg}"));
                     st.errors.push(msg);
                     // Paths that refer to a failed one stay out of the cache.
@@ -257,8 +320,13 @@ impl<'a> Uploads<'a> {
 
     fn upload(&self, p: &StorePath) -> Result<()> {
         let store = self.store;
-        if !self.cache.file_exists(&format!("{}.narinfo", p.hash_part()))? {
-            let info = store.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
+        if !self
+            .cache
+            .file_exists(&format!("{}.narinfo", p.hash_part()))?
+        {
+            let info = store
+                .query_info(p)?
+                .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
             let (path, to) = (store.dir.print(p), self.cache.shown());
             let copy = Act::start(
                 self.logger.as_ref(),
@@ -268,7 +336,13 @@ impl<'a> Uploads<'a> {
                 0,
             );
             copy.progress(0, info.nar_size, 0, 0);
-            self.cache.add_path(&store.dir, &store.real_path(p), &info, &store.query_sigs(p)?, &self.target.keys)?;
+            self.cache.add_path(
+                &store.dir,
+                &store.real_path(p),
+                &info,
+                &store.query_sigs(p)?,
+                &self.target.keys,
+            )?;
             copy.progress(info.nar_size, info.nar_size, 0, 0);
         }
         for r in store.realisations_of(&BTreeSet::from([p.clone()]))? {
@@ -301,7 +375,9 @@ pub(crate) fn with_uploads<T>(
     opts: &crate::build::BuildOptions,
     f: impl FnOnce(Option<&Uploads>) -> Result<T>,
 ) -> Result<T> {
-    let Some(target) = opts.upload.as_deref() else { return f(None) };
+    let Some(target) = opts.upload.as_deref() else {
+        return f(None);
+    };
     let up = Uploads::new(store, target, opts.logger.clone())?;
     let r = std::thread::scope(|scope| {
         for _ in 0..up.jobs() {

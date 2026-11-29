@@ -51,7 +51,11 @@ impl CacheServer {
                 });
             }
         });
-        CacheServer { url, root: root.to_path_buf(), state }
+        CacheServer {
+            url,
+            root: root.to_path_buf(),
+            state,
+        }
     }
 
     pub fn log(&self) -> Vec<String> {
@@ -75,7 +79,11 @@ fn respond(conn: &mut TcpStream, status: u16, body: &[u8], head_only: bool) -> s
         503 => "Service Unavailable",
         _ => "Unknown",
     };
-    write!(conn, "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+    write!(
+        conn,
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
     if !head_only {
         conn.write_all(body)?;
     }
@@ -87,7 +95,10 @@ fn handle(mut conn: TcpStream, root: &Path, state: &Mutex<Behaviour>) -> std::io
     let mut line = String::new();
     rd.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("/").to_string());
+    let (method, target) = (
+        parts.next().unwrap_or("").to_string(),
+        parts.next().unwrap_or("/").to_string(),
+    );
     let mut len = 0usize;
     let mut auth = None;
     let mut expect_continue = false;
@@ -111,16 +122,27 @@ fn handle(mut conn: TcpStream, root: &Path, state: &Mutex<Behaviour>) -> std::io
         if st.unavailable > 0 {
             st.unavailable -= 1;
             Some(503)
-        } else if st.token.as_ref().is_some_and(|t| auth.as_deref() != Some(&format!("Bearer {t}"))) {
+        } else if st
+            .token
+            .as_ref()
+            .is_some_and(|t| auth.as_deref() != Some(&format!("Bearer {t}")))
+        {
             Some(401)
-        } else if method == "PUT" && st.fail_puts.as_ref().is_some_and(|f| path.contains(f.as_str())) {
+        } else if method == "PUT"
+            && st
+                .fail_puts
+                .as_ref()
+                .is_some_and(|f| path.contains(f.as_str()))
+        {
             Some(500)
         } else {
             None
         }
     };
     let rel = path.trim_start_matches('/');
-    let bad = rel.split('/').any(|c| c == ".." || c.is_empty() && !rel.is_empty());
+    let bad = rel
+        .split('/')
+        .any(|c| c == ".." || c.is_empty() && !rel.is_empty());
     let file = root.join(rel);
     let (status, body) = match (status, method.as_str()) {
         (Some(s), _) => (s, Vec::new()),
@@ -147,6 +169,10 @@ fn handle(mut conn: TcpStream, root: &Path, state: &Mutex<Behaviour>) -> std::io
     if method == "PUT" && status != 201 && !expect_continue {
         let _ = std::io::copy(&mut rd.by_ref().take(len as u64), &mut std::io::sink());
     }
-    state.lock().unwrap().log.push(format!("{method} {path} {status}"));
+    state
+        .lock()
+        .unwrap()
+        .log
+        .push(format!("{method} {path} {status}"));
     respond(&mut conn, status, &body, method == "HEAD")
 }

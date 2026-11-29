@@ -14,7 +14,10 @@ use cranix_store::binary_cache::redact_url;
 use cranix_store::select::{Filter, Selector};
 use cranix_store::substitute::open_cache;
 
-use crate::{collect_drvs, copy_cmd, eval_target, flake_cmd, new_eval, parse_target, render_error, sbom_cmd, Cli};
+use crate::{
+    collect_drvs, copy_cmd, eval_target, flake_cmd, new_eval, parse_target, render_error, sbom_cmd,
+    Cli,
+};
 
 const USAGE: &str = "usage: cranix source-archive [FILE | --expr E | INSTALLABLE] [-A ATTR]
                              (-o DIR | --tarball FILE | --to URL) [--drvs] [--no-fetch]
@@ -34,7 +37,10 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut rest = Vec::new();
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} requires an argument"));
+        let mut value = |flag: &str| {
+            it.next()
+                .ok_or_else(|| format!("{flag} requires an argument"))
+        };
         match a.as_str() {
             "-o" | "--output" => dest.push(Dest::Dir(value("-o")?.into())),
             "--tarball" => dest.push(Dest::Tarball(value("--tarball")?.into())),
@@ -50,20 +56,28 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let dest = match dest.len() {
         1 => dest.pop().unwrap(),
-        _ => return Err(format!("source-archive: give one of -o, --tarball and --to\n{USAGE}")),
+        _ => {
+            return Err(format!(
+                "source-archive: give one of -o, --tarball and --to\n{USAGE}"
+            ))
+        }
     };
     let flags = flake_cmd::take_flake_flags(&mut rest)?;
     let t = parse_target(&rest, &[])?;
     if let Some(f) = t.flags.iter().next() {
         return Err(format!("source-archive: unknown flag '{f}'\n{USAGE}"));
     }
-    let installable = t.file.clone().filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
+    let installable = t
+        .file
+        .clone()
+        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
     let ev = match &installable {
         Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
         None => new_eval(cli)?,
     };
     let value = match &installable {
-        Some(spec) => flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build).map(|s| s.value),
+        Some(spec) => flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
+            .map(|s| s.value),
         None => eval_target(&ev, cli, &t),
     }
     .map_err(|e| render_error(&ev, cli, &e))?;
@@ -75,7 +89,11 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
     let meta = sbom_cmd::package_meta(&ev, &value);
     let roots: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
     let graph = release::graph(&ev.store, &roots)?;
-    let failed = if fetch { fetch_sources(&ev, cli, &graph) } else { Default::default() };
+    let failed = if fetch {
+        fetch_sources(&ev, cli, &graph)
+    } else {
+        Default::default()
+    };
 
     let mut entries = release::collect(&ev.store, &graph, &meta);
     if !with_drvs {
@@ -88,7 +106,13 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
 
     // The selection applies the filters of `copy` and orders references
     // first.
-    let sel = Selector::new(&ev.store, filter).select(&entries.iter().filter(|e| e.available).map(|e| e.path.clone()).collect::<Vec<_>>())?;
+    let sel = Selector::new(&ev.store, filter).select(
+        &entries
+            .iter()
+            .filter(|e| e.available)
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>(),
+    )?;
     for e in entries.iter_mut() {
         if let Some(r) = sel.left_out.get(&e.path) {
             e.reason = Some(format!("left out: {r}"));
@@ -96,10 +120,28 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let missing: Vec<_> = entries.iter().filter(|e| !e.available).collect();
     if !missing.is_empty() {
-        eprintln!("warning: {} sources are not available and are listed as missing:", missing.len());
+        eprintln!(
+            "warning: {} sources are not available and are listed as missing:",
+            missing.len()
+        );
         for e in &missing {
-            let urls = if e.urls.is_empty() { String::new() } else { format!(" ({})", e.urls.iter().map(|u| redact_url(u)).collect::<Vec<_>>().join(" ")) };
-            eprintln!("  {}{urls}: {}", ev.store.dir.print(&e.path), e.reason.as_deref().unwrap_or_default());
+            let urls = if e.urls.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({})",
+                    e.urls
+                        .iter()
+                        .map(|u| redact_url(u))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            };
+            eprintln!(
+                "  {}{urls}: {}",
+                ev.store.dir.print(&e.path),
+                e.reason.as_deref().unwrap_or_default()
+            );
         }
     }
 
@@ -112,17 +154,25 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
         Dest::Dir(dir) => write(&file_url(dir)?)?,
         Dest::Url(url) => write(url)?,
         Dest::Tarball(file) => {
-            let tmp = std::env::temp_dir().join(format!("cranix-source-archive-{}", std::process::id()));
+            let tmp =
+                std::env::temp_dir().join(format!("cranix-source-archive-{}", std::process::id()));
             let r = (|| {
                 write(&file_url(&tmp)?)?;
-                let f = fs::File::create(file).map_err(|e| format!("creating '{}': {e}", file.display()))?;
-                release::write_tar_gz(&tmp, std::io::BufWriter::new(f)).map_err(|e| format!("writing '{}': {e}", file.display()))
+                let f = fs::File::create(file)
+                    .map_err(|e| format!("creating '{}': {e}", file.display()))?;
+                release::write_tar_gz(&tmp, std::io::BufWriter::new(f))
+                    .map_err(|e| format!("writing '{}': {e}", file.display()))
             })();
             let _ = fs::remove_dir_all(&tmp);
             r?
         }
     }
-    let count = |k: Kind| entries.iter().filter(|e| e.kind == k && e.available && e.reason.is_none()).count();
+    let count = |k: Kind| {
+        entries
+            .iter()
+            .filter(|e| e.kind == k && e.available && e.reason.is_none())
+            .count()
+    };
     let shown = match &dest {
         Dest::Dir(d) | Dest::Tarball(d) => d.display().to_string(),
         Dest::Url(u) => redact_url(u),
@@ -135,16 +185,25 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
     );
     match missing.len() {
         0 => Ok(()),
-        n => Err(format!("source-archive: {n} sources could not be fetched; the index lists them")),
+        n => Err(format!(
+            "source-archive: {n} sources could not be fetched; the index lists them"
+        )),
     }
 }
 
 /// Substitutes or builds the missing fixed-output derivations of `graph`,
 /// one at a time and inputs first, and builds nothing else. Returns why
 /// each one that is still missing failed.
-fn fetch_sources(ev: &cranix_eval::Eval, cli: &Cli, graph: &BTreeMap<StorePath, cranix_core::Derivation>) -> BTreeMap<StorePath, String> {
+fn fetch_sources(
+    ev: &cranix_eval::Eval,
+    cli: &Cli,
+    graph: &BTreeMap<StorePath, cranix_core::Derivation>,
+) -> BTreeMap<StorePath, String> {
     let mut failed = BTreeMap::new();
-    let outs: Vec<StorePath> = release::missing_fetches(&ev.store, graph).iter().filter_map(|d| graph[d].outputs["out"].path.clone()).collect();
+    let outs: Vec<StorePath> = release::missing_fetches(&ev.store, graph)
+        .iter()
+        .filter_map(|d| graph[d].outputs["out"].path.clone())
+        .collect();
     if let Err(e) = ev.store.substitute_paths(&outs) {
         cranix_fetchers::warn(format!("substituting sources: {e}"));
     }
@@ -164,7 +223,10 @@ fn fetch_sources(ev: &cranix_eval::Eval, cli: &Cli, graph: &BTreeMap<StorePath, 
                 todo.push(input);
                 continue;
             }
-            Err(Ok(input)) => format!("its input '{}' cannot be fetched", ev.store.dir.print(&input)),
+            Err(Ok(input)) => format!(
+                "its input '{}' cannot be fetched",
+                ev.store.dir.print(&input)
+            ),
             Err(Err(msg)) => msg,
         };
         cranix_fetchers::warn(format!("cannot fetch '{}': {why}", ev.store.dir.print(&d)));

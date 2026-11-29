@@ -26,7 +26,9 @@ pub trait ReadExt: Read {
     fn read_bytes(&mut self) -> io::Result<Vec<u8>> {
         let len = self.read_u64()?;
         if len > MAX_STRING {
-            return Err(bad(format!("string of {len} bytes on the wire is too long")));
+            return Err(bad(format!(
+                "string of {len} bytes on the wire is too long"
+            )));
         }
         let mut v = vec![0u8; len as usize];
         self.read_exact(&mut v)?;
@@ -99,7 +101,11 @@ pub struct FramedReader<'a, R: Read + ?Sized> {
 
 impl<'a, R: Read + ?Sized> FramedReader<'a, R> {
     pub fn new(inner: &'a mut R) -> Self {
-        FramedReader { inner, left: 0, eof: false }
+        FramedReader {
+            inner,
+            left: 0,
+            eof: false,
+        }
     }
 
     pub fn drain(&mut self) -> io::Result<()> {
@@ -124,7 +130,10 @@ impl<R: Read + ?Sized> Read for FramedReader<'_, R> {
         let n = (buf.len() as u64).min(self.left) as usize;
         let got = self.inner.read(&mut buf[..n])?;
         if got == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "framed stream ended early"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "framed stream ended early",
+            ));
         }
         self.left -= got as u64;
         Ok(got)
@@ -147,7 +156,10 @@ const FRAME: usize = 32 << 10;
 
 impl<'a, W: Write + ?Sized> FramedWriter<'a, W> {
     pub fn new(inner: &'a mut W) -> Self {
-        FramedWriter { inner, buf: Vec::with_capacity(FRAME) }
+        FramedWriter {
+            inner,
+            buf: Vec::with_capacity(FRAME),
+        }
     }
 
     fn flush_frame(&mut self) -> io::Result<()> {
@@ -199,7 +211,10 @@ pub fn copy_nar(r: &mut (impl Read + ?Sized), w: &mut (impl Write + ?Sized)) -> 
             let padded = len.div_ceil(8) * 8;
             let copied = io::copy(&mut (&mut *self.r).take(padded), self.w)?;
             if copied != padded {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated NAR"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated NAR",
+                ));
             }
             Ok(())
         }
@@ -211,7 +226,10 @@ pub fn copy_nar(r: &mut (impl Read + ?Sized), w: &mut (impl Write + ?Sized)) -> 
         fn expect(&mut self, want: &str) -> io::Result<()> {
             let got = self.s()?;
             if got != want.as_bytes() {
-                return Err(bad(format!("expected '{want}' in NAR, got '{}'", String::from_utf8_lossy(&got))));
+                return Err(bad(format!(
+                    "expected '{want}' in NAR, got '{}'",
+                    String::from_utf8_lossy(&got)
+                )));
             }
             Ok(())
         }
@@ -227,7 +245,12 @@ pub fn copy_nar(r: &mut (impl Read + ?Sized), w: &mut (impl Write + ?Sized)) -> 
                             self.raw(len)?;
                         }
                         b")" => return Ok(()),
-                        t => return Err(bad(format!("unexpected '{}' in NAR file", String::from_utf8_lossy(t)))),
+                        t => {
+                            return Err(bad(format!(
+                                "unexpected '{}' in NAR file",
+                                String::from_utf8_lossy(t)
+                            )))
+                        }
                     }
                 },
                 b"symlink" => {
@@ -246,10 +269,18 @@ pub fn copy_nar(r: &mut (impl Read + ?Sized), w: &mut (impl Write + ?Sized)) -> 
                             self.node()?;
                             self.expect(")")?;
                         }
-                        t => return Err(bad(format!("unexpected '{}' in NAR directory", String::from_utf8_lossy(t)))),
+                        t => {
+                            return Err(bad(format!(
+                                "unexpected '{}' in NAR directory",
+                                String::from_utf8_lossy(t)
+                            )))
+                        }
                     }
                 },
-                t => Err(bad(format!("unknown NAR node type '{}'", String::from_utf8_lossy(t)))),
+                t => Err(bad(format!(
+                    "unknown NAR node type '{}'",
+                    String::from_utf8_lossy(t)
+                ))),
             }
         }
     }

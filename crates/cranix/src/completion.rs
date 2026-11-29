@@ -60,32 +60,58 @@ pub struct Cmd {
 
 macro_rules! o {
     ($n:expr, $a:expr $(,)?) => {
-        Opt { names: $n, args: $a }
+        Opt {
+            names: $n,
+            args: $a,
+        }
     };
 }
 
 macro_rules! c {
     ($n:expr, $o:expr, $a:expr $(,)?) => {
-        Cmd { name: $n, subs: &[], opts: $o, args: $a, flake: false }
+        Cmd {
+            name: $n,
+            subs: &[],
+            opts: $o,
+            args: $a,
+            flake: false,
+        }
     };
 }
 
 macro_rules! fc {
     ($n:expr, $o:expr, $a:expr $(,)?) => {
-        Cmd { name: $n, subs: &[], opts: $o, args: $a, flake: true }
+        Cmd {
+            name: $n,
+            subs: &[],
+            opts: $o,
+            args: $a,
+            flake: true,
+        }
     };
 }
 
 macro_rules! group {
     ($n:expr, $s:expr $(,)?) => {
-        Cmd { name: $n, subs: $s, opts: &[], args: None, flake: false }
+        Cmd {
+            name: $n,
+            subs: $s,
+            opts: &[],
+            args: None,
+            flake: false,
+        }
     };
 }
 
 use Arg::*;
 
 const LOG_FORMATS: &[&str] = &["raw", "tree", "internal-json"];
-const SYSTEMS: &[&str] = &["x86_64-linux", "aarch64-linux", "x86_64-darwin", "aarch64-darwin"];
+const SYSTEMS: &[&str] = &[
+    "x86_64-linux",
+    "aarch64-linux",
+    "x86_64-darwin",
+    "aarch64-darwin",
+];
 
 pub const GLOBAL_OPTS: &[Opt] = &[
     o!(&["--store"], &[File]),
@@ -130,8 +156,22 @@ const EX_CLASS: Opt = o!(&["--exclude-class"], &[OneOf(&["system", "test"])]);
 const EX_LOCAL: Opt = o!(&["--exclude-local"], &[]);
 
 pub const COMMANDS: &[Cmd] = &[
-    fc!("eval", &[EXPR, ATTR, o!(&["--json"], &[]), o!(&["--raw"], &[]), o!(&["--lazy"], &[])], Some(Installable)),
-    c!("instantiate", &[EXPR, ATTR, o!(&["--parse"], &[])], Some(File)),
+    fc!(
+        "eval",
+        &[
+            EXPR,
+            ATTR,
+            o!(&["--json"], &[]),
+            o!(&["--raw"], &[]),
+            o!(&["--lazy"], &[])
+        ],
+        Some(Installable)
+    ),
+    c!(
+        "instantiate",
+        &[EXPR, ATTR, o!(&["--parse"], &[])],
+        Some(File)
+    ),
     fc!(
         "build",
         &[
@@ -152,8 +192,16 @@ pub const COMMANDS: &[Cmd] = &[
         Some(Installable),
     ),
     fc!("run", &[], Some(Installable)),
-    fc!("shell", &[o!(&["-c", "--command"], &[Any])], Some(Installable)),
-    fc!("develop", &[o!(&["-c", "--command"], &[Any])], Some(Installable)),
+    fc!(
+        "shell",
+        &[o!(&["-c", "--command"], &[Any])],
+        Some(Installable)
+    ),
+    fc!(
+        "develop",
+        &[o!(&["-c", "--command"], &[Any])],
+        Some(Installable)
+    ),
     fc!("print-dev-env", &[PROFILE], Some(Installable)),
     Cmd {
         name: "flake",
@@ -161,39 +209,90 @@ pub const COMMANDS: &[Cmd] = &[
             fc!("metadata", &[o!(&["--json"], &[])], Some(Installable)),
             fc!("archive", &[o!(&["--json"], &[])], Some(Installable)),
             fc!("info", &[o!(&["--json"], &[])], Some(Installable)),
-            fc!("show", &[o!(&["--json"], &[]), o!(&["--all-systems"], &[]), o!(&["--legacy"], &[])], Some(Installable)),
+            fc!(
+                "show",
+                &[
+                    o!(&["--json"], &[]),
+                    o!(&["--all-systems"], &[]),
+                    o!(&["--legacy"], &[])
+                ],
+                Some(Installable)
+            ),
             fc!("lock", &[], Some(Installable)),
             fc!("update", &[o!(&["--flake"], &[Installable])], Some(Any)),
-            fc!("check", &[o!(&["--no-build"], &[]), o!(&["--all-systems"], &[])], Some(Installable)),
+            fc!(
+                "check",
+                &[o!(&["--no-build"], &[]), o!(&["--all-systems"], &[])],
+                Some(Installable)
+            ),
             c!("init", &[o!(&["-t", "--template"], &[Installable])], None),
-            c!("new", &[o!(&["-t", "--template"], &[Installable])], Some(File)),
+            c!(
+                "new",
+                &[o!(&["-t", "--template"], &[Installable])],
+                Some(File)
+            ),
         ],
         opts: &[],
         args: None,
         flake: true,
     },
     c!("show-derivation", &[], Some(StorePath)),
-    c!("show-config", &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])], Some(Any)),
-    group!("realisation", &[fc!("info", &[EXPR, ATTR, o!(&["--json"], &[])], Some(Installable))]),
+    c!(
+        "show-config",
+        &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])],
+        Some(Any)
+    ),
+    group!(
+        "realisation",
+        &[fc!(
+            "info",
+            &[EXPR, ATTR, o!(&["--json"], &[])],
+            Some(Installable)
+        )]
+    ),
     group!(
         "hash",
         &[
             c!(
                 "path",
                 &[
-                    o!(&["--type", "--algo"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]),
-                    o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]), o!(&["--base16"], &[]), o!(&["--base32", "--nix32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
+                    o!(
+                        &["--type", "--algo"],
+                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])]
+                    ),
+                    o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]),
+                    o!(&["--base16"], &[]),
+                    o!(&["--base32", "--nix32"], &[]),
+                    o!(&["--base64"], &[]),
+                    o!(&["--sri"], &[])
+                ],
                 Some(File),
             ),
             c!(
                 "file",
-                &[o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]), o!(&["--base16"], &[]), o!(&["--base32", "--nix32"], &[]), o!(&["--base64"], &[]), o!(&["--sri"], &[])],
+                &[
+                    o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]),
+                    o!(&["--base16"], &[]),
+                    o!(&["--base32", "--nix32"], &[]),
+                    o!(&["--base64"], &[]),
+                    o!(&["--sri"], &[])
+                ],
                 Some(File),
             ),
-            c!("convert", &[o!(&["--to"], &[OneOf(&["base16", "nix32", "base64", "sri"])])], Some(Any)),
+            c!(
+                "convert",
+                &[o!(
+                    &["--to"],
+                    &[OneOf(&["base16", "nix32", "base64", "sri"])]
+                )],
+                Some(Any)
+            ),
         ],
     ),
-    group!("nar", &[c!("dump", &[], Some(File)), c!("restore", &[], Some(File))]),
+    group!(
+        "nar",
+        &[c!("dump", &[], Some(File)), c!("restore", &[], Some(File))]
+    ),
     group!(
         "store",
         &[
@@ -201,13 +300,32 @@ pub const COMMANDS: &[Cmd] = &[
                 "add",
                 &[
                     o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]),
-                    o!(&["--hash-algo"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]),
+                    o!(
+                        &["--hash-algo"],
+                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])]
+                    ),
                     o!(&["-n", "--name"], &[Any]),
                 ],
                 Some(File)
             ),
-            c!("path-info", &[o!(&["--json"], &[]), o!(&["-r", "--recursive"], &[]), o!(&["-S", "--closure-size"], &[])], Some(StorePath)),
-            c!("sign", &[o!(&["-k", "--key-file", "--key"], &[File]), o!(&["--signer"], &[Any]), o!(&["-r", "--recursive"], &[])], Some(StorePath)),
+            c!(
+                "path-info",
+                &[
+                    o!(&["--json"], &[]),
+                    o!(&["-r", "--recursive"], &[]),
+                    o!(&["-S", "--closure-size"], &[])
+                ],
+                Some(StorePath)
+            ),
+            c!(
+                "sign",
+                &[
+                    o!(&["-k", "--key-file", "--key"], &[File]),
+                    o!(&["--signer"], &[Any]),
+                    o!(&["-r", "--recursive"], &[])
+                ],
+                Some(StorePath)
+            ),
             c!("closure", &[], Some(StorePath)),
             c!("ls", &[], None),
             c!("verify", &[], None),
@@ -233,8 +351,26 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         Some(StorePath),
     ),
-    group!("cache", &[c!("serve", &[o!(&["--listen"], &[Any]), o!(&["--sign"], &[])], Some(Any))]),
-    group!("signer", &[c!("serve", &[o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["-k", "--key"], &[File])], None)]),
+    group!(
+        "cache",
+        &[c!(
+            "serve",
+            &[o!(&["--listen"], &[Any]), o!(&["--sign"], &[])],
+            Some(Any)
+        )]
+    ),
+    group!(
+        "signer",
+        &[c!(
+            "serve",
+            &[
+                o!(&["--stdio"], &[]),
+                o!(&["--socket"], &[File]),
+                o!(&["-k", "--key"], &[File])
+            ],
+            None
+        )]
+    ),
     Cmd {
         name: "sbom",
         subs: &[c!("lock", &[o!(&["-o", "--output"], &[File])], Some(File))],
@@ -254,8 +390,18 @@ pub const COMMANDS: &[Cmd] = &[
     },
     Cmd {
         name: "provenance",
-        subs: &[c!("verify", &[o!(&["--from"], &[Any]), o!(&["--public-key"], &[File])], Some(File))],
-        opts: &[EXPR, ATTR, o!(&["-o", "--output"], &[File]), o!(&["--sign"], &[]), o!(&["--to"], &[Any])],
+        subs: &[c!(
+            "verify",
+            &[o!(&["--from"], &[Any]), o!(&["--public-key"], &[File])],
+            Some(File)
+        )],
+        opts: &[
+            EXPR,
+            ATTR,
+            o!(&["-o", "--output"], &[File]),
+            o!(&["--sign"], &[]),
+            o!(&["--to"], &[Any]),
+        ],
         args: Some(Installable),
         flake: true,
     },
@@ -279,8 +425,26 @@ pub const COMMANDS: &[Cmd] = &[
     group!(
         "vuln-db",
         &[
-            c!("update", &[o!(&["-d", "--db"], &[File]), o!(&["--no-nvd"], &[]), o!(&["--nvd-years"], &[Any]), o!(&["--ecosystems"], &[Any]), o!(&["-q"], &[])], None),
-            c!("import", &[o!(&["-d", "--db"], &[File]), o!(&["--osv"], &[File]), o!(&["--nvd"], &[File])], None),
+            c!(
+                "update",
+                &[
+                    o!(&["-d", "--db"], &[File]),
+                    o!(&["--no-nvd"], &[]),
+                    o!(&["--nvd-years"], &[Any]),
+                    o!(&["--ecosystems"], &[Any]),
+                    o!(&["-q"], &[])
+                ],
+                None
+            ),
+            c!(
+                "import",
+                &[
+                    o!(&["-d", "--db"], &[File]),
+                    o!(&["--osv"], &[File]),
+                    o!(&["--nvd"], &[File])
+                ],
+                None
+            ),
         ],
     ),
     c!(
@@ -288,7 +452,10 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             o!(&["-d", "--db"], &[File]),
             o!(&["--vex"], &[File]),
-            o!(&["--fail-on"], &[OneOf(&["low", "medium", "high", "critical"])]),
+            o!(
+                &["--fail-on"],
+                &[OneOf(&["low", "medium", "high", "critical"])]
+            ),
             o!(&["--max-db-age"], &[Any]),
             o!(&["--report", "-o"], &[File]),
         ],
@@ -297,13 +464,38 @@ pub const COMMANDS: &[Cmd] = &[
     group!(
         "key",
         &[
-            c!("generate-secret", &[o!(&["--key-name"], &[Any]), o!(&["--pkcs11"], &[Any])], None),
-            c!("convert-secret-to-public", &[o!(&["--pkcs11"], &[Any])], None),
+            c!(
+                "generate-secret",
+                &[o!(&["--key-name"], &[Any]), o!(&["--pkcs11"], &[Any])],
+                None
+            ),
+            c!(
+                "convert-secret-to-public",
+                &[o!(&["--pkcs11"], &[Any])],
+                None
+            ),
             c!("convert-public-to-pem", &[], None),
         ],
     ),
-    group!("config", &[c!("show", &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])], Some(Setting))]),
-    c!("daemon", &[o!(&["--daemon"], &[]), o!(&["--stdio"], &[]), o!(&["--socket"], &[File]), o!(&["--force-trusted"], &[]), o!(&["--force-untrusted"], &[])], None),
+    group!(
+        "config",
+        &[c!(
+            "show",
+            &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])],
+            Some(Setting)
+        )]
+    ),
+    c!(
+        "daemon",
+        &[
+            o!(&["--daemon"], &[]),
+            o!(&["--stdio"], &[]),
+            o!(&["--socket"], &[File]),
+            o!(&["--force-trusted"], &[]),
+            o!(&["--force-untrusted"], &[])
+        ],
+        None
+    ),
     c!(
         "nix-env",
         &[
@@ -336,15 +528,43 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "profile",
         subs: &[
-            fc!("install", &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY], Some(Installable)),
-            fc!("add", &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY], Some(Installable)),
-            c!("remove", &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])], Some(Any)),
-            fc!("upgrade", &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])], Some(Any)),
+            fc!(
+                "install",
+                &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY],
+                Some(Installable)
+            ),
+            fc!(
+                "add",
+                &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY],
+                Some(Installable)
+            ),
+            c!(
+                "remove",
+                &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])],
+                Some(Any)
+            ),
+            fc!(
+                "upgrade",
+                &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])],
+                Some(Any)
+            ),
             c!("list", &[PROFILE, o!(&["--json"], &[])], None),
-            c!("rollback", &[PROFILE, o!(&["--to"], &[Any]), o!(&["--dry-run"], &[])], None),
+            c!(
+                "rollback",
+                &[PROFILE, o!(&["--to"], &[Any]), o!(&["--dry-run"], &[])],
+                None
+            ),
             c!("history", &[PROFILE], None),
             c!("diff-closures", &[PROFILE], None),
-            c!("wipe-history", &[PROFILE, o!(&["--older-than"], &[Any]), o!(&["--dry-run"], &[])], None),
+            c!(
+                "wipe-history",
+                &[
+                    PROFILE,
+                    o!(&["--older-than"], &[Any]),
+                    o!(&["--dry-run"], &[])
+                ],
+                None
+            ),
         ],
         opts: &[],
         args: None,
@@ -372,7 +592,9 @@ pub fn hook() -> Option<()> {
     let idx: usize = std::env::var("NIX_GET_COMPLETIONS").ok()?.parse().ok()?;
     let mut words: Vec<String> = std::env::args().skip(1).collect();
     // The index counts the program name, like `argv`.
-    let Some(i) = idx.checked_sub(1) else { return Some(()) };
+    let Some(i) = idx.checked_sub(1) else {
+        return Some(());
+    };
     words.truncate(i + 1);
     while words.len() <= i {
         words.push(String::new());
@@ -397,15 +619,25 @@ pub struct Completions {
 
 impl Completions {
     fn normal(words: Vec<String>) -> Completions {
-        Completions { kind: "normal", words }
+        Completions {
+            kind: "normal",
+            words,
+        }
     }
     fn files() -> Completions {
-        Completions { kind: "filenames", words: Vec::new() }
+        Completions {
+            kind: "filenames",
+            words: Vec::new(),
+        }
     }
 }
 
 fn matching<'a>(cands: impl IntoIterator<Item = &'a str>, prefix: &str) -> Vec<String> {
-    cands.into_iter().filter(|c| c.starts_with(prefix)).map(String::from).collect()
+    cands
+        .into_iter()
+        .filter(|c| c.starts_with(prefix))
+        .map(String::from)
+        .collect()
 }
 
 /// The setting flags: `--NAME` (and `--no-NAME`) for Booleans, `--NAME`
@@ -426,7 +658,11 @@ fn setting_flags() -> Vec<String> {
 /// The number of values a setting flag takes, if `flag` is one.
 fn setting_flag_arity(flag: &str) -> Option<usize> {
     let n = flag.strip_prefix("--")?;
-    for n in [n, n.strip_prefix("extra-").unwrap_or(""), n.strip_prefix("no-").unwrap_or("")] {
+    for n in [
+        n,
+        n.strip_prefix("extra-").unwrap_or(""),
+        n.strip_prefix("no-").unwrap_or(""),
+    ] {
         match Settings::kind(n) {
             Some(SettingKind::Bool) => return Some(0),
             Some(_) => return Some(1),
@@ -449,7 +685,9 @@ fn setting_values(name: &str, prefix: &str) -> Vec<String> {
 
 /// Completes the last of `words` (the arguments after the program name).
 pub fn complete(words: &[String]) -> Completions {
-    let Some((cur, before)) = words.split_last() else { return Completions::default() };
+    let Some((cur, before)) = words.split_last() else {
+        return Completions::default();
+    };
     let mut chain: Vec<&Cmd> = Vec::new();
     let mut it = before.iter().enumerate();
     // The option argument the current word is, as (kind, previous word).
@@ -463,7 +701,10 @@ pub fn complete(words: &[String]) -> Completions {
                 Some(opt) => {
                     let left = before.len() - i - 1;
                     if left < opt.args.len() {
-                        pending = Some((opt.args[left], before.last().map(String::as_str).unwrap_or("")));
+                        pending = Some((
+                            opt.args[left],
+                            before.last().map(String::as_str).unwrap_or(""),
+                        ));
                     }
                     opt.args.len()
                 }
@@ -489,7 +730,11 @@ pub fn complete(words: &[String]) -> Completions {
             None => COMMANDS,
             Some(c) => c.subs,
         };
-        if !subs.is_empty() && chain.last().map_or(true, |c| c.args.is_none() || subs.iter().any(|s| s.name == w)) {
+        if !subs.is_empty()
+            && chain.last().map_or(true, |c| {
+                c.args.is_none() || subs.iter().any(|s| s.name == w)
+            })
+        {
             match subs.iter().find(|s| s.name == w) {
                 Some(s) => chain.push(s),
                 // An unknown command: the line has an error in it.
@@ -508,7 +753,11 @@ pub fn complete(words: &[String]) -> Completions {
             }
         }
         if cur.starts_with("--") {
-            v.extend(setting_flags().into_iter().filter(|f| f.starts_with(cur.as_str())));
+            v.extend(
+                setting_flags()
+                    .into_iter()
+                    .filter(|f| f.starts_with(cur.as_str())),
+            );
         }
         v.sort();
         v.dedup();
@@ -544,16 +793,29 @@ fn opt_lists<'a>(chain: &[&'a Cmd]) -> Vec<&'a [Opt]> {
 }
 
 fn find_opt<'a>(chain: &[&'a Cmd], w: &str) -> Option<&'a Opt> {
-    opt_lists(chain).into_iter().flatten().find(|o| o.names.contains(&w))
+    opt_lists(chain)
+        .into_iter()
+        .flatten()
+        .find(|o| o.names.contains(&w))
 }
 
-fn complete_arg(kind: Arg, prev: &str, cur: &str, before: &[String], chain: &[&Cmd]) -> Completions {
+fn complete_arg(
+    kind: Arg,
+    prev: &str,
+    cur: &str,
+    before: &[String],
+    chain: &[&Cmd],
+) -> Completions {
     match kind {
         Any => Completions::default(),
         File => Completions::files(),
         OneOf(vals) => Completions::normal(matching(vals.iter().copied(), cur)),
         Setting => {
-            let names: Vec<&str> = if chain.last().map(|c| c.name) == Some("show") { Settings::names().collect() } else { Settings::all_names().collect() };
+            let names: Vec<&str> = if chain.last().map(|c| c.name) == Some("show") {
+                Settings::names().collect()
+            } else {
+                Settings::all_names().collect()
+            };
             Completions::normal(matching(names, cur))
         }
         SettingValue => Completions::normal(setting_values(prev, cur)),
@@ -565,7 +827,10 @@ fn complete_arg(kind: Arg, prev: &str, cur: &str, before: &[String], chain: &[&C
         Installable => {
             if let Some((r, frag)) = cur.split_once('#') {
                 let kind = chain.first().map(|c| c.name).unwrap_or("");
-                return Completions { kind: "attrs", words: flake_attrs(before, kind, r, frag).unwrap_or_default() };
+                return Completions {
+                    kind: "attrs",
+                    words: flake_attrs(before, kind, r, frag).unwrap_or_default(),
+                };
             }
             let mut out = Completions::files();
             out.words = registry_names(cur);
@@ -576,7 +841,10 @@ fn complete_arg(kind: Arg, prev: &str, cur: &str, before: &[String], chain: &[&C
 
 /// The value of the global `--store`, if any.
 fn global_store(before: &[String]) -> Option<&str> {
-    before.windows(2).find(|w| w[0] == "--store").map(|w| w[1].as_str())
+    before
+        .windows(2)
+        .find(|w| w[0] == "--store")
+        .map(|w| w[1].as_str())
 }
 
 /// Paths in the local store that start with `cur`.
@@ -590,15 +858,20 @@ fn store_paths(before: &[String], cur: &str) -> Vec<String> {
         }
         None => {
             let dir = cranix_core::StoreDir::default();
-            let real = cranix_store::build::default_root().join(dir.as_str().trim_start_matches('/'));
+            let real =
+                cranix_store::build::default_root().join(dir.as_str().trim_start_matches('/'));
             (dir.as_str().to_string(), real)
         }
     };
-    let Some(rest) = cur.strip_prefix(&format!("{logical}/")) else { return Vec::new() };
+    let Some(rest) = cur.strip_prefix(&format!("{logical}/")) else {
+        return Vec::new();
+    };
     if rest.contains('/') {
         return Vec::new();
     }
-    let Ok(rd) = std::fs::read_dir(&real) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(&real) else {
+        return Vec::new();
+    };
     let mut v: Vec<String> = rd
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
@@ -678,7 +951,12 @@ fn flake_attrs(before: &[String], cmd: &str, r: &str, frag: &str) -> Option<Vec<
     let cli = completion_cli(before)?;
     let ev = crate::flake_cmd::new_eval(&cli, false).ok()?;
     let fref = flakeref::parse(r, Some(&crate::cwd()), false, true).ok()?;
-    let flags = LockFlags { write_lock_file: false, update_lock_file: true, allow_unlocked: true, ..Default::default() };
+    let flags = LockFlags {
+        write_lock_file: false,
+        update_lock_file: true,
+        allow_unlocked: true,
+        ..Default::default()
+    };
     let locked = flake::lock_flake(&ev, &fref, &flags).ok()?;
     let (parent, prefix) = match frag.rfind('.') {
         Some(i) => (&frag[..i + 1], &frag[i + 1..]),
@@ -696,29 +974,50 @@ fn flake_attrs(before: &[String], cmd: &str, r: &str, frag: &str) -> Option<Vec<
             "develop" => v.push(format!("devShells.{sys}.")),
             _ => {}
         }
-        v.extend([format!("packages.{sys}."), format!("legacyPackages.{sys}."), String::new()]);
+        v.extend([
+            format!("packages.{sys}."),
+            format!("legacyPackages.{sys}."),
+            String::new(),
+        ]);
         v.into_iter().map(|b| format!("{b}{parent}")).collect()
     };
     let mut outputs: Option<Value> = None;
     let mut out = Vec::new();
     for root in roots {
         let path = root.trim_end_matches('.');
-        let cache = crate::eval_cache::EvalCache::open(&cli, &ev, false, &locked, "complete-attrs", path);
+        let cache =
+            crate::eval_cache::EvalCache::open(&cli, &ev, false, &locked, "complete-attrs", path);
         let names = match cache.as_ref().and_then(|c| c.get()) {
-            Some(serde_json::Value::Array(a)) => a.into_iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            Some(serde_json::Value::Array(a)) => a
+                .into_iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
             _ => {
                 if outputs.is_none() {
                     outputs = Some(flake::call_flake(&ev, &locked).ok()?);
                 }
                 let names = attr_names(&ev, outputs.as_ref().unwrap(), path).unwrap_or_default();
                 if let Some(c) = &cache {
-                    c.put(serde_json::Value::Array(names.iter().cloned().map(serde_json::Value::String).collect()));
+                    c.put(serde_json::Value::Array(
+                        names
+                            .iter()
+                            .cloned()
+                            .map(serde_json::Value::String)
+                            .collect(),
+                    ));
                 }
                 names
             }
         };
         for n in names.iter().filter(|n| n.starts_with(prefix)) {
-            let quoted = if n.chars().all(|c| c.is_ascii_alphanumeric() || "_-'".contains(c)) { n.clone() } else { format!("\"{n}\"") };
+            let quoted = if n
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-'".contains(c))
+            {
+                n.clone()
+            } else {
+                format!("\"{n}\"")
+            };
             out.push(format!("{r}#{parent}{quoted}"));
         }
     }
@@ -731,8 +1030,12 @@ fn flake_attrs(before: &[String], cmd: &str, r: &str, frag: &str) -> Option<Vec<
 fn attr_names(ev: &cranix_eval::Eval, v: &Value, path: &str) -> cranix_eval::R<Vec<String>> {
     let mut v = ev.force(v)?;
     for k in crate::flake_cmd::parse_attr_path(path) {
-        let Value::Attrs(a) = &v else { return Ok(Vec::new()) };
-        let Some(x) = a.get(&Sym::new(&k)) else { return Ok(Vec::new()) };
+        let Value::Attrs(a) = &v else {
+            return Ok(Vec::new());
+        };
+        let Some(x) = a.get(&Sym::new(&k)) else {
+            return Ok(Vec::new());
+        };
         v = ev.force(x)?;
     }
     match &v {
@@ -872,13 +1175,23 @@ mod tests {
 
     #[test]
     fn store_paths_from_store() {
-        let root = std::env::temp_dir().join(format!("cranix-completion-store-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("cranix-completion-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("store/aaaa-hello")).unwrap();
         std::fs::create_dir_all(root.join("store/bbbb-world")).unwrap();
         let real = root.join("store").canonicalize().unwrap();
-        let w = vec!["--store".into(), root.to_string_lossy().into_owned(), "store".into(), "path-info".into(), format!("{}/a", real.display())];
-        assert_eq!(complete(&w).words, [format!("{}/aaaa-hello", real.display())]);
+        let w = vec![
+            "--store".into(),
+            root.to_string_lossy().into_owned(),
+            "store".into(),
+            "path-info".into(),
+            format!("{}/a", real.display()),
+        ];
+        assert_eq!(
+            complete(&w).words,
+            [format!("{}/aaaa-hello", real.display())]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -901,12 +1214,58 @@ mod tests {
         }
         // Options handled by the parser but not spelled out in the usage.
         let unlisted = [
-            "completion", "info", "--older-than", "--regex", "--all", "--priority", "--set-flag", "--status", "--query", "--upgrade", "--uninstall", "--install", "--preserve-installed", "--remove-all", "--attr-path", "--installed", "--available", "--file", "--nix32", "--out", "man", "--base64", "--command", "--cores", "--raw", "--rebuild", "--print-build-logs", "--keep-failed", "--max-jobs", "--out-link", "--attr",
-            "--recursive", "--key-file", "--no-check-sigs", "--output", "--no-fetch-deps", "--db", "--no-nvd", "--nvd-years",
-            "--ecosystems", "--all-systems", "--legacy", "--no-build", "--flake", "--template", "--write",
+            "completion",
+            "info",
+            "--older-than",
+            "--regex",
+            "--all",
+            "--priority",
+            "--set-flag",
+            "--status",
+            "--query",
+            "--upgrade",
+            "--uninstall",
+            "--install",
+            "--preserve-installed",
+            "--remove-all",
+            "--attr-path",
+            "--installed",
+            "--available",
+            "--file",
+            "--nix32",
+            "--out",
+            "man",
+            "--base64",
+            "--command",
+            "--cores",
+            "--raw",
+            "--rebuild",
+            "--print-build-logs",
+            "--keep-failed",
+            "--max-jobs",
+            "--out-link",
+            "--attr",
+            "--recursive",
+            "--key-file",
+            "--no-check-sigs",
+            "--output",
+            "--no-fetch-deps",
+            "--db",
+            "--no-nvd",
+            "--nvd-years",
+            "--ecosystems",
+            "--all-systems",
+            "--legacy",
+            "--no-build",
+            "--flake",
+            "--template",
+            "--write",
         ];
         for n in names {
-            assert!(crate::USAGE.contains(n) || unlisted.contains(&n), "{n} is in the completion table but not in the usage");
+            assert!(
+                crate::USAGE.contains(n) || unlisted.contains(&n),
+                "{n} is in the completion table but not in the usage"
+            );
         }
     }
 }

@@ -47,7 +47,11 @@ impl Element {
         match &self.source {
             Some(s) => format!("{}#{}", s.original_url, s.attr_path),
             None => {
-                let names: BTreeSet<String> = self.store_paths.iter().map(|p| DrvName::parse(&profiles::path_name(p)).name).collect();
+                let names: BTreeSet<String> = self
+                    .store_paths
+                    .iter()
+                    .map(|p| DrvName::parse(&profiles::path_name(p)).name)
+                    .collect();
                 names.into_iter().collect::<Vec<_>>().join(", ")
             }
         }
@@ -70,7 +74,10 @@ impl Element {
     }
 
     fn versions(&self) -> BTreeSet<String> {
-        self.store_paths.iter().map(|p| DrvName::parse(&profiles::path_name(p)).version).collect()
+        self.store_paths
+            .iter()
+            .map(|p| DrvName::parse(&profiles::path_name(p)).version)
+            .collect()
     }
 }
 
@@ -93,9 +100,20 @@ impl Manifest {
     }
 
     fn parse_element(v: &J, version: u64) -> Result<Element, String> {
-        let paths = v.get("storePaths").and_then(J::as_array).ok_or("manifest element without 'storePaths'")?;
-        let (orig_key, url_key) = if version == 1 { ("originalUri", "uri") } else { ("originalUrl", "url") };
-        let source = match (v.get(orig_key).and_then(J::as_str), v.get(url_key).and_then(J::as_str), v.get("attrPath").and_then(J::as_str)) {
+        let paths = v
+            .get("storePaths")
+            .and_then(J::as_array)
+            .ok_or("manifest element without 'storePaths'")?;
+        let (orig_key, url_key) = if version == 1 {
+            ("originalUri", "uri")
+        } else {
+            ("originalUrl", "url")
+        };
+        let source = match (
+            v.get(orig_key).and_then(J::as_str),
+            v.get(url_key).and_then(J::as_str),
+            v.get("attrPath").and_then(J::as_str),
+        ) {
             (Some(o), Some(u), Some(a)) => Some(Source {
                 original_url: o.to_string(),
                 url: u.to_string(),
@@ -105,7 +123,11 @@ impl Manifest {
             _ => None,
         };
         Ok(Element {
-            store_paths: paths.iter().filter_map(J::as_str).map(String::from).collect(),
+            store_paths: paths
+                .iter()
+                .filter_map(J::as_str)
+                .map(String::from)
+                .collect(),
             active: v.get("active").and_then(J::as_bool).unwrap_or(true),
             priority: v.get("priority").and_then(J::as_i64).unwrap_or(5),
             source,
@@ -118,8 +140,10 @@ impl Manifest {
         let mut m = Manifest::default();
         let json_path = profile.join("manifest.json");
         if json_path.exists() {
-            let text = std::fs::read_to_string(&json_path).map_err(|e| format!("reading '{}': {e}", json_path.display()))?;
-            let j: J = serde_json::from_str(&text).map_err(|e| format!("parsing '{}': {e}", json_path.display()))?;
+            let text = std::fs::read_to_string(&json_path)
+                .map_err(|e| format!("reading '{}': {e}", json_path.display()))?;
+            let j: J = serde_json::from_str(&text)
+                .map_err(|e| format!("parsing '{}': {e}", json_path.display()))?;
             let version = j.get("version").and_then(J::as_u64).unwrap_or(0);
             match (version, j.get("elements")) {
                 (3, Some(J::Object(es))) => {
@@ -132,11 +156,21 @@ impl Manifest {
                         m.add(Self::parse_element(v, version)?);
                     }
                 }
-                _ => return Err(format!("profile manifest '{}' has unsupported version {version}", json_path.display())),
+                _ => {
+                    return Err(format!(
+                        "profile manifest '{}' has unsupported version {version}",
+                        json_path.display()
+                    ))
+                }
             }
         } else if profile.join("manifest.nix").exists() {
             for e in crate::nix_env_cmd::installed(ev, profile)? {
-                m.add(Element { store_paths: e.outputs.into_iter().map(|(_, p)| p).collect(), active: true, priority: 5, source: None });
+                m.add(Element {
+                    store_paths: e.outputs.into_iter().map(|(_, p)| p).collect(),
+                    active: true,
+                    priority: 5,
+                    source: None,
+                });
             }
         }
         Ok(m)
@@ -153,7 +187,10 @@ impl Manifest {
                 o.insert("outputs".into(), s.outputs.clone());
             }
             o.insert("priority".into(), J::from(e.priority));
-            o.insert("storePaths".into(), J::Array(e.store_paths.iter().cloned().map(J::String).collect()));
+            o.insert(
+                "storePaths".into(),
+                J::Array(e.store_paths.iter().cloned().map(J::String).collect()),
+            );
             if let Some(s) = &e.source {
                 o.insert("url".into(), J::String(s.url.clone()));
             }
@@ -169,19 +206,40 @@ impl Manifest {
         let mut refs = BTreeSet::new();
         let mut packages = Vec::new();
         for e in self.elements.values() {
-            refs.extend(e.store_paths.iter().filter_map(|p| store.dir.to_store_path(p)).map(|(p, _)| p));
-            packages.push((e.store_paths.iter().cloned().collect(), e.active, e.priority));
+            refs.extend(
+                e.store_paths
+                    .iter()
+                    .filter_map(|p| store.dir.to_store_path(p))
+                    .map(|(p, _)| p),
+            );
+            packages.push((
+                e.store_paths.iter().cloned().collect(),
+                e.active,
+                e.priority,
+            ));
         }
         let json = self.to_json().to_string();
         let manifest = store.add_text("manifest.json", json.as_bytes(), &refs)?;
-        profiles::build_user_env(cli, ev, profile, "profile", &packages, manifest, Some((&json, &refs)))?;
+        profiles::build_user_env(
+            cli,
+            ev,
+            profile,
+            "profile",
+            &packages,
+            manifest,
+            Some((&json, &refs)),
+        )?;
         Ok(())
     }
 }
 
 /// The store paths to install from an evaluated installable: the outputs
 /// in `meta.outputsToInstall`, else `out` or the selected output.
-fn install_paths(cli: &Cli, ev: &Eval, v: &cranix_eval::Value) -> Result<(Vec<String>, Option<i64>), String> {
+fn install_paths(
+    cli: &Cli,
+    ev: &Eval,
+    v: &cranix_eval::Value,
+) -> Result<(Vec<String>, Option<i64>), String> {
     let mut wanted = Vec::new();
     let mut priority = None;
     let r = (|| -> cranix_eval::R<()> {
@@ -195,7 +253,11 @@ fn install_paths(cli: &Cli, ev: &Eval, v: &cranix_eval::Value) -> Result<(Vec<St
             if let Some(p) = e.meta.get("priority").and_then(J::as_i64) {
                 priority = Some(p);
             }
-            let drv = e.drv_path.as_deref().and_then(|d| ev.store.dir.to_store_path(d)).map(|(p, _)| p);
+            let drv = e
+                .drv_path
+                .as_deref()
+                .and_then(|d| ev.store.dir.to_store_path(d))
+                .map(|(p, _)| p);
             for (o, p) in &e.outputs {
                 wanted.push((drv.clone(), o.clone(), p.clone()));
             }
@@ -203,7 +265,10 @@ fn install_paths(cli: &Cli, ev: &Eval, v: &cranix_eval::Value) -> Result<(Vec<St
         Ok(())
     })();
     r.map_err(|e| render_error(ev, cli, &e))?;
-    let drvs: Vec<_> = wanted.iter().filter_map(|(d, o, _)| Some((d.clone()?, o.clone()))).collect();
+    let drvs: Vec<_> = wanted
+        .iter()
+        .filter_map(|(d, o, _)| Some((d.clone()?, o.clone())))
+        .collect();
     if !drvs.is_empty() {
         flake_cmd::realise(ev, cli, &drvs)?;
     }
@@ -211,18 +276,32 @@ fn install_paths(cli: &Cli, ev: &Eval, v: &cranix_eval::Value) -> Result<(Vec<St
 }
 
 /// Evaluates `-f FILE ATTR` or `--expr E ATTR`.
-fn eval_file(cli: &Cli, ev: &Eval, file: Option<&str>, expr: Option<&str>, attr: &str) -> Result<cranix_eval::Value, String> {
+fn eval_file(
+    cli: &Cli,
+    ev: &Eval,
+    file: Option<&str>,
+    expr: Option<&str>,
+    attr: &str,
+) -> Result<cranix_eval::Value, String> {
     let r = (|| {
         let mut v = match (expr, file) {
             (Some(e), _) => ev.eval_string(e, &cwd())?,
-            (None, Some(f)) => ev.import(&if f.starts_with('/') { f.to_string() } else { format!("{}/{f}", cwd()) })?,
+            (None, Some(f)) => ev.import(&if f.starts_with('/') {
+                f.to_string()
+            } else {
+                format!("{}/{f}", cwd())
+            })?,
             (None, None) => unreachable!(),
         };
         v = crate::auto_call(ev, cli, v)?;
         for k in flake_cmd::parse_attr_path(attr) {
             v = match ev.force_attrs(&v)?.get(&cranix_eval::value::Sym::new(&k)) {
                 Some(x) => crate::auto_call(ev, cli, x.clone())?,
-                None => return cranix_eval::eval::err(format!("attribute '{k}' in selection path '{attr}' not found")),
+                None => {
+                    return cranix_eval::eval::err(format!(
+                        "attribute '{k}' in selection path '{attr}' not found"
+                    ))
+                }
             };
         }
         Ok(v)
@@ -233,13 +312,20 @@ fn eval_file(cli: &Cli, ev: &Eval, file: Option<&str>, expr: Option<&str>, attr:
 /// A store path given on the command line, following symlinks such as
 /// `./result` into the store.
 fn store_path_arg(ev: &Eval, a: &str) -> Option<String> {
-    let p = if a.starts_with('/') { PathBuf::from(a) } else { Path::new(&cwd()).join(a) };
+    let p = if a.starts_with('/') {
+        PathBuf::from(a)
+    } else {
+        Path::new(&cwd()).join(a)
+    };
     let s = p.to_string_lossy();
     if let Some((sp, _)) = ev.store.dir.to_store_path(&s) {
         return Some(ev.store.dir.print(&sp));
     }
     let target = std::fs::canonicalize(&p).ok()?;
-    ev.store.dir.to_store_path(&target.to_string_lossy()).map(|(sp, _)| ev.store.dir.print(&sp))
+    ev.store
+        .dir
+        .to_store_path(&target.to_string_lossy())
+        .map(|(sp, _)| ev.store.dir.print(&sp))
 }
 
 /// Locks and evaluates a flake installable, returning its source and
@@ -258,7 +344,12 @@ fn flake_element(cli: &Cli, ev: &Eval, flags: &FlakeFlags, spec: &str) -> Result
         store_paths: paths.into_iter().collect(),
         active: true,
         priority: priority.unwrap_or(5),
-        source: Some(Source { original_url, url, attr_path: sel.attr_path, outputs: J::Null }),
+        source: Some(Source {
+            original_url,
+            url,
+            attr_path: sel.attr_path,
+            outputs: J::Null,
+        }),
     })
 }
 
@@ -277,7 +368,9 @@ struct Common {
 }
 
 pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let Some((sub, args)) = args.split_first() else { return Err(USAGE.into()) };
+    let Some((sub, args)) = args.split_first() else {
+        return Err(USAGE.into());
+    };
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let ev = flake_cmd::new_eval(cli, flags.impure)?;
@@ -296,13 +389,19 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut val = || it.next().cloned().ok_or_else(|| format!("{a} requires an argument"));
+        let mut val = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} requires an argument"))
+        };
         match a.as_str() {
             "--profile" => c.profile = PathBuf::from(val()?),
             "--dry-run" => c.dry_run = true,
             "--all" => c.all = true,
             "--json" => c.json = true,
-            "--priority" => c.priority = Some(val()?.parse().map_err(|_| "invalid --priority value")?),
+            "--priority" => {
+                c.priority = Some(val()?.parse().map_err(|_| "invalid --priority value")?)
+            }
             "-f" | "--file" => c.file = Some(val()?),
             "--expr" => c.expr = Some(val()?),
             "--regex" => c.regex.push(val()?),
@@ -328,17 +427,33 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
                 let mut e = if c.file.is_some() || c.expr.is_some() {
                     let v = eval_file(cli, &ev, c.file.as_deref(), c.expr.as_deref(), a)?;
                     let (paths, priority) = install_paths(cli, &ev, &v)?;
-                    Element { store_paths: paths.into_iter().collect(), active: true, priority: priority.unwrap_or(5), source: None }
-                } else if let Some(p) = store_path_arg(&ev, a).filter(|_| !flake_cmd::is_installable(a) || a.starts_with('/')) {
+                    Element {
+                        store_paths: paths.into_iter().collect(),
+                        active: true,
+                        priority: priority.unwrap_or(5),
+                        source: None,
+                    }
+                } else if let Some(p) = store_path_arg(&ev, a)
+                    .filter(|_| !flake_cmd::is_installable(a) || a.starts_with('/'))
+                {
                     let paths = if p.ends_with(".drv") {
                         let sp = ev.store.dir.parse(&p)?;
                         let drv = ev.store.read_derivation(&sp)?;
-                        let outs: Vec<_> = drv.outputs.keys().map(|o| (sp.clone(), o.clone())).collect();
+                        let outs: Vec<_> = drv
+                            .outputs
+                            .keys()
+                            .map(|o| (sp.clone(), o.clone()))
+                            .collect();
                         flake_cmd::realise(&ev, cli, &outs)?
                     } else {
                         vec![p]
                     };
-                    Element { store_paths: paths.into_iter().collect(), active: true, priority: 5, source: None }
+                    Element {
+                        store_paths: paths.into_iter().collect(),
+                        active: true,
+                        priority: 5,
+                        source: None,
+                    }
                 } else {
                     flake_element(cli, &ev, &flags, a)?
                 };
@@ -357,13 +472,18 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         "remove" => {
             let mut m = Manifest::read(&ev, &profile)?;
-            let res: Vec<regex::Regex> = c.regex.iter().map(|r| regex::Regex::new(&format!("^(?:{r})$")).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+            let res: Vec<regex::Regex> = c
+                .regex
+                .iter()
+                .map(|r| regex::Regex::new(&format!("^(?:{r})$")).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?;
             let mut matched = BTreeSet::new();
             let before = m.elements.len();
             m.elements.retain(|name, e| {
                 let hit = c.all
                     || c.rest.iter().any(|a| {
-                        let hit = a == name || store_path_arg(&ev, a).is_some_and(|p| e.store_paths.contains(&p));
+                        let hit = a == name
+                            || store_path_arg(&ev, a).is_some_and(|p| e.store_paths.contains(&p));
                         if hit {
                             matched.insert(a.clone());
                         }
@@ -377,7 +497,10 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
             });
             let removed = before - m.elements.len();
             for a in c.rest.iter().filter(|a| !matched.contains(*a)) {
-                cranix_fetchers::warn(format!("'{a}' does not match any packages in '{}'", profile.display()));
+                cranix_fetchers::warn(format!(
+                    "'{a}' does not match any packages in '{}'",
+                    profile.display()
+                ));
             }
             if removed == 0 {
                 cranix_fetchers::warn("Use 'cranix profile list' to see the current profile.");
@@ -399,7 +522,9 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
                 let e = m.elements[&name].clone();
                 let Some(s) = &e.source else {
                     if c.rest.contains(&name) {
-                        cranix_fetchers::warn(format!("'{name}' was not installed from a flake and cannot be upgraded"));
+                        cranix_fetchers::warn(format!(
+                            "'{name}' was not installed from a flake and cannot be upgraded"
+                        ));
                     }
                     continue;
                 };
@@ -409,10 +534,16 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
                 if new.store_paths == e.store_paths && new_src.url == s.url {
                     continue;
                 }
-                eprintln!("upgrading '{name}' from flake '{}' to '{}'", s.url, new_src.url);
+                eprintln!(
+                    "upgrading '{name}' from flake '{}' to '{}'",
+                    s.url, new_src.url
+                );
                 let mut up = e.clone();
                 up.store_paths = new.store_paths;
-                up.source = Some(Source { url: new_src.url, ..s.clone() });
+                up.source = Some(Source {
+                    url: new_src.url,
+                    ..s.clone()
+                });
                 m.elements.insert(name, up);
                 changed = true;
             }
@@ -433,10 +564,16 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
                     println!();
                 }
                 first = false;
-                println!("Name:               {name}{}", if e.active { "" } else { " (inactive)" });
+                println!(
+                    "Name:               {name}{}",
+                    if e.active { "" } else { " (inactive)" }
+                );
                 if let Some(s) = &e.source {
                     let outs = match &s.outputs {
-                        J::Array(a) => format!("^{}", a.iter().filter_map(J::as_str).collect::<Vec<_>>().join(",")),
+                        J::Array(a) => format!(
+                            "^{}",
+                            a.iter().filter_map(J::as_str).collect::<Vec<_>>().join(",")
+                        ),
                         J::String(s) if s == "*" => "^*".into(),
                         _ => String::new(),
                     };
@@ -444,7 +581,10 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
                     println!("Original flake URL: {}", s.original_url);
                     println!("Locked flake URL:   {}", s.url);
                 }
-                println!("Store paths:        {}", e.store_paths.iter().cloned().collect::<Vec<_>>().join(" "));
+                println!(
+                    "Store paths:        {}",
+                    e.store_paths.iter().cloned().collect::<Vec<_>>().join(" ")
+                );
             }
             Ok(())
         }
@@ -457,9 +597,17 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
                     println!();
                 }
                 let date = &profiles::format_time(g.created, false)[..10];
-                let from = prev.as_ref().map_or(String::new(), |(n, _)| format!(" <- {n}"));
+                let from = prev
+                    .as_ref()
+                    .map_or(String::new(), |(n, _)| format!(" <- {n}"));
                 println!("Version {} ({date}){from}:", g.number);
-                print_diff(prev.as_ref().map(|(_, m)| m).unwrap_or(&Manifest::default()), &m, "  ");
+                print_diff(
+                    prev.as_ref()
+                        .map(|(_, m)| m)
+                        .unwrap_or(&Manifest::default()),
+                    &m,
+                    "  ",
+                );
                 prev = Some((g.number, m));
             }
             Ok(())
@@ -468,7 +616,8 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
             let mut prev: Option<(u64, String)> = None;
             let mut first = true;
             for g in profiles::generations(&profile)? {
-                let target = std::fs::read_link(&g.path).map_err(|e| format!("reading '{}': {e}", g.path.display()))?;
+                let target = std::fs::read_link(&g.path)
+                    .map_err(|e| format!("reading '{}': {e}", g.path.display()))?;
                 let target = target.to_string_lossy().into_owned();
                 if let Some((n, before)) = &prev {
                     if !first {
@@ -483,7 +632,11 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "wipe-history" => match &c.older_than {
-            Some(t) => profiles::delete_generations_older_than(&profile, profiles::parse_older_than(t)?, c.dry_run),
+            Some(t) => profiles::delete_generations_older_than(
+                &profile,
+                profiles::parse_older_than(t)?,
+                c.dry_run,
+            ),
             None => profiles::delete_old_generations(&profile, c.dry_run),
         },
         s => Err(format!("unknown profile command '{s}'\n{USAGE}")),
@@ -494,14 +647,24 @@ fn show_versions(v: &BTreeSet<String>) -> String {
     if v.is_empty() {
         return "∅".into();
     }
-    let v: BTreeSet<&str> = v.iter().map(|s| if s.is_empty() { "ε" } else { s.as_str() }).collect();
+    let v: BTreeSet<&str> = v
+        .iter()
+        .map(|s| if s.is_empty() { "ε" } else { s.as_str() })
+        .collect();
     v.into_iter().collect::<Vec<_>>().join(", ")
 }
 
 /// The closure of the store path `root` with each path's NAR size, from
 /// the local store or the daemon.
-fn closure_sizes(cli: &Cli, store: &cranix_store::Store, root: &str) -> Result<BTreeMap<StorePath, u64>, String> {
-    let (root, _) = store.dir.to_store_path(root).ok_or_else(|| format!("'{root}' is not in the Nix store"))?;
+fn closure_sizes(
+    cli: &Cli,
+    store: &cranix_store::Store,
+    root: &str,
+) -> Result<BTreeMap<StorePath, u64>, String> {
+    let (root, _) = store
+        .dir
+        .to_store_path(root)
+        .ok_or_else(|| format!("'{root}' is not in the Nix store"))?;
     let mut session = match &cli.remote {
         Some(u) => Some(crate::remote::Session::open(u)?),
         None => None,
@@ -517,7 +680,12 @@ fn closure_sizes(cli: &Cli, store: &cranix_store::Store, root: &str) -> Result<B
             None => store.query_info(&p)?,
         };
         let info = info.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?;
-        todo.extend(info.references.iter().filter(|r| !out.contains_key(*r)).cloned());
+        todo.extend(
+            info.references
+                .iter()
+                .filter(|r| !out.contains_key(*r))
+                .cloned(),
+        );
         out.insert(p, info.nar_size);
     }
     Ok(out)
@@ -528,13 +696,20 @@ type ClosureInfo = BTreeMap<String, BTreeMap<String, Vec<(StorePath, u64)>>>;
 /// A closure grouped by package name and version, as Nix groups it: an
 /// output suffix such as `-bin` or `-lib64` is stripped first.
 fn closure_info(cli: &Cli, store: &cranix_store::Store, root: &str) -> Result<ClosureInfo, String> {
-    static OUTPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new("^(.*)-([a-z]+|lib32|lib64)$").unwrap());
+    static OUTPUT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("^(.*)-([a-z]+|lib32|lib64)$").unwrap());
     let mut out = ClosureInfo::new();
     for (p, size) in closure_sizes(cli, store, root)? {
         let name = p.name();
-        let name = OUTPUT.captures(name).map_or(name, |c| c.get(1).unwrap().as_str());
+        let name = OUTPUT
+            .captures(name)
+            .map_or(name, |c| c.get(1).unwrap().as_str());
         let n = profiles::DrvName::parse(name);
-        out.entry(n.name).or_default().entry(n.version).or_default().push((p.clone(), size));
+        out.entry(n.name)
+            .or_default()
+            .entry(n.version)
+            .or_default()
+            .push((p.clone(), size));
     }
     Ok(out)
 }
@@ -542,29 +717,64 @@ fn closure_info(cli: &Cli, store: &cranix_store::Store, root: &str) -> Result<Cl
 /// Prints how the closures of `before` and `after` differ, as
 /// `nix store diff-closures` does: version changes and size changes of
 /// at least 8 KiB, per package name.
-fn print_closure_diff(cli: &Cli, store: &cranix_store::Store, before: &str, after: &str, indent: &str) -> Result<(), String> {
+fn print_closure_diff(
+    cli: &Cli,
+    store: &cranix_store::Store,
+    before: &str,
+    after: &str,
+    indent: &str,
+) -> Result<(), String> {
     use std::io::IsTerminal;
-    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
-    let (a, b) = (closure_info(cli, store, before)?, closure_info(cli, store, after)?);
+    let color = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
+    let (a, b) = (
+        closure_info(cli, store, before)?,
+        closure_info(cli, store, after)?,
+    );
     let empty = BTreeMap::new();
     let names: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-    let total = |v: &BTreeMap<String, Vec<(StorePath, u64)>>| v.values().flatten().map(|(_, s)| *s).sum::<u64>();
+    let total = |v: &BTreeMap<String, Vec<(StorePath, u64)>>| {
+        v.values().flatten().map(|(_, s)| *s).sum::<u64>()
+    };
     for n in names {
         let (va, vb) = (a.get(n).unwrap_or(&empty), b.get(n).unwrap_or(&empty));
         let delta = total(vb) as i64 - total(va) as i64;
         let show_delta = delta.abs() >= 8 * 1024;
-        let removed: BTreeSet<String> = va.keys().filter(|v| !vb.contains_key(*v)).cloned().collect();
-        let added: BTreeSet<String> = vb.keys().filter(|v| !va.contains_key(*v)).cloned().collect();
+        let removed: BTreeSet<String> = va
+            .keys()
+            .filter(|v| !vb.contains_key(*v))
+            .cloned()
+            .collect();
+        let added: BTreeSet<String> = vb
+            .keys()
+            .filter(|v| !va.contains_key(*v))
+            .cloned()
+            .collect();
         if !show_delta && removed.is_empty() && added.is_empty() {
             continue;
         }
         let mut items = Vec::new();
         if !removed.is_empty() || !added.is_empty() {
-            items.push(format!("{} \u{2192} {}", show_versions(&removed), show_versions(&added)));
+            items.push(format!(
+                "{} \u{2192} {}",
+                show_versions(&removed),
+                show_versions(&added)
+            ));
         }
         if show_delta {
             let kib = format!("{:+.1} KiB", delta as f64 / 1024.0);
-            items.push(if color { format!("{}{kib}\x1b[0m", if delta > 0 { "\x1b[31;1m" } else { "\x1b[32;1m" }) } else { kib });
+            items.push(if color {
+                format!(
+                    "{}{kib}\x1b[0m",
+                    if delta > 0 {
+                        "\x1b[31;1m"
+                    } else {
+                        "\x1b[32;1m"
+                    }
+                )
+            } else {
+                kib
+            });
         }
         println!("{indent}{n}: {}", items.join(", "));
     }
@@ -575,11 +785,23 @@ fn print_diff(prev: &Manifest, cur: &Manifest, indent: &str) {
     let names: BTreeSet<&String> = prev.elements.keys().chain(cur.elements.keys()).collect();
     let mut changes = false;
     for n in names {
-        let a = prev.elements.get(n).map(Element::versions).unwrap_or_default();
-        let b = cur.elements.get(n).map(Element::versions).unwrap_or_default();
+        let a = prev
+            .elements
+            .get(n)
+            .map(Element::versions)
+            .unwrap_or_default();
+        let b = cur
+            .elements
+            .get(n)
+            .map(Element::versions)
+            .unwrap_or_default();
         let (pa, pb) = (prev.elements.contains_key(n), cur.elements.contains_key(n));
         if pa != pb || a != b {
-            println!("{indent}{n}: {} -> {}", if pa { show_versions(&a) } else { "∅".into() }, if pb { show_versions(&b) } else { "∅".into() });
+            println!(
+                "{indent}{n}: {} -> {}",
+                if pa { show_versions(&a) } else { "∅".into() },
+                if pb { show_versions(&b) } else { "∅".into() }
+            );
             changes = true;
         }
     }

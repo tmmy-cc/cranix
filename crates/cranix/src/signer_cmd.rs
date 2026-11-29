@@ -43,8 +43,14 @@ use cranix_store::substitute::open_cache;
 const USAGE: &str = "usage: cranix signer serve (--stdio | --socket PATH) [--key KEY]...";
 const KINDS: &[&str] = &["realisation", "dsse", "cosign", "raw"];
 
-pub fn cmd_signer(settings: &Settings, default_log: PathBuf, args: &[String]) -> Result<(), String> {
-    let Some((sub, rest)) = args.split_first() else { return Err(USAGE.into()) };
+pub fn cmd_signer(
+    settings: &Settings,
+    default_log: PathBuf,
+    args: &[String],
+) -> Result<(), String> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(USAGE.into());
+    };
     if sub != "serve" {
         return Err(USAGE.into());
     }
@@ -65,14 +71,19 @@ pub fn cmd_signer(settings: &Settings, default_log: PathBuf, args: &[String]) ->
     }
     let state = Arc::new(Server::new(settings, default_log, &keys)?);
     if stdio {
-        let peer = std::env::var("SSH_CLIENT").ok().and_then(|c| c.split_whitespace().next().map(|h| format!("ssh:{h}")));
+        let peer = std::env::var("SSH_CLIENT")
+            .ok()
+            .and_then(|c| c.split_whitespace().next().map(|h| format!("ssh:{h}")));
         let peer = peer.unwrap_or_else(|| "stdio".into());
         return state.serve(io::stdin().lock(), io::stdout().lock(), &peer);
     }
     let path = socket.unwrap();
     let _ = fs::remove_file(&path);
     let listener = UnixListener::bind(&path).map_err(|e| format!("listening on '{path}': {e}"))?;
-    eprintln!("signer listening on '{path}' with keys {}", state.key_names().join(", "));
+    eprintln!(
+        "signer listening on '{path}' with keys {}",
+        state.key_names().join(", ")
+    );
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
         let state = state.clone();
@@ -96,7 +107,15 @@ fn peer_of(s: &UnixStream) -> String {
         let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: cred and len are valid for the call.
-        let r = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
+        let r = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
         if r == 0 {
             return format!("uid:{} pid:{}", cred.uid, cred.pid);
         }
@@ -113,7 +132,10 @@ fn peer_of(s: &UnixStream) -> String {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 struct Audit {
@@ -137,7 +159,11 @@ impl Server {
         let mut s = s.clone();
         // A signer does not forward to another signer.
         s.signer.clear();
-        let refs: Vec<&str> = if keys.is_empty() { s.secret_key_files.iter().map(String::as_str).collect() } else { keys.iter().map(String::as_str).collect() };
+        let refs: Vec<&str> = if keys.is_empty() {
+            s.secret_key_files.iter().map(String::as_str).collect()
+        } else {
+            keys.iter().map(String::as_str).collect()
+        };
         let signers = read_signers(refs, &s)?;
         if signers.is_empty() {
             return Err("signer serve: no keys; pass --key or set secret-key-files".into());
@@ -149,17 +175,32 @@ impl Server {
             let name = k.public_key()?.name;
             map.insert(name, k);
         }
-        let caches = s.signer_verify_from.iter().map(|u| open_cache(u, &s)).collect::<Result<Vec<_>, _>>()?;
-        let builders = s.signer_trusted_builders.iter().map(|k| PublicKey::parse(k)).collect::<Result<Vec<_>, _>>()?;
+        let caches = s
+            .signer_verify_from
+            .iter()
+            .map(|u| open_cache(u, &s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let builders = s
+            .signer_trusted_builders
+            .iter()
+            .map(|k| PublicKey::parse(k))
+            .collect::<Result<Vec<_>, _>>()?;
         if caches.is_empty() && builders.is_empty() {
             return Err("signer serve: set signer-verify-from or signer-trusted-builders, or the signer could not check any path".into());
         }
         for k in &s.signer_allow {
             if !KINDS.contains(&k.as_str()) {
-                return Err(format!("signer-allow: unknown kind '{k}' (known: {})", KINDS.join(", ")));
+                return Err(format!(
+                    "signer-allow: unknown kind '{k}' (known: {})",
+                    KINDS.join(", ")
+                ));
             }
         }
-        let log_path = if s.signer_audit_log.is_empty() { default_log } else { PathBuf::from(&s.signer_audit_log) };
+        let log_path = if s.signer_audit_log.is_empty() {
+            default_log
+        } else {
+            PathBuf::from(&s.signer_audit_log)
+        };
         if let Some(d) = log_path.parent() {
             fs::create_dir_all(d).map_err(|e| format!("creating '{}': {e}", d.display()))?;
         }
@@ -189,10 +230,15 @@ impl Server {
         if name.is_empty() {
             return match self.keys.len() {
                 1 => Ok(self.keys.values().next().unwrap()),
-                _ => Err(format!("this signer holds several keys ({}); name one with ?key=", self.key_names().join(", "))),
+                _ => Err(format!(
+                    "this signer holds several keys ({}); name one with ?key=",
+                    self.key_names().join(", ")
+                )),
             };
         }
-        self.keys.get(name).ok_or_else(|| format!("this signer has no key '{name}'"))
+        self.keys
+            .get(name)
+            .ok_or_else(|| format!("this signer has no key '{name}'"))
     }
 
     fn serve(&self, r: impl Read, w: impl Write, peer: &str) -> Result<(), String> {
@@ -215,7 +261,9 @@ impl Server {
             let reply = match op {
                 OP_PUBLIC_KEY => {
                     let key = r.read_string().map_err(io)?;
-                    self.key(&key).and_then(|k| k.public_key()).map(|p| vec![p.to_string()])
+                    self.key(&key)
+                        .and_then(|k| k.public_key())
+                        .map(|p| vec![p.to_string()])
                 }
                 OP_SIGN_PATHS => {
                     let key = r.read_string().map_err(io)?;
@@ -239,7 +287,10 @@ impl Server {
                     if n > cranix_store::signer::remote::MAX_BATCH as u64 {
                         return Err(io(bad("batch too large")));
                     }
-                    let data = (0..n).map(|_| r.read_bytes()).collect::<io::Result<Vec<_>>>().map_err(io)?;
+                    let data = (0..n)
+                        .map(|_| r.read_bytes())
+                        .collect::<io::Result<Vec<_>>>()
+                        .map_err(io)?;
                     self.sign_data(peer, &key, &kind, &data)
                 }
                 op => return Err(format!("{peer} sent unknown operation {op}")),
@@ -280,17 +331,28 @@ impl Server {
             audit.recent.pop_front();
         }
         if self.rate > 0 && (audit.recent.len() + n) as u64 > self.rate {
-            return Err(format!("rate limit of {} signatures per minute reached", self.rate));
+            return Err(format!(
+                "rate limit of {} signatures per minute reached",
+                self.rate
+            ));
         }
         audit.recent.extend(std::iter::repeat_n(t, n));
         Ok(())
     }
 
-    fn sign_paths(&self, peer: &str, key: &str, items: &[(String, String, Vec<u8>)]) -> Result<Vec<String>, String> {
+    fn sign_paths(
+        &self,
+        peer: &str,
+        key: &str,
+        items: &[(String, String, Vec<u8>)],
+    ) -> Result<Vec<String>, String> {
         let signer = self.key(key)?.clone();
         // Checking fetches NARs, which can take a while; it runs without
         // holding the log.
-        let checks: Vec<Result<String, String>> = items.iter().map(|(fp, url, prov)| self.check_path(fp, url, prov)).collect();
+        let checks: Vec<Result<String, String>> = items
+            .iter()
+            .map(|(fp, url, prov)| self.check_path(fp, url, prov))
+            .collect();
         let mut audit = self.audit.lock().unwrap();
         let entry = |fp: &str, decision: &str, reason: &str| {
             let path = fp.split(';').nth(1).unwrap_or("");
@@ -310,18 +372,31 @@ impl Server {
             return Err(format!("not signing '{path}': {e}"));
         }
         if let Err(e) = self.reserve(&mut audit, items.len()) {
-            let entries: Vec<_> = items.iter().map(|(fp, _, _)| entry(fp, "refused", &e)).collect();
+            let entries: Vec<_> = items
+                .iter()
+                .map(|(fp, _, _)| entry(fp, "refused", &e))
+                .collect();
             self.log(&mut audit, &entries)?;
             return Err(e);
         }
         let fps: Vec<&[u8]> = items.iter().map(|(fp, _, _)| fp.as_bytes()).collect();
         let sigs = signer.sign_batch(&fps)?;
-        let entries: Vec<_> = items.iter().zip(&checks).map(|((fp, _, _), c)| entry(fp, "signed", c.as_ref().unwrap())).collect();
+        let entries: Vec<_> = items
+            .iter()
+            .zip(&checks)
+            .map(|((fp, _, _), c)| entry(fp, "signed", c.as_ref().unwrap()))
+            .collect();
         self.log(&mut audit, &entries)?;
         Ok(sigs)
     }
 
-    fn sign_data(&self, peer: &str, key: &str, kind: &str, data: &[Vec<u8>]) -> Result<Vec<String>, String> {
+    fn sign_data(
+        &self,
+        peer: &str,
+        key: &str,
+        kind: &str,
+        data: &[Vec<u8>],
+    ) -> Result<Vec<String>, String> {
         let signer = self.key(key)?.clone();
         let mut audit = self.audit.lock().unwrap();
         let entry = |d: &[u8], decision: &str, reason: &str| {
@@ -329,7 +404,9 @@ impl Server {
                 "sha256": Hash::sha256(d).to_base16(), "decision": decision, "reason": reason })
         };
         let refused = if !self.allow.contains(kind) {
-            Some(format!("this signer does not sign '{kind}' messages (signer-allow)"))
+            Some(format!(
+                "this signer does not sign '{kind}' messages (signer-allow)"
+            ))
         } else {
             self.reserve(&mut audit, data.len()).err()
         };
@@ -340,7 +417,10 @@ impl Server {
         }
         let refs: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
         let sigs = signer.sign_batch(&refs)?;
-        let entries: Vec<_> = data.iter().map(|d| entry(d, "signed", "allowed kind")).collect();
+        let entries: Vec<_> = data
+            .iter()
+            .map(|d| entry(d, "signed", "allowed kind"))
+            .collect();
         self.log(&mut audit, &entries)?;
         Ok(sigs)
     }
@@ -368,15 +448,20 @@ impl Server {
     }
 
     fn check_provenance(&self, f: &Fingerprint, envelope: &[u8]) -> Result<String, String> {
-        let v: serde_json::Value = serde_json::from_slice(envelope).map_err(|e| format!("provenance is not JSON: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_slice(envelope).map_err(|e| format!("provenance is not JSON: {e}"))?;
         let ok = dsse::verify(&v, &self.builders).map_err(|e| format!("provenance: {e}"))?;
         if ok.payload_type != dsse::IN_TOTO_PAYLOAD_TYPE {
             return Err(format!("provenance has payload type '{}'", ok.payload_type));
         }
-        let st: serde_json::Value = serde_json::from_slice(&ok.payload).map_err(|e| format!("provenance statement is not JSON: {e}"))?;
+        let st: serde_json::Value = serde_json::from_slice(&ok.payload)
+            .map_err(|e| format!("provenance statement is not JSON: {e}"))?;
         let want = f.nar_hash.to_base16();
         let matches = st["subject"].as_array().is_some_and(|subs| {
-            subs.iter().any(|s| s["name"].as_str() == Some(f.path.as_str()) && s["digest"]["sha256"].as_str() == Some(want.as_str()))
+            subs.iter().any(|s| {
+                s["name"].as_str() == Some(f.path.as_str())
+                    && s["digest"]["sha256"].as_str() == Some(want.as_str())
+            })
         });
         if !matches {
             return Err("provenance is about another path or NAR".into());
@@ -384,9 +469,16 @@ impl Server {
         Ok(format!("provenance signed by {}", ok.keys.join(", ")))
     }
 
-    fn check_nar(&self, f: &Fingerprint, cache: &BinaryCache, hint: &str) -> Result<String, String> {
+    fn check_nar(
+        &self,
+        f: &Fingerprint,
+        cache: &BinaryCache,
+        hint: &str,
+    ) -> Result<String, String> {
         let dir = StoreDir::new(f.store_dir.clone());
-        let sp = dir.parse(&f.path).map_err(|e| format!("bad store path in fingerprint: {e}"))?;
+        let sp = dir
+            .parse(&f.path)
+            .map_err(|e| format!("bad store path in fingerprint: {e}"))?;
         let url = if !hint.is_empty() {
             cranix_store::registry::validate_rel(hint)?;
             if !hint.starts_with("nar/") {
@@ -406,7 +498,12 @@ impl Server {
             Some("nar") => Compression::None,
             _ => return Err(format!("cannot tell the compression of '{url}'")),
         };
-        let refs: BTreeSet<StorePath> = f.refs.iter().map(|r| dir.parse(r)).collect::<Result<_, _>>().map_err(|e| format!("bad reference in fingerprint: {e}"))?;
+        let refs: BTreeSet<StorePath> = f
+            .refs
+            .iter()
+            .map(|r| dir.parse(r))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("bad reference in fingerprint: {e}"))?;
         let err = |e: io::Error| format!("reading '{url}' from '{}': {e}", cache.shown());
         let mut dec = compression.decoder(cache.open_file(&url)?).map_err(err)?;
         let mut sink = HashSink::new(HashAlgo::Sha256);
@@ -422,11 +519,17 @@ impl Server {
         }
         let (hash, size) = sink.finish();
         if hash != f.nar_hash || size != f.nar_size {
-            return Err(format!("the NAR in '{}' does not match the fingerprint", cache.shown()));
+            return Err(format!(
+                "the NAR in '{}' does not match the fingerprint",
+                cache.shown()
+            ));
         }
         let found = scanner.finish();
         if let Some(missing) = refs.difference(&found).next() {
-            return Err(format!("the NAR does not refer to '{}', which the fingerprint claims", dir.print(missing)));
+            return Err(format!(
+                "the NAR does not refer to '{}', which the fingerprint claims",
+                dir.print(missing)
+            ));
         }
         Ok(format!("NAR hashed from '{}'", cache.shown()))
     }
@@ -444,7 +547,9 @@ struct Fingerprint {
 impl Fingerprint {
     fn parse(fp: &str) -> Result<Fingerprint, String> {
         let parts: Vec<&str> = fp.splitn(5, ';').collect();
-        let [version, path, hash, size, refs] = parts[..] else { return Err("malformed fingerprint".into()) };
+        let [version, path, hash, size, refs] = parts[..] else {
+            return Err("malformed fingerprint".into());
+        };
         if version != "1" {
             return Err(format!("fingerprint version '{version}' is not 1"));
         }
@@ -452,10 +557,26 @@ impl Fingerprint {
         if nar_hash.algo != HashAlgo::Sha256 {
             return Err("fingerprint NAR hash is not SHA-256".into());
         }
-        let nar_size = size.parse().map_err(|_| "malformed NAR size in fingerprint".to_string())?;
-        let store_dir = Path::new(path).parent().and_then(Path::to_str).ok_or("malformed path in fingerprint")?.to_string();
-        let refs = refs.split(',').filter(|r| !r.is_empty()).map(str::to_string).collect();
-        Ok(Fingerprint { store_dir, path: path.to_string(), nar_hash, nar_size, refs })
+        let nar_size = size
+            .parse()
+            .map_err(|_| "malformed NAR size in fingerprint".to_string())?;
+        let store_dir = Path::new(path)
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or("malformed path in fingerprint")?
+            .to_string();
+        let refs = refs
+            .split(',')
+            .filter(|r| !r.is_empty())
+            .map(str::to_string)
+            .collect();
+        Ok(Fingerprint {
+            store_dir,
+            path: path.to_string(),
+            nar_hash,
+            nar_size,
+            refs,
+        })
     }
 }
 
@@ -463,14 +584,18 @@ impl Fingerprint {
 /// limit holds across the processes that `--stdio` starts.
 fn recent_signatures(log: &Path) -> VecDeque<u64> {
     let mut out = VecDeque::new();
-    let Ok(f) = fs::File::open(log) else { return out };
+    let Ok(f) = fs::File::open(log) else {
+        return out;
+    };
     let t = now();
     // Only the tail matters; a long log is read from its last megabyte.
     let mut f = f;
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let _ = io::Seek::seek(&mut f, io::SeekFrom::Start(len.saturating_sub(1 << 20)));
     for line in BufReader::new(f).lines().map_while(Result::ok) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
         if v["decision"] == "signed" {
             if let Some(s) = v["time"].as_u64().filter(|&s| s + 60 > t) {
                 out.push_back(s);
@@ -494,7 +619,10 @@ mod tests {
         .unwrap();
         assert_eq!(f.store_dir, "/nix/store");
         assert_eq!(f.nar_size, 121208);
-        assert_eq!(f.refs, ["/nix/store/dka6i6yj8sgws93wc6m0lmqzhk21kq87-libiconv-107"]);
+        assert_eq!(
+            f.refs,
+            ["/nix/store/dka6i6yj8sgws93wc6m0lmqzhk21kq87-libiconv-107"]
+        );
         assert!(Fingerprint::parse("2;a;b;c;d").is_err());
         assert!(Fingerprint::parse("1;/nix/store/x;sha1:abc;1;").is_err());
     }

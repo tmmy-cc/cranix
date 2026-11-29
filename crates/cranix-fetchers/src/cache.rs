@@ -17,7 +17,11 @@ fn cache_dir(store: &Store) -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache")));
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache"))
+        });
     match base {
         Some(b) => b.join("cranix").join("fetcher-cache-v1"),
         None => store.state_dir().join("fetcher-cache"),
@@ -55,7 +59,9 @@ pub fn lookup(store: &Store, domain: &str, key: &Attrs) -> Option<(Attrs, bool)>
 }
 
 pub fn lookup_fresh(store: &Store, domain: &str, key: &Attrs) -> Option<Attrs> {
-    lookup(store, domain, key).filter(|(_, expired)| !expired).map(|(v, _)| v)
+    lookup(store, domain, key)
+        .filter(|(_, expired)| !expired)
+        .map(|(v, _)| v)
 }
 
 fn with_store(store: &Store, key: &Attrs) -> Attrs {

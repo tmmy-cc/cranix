@@ -74,9 +74,15 @@ pub fn nar_hash(store: &Store, p: &StorePath) -> Result<Hash> {
             }
         }
     }
-    let real = host_path(store, p).ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
+    let real =
+        host_path(store, p).ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
     let (h, _) = Store::nar_hash(&real)?;
-    crate::cache::upsert(store, "hostNarHash", &key, &[("narHash".to_string(), crate::Attr::Str(h.to_sri()))].into());
+    crate::cache::upsert(
+        store,
+        "hostNarHash",
+        &key,
+        &[("narHash".to_string(), crate::Attr::Str(h.to_sri()))].into(),
+    );
     Ok(h)
 }
 
@@ -93,14 +99,23 @@ pub fn add_to_store(store: &Store, src: &Path, name: &str) -> Result<(StorePath,
 
 /// Like `add_to_store`, keeping only entries accepted by `keep`, which
 /// receives paths relative to `src`.
-pub fn add_filtered(store: &Store, src: &Path, name: &str, keep: &dyn Fn(&str) -> bool) -> Result<(StorePath, Hash)> {
+pub fn add_filtered(
+    store: &Store,
+    src: &Path,
+    name: &str,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<(StorePath, Hash)> {
     let prefix = src.to_string_lossy().len() + 1;
-    let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> { Ok(keep(&p.to_string_lossy()[prefix..])) };
+    let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> {
+        Ok(keep(&p.to_string_lossy()[prefix..]))
+    };
     let (p, h, _) = store.compute_path(src, name, Some(&mut f))?;
     if is_available(store, &p) {
         return Ok((p, h));
     }
-    let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> { Ok(keep(&p.to_string_lossy()[prefix..])) };
+    let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> {
+        Ok(keep(&p.to_string_lossy()[prefix..]))
+    };
     let p2 = store.add_path(src, name, FileIngestion::Recursive, Some(&mut f))?;
     Ok((p2, h))
 }
@@ -108,7 +123,9 @@ pub fn add_filtered(store: &Store, src: &Path, name: &str, keep: &dyn Fn(&str) -
 /// The newest modification time of any entry below `p`, including `p`.
 pub fn max_mtime(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    let Ok(md) = fs::symlink_metadata(p) else { return 0 };
+    let Ok(md) = fs::symlink_metadata(p) else {
+        return 0;
+    };
     let mut t = md.mtime().max(0) as u64;
     if md.is_dir() {
         if let Ok(rd) = fs::read_dir(p) {
@@ -122,5 +139,11 @@ pub fn max_mtime(p: &Path) -> u64 {
 
 /// The path a fixed-output recursive (`narHash`-locked) object gets.
 pub fn fixed_path(store: &Store, name: &str, nar_hash: &Hash) -> Result<StorePath> {
-    store.dir.make_fixed_output_path(FileIngestion::Recursive, nar_hash, name, &Default::default(), false)
+    store.dir.make_fixed_output_path(
+        FileIngestion::Recursive,
+        nar_hash,
+        name,
+        &Default::default(),
+        false,
+    )
 }

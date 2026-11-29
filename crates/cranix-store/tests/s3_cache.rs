@@ -26,7 +26,10 @@ fn scratch(name: &str) -> PathBuf {
 
 fn remove(d: &Path) {
     if d.exists() {
-        let _ = std::process::Command::new("chmod").args(["-R", "u+w"]).arg(d).status();
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(d)
+            .status();
         let _ = std::fs::remove_dir_all(d);
     }
 }
@@ -47,7 +50,11 @@ fn setup_env() {
 }
 
 fn open(url: &str) -> BinaryCache {
-    BinaryCache::open(url).unwrap().with_http(HttpClient::new().attempts(2).retry_delay(Duration::from_millis(10)))
+    BinaryCache::open(url).unwrap().with_http(
+        HttpClient::new()
+            .attempts(2)
+            .retry_delay(Duration::from_millis(10)),
+    )
 }
 
 #[test]
@@ -55,39 +62,93 @@ fn s3_round_trip() {
     setup_env();
     let root = scratch("round-trip");
     let server = S3Server::start("cache");
-    let url = format!("s3://cache?endpoint={}&scheme=http&region=us-east-1", server.addr);
+    let url = format!(
+        "s3://cache?endpoint={}&scheme=http&region=us-east-1",
+        server.addr
+    );
     let key = SecretKey::from_seed("test-1", &[5; 32]);
     let src = Store::open_chroot(&root.join("src")).unwrap();
     let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
-    let b = src.add_text("hello-2.12", src.dir.print(&a).as_bytes(), &[a.clone()].into()).unwrap();
+    let b = src
+        .add_text(
+            "hello-2.12",
+            src.dir.print(&a).as_bytes(),
+            &[a.clone()].into(),
+        )
+        .unwrap();
 
     let cache = open(&url);
     cache.init_for_writing(&src.dir).unwrap();
     for p in [&a, &b] {
-        let info = PathInfo { ca: None, ..src.query_info(p).unwrap().unwrap() };
-        cache.add_path(&src.dir, &src.real_path(p), &info, &[], &[key.clone().signer()]).unwrap();
+        let info = PathInfo {
+            ca: None,
+            ..src.query_info(p).unwrap().unwrap()
+        };
+        cache
+            .add_path(
+                &src.dir,
+                &src.real_path(p),
+                &info,
+                &[],
+                &[key.clone().signer()],
+            )
+            .unwrap();
     }
-    assert!(cache.file_exists(&format!("{}.narinfo", b.hash_part())).unwrap());
-    assert!(!cache.file_exists("00000000000000000000000000000000.narinfo").unwrap());
+    assert!(cache
+        .file_exists(&format!("{}.narinfo", b.hash_part()))
+        .unwrap());
+    assert!(!cache
+        .file_exists("00000000000000000000000000000000.narinfo")
+        .unwrap());
     let info = String::from_utf8(cache.get_file("nix-cache-info").unwrap().unwrap()).unwrap();
     assert!(info.contains("StoreDir: /nix/store"), "{info}");
 
     let id = DrvOutput::parse(&format!("sha256:{}!out", "ab".repeat(32))).unwrap();
-    let r = Realisation { id: id.clone(), out_path: b.clone(), signatures: BTreeSet::new(), dependent_realisations: BTreeMap::new() };
+    let r = Realisation {
+        id: id.clone(),
+        out_path: b.clone(),
+        signatures: BTreeSet::new(),
+        dependent_realisations: BTreeMap::new(),
+    };
     cache.add_realisation(&r, &[key.clone().signer()]).unwrap();
     assert_eq!(cache.query_realisation(&id).unwrap().unwrap().out_path, b);
 
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
-    dst.set_substituters(Substituters::new(vec![open(&url)], vec![key.to_public()], true, 4));
-    assert!(dst.substitute_paths(std::slice::from_ref(&b)).unwrap().is_empty());
+    dst.set_substituters(Substituters::new(
+        vec![open(&url)],
+        vec![key.to_public()],
+        true,
+        4,
+    ));
+    assert!(dst
+        .substitute_paths(std::slice::from_ref(&b))
+        .unwrap()
+        .is_empty());
     assert!(dst.is_valid(&a) && dst.verify(&b).unwrap());
 
     let st = server.state.lock().unwrap();
     let keys: Vec<&String> = st.objects.keys().collect();
-    assert!(st.objects.contains_key(&format!("{}.narinfo", b.hash_part())), "{keys:?}");
-    assert!(keys.iter().any(|k| k.starts_with("nar/") && k.ends_with(".nar.xz")), "{keys:?}");
-    assert!(st.objects.contains_key(&format!("realisations/{id}.doi")), "{keys:?}");
-    assert!(st.log.iter().all(|l| !l.ends_with(" 403") || l.contains(".narinfo") || l.contains("nix-cache-info")), "{:?}", st.log);
+    assert!(
+        st.objects
+            .contains_key(&format!("{}.narinfo", b.hash_part())),
+        "{keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|k| k.starts_with("nar/") && k.ends_with(".nar.xz")),
+        "{keys:?}"
+    );
+    assert!(
+        st.objects.contains_key(&format!("realisations/{id}.doi")),
+        "{keys:?}"
+    );
+    assert!(
+        st.log.iter().all(|l| !l.ends_with(" 403")
+            || l.contains(".narinfo")
+            || l.contains("nix-cache-info")),
+        "{:?}",
+        st.log
+    );
     drop(st);
 
     // A profile picks other credentials; S3's refusal reads as missing,
@@ -95,9 +156,18 @@ fn s3_round_trip() {
     let wrong = open(&format!("{url}&profile=wrong"));
     assert!(wrong.get_file("nix-cache-info").unwrap().is_none());
     let err = wrong.put_bytes("log/x", b"x", "text/plain").unwrap_err();
-    assert!(err.contains("403") && err.contains("SignatureDoesNotMatch"), "{err}");
-    assert!(!err.contains(SECRET_KEY) && !err.contains("not-the-secret-key"), "{err}");
-    assert!(open(&format!("{url}&profile=good")).get_file("nix-cache-info").unwrap().is_some());
+    assert!(
+        err.contains("403") && err.contains("SignatureDoesNotMatch"),
+        "{err}"
+    );
+    assert!(
+        !err.contains(SECRET_KEY) && !err.contains("not-the-secret-key"),
+        "{err}"
+    );
+    assert!(open(&format!("{url}&profile=good"))
+        .get_file("nix-cache-info")
+        .unwrap()
+        .is_some());
     remove(&root);
 }
 
@@ -120,20 +190,36 @@ fn s3_multipart_upload() {
     let p = src.add_text("big", &data, &BTreeSet::new()).unwrap();
     let cache = open(&url);
     cache.init_for_writing(&src.dir).unwrap();
-    let info = PathInfo { ca: None, ..src.query_info(&p).unwrap().unwrap() };
-    let ni = cache.add_path(&src.dir, &src.real_path(&p), &info, &[], &[]).unwrap();
+    let info = PathInfo {
+        ca: None,
+        ..src.query_info(&p).unwrap().unwrap()
+    };
+    let ni = cache
+        .add_path(&src.dir, &src.real_path(&p), &info, &[], &[])
+        .unwrap();
 
     let log = server.log();
     let parts: Vec<&String> = log.iter().filter(|l| l.contains("partNumber=")).collect();
     assert_eq!(parts.len(), 3, "{log:?}");
-    assert!(log.iter().any(|l| l.starts_with("POST /big/prefix/nar/") && l.contains("?uploads ")), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("POST /big/prefix/nar/") && l.contains("?uploads ")),
+        "{log:?}"
+    );
     let st = server.state.lock().unwrap();
-    assert!(st.objects.contains_key(&format!("prefix/{}", ni.url)), "{:?}", st.objects.keys());
+    assert!(
+        st.objects.contains_key(&format!("prefix/{}", ni.url)),
+        "{:?}",
+        st.objects.keys()
+    );
     drop(st);
 
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
     dst.set_substituters(Substituters::new(vec![open(&url)], Vec::new(), false, 4));
-    assert!(dst.substitute_paths(std::slice::from_ref(&p)).unwrap().is_empty());
+    assert!(dst
+        .substitute_paths(std::slice::from_ref(&p))
+        .unwrap()
+        .is_empty());
     assert_eq!(std::fs::read(dst.real_path(&p)).unwrap(), data);
     remove(&root);
 }

@@ -20,7 +20,13 @@ struct Writer<'a> {
 /// The XML document for `v`, forcing it deeply, and the union of the
 /// contexts of all strings in it.
 pub fn to_xml(ev: &Eval, v: &Value) -> R<(String, Context)> {
-    let mut w = Writer { ev, out: String::new(), depth: 0, ctx: Context::new(), drvs_seen: HashSet::new() };
+    let mut w = Writer {
+        ev,
+        out: String::new(),
+        depth: 0,
+        ctx: Context::new(),
+        drvs_seen: HashSet::new(),
+    };
     w.out.push_str("<?xml version='1.0' encoding='utf-8'?>\n");
     w.open("expr", &[]);
     w.value(v)?;
@@ -130,7 +136,8 @@ impl Writer<'_> {
                             attrs.push(("name", n.as_str()));
                         }
                         self.open("attrspat", &attrs);
-                        let mut names: Vec<&str> = f.entries.iter().map(|(n, _)| n.as_str()).collect();
+                        let mut names: Vec<&str> =
+                            f.entries.iter().map(|(n, _)| n.as_str()).collect();
                         names.sort_unstable();
                         for n in names {
                             self.empty("attr", &[("name", n)]);

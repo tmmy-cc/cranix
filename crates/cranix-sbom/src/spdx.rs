@@ -28,11 +28,25 @@ pub fn rfc3339(secs: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn license_ref(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '-' }).collect();
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     format!("LicenseRef-{s}")
 }
 
@@ -44,7 +58,12 @@ fn package(c: &Component, extracted: &mut BTreeMap<String, String>) -> Value {
         m.insert("versionInfo".into(), c.version.clone().into());
     }
     let src = c.sources.iter().find(|s| s.url.is_some());
-    m.insert("downloadLocation".into(), src.and_then(|s| s.url.clone()).unwrap_or_else(|| "NOASSERTION".into()).into());
+    m.insert(
+        "downloadLocation".into(),
+        src.and_then(|s| s.url.clone())
+            .unwrap_or_else(|| "NOASSERTION".into())
+            .into(),
+    );
     m.insert("filesAnalyzed".into(), false.into());
     let lic = if c.meta.licenses.is_empty() {
         "NOASSERTION".to_string()
@@ -76,7 +95,10 @@ fn package(c: &Component, extracted: &mut BTreeMap<String, String>) -> Value {
     if let Some((alg, hex)) = src.and_then(|s| s.hash.as_ref()) {
         let alg = alg.replace('-', "");
         if matches!(alg.as_str(), "SHA256" | "SHA512" | "SHA1" | "MD5") {
-            m.insert("checksums".into(), json!([{ "algorithm": alg, "checksumValue": hex }]));
+            m.insert(
+                "checksums".into(),
+                json!([{ "algorithm": alg, "checksumValue": hex }]),
+            );
         }
     }
     let mut refs: Vec<Value> = c.purls.iter().map(|p| json!({ "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": p })).collect();
@@ -87,7 +109,11 @@ fn package(c: &Component, extracted: &mut BTreeMap<String, String>) -> Value {
         m.insert("externalRefs".into(), refs.into());
     }
     let mut notes: Vec<String> = c.paths.iter().map(|p| format!("store path: {p}")).collect();
-    notes.extend(c.unlisted.iter().map(|u| format!("binary without a list of its linked code: {u}")));
+    notes.extend(
+        c.unlisted
+            .iter()
+            .map(|u| format!("binary without a list of its linked code: {u}")),
+    );
     if !notes.is_empty() {
         m.insert("comment".into(), notes.join("\n").into());
     }
@@ -114,8 +140,14 @@ fn embedded_package(parent: &Component, e: &crate::binaries::Embedded) -> (Strin
 pub fn document(sbom: &Sbom, epoch: i64) -> Value {
     let mut extracted = BTreeMap::new();
     let mut packages = vec![package(&sbom.root, &mut extracted)];
-    let mut rels = vec![json!({ "spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": spdx_id(&sbom.root.key) })];
-    let mut all: Vec<&Component> = sbom.components.values().filter(|c| c.key != sbom.root.key).collect();
+    let mut rels = vec![
+        json!({ "spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": spdx_id(&sbom.root.key) }),
+    ];
+    let mut all: Vec<&Component> = sbom
+        .components
+        .values()
+        .filter(|c| c.key != sbom.root.key)
+        .collect();
     all.extend(sbom.merged.iter());
     for c in &all {
         packages.push(package(c, &mut extracted));
@@ -152,11 +184,21 @@ pub fn document(sbom: &Sbom, epoch: i64) -> Value {
         "relationships": rels,
     });
     if !extracted.is_empty() {
-        let infos: Vec<Value> = extracted.iter().map(|(id, n)| json!({ "licenseId": id, "name": n, "extractedText": n })).collect();
-        doc.as_object_mut().unwrap().insert("hasExtractedLicensingInfos".into(), infos.into());
+        let infos: Vec<Value> = extracted
+            .iter()
+            .map(|(id, n)| json!({ "licenseId": id, "name": n, "extractedText": n }))
+            .collect();
+        doc.as_object_mut()
+            .unwrap()
+            .insert("hasExtractedLicensingInfos".into(), infos.into());
     }
-    let ns = format!("https://cranix.cc/spdx/{}", content_uuid(doc.to_string().as_bytes()));
-    doc.as_object_mut().unwrap().insert("documentNamespace".into(), ns.into());
+    let ns = format!(
+        "https://cranix.cc/spdx/{}",
+        content_uuid(doc.to_string().as_bytes())
+    );
+    doc.as_object_mut()
+        .unwrap()
+        .insert("documentNamespace".into(), ns.into());
     doc
 }
 

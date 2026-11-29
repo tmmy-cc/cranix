@@ -41,7 +41,12 @@ pub mod cmd {
 }
 
 /// `ValidPathInfo` without its path, in the serve protocol's layout.
-pub fn write_info(w: &mut (impl Write + ?Sized), sd: &StoreDir, info: &PathInfo, version: u64) -> io::Result<()> {
+pub fn write_info(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    info: &PathInfo,
+    version: u64,
+) -> io::Result<()> {
     proto::write_opt_path(w, sd, info.deriver.as_ref())?;
     proto::write_paths(w, sd, &info.references)?;
     w.write_u64(info.nar_size)?; // download size
@@ -54,12 +59,24 @@ pub fn write_info(w: &mut (impl Write + ?Sized), sd: &StoreDir, info: &PathInfo,
     Ok(())
 }
 
-pub fn read_info(r: &mut (impl Read + ?Sized), sd: &StoreDir, path: StorePath, version: u64) -> io::Result<PathInfo> {
+pub fn read_info(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+    path: StorePath,
+    version: u64,
+) -> io::Result<PathInfo> {
     let deriver = proto::read_opt_path(r, sd)?;
     let references = proto::read_paths(r, sd)?;
     let _download_size = r.read_u64()?;
     let nar_size = r.read_u64()?;
-    let mut info = PathInfo { path, nar_hash: Hash::sha256(b""), nar_size, references, deriver, ca: None };
+    let mut info = PathInfo {
+        path,
+        nar_hash: Hash::sha256(b""),
+        nar_size,
+        references,
+        deriver,
+        ca: None,
+    };
     if minor(version) >= 4 {
         info.nar_hash = Hash::parse(&r.read_string()?, Some(HashAlgo::Sha256)).map_err(bad)?;
         let ca = r.read_string()?;
@@ -69,7 +86,11 @@ pub fn read_info(r: &mut (impl Read + ?Sized), sd: &StoreDir, path: StorePath, v
     Ok(info)
 }
 
-pub fn write_build_result(w: &mut (impl Write + ?Sized), res: &BuildResult, version: u64) -> io::Result<()> {
+pub fn write_build_result(
+    w: &mut (impl Write + ?Sized),
+    res: &BuildResult,
+    version: u64,
+) -> io::Result<()> {
     w.write_u64(res.status as u64)?;
     w.write_str(&res.error_msg)?;
     if minor(version) >= 3 {
@@ -102,7 +123,10 @@ pub fn read_build_result(r: &mut (impl Read + ?Sized), version: u64) -> io::Resu
         for _ in 0..n {
             let id = r.read_string()?;
             let real = Realisation::from_json(&r.read_string()?)?;
-            let name = id.rsplit_once('!').map(|(_, o)| o.to_string()).ok_or_else(|| bad("invalid output id"))?;
+            let name = id
+                .rsplit_once('!')
+                .map(|(_, o)| o.to_string())
+                .ok_or_else(|| bad("invalid output id"))?;
             res.built_outputs.insert(name, real);
         }
     }
@@ -110,7 +134,11 @@ pub fn read_build_result(r: &mut (impl Read + ?Sized), version: u64) -> io::Resu
 }
 
 /// Build settings sent after `BuildPaths` and `BuildDerivation`.
-fn write_build_options(w: &mut (impl Write + ?Sized), version: u64, keep_failed: bool) -> io::Result<()> {
+fn write_build_options(
+    w: &mut (impl Write + ?Sized),
+    version: u64,
+    keep_failed: bool,
+) -> io::Result<()> {
     w.write_u64(0)?; // maxSilentTime
     w.write_u64(0)?; // buildTimeout
     if minor(version) >= 2 {
@@ -135,7 +163,9 @@ fn read_build_options(r: &mut (impl Read + ?Sized), version: u64) -> io::Result<
     }
     if minor(version) >= 3 {
         if r.read_u64()? != 0 {
-            return Err(bad("client requested repeating builds, which are not supported"));
+            return Err(bad(
+                "client requested repeating builds, which are not supported",
+            ));
         }
         r.read_u64()?;
     }
@@ -160,7 +190,10 @@ impl Drop for ServeConnection {
     fn drop(&mut self) {
         let _ = self.w.flush();
         if let Some(mut c) = self.child.take() {
-            drop(std::mem::replace(&mut self.w, BufWriter::new(Box::new(io::sink()))));
+            drop(std::mem::replace(
+                &mut self.w,
+                BufWriter::new(Box::new(io::sink())),
+            ));
             let _ = c.wait();
         }
     }
@@ -171,7 +204,13 @@ impl ServeConnection {
         let UriKind::Ssh { host, port } = &uri.kind else {
             return Err(format!("'{uri}' is not an ssh:// store"));
         };
-        let mut c = ssh_command(host, *port, &uri.params, "nix-store", &["--serve", "--write"])?;
+        let mut c = ssh_command(
+            host,
+            *port,
+            &uri.params,
+            "nix-store",
+            &["--serve", "--write"],
+        )?;
         let mut child = c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -181,7 +220,13 @@ impl ServeConnection {
         let r = child.stdout.take().unwrap();
         let w = child.stdin.take().unwrap();
         let err = child.stderr.take().unwrap();
-        let mut conn = ServeConnection::from_streams(Box::new(r), Box::new(w), uri.store_dir(), Some(Box::new(err)), uri.to_string());
+        let mut conn = ServeConnection::from_streams(
+            Box::new(r),
+            Box::new(w),
+            uri.store_dir(),
+            Some(Box::new(err)),
+            uri.to_string(),
+        );
         conn.child = Some(child);
         conn.handshake()?;
         Ok(conn)
@@ -254,7 +299,9 @@ impl ServeConnection {
             self.w.write_u64(SERVE_PROTOCOL_VERSION)?;
             self.w.flush()?;
             if self.r.read_u64()? != SERVE_MAGIC_2 {
-                return Err(bad("protocol mismatch: the peer is not 'nix-store --serve'"));
+                return Err(bad(
+                    "protocol mismatch: the peer is not 'nix-store --serve'",
+                ));
             }
             let v = self.r.read_u64()?;
             if v >> 8 != 2 {
@@ -266,7 +313,15 @@ impl ServeConnection {
         r.map_err(|e| self.err(e))
     }
 
-    fn call<T>(&mut self, f: impl FnOnce(&mut BufWriter<Box<dyn Write + Send>>, &mut BufReader<Box<dyn Read + Send>>, &StoreDir, u64) -> io::Result<T>) -> Result<T> {
+    fn call<T>(
+        &mut self,
+        f: impl FnOnce(
+            &mut BufWriter<Box<dyn Write + Send>>,
+            &mut BufReader<Box<dyn Read + Send>>,
+            &StoreDir,
+            u64,
+        ) -> io::Result<T>,
+    ) -> Result<T> {
         let sd = self.sd.clone();
         let v = self.version;
         let r = f(&mut self.w, &mut self.r, &sd, v);
@@ -301,9 +356,17 @@ impl ServeConnection {
         })
     }
 
-    pub fn add_paths(&mut self, infos: &[PathInfo], nar_of: &crate::remote_store::NarOf<'_>) -> Result<()> {
+    pub fn add_paths(
+        &mut self,
+        infos: &[PathInfo],
+        nar_of: &crate::remote_store::NarOf<'_>,
+    ) -> Result<()> {
         if minor(self.version) < 5 {
-            return Err(format!("'{}' speaks serve protocol 2.{}, which cannot receive paths", self.what, minor(self.version)));
+            return Err(format!(
+                "'{}' speaks serve protocol 2.{}, which cannot receive paths",
+                self.what,
+                minor(self.version)
+            ));
         }
         for info in infos {
             self.call(|w, r, sd, _| {
@@ -334,7 +397,11 @@ impl ServeConnection {
         })
     }
 
-    pub fn build_derivation(&mut self, drv_path: &StorePath, drv: &Derivation) -> Result<BuildResult> {
+    pub fn build_derivation(
+        &mut self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+    ) -> Result<BuildResult> {
         let keep = self.keep_failed;
         self.call(|w, r, sd, v| {
             w.write_u64(cmd::BUILD_DERIVATION)?;
@@ -347,7 +414,10 @@ impl ServeConnection {
     }
 
     /// Builds `targets`; the protocol reports one status for all of them.
-    pub fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
+    pub fn build_paths(
+        &mut self,
+        targets: &[DerivedPath],
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let keep = self.keep_failed;
         let res = self.call(|w, r, sd, v| {
             w.write_u64(cmd::BUILD_PATHS)?;
@@ -367,13 +437,20 @@ impl ServeConnection {
                 Ok(BuildResult::new(BuildStatus::Built))
             } else {
                 // The reply carries an exit status rather than a BuildStatus.
-                Ok(BuildResult { status: BuildStatus::PermanentFailure, ..BuildResult::failure(r.read_string()?) })
+                Ok(BuildResult {
+                    status: BuildStatus::PermanentFailure,
+                    ..BuildResult::failure(r.read_string()?)
+                })
             }
         })?;
         Ok(targets.iter().map(|t| (t.clone(), res.clone())).collect())
     }
 
-    pub fn query_closure(&mut self, ps: &BTreeSet<StorePath>, include_outputs: bool) -> Result<BTreeSet<StorePath>> {
+    pub fn query_closure(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+        include_outputs: bool,
+    ) -> Result<BTreeSet<StorePath>> {
         self.call(|w, r, sd, _| {
             w.write_u64(cmd::QUERY_CLOSURE)?;
             w.write_bool(include_outputs)?;
@@ -387,7 +464,13 @@ impl ServeConnection {
 /// Serves `nix-store --serve` for one client on `r`/`w`. Without `write`,
 /// only queries and NAR downloads are allowed. Build output goes to this
 /// process's stderr, which ssh passes back to the client.
-pub fn serve(store: &Store, r: impl Read, w: impl Write, write: bool, opts: &BuildOptions) -> Result<()> {
+pub fn serve(
+    store: &Store,
+    r: impl Read,
+    w: impl Write,
+    write: bool,
+    opts: &BuildOptions,
+) -> Result<()> {
     let mut r = BufReader::with_capacity(1 << 16, r);
     let mut w = BufWriter::with_capacity(1 << 16, w);
     match serve_loop(store, &mut r, &mut w, write, opts) {
@@ -401,7 +484,13 @@ fn other(e: String) -> io::Error {
     io::Error::other(e)
 }
 
-fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool, opts: &BuildOptions) -> io::Result<()> {
+fn serve_loop(
+    store: &Store,
+    r: &mut impl Read,
+    w: &mut impl Write,
+    write: bool,
+    opts: &BuildOptions,
+) -> io::Result<()> {
     let sd = &store.dir;
     if r.read_u64()? != SERVE_MAGIC_1 {
         return Err(bad("protocol mismatch"));
@@ -411,7 +500,13 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
     w.flush()?;
     let client = r.read_u64()?;
     let v = client.min(SERVE_PROTOCOL_VERSION);
-    let need_write = |what: &str| if write { Ok(()) } else { Err(other(format!("{what} is not allowed without --write"))) };
+    let need_write = |what: &str| {
+        if write {
+            Ok(())
+        } else {
+            Err(other(format!("{what} is not allowed without --write")))
+        }
+    };
     loop {
         let c = match r.read_u64() {
             Ok(c) => c,
@@ -423,7 +518,8 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
                 let _lock = r.read_bool()?;
                 let _substitute = r.read_bool()?;
                 let ps = proto::read_paths(r, sd)?;
-                let valid: BTreeSet<StorePath> = ps.into_iter().filter(|p| store.is_valid(p)).collect();
+                let valid: BTreeSet<StorePath> =
+                    ps.into_iter().filter(|p| store.is_valid(p)).collect();
                 proto::write_paths(w, sd, &valid)?;
             }
             cmd::QUERY_PATH_INFOS => {
@@ -450,7 +546,10 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
             cmd::EXPORT_PATHS => {
                 r.read_u64()?; // obsolete
                 for p in proto::read_paths(r, sd)? {
-                    let info = store.query_info(&p).map_err(other)?.ok_or_else(|| other(format!("path '{}' is not valid", sd.print(&p))))?;
+                    let info = store
+                        .query_info(&p)
+                        .map_err(other)?
+                        .ok_or_else(|| other(format!("path '{}' is not valid", sd.print(&p))))?;
                     w.write_u64(1)?;
                     nar::dump(&store.real_path(&p), &mut *w)?;
                     w.write_u64(EXPORT_MAGIC)?;
@@ -463,8 +562,12 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
             }
             cmd::BUILD_PATHS => {
                 need_write("building paths")?;
-                let targets: Vec<DerivedPath> =
-                    r.read_strings()?.iter().map(|s| parse_path_with_outputs(sd, s)).collect::<std::result::Result<_, _>>().map_err(other)?;
+                let targets: Vec<DerivedPath> = r
+                    .read_strings()?
+                    .iter()
+                    .map(|s| parse_path_with_outputs(sd, s))
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(other)?;
                 let keep_failed = read_build_options(r, v)?;
                 let opts = serve_build_options(opts, keep_failed);
                 let drvs: Vec<StorePath> = targets
@@ -475,7 +578,9 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
                     })
                     .collect();
                 let missing = targets.iter().find_map(|t| match t {
-                    DerivedPath::Opaque(p) if !store.is_valid(p) => Some(format!("path '{}' is not valid", sd.print(p))),
+                    DerivedPath::Opaque(p) if !store.is_valid(p) => {
+                        Some(format!("path '{}' is not valid", sd.print(p)))
+                    }
                     _ => None,
                 });
                 match missing.map_or_else(|| store.realise(&drvs, &opts).map(|_| ()), Err) {
@@ -489,7 +594,11 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
             cmd::BUILD_DERIVATION => {
                 need_write("building paths")?;
                 let drv_path = proto::read_path(r, sd)?;
-                let name = drv_path.name().strip_suffix(".drv").unwrap_or(drv_path.name()).to_string();
+                let name = drv_path
+                    .name()
+                    .strip_suffix(".drv")
+                    .unwrap_or(drv_path.name())
+                    .to_string();
                 let drv = proto::read_basic_derivation(r, sd, &name)?;
                 let keep_failed = read_build_options(r, v)?;
                 let opts = serve_build_options(opts, keep_failed);
@@ -503,7 +612,12 @@ fn serve_loop(store: &Store, r: &mut impl Read, w: &mut impl Write, write: bool,
                 if include_outputs {
                     for p in ps.iter().filter(|p| p.is_derivation()) {
                         if let Ok(d) = store.read_derivation(p) {
-                            roots.extend(d.outputs.values().filter_map(|o| o.path.clone()).filter(|o| store.is_valid(o)));
+                            roots.extend(
+                                d.outputs
+                                    .values()
+                                    .filter_map(|o| o.path.clone())
+                                    .filter(|o| store.is_valid(o)),
+                            );
                         }
                     }
                 }
@@ -547,7 +661,11 @@ impl cranix_store::build::BuildLogger for StderrLogger {
 }
 
 fn serve_build_options(opts: &BuildOptions, keep_failed: bool) -> BuildOptions {
-    BuildOptions { keep_failed, logger: Some(Arc::new(StderrLogger)), ..opts.clone() }
+    BuildOptions {
+        keep_failed,
+        logger: Some(Arc::new(StderrLogger)),
+        ..opts.clone()
+    }
 }
 
 /// `path!out1,out2` (or a bare path) as given to `BuildPaths`.
@@ -555,12 +673,23 @@ fn parse_path_with_outputs(sd: &StoreDir, s: &str) -> Result<DerivedPath> {
     match s.split_once('!') {
         Some((p, outs)) => {
             let drv = sd.parse(p)?;
-            let outputs = if outs == "*" { None } else { Some(outs.split(',').map(String::from).collect()) };
+            let outputs = if outs == "*" {
+                None
+            } else {
+                Some(outs.split(',').map(String::from).collect())
+            };
             Ok(DerivedPath::Built { drv, outputs })
         }
         None => {
             let p = sd.parse(s)?;
-            Ok(if p.is_derivation() { DerivedPath::Built { drv: p, outputs: None } } else { DerivedPath::Opaque(p) })
+            Ok(if p.is_derivation() {
+                DerivedPath::Built {
+                    drv: p,
+                    outputs: None,
+                }
+            } else {
+                DerivedPath::Opaque(p)
+            })
         }
     }
 }
@@ -568,7 +697,9 @@ fn parse_path_with_outputs(sd: &StoreDir, s: &str) -> Result<DerivedPath> {
 /// Reads paths in `nix-store --export` format and adds them.
 fn import_paths(store: &Store, r: &mut impl Read) -> io::Result<()> {
     let sd = &store.dir;
-    let tmp = store.state_dir().join(format!("import-{}.nar", std::process::id()));
+    let tmp = store
+        .state_dir()
+        .join(format!("import-{}.nar", std::process::id()));
     loop {
         match r.read_u64()? {
             0 => break,
@@ -602,7 +733,14 @@ fn import_paths(store: &Store, r: &mut impl Read) -> io::Result<()> {
             r.read_string()?; // signature
         }
         let (nar_hash, nar_size) = sink.finish();
-        let info = PathInfo { path, nar_hash, nar_size, references, deriver, ca: None };
+        let info = PathInfo {
+            path,
+            nar_hash,
+            nar_size,
+            references,
+            deriver,
+            ca: None,
+        };
         let res = store.import_nar(&info, fs::File::open(&tmp)?);
         let _ = fs::remove_file(&tmp);
         res.map_err(other)?;

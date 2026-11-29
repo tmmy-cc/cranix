@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
 
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().canonicalize().unwrap().join(format!("cranix-upload-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("cranix-upload-{name}-{}", std::process::id()));
     remove(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -63,7 +66,11 @@ fn cranix(root: &Path) -> Command {
 }
 
 fn out_path(root: &Path, file: &Path, attr: &str) -> String {
-    let o = cranix(root).args(["eval", "--raw", "-A", &format!("{attr}.outPath")]).arg(file).output().unwrap();
+    let o = cranix(root)
+        .args(["eval", "--raw", "-A", &format!("{attr}.outPath")])
+        .arg(file)
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8(o.stdout).unwrap()
 }
@@ -126,16 +133,36 @@ fn outputs_are_uploaded_while_later_builds_run() {
     let root = scratch("while");
     let file = chain(&root, 1, 2);
     let cache = root.join("cache");
-    let (a, b, c) = (out_path(&root, &file, "a"), out_path(&root, &file, "b"), out_path(&root, &file, "c"));
+    let (a, b, c) = (
+        out_path(&root, &file, "a"),
+        out_path(&root, &file, "b"),
+        out_path(&root, &file, "c"),
+    );
     let url = format!("file://{}", cache.display());
     let mut child = spawn_build(&root, &file, &["--upload-to", &url, "--upload-jobs", "2"]);
     // `b` reaches the cache while `c` is still building.
-    assert!(wait_for(&cache.join(format!("{}.narinfo", hash_part(&b))), Duration::from_secs(60)));
-    assert!(child.try_wait().unwrap().is_none(), "the build finished before b was uploaded");
-    let early = fs::metadata(cache.join(format!("{}.narinfo", hash_part(&a)))).unwrap().modified().unwrap();
+    assert!(wait_for(
+        &cache.join(format!("{}.narinfo", hash_part(&b))),
+        Duration::from_secs(60)
+    ));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the build finished before b was uploaded"
+    );
+    let early = fs::metadata(cache.join(format!("{}.narinfo", hash_part(&a))))
+        .unwrap()
+        .modified()
+        .unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let last = fs::metadata(cache.join(format!("{}.narinfo", hash_part(&c)))).unwrap().modified().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let last = fs::metadata(cache.join(format!("{}.narinfo", hash_part(&c))))
+        .unwrap()
+        .modified()
+        .unwrap();
     assert!(early < last);
     let have = check_complete(&cache);
     assert_eq!(have, [&a, &b, &c].iter().map(|p| hash_part(p)).collect());
@@ -148,12 +175,31 @@ fn a_stopped_build_leaves_complete_closures() {
     let file = chain(&root, 1, 60);
     let cache = root.join("cache");
     let b = out_path(&root, &file, "b");
-    let mut child = spawn_build(&root, &file, &["--upload-to", &format!("file://{}", cache.display())]);
-    assert!(wait_for(&cache.join(format!("{}.narinfo", hash_part(&b))), Duration::from_secs(60)));
+    let mut child = spawn_build(
+        &root,
+        &file,
+        &["--upload-to", &format!("file://{}", cache.display())],
+    );
+    assert!(wait_for(
+        &cache.join(format!("{}.narinfo", hash_part(&b))),
+        Duration::from_secs(60)
+    ));
     child.kill().unwrap();
     child.wait().unwrap();
     let have = check_complete(&cache);
-    let names: Vec<String> = fs::read_dir(&cache).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".narinfo")).map(|e| fs::read_to_string(e.path()).unwrap().lines().next().unwrap().to_string()).collect();
+    let names: Vec<String> = fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".narinfo"))
+        .map(|e| {
+            fs::read_to_string(e.path())
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
     assert_eq!(have.len(), 2, "{names:?}");
     remove(&root);
 }
@@ -169,20 +215,41 @@ fn failed_uploads_warn_or_fail_the_build() {
     let a = out_path(&root, &file, "a");
     let server = cache_server::CacheServer::start(&root.join("served"));
     server.state.lock().unwrap().fail_puts = Some(format!("/{}.narinfo", hash_part(&a)));
-    let url = server.url.replace("http://", "http://user:glpat-TESTTOKEN0123456789@");
+    let url = server
+        .url
+        .replace("http://", "http://user:glpat-TESTTOKEN0123456789@");
 
     let out = run(spawn_build(&root, &file, &["--upload-to", &url]));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(err.contains("warning: uploading") && err.contains("user:***@") && !err.contains("TESTTOKEN"), "{err}");
+    assert!(
+        err.contains("warning: uploading")
+            && err.contains("user:***@")
+            && !err.contains("TESTTOKEN"),
+        "{err}"
+    );
     // Paths that refer to `a` stay out of the cache.
-    let served: Vec<String> = fs::read_dir(root.join("served")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert!(!served.iter().any(|n| n.ends_with(".narinfo")), "{served:?}");
+    let served: Vec<String> = fs::read_dir(root.join("served"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !served.iter().any(|n| n.ends_with(".narinfo")),
+        "{served:?}"
+    );
 
     remove(&root.join("store"));
-    let out = run(spawn_build(&root, &file, &["--upload-to", &url, "--upload-required"]));
+    let out = run(spawn_build(
+        &root,
+        &file,
+        &["--upload-to", &url, "--upload-required"],
+    ));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(err.contains("HTTP status 500") && !err.contains("TESTTOKEN"), "{err}");
+    assert!(
+        err.contains("HTTP status 500") && !err.contains("TESTTOKEN"),
+        "{err}"
+    );
     remove(&root);
 }

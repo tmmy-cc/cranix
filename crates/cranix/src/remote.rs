@@ -9,9 +9,9 @@ use std::sync::Arc;
 use cranix_core::hash::Hash;
 use cranix_core::{StoreDir, StorePath};
 use cranix_daemon::client::{ClientOptions, LogOptions, StoreUri};
-use cranix_daemon::remote_store::RemoteStore;
 use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
+use cranix_daemon::remote_store::RemoteStore;
 use cranix_daemon::server::{Daemon, DaemonConfig};
 use cranix_store::build::{default_root, BuildOptions};
 use cranix_store::settings::Settings;
@@ -50,7 +50,9 @@ pub struct Session {
 
 impl Session {
     pub fn open(uri: &StoreUri) -> Result<Session, String> {
-        Ok(Session { conn: cranix_daemon::remote_store::open(uri)? })
+        Ok(Session {
+            conn: cranix_daemon::remote_store::open(uri)?,
+        })
     }
 
     /// Copies the closures of `drvs` from `eval` and builds them on the
@@ -62,7 +64,11 @@ impl Session {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
         let c = &mut self.conn;
-        c.set_log(LogOptions { build_logs: opts.print_logs, activities: opts.logger.clone(), ..Default::default() });
+        c.set_log(LogOptions {
+            build_logs: opts.print_logs,
+            activities: opts.logger.clone(),
+            ..Default::default()
+        });
         let copts = ClientOptions {
             keep_failed: opts.keep_failed,
             max_jobs: opts.jobs as u64,
@@ -72,33 +78,58 @@ impl Session {
         };
         c.set_options(&copts)?;
 
-        let closure: BTreeSet<StorePath> = eval.closure(drvs.iter().cloned())?.into_iter().filter(|p| eval.is_valid(p)).collect();
+        let closure: BTreeSet<StorePath> = eval
+            .closure(drvs.iter().cloned())?
+            .into_iter()
+            .filter(|p| eval.is_valid(p))
+            .collect();
         let present = c.query_valid_paths(&closure)?;
         let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
         if !missing.is_empty() {
             let mut infos = Vec::new();
             for p in eval.topo_sort(&missing)? {
-                infos.push(eval.query_info(&p)?.ok_or_else(|| format!("path '{}' is not valid", eval.dir.print(&p)))?);
+                infos.push(
+                    eval.query_info(&p)?
+                        .ok_or_else(|| format!("path '{}' is not valid", eval.dir.print(&p)))?,
+                );
             }
-            let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| cranix_core::nar::dump(&eval.real_path(&info.path), w);
+            let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
+                cranix_core::nar::dump(&eval.real_path(&info.path), w)
+            };
             c.add_paths(&infos, &nar_of)?;
         }
 
-        let targets: Vec<DerivedPath> = drvs.iter().map(|d| DerivedPath::Built { drv: d.clone(), outputs: None }).collect();
+        let targets: Vec<DerivedPath> = drvs
+            .iter()
+            .map(|d| DerivedPath::Built {
+                drv: d.clone(),
+                outputs: None,
+            })
+            .collect();
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         for (t, res) in c.build_paths(&targets)? {
-            let DerivedPath::Built { drv, .. } = t else { continue };
+            let DerivedPath::Built { drv, .. } = t else {
+                continue;
+            };
             if !res.status.success() {
                 errors.push(res.error_msg);
                 continue;
             }
-            let mut outs: BTreeMap<String, StorePath> = res.built_outputs.into_iter().map(|(n, r)| (n, r.out_path)).collect();
+            let mut outs: BTreeMap<String, StorePath> = res
+                .built_outputs
+                .into_iter()
+                .map(|(n, r)| (n, r.out_path))
+                .collect();
             // The serve protocol reports no outputs; they follow from the
             // derivation.
             if outs.is_empty() {
                 let d = eval.read_derivation(&drv)?;
-                outs = d.outputs.into_iter().filter_map(|(n, o)| Some((n, o.path?))).collect();
+                outs = d
+                    .outputs
+                    .into_iter()
+                    .filter_map(|(n, o)| Some((n, o.path?)))
+                    .collect();
             }
             out.insert(drv, outs);
         }
@@ -108,11 +139,17 @@ impl Session {
         Ok(out)
     }
 
-    pub fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>, String> {
+    pub fn query_valid_paths(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>, String> {
         self.conn.query_valid_paths(ps)
     }
 
-    pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<cranix_store::PathInfo>, String> {
+    pub fn query_path_info(
+        &mut self,
+        p: &StorePath,
+    ) -> Result<Option<cranix_store::PathInfo>, String> {
         self.conn.query_path_info(p)
     }
 
@@ -128,7 +165,8 @@ impl Session {
     }
 
     pub fn add_indirect_root(&mut self, link: &std::path::Path) -> Result<(), String> {
-        let abs = std::path::absolute(link).map_err(|e| format!("resolving '{}': {e}", link.display()))?;
+        let abs = std::path::absolute(link)
+            .map_err(|e| format!("resolving '{}': {e}", link.display()))?;
         self.conn.add_indirect_root(&abs.to_string_lossy())
     }
 }
@@ -145,7 +183,13 @@ pub fn cmd_serve(store: Store, args: &[String], settings: &Settings) -> Result<(
     }
     let mut opts = settings.build_options();
     configure_builders(&mut opts, &settings.builders)?;
-    cranix_daemon::serve::serve(&store, std::io::stdin().lock(), std::io::stdout().lock(), write, &opts)
+    cranix_daemon::serve::serve(
+        &store,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+        write,
+        &opts,
+    )
 }
 
 /// `cranix daemon [--stdio] [--socket PATH] [--force-trusted|--force-untrusted]`;
@@ -163,7 +207,11 @@ pub fn cmd_daemon(store: Store, args: &[String], settings: &Settings) -> Result<
     let mut force: Option<bool> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut val = || it.next().cloned().ok_or_else(|| format!("{a} requires an argument"));
+        let mut val = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} requires an argument"))
+        };
         match a.as_str() {
             "--stdio" => stdio = true,
             // nix-daemon's flag for serving the socket, which is the default here.

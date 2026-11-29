@@ -4,9 +4,9 @@
 //! Every token is a little-endian u64 length followed by the bytes, padded
 //! with zeros to a multiple of 8.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
-use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
@@ -63,7 +63,10 @@ impl<W: Write> Writer<W> {
             let mut f = fs::File::open(path)?;
             let copied = io::copy(&mut (&mut f).take(len), &mut self.out)?;
             if copied != len {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("file '{}' changed while archiving", path.display())));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("file '{}' changed while archiving", path.display()),
+                ));
             }
             self.pad(len)?;
         } else if ft.is_dir() {
@@ -87,7 +90,10 @@ impl<W: Write> Writer<W> {
                 self.s(")")?;
             }
         } else {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, format!("file '{}' has an unsupported type", path.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("file '{}' has an unsupported type", path.display()),
+            ));
         }
         self.s(")")
     }
@@ -98,8 +104,14 @@ pub fn dump(path: &Path, out: impl Write) -> io::Result<()> {
     dump_filtered(path, out, None)
 }
 
-pub fn dump_filtered(path: &Path, out: impl Write, mut filter: Option<Filter<'_>>) -> io::Result<()> {
-    let mut w = Writer { out: BufWriter::with_capacity(1 << 16, out) };
+pub fn dump_filtered(
+    path: &Path,
+    out: impl Write,
+    mut filter: Option<Filter<'_>>,
+) -> io::Result<()> {
+    let mut w = Writer {
+        out: BufWriter::with_capacity(1 << 16, out),
+    };
     w.s(MAGIC)?;
     w.node(path, &mut filter)?;
     w.out.flush()
@@ -162,7 +174,10 @@ impl<R: Read> Reader<R> {
     fn expect(&mut self, s: &str) -> io::Result<()> {
         let got = self.bytes(1024)?;
         if got != s.as_bytes() {
-            return Err(bad(format!("expected '{s}' in NAR, got '{}'", String::from_utf8_lossy(&got))));
+            return Err(bad(format!(
+                "expected '{s}' in NAR, got '{}'",
+                String::from_utf8_lossy(&got)
+            )));
         }
         Ok(())
     }
@@ -190,7 +205,10 @@ impl<R: Read> Reader<R> {
                 let mut f = fs::File::create(dest)?;
                 let copied = io::copy(&mut (&mut self.inp).take(len), &mut f)?;
                 if copied != len {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated NAR"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated NAR",
+                    ));
                 }
                 self.skip_pad(len)?;
                 if exec {
@@ -214,7 +232,12 @@ impl<R: Read> Reader<R> {
                             self.expect("(")?;
                             self.expect("name")?;
                             let name = self.bytes(255)?;
-                            if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
+                            if name.is_empty()
+                                || name == b"."
+                                || name == b".."
+                                || name.contains(&b'/')
+                                || name.contains(&0)
+                            {
                                 return Err(bad("invalid file name in NAR"));
                             }
                             if prev.as_ref().is_some_and(|p| *p >= name) {
@@ -236,7 +259,9 @@ impl<R: Read> Reader<R> {
 
 /// Unpacks a NAR read from `inp` to `dest`, which must not exist.
 pub fn restore(inp: impl Read, dest: &Path) -> io::Result<()> {
-    let mut r = Reader { inp: io::BufReader::with_capacity(1 << 16, inp) };
+    let mut r = Reader {
+        inp: io::BufReader::with_capacity(1 << 16, inp),
+    };
     r.expect(MAGIC)?;
     r.node(dest)
 }

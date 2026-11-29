@@ -36,7 +36,10 @@ enum Node {
 
 impl Table {
     fn new(kind: Kind) -> Table {
-        Table { map: BTreeMap::new(), kind }
+        Table {
+            map: BTreeMap::new(),
+            kind,
+        }
     }
 
     fn seal(&mut self) {
@@ -47,7 +50,11 @@ impl Table {
     }
 
     fn into_value(self) -> Value {
-        let entries = self.map.into_iter().map(|(k, n)| (Sym::new(&k), n.into_value())).collect();
+        let entries = self
+            .map
+            .into_iter()
+            .map(|(k, n)| (Sym::new(&k), n.into_value()))
+            .collect();
         Value::attrs(Attrs::from_sorted(entries))
     }
 }
@@ -84,7 +91,11 @@ pub fn from_toml(src: &str) -> R<Value> {
 }
 
 pub fn from_toml_with(src: &str, timestamps: bool) -> R<Value> {
-    let mut p = Parser { s: src.as_bytes(), i: 0, timestamps };
+    let mut p = Parser {
+        s: src.as_bytes(),
+        i: 0,
+        timestamps,
+    };
     p.document().map_err(|e| {
         let (line, col) = p.line_col();
         Box::new(crate::error::EvalError::new(
@@ -245,7 +256,8 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let start = self.i;
-                while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+                while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                {
                     self.i += 1;
                 }
                 if start == self.i {
@@ -340,9 +352,13 @@ impl<'a> Parser<'a> {
             }
             return Ok(Node::Value(self.datetime()));
         }
-        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'+' | b'-')) {
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'+' | b'-'))
+        {
             // A sign only belongs to the number after an exponent marker.
-            if matches!(self.peek(), Some(b'+' | b'-')) && self.i > start && !matches!(self.s[self.i - 1], b'e' | b'E') {
+            if matches!(self.peek(), Some(b'+' | b'-'))
+                && self.i > start
+                && !matches!(self.s[self.i - 1], b'e' | b'E')
+            {
                 break;
             }
             self.i += 1;
@@ -351,7 +367,9 @@ impl<'a> Parser<'a> {
         if tok.is_empty() {
             return err("expected a value after '='");
         }
-        parse_number(tok).map(|v| Node::Value(v)).or_else(|_| err(format!("invalid value '{tok}'")))
+        parse_number(tok)
+            .map(|v| Node::Value(v))
+            .or_else(|_| err(format!("invalid value '{tok}'")))
     }
 
     /// Whether a date (`1979-05-27`) or time (`07:32:00`) starts here.
@@ -360,8 +378,13 @@ impl<'a> Parser<'a> {
     fn datetime(&mut self) -> Value {
         let start = self.i;
         while let Some(c) = self.peek() {
-            let space_sep = c == b' ' && self.s.get(self.i + 1).is_some_and(u8::is_ascii_digit) && self.i - start == 10;
-            if c.is_ascii_digit() || matches!(c, b'-' | b':' | b'.' | b'+' | b'T' | b't' | b'Z' | b'z') || space_sep {
+            let space_sep = c == b' '
+                && self.s.get(self.i + 1).is_some_and(u8::is_ascii_digit)
+                && self.i - start == 10;
+            if c.is_ascii_digit()
+                || matches!(c, b'-' | b':' | b'.' | b'+' | b'T' | b't' | b'Z' | b'z')
+                || space_sep
+            {
                 self.i += 1;
             } else {
                 break;
@@ -410,7 +433,9 @@ impl<'a> Parser<'a> {
     }
 
     fn escape(&mut self, out: &mut Vec<u8>) -> R<()> {
-        let Some(c) = self.peek() else { return err("unterminated string") };
+        let Some(c) = self.peek() else {
+            return err("unterminated string");
+        };
         self.i += 1;
         let simple = match c {
             b'b' => Some(b'\x08'),
@@ -431,9 +456,16 @@ impl<'a> Parser<'a> {
             b'U' => 8,
             c => return err(format!("invalid escape sequence '\\{}'", c as char)),
         };
-        let hex = self.s.get(self.i..self.i + n).and_then(|h| std::str::from_utf8(h).ok());
-        let ch = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32);
-        let Some(ch) = ch else { return err("invalid unicode escape") };
+        let hex = self
+            .s
+            .get(self.i..self.i + n)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        let ch = hex
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .and_then(char::from_u32);
+        let Some(ch) = ch else {
+            return err("invalid unicode escape");
+        };
         self.i += n;
         let mut buf = [0; 4];
         out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
@@ -537,7 +569,9 @@ fn digits(s: &str, ok: impl Fn(u8) -> bool) -> Option<String> {
     if b.is_empty() || b[0] == b'_' || b[b.len() - 1] == b'_' || s.contains("__") {
         return None;
     }
-    b.iter().all(|&c| c == b'_' || ok(c)).then(|| s.replace('_', ""))
+    b.iter()
+        .all(|&c| c == b'_' || ok(c))
+        .then(|| s.replace('_', ""))
 }
 
 fn parse_number(tok: &str) -> Result<Value, ()> {
@@ -547,14 +581,24 @@ fn parse_number(tok: &str) -> Result<Value, ()> {
         _ => ("", tok),
     };
     match body {
-        "inf" => return Ok(Value::Float(if sign == "-" { f64::NEG_INFINITY } else { f64::INFINITY })),
+        "inf" => {
+            return Ok(Value::Float(if sign == "-" {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            }))
+        }
         "nan" => return Ok(Value::Float(f64::NAN)),
         _ => {}
     }
     for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
         if let Some(d) = tok.strip_prefix(prefix) {
             let d = digits(d, |c| (c as char).is_digit(radix)).ok_or(())?;
-            return Ok(Value::Int(u64::from_str_radix(&d, radix).map_err(|_| ())?.min(i64::MAX as u64) as i64));
+            return Ok(Value::Int(
+                u64::from_str_radix(&d, radix)
+                    .map_err(|_| ())?
+                    .min(i64::MAX as u64) as i64,
+            ));
         }
     }
     let no_leading_zero = |d: &str| !(d.len() > 1 && d.starts_with('0'));
@@ -566,10 +610,14 @@ fn parse_number(tok: &str) -> Result<Value, ()> {
         Some((i, f)) => (i, Some(f)),
         None => (mantissa, None),
     };
-    let int = digits(int, |c| c.is_ascii_digit()).filter(|d| no_leading_zero(d)).ok_or(())?;
+    let int = digits(int, |c| c.is_ascii_digit())
+        .filter(|d| no_leading_zero(d))
+        .ok_or(())?;
     if frac.is_none() && exp.is_none() {
         let n = format!("{sign}{int}").parse::<i128>().map_err(|_| ())?;
-        return Ok(Value::Int(n.clamp(i64::MIN as i128, i64::MAX as i128) as i64));
+        return Ok(Value::Int(
+            n.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+        ));
     }
     let mut f = format!("{sign}{int}");
     if let Some(frac) = frac {
@@ -606,7 +654,10 @@ fn define_table(root: &mut Table, key: &[String], array: bool) -> R<()> {
     let (last, parents) = key.split_last().unwrap();
     let mut t = root;
     for k in parents {
-        let n = t.map.entry(k.clone()).or_insert_with(|| Node::Table(Table::new(Kind::Implicit)));
+        let n = t
+            .map
+            .entry(k.clone())
+            .or_insert_with(|| Node::Table(Table::new(Kind::Implicit)));
         t = match n {
             Node::Table(sub) if sub.kind != Kind::Inline => sub,
             Node::Tables(ts) => ts.last_mut().unwrap(),
@@ -615,10 +666,12 @@ fn define_table(root: &mut Table, key: &[String], array: bool) -> R<()> {
     }
     match (t.map.get_mut(last), array) {
         (None, false) => {
-            t.map.insert(last.clone(), Node::Table(Table::new(Kind::Header)));
+            t.map
+                .insert(last.clone(), Node::Table(Table::new(Kind::Header)));
         }
         (None, true) => {
-            t.map.insert(last.clone(), Node::Tables(vec![Table::new(Kind::Header)]));
+            t.map
+                .insert(last.clone(), Node::Tables(vec![Table::new(Kind::Header)]));
         }
         (Some(Node::Table(sub)), false) if sub.kind == Kind::Implicit => sub.kind = Kind::Header,
         (Some(Node::Tables(ts)), true) => ts.push(Table::new(Kind::Header)),
@@ -631,10 +684,17 @@ fn insert_dotted(t: &mut Table, key: &[String], v: Node) -> R<()> {
     let (last, parents) = key.split_last().unwrap();
     let mut t = t;
     for k in parents {
-        let n = t.map.entry(k.clone()).or_insert_with(|| Node::Table(Table::new(Kind::Dotted)));
+        let n = t
+            .map
+            .entry(k.clone())
+            .or_insert_with(|| Node::Table(Table::new(Kind::Dotted)));
         t = match n {
             Node::Table(sub) if sub.kind == Kind::Dotted => sub,
-            _ => return err(format!("key '{k}' is already defined and cannot be extended with dotted keys")),
+            _ => {
+                return err(format!(
+                    "key '{k}' is already defined and cannot be extended with dotted keys"
+                ))
+            }
         };
     }
     if t.map.contains_key(last) {

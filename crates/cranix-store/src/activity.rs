@@ -67,14 +67,23 @@ pub struct Act {
 }
 
 impl Act {
-    pub fn start(logger: Option<&Arc<dyn BuildLogger>>, ty: u64, text: &str, fields: &[Field], parent: u64) -> Act {
+    pub fn start(
+        logger: Option<&Arc<dyn BuildLogger>>,
+        ty: u64,
+        text: &str,
+        fields: &[Field],
+        parent: u64,
+    ) -> Act {
         let id = next_id();
         match logger {
             Some(l) => l.start_activity(id, ty, text, fields, parent),
             None if !text.is_empty() => eprintln!("{text}"),
             None => {}
         }
-        Act { logger: logger.cloned(), id }
+        Act {
+            logger: logger.cloned(),
+            id,
+        }
     }
 
     pub fn result(&self, ty: u64, fields: &[Field]) {
@@ -85,7 +94,10 @@ impl Act {
 
     /// `done` of `expected` units, as `resProgress`.
     pub fn progress(&self, done: u64, expected: u64, running: u64, failed: u64) {
-        self.result(res::PROGRESS, &[done.into(), expected.into(), running.into(), failed.into()]);
+        self.result(
+            res::PROGRESS,
+            &[done.into(), expected.into(), running.into(), failed.into()],
+        );
     }
 }
 

@@ -41,7 +41,10 @@ struct Env {
 
 impl Env {
     fn new(name: &str) -> Env {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("cranix-source-archive-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "cranix-source-archive-{name}-{}",
+            std::process::id()
+        ));
         remove(&root);
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src/a.txt"), " world\n").unwrap();
@@ -68,7 +71,11 @@ impl Env {
 
     fn run(&self, args: &[&str]) -> Output {
         let o = self.cmd(args);
-        assert!(o.status.success(), "cranix {args:?} failed:\n{}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "cranix {args:?} failed:\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         o
     }
 
@@ -77,7 +84,16 @@ impl Env {
         let upstream = self.path("upstream.txt");
         let root = self.path("");
         let mut args = vec![
-            "source-archive", file.as_str(), "-A", attr, "--argstr", "upstream", upstream.as_str(), "--argstr", "dir", root.as_str(),
+            "source-archive",
+            file.as_str(),
+            "-A",
+            attr,
+            "--argstr",
+            "upstream",
+            upstream.as_str(),
+            "--argstr",
+            "dir",
+            root.as_str(),
         ];
         args.extend_from_slice(dest);
         self.cmd(&args)
@@ -85,7 +101,11 @@ impl Env {
 
     fn archive(&self, attr: &str, dest: &[&str]) -> Output {
         let o = self.archive_cmd(attr, dest);
-        assert!(o.status.success(), "source-archive failed:\n{}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "source-archive failed:\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         o
     }
 
@@ -108,7 +128,10 @@ impl Drop for Env {
 }
 
 fn remove(p: &Path) {
-    let _ = Command::new("/bin/chmod").args(["-R", "u+w"]).arg(p).status();
+    let _ = Command::new("/bin/chmod")
+        .args(["-R", "u+w"])
+        .arg(p)
+        .status();
     let _ = fs::remove_dir_all(p);
 }
 
@@ -132,7 +155,10 @@ fn lists_sources_and_missing_downloads() {
     let o = env.archive_cmd("all", &["-o", &out, "--drvs"]);
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success(), "a missing source passed:\n{stderr}");
-    assert!(stderr.contains("1 sources could not be fetched"), "{stderr}");
+    assert!(
+        stderr.contains("1 sources could not be fetched"),
+        "{stderr}"
+    );
     env.built_nothing();
     let idx = index(Path::new(&out));
     assert_eq!(idx["missing"], 1);
@@ -140,21 +166,43 @@ fn lists_sources_and_missing_downloads() {
     assert_eq!(fetched["available"], true);
     assert_eq!(fetched["urls"][0], "https://example.org/hello.txt");
     assert_eq!(fetched["hash"]["algorithm"], "sha256");
-    assert_eq!(fetched["hash"]["value"], "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+    assert_eq!(
+        fetched["hash"]["value"],
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    );
     assert_eq!(fetched["licenses"][0]["id"], "MIT");
-    assert!(fetched["fetcher"].as_str().unwrap().ends_with("-hello.txt.drv"));
+    assert!(fetched["fetcher"]
+        .as_str()
+        .unwrap()
+        .ends_with("-hello.txt.drv"));
     let local = find(&idx, "local", "-src");
     assert_eq!(local["available"], true);
-    assert!(local["usedBy"][0].as_str().unwrap().ends_with("-pkg-1.0.drv"));
+    assert!(local["usedBy"][0]
+        .as_str()
+        .unwrap()
+        .ends_with("-pkg-1.0.drv"));
     let gone = find(&idx, "fetched", "-gone.tar.gz");
     assert_eq!(gone["available"], false);
     assert_eq!(gone["urls"][0], "https://example.org/gone.tar.gz");
-    assert!(gone["reason"].as_str().unwrap().contains("exit status"), "{gone}");
+    assert!(
+        gone["reason"].as_str().unwrap().contains("exit status"),
+        "{gone}"
+    );
     find(&idx, "derivation", "-pkg-1.0.drv");
     // Every available entry has a narinfo in the bundle.
-    for s in idx["sources"].as_array().unwrap().iter().filter(|s| s["available"] == true) {
+    for s in idx["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["available"] == true)
+    {
         let base = s["path"].as_str().unwrap().rsplit('/').next().unwrap();
-        assert!(Path::new(&out).join(format!("{}.narinfo", &base[..32])).exists(), "{base}");
+        assert!(
+            Path::new(&out)
+                .join(format!("{}.narinfo", &base[..32]))
+                .exists(),
+            "{base}"
+        );
     }
 }
 
@@ -166,16 +214,35 @@ fn tarball_restores_and_rebuilds_offline() {
     env.built_nothing();
     let again = env.path("again.tar.gz");
     env.archive("pkg", &["--tarball", &again, "--drvs"]);
-    assert_eq!(fs::read(&tarball).unwrap(), fs::read(&again).unwrap(), "tarballs differ between runs");
+    assert_eq!(
+        fs::read(&tarball).unwrap(),
+        fs::read(&again).unwrap(),
+        "tarballs differ between runs"
+    );
 
     let dir = env.root.join("unpacked");
     fs::create_dir_all(&dir).unwrap();
-    let st = Command::new("tar").arg("xzf").arg(&tarball).arg("-C").arg(&dir).status().unwrap();
+    let st = Command::new("tar")
+        .arg("xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&dir)
+        .status()
+        .unwrap();
     assert!(st.success());
     let idx = index(&dir);
     assert_eq!(idx["missing"], 0);
-    let paths: Vec<String> = idx["sources"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap().to_string()).collect();
-    let drv = paths.iter().find(|p| p.ends_with("-pkg-1.0.drv")).unwrap().clone();
+    let paths: Vec<String> = idx["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["path"].as_str().unwrap().to_string())
+        .collect();
+    let drv = paths
+        .iter()
+        .find(|p| p.ends_with("-pkg-1.0.drv"))
+        .unwrap()
+        .clone();
 
     // Empty the store and take the upstream away.
     env.run(&["store", "gc"]);
@@ -192,7 +259,10 @@ fn tarball_restores_and_rebuilds_offline() {
     let target = format!("{drv}^out");
     let o = env.run(&["realisation", "info", &target]);
     let out = String::from_utf8_lossy(&o.stdout);
-    let built = out.split_whitespace().find(|w| w.ends_with("-pkg-1.0")).unwrap_or_else(|| panic!("no output in {out}"));
+    let built = out
+        .split_whitespace()
+        .find(|w| w.ends_with("-pkg-1.0"))
+        .unwrap_or_else(|| panic!("no output in {out}"));
     assert_eq!(fs::read_to_string(built).unwrap(), "hello world\n");
 }
 
@@ -206,9 +276,16 @@ fn never_builds_other_derivations() {
     let idx = index(Path::new(&out));
     let blocked = find(&idx, "fetched", "-needs-tool.txt");
     assert_eq!(blocked["available"], false);
-    assert!(blocked["reason"].as_str().unwrap().contains("-tool.drv"), "{blocked}");
+    assert!(
+        blocked["reason"].as_str().unwrap().contains("-tool.drv"),
+        "{blocked}"
+    );
     // Without --drvs the bundle holds no derivation.
-    assert!(idx["sources"].as_array().unwrap().iter().all(|s| s["kind"] != "derivation"));
+    assert!(idx["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["kind"] != "derivation"));
 }
 
 #[test]
@@ -218,11 +295,23 @@ fn pushes_to_a_cache_and_rebuilds_offline() {
     let url = format!("file://{}", cache.display());
     let o = env.archive("pkg", &["--to", &url, "--drvs"]);
     let stderr = String::from_utf8_lossy(&o.stderr);
-    assert!(stderr.contains("archived 1 fetched and 1 local sources and 2 derivations"), "{stderr}");
+    assert!(
+        stderr.contains("archived 1 fetched and 1 local sources and 2 derivations"),
+        "{stderr}"
+    );
     env.built_nothing();
     let idx = index(&cache);
-    let paths: Vec<String> = idx["sources"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap().to_string()).collect();
-    let drv = paths.iter().find(|p| p.ends_with("-pkg-1.0.drv")).unwrap().clone();
+    let paths: Vec<String> = idx["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["path"].as_str().unwrap().to_string())
+        .collect();
+    let drv = paths
+        .iter()
+        .find(|p| p.ends_with("-pkg-1.0.drv"))
+        .unwrap()
+        .clone();
 
     env.run(&["store", "gc"]);
     fs::remove_file(env.root.join("upstream.txt")).unwrap();
@@ -232,7 +321,10 @@ fn pushes_to_a_cache_and_rebuilds_offline() {
     let target = format!("{drv}^out");
     let o = env.run(&["realisation", "info", &target]);
     let out = String::from_utf8_lossy(&o.stdout);
-    let built = out.split_whitespace().find(|w| w.ends_with("-pkg-1.0")).unwrap();
+    let built = out
+        .split_whitespace()
+        .find(|w| w.ends_with("-pkg-1.0"))
+        .unwrap();
     assert_eq!(fs::read_to_string(built).unwrap(), "hello world\n");
 }
 
@@ -243,8 +335,18 @@ fn filters_leave_sources_out() {
     env.archive("pkg", &["-o", &out, "--exclude-host", "example.org"]);
     let idx = index(Path::new(&out));
     let fetched = find(&idx, "fetched", "-hello.txt");
-    assert!(fetched["reason"].as_str().unwrap().starts_with("left out:"), "{fetched}");
+    assert!(
+        fetched["reason"].as_str().unwrap().starts_with("left out:"),
+        "{fetched}"
+    );
     assert_eq!(idx["excluded"], 1);
-    let base = fetched["path"].as_str().unwrap().rsplit('/').next().unwrap();
-    assert!(!Path::new(&out).join(format!("{}.narinfo", &base[..32])).exists());
+    let base = fetched["path"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    assert!(!Path::new(&out)
+        .join(format!("{}.narinfo", &base[..32]))
+        .exists());
 }

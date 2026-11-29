@@ -18,10 +18,18 @@ pub fn store_path_value(ev: &Eval, sp: &StorePath) -> Value {
 }
 
 /// The attribute set `fetchTree` and friends return for a fetched input.
-pub fn emit_tree_attrs(ev: &Eval, sp: &StorePath, input: &Input, empty_rev_fallback: bool, force_dirty: bool) -> R<Value> {
+pub fn emit_tree_attrs(
+    ev: &Eval,
+    sp: &StorePath,
+    input: &Input,
+    empty_rev_fallback: bool,
+    force_dirty: bool,
+) -> R<Value> {
     let mut v: Vec<(Sym, Value)> = Vec::new();
     v.push((Sym::new("outPath"), store_path_value(ev, sp)));
-    let nar = lift(input.get_nar_hash())?.ok_or(()).or_else(|_| err("fetched input has no NAR hash"))?;
+    let nar = lift(input.get_nar_hash())?
+        .ok_or(())
+        .or_else(|_| err("fetched input has no NAR hash"))?;
     v.push((Sym::new("narHash"), Value::str(nar.to_sri())));
     if input.ty() == "git" {
         let s = lift(fattrs::get_bool(&input.attrs, "submodules"))?.unwrap_or(false);
@@ -49,7 +57,10 @@ pub fn emit_tree_attrs(ev: &Eval, sp: &StorePath, input: &Input, empty_rev_fallb
     }
     if let Some(lm) = lift(input.get_last_modified())? {
         v.push((Sym::new("lastModified"), Value::Int(lm as i64)));
-        v.push((Sym::new("lastModifiedDate"), Value::str(cranix_fetchers::format_date(lm))));
+        v.push((
+            Sym::new("lastModifiedDate"),
+            Value::str(cranix_fetchers::format_date(lm)),
+        ));
     }
     Ok(Value::attrs(Attrs::from_unsorted(v)))
 }
@@ -61,13 +72,25 @@ pub struct FetchTreeParams {
 }
 
 /// Converts a `fetchTree`-style argument set into input attributes.
-pub fn value_to_input_attrs(ev: &Eval, a: &Attrs, is_fetch_git: bool, what: &str) -> R<fattrs::Attrs> {
+pub fn value_to_input_attrs(
+    ev: &Eval,
+    a: &Attrs,
+    is_fetch_git: bool,
+    what: &str,
+) -> R<fattrs::Attrs> {
     let mut out = fattrs::Attrs::new();
     for (k, v) in a.iter() {
         let v = ev.force(v)?;
         let x = match &v {
             Value::Str(_) | Value::Path(_) => {
-                let s = ev.coerce_to_string(&v, &CoerceOpts { more: false, copy: false }, &mut Context::new())?;
+                let s = ev.coerce_to_string(
+                    &v,
+                    &CoerceOpts {
+                        more: false,
+                        copy: false,
+                    },
+                    &mut Context::new(),
+                )?;
                 if is_fetch_git && k.as_str() == "url" {
                     Attr::Str(cranix_fetchers::url::fix_git_url(&s))
                 } else {
@@ -110,7 +133,10 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
             if p.is_fetch_git && !attrs.contains_key("exportIgnore") && !submodules {
                 attrs.insert("exportIgnore".into(), Attr::Bool(true));
             }
-            if !p.is_fetch_git && matches!(attrs.get("type"), Some(Attr::Str(t)) if t == "git") && !attrs.contains_key("shallow") {
+            if !p.is_fetch_git
+                && matches!(attrs.get("type"), Some(Attr::Str(t)) if t == "git")
+                && !attrs.contains_key("shallow")
+            {
                 attrs.insert("shallow".into(), Attr::Bool(true));
             }
             if !p.allow_name && attrs.contains_key("name") {
@@ -119,11 +145,21 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
             lift(Input::from_attrs(attrs))?
         }
         _ => {
-            let url = ev.coerce_to_string(&arg, &CoerceOpts { more: false, copy: false }, &mut Context::new())?;
+            let url = ev.coerce_to_string(
+                &arg,
+                &CoerceOpts {
+                    more: false,
+                    copy: false,
+                },
+                &mut Context::new(),
+            )?;
             if p.is_fetch_git {
                 let mut attrs = fattrs::Attrs::new();
                 attrs.insert("type".into(), "git".into());
-                attrs.insert("url".into(), Attr::Str(cranix_fetchers::url::fix_git_url(&url)));
+                attrs.insert(
+                    "url".into(),
+                    Attr::Str(cranix_fetchers::url::fix_git_url(&url)),
+                );
                 attrs.insert("exportIgnore".into(), Attr::Bool(true));
                 lift(Input::from_attrs(attrs))?
             } else {
@@ -135,8 +171,15 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         input = lift(cranix_fetchers::registry::lookup(&ev.store, &input))?.0;
     }
     if ev.opts.pure && !input.is_locked() {
-        let f = if p.is_fetch_git { "fetchGit" } else { "fetchTree" };
-        return err(format!("in pure evaluation mode, '{f}' will not fetch unlocked input '{}'", input.to_string()));
+        let f = if p.is_fetch_git {
+            "fetchGit"
+        } else {
+            "fetchTree"
+        };
+        return err(format!(
+            "in pure evaluation mode, '{f}' will not fetch unlocked input '{}'",
+            input.to_string()
+        ));
     }
     let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;
     emit_tree_attrs(ev, &sp, &fin, p.empty_rev_fallback, false)
@@ -200,14 +243,26 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
         } else {
             format!("Please pass an attribute set with 'url' and 'name' attributes to '{who}',  so that it can create a valid store path.")
         };
-        return err(format!("invalid store path name when fetching URL '{url}': {e}. {hint}"));
+        return err(format!(
+            "invalid store path name when fetching URL '{url}': {e}. {hint}"
+        ));
     }
     if ev.opts.pure && expected.is_none() {
-        return err(format!("in pure evaluation mode, '{who}' requires a 'sha256' argument"));
+        return err(format!(
+            "in pure evaluation mode, '{who}' requires a 'sha256' argument"
+        ));
     }
-    let method = if unpack { FileIngestion::Recursive } else { FileIngestion::Flat };
+    let method = if unpack {
+        FileIngestion::Recursive
+    } else {
+        FileIngestion::Flat
+    };
     if let Some(h) = &expected {
-        let p = ev.store.dir.make_fixed_output_path(method, h, &name, &Default::default(), false).or_else(err)?;
+        let p = ev
+            .store
+            .dir
+            .make_fixed_output_path(method, h, &name, &Default::default(), false)
+            .or_else(err)?;
         if cranix_fetchers::storeutil::is_available(&ev.store, &p) {
             return Ok(store_path_value(ev, &p));
         }
@@ -219,15 +274,25 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
         let input = lift(Input::from_attrs(a))?;
         let (tree, fin) = lift(input.fetch_checked(&ev.store))?;
         let fp = fin.get_nar_hash().ok().flatten().map(|h| h.to_sri());
-        lift(cranix_fetchers::input::tree_to_store(&ev.store, tree, fp, &name))?
+        lift(cranix_fetchers::input::tree_to_store(
+            &ev.store, tree, fp, &name,
+        ))?
     } else {
-        lift(cranix_fetchers::download::download_file(&ev.store, &url, &name, &Vec::new()))?.store_path
+        lift(cranix_fetchers::download::download_file(
+            &ev.store,
+            &url,
+            &name,
+            &Vec::new(),
+        ))?
+        .store_path
     };
     if let Some(h) = &expected {
         let got = if unpack {
             lift(cranix_fetchers::storeutil::nar_hash(&ev.store, &sp))?
         } else {
-            lift(cranix_fetchers::download::hash_file(&cranix_fetchers::storeutil::real_path(&ev.store, &sp)))?
+            lift(cranix_fetchers::download::hash_file(
+                &cranix_fetchers::storeutil::real_path(&ev.store, &sp),
+            ))?
         };
         if &got != h {
             return err(format!(
@@ -249,18 +314,37 @@ pub fn prim_fetch_tarball(ev: &Eval, a: &[Value]) -> R<Value> {
 }
 
 pub fn prim_fetch_git(ev: &Eval, a: &[Value]) -> R<Value> {
-    fetch_tree(ev, &a[0], &FetchTreeParams { empty_rev_fallback: true, allow_name: true, is_fetch_git: true })
+    fetch_tree(
+        ev,
+        &a[0],
+        &FetchTreeParams {
+            empty_rev_fallback: true,
+            allow_name: true,
+            is_fetch_git: true,
+        },
+    )
 }
 
 pub fn prim_fetch_tree(ev: &Eval, a: &[Value]) -> R<Value> {
-    fetch_tree(ev, &a[0], &FetchTreeParams { empty_rev_fallback: false, allow_name: false, is_fetch_git: false })
+    fetch_tree(
+        ev,
+        &a[0],
+        &FetchTreeParams {
+            empty_rev_fallback: false,
+            allow_name: false,
+            is_fetch_git: false,
+        },
+    )
 }
 
 /// `fetchMercurial`, whose `rev` may also name a branch or tag.
 pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
     let arg = ev.force(&a[0])?;
     let (mut url, mut rev, mut r#ref, mut name) = (String::new(), None, None, "source".to_string());
-    let plain = CoerceOpts { more: false, copy: false };
+    let plain = CoerceOpts {
+        more: false,
+        copy: false,
+    };
     if let Value::Attrs(at) = &arg {
         for (k, v) in at.iter() {
             match k.as_str() {
@@ -288,7 +372,14 @@ pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
     }
     let mut attrs = fattrs::Attrs::new();
     attrs.insert("type".into(), "hg".into());
-    attrs.insert("url".into(), Attr::Str(if url.contains("://") { url } else { format!("file://{url}") }));
+    attrs.insert(
+        "url".into(),
+        Attr::Str(if url.contains("://") {
+            url
+        } else {
+            format!("file://{url}")
+        }),
+    );
     attrs.insert("name".into(), Attr::Str(name));
     if let Some(r) = r#ref {
         attrs.insert("ref".into(), Attr::Str(r));

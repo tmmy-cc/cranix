@@ -53,7 +53,10 @@ fn repo_info(input: &Input) -> Result<RepoInfo> {
     let force_http = std::env::var("_NIX_FORCE_HTTP").as_deref() == Ok("1");
     let is_bare = u.scheme == "file" && !Path::new(&u.path).join(".git").exists();
     let is_local = u.scheme == "file" && !force_http && !is_bare;
-    Ok(RepoInfo { is_local, url: if is_local { u.path } else { u.base } })
+    Ok(RepoInfo {
+        is_local,
+        url: if is_local { u.path } else { u.base },
+    })
 }
 
 pub fn local_path(input: &Input) -> Option<String> {
@@ -63,12 +66,21 @@ pub fn local_path(input: &Input) -> Option<String> {
 pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
     let r = repo_info(input)?;
     if !r.is_local {
-        return Err(format!("cannot commit '{rel}' to Git repository '{}' because it's not a working tree", input.to_string()));
+        return Err(format!(
+            "cannot commit '{rel}' to Git repository '{}' because it's not a working tree",
+            input.to_string()
+        ));
     }
     let dir = Path::new(&r.url);
     let p = dir.join(rel);
     fs::write(&p, contents).map_err(|e| format!("writing '{}': {e}", p.display()))?;
-    let ignored = Command::new("git").arg("-C").arg(dir).args(["check-ignore", "--quiet", rel]).status().map(|s| s.success()).unwrap_or(false);
+    let ignored = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["check-ignore", "--quiet", rel])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
     if !ignored {
         git(dir, &["add", "--intent-to-add", "--", rel])?;
     }
@@ -81,11 +93,18 @@ fn flag(input: &Input, k: &str) -> Result<bool> {
 
 fn cache_path(store: &Store, url: &str, shallow: bool) -> PathBuf {
     let h = Hash::sha256(url.as_bytes()).to_nix32();
-    store.state_dir().join("gitv3").join(if shallow { format!("{h}-shallow") } else { h })
+    store
+        .state_dir()
+        .join("gitv3")
+        .join(if shallow { format!("{h}-shallow") } else { h })
 }
 
 fn read_head(url_or_path: &str) -> Option<String> {
-    let out = Command::new("git").args(["ls-remote", "--symref", url_or_path]).stdin(Stdio::null()).output().ok()?;
+    let out = Command::new("git")
+        .args(["ls-remote", "--symref", url_or_path])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -98,8 +117,14 @@ fn read_head(url_or_path: &str) -> Option<String> {
 }
 
 fn within_ttl(p: &Path) -> bool {
-    let Ok(md) = fs::metadata(p) else { return false };
-    let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let Ok(md) = fs::metadata(p) else {
+        return false;
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
     mtime + crate::settings().tarball_ttl > crate::now()
 }
 
@@ -110,7 +135,8 @@ fn read_head_cached(store: &Store, url: &str) -> Option<String> {
     if head.exists() {
         cached = read_head(&dir.to_string_lossy());
         if let Some(c) = &cached {
-            if c != "__nix_dummy_branch" && !c.ends_with("/__nix_dummy_branch") && within_ttl(&head) {
+            if c != "__nix_dummy_branch" && !c.ends_with("/__nix_dummy_branch") && within_ttl(&head)
+            {
                 return cached;
             }
         }
@@ -119,13 +145,17 @@ fn read_head_cached(store: &Store, url: &str) -> Option<String> {
         return Some(r);
     }
     if let Some(c) = &cached {
-        crate::warn(format!("could not get HEAD ref for repository '{url}'; using expired cached ref '{c}'"));
+        crate::warn(format!(
+            "could not get HEAD ref for repository '{url}'; using expired cached ref '{c}'"
+        ));
     }
     cached
 }
 
 fn workdir_ref(dir: &Path) -> Option<String> {
-    git_ok(dir, &["symbolic-ref", "-q", "HEAD"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    git_ok(dir, &["symbolic-ref", "-q", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn last_modified(store: &Store, dir: &Path, rev: &str) -> Result<u64> {
@@ -135,8 +165,16 @@ fn last_modified(store: &Store, dir: &Path, rev: &str) -> Result<u64> {
             return Ok(n);
         }
     }
-    let n: u64 = git(dir, &["log", "-1", "--format=%ct", rev])?.trim().parse().map_err(|_| "cannot parse commit time")?;
-    cache::upsert(store, "gitLastModified", &key, &[("lastModified".to_string(), Attr::Int(n))].into());
+    let n: u64 = git(dir, &["log", "-1", "--format=%ct", rev])?
+        .trim()
+        .parse()
+        .map_err(|_| "cannot parse commit time")?;
+    cache::upsert(
+        store,
+        "gitLastModified",
+        &key,
+        &[("lastModified".to_string(), Attr::Int(n))].into(),
+    );
     Ok(n)
 }
 
@@ -147,8 +185,16 @@ fn rev_count(store: &Store, dir: &Path, rev: &str) -> Result<u64> {
             return Ok(n);
         }
     }
-    let n: u64 = git(dir, &["rev-list", "--count", rev])?.trim().parse().map_err(|_| "cannot parse revision count")?;
-    cache::upsert(store, "gitRevCount", &key, &[("revCount".to_string(), Attr::Int(n))].into());
+    let n: u64 = git(dir, &["rev-list", "--count", rev])?
+        .trim()
+        .parse()
+        .map_err(|_| "cannot parse revision count")?;
+    cache::upsert(
+        store,
+        "gitRevCount",
+        &key,
+        &[("revCount".to_string(), Attr::Int(n))].into(),
+    );
     Ok(n)
 }
 
@@ -188,9 +234,16 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
     let r = match &orig_ref {
         Some(r) => r.clone(),
         None => {
-            let head = if info.is_local { workdir_ref(Path::new(&info.url)) } else { read_head_cached(store, &info.url) };
+            let head = if info.is_local {
+                workdir_ref(Path::new(&info.url))
+            } else {
+                read_head_cached(store, &info.url)
+            };
             head.unwrap_or_else(|| {
-                crate::warn(format!("could not read HEAD ref from repo at '{}', using 'master'", info.url));
+                crate::warn(format!(
+                    "could not read HEAD ref from repo at '{}', using 'master'",
+                    info.url
+                ));
                 "master".into()
             })
         }
@@ -206,10 +259,23 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
         repo_dir = cache_path(store, &info.url, shallow);
         if !repo_dir.join("HEAD").exists() {
             fs::create_dir_all(&repo_dir).map_err(|e| e.to_string())?;
-            git(&repo_dir, &["-c", "init.defaultBranch=__nix_dummy_branch", "init", "--bare", "--quiet"])?;
+            git(
+                &repo_dir,
+                &[
+                    "-c",
+                    "init.defaultBranch=__nix_dummy_branch",
+                    "init",
+                    "--bare",
+                    "--quiet",
+                ],
+            )?;
         }
         git(&repo_dir, &["config", "remote.origin.url", &info.url])?;
-        let local_ref = if r.starts_with("refs/") { repo_dir.join(&r) } else { repo_dir.join("refs/heads").join(&r) };
+        let local_ref = if r.starts_with("refs/") {
+            repo_dir.join(&r)
+        } else {
+            repo_dir.join("refs/heads").join(&r)
+        };
         let do_fetch = match input.get_rev()? {
             Some(rev) => !has_object(&repo_dir, &rev),
             None => all_refs || !within_ttl(&local_ref),
@@ -224,7 +290,11 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
             } else {
                 format!("refs/heads/{r}")
             };
-            let refspec = if input.get_rev()?.is_some() && !all_refs { fetch_ref.clone() } else { format!("{fetch_ref}:{fetch_ref}") };
+            let refspec = if input.get_rev()?.is_some() && !all_refs {
+                fetch_ref.clone()
+            } else {
+                format!("{fetch_ref}:{fetch_ref}")
+            };
             let mut args = vec!["fetch", "--quiet", "--force"];
             if shallow {
                 args.push("--depth=1");
@@ -244,7 +314,10 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
                 }
             }
             if orig_ref.is_none() && git(&repo_dir, &["symbolic-ref", "--", "HEAD", &r]).is_err() {
-                crate::warn(format!("could not update cached head '{r}' for '{}'", info.url));
+                crate::warn(format!(
+                    "could not update cached head '{r}' for '{}'",
+                    info.url
+                ));
             }
         }
         match input.get_rev()? {
@@ -259,7 +332,9 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
             None => input.set("rev", resolve_ref(&repo_dir, &r)?),
         }
     }
-    let is_shallow = git(&repo_dir, &["rev-parse", "--is-shallow-repository"]).map(|s| s.trim() == "true").unwrap_or(false);
+    let is_shallow = git(&repo_dir, &["rev-parse", "--is-shallow-repository"])
+        .map(|s| s.trim() == "true")
+        .unwrap_or(false);
     if is_shallow && !shallow {
         return Err(format!(
             "'{}' is a shallow Git repository, but shallow repositories are only allowed when `shallow = true;` is specified",
@@ -278,7 +353,11 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
     let dest = tmp.path().join("tree");
     let export_ignore = flag(&input, "exportIgnore")?;
     let subs = flag(&input, "submodules")?;
-    let fp = format!("{rev}{}{}", if subs { ";s" } else { "" }, if export_ignore { ";e" } else { "" });
+    let fp = format!(
+        "{rev}{}{}",
+        if subs { ";s" } else { "" },
+        if export_ignore { ";e" } else { "" }
+    );
     let key: Attrs = [
         ("name".to_string(), Attr::Str(input.get_name())),
         ("fingerprint".to_string(), Attr::Str(fp)),
@@ -290,7 +369,14 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
         return Ok((Tree::Store(sp), input));
     }
     export_commit(store, &repo_dir, &rev, &dest, export_ignore, subs)?;
-    Ok((Tree::Dir { path: dest, keep: None, tmp: Some(tmp) }, input))
+    Ok((
+        Tree::Dir {
+            path: dest,
+            keep: None,
+            tmp: Some(tmp),
+        },
+        input,
+    ))
 }
 
 struct Entry {
@@ -303,12 +389,18 @@ fn ls_tree(dir: &Path, rev: &str) -> Result<Vec<Entry>> {
     let out = git(dir, &["ls-tree", "-r", "-z", "--full-tree", rev])?;
     let mut v = Vec::new();
     for rec in out.split('\0').filter(|s| !s.is_empty()) {
-        let Some((meta, path)) = rec.split_once('\t') else { continue };
+        let Some((meta, path)) = rec.split_once('\t') else {
+            continue;
+        };
         let mut it = meta.split(' ');
         let mode = it.next().unwrap_or("").to_string();
         let _ty = it.next();
         let sha = it.next().unwrap_or("").to_string();
-        v.push(Entry { mode, sha, path: path.to_string() });
+        v.push(Entry {
+            mode,
+            sha,
+            path: path.to_string(),
+        });
     }
     Ok(v)
 }
@@ -326,19 +418,31 @@ fn export_ignored(dir: &Path, rev: Option<&str>, files: &[String]) -> Result<BTr
         }
     }
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).arg("check-attr").arg("-z").arg("--stdin");
+    cmd.arg("-C")
+        .arg(dir)
+        .arg("check-attr")
+        .arg("-z")
+        .arg("--stdin");
     if let Some(r) = rev {
         cmd.arg(format!("--source={r}"));
     }
     cmd.arg("export-ignore");
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().unwrap();
     let input: Vec<u8> = all.iter().flat_map(|p| p.bytes().chain([0])).collect();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let _ = writer.join();
     if !out.status.success() {
-        return Err(format!("git check-attr failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git check-attr failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let s = String::from_utf8_lossy(&out.stdout);
     let f: Vec<&str> = s.split('\0').collect();
@@ -368,15 +472,29 @@ fn is_ignored(ignored: &BTreeSet<String>, path: &str) -> bool {
 }
 
 /// Writes the tree of `rev` into `dest` from the raw blobs.
-fn export_commit(store: &Store, dir: &Path, rev: &str, dest: &Path, export_ignore: bool, submodules: bool) -> Result<()> {
+fn export_commit(
+    store: &Store,
+    dir: &Path,
+    rev: &str,
+    dest: &Path,
+    export_ignore: bool,
+    submodules: bool,
+) -> Result<()> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let entries = ls_tree(dir, rev)?;
     let ignored = if export_ignore {
-        export_ignored(dir, Some(rev), &entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>())?
+        export_ignored(
+            dir,
+            Some(rev),
+            &entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        )?
     } else {
         BTreeSet::new()
     };
-    let entries: Vec<Entry> = entries.into_iter().filter(|e| !is_ignored(&ignored, &e.path)).collect();
+    let entries: Vec<Entry> = entries
+        .into_iter()
+        .filter(|e| !is_ignored(&ignored, &e.path))
+        .collect();
     let mut blobs = Vec::new();
     let mut gitlinks = BTreeMap::new();
     for e in &entries {
@@ -396,9 +514,13 @@ fn export_commit(store: &Store, dir: &Path, rev: &str, dest: &Path, export_ignor
     if submodules && !gitlinks.is_empty() {
         let modules = dest.join(".gitmodules");
         if modules.exists() {
-            let base_url = git_ok(dir, &["config", "remote.origin.url"]).map(|s| s.trim().to_string()).unwrap_or_else(|| dir.to_string_lossy().into_owned());
+            let base_url = git_ok(dir, &["config", "remote.origin.url"])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
             for sm in parse_gitmodules(&modules)? {
-                let Some(sub_rev) = gitlinks.get(&sm.path) else { continue };
+                let Some(sub_rev) = gitlinks.get(&sm.path) else {
+                    continue;
+                };
                 let resolved = resolve_submodule_url(&base_url, &sm.url);
                 let mut a: Attrs = Attrs::new();
                 a.insert("type".into(), "git".into());
@@ -429,7 +551,12 @@ fn copy_tree_out(store: &Store, tree: Tree, target: &Path) -> Result<()> {
     copy_filtered(&src, target, &src, keep)
 }
 
-fn copy_filtered(src: &Path, dst: &Path, root: &Path, keep: Option<&dyn Fn(&str) -> bool>) -> Result<()> {
+fn copy_filtered(
+    src: &Path,
+    dst: &Path,
+    root: &Path,
+    keep: Option<&dyn Fn(&str) -> bool>,
+) -> Result<()> {
     let err = |e: std::io::Error| format!("copying '{}': {e}", src.display());
     let md = fs::symlink_metadata(src).map_err(err)?;
     if md.is_symlink() {
@@ -440,7 +567,11 @@ fn copy_filtered(src: &Path, dst: &Path, root: &Path, keep: Option<&dyn Fn(&str)
             let e = e.map_err(err)?;
             let child = e.path();
             if let Some(k) = keep {
-                let rel = child.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                let rel = child
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
                 if !k(&rel) {
                     continue;
                 }
@@ -450,7 +581,11 @@ fn copy_filtered(src: &Path, dst: &Path, root: &Path, keep: Option<&dyn Fn(&str)
     } else {
         fs::copy(src, dst).map_err(err)?;
         let exec = md.permissions().mode() & 0o100 != 0;
-        fs::set_permissions(dst, fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 })).map_err(err)?;
+        fs::set_permissions(
+            dst,
+            fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+        )
+        .map_err(err)?;
     }
     Ok(())
 }
@@ -468,20 +603,30 @@ fn write_blobs(dir: &Path, blobs: &[&Entry], dest: &Path) -> Result<()> {
         .spawn()
         .map_err(|e| format!("running git: {e}"))?;
     let mut stdin = child.stdin.take().unwrap();
-    let shas: Vec<u8> = blobs.iter().flat_map(|e| e.sha.bytes().chain([b'\n'])).collect();
+    let shas: Vec<u8> = blobs
+        .iter()
+        .flat_map(|e| e.sha.bytes().chain([b'\n']))
+        .collect();
     let writer = std::thread::spawn(move || stdin.write_all(&shas));
     let mut out = BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
     for e in blobs {
         let mut line = String::new();
         out.read_line(&mut line).map_err(|e| e.to_string())?;
-        let size: u64 = line.trim_end().rsplit(' ').next().and_then(|s| s.parse().ok()).ok_or_else(|| format!("unexpected git cat-file output '{line}'"))?;
+        let size: u64 = line
+            .trim_end()
+            .rsplit(' ')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("unexpected git cat-file output '{line}'"))?;
         let p = dest.join(&e.path);
         if e.mode == "120000" {
             let mut t = vec![0u8; size as usize];
             out.read_exact(&mut t).map_err(|e| e.to_string())?;
-            std::os::unix::fs::symlink(String::from_utf8_lossy(&t).as_ref(), &p).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(String::from_utf8_lossy(&t).as_ref(), &p)
+                .map_err(|e| e.to_string())?;
         } else {
-            let mut f = fs::File::create(&p).map_err(|er| format!("creating '{}': {er}", p.display()))?;
+            let mut f =
+                fs::File::create(&p).map_err(|er| format!("creating '{}': {er}", p.display()))?;
             std::io::copy(&mut (&mut out).take(size), &mut f).map_err(|e| e.to_string())?;
             let mode = if e.mode == "100755" { 0o755 } else { 0o644 };
             fs::set_permissions(&p, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
@@ -514,10 +659,20 @@ fn parse_gitmodules(file: &Path) -> Result<Vec<Submodule>> {
     let s = String::from_utf8_lossy(&out.stdout);
     let mut m: BTreeMap<String, Submodule> = BTreeMap::new();
     for line in s.lines() {
-        let Some((k, v)) = line.split_once(' ') else { continue };
-        let Some(rest) = k.strip_prefix("submodule.") else { continue };
-        let Some((name, key)) = rest.rsplit_once('.') else { continue };
-        let e = m.entry(name.to_string()).or_insert(Submodule { path: String::new(), url: String::new(), branch: String::new() });
+        let Some((k, v)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some(rest) = k.strip_prefix("submodule.") else {
+            continue;
+        };
+        let Some((name, key)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        let e = m.entry(name.to_string()).or_insert(Submodule {
+            path: String::new(),
+            url: String::new(),
+            branch: String::new(),
+        });
         match key {
             "path" => e.path = v.to_string(),
             "url" => e.url = v.to_string(),
@@ -525,7 +680,9 @@ fn parse_gitmodules(file: &Path) -> Result<Vec<Submodule>> {
             _ => {}
         }
     }
-    Ok(m.into_values().filter(|s| !s.path.is_empty() && !s.url.is_empty()).collect())
+    Ok(m.into_values()
+        .filter(|s| !s.path.is_empty() && !s.url.is_empty())
+        .collect())
 }
 
 /// Resolves `./` and `../` submodule URLs against the parent's URL.
@@ -552,15 +709,32 @@ fn resolve_submodule_url(base: &str, url: &str) -> String {
 
 fn from_workdir(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree, Input)> {
     let dir = PathBuf::from(&info.url);
-    let head = git_ok(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let status = git(&dir, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"])?;
+    let head = git_ok(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let status = git(
+        &dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ],
+    )?;
     let mut dirty = !status.is_empty();
     let staged = git(&dir, &["ls-files", "-z", "--cached", "--stage"])?;
-    let deleted: BTreeSet<String> = git(&dir, &["ls-files", "-z", "--deleted"])?.split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
+    let deleted: BTreeSet<String> = git(&dir, &["ls-files", "-z", "--deleted"])?
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
     let mut files = Vec::new();
     let mut sub_paths = Vec::new();
     for rec in staged.split('\0').filter(|s| !s.is_empty()) {
-        let Some((meta, path)) = rec.split_once('\t') else { continue };
+        let Some((meta, path)) = rec.split_once('\t') else {
+            continue;
+        };
         if meta.starts_with("160000") {
             sub_paths.push(path.to_string());
             continue;
@@ -605,9 +779,17 @@ fn from_workdir(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tre
             crate::storeutil::remove_tree(&target);
             copy_tree_out(store, t, &target)?;
         }
-        Tree::Dir { path: dest, keep: None, tmp: Some(tmp) }
+        Tree::Dir {
+            path: dest,
+            keep: None,
+            tmp: Some(tmp),
+        }
     } else {
-        Tree::Dir { path: dir.clone(), keep: Some(Box::new(move |r: &str| keep_set.contains(r))), tmp: None }
+        Tree::Dir {
+            path: dir.clone(),
+            keep: Some(Box::new(move |r: &str| keep_set.contains(r))),
+            tmp: None,
+        }
     };
     let s = crate::settings();
     if !dirty {
@@ -616,7 +798,11 @@ fn from_workdir(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tre
         }
         let rev = head.clone().unwrap_or_else(|| NULL_REV.to_string());
         input.set("rev", rev.clone());
-        let rc = if rev == NULL_REV { 0 } else { rev_count(store, &dir, &rev)? };
+        let rc = if rev == NULL_REV {
+            0
+        } else {
+            rev_count(store, &dir, &rev)?
+        };
         input.set("revCount", rc);
     } else {
         if !s.allow_dirty {

@@ -14,14 +14,28 @@ use crate::value::*;
 
 macro_rules! prim {
     ($name:literal, $arity:literal, $f:expr) => {
-        PrimOp { name: $name, arity: $arity, f: $f }
+        PrimOp {
+            name: $name,
+            arity: $arity,
+            f: $f,
+        }
     };
 }
 
 pub static PRIMOPS: &[PrimOp] = &[
     prim!("abort", 1, |ev, a| {
-        let s = ev.coerce_to_string(&a[0], &CoerceOpts { more: true, copy: false }, &mut Context::new())?;
-        err_kind(ErrKind::Abort, format!("evaluation aborted with the following error message: '{s}'"))
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: true,
+                copy: false,
+            },
+            &mut Context::new(),
+        )?;
+        err_kind(
+            ErrKind::Abort,
+            format!("evaluation aborted with the following error message: '{s}'"),
+        )
     }),
     prim!("add", 2, |ev, a| {
         let x = ev.force(&a[0])?;
@@ -55,7 +69,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.force_str(&a[0])?;
         let elems: Vec<&CtxElem> = s.ctx.iter().collect();
         let [elem] = elems.as_slice() else {
-            return err(format!("context of string '{}' must have exactly one element, but has {}", s.s, elems.len()));
+            return err(format!(
+                "context of string '{}' must have exactly one element, but has {}",
+                s.s,
+                elems.len()
+            ));
         };
         let deep = match elem {
             CtxElem::Opaque(p) if p.ends_with(".drv") => CtxElem::DrvDeep(p.clone()),
@@ -105,7 +123,10 @@ pub static PRIMOPS: &[PrimOp] = &[
             }
             if let Some(o) = info.get_str("outputs") {
                 for o in ev.force_list(o)?.iter() {
-                    ctx.insert(CtxElem::Built { drv: path.clone(), output: ev.force_plain_str(o)? });
+                    ctx.insert(CtxElem::Built {
+                        drv: path.clone(),
+                        output: ev.force_plain_str(o)?,
+                    });
                 }
             }
         }
@@ -121,7 +142,14 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("baseNameOf", 1, |ev, a| {
         let mut ctx = Context::new();
-        let s = ev.coerce_to_string(&a[0], &CoerceOpts { more: false, copy: false }, &mut ctx)?;
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: false,
+                copy: false,
+            },
+            &mut ctx,
+        )?;
         let t = s.strip_suffix('/').unwrap_or(&s);
         let b = match t.rfind('/') {
             Some(i) => &t[i + 1..],
@@ -129,9 +157,15 @@ pub static PRIMOPS: &[PrimOp] = &[
         };
         Ok(Value::str_ctx(b, ctx))
     }),
-    prim!("bitAnd", 2, |ev, a| Ok(Value::Int(ev.force_int(&a[0])? & ev.force_int(&a[1])?))),
-    prim!("bitOr", 2, |ev, a| Ok(Value::Int(ev.force_int(&a[0])? | ev.force_int(&a[1])?))),
-    prim!("bitXor", 2, |ev, a| Ok(Value::Int(ev.force_int(&a[0])? ^ ev.force_int(&a[1])?))),
+    prim!("bitAnd", 2, |ev, a| Ok(Value::Int(
+        ev.force_int(&a[0])? & ev.force_int(&a[1])?
+    ))),
+    prim!("bitOr", 2, |ev, a| Ok(Value::Int(
+        ev.force_int(&a[0])? | ev.force_int(&a[1])?
+    ))),
+    prim!("bitXor", 2, |ev, a| Ok(Value::Int(
+        ev.force_int(&a[0])? ^ ev.force_int(&a[1])?
+    ))),
     prim!("break", 1, |ev, a| ev.force(&a[0])),
     prim!("catAttrs", 2, |ev, a| {
         let name = Sym::new(&ev.force_plain_str(&a[0])?);
@@ -182,7 +216,10 @@ pub static PRIMOPS: &[PrimOp] = &[
         let sep = ev.force_str(&a[0])?;
         ctx.extend(sep.ctx.iter().cloned());
         let mut out = String::new();
-        let o = CoerceOpts { more: false, copy: true };
+        let o = CoerceOpts {
+            more: false,
+            copy: true,
+        };
         for (i, x) in ev.force_list(&a[1])?.iter().enumerate() {
             if i > 0 {
                 out.push_str(&sep.s);
@@ -199,12 +236,20 @@ pub static PRIMOPS: &[PrimOp] = &[
                 None => Ok(None),
             }
         };
-        let hash = get("hash")?.ok_or(()).or_else(|_| err("convertHash: missing 'hash'"))?;
+        let hash = get("hash")?
+            .ok_or(())
+            .or_else(|_| err("convertHash: missing 'hash'"))?;
         let algo = match get("hashAlgo")? {
-            Some(a) => Some(HashAlgo::parse(&a).ok_or(()).or_else(|_| err(format!("unknown hash algorithm '{a}'")))?),
+            Some(a) => Some(
+                HashAlgo::parse(&a)
+                    .ok_or(())
+                    .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
+            ),
             None => None,
         };
-        let fmt = get("toHashFormat")?.ok_or(()).or_else(|_| err("convertHash: missing 'toHashFormat'"))?;
+        let fmt = get("toHashFormat")?
+            .ok_or(())
+            .or_else(|_| err("convertHash: missing 'toHashFormat'"))?;
         let h = Hash::parse(&hash, algo).or_else(err)?;
         Ok(Value::str(encode_hash(&h, &fmt)?))
     }),
@@ -212,7 +257,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         ev.deep_force(&a[0])?;
         ev.force(&a[1])
     }),
-    prim!("derivationStrict", 1, |ev, a| crate::derivation::derivation_strict(ev, &a[0])),
+    prim!("derivationStrict", 1, |ev, a| {
+        crate::derivation::derivation_strict(ev, &a[0])
+    }),
     prim!("dirOf", 1, |ev, a| {
         let v = ev.force(&a[0])?;
         let dir = |s: &str| -> String {
@@ -226,7 +273,14 @@ pub static PRIMOPS: &[PrimOp] = &[
             Value::Path(p) => Ok(Value::Path(dir(p).into())),
             _ => {
                 let mut ctx = Context::new();
-                let s = ev.coerce_to_string(&v, &CoerceOpts { more: false, copy: false }, &mut ctx)?;
+                let s = ev.coerce_to_string(
+                    &v,
+                    &CoerceOpts {
+                        more: false,
+                        copy: false,
+                    },
+                    &mut ctx,
+                )?;
                 Ok(Value::str_ctx(dir(&s), ctx))
             }
         }
@@ -248,7 +302,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         }
     }),
     prim!("fetchGit", 1, crate::fetch::prim_fetch_git),
-    prim!("flakeRefToString", 1, crate::flake::prim_flake_ref_to_string),
+    prim!(
+        "flakeRefToString",
+        1,
+        crate::flake::prim_flake_ref_to_string
+    ),
     prim!("fetchMercurial", 1, crate::fetch::prim_fetch_mercurial),
     prim!("fetchTarball", 1, crate::fetch::prim_fetch_tarball),
     prim!("fetchTree", 1, crate::fetch::prim_fetch_tree),
@@ -273,7 +331,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         let name = p.rsplit('/').next().unwrap_or("source").to_string();
         add_path_filtered(ev, &p, &name, Some(a[0].clone()), FileIngestion::Recursive)
     }),
-    prim!("findFile", 2, |ev, a| find_file(ev, &a[0], &ev.force_plain_str(&a[1])?)),
+    prim!("findFile", 2, |ev, a| find_file(
+        ev,
+        &a[0],
+        &ev.force_plain_str(&a[1])?
+    )),
     prim!("foldl'", 3, |ev, a| {
         // The initial accumulator is forced only for an empty list; each
         // result of the function is forced before the next step.
@@ -285,16 +347,26 @@ pub static PRIMOPS: &[PrimOp] = &[
         }
         ev.force(&acc)
     }),
-    prim!("fromJSON", 1, |ev, a| crate::print::from_json(&ev.force_str(&a[0])?.s)),
+    prim!("fromJSON", 1, |ev, a| crate::print::from_json(
+        &ev.force_str(&a[0])?.s
+    )),
     prim!("fromTOML", 1, |ev, a| {
-        let timestamps = ev.opts.experimental_features.contains("parse-toml-timestamps");
+        let timestamps = ev
+            .opts
+            .experimental_features
+            .contains("parse-toml-timestamps");
         crate::toml::from_toml_with(&ev.force_str(&a[0])?.s, timestamps)
     }),
     prim!("functionArgs", 1, |ev, a| match ev.force(&a[0])? {
         Value::Lambda(c) => match &c.def.formals {
             Some(f) => Ok(Value::attrs(
-                Attrs::from_unsorted(f.entries.iter().map(|(k, d)| (k.clone(), Value::Bool(d.is_some()))).collect())
-                    .with_positions(f.positions),
+                Attrs::from_unsorted(
+                    f.entries
+                        .iter()
+                        .map(|(k, d)| (k.clone(), Value::Bool(d.is_some())))
+                        .collect()
+                )
+                .with_positions(f.positions),
             )),
             None => Ok(Value::attrs(Attrs::default())),
         },
@@ -307,7 +379,11 @@ pub static PRIMOPS: &[PrimOp] = &[
             return err(format!("cannot create list of size {n}"));
         }
         let f = a[0].clone();
-        Ok(Value::list((0..n).map(|i| Value::app_thunk(f.clone(), Value::Int(i))).collect()))
+        Ok(Value::list(
+            (0..n)
+                .map(|i| Value::app_thunk(f.clone(), Value::Int(i)))
+                .collect(),
+        ))
     }),
     prim!("genericClosure", 1, generic_closure),
     prim!("getFlake", 1, crate::flake::prim_get_flake),
@@ -325,7 +401,9 @@ pub static PRIMOPS: &[PrimOp] = &[
             match c {
                 CtxElem::Opaque(p) => m.entry(p.clone()).or_default().0 = true,
                 CtxElem::DrvDeep(p) => m.entry(p.clone()).or_default().1 = true,
-                CtxElem::Built { drv, output } => m.entry(drv.clone()).or_default().2.push(output.clone()),
+                CtxElem::Built { drv, output } => {
+                    m.entry(drv.clone()).or_default().2.push(output.clone())
+                }
             }
         }
         let entries = m
@@ -339,7 +417,10 @@ pub static PRIMOPS: &[PrimOp] = &[
                     info.push((Sym::new("allOutputs"), Value::Bool(true)));
                 }
                 if !outs.is_empty() {
-                    info.push((Sym::new("outputs"), Value::list(outs.into_iter().map(Value::str).collect())));
+                    info.push((
+                        Sym::new("outputs"),
+                        Value::list(outs.into_iter().map(Value::str).collect()),
+                    ));
                 }
                 (Sym::new(&k), Value::attrs(Attrs::from_unsorted(info)))
             })
@@ -360,13 +441,19 @@ pub static PRIMOPS: &[PrimOp] = &[
             let k = ev.force_plain_str(&ev.call(&f, x.clone())?)?;
             m.entry(k).or_default().push(x.clone());
         }
-        Ok(Value::attrs(Attrs::from_unsorted(m.into_iter().map(|(k, v)| (Sym::new(&k), Value::list(v))).collect())))
+        Ok(Value::attrs(Attrs::from_unsorted(
+            m.into_iter()
+                .map(|(k, v)| (Sym::new(&k), Value::list(v)))
+                .collect(),
+        )))
     }),
     prim!("hasAttr", 2, |ev, a| {
         let k = ev.force_plain_str(&a[0])?;
         Ok(Value::Bool(ev.force_attrs(&a[1])?.get_str(&k).is_some()))
     }),
-    prim!("hasContext", 1, |ev, a| Ok(Value::Bool(!ev.force_str(&a[0])?.ctx.is_empty()))),
+    prim!("hasContext", 1, |ev, a| Ok(Value::Bool(
+        !ev.force_str(&a[0])?.ctx.is_empty()
+    ))),
     prim!("hashFile", 2, |ev, a| {
         let algo = parse_algo(&ev.force_plain_str(&a[0])?)?;
         let p = ev.coerce_to_path(&a[1], &mut Context::new())?;
@@ -392,30 +479,72 @@ pub static PRIMOPS: &[PrimOp] = &[
         // `callPackage` intersects a few formals with the whole package set:
         // walk the smaller side so the large one is only probed.
         let v = if x.len() < y.len() {
-            x.iter().filter_map(|(k, _)| Some((k.clone(), y.get(k)?.clone()))).collect()
+            x.iter()
+                .filter_map(|(k, _)| Some((k.clone(), y.get(k)?.clone())))
+                .collect()
         } else {
-            y.iter().filter(|(k, _)| x.get(k).is_some()).cloned().collect()
+            y.iter()
+                .filter(|(k, _)| x.get(k).is_some())
+                .cloned()
+                .collect()
         };
         Ok(Value::attrs(Attrs::from_sorted(v)))
     }),
-    prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Attrs(_))))),
-    prim!("isBool", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Bool(_))))),
-    prim!("isFloat", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Float(_))))),
-    prim!("isFunction", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Lambda(_) | Value::PrimOp(_))))),
-    prim!("isInt", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Int(_))))),
-    prim!("isList", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::List(_))))),
-    prim!("isNull", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Null)))),
-    prim!("isPath", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Path(_))))),
-    prim!("isString", 1, |ev, a| Ok(Value::Bool(matches!(ev.force(&a[0])?, Value::Str(_))))),
-    prim!("length", 1, |ev, a| Ok(Value::Int(ev.force_list(&a[0])?.len() as i64))),
-    prim!("lessThan", 2, |ev, a| Ok(Value::Bool(ev.compare(&a[0], &a[1])? == Ordering::Less))),
+    prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Attrs(_)
+    )))),
+    prim!("isBool", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Bool(_)
+    )))),
+    prim!("isFloat", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Float(_)
+    )))),
+    prim!("isFunction", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Lambda(_) | Value::PrimOp(_)
+    )))),
+    prim!("isInt", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Int(_)
+    )))),
+    prim!("isList", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::List(_)
+    )))),
+    prim!("isNull", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Null
+    )))),
+    prim!("isPath", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Path(_)
+    )))),
+    prim!("isString", 1, |ev, a| Ok(Value::Bool(matches!(
+        ev.force(&a[0])?,
+        Value::Str(_)
+    )))),
+    prim!("length", 1, |ev, a| Ok(Value::Int(
+        ev.force_list(&a[0])?.len() as i64
+    ))),
+    prim!("lessThan", 2, |ev, a| Ok(Value::Bool(
+        ev.compare(&a[0], &a[1])? == Ordering::Less
+    ))),
     prim!("listToAttrs", 1, |ev, a| {
         let l = ev.force_list(&a[0])?;
         let mut v = Vec::with_capacity(l.len());
         for x in l.iter() {
             let e = ev.force_attrs(x)?;
-            let name = e.get(&ev.syms.name).ok_or(()).or_else(|_| err("attribute 'name' missing in listToAttrs element"))?;
-            let value = e.get(&ev.syms.value).ok_or(()).or_else(|_| err("attribute 'value' missing in listToAttrs element"))?;
+            let name = e
+                .get(&ev.syms.name)
+                .ok_or(())
+                .or_else(|_| err("attribute 'name' missing in listToAttrs element"))?;
+            let value = e
+                .get(&ev.syms.value)
+                .ok_or(())
+                .or_else(|_| err("attribute 'value' missing in listToAttrs element"))?;
             v.push((Sym::new(&ev.force_plain_str(name)?), value.clone()));
         }
         Ok(Value::attrs(Attrs::from_unsorted_first(v)))
@@ -423,13 +552,24 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("map", 2, |ev, a| {
         let l = ev.force_list(&a[1])?;
         let f = a[0].clone();
-        Ok(Value::list(l.iter().map(|x| Value::app_thunk(f.clone(), x.clone())).collect()))
+        Ok(Value::list(
+            l.iter()
+                .map(|x| Value::app_thunk(f.clone(), x.clone()))
+                .collect(),
+        ))
     }),
     prim!("mapAttrs", 2, |ev, a| {
         let s = ev.force_attrs(&a[1])?;
         let f = Rc::new(a[0].clone());
         Ok(Value::attrs(Attrs::from_sorted(
-            s.iter().map(|(k, v)| (k.clone(), Value::attr_app_thunk(f.clone(), k.clone(), v.clone()))).collect(),
+            s.iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        Value::attr_app_thunk(f.clone(), k.clone(), v.clone()),
+                    )
+                })
+                .collect(),
         )))
     }),
     prim!("match", 2, |ev, a| {
@@ -438,7 +578,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         match re.captures(&s.s) {
             None => Ok(Value::Null),
             Some(c) => Ok(Value::list(
-                (1..c.len()).map(|i| c.get(i).map_or(Value::Null, |m| Value::str(m.as_str()))).collect(),
+                (1..c.len())
+                    .map(|i| c.get(i).map_or(Value::Null, |m| Value::str(m.as_str())))
+                    .collect(),
             )),
         }
     }),
@@ -446,7 +588,8 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("parseDrvName", 1, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;
         let b = s.as_bytes();
-        let split = (0..b.len()).find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()));
+        let split = (0..b.len())
+            .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()));
         let (n, v) = match split {
             Some(i) => (&s[..i], &s[i + 1..]),
             None => (s.as_str(), ""),
@@ -487,7 +630,11 @@ pub static PRIMOPS: &[PrimOp] = &[
             Some(r) => ev.force_bool(r)?,
             None => true,
         };
-        let method = if recursive { FileIngestion::Recursive } else { FileIngestion::Flat };
+        let method = if recursive {
+            FileIngestion::Recursive
+        } else {
+            FileIngestion::Flat
+        };
         let r = add_path_filtered(ev, &p, &name, filter, method)?;
         if let Some(h) = args.get_str("sha256") {
             let want = Hash::parse(&ev.force_plain_str(h)?, Some(HashAlgo::Sha256)).or_else(err)?;
@@ -495,7 +642,11 @@ pub static PRIMOPS: &[PrimOp] = &[
             let sp = ev.store.dir.parse(&s.s).or_else(err)?;
             let info = ev.store.query_info(&sp).or_else(err)?.unwrap();
             if recursive && info.nar_hash != want {
-                return err(format!("hash mismatch in builtins.path for '{p}': expected {}, got {}", want.to_sri(), info.nar_hash.to_sri()));
+                return err(format!(
+                    "hash mismatch in builtins.path for '{p}': expected {}, got {}",
+                    want.to_sri(),
+                    info.nar_hash.to_sri()
+                ));
             }
         }
         Ok(r)
@@ -507,16 +658,24 @@ pub static PRIMOPS: &[PrimOp] = &[
         let must_be_dir = p.ends_with('/') || p.ends_with("/.");
         let real = ev.store.resolve(&canon_path(&p));
         // The last component is not followed, so a dangling symlink exists.
-        Ok(Value::Bool(if must_be_dir { real.is_dir() } else { real.symlink_metadata().is_ok() }))
+        Ok(Value::Bool(if must_be_dir {
+            real.is_dir()
+        } else {
+            real.symlink_metadata().is_ok()
+        }))
     }),
     prim!("placeholder", 1, |ev, a| {
         let o = ev.force_plain_str(&a[0])?;
-        Ok(Value::str(format!("/{}", Hash::sha256(format!("nix-output:{o}").as_bytes()).to_nix32())))
+        Ok(Value::str(format!(
+            "/{}",
+            Hash::sha256(format!("nix-output:{o}").as_bytes()).to_nix32()
+        )))
     }),
     prim!("readDir", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
         let real = ev.store.resolve(&p);
-        let rd = std::fs::read_dir(&real).or_else(|e| err(format!("reading directory '{p}': {e}")))?;
+        let rd =
+            std::fs::read_dir(&real).or_else(|e| err(format!("reading directory '{p}': {e}")))?;
         let mut v = Vec::new();
         for e in rd {
             let e = e.or_else(|e| err(e.to_string()))?;
@@ -533,17 +692,26 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("readFileType", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
-        let md = std::fs::symlink_metadata(ev.store.resolve(&p)).or_else(|e| err(format!("reading '{p}': {e}")))?;
+        let md = std::fs::symlink_metadata(ev.store.resolve(&p))
+            .or_else(|e| err(format!("reading '{p}': {e}")))?;
         Ok(Value::str(file_type_name(&md.file_type())))
     }),
     prim!("removeAttrs", 2, |ev, a| {
         let s = ev.force_attrs(&a[0])?;
-        let names: BTreeSet<String> =
-            ev.force_list(&a[1])?.iter().map(|n| ev.force_plain_str(n)).collect::<R<_>>()?;
+        let names: BTreeSet<String> = ev
+            .force_list(&a[1])?
+            .iter()
+            .map(|n| ev.force_plain_str(n))
+            .collect::<R<_>>()?;
         if names.is_empty() {
             return Ok(Value::Attrs(s));
         }
-        Ok(Value::attrs(Attrs::from_sorted(s.iter().filter(|(k, _)| !names.contains(k.as_str())).cloned().collect())))
+        Ok(Value::attrs(Attrs::from_sorted(
+            s.iter()
+                .filter(|(k, _)| !names.contains(k.as_str()))
+                .cloned()
+                .collect(),
+        )))
     }),
     prim!("replaceStrings", 3, replace_strings),
     prim!("scopedImport", 2, |ev, a| {
@@ -559,7 +727,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         let f = ev.force_fn(&a[0])?;
         let l = ev.force_list(&a[1])?;
         let mut v: Vec<Value> = l.iter().cloned().collect();
-        merge_sort(&mut v, &mut |x, y| ev.force_bool(&ev.call2(&f, x.clone(), y.clone())?))?;
+        merge_sort(&mut v, &mut |x, y| {
+            ev.force_bool(&ev.call2(&f, x.clone(), y.clone())?)
+        })?;
         Ok(Value::list(v))
     }),
     prim!("split", 2, |ev, a| {
@@ -573,10 +743,16 @@ pub static PRIMOPS: &[PrimOp] = &[
         let mut last = 0;
         let mut pos = 0;
         while pos <= text.len() {
-            let Some(c) = re.captures_at(text, pos) else { break };
+            let Some(c) = re.captures_at(text, pos) else {
+                break;
+            };
             let m = c.get(0).unwrap();
             out.push(Value::str(&text[last..m.start()]));
-            out.push(Value::list((1..c.len()).map(|i| c.get(i).map_or(Value::Null, |g| Value::str(g.as_str()))).collect()));
+            out.push(Value::list(
+                (1..c.len())
+                    .map(|i| c.get(i).map_or(Value::Null, |g| Value::str(g.as_str())))
+                    .collect(),
+            ));
             last = m.end();
             pos = if m.is_empty() {
                 match text[m.end()..].chars().next() {
@@ -607,7 +783,12 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("storePath", 1, |ev, a| {
         let mut ctx = Context::new();
         let p = ev.coerce_to_path(&a[0], &mut ctx)?;
-        let (sp, _) = ev.store.dir.to_store_path(&p).ok_or(()).or_else(|_| err(format!("path '{p}' is not in the Nix store")))?;
+        let (sp, _) = ev
+            .store
+            .dir
+            .to_store_path(&p)
+            .ok_or(())
+            .or_else(|_| err(format!("path '{p}' is not in the Nix store")))?;
         let s = ev.store.dir.print(&sp);
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
@@ -618,21 +799,42 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("stringLength", 1, |ev, a| {
-        let s = ev.coerce_to_string(&a[0], &CoerceOpts { more: false, copy: true }, &mut Context::new())?;
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: false,
+                copy: true,
+            },
+            &mut Context::new(),
+        )?;
         Ok(Value::Int(s.len() as i64))
     }),
     prim!("substring", 3, |ev, a| {
         let start = ev.force_int(&a[0])?;
         let len = ev.force_int(&a[1])?;
         let mut ctx = Context::new();
-        let s = ev.coerce_to_string(&a[2], &CoerceOpts { more: false, copy: true }, &mut ctx)?;
+        let s = ev.coerce_to_string(
+            &a[2],
+            &CoerceOpts {
+                more: false,
+                copy: true,
+            },
+            &mut ctx,
+        )?;
         if start < 0 {
             return err("negative start position in 'substring'");
         }
         let b = s.as_bytes();
         let start = (start as usize).min(b.len());
-        let end = if len < 0 { b.len() } else { start.saturating_add(len as usize).min(b.len()) };
-        Ok(Value::str_ctx(String::from_utf8_lossy(&b[start..end]).into_owned(), ctx))
+        let end = if len < 0 {
+            b.len()
+        } else {
+            start.saturating_add(len as usize).min(b.len())
+        };
+        Ok(Value::str_ctx(
+            String::from_utf8_lossy(&b[start..end]).into_owned(),
+            ctx,
+        ))
     }),
     prim!("tail", 1, |ev, a| {
         let l = ev.force_list(&a[0])?;
@@ -642,7 +844,14 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::list(l[1..].to_vec()))
     }),
     prim!("throw", 1, |ev, a| {
-        let s = ev.coerce_to_string(&a[0], &CoerceOpts { more: true, copy: false }, &mut Context::new())?;
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: true,
+                copy: false,
+            },
+            &mut Context::new(),
+        )?;
         err_kind(ErrKind::Throw, s)
     }),
     prim!("toFile", 2, |ev, a| {
@@ -657,7 +866,10 @@ pub static PRIMOPS: &[PrimOp] = &[
                 _ => return err(format!("in 'toFile': the file named '{name}' must not contain a reference to a derivation")),
             }
         }
-        let p = ev.store.add_text(&name, c.s.as_bytes(), &refs).or_else(err)?;
+        let p = ev
+            .store
+            .add_text(&name, c.s.as_bytes(), &refs)
+            .or_else(err)?;
         let s = ev.store.dir.print(&p);
         Ok(Value::str_ctx(s.clone(), [CtxElem::Opaque(s)].into()))
     }),
@@ -674,7 +886,14 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("toString", 1, |ev, a| {
         let mut ctx = Context::new();
-        let s = ev.coerce_to_string(&a[0], &CoerceOpts { more: true, copy: false }, &mut ctx)?;
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: true,
+                copy: false,
+            },
+            &mut ctx,
+        )?;
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("toXML", 1, |ev, a| {
@@ -699,12 +918,19 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("tryEval", 1, |ev, a| {
         let (ok, v) = match ev.force(&a[0]) {
             Ok(v) => (true, v),
-            Err(e) if matches!(e.kind, ErrKind::Throw | ErrKind::Assert) => (false, Value::Bool(false)),
+            Err(e) if matches!(e.kind, ErrKind::Throw | ErrKind::Assert) => {
+                (false, Value::Bool(false))
+            }
             Err(e) => return Err(e),
         };
-        Ok(Value::attrs(Attrs::from_unsorted(vec![(Sym::new("success"), Value::Bool(ok)), (Sym::new("value"), v)])))
+        Ok(Value::attrs(Attrs::from_unsorted(vec![
+            (Sym::new("success"), Value::Bool(ok)),
+            (Sym::new("value"), v),
+        ])))
     }),
-    prim!("typeOf", 1, |ev, a| Ok(Value::str(ev.force(&a[0])?.type_name()))),
+    prim!("typeOf", 1, |ev, a| Ok(Value::str(
+        ev.force(&a[0])?.type_name()
+    ))),
     prim!("unsafeDiscardOutputDependency", 1, |ev, a| {
         let s = ev.force_str(&a[0])?;
         let ctx = s
@@ -723,7 +949,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("unsafeGetAttrPos", 2, |ev, a| {
         let name = Sym::new(&ev.force_plain_str(&a[0])?);
-        let Some(pos) = ev.force_attrs(&a[1])?.position(&name) else { return Ok(Value::Null) };
+        let Some(pos) = ev.force_attrs(&a[1])?.position(&name) else {
+            return Ok(Value::Null);
+        };
         let (file, line, column) = ev.pos_info(pos);
         Ok(Value::attrs(Attrs::from_unsorted(vec![
             (Sym::new("file"), Value::str(file)),
@@ -745,15 +973,38 @@ pub static PRIMOPS: &[PrimOp] = &[
         }
         let f = Rc::new(a[0].clone());
         Ok(Value::attrs(Attrs::from_sorted(
-            m.into_iter().map(|(k, vs)| (k.clone(), Value::attr_app_thunk(f.clone(), k, Value::list(vs)))).collect(),
+            m.into_iter()
+                .map(|(k, vs)| {
+                    (
+                        k.clone(),
+                        Value::attr_app_thunk(f.clone(), k, Value::list(vs)),
+                    )
+                })
+                .collect(),
         )))
     }),
 ];
 
 /// Names exposed directly in the base environment, besides `__<name>`.
 const TOP_LEVEL: &[&str] = &[
-    "abort", "baseNameOf", "break", "derivationStrict", "dirOf", "fetchGit", "fetchMercurial", "fetchTarball", "fetchTree",
-    "fromTOML", "import", "isNull", "map", "placeholder", "removeAttrs", "scopedImport", "throw", "toString",
+    "abort",
+    "baseNameOf",
+    "break",
+    "derivationStrict",
+    "dirOf",
+    "fetchGit",
+    "fetchMercurial",
+    "fetchTarball",
+    "fetchTree",
+    "fromTOML",
+    "import",
+    "isNull",
+    "map",
+    "placeholder",
+    "removeAttrs",
+    "scopedImport",
+    "throw",
+    "toString",
 ];
 
 const DERIVATION_NIX: &str = r#"
@@ -812,7 +1063,10 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
     let mut builtins: Vec<(Sym, Value)> = Vec::new();
     let mut top: Vec<(Sym, Value)> = Vec::new();
     for op in PRIMOPS {
-        let v = Value::PrimOp(Rc::new(PrimOpApp { op, args: Vec::new() }));
+        let v = Value::PrimOp(Rc::new(PrimOpApp {
+            op,
+            args: Vec::new(),
+        }));
         builtins.push((Sym::new(op.name), v.clone()));
         top.push((Sym::new(&format!("__{}", op.name)), v.clone()));
         if TOP_LEVEL.contains(&op.name) {
@@ -834,7 +1088,9 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
             })
             .collect(),
     );
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     let consts: Vec<(&str, Value)> = vec![
         ("true", Value::Bool(true)),
         ("false", Value::Bool(false)),
@@ -880,7 +1136,9 @@ pub fn corepkg(name: &str) -> Option<&'static str> {
 }
 
 fn parse_algo(s: &str) -> R<HashAlgo> {
-    HashAlgo::parse(s).ok_or(()).or_else(|_| err(format!("unknown hash algorithm '{s}'")))
+    HashAlgo::parse(s)
+        .ok_or(())
+        .or_else(|_| err(format!("unknown hash algorithm '{s}'")))
 }
 
 fn encode_hash(h: &Hash, fmt: &str) -> R<String> {
@@ -934,13 +1192,19 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
         impure_derivations: ev.opts.experimental_features.contains("impure-derivations"),
         ..Default::default()
     };
-    let built = ev.store.realise(&drvs, &opts).or_else(|e| err(format!("building for import from derivation: {e}")))?;
+    let built = ev
+        .store
+        .realise(&drvs, &opts)
+        .or_else(|e| err(format!("building for import from derivation: {e}")))?;
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.
     let mut rewrites = std::collections::BTreeMap::new();
     for (drv, outs) in &built {
         for (o, path) in outs {
-            rewrites.insert(cranix_core::derivation::downstream_placeholder(drv, o), ev.store.dir.print(path));
+            rewrites.insert(
+                cranix_core::derivation::downstream_placeholder(drv, o),
+                ev.store.dir.print(path),
+            );
         }
     }
     Ok(cranix_core::derivation::rewrite_strings(&p, &rewrites))
@@ -969,10 +1233,13 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
         } else if name == prefix {
             Some(String::new())
         } else {
-            name.strip_prefix(&format!("{prefix}/")).map(|r| format!("/{r}"))
+            name.strip_prefix(&format!("{prefix}/"))
+                .map(|r| format!("/{r}"))
         };
         if let Some(rest) = rest {
-            let Some(base) = ev.resolve_search_entry(&entry) else { continue };
+            let Some(base) = ev.resolve_search_entry(&entry) else {
+                continue;
+            };
             let full = canon_path(&format!("{base}{rest}"));
             if ev.store.resolve(&full).exists() {
                 return Ok(Value::Path(full.into()));
@@ -980,10 +1247,21 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
         }
     }
     // Thrown so that `tryEval <name>` can probe for optional entries.
-    err_kind(ErrKind::Throw, format!("file '{name}' was not found in the Nix search path (add it using $NIX_PATH or -I)"))
+    err_kind(
+        ErrKind::Throw,
+        format!(
+            "file '{name}' was not found in the Nix search path (add it using $NIX_PATH or -I)"
+        ),
+    )
 }
 
-fn add_path_filtered(ev: &Eval, p: &str, name: &str, filter: Option<Value>, method: FileIngestion) -> R<Value> {
+fn add_path_filtered(
+    ev: &Eval,
+    p: &str,
+    name: &str,
+    filter: Option<Value>,
+    method: FileIngestion,
+) -> R<Value> {
     let real = ev.store.resolve(&canon_path(p));
     let real_prefix = real.to_string_lossy().into_owned();
     let failure: RefCell<Option<Box<crate::eval::EvalError>>> = RefCell::new(None);
@@ -996,7 +1274,9 @@ fn add_path_filtered(ev: &Eval, p: &str, name: &str, filter: Option<Value>, meth
         let ps = path.to_string_lossy();
         let logical = format!("{}{}", canon_path(p), &ps[real_prefix.len()..]);
         let ty = file_type_name(&md.file_type());
-        let r = ev.call2(f, Value::str(logical), Value::str(ty)).and_then(|v| ev.force_bool(&v));
+        let r = ev
+            .call2(f, Value::str(logical), Value::str(ty))
+            .and_then(|v| ev.force_bool(&v));
         match r {
             Ok(b) => Ok(b),
             Err(e) => {
@@ -1009,7 +1289,11 @@ fn add_path_filtered(ev: &Eval, p: &str, name: &str, filter: Option<Value>, meth
         &real,
         name,
         method,
-        if filter.is_some() { Some(&mut cb as cranix_core::nar::Filter<'_>) } else { None },
+        if filter.is_some() {
+            Some(&mut cb as cranix_core::nar::Filter<'_>)
+        } else {
+            None
+        },
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);
@@ -1024,18 +1308,29 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
     if let Some(r) = ev.regex_cache.borrow().get(&key) {
         return Ok(r.clone());
     }
-    let src = if anchored { format!("(?s)^(?:{pat})$") } else { format!("(?s){pat}") };
-    let re = regex::Regex::new(&src).or_else(|e| err(format!("invalid regular expression '{pat}': {e}")))?;
+    let src = if anchored {
+        format!("(?s)^(?:{pat})$")
+    } else {
+        format!("(?s){pat}")
+    };
+    let re = regex::Regex::new(&src)
+        .or_else(|e| err(format!("invalid regular expression '{pat}': {e}")))?;
     let re = Rc::new(re);
     ev.regex_cache.borrow_mut().insert(key, re.clone());
     Ok(re)
 }
 
 fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
-    let from: Vec<Rc<NixStr>> = ev.force_list(&a[0])?.iter().map(|x| ev.force_str(x)).collect::<R<_>>()?;
+    let from: Vec<Rc<NixStr>> = ev
+        .force_list(&a[0])?
+        .iter()
+        .map(|x| ev.force_str(x))
+        .collect::<R<_>>()?;
     let to_l = ev.force_list(&a[1])?;
     if from.len() != to_l.len() {
-        return err("'from' and 'to' arguments passed to builtins.replaceStrings have different lengths");
+        return err(
+            "'from' and 'to' arguments passed to builtins.replaceStrings have different lengths",
+        );
     }
     let mut to: Vec<Option<Rc<NixStr>>> = vec![None; to_l.len()];
     let s = ev.force_str(&a[2])?;
@@ -1073,21 +1368,36 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
             p += 1;
         }
     }
-    Ok(Value::str_ctx(String::from_utf8_lossy(&out).into_owned(), ctx))
+    Ok(Value::str_ctx(
+        String::from_utf8_lossy(&out).into_owned(),
+        ctx,
+    ))
 }
 
 fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     let args = ev.force_attrs(&a[0])?;
-    let start = args.get_str("startSet").ok_or(()).or_else(|_| err("attribute 'startSet' required"))?;
-    let op = ev.force_fn(args.get_str("operator").ok_or(()).or_else(|_| err("attribute 'operator' required"))?)?;
-    let mut todo: std::collections::VecDeque<Value> = ev.force_list(start)?.iter().cloned().collect();
+    let start = args
+        .get_str("startSet")
+        .ok_or(())
+        .or_else(|_| err("attribute 'startSet' required"))?;
+    let op = ev.force_fn(
+        args.get_str("operator")
+            .ok_or(())
+            .or_else(|_| err("attribute 'operator' required"))?,
+    )?;
+    let mut todo: std::collections::VecDeque<Value> =
+        ev.force_list(start)?.iter().cloned().collect();
     let mut seen_keys: Vec<Value> = Vec::new();
     let mut seen_fast: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     let key_sym = Sym::new("key");
     while let Some(x) = todo.pop_front() {
         let e = ev.force_attrs(&x)?;
-        let k = ev.force(e.get(&key_sym).ok_or(()).or_else(|_| err("attribute 'key' required in genericClosure element"))?)?;
+        let k = ev.force(
+            e.get(&key_sym)
+                .ok_or(())
+                .or_else(|_| err("attribute 'key' required in genericClosure element"))?,
+        )?;
         let fast = match &k {
             Value::Int(n) => Some(format!("i{n}")),
             Value::Str(s) => Some(format!("s{}", s.s)),

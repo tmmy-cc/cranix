@@ -49,11 +49,18 @@ pub fn dump_hash(p: &Path, algo: HashAlgo) -> io::Result<(Mode, Hash)> {
         return Ok((Mode::Symlink, blob(algo, target.as_os_str().as_bytes())));
     }
     if ft.is_file() {
-        let mode = if md.permissions().mode() & 0o100 != 0 { Mode::Executable } else { Mode::Regular };
+        let mode = if md.permissions().mode() & 0o100 != 0 {
+            Mode::Executable
+        } else {
+            Mode::Regular
+        };
         return Ok((mode, blob(algo, &fs::read(p)?)));
     }
     if !ft.is_dir() {
-        return Err(io::Error::other(format!("file '{}' has an unsupported type", p.display())));
+        return Err(io::Error::other(format!(
+            "file '{}' has an unsupported type",
+            p.display()
+        )));
     }
     // Directory entries sort as if their names ended in '/'.
     let mut entries: BTreeMap<Vec<u8>, (Mode, Hash, usize)> = BTreeMap::new();
@@ -89,7 +96,10 @@ mod tests {
     #[test]
     fn matches_git() {
         // printf 'hi\n' | git hash-object --stdin
-        assert_eq!(blob(HashAlgo::Sha1, b"hi\n").to_base16(), "45b983be36b73c0788dc9cbcb76cbb80fc7bb057");
+        assert_eq!(
+            blob(HashAlgo::Sha1, b"hi\n").to_base16(),
+            "45b983be36b73c0788dc9cbcb76cbb80fc7bb057"
+        );
         let d = std::env::temp_dir().join(format!("cranix-git-hash-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("d")).unwrap();

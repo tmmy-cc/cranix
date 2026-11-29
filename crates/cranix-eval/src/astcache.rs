@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use cranix_core::hash::Hash;
 
-use crate::ast::{AttrName, Ast, BinOp, Binding, Formals, Pos, StrPart};
+use crate::ast::{Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
 use crate::value::Sym;
 
 const FORMAT: u32 = 1;
@@ -35,9 +35,13 @@ impl AstCache {
         }
         let base = match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
             Some(d) => PathBuf::from(d),
-            None => PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache"),
+            None => {
+                PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache")
+            }
         };
-        Some(AstCache { dir: base.join("cranix").join("ast") })
+        Some(AstCache {
+            dir: base.join("cranix").join("ast"),
+        })
     }
 
     pub fn wants(&self, src: &str) -> bool {
@@ -73,13 +77,19 @@ impl AstCache {
         let mut w = WRITER.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, _) = w.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
-            (tx, std::thread::spawn(move || rx.into_iter().for_each(|(p, d)| write_entry(&p, &d))))
+            (
+                tx,
+                std::thread::spawn(move || rx.into_iter().for_each(|(p, d)| write_entry(&p, &d))),
+            )
         });
         let _ = tx.send(job);
     }
 }
 
-type Writer = (std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>, std::thread::JoinHandle<()>);
+type Writer = (
+    std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>,
+    std::thread::JoinHandle<()>,
+);
 
 static WRITER: std::sync::Mutex<Option<Writer>> = std::sync::Mutex::new(None);
 
@@ -93,11 +103,17 @@ pub fn flush() {
 }
 
 fn write_entry(path: &std::path::Path, data: &[u8]) {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let tmp = dir.join(format!(".{}.{}", name.to_string_lossy(), std::process::id()));
+    let tmp = dir.join(format!(
+        ".{}.{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
     if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -290,7 +306,12 @@ impl Enc {
                     self.ast(i);
                 }
             }
-            Ast::Lambda { arg, formals, body, pos } => {
+            Ast::Lambda {
+                arg,
+                formals,
+                body,
+                pos,
+            } => {
                 self.b(12);
                 match arg {
                     Some(a) => {
@@ -404,7 +425,12 @@ fn binop_code(op: BinOp) -> u8 {
 
 /// Layout: magic, string count, string table length, string table, tree.
 pub fn encode(a: &Ast) -> Vec<u8> {
-    let mut e = Enc { out: Vec::new(), strs: Vec::new(), n_strs: 0, ids: HashMap::new() };
+    let mut e = Enc {
+        out: Vec::new(),
+        strs: Vec::new(),
+        n_strs: 0,
+        ids: HashMap::new(),
+    };
     e.ast(a);
     let tree = std::mem::take(&mut e.out);
     let (n, strs) = (e.n_strs, std::mem::take(&mut e.strs));
@@ -480,7 +506,10 @@ impl<'a> Dec<'a> {
     }
 
     fn pos(&mut self) -> D<Pos> {
-        Some(Pos { file: self.file, offset: self.u()? as u32 })
+        Some(Pos {
+            file: self.file,
+            offset: self.u()? as u32,
+        })
     }
 
     fn boxed(&mut self) -> D<Box<Ast>> {
@@ -579,7 +608,11 @@ impl<'a> Dec<'a> {
             10 => {
                 let rec = self.b()? != 0;
                 let bindings = self.bindings()?;
-                Ast::Attrs { rec, bindings, pos: self.pos()? }
+                Ast::Attrs {
+                    rec,
+                    bindings,
+                    pos: self.pos()?,
+                }
             }
             11 => {
                 let n = self.len()?;
@@ -611,12 +644,21 @@ impl<'a> Dec<'a> {
                             };
                             entries.push((s, d));
                         }
-                        Some(Formals { entries, ellipsis: t == 2, positions })
+                        Some(Formals {
+                            entries,
+                            ellipsis: t == 2,
+                            positions,
+                        })
                     }
                     _ => return None,
                 };
                 let body = self.boxed()?;
-                Ast::Lambda { arg, formals, body, pos: self.pos()? }
+                Ast::Lambda {
+                    arg,
+                    formals,
+                    body,
+                    pos: self.pos()?,
+                }
             }
             13 => {
                 let f = self.boxed()?;
@@ -675,7 +717,13 @@ impl<'a> Dec<'a> {
 /// `None` for a damaged or foreign entry.
 pub fn decode(data: &[u8], file: u32) -> D<Ast> {
     let rest = data.strip_prefix(MAGIC.as_slice())?;
-    let mut d = Dec { data: rest, at: 0, file, strs: Vec::new(), syms: Vec::new() };
+    let mut d = Dec {
+        data: rest,
+        at: 0,
+        file,
+        strs: Vec::new(),
+        syms: Vec::new(),
+    };
     let n = d.len()?;
     let table_len = d.len()?;
     let table_end = d.at + table_len;
@@ -721,7 +769,10 @@ mod tests {
 
     #[test]
     fn rejects_damaged_entries() {
-        let a = Parser::new("{ a = [ 1 2 3 ]; }", 0, "/").parse_file().ok().unwrap();
+        let a = Parser::new("{ a = [ 1 2 3 ]; }", 0, "/")
+            .parse_file()
+            .ok()
+            .unwrap();
         let enc = encode(&a);
         for n in 0..enc.len() {
             assert!(decode(&enc[..n], 0).is_none());

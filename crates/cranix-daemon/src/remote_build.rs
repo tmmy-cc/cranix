@@ -68,11 +68,17 @@ pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
     if let Some(json) = drv.env.get("__json") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
             if let Some(a) = v.get("requiredSystemFeatures").and_then(|x| x.as_array()) {
-                return a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                return a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect();
             }
         }
     }
-    drv.env.get("requiredSystemFeatures").map(|s| s.split_whitespace().map(String::from).collect()).unwrap_or_default()
+    drv.env
+        .get("requiredSystemFeatures")
+        .map(|s| s.split_whitespace().map(String::from).collect())
+        .unwrap_or_default()
 }
 
 impl RemoteBuilders {
@@ -84,7 +90,11 @@ impl RemoteBuilders {
             inner: Arc::new(Inner {
                 machines,
                 local_jobs,
-                state: Mutex::new(State { running: vec![0; n], failed: vec![false; n], local_running: 0 }),
+                state: Mutex::new(State {
+                    running: vec![0; n],
+                    failed: vec![false; n],
+                    local_running: 0,
+                }),
                 cv: Condvar::new(),
             }),
         }
@@ -92,7 +102,13 @@ impl RemoteBuilders {
 
     /// Concurrent builds the machines and the local host can take.
     pub fn total_slots(&self) -> usize {
-        self.inner.local_jobs + self.inner.machines.iter().map(|m| m.max_jobs).sum::<usize>()
+        self.inner.local_jobs
+            + self
+                .inner
+                .machines
+                .iter()
+                .map(|m| m.max_jobs)
+                .sum::<usize>()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -106,16 +122,26 @@ impl RemoteBuilders {
 }
 
 impl BuildHook for RemoteBuilders {
-    fn build(&self, store: &Store, drv_path: &StorePath, drv: &Derivation, opts: &BuildOptions, log: &BuildLog) -> Result<HookOutcome, String> {
+    fn build(
+        &self,
+        store: &Store,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        opts: &BuildOptions,
+        log: &BuildLog,
+    ) -> Result<HookOutcome, String> {
         let inner = &self.inner;
         let features = required_features(drv);
-        let local_ok = inner.local_jobs > 0 && store.can_build() && platform_compatible(&drv.platform, &opts.system);
+        let local_ok = inner.local_jobs > 0
+            && store.can_build()
+            && platform_compatible(&drv.platform, &opts.system);
         let prefer_local = local_ok && drv.env.get("preferLocalBuild").is_some_and(|v| v == "1");
         let mut errors = Vec::new();
         loop {
             let mut st = inner.state.lock().unwrap();
-            let candidates: Vec<usize> =
-                (0..inner.machines.len()).filter(|&i| !st.failed[i] && inner.machines[i].can_build(&drv.platform, &features)).collect();
+            let candidates: Vec<usize> = (0..inner.machines.len())
+                .filter(|&i| !st.failed[i] && inner.machines[i].can_build(&drv.platform, &features))
+                .collect();
             if candidates.is_empty() || prefer_local {
                 if local_ok {
                     // Waits for a local slot like any other local build.
@@ -125,7 +151,11 @@ impl BuildHook for RemoteBuilders {
                     return Ok(HookOutcome::Local(Some(self.local_slot(&mut st))));
                 }
                 if !errors.is_empty() {
-                    return Err(format!("cannot build '{}' on any remote machine:\n{}", store.dir.print(drv_path), errors.join("\n")));
+                    return Err(format!(
+                        "cannot build '{}' on any remote machine:\n{}",
+                        store.dir.print(drv_path),
+                        errors.join("\n")
+                    ));
                 }
                 if inner.local_jobs == 0 {
                     let feats = features.iter().cloned().collect::<Vec<_>>().join(", ");
@@ -162,7 +192,10 @@ impl BuildHook for RemoteBuilders {
                 Ok(()) => return Ok(HookOutcome::Built),
                 Err(Failure::Build(e)) => return Err(e),
                 Err(Failure::Machine(e)) => {
-                    log.info(&format!("warning: remote builder '{}' failed, trying elsewhere: {e}", m.uri));
+                    log.info(&format!(
+                        "warning: remote builder '{}' failed, trying elsewhere: {e}",
+                        m.uri
+                    ));
                     errors.push(format!("  {}: {e}", m.uri));
                     inner.state.lock().unwrap().failed[i] = true;
                 }
@@ -171,7 +204,14 @@ impl BuildHook for RemoteBuilders {
     }
 }
 
-fn build_on(m: &Machine, store: &Store, drv_path: &StorePath, drv: &Derivation, opts: &BuildOptions, log: &BuildLog) -> Result<(), Failure> {
+fn build_on(
+    m: &Machine,
+    store: &Store,
+    drv_path: &StorePath,
+    drv: &Derivation,
+    opts: &BuildOptions,
+    log: &BuildLog,
+) -> Result<(), Failure> {
     let sd = &store.dir;
     let fail = Failure::Machine;
     let uri = m.store_uri().map_err(fail)?;
@@ -180,8 +220,19 @@ fn build_on(m: &Machine, store: &Store, drv_path: &StorePath, drv: &Derivation, 
     conn.set_store_dir(sd.clone());
     // The remote build's output becomes this build's output.
     let sink_log = log.clone();
-    conn.set_log(LogOptions { build_logs: true, prefix: String::new(), sink: Some(std::sync::Arc::new(move |l: &str| sink_log.line(l))), activities: None });
-    let copts = ClientOptions { keep_failed: opts.keep_failed, verbose_build: opts.print_logs, max_jobs: 1, cores: opts.cores as u64, ..Default::default() };
+    conn.set_log(LogOptions {
+        build_logs: true,
+        prefix: String::new(),
+        sink: Some(std::sync::Arc::new(move |l: &str| sink_log.line(l))),
+        activities: None,
+    });
+    let copts = ClientOptions {
+        keep_failed: opts.keep_failed,
+        verbose_build: opts.print_logs,
+        max_jobs: 1,
+        cores: opts.cores as u64,
+        ..Default::default()
+    };
     conn.set_options(&copts).map_err(fail)?;
 
     // Inputs are the sources and the needed outputs of input derivations,
@@ -198,11 +249,16 @@ fn build_on(m: &Machine, store: &Store, drv_path: &StorePath, drv: &Derivation, 
         let order = store.topo_sort(&missing).map_err(fail)?;
         let mut infos = Vec::new();
         for p in &order {
-            infos.push(store.query_info(p).map_err(fail)?.ok_or_else(|| Failure::Machine(format!("input '{}' is not valid", sd.print(p))))?);
+            infos.push(store.query_info(p).map_err(fail)?.ok_or_else(|| {
+                Failure::Machine(format!("input '{}' is not valid", sd.print(p)))
+            })?);
         }
         log.info(&format!("copying {} paths to '{}'", infos.len(), m.uri));
-        let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| cranix_core::nar::dump(&store.real_path(&info.path), w);
-        conn.add_paths(&infos, &nar_of).map_err(|e| Failure::Machine(format!("copying inputs: {e}")))?;
+        let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
+            cranix_core::nar::dump(&store.real_path(&info.path), w)
+        };
+        conn.add_paths(&infos, &nar_of)
+            .map_err(|e| Failure::Machine(format!("copying inputs: {e}")))?;
     }
 
     let mut basic = drv.clone();
@@ -210,7 +266,12 @@ fn build_on(m: &Machine, store: &Store, drv_path: &StorePath, drv: &Derivation, 
     basic.input_srcs = closure;
     let res = conn.build_derivation(drv_path, &basic).map_err(fail)?;
     if !res.status.success() {
-        return Err(Failure::Build(format!("build of '{}' on '{}' failed: {}", sd.print(drv_path), m.uri, res.error_msg)));
+        return Err(Failure::Build(format!(
+            "build of '{}' on '{}' failed: {}",
+            sd.print(drv_path),
+            m.uri,
+            res.error_msg
+        )));
     }
 
     for (name, o) in &drv.outputs {
@@ -221,17 +282,34 @@ fn build_on(m: &Machine, store: &Store, drv_path: &StorePath, drv: &Derivation, 
         let info = conn
             .query_path_info(p)
             .map_err(Failure::Build)?
-            .ok_or_else(|| Failure::Build(format!("remote builder '{}' did not produce output '{name}' of '{}'", m.uri, sd.print(drv_path))))?;
-        let tmp = store.state_dir().join(format!("remote-{}-{}.nar", std::process::id(), p.hash_part()));
+            .ok_or_else(|| {
+                Failure::Build(format!(
+                    "remote builder '{}' did not produce output '{name}' of '{}'",
+                    m.uri,
+                    sd.print(drv_path)
+                ))
+            })?;
+        let tmp = store.state_dir().join(format!(
+            "remote-{}-{}.nar",
+            std::process::id(),
+            p.hash_part()
+        ));
         let r = (|| {
-            let mut f = fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+            let mut f =
+                fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
             conn.nar_from_path(p, &mut f)?;
             f.flush().map_err(|e| e.to_string())?;
             drop(f);
             store.import_nar(&info, fs::File::open(&tmp).map_err(|e| e.to_string())?)
         })();
         let _ = fs::remove_file(&tmp);
-        r.map_err(|e| Failure::Build(format!("copying '{}' back from '{}': {e}", sd.print(p), m.uri)))?;
+        r.map_err(|e| {
+            Failure::Build(format!(
+                "copying '{}' back from '{}': {e}",
+                sd.print(p),
+                m.uri
+            ))
+        })?;
     }
     Ok(())
 }

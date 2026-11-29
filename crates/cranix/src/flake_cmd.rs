@@ -24,7 +24,10 @@ pub struct FlakeFlags {
 
 /// Removes the flake-related options from `args`.
 pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
-    let mut f = FlakeFlags { lock: LockFlags::cli(), impure: false };
+    let mut f = FlakeFlags {
+        lock: LockFlags::cli(),
+        impure: false,
+    };
     let mut rest = Vec::new();
     let mut it = std::mem::take(args).into_iter();
     while let Some(a) = it.next() {
@@ -67,14 +70,35 @@ pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
 /// Whether a command line argument names a flake installable.
 pub fn is_installable(s: &str) -> bool {
     s.contains('#')
-        || ["github:", "gitlab:", "sourcehut:", "git+", "path:", "flake:", "tarball+", "file+"].iter().any(|p| s.starts_with(p))
+        || [
+            "github:",
+            "gitlab:",
+            "sourcehut:",
+            "git+",
+            "path:",
+            "flake:",
+            "tarball+",
+            "file+",
+        ]
+        .iter()
+        .any(|p| s.starts_with(p))
 }
 
 pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
     let store = crate::open_store(cli)?;
     let pure = cli.pure || !impure;
     let search_path = if pure { Vec::new() } else { cli.search.clone() };
-    let ev = Eval::new(store, Options { search_path, system: cli.system().to_string(), pure, trace_verbose: false, experimental_features: cli.settings.experimental_features.clone(), resolve_search: None });
+    let ev = Eval::new(
+        store,
+        Options {
+            search_path,
+            system: cli.system().to_string(),
+            pure,
+            trace_verbose: false,
+            experimental_features: cli.settings.experimental_features.clone(),
+            resolve_search: None,
+        },
+    );
     Ok(ev)
 }
 
@@ -88,7 +112,10 @@ pub enum Kind {
 
 fn defaults(kind: Kind, sys: &str) -> (Vec<String>, Vec<String>) {
     let pkgs = vec![format!("packages.{sys}."), format!("legacyPackages.{sys}.")];
-    let pkg_default = vec![format!("packages.{sys}.default"), format!("defaultPackage.{sys}")];
+    let pkg_default = vec![
+        format!("packages.{sys}.default"),
+        format!("defaultPackage.{sys}"),
+    ];
     match kind {
         Kind::Eval | Kind::Build => (pkg_default, pkgs),
         Kind::Run => {
@@ -99,7 +126,10 @@ fn defaults(kind: Kind, sys: &str) -> (Vec<String>, Vec<String>) {
             (d, p)
         }
         Kind::Develop => {
-            let mut d = vec![format!("devShells.{sys}.default"), format!("devShell.{sys}")];
+            let mut d = vec![
+                format!("devShells.{sys}.default"),
+                format!("devShell.{sys}"),
+            ];
             d.extend(pkg_default);
             let mut p = vec![format!("devShells.{sys}.")];
             p.extend(pkgs);
@@ -149,7 +179,13 @@ pub struct Selected {
 
 /// Locks and evaluates `spec` (`flakeref#attrpath`), trying Nix's
 /// default attribute paths and prefixes for `kind`.
-pub fn eval_installable(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, kind: Kind) -> R<Selected> {
+pub fn eval_installable(
+    ev: &Eval,
+    cli: &Cli,
+    flags: &FlakeFlags,
+    spec: &str,
+    kind: Kind,
+) -> R<Selected> {
     let inst = lock_installable(ev, flags, spec)?;
     eval_locked(ev, cli, &inst, kind)
 }
@@ -162,13 +198,18 @@ pub struct Installable {
 }
 
 pub fn lock_installable(ev: &Eval, flags: &FlakeFlags, spec: &str) -> R<Installable> {
-    let (r, frag) = flakeref::parse_with_fragment(spec, Some(&crate::cwd()), false, true).or_else(err)?;
+    let (r, frag) =
+        flakeref::parse_with_fragment(spec, Some(&crate::cwd()), false, true).or_else(err)?;
     let mut lock = flags.lock.clone();
     if ev.opts.pure {
         lock.allow_unlocked = true;
     }
     let locked = flake::lock_flake(ev, &r, &lock)?;
-    Ok(Installable { flake_ref: r, frag, locked })
+    Ok(Installable {
+        flake_ref: r,
+        frag,
+        locked,
+    })
 }
 
 /// Evaluates the installable's attribute, trying Nix's default attribute
@@ -182,11 +223,18 @@ pub fn eval_locked(ev: &Eval, cli: &Cli, inst: &Installable, kind: Kind) -> R<Se
     } else if let Some(f) = frag.strip_prefix('.') {
         vec![f.to_string()]
     } else {
-        prefixes.iter().map(|p| format!("{p}{frag}")).chain([frag.clone()]).collect()
+        prefixes
+            .iter()
+            .map(|p| format!("{p}{frag}"))
+            .chain([frag.clone()])
+            .collect()
     };
     for c in &candidates {
         if let Some(v) = select(ev, &outputs, &parse_attr_path(c))? {
-            return Ok(Selected { value: v, attr_path: c.clone() });
+            return Ok(Selected {
+                value: v,
+                attr_path: c.clone(),
+            });
         }
     }
     let quoted: Vec<String> = candidates.iter().map(|c| format!("'{c}'")).collect();
@@ -194,7 +242,10 @@ pub fn eval_locked(ev: &Eval, cli: &Cli, inst: &Installable, kind: Kind) -> R<Se
         Some((last, init)) if !init.is_empty() => format!("{} or {last}", init.join(", ")),
         _ => quoted.join(""),
     };
-    err(format!("flake '{}' does not provide attribute {list}", r.to_string()))
+    err(format!(
+        "flake '{}' does not provide attribute {list}",
+        r.to_string()
+    ))
 }
 
 /// Derivations named by a value, with the output each one selects.
@@ -206,7 +257,10 @@ pub fn drvs_of(ev: &Eval, v: &Value) -> R<Vec<(StorePath, String)>> {
 
 /// The outputs of `drvs` when every one of them is already present in
 /// this store or the host store.
-pub fn present_outputs(ev: &Eval, drvs: &[StorePath]) -> Option<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
+pub fn present_outputs(
+    ev: &Eval,
+    drvs: &[StorePath],
+) -> Option<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
     let mut res = BTreeMap::new();
     for d in drvs {
         let drv = ev.store.read_derivation(d).ok()?;
@@ -230,12 +284,21 @@ pub fn realise(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<Vec
     realise_opt(ev, cli, drvs, false)
 }
 
-fn realise_opt(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)], best_effort: bool) -> Result<Vec<String>, String> {
+fn realise_opt(
+    ev: &Eval,
+    cli: &Cli,
+    drvs: &[(StorePath, String)],
+    best_effort: bool,
+) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     let mut missing = Vec::new();
     for (d, o) in drvs {
         let drv = ev.store.read_derivation(d)?;
-        let out = drv.outputs.get(o).and_then(|x| x.path.clone()).ok_or_else(|| format!("derivation has no output '{o}'"))?;
+        let out = drv
+            .outputs
+            .get(o)
+            .and_then(|x| x.path.clone())
+            .ok_or_else(|| format!("derivation has no output '{o}'"))?;
         let s = ev.store.dir.print(&out);
         if !ev.store.is_valid(&out) && !ev.store.resolve(&s).exists() {
             missing.push(d.clone());
@@ -265,13 +328,19 @@ fn build_missing(ev: &Eval, cli: &Cli, missing: &[StorePath]) -> Result<(), Buil
     let mut opts = crate::build_options(cli);
     if let Some(u) = &cli.remote {
         let mut session = crate::remote::Session::open(u).map_err(BuildError::Failed)?;
-        session.realise(&ev.store, missing, &opts).map_err(BuildError::Failed)?;
+        session
+            .realise(&ev.store, missing, &opts)
+            .map_err(BuildError::Failed)?;
         return Ok(());
     }
-    crate::remote::configure_builders(&mut opts, &cli.settings.builders).map_err(BuildError::Failed)?;
+    crate::remote::configure_builders(&mut opts, &cli.settings.builders)
+        .map_err(BuildError::Failed)?;
     let res = ev.store.realise(missing, &opts);
     if res.is_err() && !ev.store.can_build() && opts.hook.is_none() {
-        let names: Vec<String> = missing.iter().map(|d| format!("'{}'", ev.store.dir.print(d))).collect();
+        let names: Vec<String> = missing
+            .iter()
+            .map(|d| format!("'{}'", ev.store.dir.print(d)))
+            .collect();
         return Err(BuildError::Impossible(format!(
             "cannot build {}: this store keeps '{}' paths elsewhere, so it cannot run builders, and no remote builders are configured; \
              build through the Nix daemon with --store daemon, set 'builders', or use a store that can build with --store DIR",
@@ -298,11 +367,23 @@ fn date(t: u64, local: bool) -> String {
         t as i64
     };
     let d = cranix_fetchers::format_date_signed(secs);
-    format!("{}-{}-{} {}:{}:{}", &d[0..4], &d[4..6], &d[6..8], &d[8..10], &d[10..12], &d[12..14])
+    format!(
+        "{}-{}-{} {}:{}:{}",
+        &d[0..4],
+        &d[4..6],
+        &d[6..8],
+        &d[8..10],
+        &d[10..12],
+        &d[12..14]
+    )
 }
 
 fn flake_ref_arg(args: &[String]) -> Result<FlakeRef, String> {
-    let s = args.iter().find(|a| !a.starts_with('-')).cloned().unwrap_or_else(|| ".".into());
+    let s = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .cloned()
+        .unwrap_or_else(|| ".".into());
     flakeref::parse(&s, Some(&crate::cwd()), false, true)
 }
 
@@ -319,14 +400,20 @@ fn input_tree(node: &Rc<Node>, prefix: &str, out: &mut String, visited: &mut Vec
                     Ok(Some(t)) => format!(" ({})", date(t, false)),
                     _ => String::new(),
                 };
-                out.push_str(&format!("{prefix}{branch}\x1b[1m{k}\x1b[0m: {}{lm}\n", l.locked.to_string()));
+                out.push_str(&format!(
+                    "{prefix}{branch}\x1b[1m{k}\x1b[0m: {}{lm}\n",
+                    l.locked.to_string()
+                ));
                 if !visited.contains(&Rc::as_ptr(c)) {
                     visited.push(Rc::as_ptr(c));
                     let p = format!("{prefix}{}", if last { "    " } else { "│   " });
                     input_tree(c, &p, out, visited);
                 }
             }
-            Edge::Follows(f) => out.push_str(&format!("{prefix}{branch}\x1b[1m{k}\x1b[0m follows input '{}'\n", print_input_path(f))),
+            Edge::Follows(f) => out.push_str(&format!(
+                "{prefix}{branch}\x1b[1m{k}\x1b[0m follows input '{}'\n",
+                print_input_path(f)
+            )),
         }
     }
 }
@@ -340,14 +427,23 @@ fn metadata(ev: &Eval, lf: &LockedFlake, json: bool) -> R<String> {
         if let Some(d) = &f.description {
             j.insert("description".into(), d.clone().into());
         }
-        j.insert("original".into(), cranix_fetchers::attrs::to_json(&f.original_ref.to_attrs()));
+        j.insert(
+            "original".into(),
+            cranix_fetchers::attrs::to_json(&f.original_ref.to_attrs()),
+        );
         j.insert("originalUrl".into(), f.original_ref.to_string().into());
-        j.insert("resolved".into(), cranix_fetchers::attrs::to_json(&f.resolved_ref.to_attrs()));
+        j.insert(
+            "resolved".into(),
+            cranix_fetchers::attrs::to_json(&f.resolved_ref.to_attrs()),
+        );
         j.insert("resolvedUrl".into(), f.resolved_ref.to_string().into());
         if let Some(fp) = lf.fingerprint(&ev.store) {
             j.insert("fingerprint".into(), fp.into());
         }
-        j.insert("locked".into(), cranix_fetchers::attrs::to_json(&f.locked_ref.to_attrs()));
+        j.insert(
+            "locked".into(),
+            cranix_fetchers::attrs::to_json(&f.locked_ref.to_attrs()),
+        );
         j.insert("url".into(), f.locked_ref.to_string().into());
         if let Ok(Some(r)) = input.get_rev() {
             j.insert("revision".into(), r.into());
@@ -367,7 +463,10 @@ fn metadata(ev: &Eval, lf: &LockedFlake, json: bool) -> R<String> {
     }
     let mut s = String::new();
     let mut field = |label: &str, v: String| {
-        s.push_str(&format!("\x1b[1m{label}:\x1b[0m{}{v}\n", " ".repeat(15 - label.len() - 1)));
+        s.push_str(&format!(
+            "\x1b[1m{label}:\x1b[0m{}{v}\n",
+            " ".repeat(15 - label.len() - 1)
+        ));
     };
     field("Resolved URL", f.resolved_ref.to_string());
     if input.is_locked() {
@@ -441,7 +540,11 @@ impl Show<'_> {
         if self.json {
             cranix_fetchers::warn(format!("{} omitted (use '{flag}' to show)", path.join(".")));
         } else {
-            let s = format!("{header} {}omitted{} (use '{flag}' to show)", self.c("warn"), self.c("normal"));
+            let s = format!(
+                "{header} {}omitted{} (use '{flag}' to show)",
+                self.c("warn"),
+                self.c("normal")
+            );
             self.line(s);
         }
     }
@@ -477,8 +580,15 @@ impl Show<'_> {
     fn has_content(&self, v: &Value, path: &[String]) -> bool {
         let r: R<bool> = (|| {
             let p0 = path[0].as_str();
-            let deep = matches!(p0, "apps" | "checks" | "devShells" | "legacyPackages" | "packages") && (path.len() == 1 || path.len() == 2);
-            let shallow = path.len() == 1 && matches!(p0, "formatter" | "nixosConfigurations" | "nixosModules" | "overlays");
+            let deep = matches!(
+                p0,
+                "apps" | "checks" | "devShells" | "legacyPackages" | "packages"
+            ) && (path.len() == 1 || path.len() == 2);
+            let shallow = path.len() == 1
+                && matches!(
+                    p0,
+                    "formatter" | "nixosConfigurations" | "nixosModules" | "overlays"
+                );
             if deep || shallow {
                 for (k, x) in self.attrs(v, path)?.iter() {
                     let mut p2 = path.to_vec();
@@ -494,7 +604,13 @@ impl Show<'_> {
         r.unwrap_or(true)
     }
 
-    fn show_drv(&mut self, v: &Value, path: &[String], header: &str, j: &mut serde_json::Map<String, serde_json::Value>) -> R<()> {
+    fn show_drv(
+        &mut self,
+        v: &Value,
+        path: &[String],
+        header: &str,
+        j: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> R<()> {
         let name = self.get_str(v, path, "name")?;
         if self.json {
             let a = self.attrs(v, path)?;
@@ -513,9 +629,12 @@ impl Show<'_> {
             }
         } else {
             let p0 = path.first().map_or("", |s| s.as_str());
-            let what = if (path.len() == 2 && p0 == "devShell") || (path.len() >= 2 && p0 == "devShells") {
+            let what = if (path.len() == 2 && p0 == "devShell")
+                || (path.len() >= 2 && p0 == "devShells")
+            {
                 "development environment"
-            } else if (path.len() == 3 && p0 == "checks") || (!path.is_empty() && p0 == "hydraJobs") {
+            } else if (path.len() == 3 && p0 == "checks") || (!path.is_empty() && p0 == "hydraJobs")
+            {
                 "derivation"
             } else {
                 "package"
@@ -525,7 +644,14 @@ impl Show<'_> {
         Ok(())
     }
 
-    fn recurse(&mut self, v: &Value, path: &[String], header: &str, next: &str, j: &mut serde_json::Map<String, serde_json::Value>) -> R<()> {
+    fn recurse(
+        &mut self,
+        v: &Value,
+        path: &[String],
+        header: &str,
+        next: &str,
+        j: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> R<()> {
         self.line(header.to_string());
         let a = self.attrs(v, path)?;
         let kids: Vec<(String, Value)> = a
@@ -542,7 +668,14 @@ impl Show<'_> {
             let last = i + 1 == n;
             let mut p2 = path.to_vec();
             p2.push(k.clone());
-            let h = format!("{}{next}{}{}{}{k}{}", self.c("green"), if last { TREE_LAST } else { TREE_CONN }, self.c("normal"), self.c("bold"), self.c("normal"));
+            let h = format!(
+                "{}{next}{}{}{}{k}{}",
+                self.c("green"),
+                if last { TREE_LAST } else { TREE_CONN },
+                self.c("normal"),
+                self.c("bold"),
+                self.c("normal")
+            );
             let nx = format!("{next}{}", if last { TREE_NULL } else { TREE_LINE });
             let j2 = self.visit(&x, &p2, &h, &nx)?;
             if self.json {
@@ -552,7 +685,13 @@ impl Show<'_> {
         Ok(())
     }
 
-    fn visit(&mut self, v: &Value, path: &[String], header: &str, next: &str) -> R<serde_json::Value> {
+    fn visit(
+        &mut self,
+        v: &Value,
+        path: &[String],
+        header: &str,
+        next: &str,
+    ) -> R<serde_json::Value> {
         let mut j = serde_json::Map::new();
         let r = self.visit_inner(v, path, header, next, &mut j);
         if let Err(e) = r {
@@ -563,17 +702,37 @@ impl Show<'_> {
         Ok(serde_json::Value::Object(j))
     }
 
-    fn visit_inner(&mut self, v: &Value, path: &[String], header: &str, next: &str, j: &mut serde_json::Map<String, serde_json::Value>) -> R<()> {
+    fn visit_inner(
+        &mut self,
+        v: &Value,
+        path: &[String],
+        header: &str,
+        next: &str,
+        j: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> R<()> {
         let p0 = path.first().map_or("", |s| s.as_str());
         let len = path.len();
         let other_system = len >= 2 && !self.all_systems && path[1] != self.system;
         if len == 0
             || (len == 1
-                && matches!(p0, "defaultPackage" | "devShell" | "formatter" | "nixosConfigurations" | "nixosModules" | "defaultApp" | "templates" | "overlays"))
-            || ((len == 1 || len == 2) && matches!(p0, "checks" | "packages" | "devShells" | "apps"))
+                && matches!(
+                    p0,
+                    "defaultPackage"
+                        | "devShell"
+                        | "formatter"
+                        | "nixosConfigurations"
+                        | "nixosModules"
+                        | "defaultApp"
+                        | "templates"
+                        | "overlays"
+                ))
+            || ((len == 1 || len == 2)
+                && matches!(p0, "checks" | "packages" | "devShells" | "apps"))
         {
             self.recurse(v, path, header, next, j)
-        } else if (len == 2 && matches!(p0, "defaultPackage" | "devShell" | "formatter")) || (len == 3 && matches!(p0, "checks" | "packages" | "devShells")) {
+        } else if (len == 2 && matches!(p0, "defaultPackage" | "devShell" | "formatter"))
+            || (len == 3 && matches!(p0, "checks" | "packages" | "devShells"))
+        {
             if other_system {
                 self.omitted(header, path, "--all-systems");
                 Ok(())
@@ -625,7 +784,11 @@ impl Show<'_> {
                 j.insert("type".into(), "template".into());
                 j.insert("description".into(), d.into());
             } else {
-                let s = format!("{header}: template: {}{d}{}", self.c("bold"), self.c("normal"));
+                let s = format!(
+                    "{header}: template: {}{d}{}",
+                    self.c("bold"),
+                    self.c("normal")
+                );
                 self.line(s);
             }
             Ok(())
@@ -651,17 +814,41 @@ impl Show<'_> {
 }
 
 /// `flake show`: the tree (or JSON) of a flake's outputs, as Nix prints it.
-fn show(ev: &Eval, cli: &Cli, lf: &LockedFlake, outputs: &Value, all_systems: bool, legacy: bool, json: bool) -> R<String> {
+fn show(
+    ev: &Eval,
+    cli: &Cli,
+    lf: &LockedFlake,
+    outputs: &Value,
+    all_systems: bool,
+    legacy: bool,
+    json: bool,
+) -> R<String> {
     // Nix writes the colours regardless of where stdout goes.
     let color = !json;
-    let mut s = Show { ev, system: cli.system(), all_systems, legacy, json, color };
+    let mut s = Show {
+        ev,
+        system: cli.system(),
+        all_systems,
+        legacy,
+        json,
+        color,
+    };
     let outs = match ev.force_attrs(outputs)?.get_str("outputs") {
         Some(o) => o.clone(),
         None => outputs.clone(),
     };
-    let header = format!("{}{}{}", s.c("bold"), lf.flake.locked_ref.to_string(), s.c("normal"));
+    let header = format!(
+        "{}{}{}",
+        s.c("bold"),
+        lf.flake.locked_ref.to_string(),
+        s.c("normal")
+    );
     let j = s.visit(&outs, &[], &header, "")?;
-    Ok(if json { format!("{j}\n") } else { String::new() })
+    Ok(if json {
+        format!("{j}\n")
+    } else {
+        String::new()
+    })
 }
 
 /// Checks the outputs of a flake and returns the derivations of its checks.
@@ -690,7 +877,8 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
                     let av = ev.force(av)?;
                     if name == "apps" {
                         let a = ev.force_attrs(&av)?;
-                        if !matches!(a.get_str("type").map(|t| ev.force(t)), Some(Ok(Value::Str(ref s))) if s.s == "app") {
+                        if !matches!(a.get_str("type").map(|t| ev.force(t)), Some(Ok(Value::Str(ref s))) if s.s == "app")
+                        {
                             return err(format!("app '{what}' is not an app definition"));
                         }
                         continue;
@@ -720,9 +908,25 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
                     return err(format!("attribute 'config.system.build.toplevel' is not a derivation in NixOS configuration 'nixosConfigurations.{}'", cn.as_str()));
                 }
             }
-        } else if matches!(name, "overlays" | "nixosModules" | "templates" | "lib" | "darwinConfigurations" | "homeConfigurations") {
+        } else if matches!(
+            name,
+            "overlays"
+                | "nixosModules"
+                | "templates"
+                | "lib"
+                | "darwinConfigurations"
+                | "homeConfigurations"
+        ) {
             ev.force(v)?;
-        } else if matches!(name, "overlay" | "nixosModule" | "defaultTemplate" | "defaultPackage" | "devShell" | "defaultApp") {
+        } else if matches!(
+            name,
+            "overlay"
+                | "nixosModule"
+                | "defaultTemplate"
+                | "defaultPackage"
+                | "devShell"
+                | "defaultApp"
+        ) {
             ev.force(v)?;
         } else {
             cranix_fetchers::warn(format!("unknown flake output '{name}'"));
@@ -742,16 +946,28 @@ fn copy_template(src: &Path, dst: &Path, created: &mut Vec<String>) -> Result<()
             copy_template(&from, &to, created)?;
         } else if to.symlink_metadata().is_ok() {
             if std::fs::read(&from).ok() != std::fs::read(&to).ok() {
-                return Err(format!("refusing to overwrite existing file '{}'\n please merge it manually with '{}'", to.display(), from.display()));
+                return Err(format!(
+                    "refusing to overwrite existing file '{}'\n please merge it manually with '{}'",
+                    to.display(),
+                    from.display()
+                ));
             }
         } else {
             if md.is_symlink() {
-                std::os::unix::fs::symlink(std::fs::read_link(&from).map_err(|e| e.to_string())?, &to).map_err(|e| e.to_string())?;
+                std::os::unix::fs::symlink(
+                    std::fs::read_link(&from).map_err(|e| e.to_string())?,
+                    &to,
+                )
+                .map_err(|e| e.to_string())?;
             } else {
                 std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
                 use std::os::unix::fs::PermissionsExt;
                 let exec = md.permissions().mode() & 0o100 != 0;
-                std::fs::set_permissions(&to, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 })).map_err(|e| e.to_string())?;
+                std::fs::set_permissions(
+                    &to,
+                    std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+                )
+                .map_err(|e| e.to_string())?;
             }
             created.push(to.display().to_string());
         }
@@ -762,9 +978,17 @@ fn copy_template(src: &Path, dst: &Path, created: &mut Vec<String>) -> Result<()
 pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = take_flake_flags(&mut args)?;
-    let sub = if args.is_empty() { String::new() } else { args.remove(0) };
+    let sub = if args.is_empty() {
+        String::new()
+    } else {
+        args.remove(0)
+    };
     let has = |f: &str| args.iter().any(|a| a == f);
-    let positional: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+    let positional: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .cloned()
+        .collect();
     let ev = new_eval(cli, flags.impure)?;
     let r: R<()> = (|| {
         match sub.as_str() {
@@ -782,8 +1006,12 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                 }
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
-                let m: serde_json::Value = serde_json::from_str(&metadata(&ev, &lf, true)?).unwrap_or_default();
-                println!("{}", serde_json::json!({"path": m.get("path"), "inputs": {}}));
+                let m: serde_json::Value =
+                    serde_json::from_str(&metadata(&ev, &lf, true)?).unwrap_or_default();
+                println!(
+                    "{}",
+                    serde_json::json!({"path": m.get("path"), "inputs": {}})
+                );
             }
             "lock" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
@@ -818,24 +1046,44 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
                 let out = flake::call_flake(&ev, &lf)?;
-                print!("{}", show(&ev, cli, &lf, &out, has("--all-systems"), has("--legacy"), has("--json"))?);
+                print!(
+                    "{}",
+                    show(
+                        &ev,
+                        cli,
+                        &lf,
+                        &out,
+                        has("--all-systems"),
+                        has("--legacy"),
+                        has("--json")
+                    )?
+                );
             }
             "check" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
                 // A check that passed for this locked flake is cached with
                 // the derivations of its checks, like other evaluations.
-                let cache = crate::eval_cache::EvalCache::open(cli, &ev, flags.impure, &lf, "check", "");
+                let cache =
+                    crate::eval_cache::EvalCache::open(cli, &ev, flags.impure, &lf, "check", "");
                 let cached = cache.as_ref().and_then(|c| c.get()).and_then(|v| match v {
-                    serde_json::Value::String(s) if crate::eval_cache::drvs_valid(&ev, &s) => Some(s),
+                    serde_json::Value::String(s) if crate::eval_cache::drvs_valid(&ev, &s) => {
+                        Some(s)
+                    }
                     _ => None,
                 });
                 let to_build = match cached {
                     Some(s) => {
                         let mut drvs = Vec::new();
                         for l in s.lines() {
-                            let (p, o) = l.split_once('!').ok_or(()).or_else(|_| err("damaged evaluation cache entry"))?;
-                            drvs.push((ev.store.dir.parse(p).or_else(|e| err(e.to_string()))?, o.to_string()));
+                            let (p, o) = l
+                                .split_once('!')
+                                .ok_or(())
+                                .or_else(|_| err("damaged evaluation cache entry"))?;
+                            drvs.push((
+                                ev.store.dir.parse(p).or_else(|e| err(e.to_string()))?,
+                                o.to_string(),
+                            ));
                         }
                         drvs
                     }
@@ -843,7 +1091,10 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                         let out = flake::call_flake(&ev, &lf)?;
                         let drvs = check(&ev, cli, &out)?;
                         if let Some(c) = &cache {
-                            let s: Vec<String> = drvs.iter().map(|(p, o)| format!("{}!{o}", ev.store.dir.print(p))).collect();
+                            let s: Vec<String> = drvs
+                                .iter()
+                                .map(|(p, o)| format!("{}!{o}", ev.store.dir.print(p)))
+                                .collect();
                             c.put(serde_json::Value::String(s.join("\n")));
                         }
                         drvs
@@ -861,10 +1112,16 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                     if a == "-t" || a == "--template" {
                         tmpl = it.next().cloned().unwrap_or(tmpl);
                     } else if sub == "new" && !a.starts_with('-') {
-                        dest = if a.starts_with('/') { a.clone() } else { format!("{}/{a}", crate::cwd()) };
+                        dest = if a.starts_with('/') {
+                            a.clone()
+                        } else {
+                            format!("{}/{a}", crate::cwd())
+                        };
                     }
                 }
-                let (r, frag) = flakeref::parse_with_fragment(&tmpl, Some(&crate::cwd()), false, true).or_else(err)?;
+                let (r, frag) =
+                    flakeref::parse_with_fragment(&tmpl, Some(&crate::cwd()), false, true)
+                        .or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
                 let out = flake::call_flake(&ev, &lf)?;
                 let cands: Vec<String> = if frag.is_empty() {
@@ -879,13 +1136,22 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                         break;
                     }
                 }
-                let t = found.ok_or(()).or_else(|_| err(format!("flake '{}' does not provide a template", r.to_string())))?;
+                let t = found.ok_or(()).or_else(|_| {
+                    err(format!(
+                        "flake '{}' does not provide a template",
+                        r.to_string()
+                    ))
+                })?;
                 let ta = ev.force_attrs(&t)?;
-                let p = ta.get_str("path").ok_or(()).or_else(|_| err("template has no 'path' attribute"))?;
+                let p = ta
+                    .get_str("path")
+                    .ok_or(())
+                    .or_else(|_| err("template has no 'path' attribute"))?;
                 let src = ev.coerce_to_path(p, &mut Default::default())?;
                 std::fs::create_dir_all(&dest).or_else(|e| err(e.to_string()))?;
                 let mut created = Vec::new();
-                copy_template(&ev.store.resolve(&src), Path::new(&dest), &mut created).or_else(err)?;
+                copy_template(&ev.store.resolve(&src), Path::new(&dest), &mut created)
+                    .or_else(err)?;
                 for c in &created {
                     eprintln!("wrote: {c}");
                 }
@@ -893,10 +1159,17 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                     eprintln!("{}", ev.force_plain_str(m)?);
                 }
                 if std::path::Path::new(&dest).join(".git").exists() && !created.is_empty() {
-                    let _ = std::process::Command::new("git").arg("-C").arg(&dest).args(["add", "--intent-to-add", "--force", "--"]).args(&created).status();
+                    let _ = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&dest)
+                        .args(["add", "--intent-to-add", "--force", "--"])
+                        .args(&created)
+                        .status();
                 }
             }
-            "" => return err("usage: cranix flake metadata|show|lock|update|check|init|new [FLAKE]"),
+            "" => {
+                return err("usage: cranix flake metadata|show|lock|update|check|init|new [FLAKE]")
+            }
             s => return err(format!("unknown flake subcommand '{s}'")),
         }
         Ok(())
@@ -905,12 +1178,31 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
 }
 
 /// `cranix eval INSTALLABLE`.
-pub fn cmd_eval(cli: &Cli, spec: &str, flags: &FlakeFlags, json: bool, raw: bool) -> Result<(), String> {
+pub fn cmd_eval(
+    cli: &Cli,
+    spec: &str,
+    flags: &FlakeFlags,
+    json: bool,
+    raw: bool,
+) -> Result<(), String> {
     let ev = new_eval(cli, flags.impure)?;
     let r = (|| -> R<String> {
         let inst = lock_installable(&ev, flags, spec)?;
-        let mode = if json { "json" } else if raw { "raw" } else { "print" };
-        let cache = crate::eval_cache::EvalCache::open(cli, &ev, flags.impure, &inst.locked, &format!("eval-{mode}"), &inst.frag);
+        let mode = if json {
+            "json"
+        } else if raw {
+            "raw"
+        } else {
+            "print"
+        };
+        let cache = crate::eval_cache::EvalCache::open(
+            cli,
+            &ev,
+            flags.impure,
+            &inst.locked,
+            &format!("eval-{mode}"),
+            &inst.frag,
+        );
         if let Some(serde_json::Value::String(s)) = cache.as_ref().and_then(|c| c.get()) {
             if crate::eval_cache::drvs_valid(&ev, &s) {
                 return Ok(s);
@@ -961,7 +1253,11 @@ fn main_program(ev: &Eval, v: &Value) -> R<String> {
     if let Some(p) = a.get_str("pname") {
         return ev.force_plain_str(p);
     }
-    let name = ev.force_plain_str(a.get_str("name").ok_or(()).or_else(|_| err("derivation has no name"))?)?;
+    let name = ev.force_plain_str(
+        a.get_str("name")
+            .ok_or(())
+            .or_else(|_| err("derivation has no name"))?,
+    )?;
     let parsed = ev.call(&ev.global("__parseDrvName").unwrap(), Value::str(name))?;
     ev.force_plain_str(ev.force_attrs(&parsed)?.get_str("name").unwrap())
 }
@@ -985,7 +1281,10 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
         Some(i) => (args[..i].to_vec(), args[i + 1..].to_vec()),
         None if cmd == "run" && !args.is_empty() => {
             let first = args.iter().position(|a| !a.starts_with('-')).unwrap_or(0);
-            (args[..=first.min(args.len() - 1)].to_vec(), args[first + 1..].to_vec())
+            (
+                args[..=first.min(args.len() - 1)].to_vec(),
+                args[first + 1..].to_vec(),
+            )
         }
         None => (args.clone(), Vec::new()),
     };
@@ -1019,17 +1318,31 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
     let r: Result<(), String> = (|| {
         match cmd {
             "run" => {
-                let sel = eval_installable(&ev, cli, &flags, &specs[0], kind).map_err(|e| e.to_string())?;
+                let sel = eval_installable(&ev, cli, &flags, &specs[0], kind)
+                    .map_err(|e| e.to_string())?;
                 let a = ev.force_attrs(&sel.value).map_err(|e| e.to_string())?;
                 let is_app = matches!(a.get_str("type").map(|t| ev.force(t)), Some(Ok(Value::Str(ref s))) if s.s == "app");
                 let prog = if is_app {
-                    let p = a.get_str("program").ok_or("app has no 'program' attribute")?;
+                    let p = a
+                        .get_str("program")
+                        .ok_or("app has no 'program' attribute")?;
                     let mut ctx = Default::default();
-                    let s = ev.coerce_to_string(p, &cranix_eval::eval::CoerceOpts { more: false, copy: true }, &mut ctx).map_err(|e| e.to_string())?;
+                    let s = ev
+                        .coerce_to_string(
+                            p,
+                            &cranix_eval::eval::CoerceOpts {
+                                more: false,
+                                copy: true,
+                            },
+                            &mut ctx,
+                        )
+                        .map_err(|e| e.to_string())?;
                     let drvs: Vec<(StorePath, String)> = ctx
                         .iter()
                         .filter_map(|c| match c {
-                            cranix_eval::value::CtxElem::Built { drv, output } => Some((ev.store.dir.parse(drv).ok()?, output.clone())),
+                            cranix_eval::value::CtxElem::Built { drv, output } => {
+                                Some((ev.store.dir.parse(drv).ok()?, output.clone()))
+                            }
                             _ => None,
                         })
                         .collect();
@@ -1047,7 +1360,8 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
             "shell" => {
                 let mut bins = Vec::new();
                 for s in &specs {
-                    let sel = eval_installable(&ev, cli, &flags, s, kind).map_err(|e| e.to_string())?;
+                    let sel =
+                        eval_installable(&ev, cli, &flags, s, kind).map_err(|e| e.to_string())?;
                     let drvs = drvs_of(&ev, &sel.value).map_err(|e| e.to_string())?;
                     for o in realise(&ev, cli, &drvs)? {
                         bins.push(format!("{}/bin", ev.store.resolve(&o).display()));
@@ -1058,7 +1372,11 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                 env.insert("PATH".to_string(), format!("{}:{path}", bins.join(":")));
                 match command {
                     Some(c) if !c.is_empty() => exec(&c[0], &c[1..], &env),
-                    _ => exec(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()), &[], &env),
+                    _ => exec(
+                        &std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
+                        &[],
+                        &env,
+                    ),
                 }
             }
             "print-dev-env" => {
@@ -1067,7 +1385,9 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                 // The profile gets a generation with the environment's
                 // shell code, which nix-direnv links as its GC root.
                 if let Some(p) = &profile {
-                    let sp = ev.store.add_text("dev-env", rc.as_bytes(), &Default::default())?;
+                    let sp = ev
+                        .store
+                        .add_text("dev-env", rc.as_bytes(), &Default::default())?;
                     let p = crate::profiles::absolute(std::path::Path::new(p))?;
                     crate::profiles::set_generation(cli, &ev.store, &p, &ev.store.dir.print(&sp))?;
                 }
@@ -1084,7 +1404,11 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
 /// built: the variables, `stdenv/setup` and the `shellHook`, as both
 /// `develop` and `print-dev-env` (direnv's `use flake`) use it. Also the
 /// build directory and the derivation.
-fn dev_env(ev: &Eval, cli: &Cli, inst: &Installable) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
+fn dev_env(
+    ev: &Eval,
+    cli: &Cli,
+    inst: &Installable,
+) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
     let sel = eval_locked(ev, cli, inst, Kind::Develop).map_err(|e| e.to_string())?;
     let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
     let (drv_path, _) = drvs.first().ok_or("installable is not a derivation")?;
@@ -1101,14 +1425,20 @@ fn dev_env(ev: &Eval, cli: &Cli, inst: &Installable) -> Result<(String, std::pat
     let mut rc = String::from("unset shellHook\n");
     let cwd = crate::cwd();
     for (k, v) in &drv.env {
-        let v = if drv.outputs.contains_key(k) { format!("{cwd}/outputs/{k}") } else { v.clone() };
+        let v = if drv.outputs.contains_key(k) {
+            format!("{cwd}/outputs/{k}")
+        } else {
+            v.clone()
+        };
         rc.push_str(&format!("export {k}={}\n", shell_quote(&v)));
     }
     rc.push_str(&format!(
         "export NIX_BUILD_TOP={t} TMPDIR={t} TEMPDIR={t} TMP={t} TEMP={t}\nexport IN_NIX_SHELL=impure\nunset NIX_ENFORCE_PURITY\n",
         t = shell_quote(&tmp.to_string_lossy())
     ));
-    rc.push_str("if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n");
+    rc.push_str(
+        "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n",
+    );
     rc.push_str("export PATH=\"$PATH${ORIG_PATH:+:$ORIG_PATH}\"\nunset ORIG_PATH\n");
     rc.push_str("eval \"${shellHook:-}\"\n");
     Ok((rc, tmp, drv))
@@ -1117,12 +1447,24 @@ fn dev_env(ev: &Eval, cli: &Cli, inst: &Installable) -> Result<(String, std::pat
 /// `nix develop`: the derivation's environment with its inputs built and
 /// `stdenv/setup` sourced, then its `shellHook`, in an interactive bash
 /// (from the flake's `nixpkgs` input, as in Nix) or running `--command`.
-fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option<Vec<String>>) -> Result<(), String> {
+fn develop(
+    ev: &Eval,
+    cli: &Cli,
+    flags: &FlakeFlags,
+    spec: &str,
+    command: Option<Vec<String>>,
+) -> Result<(), String> {
     let inst = lock_installable(ev, flags, spec).map_err(|e| e.to_string())?;
     let (mut rc, tmp, drv) = dev_env(ev, cli, &inst)?;
     let command = command.filter(|c| !c.is_empty());
     match &command {
-        Some(c) => rc.push_str(&format!("exec {}\n", c.iter().map(|x| shell_quote(x)).collect::<Vec<_>>().join(" "))),
+        Some(c) => rc.push_str(&format!(
+            "exec {}\n",
+            c.iter()
+                .map(|x| shell_quote(x))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )),
         None => {
             rc = format!("[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n{rc}\nshopt -s expand_aliases\n");
             // The flake's `nixConfig` overrides the configuration.
@@ -1131,13 +1473,19 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
                 _ => dflt.to_string(),
             };
             let st = &cli.settings;
-            let (p, pre, suf) =
-                (setting("bash-prompt", &st.bash_prompt), setting("bash-prompt-prefix", &st.bash_prompt_prefix), setting("bash-prompt-suffix", &st.bash_prompt_suffix));
+            let (p, pre, suf) = (
+                setting("bash-prompt", &st.bash_prompt),
+                setting("bash-prompt-prefix", &st.bash_prompt_prefix),
+                setting("bash-prompt-suffix", &st.bash_prompt_suffix),
+            );
             if !p.is_empty() {
                 rc.push_str(&format!("[ -n \"$PS1\" ] && PS1={};\n", shell_quote(&p)));
             }
             if !pre.is_empty() {
-                rc.push_str(&format!("[ -n \"$PS1\" ] && PS1={}\"$PS1\";\n", shell_quote(&pre)));
+                rc.push_str(&format!(
+                    "[ -n \"$PS1\" ] && PS1={}\"$PS1\";\n",
+                    shell_quote(&pre)
+                ));
             }
             if !suf.is_empty() {
                 rc.push_str(&format!("[ -n \"$PS1\" ] && PS1+={};\n", shell_quote(&suf)));
@@ -1145,7 +1493,9 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
         }
     }
     let rcfile = tmp.join("rc");
-    std::fs::File::create(&rcfile).and_then(|mut f| f.write_all(rc.as_bytes())).map_err(|e| e.to_string())?;
+    std::fs::File::create(&rcfile)
+        .and_then(|mut f| f.write_all(rc.as_bytes()))
+        .map_err(|e| e.to_string())?;
     let rcpath = rcfile.to_string_lossy().into_owned();
     let bash = interactive_bash(ev, cli, flags, &inst).unwrap_or_else(|| {
         drv.env
@@ -1155,7 +1505,10 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
             .unwrap_or_else(|| "bash".into())
     });
     let mut env = BTreeMap::new();
-    env.insert("ORIG_PATH".into(), std::env::var("PATH").unwrap_or_default());
+    env.insert(
+        "ORIG_PATH".into(),
+        std::env::var("PATH").unwrap_or_default(),
+    );
     env.insert("SHELL".into(), bash.clone());
     if command.is_some() {
         return exec(&bash, &[rcpath], &env);
@@ -1173,17 +1526,29 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
 
 /// `bashInteractive` from the flake's `nixpkgs` input (or the `nixpkgs`
 /// registry entry), built if needed, as `nix develop` uses it.
-fn interactive_bash(ev: &Eval, cli: &Cli, flags: &FlakeFlags, inst: &Installable) -> Option<String> {
+fn interactive_bash(
+    ev: &Eval,
+    cli: &Cli,
+    flags: &FlakeFlags,
+    inst: &Installable,
+) -> Option<String> {
     let input = match inst.locked.lock_file.root.inputs.borrow().get("nixpkgs") {
         Some(flake::lockfile::Edge::Node(n)) => n.locked.as_ref().map(|l| l.locked.to_string()),
         _ => None,
     };
-    let spec = format!("{}#legacyPackages.{}.bashInteractive", input.unwrap_or_else(|| "flake:nixpkgs".into()), cli.system());
+    let spec = format!(
+        "{}#legacyPackages.{}.bashInteractive",
+        input.unwrap_or_else(|| "flake:nixpkgs".into()),
+        cli.system()
+    );
     let r: Result<String, String> = (|| {
-        let sel = eval_installable(ev, cli, flags, &spec, Kind::Build).map_err(|e| e.to_string())?;
+        let sel =
+            eval_installable(ev, cli, flags, &spec, Kind::Build).map_err(|e| e.to_string())?;
         let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
         let outs = realise(ev, cli, &drvs)?;
-        let bash = ev.store.resolve(&format!("{}/bin/bash", outs.first().ok_or("no output")?));
+        let bash = ev
+            .store
+            .resolve(&format!("{}/bin/bash", outs.first().ok_or("no output")?));
         Ok(bash.to_string_lossy().into_owned())
     })();
     r.ok().filter(|b| std::path::Path::new(b).exists())
@@ -1196,10 +1561,20 @@ fn shell_quote(s: &str) -> String {
 /// Resolves a `flake:` search path entry (`nixpkgs=flake:nixpkgs`) to the
 /// store path of the fetched flake, as Nix does on the first lookup.
 pub fn resolve_search_entry(store: &cranix_store::Store, entry: &str) -> Result<String, String> {
-    let r = entry.strip_prefix("flake:").ok_or_else(|| format!("unsupported search path entry '{entry}'"))?;
+    let r = entry
+        .strip_prefix("flake:")
+        .ok_or_else(|| format!("unsupported search path entry '{entry}'"))?;
     let fr = flakeref::parse(r, None, true, true)?;
-    let fr = if fr.input.is_direct() { fr } else { fr.resolve(store)? };
+    let fr = if fr.input.is_direct() {
+        fr
+    } else {
+        fr.resolve(store)?
+    };
     let (sp, _) = fr.fetch_tree(store)?;
     let p = store.dir.print(&sp);
-    Ok(if fr.subdir.is_empty() { p } else { format!("{p}/{}", fr.subdir) })
+    Ok(if fr.subdir.is_empty() {
+        p
+    } else {
+        format!("{p}/{}", fr.subdir)
+    })
 }

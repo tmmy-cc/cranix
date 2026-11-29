@@ -50,7 +50,9 @@ impl Env {
         );
         let cve = |id: &str, score: f64, criteria: &str, extra: serde_json::Value| {
             let mut m = json!({ "vulnerable": true, "criteria": criteria });
-            m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            m.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             json!({ "cve": {
                 "id": id,
                 "descriptions": [{ "lang": "en", "value": format!("{id} description") }],
@@ -95,12 +97,29 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> (i32, String, String) {
-        let o = Command::new(CRANIX).args(args).env("XDG_CACHE_HOME", self.root.join("cache")).output().unwrap();
-        (o.status.code().unwrap_or(-1), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+        let o = Command::new(CRANIX)
+            .args(args)
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8(o.stdout).unwrap(),
+            String::from_utf8(o.stderr).unwrap(),
+        )
     }
 
     fn import(&self) {
-        let (code, _, err) = self.run(&["vuln-db", "import", "--db", &self.path("db"), "--osv", &self.path("osv"), "--nvd", &self.path("nvd.json")]);
+        let (code, _, err) = self.run(&[
+            "vuln-db",
+            "import",
+            "--db",
+            &self.path("db"),
+            "--osv",
+            &self.path("osv"),
+            "--nvd",
+            &self.path("nvd.json"),
+        ]);
         assert_eq!(code, 0, "{err}");
     }
 
@@ -120,7 +139,10 @@ impl Drop for Env {
 }
 
 fn ids(out: &str) -> Vec<String> {
-    let mut v: Vec<String> = out.lines().map(|l| l.split_whitespace().next().unwrap().to_string()).collect();
+    let mut v: Vec<String> = out
+        .lines()
+        .map(|l| l.split_whitespace().next().unwrap().to_string())
+        .collect();
     v.sort();
     v
 }
@@ -138,14 +160,38 @@ fn matching_and_exit_codes() {
     // openssl by product and version range, bash by the release part of
     // its version, requests and serde by their ecosystems; zlib has a
     // vendor in its CPE that the CVE does not name.
-    assert_eq!(ids(&out), ["CVE-2024-1000", "CVE-2024-2000", "GHSA-aaaa", "RUSTSEC-2024-0002"]);
+    assert_eq!(
+        ids(&out),
+        [
+            "CVE-2024-1000",
+            "CVE-2024-2000",
+            "GHSA-aaaa",
+            "RUSTSEC-2024-0002"
+        ]
+    );
     let r: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
-    let openssl = r["findings"].as_array().unwrap().iter().find(|f| f["id"] == "CVE-2024-1000").unwrap();
+    let openssl = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "CVE-2024-1000")
+        .unwrap();
     // Two components of the same product are one finding.
     assert_eq!(openssl["components"].as_array().unwrap().len(), 2);
-    assert_eq!((openssl["severity"].as_str(), openssl["status"].as_str()), (Some("critical"), Some("unassessed")));
-    let ghsa = r["findings"].as_array().unwrap().iter().find(|f| f["id"] == "GHSA-aaaa").unwrap();
-    assert_eq!((ghsa["severity"].as_str(), ghsa["score"].as_f64()), (Some("medium"), Some(6.1)));
+    assert_eq!(
+        (openssl["severity"].as_str(), openssl["status"].as_str()),
+        (Some("critical"), Some("unassessed"))
+    );
+    let ghsa = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "GHSA-aaaa")
+        .unwrap();
+    assert_eq!(
+        (ghsa["severity"].as_str(), ghsa["score"].as_f64()),
+        (Some("medium"), Some(6.1))
+    );
 
     // Thresholds.
     assert_eq!(env.scan(&["--fail-on", "critical"]).0, 2);
@@ -155,7 +201,11 @@ fn matching_and_exit_codes() {
 
     // The database age.
     let meta = env.root.join("db/meta.json");
-    fs::write(&meta, json!({ "updated": 1_000_000_000, "sources": [] }).to_string()).unwrap();
+    fs::write(
+        &meta,
+        json!({ "updated": 1_000_000_000, "sources": [] }).to_string(),
+    )
+    .unwrap();
     assert_eq!(env.scan(&["--max-db-age", "7d"]).0, 3);
     let (_, _, err) = env.scan(&[]);
     assert!(err.contains("days old"), "{err}");
@@ -172,8 +222,11 @@ fn vex_assessments() {
     let env = Env::new("vex");
     env.import();
     let stmt = |vuln: &str, products: serde_json::Value, status: &str, extra: serde_json::Value| {
-        let mut s = json!({ "vulnerability": { "name": vuln }, "products": products, "status": status });
-        s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut s =
+            json!({ "vulnerability": { "name": vuln }, "products": products, "status": status });
+        s.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         s
     };
     env.write(
@@ -200,7 +253,12 @@ fn vex_assessments() {
     assert_eq!(ids(&out), ["CVE-2024-2000", "RUSTSEC-2024-0002"]);
     let r: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
     assert_eq!(r["suppressed"], 2);
-    let serde = r["findings"].as_array().unwrap().iter().find(|f| f["id"] == "RUSTSEC-2024-0002").unwrap();
+    let serde = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "RUSTSEC-2024-0002")
+        .unwrap();
     assert_eq!(serde["status"], "under_investigation");
 
     // Assessing the last unassessed finding lets the scan pass, also when
@@ -211,7 +269,12 @@ fn vex_assessments() {
             stmt("CVE-2024-2000", json!(["pkg:nix/bash@5.2p37"]), "affected", json!({ "action_statement": "update bash" })),
         ]}),
     );
-    let (code, out, err) = env.scan(&["--vex", &env.path("vex.json"), "--vex", &env.path("vex2.json")]);
+    let (code, out, err) = env.scan(&[
+        "--vex",
+        &env.path("vex.json"),
+        "--vex",
+        &env.path("vex2.json"),
+    ]);
     assert_eq!(code, 0, "{out}{err}");
 
     // A not_affected statement needs a justification.
@@ -227,11 +290,23 @@ fn vex_assessments() {
 #[test]
 fn durations_and_osv_zip() {
     let env = Env::new("zip");
-    let st = Command::new("zip").arg("-q").arg("-j").arg(env.root.join("osv.zip")).arg(env.root.join("osv/GHSA-1.json")).status();
+    let st = Command::new("zip")
+        .arg("-q")
+        .arg("-j")
+        .arg(env.root.join("osv.zip"))
+        .arg(env.root.join("osv/GHSA-1.json"))
+        .status();
     if !st.is_ok_and(|s| s.success()) {
         return;
     }
-    let (code, _, err) = env.run(&["vuln-db", "import", "--db", &env.path("db"), "--osv", &env.path("osv.zip")]);
+    let (code, _, err) = env.run(&[
+        "vuln-db",
+        "import",
+        "--db",
+        &env.path("db"),
+        "--osv",
+        &env.path("osv.zip"),
+    ]);
     assert_eq!(code, 0, "{err}");
     let (code, out, _) = env.scan(&["--max-db-age", "1h"]);
     assert_eq!(code, 2);

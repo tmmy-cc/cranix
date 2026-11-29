@@ -21,7 +21,10 @@ pub struct FlakeRef {
 
 impl FlakeRef {
     pub fn new(input: Input, subdir: impl Into<String>) -> FlakeRef {
-        FlakeRef { input, subdir: subdir.into() }
+        FlakeRef {
+            input,
+            subdir: subdir.into(),
+        }
     }
 
     pub fn to_string(&self) -> String {
@@ -35,7 +38,8 @@ impl FlakeRef {
     pub fn to_attrs(&self) -> Attrs {
         let mut a = self.input.attrs.clone();
         if !self.subdir.is_empty() {
-            a.entry("dir".into()).or_insert(Attr::Str(self.subdir.clone()));
+            a.entry("dir".into())
+                .or_insert(Attr::Str(self.subdir.clone()));
         }
         a
     }
@@ -60,10 +64,17 @@ impl FlakeRef {
     }
 }
 
-pub fn parse(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bool) -> Result<FlakeRef> {
+pub fn parse(
+    u: &str,
+    base_dir: Option<&str>,
+    allow_missing: bool,
+    is_flake: bool,
+) -> Result<FlakeRef> {
     let (r, frag) = parse_with_fragment(u, base_dir, allow_missing, is_flake)?;
     if !frag.is_empty() {
-        return Err(format!("unexpected fragment '{frag}' in flake reference '{u}'"));
+        return Err(format!(
+            "unexpected fragment '{frag}' in flake reference '{u}'"
+        ));
     }
     Ok(r)
 }
@@ -71,18 +82,35 @@ pub fn parse(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: boo
 fn flake_id_ref_regex() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        let ref_and_rev = format!("(?:({rev})|(?:({r})(?:/({rev}))?))", rev = url::REV_REGEX, r = url::REF_REGEX);
-        Regex::new(&format!("^(({})(?:/(?:{ref_and_rev}))?)(?:#({}))?$", url::FLAKE_ID_REGEX, url::fragment_regex())).unwrap()
+        let ref_and_rev = format!(
+            "(?:({rev})|(?:({r})(?:/({rev}))?))",
+            rev = url::REV_REGEX,
+            r = url::REF_REGEX
+        );
+        Regex::new(&format!(
+            "^(({})(?:/(?:{ref_and_rev}))?)(?:#({}))?$",
+            url::FLAKE_ID_REGEX,
+            url::fragment_regex()
+        ))
+        .unwrap()
     })
 }
 
-pub fn parse_with_fragment(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bool) -> Result<(FlakeRef, String)> {
+pub fn parse_with_fragment(
+    u: &str,
+    base_dir: Option<&str>,
+    allow_missing: bool,
+    is_flake: bool,
+) -> Result<(FlakeRef, String)> {
     if let Some(m) = flake_id_ref_regex().captures(u) {
         let mut pu = ParsedUrl::new("flake", Some(""), &m[1]);
         pu.url = u.to_string();
         pu.base = format!("flake:{}", &m[1]);
         let i = Input::from_parsed_url(&pu, is_flake)?;
-        return Ok((FlakeRef::new(i, ""), percent_decode(m.get(6).map_or("", |f| f.as_str()))?));
+        return Ok((
+            FlakeRef::new(i, ""),
+            percent_decode(m.get(6).map_or("", |f| f.as_str()))?,
+        ));
     }
     if let Ok(mut pu) = parse_url(u) {
         let frag = std::mem::take(&mut pu.fragment);
@@ -105,7 +133,12 @@ fn dir_of(p: &str) -> String {
     }
 }
 
-fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bool) -> Result<(FlakeRef, String)> {
+fn parse_path(
+    u: &str,
+    base_dir: Option<&str>,
+    allow_missing: bool,
+    is_flake: bool,
+) -> Result<(FlakeRef, String)> {
     let path_end = u.find(['#', '?']);
     let mut frag_start = path_end;
     if let Some(pe) = path_end {
@@ -122,13 +155,20 @@ fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bo
         None => String::new(),
     };
     let query = match (path_end, frag_start) {
-        (Some(pe), fs) if u.as_bytes()[pe] == b'?' => url::decode_query(&u[pe + 1..fs.unwrap_or(u.len())])?,
+        (Some(pe), fs) if u.as_bytes()[pe] == b'?' => {
+            url::decode_query(&u[pe + 1..fs.unwrap_or(u.len())])?
+        }
         _ => Default::default(),
     };
     if let Some(base) = base_dir {
-        path = if path.starts_with('/') { canon(&path) } else { canon(&format!("{base}/{path}")) };
+        path = if path.starts_with('/') {
+            canon(&path)
+        } else {
+            canon(&format!("{base}/{path}"))
+        };
         if is_flake {
-            let md = std::fs::symlink_metadata(&path).map_err(|e| format!("getting status of '{path}': {e}"))?;
+            let md = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("getting status of '{path}': {e}"))?;
             if !md.is_dir() {
                 if path.ends_with("/flake.nix") {
                     let d = dir_of(&path);
@@ -137,7 +177,9 @@ fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bo
                     ));
                     path = d;
                 } else {
-                    return Err(format!("path '{path}' is not a flake (because it's not a directory)"));
+                    return Err(format!(
+                        "path '{path}' is not a flake (because it's not a directory)"
+                    ));
                 }
             }
             if !allow_missing && !exists(&format!("{path}/flake.nix")) {
@@ -159,7 +201,9 @@ fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bo
                 }
             }
             if !allow_missing && !exists(&format!("{path}/flake.nix")) {
-                return Err(format!("path '{path}' is not a flake (because it doesn't contain a 'flake.nix' file)"));
+                return Err(format!(
+                    "path '{path}' is not a flake (because it doesn't contain a 'flake.nix' file)"
+                ));
             }
             let mut root = path.clone();
             let mut subdir = String::new();
@@ -171,7 +215,9 @@ fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bo
                     pu.query = query.clone();
                     if !subdir.is_empty() {
                         if pu.query.contains_key("dir") {
-                            return Err(format!("flake URL '{u}' has an inconsistent 'dir' parameter"));
+                            return Err(format!(
+                                "flake URL '{u}' has an inconsistent 'dir' parameter"
+                            ));
                         }
                         pu.query.insert("dir".into(), subdir.clone());
                     }
@@ -179,10 +225,17 @@ fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bo
                         pu.query.insert("shallow".into(), "1".into());
                     }
                     let dir = pu.query.get("dir").cloned().unwrap_or_default();
-                    return Ok((FlakeRef::new(Input::from_parsed_url(&pu, false)?, dir), fragment));
+                    return Ok((
+                        FlakeRef::new(Input::from_parsed_url(&pu, false)?, dir),
+                        fragment,
+                    ));
                 }
                 let base = root.rsplit('/').next().unwrap_or("").to_string();
-                subdir = if subdir.is_empty() { base } else { format!("{base}/{subdir}") };
+                subdir = if subdir.is_empty() {
+                    base
+                } else {
+                    format!("{base}/{subdir}")
+                };
                 root = dir_of(&root);
             }
         }
@@ -190,7 +243,10 @@ fn parse_path(u: &str, base_dir: Option<&str>, allow_missing: bool, is_flake: bo
         if !path.starts_with('/') {
             return Err(format!("flake reference '{u}' is not an absolute path"));
         }
-        path = canon(&format!("{path}/{}", query.get("dir").map_or("", |s| s.as_str())));
+        path = canon(&format!(
+            "{path}/{}",
+            query.get("dir").map_or("", |s| s.as_str())
+        ));
     }
     let mut a = Attrs::new();
     a.insert("type".into(), "path".into());

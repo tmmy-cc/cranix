@@ -44,9 +44,14 @@ impl NarInfo {
             if line.is_empty() {
                 continue;
             }
-            let (k, v) = line.split_once(':').ok_or_else(|| corrupt("line without a colon"))?;
+            let (k, v) = line
+                .split_once(':')
+                .ok_or_else(|| corrupt("line without a colon"))?;
             let v = v.strip_prefix(' ').unwrap_or(v);
-            let size = |v: &str| v.parse::<u64>().map_err(|_| corrupt(&format!("invalid {k}")));
+            let size = |v: &str| {
+                v.parse::<u64>()
+                    .map_err(|_| corrupt(&format!("invalid {k}")))
+            };
             match k {
                 "StorePath" => path = Some(dir.parse(v).map_err(|e| corrupt(&e))?),
                 "URL" => url = Some(v.to_string()),
@@ -60,7 +65,9 @@ impl NarInfo {
                         references.insert(StorePath::from_base_name(r).map_err(|e| corrupt(&e))?);
                     }
                 }
-                "Deriver" if v != "unknown-deriver" => deriver = Some(StorePath::from_base_name(v).map_err(|e| corrupt(&e))?),
+                "Deriver" if v != "unknown-deriver" => {
+                    deriver = Some(StorePath::from_base_name(v).map_err(|e| corrupt(&e))?)
+                }
                 "Sig" => sigs.push(v.to_string()),
                 "CA" => ca = Some(v.to_string()),
                 _ => {}
@@ -70,11 +77,15 @@ impl NarInfo {
             path: path.ok_or_else(|| corrupt("missing StorePath"))?,
             url: url.ok_or_else(|| corrupt("missing URL"))?,
             // Old caches omitted the field and always used bzip2.
-            compression: compression.filter(|c| !c.is_empty()).unwrap_or_else(|| "bzip2".into()),
+            compression: compression
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "bzip2".into()),
             file_hash,
             file_size,
             nar_hash: nar_hash.ok_or_else(|| corrupt("missing NarHash"))?,
-            nar_size: nar_size.filter(|&n| n > 0).ok_or_else(|| corrupt("missing NarSize"))?,
+            nar_size: nar_size
+                .filter(|&n| n > 0)
+                .ok_or_else(|| corrupt("missing NarSize"))?,
             references,
             deriver,
             sigs,
@@ -84,7 +95,12 @@ impl NarInfo {
 
     /// Renders the file in the field order Nix writes.
     pub fn to_text(&self, dir: &StoreDir) -> String {
-        let mut s = format!("StorePath: {}\nURL: {}\nCompression: {}\n", dir.print(&self.path), self.url, self.compression);
+        let mut s = format!(
+            "StorePath: {}\nURL: {}\nCompression: {}\n",
+            dir.print(&self.path),
+            self.url,
+            self.compression
+        );
         if let Some(h) = &self.file_hash {
             s.push_str(&format!("FileHash: {h}\n"));
         }
@@ -92,7 +108,12 @@ impl NarInfo {
             s.push_str(&format!("FileSize: {n}\n"));
         }
         let refs: Vec<&str> = self.references.iter().map(StorePath::base_name).collect();
-        s.push_str(&format!("NarHash: {}\nNarSize: {}\nReferences: {}\n", self.nar_hash, self.nar_size, refs.join(" ")));
+        s.push_str(&format!(
+            "NarHash: {}\nNarSize: {}\nReferences: {}\n",
+            self.nar_hash,
+            self.nar_size,
+            refs.join(" ")
+        ));
         if let Some(d) = &self.deriver {
             s.push_str(&format!("Deriver: {d}\n"));
         }
@@ -106,13 +127,23 @@ impl NarInfo {
     }
 
     pub fn fingerprint(&self, dir: &StoreDir) -> Result<String, String> {
-        fingerprint(dir, &self.path, &self.nar_hash, self.nar_size, &self.references)
+        fingerprint(
+            dir,
+            &self.path,
+            &self.nar_hash,
+            self.nar_size,
+            &self.references,
+        )
     }
 
     /// Whether the path can be trusted: it carries a signature by one of
     /// `keys`, or its name is derived from its content address.
     pub fn is_trusted(&self, dir: &StoreDir, keys: &[PublicKey]) -> bool {
-        if self.ca.as_deref().is_some_and(|ca| ca_matches_path(dir, &self.path, ca, &self.references)) {
+        if self
+            .ca
+            .as_deref()
+            .is_some_and(|ca| ca_matches_path(dir, &self.path, ca, &self.references))
+        {
             return true;
         }
         match self.fingerprint(dir) {
@@ -124,7 +155,12 @@ impl NarInfo {
 
 /// Whether `path` is the store path that content address `ca` (`text:…`
 /// or `fixed:[r:]algo:hash`) with `refs` produces.
-pub fn ca_matches_path(dir: &StoreDir, path: &StorePath, ca: &str, refs: &BTreeSet<StorePath>) -> bool {
+pub fn ca_matches_path(
+    dir: &StoreDir,
+    path: &StorePath,
+    ca: &str,
+    refs: &BTreeSet<StorePath>,
+) -> bool {
     let computed = if let Some(h) = ca.strip_prefix("text:") {
         match Hash::parse(h, None) {
             Ok(h) if !refs.contains(path) => dir.make_text_path(path.name(), &h, refs),
@@ -138,7 +174,9 @@ pub fn ca_matches_path(dir: &StoreDir, path: &StorePath, ca: &str, refs: &BTreeS
         } else {
             (FileIngestion::Flat, rest)
         };
-        let Ok(h) = Hash::parse(h, None) else { return false };
+        let Ok(h) = Hash::parse(h, None) else {
+            return false;
+        };
         let self_ref = refs.contains(path);
         let others: BTreeSet<StorePath> = refs.iter().filter(|r| *r != path).cloned().collect();
         // Only recursive SHA-256 addresses can carry references.
@@ -182,7 +220,10 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
         assert_eq!(ni.file_size, Some(26644));
         assert_eq!(ni.nar_size, 121208);
         assert_eq!(ni.references.len(), 1);
-        assert_eq!(ni.deriver.as_ref().unwrap().base_name(), "8y3lhf43nkr6qgggy1jjnkvxv112nczk-hello-2.12.1.drv");
+        assert_eq!(
+            ni.deriver.as_ref().unwrap().base_name(),
+            "8y3lhf43nkr6qgggy1jjnkvxv112nczk-hello-2.12.1.drv"
+        );
         assert_eq!(ni.sigs.len(), 1);
         assert_eq!(ni.to_text(&dir), HELLO);
         assert!(ni.is_trusted(&dir, &[key()]));
@@ -192,9 +233,22 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
     #[test]
     fn tampered_info_is_untrusted() {
         let dir = StoreDir::default();
-        let ni = NarInfo::parse(&dir, &HELLO.replace("NarSize: 121208", "NarSize: 121209"), "x").unwrap();
+        let ni = NarInfo::parse(
+            &dir,
+            &HELLO.replace("NarSize: 121208", "NarSize: 121209"),
+            "x",
+        )
+        .unwrap();
         assert!(!ni.is_trusted(&dir, &[key()]));
-        let ni = NarInfo::parse(&dir, &HELLO.replace("References: dka6i6yj8sgws93wc6m0lmqzhk21kq87-libiconv-107", "References: "), "x").unwrap();
+        let ni = NarInfo::parse(
+            &dir,
+            &HELLO.replace(
+                "References: dka6i6yj8sgws93wc6m0lmqzhk21kq87-libiconv-107",
+                "References: ",
+            ),
+            "x",
+        )
+        .unwrap();
         assert!(ni.references.is_empty());
         assert!(!ni.is_trusted(&dir, &[key()]));
     }
@@ -208,9 +262,13 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
         let ni = NarInfo::parse(&dir, minimal, "m").unwrap();
         assert_eq!(ni.compression, "bzip2");
         assert!(ni.deriver.is_none() && ni.file_hash.is_none() && ni.references.is_empty());
-        assert!(NarInfo::parse(&dir, "URL: x\n", "m").unwrap_err().contains("missing StorePath"));
+        assert!(NarInfo::parse(&dir, "URL: x\n", "m")
+            .unwrap_err()
+            .contains("missing StorePath"));
         assert!(NarInfo::parse(&StoreDir::new("/other"), HELLO, "m").is_err());
-        assert!(NarInfo::parse(&dir, &HELLO.replace("NarSize: 121208", "NarSize: big"), "m").is_err());
+        assert!(
+            NarInfo::parse(&dir, &HELLO.replace("NarSize: 121208", "NarSize: big"), "m").is_err()
+        );
     }
 
     #[test]
@@ -218,16 +276,42 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
         let dir = StoreDir::default();
         let content = b"hello";
         let h = Hash::sha256(content);
-        let p = dir.make_text_path("greeting", &h, &BTreeSet::new()).unwrap();
+        let p = dir
+            .make_text_path("greeting", &h, &BTreeSet::new())
+            .unwrap();
         let ca = format!("text:sha256:{}", h.to_nix32());
         assert!(ca_matches_path(&dir, &p, &ca, &BTreeSet::new()));
         assert!(!ca_matches_path(&dir, &p, &ca, &[p.clone()].into()));
-        let q = dir.make_fixed_output_path(FileIngestion::Recursive, &h, "src", &BTreeSet::new(), false).unwrap();
-        assert!(ca_matches_path(&dir, &q, &format!("fixed:r:sha256:{}", h.to_nix32()), &BTreeSet::new()));
-        assert!(!ca_matches_path(&dir, &q, &format!("fixed:sha256:{}", h.to_nix32()), &BTreeSet::new()));
-        let f = dir.make_fixed_output_path(FileIngestion::Flat, &h, "f", &BTreeSet::new(), false).unwrap();
-        assert!(ca_matches_path(&dir, &f, &format!("fixed:sha256:{}", h.to_nix32()), &BTreeSet::new()));
-        assert!(!ca_matches_path(&dir, &f, &format!("fixed:sha256:{}", h.to_nix32()), &[q].into()));
+        let q = dir
+            .make_fixed_output_path(FileIngestion::Recursive, &h, "src", &BTreeSet::new(), false)
+            .unwrap();
+        assert!(ca_matches_path(
+            &dir,
+            &q,
+            &format!("fixed:r:sha256:{}", h.to_nix32()),
+            &BTreeSet::new()
+        ));
+        assert!(!ca_matches_path(
+            &dir,
+            &q,
+            &format!("fixed:sha256:{}", h.to_nix32()),
+            &BTreeSet::new()
+        ));
+        let f = dir
+            .make_fixed_output_path(FileIngestion::Flat, &h, "f", &BTreeSet::new(), false)
+            .unwrap();
+        assert!(ca_matches_path(
+            &dir,
+            &f,
+            &format!("fixed:sha256:{}", h.to_nix32()),
+            &BTreeSet::new()
+        ));
+        assert!(!ca_matches_path(
+            &dir,
+            &f,
+            &format!("fixed:sha256:{}", h.to_nix32()),
+            &[q].into()
+        ));
         assert!(!ca_matches_path(&dir, &f, "nonsense", &BTreeSet::new()));
     }
 
@@ -242,6 +326,9 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
         assert_eq!(ni.url, "nar/x");
         assert_eq!(ni.sigs, ["k:\0"]);
         let printed = ni.to_text(&dir);
-        assert_eq!(NarInfo::parse(&dir, &printed, "t").unwrap().to_text(&dir), printed);
+        assert_eq!(
+            NarInfo::parse(&dir, &printed, "t").unwrap().to_text(&dir),
+            printed
+        );
     }
 }

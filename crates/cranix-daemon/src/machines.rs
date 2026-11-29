@@ -34,21 +34,33 @@ impl Machine {
             format!("unsupported remote builder URI '{}': only ssh://, ssh-ng://, unix:// and daemon are supported", self.uri)
         })?;
         if let Some(k) = &self.ssh_key {
-            u.params.entry("ssh-key".into()).or_insert_with(|| k.clone());
+            u.params
+                .entry("ssh-key".into())
+                .or_insert_with(|| k.clone());
         }
         if let Some(k) = &self.host_key {
-            u.params.entry("base64-ssh-public-host-key".into()).or_insert_with(|| k.clone());
+            u.params
+                .entry("base64-ssh-public-host-key".into())
+                .or_insert_with(|| k.clone());
         }
         Ok(u)
     }
 }
 
 fn field(v: Option<&&str>) -> Option<String> {
-    v.filter(|s| !s.is_empty() && **s != "-").map(|s| s.to_string())
+    v.filter(|s| !s.is_empty() && **s != "-")
+        .map(|s| s.to_string())
 }
 
 fn set(v: Option<&&str>) -> BTreeSet<String> {
-    field(v).map(|s| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default()
+    field(v)
+        .map(|s| {
+            s.split(',')
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Parses a `builders` value; machines whose system list is `-` build for
@@ -73,7 +85,9 @@ pub fn parse(spec: &str, local_system: &str) -> Result<Vec<Machine>, String> {
         if !uri.contains("://") && uri != "daemon" && uri != "auto" {
             uri = format!("ssh://{uri}");
         }
-        let systems = field(t.get(1)).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| vec![local_system.to_string()]);
+        let systems = field(t.get(1))
+            .map(|s| s.split(',').map(String::from).collect())
+            .unwrap_or_else(|| vec![local_system.to_string()]);
         let num = |i: usize, what: &str| -> Result<Option<String>, String> {
             let v = field(t.get(i));
             if let Some(s) = &v {
@@ -83,10 +97,21 @@ pub fn parse(spec: &str, local_system: &str) -> Result<Vec<Machine>, String> {
             }
             Ok(v)
         };
-        let max_jobs = num(3, "max jobs")?.map(|s| s.parse::<usize>().map_err(|_| format!("invalid max jobs '{s}'"))).transpose()?.unwrap_or(1);
-        let speed_factor = num(4, "speed factor")?.map(|s| s.parse::<f64>().unwrap()).unwrap_or(1.0);
+        let max_jobs = num(3, "max jobs")?
+            .map(|s| {
+                s.parse::<usize>()
+                    .map_err(|_| format!("invalid max jobs '{s}'"))
+            })
+            .transpose()?
+            .unwrap_or(1);
+        let speed_factor = num(4, "speed factor")?
+            .map(|s| s.parse::<f64>().unwrap())
+            .unwrap_or(1.0);
         if speed_factor <= 0.0 {
-            return Err(format!("speed factor of builder '{}' must be positive", t[0]));
+            return Err(format!(
+                "speed factor of builder '{}' must be positive",
+                t[0]
+            ));
         }
         let mandatory_features = set(t.get(6));
         let mut supported_features = set(t.get(5));
@@ -127,7 +152,10 @@ mod tests {
 
         let none = BTreeSet::new();
         let kvm: BTreeSet<String> = ["kvm".to_string()].into();
-        assert!(!m[0].can_build("x86_64-linux", &none), "mandatory feature missing");
+        assert!(
+            !m[0].can_build("x86_64-linux", &none),
+            "mandatory feature missing"
+        );
         assert!(m[0].can_build("x86_64-linux", &kvm));
         assert!(!m[0].can_build("aarch64-darwin", &kvm));
         assert!(m[1].can_build("aarch64-darwin", &none));
@@ -136,6 +164,11 @@ mod tests {
         let u = m[0].store_uri().unwrap();
         assert_eq!(u.params["ssh-key"], "/etc/nix/key");
         assert!(m[1].store_uri().is_ok());
-        assert!(Machine { uri: "s3://bucket".into(), ..m[1].clone() }.store_uri().is_err());
+        assert!(Machine {
+            uri: "s3://bucket".into(),
+            ..m[1].clone()
+        }
+        .store_uri()
+        .is_err());
     }
 }

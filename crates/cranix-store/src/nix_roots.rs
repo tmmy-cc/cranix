@@ -40,18 +40,30 @@ impl Store {
         out
     }
 
-    fn find_nix_roots(&self, path: &Path, follow: bool, depth: usize, out: &mut Vec<(PathBuf, StorePath)>) {
+    fn find_nix_roots(
+        &self,
+        path: &Path,
+        follow: bool,
+        depth: usize,
+        out: &mut Vec<(PathBuf, StorePath)>,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
-        let Ok(md) = fs::symlink_metadata(path) else { return };
+        let Ok(md) = fs::symlink_metadata(path) else {
+            return;
+        };
         if md.is_dir() {
-            let Ok(entries) = fs::read_dir(path) else { return };
+            let Ok(entries) = fs::read_dir(path) else {
+                return;
+            };
             for e in entries.flatten() {
                 self.find_nix_roots(&e.path(), follow, depth + 1, out);
             }
         } else if md.file_type().is_symlink() {
-            let Ok(target) = fs::read_link(path) else { return };
+            let Ok(target) = fs::read_link(path) else {
+                return;
+            };
             let target = match path.parent() {
                 Some(parent) if target.is_relative() => parent.join(target),
                 _ => target,
@@ -85,7 +97,9 @@ mod tests {
         let none = BTreeSet::new();
         let system = store.add_text("system", b"system", &none).unwrap();
         let dep = store.add_text("dep", b"dep", &none).unwrap();
-        let user = store.add_text("user-env", b"user", &[dep.clone()].into()).unwrap();
+        let user = store
+            .add_text("user-env", b"user", &[dep.clone()].into())
+            .unwrap();
         let result = store.add_text("result", b"result", &none).unwrap();
         let garbage = store.add_text("garbage", b"garbage", &none).unwrap();
         let dir = store.dir.clone();
@@ -110,7 +124,9 @@ mod tests {
         let found: BTreeSet<StorePath> = store.nix_roots().into_iter().map(|(_, p)| p).collect();
         assert_eq!(found, [system.clone(), user.clone(), result.clone()].into());
 
-        let (dead, _) = store.collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX).unwrap();
+        let (dead, _) = store
+            .collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX)
+            .unwrap();
         assert_eq!(dead, vec![garbage.clone()]);
         for p in [&system, &dep, &user, &result] {
             assert!(store.is_valid(p), "{} was collected", print(p));

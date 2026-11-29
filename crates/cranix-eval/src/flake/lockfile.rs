@@ -47,11 +47,17 @@ pub struct Node {
 
 impl Node {
     pub fn root() -> Rc<Node> {
-        Rc::new(Node { inputs: RefCell::new(BTreeMap::new()), locked: None })
+        Rc::new(Node {
+            inputs: RefCell::new(BTreeMap::new()),
+            locked: None,
+        })
     }
 
     pub fn locked(l: Locked) -> Rc<Node> {
-        Rc::new(Node { inputs: RefCell::new(BTreeMap::new()), locked: Some(l) })
+        Rc::new(Node {
+            inputs: RefCell::new(BTreeMap::new()),
+            locked: Some(l),
+        })
     }
 }
 
@@ -67,7 +73,9 @@ impl Default for LockFile {
 }
 
 fn flake_ref_of(j: &Json, attr: &str, info: Option<&str>) -> Result<FlakeRef, String> {
-    let v = j.get(attr).ok_or_else(|| format!("attribute '{attr}' missing in lock file"))?;
+    let v = j
+        .get(attr)
+        .ok_or_else(|| format!("attribute '{attr}' missing in lock file"))?;
     let mut a = attrs::from_json(v)?;
     if let Some(info) = info.and_then(|i| j.get(i)) {
         for (k, v) in attrs::from_json(info)? {
@@ -79,36 +87,60 @@ fn flake_ref_of(j: &Json, attr: &str, info: Option<&str>) -> Result<FlakeRef, St
 
 impl LockFile {
     pub fn parse(text: &str, path: &str) -> Result<LockFile, String> {
-        let j: Json = serde_json::from_str(text).map_err(|e| format!("parsing lock file '{path}': {e}"))?;
+        let j: Json =
+            serde_json::from_str(text).map_err(|e| format!("parsing lock file '{path}': {e}"))?;
         let version = j.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
         if !(5..=7).contains(&version) {
-            return Err(format!("lock file '{path}' has unsupported version {version}"));
+            return Err(format!(
+                "lock file '{path}' has unsupported version {version}"
+            ));
         }
         let nodes = j.get("nodes").ok_or("lock file has no 'nodes'")?;
-        let root_key = j.get("root").and_then(|r| r.as_str()).ok_or("lock file has no 'root'")?.to_string();
+        let root_key = j
+            .get("root")
+            .and_then(|r| r.as_str())
+            .ok_or("lock file has no 'root'")?
+            .to_string();
         let root = Node::root();
         let mut map: HashMap<String, Rc<Node>> = HashMap::new();
         map.insert(root_key.clone(), root.clone());
-        fn get_inputs(node: &Rc<Node>, jn: &Json, nodes: &Json, map: &mut HashMap<String, Rc<Node>>) -> Result<(), String> {
-            let Some(inputs) = jn.get("inputs").and_then(|i| i.as_object()) else { return Ok(()) };
+        fn get_inputs(
+            node: &Rc<Node>,
+            jn: &Json,
+            nodes: &Json,
+            map: &mut HashMap<String, Rc<Node>>,
+        ) -> Result<(), String> {
+            let Some(inputs) = jn.get("inputs").and_then(|i| i.as_object()) else {
+                return Ok(());
+            };
             for (name, v) in inputs {
                 if let Some(arr) = v.as_array() {
-                    let p = arr.iter().filter_map(|x| x.as_str().map(String::from)).collect();
-                    node.inputs.borrow_mut().insert(name.clone(), Edge::Follows(p));
+                    let p = arr
+                        .iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect();
+                    node.inputs
+                        .borrow_mut()
+                        .insert(name.clone(), Edge::Follows(p));
                     continue;
                 }
                 let key = v.as_str().ok_or("invalid lock file input")?.to_string();
                 let child = match map.get(&key) {
                     Some(c) => c.clone(),
                     None => {
-                        let jn2 = nodes.get(&key).ok_or_else(|| format!("lock file references missing node '{key}'"))?;
+                        let jn2 = nodes
+                            .get(&key)
+                            .ok_or_else(|| format!("lock file references missing node '{key}'"))?;
                         let l = Locked {
                             locked: flake_ref_of(jn2, "locked", Some("info"))?,
                             original: flake_ref_of(jn2, "original", None)?,
                             is_flake: jn2.get("flake").and_then(|f| f.as_bool()).unwrap_or(true),
                         };
                         if !l.locked.input.is_locked() {
-                            return Err(format!("lock file contains unlocked input '{}'", attrs::to_json_string(&l.locked.input.attrs)));
+                            return Err(format!(
+                                "lock file contains unlocked input '{}'",
+                                attrs::to_json_string(&l.locked.input.attrs)
+                            ));
                         }
                         let c = Node::locked(l);
                         map.insert(key.clone(), c.clone());
@@ -119,11 +151,15 @@ impl LockFile {
                 if child.locked.is_none() {
                     return Err("lock file contains cycle to root node".into());
                 }
-                node.inputs.borrow_mut().insert(name.clone(), Edge::Node(child));
+                node.inputs
+                    .borrow_mut()
+                    .insert(name.clone(), Edge::Node(child));
             }
             Ok(())
         }
-        let jroot = nodes.get(&root_key).ok_or("lock file references missing root node")?;
+        let jroot = nodes
+            .get(&root_key)
+            .ok_or("lock file references missing root node")?;
         get_inputs(&root, jroot, nodes, &mut map)?;
         Ok(LockFile { root })
     }
@@ -161,7 +197,9 @@ impl LockFile {
                 for (name, e) in &inputs {
                     let v = match e {
                         Edge::Node(c) => Json::String(dump(name, c, nodes, keys, node_keys)),
-                        Edge::Follows(p) => Json::Array(p.iter().map(|x| Json::String(x.clone())).collect()),
+                        Edge::Follows(p) => {
+                            Json::Array(p.iter().map(|x| Json::String(x.clone())).collect())
+                        }
                     };
                     ij.insert(name.clone(), v);
                 }
@@ -180,7 +218,10 @@ impl LockFile {
             key
         }
         let root = dump("root", &self.root, &mut nodes, &mut keys, &mut node_keys);
-        (json!({ "nodes": Json::Object(nodes), "root": root, "version": 7 }), node_keys)
+        (
+            json!({ "nodes": Json::Object(nodes), "root": root, "version": 7 }),
+            node_keys,
+        )
     }
 
     /// The lock file text without the trailing newline Nix adds on write.
@@ -193,7 +234,11 @@ impl LockFile {
         self.find(path, &mut visited).ok().flatten()
     }
 
-    fn find(&self, path: &[String], visited: &mut Vec<InputPath>) -> Result<Option<Rc<Node>>, String> {
+    fn find(
+        &self,
+        path: &[String],
+        visited: &mut Vec<InputPath>,
+    ) -> Result<Option<Rc<Node>>, String> {
         if let Some(i) = visited.iter().position(|v| v == path) {
             let mut cycle: Vec<String> = visited[i..].iter().map(|p| print_input_path(p)).collect();
             cycle.push(print_input_path(path));
@@ -219,7 +264,12 @@ impl LockFile {
     pub fn all_inputs(&self) -> BTreeMap<InputPath, Edge> {
         let mut res = BTreeMap::new();
         let mut done: Vec<*const Node> = Vec::new();
-        fn rec(n: &Rc<Node>, prefix: &InputPath, res: &mut BTreeMap<InputPath, Edge>, done: &mut Vec<*const Node>) {
+        fn rec(
+            n: &Rc<Node>,
+            prefix: &InputPath,
+            res: &mut BTreeMap<InputPath, Edge>,
+            done: &mut Vec<*const Node>,
+        ) {
             if done.contains(&Rc::as_ptr(n)) {
                 return;
             }
@@ -285,12 +335,21 @@ impl LockFile {
         let mut out = String::new();
         for k in keys {
             match (a.get(k), b.get(k)) {
-                (None, Some(e)) => out.push_str(&format!("• Added input '{}':\n    {}\n", print_input_path(k), show(e))),
-                (Some(_), None) => out.push_str(&format!("• Removed input '{}'\n", print_input_path(k))),
+                (None, Some(e)) => out.push_str(&format!(
+                    "• Added input '{}':\n    {}\n",
+                    print_input_path(k),
+                    show(e)
+                )),
+                (Some(_), None) => {
+                    out.push_str(&format!("• Removed input '{}'\n", print_input_path(k)))
+                }
                 (Some(x), Some(y)) => {
                     let (sx, sy) = (show(x), show(y));
                     if sx != sy {
-                        out.push_str(&format!("• Updated input '{}':\n    {sx}\n  → {sy}\n", print_input_path(k)));
+                        out.push_str(&format!(
+                            "• Updated input '{}':\n    {sx}\n  → {sy}\n",
+                            print_input_path(k)
+                        ));
                     }
                 }
                 _ => {}
@@ -304,7 +363,13 @@ pub fn describe_locked(r: &FlakeRef) -> String {
     match r.input.get_last_modified().ok().flatten() {
         Some(t) => {
             let d = cranix_fetchers::format_date(t);
-            format!("'{}' ({}-{}-{})", r.to_string(), &d[0..4], &d[4..6], &d[6..8])
+            format!(
+                "'{}' ({}-{}-{})",
+                r.to_string(),
+                &d[0..4],
+                &d[4..6],
+                &d[6..8]
+            )
         }
         None => format!("'{}'", r.to_string()),
     }
@@ -330,7 +395,14 @@ mod tests {
         let sys = lf.find_input(&["other".into(), "systems".into()]).unwrap();
         let direct = lf.find_input(&["utils".into(), "systems".into()]).unwrap();
         assert!(Rc::ptr_eq(&sys, &direct));
-        assert!(!lf.find_input(&["lib".into()]).unwrap().locked.as_ref().unwrap().is_flake);
+        assert!(
+            !lf.find_input(&["lib".into()])
+                .unwrap()
+                .locked
+                .as_ref()
+                .unwrap()
+                .is_flake
+        );
         lf.check().unwrap();
         assert!(lf.is_unlocked().is_none());
         assert_eq!(LockFile::diff(&lf, &lf), "");
@@ -339,15 +411,27 @@ mod tests {
     #[test]
     fn empty_lock() {
         let lf = LockFile::default();
-        assert_eq!(lf.to_string(), "{\n  \"nodes\": {\n    \"root\": {}\n  },\n  \"root\": \"root\",\n  \"version\": 7\n}");
+        assert_eq!(
+            lf.to_string(),
+            "{\n  \"nodes\": {\n    \"root\": {}\n  },\n  \"root\": \"root\",\n  \"version\": 7\n}"
+        );
         let back = LockFile::parse(&lf.to_string(), "x").unwrap();
         assert!(back == lf);
     }
 
     #[test]
     fn rejects_bad_versions_and_dangling_follows() {
-        assert!(LockFile::parse(r#"{"nodes":{"root":{}},"root":"root","version":4}"#, "x").is_err());
-        let lf = LockFile::parse(r#"{"nodes":{"root":{"inputs":{"a":["b"]}}},"root":"root","version":7}"#, "x").unwrap();
-        assert!(lf.check().unwrap_err().contains("follows a non-existent input 'b'"));
+        assert!(
+            LockFile::parse(r#"{"nodes":{"root":{}},"root":"root","version":4}"#, "x").is_err()
+        );
+        let lf = LockFile::parse(
+            r#"{"nodes":{"root":{"inputs":{"a":["b"]}}},"root":"root","version":7}"#,
+            "x",
+        )
+        .unwrap();
+        assert!(lf
+            .check()
+            .unwrap_err()
+            .contains("follows a non-existent input 'b'"));
     }
 }

@@ -19,11 +19,14 @@ use serde_json::{json, Map, Value};
 pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 pub const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 /// Where the build type of these statements is described.
-pub const BUILD_TYPE: &str = "https://github.com/tmmy-cc/cranix/blob/main/docs/provenance.md#build-type";
+pub const BUILD_TYPE: &str =
+    "https://github.com/tmmy-cc/cranix/blob/main/docs/provenance.md#build-type";
 pub const BUILDER_ID: &str = "https://github.com/tmmy-cc/cranix";
 
 fn digest(store: &Store, p: &StorePath) -> Result<Option<Value>, String> {
-    Ok(store.query_info(p)?.map(|i| json!({ "sha256": i.nar_hash.to_base16() })))
+    Ok(store
+        .query_info(p)?
+        .map(|i| json!({ "sha256": i.nar_hash.to_base16() })))
 }
 
 /// A resource descriptor for a store path, with its digest when the path
@@ -66,19 +69,31 @@ fn internal_parameters(drv: &Derivation, opts: &BuildOptions) -> Value {
 
 /// One statement per output of `drv_path`, in output name order. Outputs
 /// must be valid in `store`.
-pub fn statements(store: &Store, drv_path: &StorePath, opts: &BuildOptions) -> Result<Vec<(String, StorePath, Value)>, String> {
+pub fn statements(
+    store: &Store,
+    drv_path: &StorePath,
+    opts: &BuildOptions,
+) -> Result<Vec<(String, StorePath, Value)>, String> {
     let drv = store.read_derivation(drv_path)?;
     let drv_s = store.dir.print(drv_path);
 
     let mut deps: BTreeMap<String, Value> = BTreeMap::new();
-    deps.insert(drv_s.clone(), resource(store, drv_path, Some(json!({ "role": "derivation" })))?);
+    deps.insert(
+        drv_s.clone(),
+        resource(store, drv_path, Some(json!({ "role": "derivation" })))?,
+    );
     for s in &drv.input_srcs {
-        deps.insert(store.dir.print(s), resource(store, s, Some(json!({ "role": "source" })))?);
+        deps.insert(
+            store.dir.print(s),
+            resource(store, s, Some(json!({ "role": "source" })))?,
+        );
     }
     for (d, outs) in &drv.input_drvs {
         let dd = store.read_derivation(d)?;
         for o in outs {
-            let Some(p) = dd.outputs.get(o).and_then(|x| x.path.clone()) else { continue };
+            let Some(p) = dd.outputs.get(o).and_then(|x| x.path.clone()) else {
+                continue;
+            };
             let a = json!({ "role": "input", "derivation": store.dir.print(d), "output": o });
             deps.insert(store.dir.print(&p), resource(store, &p, Some(a))?);
         }
@@ -88,7 +103,12 @@ pub fn statements(store: &Store, drv_path: &StorePath, opts: &BuildOptions) -> R
     let paths = store.output_paths(drv_path, &drv)?;
     let mut out = Vec::new();
     for (name, p) in paths {
-        let d = digest(store, &p)?.ok_or_else(|| format!("output '{}' of '{drv_s}' is not valid; build it first", store.dir.print(&p)))?;
+        let d = digest(store, &p)?.ok_or_else(|| {
+            format!(
+                "output '{}' of '{drv_s}' is not valid; build it first",
+                store.dir.print(&p)
+            )
+        })?;
         let st = json!({
             "_type": STATEMENT_TYPE,
             "subject": [{ "name": store.dir.print(&p), "digest": d }],

@@ -29,7 +29,13 @@ pub struct HttpClient {
 
 impl Default for HttpClient {
     fn default() -> Self {
-        HttpClient { headers: Vec::new(), netrc_file: None, attempts: 5, retry_delay: Duration::from_millis(250), timeout: None }
+        HttpClient {
+            headers: Vec::new(),
+            netrc_file: None,
+            attempts: 5,
+            retry_delay: Duration::from_millis(250),
+            timeout: None,
+        }
     }
 }
 
@@ -45,7 +51,10 @@ pub struct Response {
 impl Response {
     /// The first value of the header `name` (lower case).
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).and_then(|v| v.first()).map(String::as_str)
+        self.headers
+            .get(name)
+            .and_then(|v| v.first())
+            .map(String::as_str)
     }
 }
 
@@ -123,7 +132,10 @@ impl HttpClient {
             c.push_str(&format!("header = {}\n", quote(&format!("{n}: {v}"))));
         }
         if let Some(f) = self.netrc_file.as_deref().filter(|f| f.exists()) {
-            c.push_str(&format!("netrc-optional\nnetrc-file = {}\n", quote(&f.to_string_lossy())));
+            c.push_str(&format!(
+                "netrc-optional\nnetrc-file = {}\n",
+                quote(&f.to_string_lossy())
+            ));
         }
         c
     }
@@ -137,7 +149,9 @@ impl HttpClient {
     fn spawn(&self, mut cmd: Command) -> Result<Child> {
         let mut child = cmd.spawn().map_err(|e| format!("running curl: {e}"))?;
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(self.config().as_bytes()).map_err(|e| format!("running curl: {e}"))?;
+        stdin
+            .write_all(self.config().as_bytes())
+            .map_err(|e| format!("running curl: {e}"))?;
         Ok(child)
     }
 
@@ -145,17 +159,35 @@ impl HttpClient {
     /// followed by the headers as JSON and the status, each after a `SEP`.
     fn run_once(&self, args: &[&str], url: &str) -> Result<(Response, String)> {
         let mut cmd = self.command();
-        cmd.args(args).args(["--write-out", "\u{1f}%{header_json}\u{1f}%{http_code}"]).arg(url);
+        cmd.args(args)
+            .args(["--write-out", "\u{1f}%{header_json}\u{1f}%{http_code}"])
+            .arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = self.spawn(cmd)?.wait_with_output().map_err(|e| format!("running curl: {e}"))?;
+        let out = self
+            .spawn(cmd)?
+            .wait_with_output()
+            .map_err(|e| format!("running curl: {e}"))?;
         let mut body = out.stdout;
         let status_at = body.iter().rposition(|&b| b == SEP).unwrap_or(0);
-        let status = String::from_utf8_lossy(&body[status_at..]).trim_matches(|c: char| c == SEP as char || c.is_whitespace()).parse().unwrap_or(0);
-        let headers_at = body[..status_at].iter().rposition(|&b| b == SEP).unwrap_or(status_at);
+        let status = String::from_utf8_lossy(&body[status_at..])
+            .trim_matches(|c: char| c == SEP as char || c.is_whitespace())
+            .parse()
+            .unwrap_or(0);
+        let headers_at = body[..status_at]
+            .iter()
+            .rposition(|&b| b == SEP)
+            .unwrap_or(status_at);
         let headers = parse_header_json(&body[(headers_at + 1).min(status_at)..status_at]);
         body.truncate(headers_at);
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Ok((Response { status, body, headers }, err))
+        Ok((
+            Response {
+                status,
+                body,
+                headers,
+            },
+            err,
+        ))
     }
 
     /// Runs a request, repeating it while it fails in a transient way.
@@ -167,11 +199,19 @@ impl HttpClient {
                 return Ok(resp);
             }
             // curl may quote the URL in its own message.
-            let why = if resp.status == 0 { err.replace(url, &redact_url(url)) } else { format!("HTTP status {}", resp.status) };
+            let why = if resp.status == 0 {
+                err.replace(url, &redact_url(url))
+            } else {
+                format!("HTTP status {}", resp.status)
+            };
             if attempt == self.attempts {
                 return Err(format!("{what} '{}': {why}", redact_url(url)));
             }
-            eprintln!("warning: {what} '{}': {why}; retrying in {} ms", redact_url(url), delay.as_millis());
+            eprintln!(
+                "warning: {what} '{}': {why}; retrying in {} ms",
+                redact_url(url),
+                delay.as_millis()
+            );
             std::thread::sleep(delay);
             delay *= 2;
         }
@@ -184,29 +224,55 @@ impl HttpClient {
 
     /// The status a `HEAD` request for `url` gets.
     pub fn head(&self, url: &str) -> Result<u16> {
-        Ok(self.run("querying", &["--head", "--output", "/dev/null"], url)?.status)
+        Ok(self
+            .run("querying", &["--head", "--output", "/dev/null"], url)?
+            .status)
     }
 
     /// Uploads the file at `src` with `PUT`.
     pub fn put_file(&self, url: &str, src: &Path, content_type: &str) -> Result<()> {
-        let src = src.to_str().ok_or_else(|| format!("cannot upload '{}': its name is not UTF-8", src.display()))?;
+        let src = src
+            .to_str()
+            .ok_or_else(|| format!("cannot upload '{}': its name is not UTF-8", src.display()))?;
         let ct = format!("Content-Type: {content_type}");
-        let resp = self.run("uploading to", &["--upload-file", src, "--header", &ct, "--output", "/dev/null"], url)?;
+        let resp = self.run(
+            "uploading to",
+            &[
+                "--upload-file",
+                src,
+                "--header",
+                &ct,
+                "--output",
+                "/dev/null",
+            ],
+            url,
+        )?;
         match resp.status {
             200..=299 => Ok(()),
-            s => Err(format!("uploading to '{}': HTTP status {s}", redact_url(url))),
+            s => Err(format!(
+                "uploading to '{}': HTTP status {s}",
+                redact_url(url)
+            )),
         }
     }
 
     /// Sends a `method` request with `headers` added and, when given, the
     /// file `body` as its body; any status comes back as a response.
-    pub fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&Path>) -> Result<Response> {
+    pub fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&Path>,
+    ) -> Result<Response> {
         let mut client = self.clone();
         for (n, v) in headers {
             client = client.header(n, v);
         }
         let src = match body {
-            Some(b) => Some(b.to_str().ok_or_else(|| format!("cannot upload '{}': its name is not UTF-8", b.display()))?),
+            Some(b) => Some(b.to_str().ok_or_else(|| {
+                format!("cannot upload '{}': its name is not UTF-8", b.display())
+            })?),
             None => None,
         };
         let mut args = match method {
@@ -216,7 +282,15 @@ impl HttpClient {
         if let Some(src) = src {
             args.extend(["--upload-file", src]);
         }
-        client.run(if body.is_some() { "uploading to" } else { "requesting" }, &args, url)
+        client.run(
+            if body.is_some() {
+                "uploading to"
+            } else {
+                "requesting"
+            },
+            &args,
+            url,
+        )
     }
 
     /// Streams the body of `url`, which must exist. curl itself retries
@@ -228,18 +302,27 @@ impl HttpClient {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = self.spawn(cmd)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(Download { child, stdout, url: url.to_string() })
+        Ok(Download {
+            child,
+            stdout,
+            url: url.to_string(),
+        })
     }
 }
 
 /// Parses curl's `%{header_json}`: an object of lower-case names to lists
 /// of values.
 fn parse_header_json(data: &[u8]) -> BTreeMap<String, Vec<String>> {
-    let Ok(serde_json::Value::Object(m)) = serde_json::from_slice(data) else { return BTreeMap::new() };
+    let Ok(serde_json::Value::Object(m)) = serde_json::from_slice(data) else {
+        return BTreeMap::new();
+    };
     m.into_iter()
         .map(|(k, v)| {
             let vals = match v {
-                serde_json::Value::Array(a) => a.into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                serde_json::Value::Array(a) => a
+                    .into_iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
                 serde_json::Value::String(s) => vec![s],
                 _ => Vec::new(),
             };
@@ -265,7 +348,11 @@ impl Read for Download {
             }
             let st = self.child.wait()?;
             if !st.success() {
-                return Err(io::Error::other(format!("downloading '{}': {}", redact_url(&self.url), msg.trim().replace(&self.url, &redact_url(&self.url)))));
+                return Err(io::Error::other(format!(
+                    "downloading '{}': {}",
+                    redact_url(&self.url),
+                    msg.trim().replace(&self.url, &redact_url(&self.url))
+                )));
             }
         }
         Ok(n)
@@ -287,7 +374,10 @@ mod tests {
 
     #[test]
     fn config_quotes_headers() {
-        let c = HttpClient::new().bearer_token("a\"b\\c").header("authorization", "Basic x").config();
+        let c = HttpClient::new()
+            .bearer_token("a\"b\\c")
+            .header("authorization", "Basic x")
+            .config();
         assert!(c.contains("header = \"authorization: Basic x\"\n"));
         assert!(!c.contains("Bearer"));
         let c = HttpClient::new().header("X-Token", "a\"b\\c\nd").config();

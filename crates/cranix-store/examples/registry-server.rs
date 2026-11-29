@@ -8,7 +8,10 @@ mod registry_server;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let server = registry_server::RegistryServer::start(args.first().map(String::as_str), args.get(1).map(String::as_str));
+    let server = registry_server::RegistryServer::start(
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    );
     println!("{}", server.addr);
     loop {
         std::thread::park();

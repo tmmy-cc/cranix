@@ -47,14 +47,21 @@ impl Registry {
             return r;
         }
         let res: Result<()> = (|| {
-            for e in j.get("flakes").and_then(|f| f.as_array()).into_iter().flatten() {
+            for e in j
+                .get("flakes")
+                .and_then(|f| f.as_array())
+                .into_iter()
+                .flatten()
+            {
                 let mut to = attrs::from_json(e.get("to").ok_or("missing 'to'")?)?;
                 let mut extra = Attrs::new();
                 if let Some(d) = to.remove("dir") {
                     extra.insert("dir".into(), d);
                 }
                 r.entries.push(Entry {
-                    from: Input::from_attrs(attrs::from_json(e.get("from").ok_or("missing 'from'")?)?)?,
+                    from: Input::from_attrs(attrs::from_json(
+                        e.get("from").ok_or("missing 'from'")?,
+                    )?)?,
                     to: Input::from_attrs(to)?,
                     extra,
                     exact: e.get("exact").and_then(|x| x.as_bool()).unwrap_or(false),
@@ -81,7 +88,9 @@ impl Registry {
             .iter()
             .map(|e| {
                 let mut to = attrs::to_json(&e.to.attrs);
-                if let (Some(o), serde_json::Value::Object(x)) = (to.as_object_mut(), attrs::to_json(&e.extra)) {
+                if let (Some(o), serde_json::Value::Object(x)) =
+                    (to.as_object_mut(), attrs::to_json(&e.extra))
+                {
                     o.extend(x);
                 }
                 let mut obj = json!({ "from": attrs::to_json(&e.from.attrs), "to": to });
@@ -102,7 +111,12 @@ impl Registry {
     }
 
     pub fn add(&mut self, from: Input, to: Input, extra: Attrs) {
-        self.entries.push(Entry { from, to, extra, exact: false });
+        self.entries.push(Entry {
+            from,
+            to,
+            extra,
+            exact: false,
+        });
     }
 
     pub fn remove(&mut self, from: &Input) {
@@ -186,8 +200,16 @@ pub fn lookup(store: &Store, input: &Input) -> Result<(Input, Attrs)> {
                         continue 'restart;
                     }
                 } else if e.from.contains(&input) {
-                    let r = if e.from.get_ref()?.is_none() { input.get_ref()? } else { None };
-                    let rev = if e.from.get_rev()?.is_none() { input.get_rev()? } else { None };
+                    let r = if e.from.get_ref()?.is_none() {
+                        input.get_ref()?
+                    } else {
+                        None
+                    };
+                    let rev = if e.from.get_rev()?.is_none() {
+                        input.get_rev()?
+                    } else {
+                        None
+                    };
                     input = e.to.apply_overrides(r, rev)?;
                     extra = e.extra.clone();
                     continue 'restart;
@@ -195,9 +217,15 @@ pub fn lookup(store: &Store, input: &Input) -> Result<(Input, Attrs)> {
             }
         }
         if !input.is_direct() {
-            return Err(format!("cannot find flake '{}' in the flake registries", input.to_string()));
+            return Err(format!(
+                "cannot find flake '{}' in the flake registries",
+                input.to_string()
+            ));
         }
         return Ok((input, extra));
     }
-    Err(format!("cycle detected in flake registry for '{}'", orig.to_string()))
+    Err(format!(
+        "cycle detected in flake registry for '{}'",
+        orig.to_string()
+    ))
 }

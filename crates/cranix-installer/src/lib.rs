@@ -32,13 +32,20 @@ pub fn receipt_json(kind: &str, sys: &System, applied: &[Applied]) -> Value {
 }
 
 pub fn parse_receipt(v: &Value) -> Result<Vec<Applied>, String> {
-    let steps = v.get("steps").and_then(Value::as_array).ok_or("the receipt has no steps")?;
+    let steps = v
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("the receipt has no steps")?;
     steps
         .iter()
         .map(|e| {
             Ok(Applied {
                 step: Step::from_json(e.get("step").ok_or("receipt entry without a step")?)?,
-                done: e.get("done").and_then(Value::as_object).cloned().unwrap_or_default(),
+                done: e
+                    .get("done")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
             })
         })
         .collect()
@@ -50,7 +57,8 @@ fn save_receipt(kind: &str, sys: &System, applied: &[Applied]) -> Result<(), Str
     if !p.parent().is_some_and(|d| d.exists()) {
         return Ok(());
     }
-    let text = serde_json::to_string_pretty(&receipt_json(kind, sys, applied)).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&receipt_json(kind, sys, applied))
+        .map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, text + "\n").map_err(|e| format!("writing {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &p).map_err(|e| format!("writing {}: {e}", p.display()))
@@ -58,7 +66,12 @@ fn save_receipt(kind: &str, sys: &System, applied: &[Applied]) -> Result<(), Str
 
 /// Applies the steps, keeping the receipt current. When a step fails, the
 /// ones applied before it are reverted and the error returned.
-pub fn apply(kind: &str, sys: &System, steps: Vec<Step>, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub fn apply(
+    kind: &str,
+    sys: &System,
+    steps: Vec<Step>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let mut applied: Vec<Applied> = Vec::new();
     for step in steps {
         log(&step.describe());
@@ -85,12 +98,19 @@ fn rollback(sys: &System, applied: Vec<Applied>, e: String, log: &mut dyn FnMut(
 
 /// Reverts receipt entries in reverse order. Every entry is attempted; the
 /// ones that fail stay in the receipt, which goes once all are reverted.
-pub fn revert(sys: &System, applied: Vec<Applied>, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub fn revert(
+    sys: &System,
+    applied: Vec<Applied>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let receipt = sys.path(plan::RECEIPT);
     let mut failed = Vec::new();
     let mut first = None;
     for a in applied.into_iter().rev() {
-        log(&format!("undo: {}", a.step.describe().lines().next().unwrap_or_default()));
+        log(&format!(
+            "undo: {}",
+            a.step.describe().lines().next().unwrap_or_default()
+        ));
         if let Err(e) = a.step.revert(sys, &a.done) {
             log(&format!("error: {e}"));
             first.get_or_insert(e);
@@ -112,8 +132,13 @@ pub fn revert(sys: &System, applied: Vec<Applied>, log: &mut dyn FnMut(&str)) ->
 /// Reads the receipt of the target.
 pub fn read_receipt(sys: &System) -> Result<(String, Vec<Applied>), String> {
     let p = sys.path(plan::RECEIPT);
-    let text = std::fs::read_to_string(&p).map_err(|e| format!("no cranix-installer receipt at {}: {e}", p.display()))?;
+    let text = std::fs::read_to_string(&p)
+        .map_err(|e| format!("no cranix-installer receipt at {}: {e}", p.display()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    let kind = v.get("kind").and_then(Value::as_str).unwrap_or("install").to_string();
+    let kind = v
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("install")
+        .to_string();
     Ok((kind, parse_receipt(&v)?))
 }

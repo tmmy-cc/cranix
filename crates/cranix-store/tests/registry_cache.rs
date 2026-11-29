@@ -28,19 +28,37 @@ fn scratch(name: &str) -> PathBuf {
 
 fn remove(d: &Path) {
     if d.exists() {
-        let _ = std::process::Command::new("chmod").args(["-R", "u+w"]).arg(d).status();
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(d)
+            .status();
         let _ = std::fs::remove_dir_all(d);
     }
 }
 
 fn open(url: &str) -> BinaryCache {
-    BinaryCache::open(url).unwrap().with_http(HttpClient::new().retry_delay(Duration::from_millis(10)))
+    BinaryCache::open(url)
+        .unwrap()
+        .with_http(HttpClient::new().retry_delay(Duration::from_millis(10)))
 }
 
-fn upload(cache: &BinaryCache, store: &Store, p: &StorePath, key: &SecretKey) -> Result<String, String> {
+fn upload(
+    cache: &BinaryCache,
+    store: &Store,
+    p: &StorePath,
+    key: &SecretKey,
+) -> Result<String, String> {
     let info = store.query_info(p).unwrap().unwrap();
     let info = PathInfo { ca: None, ..info };
-    cache.add_path(&store.dir, &store.real_path(p), &info, &[], &[key.clone().signer()]).map(|ni| ni.url)
+    cache
+        .add_path(
+            &store.dir,
+            &store.real_path(p),
+            &info,
+            &[],
+            &[key.clone().signer()],
+        )
+        .map(|ni| ni.url)
 }
 
 /// Writes the read and write tokens to files and returns the URL
@@ -48,7 +66,11 @@ fn upload(cache: &BinaryCache, store: &Store, p: &StorePath, key: &SecretKey) ->
 fn token_params(root: &Path) -> String {
     std::fs::write(root.join("read"), format!("{READ}\n")).unwrap();
     std::fs::write(root.join("write"), WRITE).unwrap();
-    format!("read-token-file={}&write-token-file={}", root.join("read").display(), root.join("write").display())
+    format!(
+        "read-token-file={}&write-token-file={}",
+        root.join("read").display(),
+        root.join("write").display()
+    )
 }
 
 /// Uploads a closure of two paths and a realisation to `url`, then
@@ -57,7 +79,13 @@ fn round_trip(root: &Path, url: &str) -> (StorePath, StorePath, Vec<String>) {
     let key = SecretKey::from_seed("test-1", &[5; 32]);
     let src = Store::open_chroot(&root.join("src")).unwrap();
     let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
-    let b = src.add_text("hello-2.12", src.dir.print(&a).as_bytes(), &[a.clone()].into()).unwrap();
+    let b = src
+        .add_text(
+            "hello-2.12",
+            src.dir.print(&a).as_bytes(),
+            &[a.clone()].into(),
+        )
+        .unwrap();
 
     let cache = open(url);
     cache.init_for_writing(&src.dir).unwrap();
@@ -65,19 +93,36 @@ fn round_trip(root: &Path, url: &str) -> (StorePath, StorePath, Vec<String>) {
     for p in [&a, &b] {
         nar_urls.push(upload(&cache, &src, p, &key).unwrap());
     }
-    assert!(cache.file_exists(&format!("{}.narinfo", b.hash_part())).unwrap());
-    assert!(!cache.file_exists("00000000000000000000000000000000.narinfo").unwrap());
+    assert!(cache
+        .file_exists(&format!("{}.narinfo", b.hash_part()))
+        .unwrap());
+    assert!(!cache
+        .file_exists("00000000000000000000000000000000.narinfo")
+        .unwrap());
     let info = String::from_utf8(cache.get_file("nix-cache-info").unwrap().unwrap()).unwrap();
     assert!(info.contains("StoreDir: /nix/store"), "{info}");
 
     let id = DrvOutput::parse(&format!("sha256:{}!out", "ab".repeat(32))).unwrap();
-    let r = Realisation { id: id.clone(), out_path: b.clone(), signatures: BTreeSet::new(), dependent_realisations: BTreeMap::new() };
+    let r = Realisation {
+        id: id.clone(),
+        out_path: b.clone(),
+        signatures: BTreeSet::new(),
+        dependent_realisations: BTreeMap::new(),
+    };
     cache.add_realisation(&r, &[key.clone().signer()]).unwrap();
     assert_eq!(cache.query_realisation(&id).unwrap().unwrap().out_path, b);
 
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
-    dst.set_substituters(Substituters::new(vec![open(url)], vec![key.to_public()], true, 4));
-    assert!(dst.substitute_paths(std::slice::from_ref(&b)).unwrap().is_empty());
+    dst.set_substituters(Substituters::new(
+        vec![open(url)],
+        vec![key.to_public()],
+        true,
+        4,
+    ));
+    assert!(dst
+        .substitute_paths(std::slice::from_ref(&b))
+        .unwrap()
+        .is_empty());
     assert!(dst.is_valid(&a) && dst.verify(&b).unwrap());
     assert_eq!(std::fs::read(dst.real_path(&a)).unwrap(), b"leaf");
     (a, b, nar_urls)
@@ -90,34 +135,61 @@ fn gitlab_round_trip_with_tokens() {
     let base = format!("gitlab://{}/group/project?scheme=http", server.addr);
     let url = format!("{base}&{}", token_params(&root));
     let (a, b, nar_urls) = round_trip(&root, &url);
-    assert!(nar_urls.iter().all(|u| u.starts_with("nar/") && u.matches('/').count() == 1), "{nar_urls:?}");
+    assert!(
+        nar_urls
+            .iter()
+            .all(|u| u.starts_with("nar/") && u.matches('/').count() == 1),
+        "{nar_urls:?}"
+    );
 
     let st = server.state.lock().unwrap();
     let keys: Vec<&String> = st.generic.keys().collect();
     let pkg = |h: &str| format!("group%2Fproject/nix-{}/v1/{h}.narinfo", &h[..2]);
     assert!(st.generic.contains_key(&pkg(a.hash_part())), "{keys:?}");
     assert!(st.generic.contains_key(&pkg(b.hash_part())), "{keys:?}");
-    assert!(keys.iter().any(|k| k.starts_with("group%2Fproject/nix-meta/v1/realisations+2Fsha256+3A")), "{keys:?}");
-    assert!(!keys.iter().any(|k| k.contains("nix-cache-info")), "{keys:?}");
+    assert!(
+        keys.iter()
+            .any(|k| k.starts_with("group%2Fproject/nix-meta/v1/realisations+2Fsha256+3A")),
+        "{keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|k| k.contains("nix-cache-info")),
+        "{keys:?}"
+    );
     // NARs go up before the narinfo that names them.
     let puts: Vec<&String> = st.log.iter().filter(|l| l.starts_with("PUT")).collect();
-    assert!(puts[0].contains(".nar.xz") && puts[1].ends_with(".narinfo 201"), "{puts:?}");
+    assert!(
+        puts[0].contains(".nar.xz") && puts[1].ends_with(".narinfo 201"),
+        "{puts:?}"
+    );
     drop(st);
 
     // Reading needs the read token, writing the write token.
     let anon = open(&base);
-    let err = anon.get_file(&format!("{}.narinfo", a.hash_part())).unwrap_err();
+    let err = anon
+        .get_file(&format!("{}.narinfo", a.hash_part()))
+        .unwrap_err();
     assert!(err.contains("401") && err.contains("read token"), "{err}");
-    let read_only = open(&format!("{base}&token-file={}", root.join("read").display()));
-    assert!(read_only.get_file(&format!("{}.narinfo", a.hash_part())).unwrap().is_some());
-    let err = read_only.put_file("log/x", &root.join("read"), "text/plain").unwrap_err();
+    let read_only = open(&format!(
+        "{base}&token-file={}",
+        root.join("read").display()
+    ));
+    assert!(read_only
+        .get_file(&format!("{}.narinfo", a.hash_part()))
+        .unwrap()
+        .is_some());
+    let err = read_only
+        .put_file("log/x", &root.join("read"), "text/plain")
+        .unwrap_err();
     assert!(err.contains("403") && err.contains("write token"), "{err}");
     assert!(!err.contains(READ) && !err.contains(WRITE), "{err}");
 
     // `access-tokens` supplies a token where the URL names none.
     let tokens: BTreeMap<String, String> = [(server.addr.clone(), WRITE.to_string())].into();
     let by_host = open(&base).with_access_tokens(&tokens);
-    by_host.put_file("log/y", &root.join("read"), "text/plain").unwrap();
+    by_host
+        .put_file("log/y", &root.join("read"), "text/plain")
+        .unwrap();
     remove(&root);
 }
 
@@ -132,21 +204,54 @@ fn github_round_trip_with_layouts() {
 
     let st = server.state.lock().unwrap();
     let tags: Vec<&String> = st.manifests.keys().collect();
-    assert!(st.manifests.contains_key(&format!("owner/repo/nix-{}:v1.{}.narinfo", &b.hash_part()[..2], b.hash_part())), "{tags:?}");
-    assert!(tags.iter().any(|t| t.starts_with("owner/repo/hello:v1.") && t.ends_with(".nar.xz")), "{tags:?}");
-    assert!(tags.iter().any(|t| t.starts_with("owner/repo/nix-meta:v1.realisations_2Fsha256_3A")), "{tags:?}");
+    assert!(
+        st.manifests.contains_key(&format!(
+            "owner/repo/nix-{}:v1.{}.narinfo",
+            &b.hash_part()[..2],
+            b.hash_part()
+        )),
+        "{tags:?}"
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.starts_with("owner/repo/hello:v1.") && t.ends_with(".nar.xz")),
+        "{tags:?}"
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.starts_with("owner/repo/nix-meta:v1.realisations_2Fsha256_3A")),
+        "{tags:?}"
+    );
     drop(st);
 
     // A group layout puts every NAR in one package.
     let grouped = scratch("github-group");
-    let url = format!("{base}&group=release-1.0&version=r1&{}", token_params(&grouped));
+    let url = format!(
+        "{base}&group=release-1.0&version=r1&{}",
+        token_params(&grouped)
+    );
     let (_, _, nar_urls) = round_trip(&grouped, &url);
-    assert!(nar_urls.iter().all(|u| u.starts_with("nar/release-1.0/")), "{nar_urls:?}");
-    assert!(server.state.lock().unwrap().manifests.keys().filter(|k| k.starts_with("owner/repo/release-1.0:r1.")).count() == 2);
+    assert!(
+        nar_urls.iter().all(|u| u.starts_with("nar/release-1.0/")),
+        "{nar_urls:?}"
+    );
+    assert!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .manifests
+            .keys()
+            .filter(|k| k.starts_with("owner/repo/release-1.0:r1."))
+            .count()
+            == 2
+    );
 
     // Without a token the token endpoint refuses pushes.
     let anon = open(&base);
-    let err = anon.put_file("log/x", &grouped.join("read"), "text/plain").unwrap_err();
+    let err = anon
+        .put_file("log/x", &grouped.join("read"), "text/plain")
+        .unwrap_err();
     assert!(err.contains("401"), "{err}");
     assert!(!err.contains(READ) && !err.contains(WRITE), "{err}");
     remove(&root);
@@ -156,9 +261,20 @@ fn github_round_trip_with_layouts() {
 #[test]
 fn file_names_are_checked_before_sending() {
     let server = RegistryServer::start(None, None);
-    for url in [format!("gitlab://{}/g/p?scheme=http", server.addr), format!("github://o/r?registry=http://{}", server.addr)] {
+    for url in [
+        format!("gitlab://{}/g/p?scheme=http", server.addr),
+        format!("github://o/r?registry=http://{}", server.addr),
+    ] {
         let cache = open(&url);
-        for bad in ["../x", "nar/../../x", "a//b", "./x", "x?y", "a b", "nar/UP/x"] {
+        for bad in [
+            "../x",
+            "nar/../../x",
+            "a//b",
+            "./x",
+            "x?y",
+            "a b",
+            "nar/UP/x",
+        ] {
             assert!(cache.get_file(bad).is_err(), "{bad}");
             assert!(cache.file_exists(bad).is_err(), "{bad}");
         }
@@ -169,7 +285,9 @@ fn file_names_are_checked_before_sending() {
 #[test]
 fn oci_manifests_get_cosign_signatures() {
     use cranix_core::hash::{base64_decode, Hash};
-    use cranix_store::registry::{cosign_payload, cosign_tag, COSIGN_ANNOTATION, COSIGN_SIGNATURE_TYPE};
+    use cranix_store::registry::{
+        cosign_payload, cosign_tag, COSIGN_ANNOTATION, COSIGN_SIGNATURE_TYPE,
+    };
 
     let root = scratch("cosign");
     let server = RegistryServer::start(None, None);
@@ -178,7 +296,10 @@ fn oci_manifests_get_cosign_signatures() {
     std::fs::write(&key_file, key.to_string()).unwrap();
     let mut s = cranix_store::settings::Settings::default();
     s.secret_key_files = vec![key_file.display().to_string()];
-    let url = format!("github://o/r?registry=http://{}&sign-manifests=true", server.addr);
+    let url = format!(
+        "github://o/r?registry=http://{}&sign-manifests=true",
+        server.addr
+    );
     let cache = cranix_store::substitute::open_cache(&url, &s).unwrap();
     let src = Store::open_chroot(&root.join("src")).unwrap();
     let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
@@ -186,25 +307,49 @@ fn oci_manifests_get_cosign_signatures() {
     upload(&cache, &src, &a, &key).unwrap();
 
     let st = server.state.lock().unwrap();
-    let files: Vec<(&String, &Vec<u8>)> = st.manifests.iter().filter(|(k, _)| !k.contains(".sig")).collect();
-    assert!(files.len() >= 2, "{:?}", st.manifests.keys().collect::<Vec<_>>());
+    let files: Vec<(&String, &Vec<u8>)> = st
+        .manifests
+        .iter()
+        .filter(|(k, _)| !k.contains(".sig"))
+        .collect();
+    assert!(
+        files.len() >= 2,
+        "{:?}",
+        st.manifests.keys().collect::<Vec<_>>()
+    );
     for (name, body) in files {
         let repo = name.split_once(':').unwrap().0;
         let digest = format!("sha256:{}", Hash::sha256(body).to_base16());
-        let sig = st.manifests.get(&format!("{repo}:{}", cosign_tag(&digest))).unwrap_or_else(|| panic!("no signature for {name}"));
+        let sig = st
+            .manifests
+            .get(&format!("{repo}:{}", cosign_tag(&digest)))
+            .unwrap_or_else(|| panic!("no signature for {name}"));
         let m: serde_json::Value = serde_json::from_slice(sig).unwrap();
         let layer = &m["layers"][0];
         assert_eq!(layer["mediaType"], COSIGN_SIGNATURE_TYPE);
-        let payload = st.blobs.get(&format!("{repo}@{}", layer["digest"].as_str().unwrap())).unwrap();
-        assert_eq!(payload, &cosign_payload(&format!("{}/{repo}", server.addr), &digest));
+        let payload = st
+            .blobs
+            .get(&format!("{repo}@{}", layer["digest"].as_str().unwrap()))
+            .unwrap();
+        assert_eq!(
+            payload,
+            &cosign_payload(&format!("{}/{repo}", server.addr), &digest)
+        );
         let b64 = layer["annotations"][COSIGN_ANNOTATION].as_str().unwrap();
         assert!(base64_decode(b64).is_some());
-        assert!(key.to_public().verify(payload, &format!("img-1:{b64}")), "{name}");
+        assert!(
+            key.to_public().verify(payload, &format!("img-1:{b64}")),
+            "{name}"
+        );
     }
     drop(st);
 
     // Only OCI registries carry such signatures.
-    let err = cranix_store::substitute::open_cache(&format!("gitlab://{}/g/p?sign-manifests=true", server.addr), &s).unwrap_err();
+    let err = cranix_store::substitute::open_cache(
+        &format!("gitlab://{}/g/p?sign-manifests=true", server.addr),
+        &s,
+    )
+    .unwrap_err();
     assert!(err.contains("OCI"), "{err}");
     remove(&root);
 }

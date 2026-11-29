@@ -31,9 +31,15 @@ pub struct StoreUri {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UriKind {
     Unix(PathBuf),
-    SshNg { host: String, port: Option<u16> },
+    SshNg {
+        host: String,
+        port: Option<u16>,
+    },
     /// The legacy `ssh://` store, spoken with `nix-store --serve`.
-    Ssh { host: String, port: Option<u16> },
+    Ssh {
+        host: String,
+        port: Option<u16>,
+    },
 }
 
 fn percent_decode(s: &str) -> String {
@@ -65,11 +71,16 @@ impl StoreUri {
             params.insert(percent_decode(k), percent_decode(v));
         }
         let kind = if base == "daemon" || base == "unix://" {
-            let sock = std::env::var("NIX_DAEMON_SOCKET_PATH").unwrap_or_else(|_| DEFAULT_SOCKET.into());
+            let sock =
+                std::env::var("NIX_DAEMON_SOCKET_PATH").unwrap_or_else(|_| DEFAULT_SOCKET.into());
             UriKind::Unix(PathBuf::from(sock))
         } else if let Some(p) = base.strip_prefix("unix://") {
             UriKind::Unix(PathBuf::from(percent_decode(p)))
-        } else if let Some((legacy, h)) = base.strip_prefix("ssh-ng://").map(|h| (false, h)).or(base.strip_prefix("ssh://").map(|h| (true, h))) {
+        } else if let Some((legacy, h)) = base
+            .strip_prefix("ssh-ng://")
+            .map(|h| (false, h))
+            .or(base.strip_prefix("ssh://").map(|h| (true, h)))
+        {
             let h = h.trim_end_matches('/');
             let (host, port) = match h.rsplit_once(':').map(|(host, p)| (host, p.parse::<u16>())) {
                 Some((host, Ok(port))) => (host.to_string(), Some(port)),
@@ -90,7 +101,12 @@ impl StoreUri {
     }
 
     pub fn store_dir(&self) -> StoreDir {
-        StoreDir::new(self.params.get("store").cloned().unwrap_or_else(|| "/nix/store".into()))
+        StoreDir::new(
+            self.params
+                .get("store")
+                .cloned()
+                .unwrap_or_else(|| "/nix/store".into()),
+        )
     }
 }
 
@@ -99,9 +115,15 @@ impl std::fmt::Display for StoreUri {
         match &self.kind {
             UriKind::Unix(p) => write!(f, "unix://{}", p.display()),
             UriKind::SshNg { host, port: None } => write!(f, "ssh-ng://{host}"),
-            UriKind::SshNg { host, port: Some(p) } => write!(f, "ssh-ng://{host}:{p}"),
+            UriKind::SshNg {
+                host,
+                port: Some(p),
+            } => write!(f, "ssh-ng://{host}:{p}"),
             UriKind::Ssh { host, port: None } => write!(f, "ssh://{host}"),
-            UriKind::Ssh { host, port: Some(p) } => write!(f, "ssh://{host}:{p}"),
+            UriKind::Ssh {
+                host,
+                port: Some(p),
+            } => write!(f, "ssh://{host}:{p}"),
         }
     }
 }
@@ -141,7 +163,10 @@ impl Drop for Connection {
         let _ = self.w.flush();
         if let Some(mut c) = self.child.take() {
             // Closing stdin makes the remote daemon exit.
-            drop(std::mem::replace(&mut self.w, BufWriter::new(Box::new(io::sink()))));
+            drop(std::mem::replace(
+                &mut self.w,
+                BufWriter::new(Box::new(io::sink())),
+            ));
             let _ = c.wait();
         }
     }
@@ -153,8 +178,17 @@ fn ioe(ctx: &str) -> impl Fn(io::Error) -> String + '_ {
 
 /// `ssh … HOST -- PROGRAM ARGS…`, with the key, port and host key from the
 /// URI. `program` is the default for the `remote-program` parameter.
-pub(crate) fn ssh_command(host: &str, port: Option<u16>, params: &BTreeMap<String, String>, program: &str, args: &[&str]) -> Result<Command> {
-    let program = params.get("remote-program").map(String::as_str).unwrap_or(program);
+pub(crate) fn ssh_command(
+    host: &str,
+    port: Option<u16>,
+    params: &BTreeMap<String, String>,
+    program: &str,
+    args: &[&str],
+) -> Result<Command> {
+    let program = params
+        .get("remote-program")
+        .map(String::as_str)
+        .unwrap_or(program);
     // Like Nix, `localhost` runs the command directly through the shell,
     // unless a port names an SSH server there (such as a builder VM).
     if host == "localhost" && port.is_none() {
@@ -179,15 +213,20 @@ pub(crate) fn ssh_command(host: &str, port: Option<u16>, params: &BTreeMap<Strin
     if let Some(p) = port {
         c.arg("-p").arg(p.to_string());
     }
-    if let Some(key) = params.get("base64-ssh-public-host-key").filter(|k| !k.is_empty() && *k != "-") {
+    if let Some(key) = params
+        .get("base64-ssh-public-host-key")
+        .filter(|k| !k.is_empty() && *k != "-")
+    {
         let decoded = cranix_core::hash::base64_decode(key).ok_or("invalid base64 SSH host key")?;
         let bare = host.rsplit('@').next().unwrap_or(host);
-        let f = std::env::temp_dir().join(format!("cranix-known-hosts-{}-{bare}", std::process::id()));
+        let f =
+            std::env::temp_dir().join(format!("cranix-known-hosts-{}-{bare}", std::process::id()));
         let mut line = format!("{bare} ").into_bytes();
         line.extend_from_slice(decoded.trim_ascii());
         line.push(b'\n');
         std::fs::write(&f, line).map_err(ioe("writing known hosts file"))?;
-        c.arg("-o").arg(format!("UserKnownHostsFile={}", f.display()));
+        c.arg("-o")
+            .arg(format!("UserKnownHostsFile={}", f.display()));
     }
     // ssh runs the command through the remote shell, so it is passed as
     // one quoted line.
@@ -202,7 +241,10 @@ pub(crate) fn ssh_command(host: &str, port: Option<u16>, params: &BTreeMap<Strin
 }
 
 fn shell_quote(s: &str) -> String {
-    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b)) {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b))
+    {
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
@@ -214,7 +256,8 @@ impl Connection {
         let ctx = format!("connecting to '{uri}'");
         let (r, w, child): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) = match &uri.kind {
             UriKind::Unix(p) => {
-                let s = UnixStream::connect(p).map_err(|e| format!("cannot connect to socket at '{}': {e}", p.display()))?;
+                let s = UnixStream::connect(p)
+                    .map_err(|e| format!("cannot connect to socket at '{}': {e}", p.display()))?;
                 let s2 = s.try_clone().map_err(ioe(&ctx))?;
                 (Box::new(s), Box::new(s2), None)
             }
@@ -229,7 +272,11 @@ impl Connection {
                 let inp = child.stdin.take().unwrap();
                 (Box::new(out), Box::new(inp), Some(child))
             }
-            UriKind::Ssh { .. } => return Err(format!("{ctx}: ssh:// stores speak the serve protocol; use serve::ServeConnection")),
+            UriKind::Ssh { .. } => {
+                return Err(format!(
+                    "{ctx}: ssh:// stores speak the serve protocol; use serve::ServeConnection"
+                ))
+            }
         };
         let mut c = Connection {
             r: BufReader::with_capacity(1 << 16, r),
@@ -246,7 +293,11 @@ impl Connection {
     }
 
     /// Wraps an existing duplex stream (used by tests and in-process peers).
-    pub fn from_streams(r: Box<dyn Read + Send>, w: Box<dyn Write + Send>, sd: StoreDir) -> Result<Connection> {
+    pub fn from_streams(
+        r: Box<dyn Read + Send>,
+        w: Box<dyn Write + Send>,
+        sd: StoreDir,
+    ) -> Result<Connection> {
         let mut c = Connection {
             r: BufReader::new(r),
             w: BufWriter::new(w),
@@ -277,7 +328,11 @@ impl Connection {
         }
         let daemon = self.r.read_u64().map_err(&e)?;
         if daemon >> 8 != 1 || minor(daemon) < 21 {
-            return Err(format!("daemon protocol version {}.{} is not supported", daemon >> 8, minor(daemon)));
+            return Err(format!(
+                "daemon protocol version {}.{} is not supported",
+                daemon >> 8,
+                minor(daemon)
+            ));
         }
         self.version = daemon.min(proto::PROTOCOL_VERSION);
         self.w.write_u64(proto::PROTOCOL_VERSION).map_err(&e)?;
@@ -307,7 +362,9 @@ impl Connection {
     }
 
     fn start(&mut self, op: Op) -> Result<&mut BufWriter<Box<dyn Write + Send>>> {
-        self.w.write_u64(op as u64).map_err(ioe("sending request"))?;
+        self.w
+            .write_u64(op as u64)
+            .map_err(ioe("sending request"))?;
         Ok(&mut self.w)
     }
 
@@ -318,7 +375,11 @@ impl Connection {
         Ok(&mut self.r)
     }
 
-    fn simple(&mut self, op: Op, args: impl FnOnce(&mut dyn Write, &StoreDir) -> io::Result<()>) -> Result<&mut BufReader<Box<dyn Read + Send>>> {
+    fn simple(
+        &mut self,
+        op: Op,
+        args: impl FnOnce(&mut dyn Write, &StoreDir) -> io::Result<()>,
+    ) -> Result<&mut BufReader<Box<dyn Read + Send>>> {
         let sd = self.sd.clone();
         let w = self.start(op)?;
         args(w, &sd).map_err(ioe("sending request"))?;
@@ -375,7 +436,9 @@ impl Connection {
         if !r.read_bool().map_err(ioe("reading reply"))? {
             return Ok(None);
         }
-        proto::read_path_info_unkeyed(r, &sd, p.clone(), v).map(Some).map_err(ioe("reading reply"))
+        proto::read_path_info_unkeyed(r, &sd, p.clone(), v)
+            .map(Some)
+            .map_err(ioe("reading reply"))
     }
 
     pub fn query_referrers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
@@ -384,22 +447,41 @@ impl Connection {
         proto::read_paths(r, &sd).map_err(ioe("reading reply"))
     }
 
-    pub fn query_derivation_output_map(&mut self, drv: &StorePath) -> Result<BTreeMap<String, Option<StorePath>>> {
+    pub fn query_derivation_output_map(
+        &mut self,
+        drv: &StorePath,
+    ) -> Result<BTreeMap<String, Option<StorePath>>> {
         let sd = self.sd.clone();
-        let r = self.simple(Op::QueryDerivationOutputMap, |w, sd| proto::write_path(w, sd, drv))?;
+        let r = self.simple(Op::QueryDerivationOutputMap, |w, sd| {
+            proto::write_path(w, sd, drv)
+        })?;
         let n = r.read_u64().map_err(ioe("reading reply"))?;
         let mut m = BTreeMap::new();
         for _ in 0..n {
             let name = r.read_string().map_err(ioe("reading reply"))?;
-            m.insert(name, proto::read_opt_path(r, &sd).map_err(ioe("reading reply"))?);
+            m.insert(
+                name,
+                proto::read_opt_path(r, &sd).map_err(ioe("reading reply"))?,
+            );
         }
         Ok(m)
     }
 
     /// `(will build, will substitute, unknown, download size, NAR size)`.
-    pub fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<(BTreeSet<StorePath>, BTreeSet<StorePath>, BTreeSet<StorePath>, u64, u64)> {
+    pub fn query_missing(
+        &mut self,
+        targets: &[DerivedPath],
+    ) -> Result<(
+        BTreeSet<StorePath>,
+        BTreeSet<StorePath>,
+        BTreeSet<StorePath>,
+        u64,
+        u64,
+    )> {
         let sd = self.sd.clone();
-        let r = self.simple(Op::QueryMissing, |w, sd| proto::write_derived_paths(w, sd, targets))?;
+        let r = self.simple(Op::QueryMissing, |w, sd| {
+            proto::write_derived_paths(w, sd, targets)
+        })?;
         let e = ioe("reading reply");
         Ok((
             proto::read_paths(r, &sd).map_err(&e)?,
@@ -445,14 +527,22 @@ impl Connection {
         let mut v = Vec::new();
         for _ in 0..n {
             let link = r.read_string().map_err(ioe("reading reply"))?;
-            v.push((link, proto::read_path(r, &sd).map_err(ioe("reading reply"))?));
+            v.push((
+                link,
+                proto::read_path(r, &sd).map_err(ioe("reading reply"))?,
+            ));
         }
         Ok(v)
     }
 
     /// Runs the collector with Nix's `GCAction` numbering: 0 returns live
     /// paths, 1 dead ones, 2 deletes the dead, 3 deletes `paths`.
-    pub fn collect_garbage(&mut self, action: u64, paths: &BTreeSet<StorePath>, max_freed: u64) -> Result<(Vec<String>, u64)> {
+    pub fn collect_garbage(
+        &mut self,
+        action: u64,
+        paths: &BTreeSet<StorePath>,
+        max_freed: u64,
+    ) -> Result<(Vec<String>, u64)> {
         let r = self.simple(Op::CollectGarbage, |w, sd| {
             w.write_u64(action)?;
             proto::write_paths(w, sd, paths)?;
@@ -481,7 +571,10 @@ impl Connection {
 
     /// `BuildPathsWithResults`, emulated with `BuildPaths` and output map
     /// queries on daemons older than protocol 1.34.
-    pub fn build_paths_with_results(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
+    pub fn build_paths_with_results(
+        &mut self,
+        targets: &[DerivedPath],
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         if minor(self.version) < 34 {
             self.build_paths(targets, 0)?;
             let mut out = Vec::new();
@@ -491,7 +584,10 @@ impl Connection {
                     for (name, p) in self.query_derivation_output_map(drv)? {
                         if outputs.as_ref().map_or(true, |o| o.contains(&name)) {
                             if let Some(p) = p {
-                                res.built_outputs.insert(name.clone(), proto::Realisation::new(format!("!{name}"), p));
+                                res.built_outputs.insert(
+                                    name.clone(),
+                                    proto::Realisation::new(format!("!{name}"), p),
+                                );
                             }
                         }
                     }
@@ -516,7 +612,11 @@ impl Connection {
         Ok(out)
     }
 
-    pub fn build_derivation(&mut self, drv_path: &StorePath, drv: &Derivation) -> Result<BuildResult> {
+    pub fn build_derivation(
+        &mut self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+    ) -> Result<BuildResult> {
         let v = self.version;
         let r = self.simple(Op::BuildDerivation, |w, sd| {
             proto::write_path(w, sd, drv_path)?;
@@ -533,7 +633,12 @@ impl Connection {
     }
 
     /// Uploads one path from its NAR.
-    pub fn add_to_store_nar(&mut self, info: &PathInfo, nar: &mut (dyn Read + Send), check_sigs: bool) -> Result<()> {
+    pub fn add_to_store_nar(
+        &mut self,
+        info: &PathInfo,
+        nar: &mut (dyn Read + Send),
+        check_sigs: bool,
+    ) -> Result<()> {
         let v = self.version;
         let sd = self.sd.clone();
         let w = self.start(Op::AddToStoreNar)?;
@@ -582,7 +687,11 @@ impl Connection {
 
     /// Sends `body` as a framed stream while reading the daemon's log
     /// messages, so a daemon that logs while receiving cannot deadlock us.
-    fn framed(&mut self, body: impl FnOnce(&mut FramedWriter<'_, BufWriter<Box<dyn Write + Send>>>) -> io::Result<()> + Send) -> Result<()> {
+    fn framed(
+        &mut self,
+        body: impl FnOnce(&mut FramedWriter<'_, BufWriter<Box<dyn Write + Send>>>) -> io::Result<()>
+            + Send,
+    ) -> Result<()> {
         self.w.flush().map_err(ioe("sending request"))?;
         let (r, w, v, log) = (&mut self.r, &mut self.w, self.version, &self.log);
         let (sent, got) = std::thread::scope(|s| {
@@ -592,7 +701,11 @@ impl Connection {
                 f.finish()
             });
             let got = process_stderr(r, v, log);
-            (h.join().unwrap_or_else(|_| Err(io::Error::other("sender panicked"))), got)
+            (
+                h.join()
+                    .unwrap_or_else(|_| Err(io::Error::other("sender panicked"))),
+                got,
+            )
         });
         got?;
         sent.map_err(ioe("sending data"))
@@ -677,7 +790,11 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
 }
 
 /// [`process_stderr`] passing everything to `l`.
-fn forward_stderr(r: &mut (impl Read + ?Sized), version: u64, l: &dyn cranix_store::build::BuildLogger) -> Result<()> {
+fn forward_stderr(
+    r: &mut (impl Read + ?Sized),
+    version: u64,
+    l: &dyn cranix_store::build::BuildLogger,
+) -> Result<()> {
     let e = ioe("reading from the daemon");
     // Activities above the info level (queries, downloads of metadata)
     // are left out with their results, as Nix does by default.
@@ -731,7 +848,12 @@ mod tests {
     #[test]
     fn localhost_with_a_port_goes_through_ssh() {
         let p = BTreeMap::new();
-        assert_eq!(ssh_command("localhost", None, &p, "nix-daemon", &["--stdio"]).unwrap().get_program(), "sh");
+        assert_eq!(
+            ssh_command("localhost", None, &p, "nix-daemon", &["--stdio"])
+                .unwrap()
+                .get_program(),
+            "sh"
+        );
         let c = ssh_command("localhost", Some(2222), &p, "nix-daemon", &["--stdio"]).unwrap();
         assert_eq!(c.get_program(), "ssh");
         assert!(c.get_args().any(|a| a == "2222"));
@@ -745,9 +867,18 @@ mod tests {
         assert_eq!(u.kind, UriKind::Unix("/tmp/x.sock".into()));
         assert_eq!(u.store_dir().as_str(), "/tmp/s");
         let u = StoreUri::parse("ssh-ng://me@host:2222?remote-program=cranix%20daemon").unwrap();
-        assert_eq!(u.kind, UriKind::SshNg { host: "me@host".into(), port: Some(2222) });
+        assert_eq!(
+            u.kind,
+            UriKind::SshNg {
+                host: "me@host".into(),
+                port: Some(2222)
+            }
+        );
         assert_eq!(u.params["remote-program"], "cranix daemon");
         assert!(StoreUri::parse("/some/dir").is_none());
-        assert!(matches!(StoreUri::parse("daemon").unwrap().kind, UriKind::Unix(_)));
+        assert!(matches!(
+            StoreUri::parse("daemon").unwrap().kind,
+            UriKind::Unix(_)
+        ));
     }
 }

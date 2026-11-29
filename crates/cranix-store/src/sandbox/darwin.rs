@@ -169,7 +169,12 @@ fn allow(sb: &mut String, ops: &str, filters: &str) {
 }
 
 /// Generates the profile text for `spec`.
-fn generate(spec: &Spec, store_dir: &str, outputs: &[String], log_violations: bool) -> Result<String> {
+fn generate(
+    spec: &Spec,
+    store_dir: &str,
+    outputs: &[String],
+    log_violations: bool,
+) -> Result<String> {
     let mut sb = String::from("(version 1)\n");
     if !spec.chroot {
         sb.push_str(MINIMAL);
@@ -192,7 +197,11 @@ fn generate(spec: &Spec, store_dir: &str, outputs: &[String], log_violations: bo
         cur = parent(cur);
     }
 
-    sb.push_str(if log_violations { "(deny default)\n" } else { "(deny default (with no-log))\n" });
+    sb.push_str(if log_violations {
+        "(deny default)\n"
+    } else {
+        "(deny default (with no-log))\n"
+    });
     sb.push_str(DEFAULTS);
     if spec.network {
         sb.push_str(NETWORK);
@@ -208,7 +217,10 @@ fn generate(spec: &Spec, store_dir: &str, outputs: &[String], log_violations: bo
     let mut inputs = String::new();
     for (target, p) in &spec.paths {
         if *target != p.source {
-            return Err(format!("can't map '{target}' to '{}': mismatched impure paths not supported on Darwin", p.source));
+            return Err(format!(
+                "can't map '{target}' to '{}': mismatched impure paths not supported on Darwin",
+                p.source
+            ));
         }
         match fs::symlink_metadata(target) {
             Ok(md) if md.is_dir() => {
@@ -218,7 +230,11 @@ fn generate(spec: &Spec, store_dir: &str, outputs: &[String], log_violations: bo
                 let _ = writeln!(inputs, "\t(literal {})", quote(target));
             }
             Err(_) if p.optional => {}
-            Err(e) => return Err(format!("getting attributes of required path '{target}': {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "getting attributes of required path '{target}': {e}"
+                ))
+            }
         }
     }
     allow(&mut sb, "file-read* file-write* process-exec", &inputs);
@@ -236,7 +252,13 @@ fn generate(spec: &Spec, store_dir: &str, outputs: &[String], log_violations: bo
 }
 
 impl Profile {
-    pub fn write(spec: &Spec, store_dir: &str, outputs: &[String], top: &Path, opts: &BuildOptions) -> Result<Profile> {
+    pub fn write(
+        spec: &Spec,
+        store_dir: &str,
+        outputs: &[String],
+        top: &Path,
+        opts: &BuildOptions,
+    ) -> Result<Profile> {
         let text = generate(spec, store_dir, outputs, opts.darwin_log_sandbox_violations)?;
         let file = top.join(".sandbox.sb");
         fs::write(&file, text).map_err(|e| format!("writing sandbox profile: {e}"))?;
@@ -244,8 +266,13 @@ impl Profile {
         // Builders also use the global temporary directory; the profile
         // matches it by its resolved path, without a trailing slash.
         let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
-        let tmp = fs::canonicalize(&tmp).map(|p| p.to_string_lossy().into_owned()).unwrap_or(tmp);
-        let mut params = vec!["-D".to_string(), format!("_GLOBAL_TMP_DIR={}", tmp.trim_end_matches('/'))];
+        let tmp = fs::canonicalize(&tmp)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(tmp);
+        let mut params = vec![
+            "-D".to_string(),
+            format!("_GLOBAL_TMP_DIR={}", tmp.trim_end_matches('/')),
+        ];
         if spec.local_networking {
             params.extend(["-D".to_string(), "_ALLOW_LOCAL_NETWORKING=1".to_string()]);
         }
@@ -254,7 +281,12 @@ impl Profile {
 
     pub fn command(&self, builder: &str, args: &[String], top: &Path) -> Command {
         let mut c = Command::new(SANDBOX_EXEC);
-        c.arg("-f").arg(&self.file).args(&self.params).arg(builder).args(args).current_dir(top);
+        c.arg("-f")
+            .arg(&self.file)
+            .args(&self.params)
+            .arg(builder)
+            .args(args)
+            .current_dir(top);
         c
     }
 }
@@ -267,10 +299,34 @@ mod tests {
     #[test]
     fn profile_lists_inputs_outputs_and_ancestors() {
         let mut paths = std::collections::BTreeMap::new();
-        paths.insert("/bin/sh".to_string(), ChrootPath { source: "/bin/sh".into(), optional: false });
-        paths.insert("/no/such/dep".to_string(), ChrootPath { source: "/no/such/dep".into(), optional: true });
-        let spec = Spec { chroot: true, network: false, paths, extra_profile: "(allow extra)".into(), local_networking: false };
-        let sb = generate(&spec, "/private/tmp/s/store", &["/private/tmp/s/store/abc-out".into()], false).unwrap();
+        paths.insert(
+            "/bin/sh".to_string(),
+            ChrootPath {
+                source: "/bin/sh".into(),
+                optional: false,
+            },
+        );
+        paths.insert(
+            "/no/such/dep".to_string(),
+            ChrootPath {
+                source: "/no/such/dep".into(),
+                optional: true,
+            },
+        );
+        let spec = Spec {
+            chroot: true,
+            network: false,
+            paths,
+            extra_profile: "(allow extra)".into(),
+            local_networking: false,
+        };
+        let sb = generate(
+            &spec,
+            "/private/tmp/s/store",
+            &["/private/tmp/s/store/abc-out".into()],
+            false,
+        )
+        .unwrap();
         assert!(sb.starts_with("(version 1)\n(deny default (with no-log))"));
         assert!(sb.contains("\t(subpath \"/private/tmp/s/store/abc-out\")"));
         assert!(sb.contains("\t(literal \"/bin/sh\")"));
@@ -280,15 +336,43 @@ mod tests {
         assert!(!sb.contains("(allow network* (local ip) (remote ip))"));
         assert!(sb.trim_end().ends_with("(allow extra)"));
 
-        let empty = Spec { chroot: true, network: false, paths: Default::default(), extra_profile: String::new(), local_networking: false };
-        assert!(!generate(&empty, "/s", &[], false).unwrap().contains("(allow file-read* file-write* process-exec\n)"));
+        let empty = Spec {
+            chroot: true,
+            network: false,
+            paths: Default::default(),
+            extra_profile: String::new(),
+            local_networking: false,
+        };
+        assert!(!generate(&empty, "/s", &[], false)
+            .unwrap()
+            .contains("(allow file-read* file-write* process-exec\n)"));
 
-        let fod = Spec { chroot: true, network: true, paths: Default::default(), extra_profile: String::new(), local_networking: false };
-        assert!(generate(&fod, "/s", &[], false).unwrap().contains("(allow network* (local ip) (remote ip))"));
+        let fod = Spec {
+            chroot: true,
+            network: true,
+            paths: Default::default(),
+            extra_profile: String::new(),
+            local_networking: false,
+        };
+        assert!(generate(&fod, "/s", &[], false)
+            .unwrap()
+            .contains("(allow network* (local ip) (remote ip))"));
 
         let mut bad = std::collections::BTreeMap::new();
-        bad.insert("/bin/sh".to_string(), ChrootPath { source: "/x/sh".into(), optional: false });
-        let spec = Spec { chroot: true, network: false, paths: bad, extra_profile: String::new(), local_networking: false };
+        bad.insert(
+            "/bin/sh".to_string(),
+            ChrootPath {
+                source: "/x/sh".into(),
+                optional: false,
+            },
+        );
+        let spec = Spec {
+            chroot: true,
+            network: false,
+            paths: bad,
+            extra_profile: String::new(),
+            local_networking: false,
+        };
         assert!(generate(&spec, "/s", &[], false).is_err());
     }
 }

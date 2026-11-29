@@ -14,7 +14,10 @@ struct Env {
 
 impl Env {
     fn new(name: &str) -> Env {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("cranix-check-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("cranix-check-{name}-{}", std::process::id()));
         remove(&root);
         fs::create_dir_all(&root).unwrap();
         Env { root }
@@ -29,7 +32,15 @@ impl Env {
             .env_remove("CRANIX_CONFIG")
             .arg("--store")
             .arg(self.root.join("store"))
-            .args(["--option", "substituters", "", "build", "--no-link", "--expr", expr])
+            .args([
+                "--option",
+                "substituters",
+                "",
+                "build",
+                "--no-link",
+                "--expr",
+                expr,
+            ])
             .args(extra)
             .output()
             .unwrap()
@@ -43,12 +54,17 @@ impl Drop for Env {
 }
 
 fn remove(p: &std::path::Path) {
-    let _ = Command::new("/bin/chmod").args(["-R", "u+w"]).arg(p).status();
+    let _ = Command::new("/bin/chmod")
+        .args(["-R", "u+w"])
+        .arg(p)
+        .status();
     let _ = fs::remove_dir_all(p);
 }
 
 fn drv(name: &str, script: &str) -> String {
-    format!(r#"derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#)
+    format!(
+        r#"derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#
+    )
 }
 
 #[test]
@@ -56,7 +72,11 @@ fn reproducible_derivation_passes() {
     let env = Env::new("same");
     let e = drv("same", "/bin/mkdir $out; echo hello > $out/greeting");
     let first = env.build(&e, &[]);
-    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     let o = env.build(&e, &["--check"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(o.stdout, first.stdout);
@@ -67,7 +87,11 @@ fn timestamp_fails_with_the_difference() {
     let env = Env::new("date");
     let e = drv("stamp", "/bin/date +%s%N > $out; /bin/sleep 1");
     let first = env.build(&e, &[]);
-    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     let out = String::from_utf8(first.stdout).unwrap().trim().to_string();
     let before = fs::read(&out).unwrap();
 
@@ -75,8 +99,16 @@ fn timestamp_fails_with_the_difference() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success());
     assert!(err.contains(&format!("output '{out}' of '")), "{err}");
-    assert!(err.contains("differs from its rebuild:\n  (the output itself): contents differ at line 1\n    - "), "{err}");
-    assert!(err.contains(&format!("the rebuild is kept at '{out}.check'")), "{err}");
+    assert!(
+        err.contains(
+            "differs from its rebuild:\n  (the output itself): contents differ at line 1\n    - "
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("the rebuild is kept at '{out}.check'")),
+        "{err}"
+    );
     // The existing output is unchanged and still valid; the rebuild differs.
     assert_eq!(fs::read(&out).unwrap(), before);
     assert_ne!(fs::read(format!("{out}.check")).unwrap(), before);

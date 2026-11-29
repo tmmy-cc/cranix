@@ -11,7 +11,8 @@ use crate::Result;
 pub fn write_atomic(dest: &Path, data: &[u8]) -> Result<()> {
     let tmp = dest.with_extension(format!("tmp-{}", std::process::id()));
     let mut f = fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
-    f.write_all(data).map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
+    f.write_all(data)
+        .map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
     drop(f);
     fs::rename(&tmp, dest).map_err(|e| format!("renaming to '{}': {e}", dest.display()))
 }
@@ -57,7 +58,11 @@ pub fn copy_tree(src: &Path, dst: &Path, filter: &mut Option<nar::Filter<'_>>) -
     } else {
         fs::copy(src, dst).map_err(err)?;
         let exec = md.permissions().mode() & 0o100 != 0;
-        fs::set_permissions(dst, fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 })).map_err(err)?;
+        fs::set_permissions(
+            dst,
+            fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+        )
+        .map_err(err)?;
     }
     Ok(())
 }
@@ -81,7 +86,11 @@ pub fn canonicalise(p: &Path) -> Result<()> {
         let f = fs::OpenOptions::new().read(true).open(p).map_err(err)?;
         f.set_modified(mtime).map_err(err)?;
         let exec = md.permissions().mode() & 0o100 != 0;
-        fs::set_permissions(p, fs::Permissions::from_mode(if exec { 0o555 } else { 0o444 })).map_err(err)?;
+        fs::set_permissions(
+            p,
+            fs::Permissions::from_mode(if exec { 0o555 } else { 0o444 }),
+        )
+        .map_err(err)?;
     } else {
         if let Ok(f) = fs::File::open(p) {
             let _ = f.set_modified(mtime);

@@ -18,21 +18,21 @@ use cranix_store::Store;
 
 mod cache_serve;
 mod completion;
+mod copy_cmd;
+mod eval_cache;
+mod flake_cmd;
 mod man;
 mod multicall;
-mod copy_cmd;
-mod provenance_cmd;
-mod sbom_cmd;
-mod signer_cmd;
-mod source_archive_cmd;
-mod vuln_cmd;
-mod remote;
-mod flake_cmd;
-mod eval_cache;
 mod nix_env_cmd;
 mod profile_cmd;
 mod profiles;
 mod progress;
+mod provenance_cmd;
+mod remote;
+mod sbom_cmd;
+mod signer_cmd;
+mod source_archive_cmd;
+mod vuln_cmd;
 
 #[cfg(not(feature = "dhat-heap"))]
 #[global_allocator]
@@ -172,7 +172,12 @@ fn split_nix_path(np: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for part in np.split(':') {
         match out.last_mut() {
-            Some(last) if last.ends_with("flake") || last.ends_with("https") || last.ends_with("http") || part.starts_with("//") => {
+            Some(last)
+                if last.ends_with("flake")
+                    || last.ends_with("https")
+                    || last.ends_with("http")
+                    || part.starts_with("//") =>
+            {
                 last.push(':');
                 last.push_str(part);
             }
@@ -191,7 +196,8 @@ impl Cli {
     fn add_search(&mut self, s: &str) {
         let (prefix, path) = s.split_once('=').unwrap_or(("", s));
         if path.starts_with("flake:") {
-            self.flake_search.push((prefix.to_string(), path.to_string()));
+            self.flake_search
+                .push((prefix.to_string(), path.to_string()));
         } else {
             self.search.extend(parse_search(s));
         }
@@ -212,7 +218,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     };
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
-        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} requires an argument"));
+        let mut val = |name: &str| {
+            it.next()
+                .ok_or_else(|| format!("{name} requires an argument"))
+        };
         match a.as_str() {
             // What follows belongs to the program being run.
             "--" | "-c" | "--command" if !cli.rest.is_empty() => {
@@ -258,7 +267,14 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 std::process::exit(0);
             }
             f => match setting_flag(f) {
-                Some((name, None)) => cli.settings.set(&name, if f.starts_with("--no-") { "false" } else { "true" })?,
+                Some((name, None)) => cli.settings.set(
+                    &name,
+                    if f.starts_with("--no-") {
+                        "false"
+                    } else {
+                        "true"
+                    },
+                )?,
                 Some((name, Some(()))) => {
                     let v = val(f)?;
                     cli.settings.set(&name, &v)?;
@@ -306,7 +322,10 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
         return remote::eval_store(u);
     }
     if let Some(u) = store_url(cli) {
-        return Err(format!("binary cache '{}' can only be used with 'store path-info'", redact_url(&u)));
+        return Err(format!(
+            "binary cache '{}' can only be used with 'store path-info'",
+            redact_url(&u)
+        ));
     }
     match &cli.store {
         // Nix's chroot store, `local?root=DIR`: `/nix/store` paths kept
@@ -322,7 +341,10 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
 fn open_store(cli: &Cli) -> Result<Store, String> {
     let mut store = open_local_store(cli)?;
     store.set_substituters(Substituters::from_settings(&cli.settings)?);
-    store.set_signing_keys(read_signers(cli.settings.secret_key_files.iter().map(String::as_str), &cli.settings)?);
+    store.set_signing_keys(read_signers(
+        cli.settings.secret_key_files.iter().map(String::as_str),
+        &cli.settings,
+    )?);
     Ok(store)
 }
 
@@ -362,7 +384,11 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut argv: Vec<String> = std::env::args().collect();
-    let argv0 = if argv.is_empty() { String::new() } else { argv.remove(0) };
+    let argv0 = if argv.is_empty() {
+        String::new()
+    } else {
+        argv.remove(0)
+    };
     if let Some(name) = multicall::called_as(&argv0) {
         match multicall::plan(name, &argv, &multicall::Env::current())? {
             multicall::Plan::Cranix(a) => argv = a,
@@ -370,7 +396,9 @@ fn run() -> Result<(), String> {
                 println!("{s}");
                 return Ok(());
             }
-            multicall::Plan::Sequence(runs) => return runs.iter().try_for_each(|a| multicall::run_cranix(a)),
+            multicall::Plan::Sequence(runs) => {
+                return runs.iter().try_for_each(|a| multicall::run_cranix(a))
+            }
             multicall::Plan::Native(n) => return multicall::run_native(n),
         }
     }
@@ -397,7 +425,11 @@ fn run() -> Result<(), String> {
         "vuln-db" => vuln_cmd::cmd_vuln_db(&cli, &args),
         "vuln-scan" => vuln_cmd::cmd_vuln_scan(&args),
         "cache" => cache_serve::cmd_cache(&cli.settings, &args),
-        "signer" => signer_cmd::cmd_signer(&cli.settings, default_root().join("var/cranix/signer-audit.jsonl"), &args),
+        "signer" => signer_cmd::cmd_signer(
+            &cli.settings,
+            default_root().join("var/cranix/signer-audit.jsonl"),
+            &args,
+        ),
         "key" => cmd_key(&cli.settings, &args),
         "completion" => completion::cmd_completion(&args),
         "man" => man::cmd_man(&args),
@@ -434,15 +466,26 @@ struct Target {
 }
 
 fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String> {
-    let mut t = Target { file: None, expr: None, attr: None, flags: BTreeSet::new(), opts: Vec::new() };
+    let mut t = Target {
+        file: None,
+        expr: None,
+        attr: None,
+        flags: BTreeSet::new(),
+        opts: Vec::new(),
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--expr" | "-E" => t.expr = Some(it.next().ok_or("--expr requires an argument")?.clone()),
-            "-A" | "--attr" => t.attr = Some(it.next().ok_or("-A requires an argument")?.clone()),
-            f if value_flags.contains(&f) => {
-                t.opts.push((f.to_string(), it.next().ok_or_else(|| format!("{f} requires an argument"))?.clone()))
+            "--expr" | "-E" => {
+                t.expr = Some(it.next().ok_or("--expr requires an argument")?.clone())
             }
+            "-A" | "--attr" => t.attr = Some(it.next().ok_or("-A requires an argument")?.clone()),
+            f if value_flags.contains(&f) => t.opts.push((
+                f.to_string(),
+                it.next()
+                    .ok_or_else(|| format!("{f} requires an argument"))?
+                    .clone(),
+            )),
             f if f.starts_with('-') => {
                 t.flags.insert(f.to_string());
             }
@@ -471,8 +514,15 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
 /// terminal and `NO_COLOR` is unset.
 pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
     use std::io::IsTerminal;
-    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
-    ev.render_error(e, &RenderOptions { show_trace: cli.show_trace, color })
+    let color = std::io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
+    ev.render_error(
+        e,
+        &RenderOptions {
+            show_trace: cli.show_trace,
+            color,
+        },
+    )
 }
 
 fn build_options(cli: &Cli) -> BuildOptions {
@@ -496,15 +546,28 @@ fn show_graph(store: &Store, drvs: &[StorePath]) {
             continue;
         };
         let ins: Vec<StorePath> = drv.input_drvs.keys().cloned().collect();
-        outputs.insert(name.clone(), drv.outputs.values().filter_map(|o| o.path.as_ref()).map(|p| store.dir.print(p)).collect());
+        outputs.insert(
+            name.clone(),
+            drv.outputs
+                .values()
+                .filter_map(|o| o.path.as_ref())
+                .map(|p| store.dir.print(p))
+                .collect(),
+        );
         inputs.insert(name, ins.iter().map(|i| store.dir.print(i)).collect());
         todo.extend(ins);
     }
-    progress::set_graph(drvs.iter().map(|d| store.dir.print(d)).collect(), inputs, outputs);
+    progress::set_graph(
+        drvs.iter().map(|d| store.dir.print(d)).collect(),
+        inputs,
+        outputs,
+    );
 }
 
 fn cwd() -> String {
-    std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".into())
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/".into())
 }
 
 /// Evaluates the target, auto-calls functions and selects `-A`.
@@ -512,7 +575,11 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     let mut v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => {
-            let p = if f.starts_with('/') { f.clone() } else { format!("{}/{f}", cwd()) };
+            let p = if f.starts_with('/') {
+                f.clone()
+            } else {
+                format!("{}/{f}", cwd())
+            };
             ev.import(&p)?
         }
         (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
@@ -524,11 +591,19 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
             v = match (ev.force(&v)?, k.parse::<usize>()) {
                 (Value::List(l), Ok(i)) => match l.get(i) {
                     Some(x) => ev.force(x)?,
-                    None => return cranix_eval::eval::err(format!("list index {i} in selection path '{path}' is out of bounds")),
+                    None => {
+                        return cranix_eval::eval::err(format!(
+                            "list index {i} in selection path '{path}' is out of bounds"
+                        ))
+                    }
                 },
                 (v, _) => match ev.force_attrs(&v)?.get(&Sym::new(k)) {
                     Some(x) => ev.force(x)?,
-                    None => return cranix_eval::eval::err(format!("attribute '{k}' in selection path '{path}' not found")),
+                    None => {
+                        return cranix_eval::eval::err(format!(
+                            "attribute '{k}' in selection path '{path}' not found"
+                        ))
+                    }
                 },
             };
             v = auto_call(ev, cli, v)?;
@@ -540,7 +615,9 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
 fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     let v = ev.force(&v)?;
     let Value::Lambda(c) = &v else { return Ok(v) };
-    let Some(formals) = &c.def.formals else { return Ok(v) };
+    let Some(formals) = &c.def.formals else {
+        return Ok(v);
+    };
     let mut entries = Vec::new();
     for (name, a) in &cli.args {
         if !formals.ellipsis && !formals.entries.iter().any(|(s, _)| s.as_str() == name) {
@@ -560,8 +637,18 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let t = parse_target(&args, &[])?;
-    if let Some(spec) = t.file.as_deref().filter(|f| t.expr.is_none() && flake_cmd::is_installable(f)) {
-        return flake_cmd::cmd_eval(cli, spec, &flags, t.flags.contains("--json"), t.flags.contains("--raw"));
+    if let Some(spec) = t
+        .file
+        .as_deref()
+        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f))
+    {
+        return flake_cmd::cmd_eval(
+            cli,
+            spec,
+            &flags,
+            t.flags.contains("--json"),
+            t.flags.contains("--raw"),
+        );
     }
     let ev = new_eval(cli)?;
     let r = (|| {
@@ -595,12 +682,19 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
     let v = ev.force(v)?;
     match &v {
         Value::Attrs(a) if ev.is_derivation(a)? => {
-            let drv = ev.force_str(a.get_str("drvPath").ok_or(()).or_else(|_| cranix_eval::eval::err("derivation without drvPath"))?)?;
+            let drv = ev.force_str(
+                a.get_str("drvPath")
+                    .ok_or(())
+                    .or_else(|_| cranix_eval::eval::err("derivation without drvPath"))?,
+            )?;
             let out_name = match a.get_str("outputName") {
                 Some(o) => ev.force_plain_str(o)?,
                 None => "out".into(),
             };
-            out.push((ev.store.dir.parse(&drv.s).or_else(cranix_eval::eval::err)?, out_name));
+            out.push((
+                ev.store.dir.parse(&drv.s).or_else(cranix_eval::eval::err)?,
+                out_name,
+            ));
         }
         Value::Attrs(a) => {
             for (_, x) in a.iter() {
@@ -617,21 +711,38 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
                 collect_drvs(ev, x, out)?;
             }
         }
-        v => return cranix_eval::eval::err(format!("expected a derivation but found {}", v.describe())),
+        v => {
+            return cranix_eval::eval::err(format!(
+                "expected a derivation but found {}",
+                v.describe()
+            ))
+        }
     }
     Ok(())
 }
 
 /// The derivations of a flake installable, from the evaluation cache when
 /// it holds them and every one is valid in the store.
-fn cached_installable_drvs(ev: &Eval, cli: &Cli, flags: &flake_cmd::FlakeFlags, spec: &str, drvs: &mut Vec<(StorePath, String)>) -> cranix_eval::R<()> {
+fn cached_installable_drvs(
+    ev: &Eval,
+    cli: &Cli,
+    flags: &flake_cmd::FlakeFlags,
+    spec: &str,
+    drvs: &mut Vec<(StorePath, String)>,
+) -> cranix_eval::R<()> {
     let inst = flake_cmd::lock_installable(ev, flags, spec)?;
-    let cache = eval_cache::EvalCache::open(cli, ev, flags.impure, &inst.locked, "drvs", &inst.frag);
+    let cache =
+        eval_cache::EvalCache::open(cli, ev, flags.impure, &inst.locked, "drvs", &inst.frag);
     if let Some(serde_json::Value::Array(items)) = cache.as_ref().and_then(|c| c.get()) {
         let hit: Option<Vec<(StorePath, String)>> = items
             .iter()
             .map(|i| {
-                let d = ev.store.dir.parse(i.get(0)?.as_str()?).ok().filter(|d| ev.store.is_valid(d))?;
+                let d = ev
+                    .store
+                    .dir
+                    .parse(i.get(0)?.as_str()?)
+                    .ok()
+                    .filter(|d| ev.store.is_valid(d))?;
                 Some((d, i.get(1)?.as_str()?.to_string()))
             })
             .collect();
@@ -643,7 +754,11 @@ fn cached_installable_drvs(ev: &Eval, cli: &Cli, flags: &flake_cmd::FlakeFlags, 
     let sel = flake_cmd::eval_locked(ev, cli, &inst, flake_cmd::Kind::Build)?;
     collect_drvs(ev, &sel.value, drvs)?;
     if let Some(c) = &cache {
-        c.put(drvs.iter().map(|(d, o)| serde_json::json!([ev.store.dir.print(d), o])).collect());
+        c.put(
+            drvs.iter()
+                .map(|(d, o)| serde_json::json!([ev.store.dir.print(d), o]))
+                .collect(),
+        );
     }
     Ok(())
 }
@@ -659,17 +774,30 @@ fn build_store_path(cli: &Cli, t: &Target, f: &str) -> Result<bool, String> {
             break;
         }
         match std::fs::read_link(&p) {
-            Ok(t) => p = if t.is_absolute() { t } else { p.parent().unwrap_or(Path::new("/")).join(t) },
+            Ok(t) => {
+                p = if t.is_absolute() {
+                    t
+                } else {
+                    p.parent().unwrap_or(Path::new("/")).join(t)
+                }
+            }
             Err(_) => return Ok(false),
         }
     }
-    let Ok(sp) = store.dir.parse(&p.to_string_lossy()) else { return Ok(false) };
+    let Ok(sp) = store.dir.parse(&p.to_string_lossy()) else {
+        return Ok(false);
+    };
     if !store.is_valid(&sp) {
         return Ok(false);
     }
     let s = store.dir.print(&sp);
     if !t.flags.contains("--no-link") {
-        let link = t.opts.iter().find(|(k, _)| k == "-o" || k == "--out-link").map(|(_, v)| v.clone()).unwrap_or("result".into());
+        let link = t
+            .opts
+            .iter()
+            .find(|(k, _)| k == "-o" || k == "--out-link")
+            .map(|(_, v)| v.clone())
+            .unwrap_or("result".into());
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&s, &link).map_err(|e| format!("creating '{link}': {e}"))?;
         store.add_indirect_root(Path::new(&link))?;
@@ -692,7 +820,10 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
             }
         }
     }
-    let installable = t.file.clone().filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
+    let installable = t
+        .file
+        .clone()
+        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
     let ev = match &installable {
         Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
         None => new_eval(cli)?,
@@ -725,7 +856,10 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if check && cli.remote.is_some() {
         return Err("build --check rebuilds in a local store; pass --store DIR".into());
     }
-    let (res, mut session) = match installable.as_ref().and_then(|_| flake_cmd::present_outputs(&ev, &paths)) {
+    let (res, mut session) = match installable
+        .as_ref()
+        .and_then(|_| flake_cmd::present_outputs(&ev, &paths))
+    {
         Some(r) => (r, None),
         None => match &cli.remote {
             Some(u) => {
@@ -742,14 +876,25 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         check_reproducible(&ev.store, &paths, &opts)?;
     }
     progress::close();
-    let link_base = t.opts.iter().find(|(k, _)| k == "-o" || k == "--out-link").map(|(_, v)| v.clone()).unwrap_or("result".into());
+    let link_base = t
+        .opts
+        .iter()
+        .find(|(k, _)| k == "-o" || k == "--out-link")
+        .map(|(_, v)| v.clone())
+        .unwrap_or("result".into());
     let no_link = t.flags.contains("--no-link");
     for (i, (d, out)) in drvs.iter().enumerate() {
-        let p = res[d].get(out).ok_or_else(|| format!("derivation has no output '{out}'"))?;
+        let p = res[d]
+            .get(out)
+            .ok_or_else(|| format!("derivation has no output '{out}'"))?;
         let s = ev.store.dir.print(p);
         println!("{s}");
         if !no_link {
-            let mut link = if i == 0 { link_base.clone() } else { format!("{link_base}-{}", i + 1) };
+            let mut link = if i == 0 {
+                link_base.clone()
+            } else {
+                format!("{link_base}-{}", i + 1)
+            };
             if out != "out" {
                 link = format!("{link}-{out}");
             }
@@ -766,7 +911,11 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
 
 /// Rebuilds each of `drvs` and fails with the files that differ from the
 /// existing outputs.
-fn check_reproducible(store: &Store, drvs: &[StorePath], opts: &BuildOptions) -> Result<(), String> {
+fn check_reproducible(
+    store: &Store,
+    drvs: &[StorePath],
+    opts: &BuildOptions,
+) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut failures = Vec::new();
     for d in drvs.iter().filter(|d| seen.insert((*d).clone())) {
@@ -890,7 +1039,9 @@ fn cmd_show_derivation(cli: &Cli, args: &[String]) -> Result<(), String> {
 /// prints their realisations (or, without `ca-derivations`, their paths).
 fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
     let usage = "usage: cranix realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]";
-    let Some((sub, rest)) = args.split_first() else { return Err(usage.into()) };
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(usage.into());
+    };
     if sub != "info" {
         return Err(usage.into());
     }
@@ -902,7 +1053,12 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
             Some((d, outs)) => {
                 let p = ev.store.dir.parse(d)?;
                 let names: Vec<String> = if outs == "*" {
-                    ev.store.read_derivation(&p)?.outputs.keys().cloned().collect()
+                    ev.store
+                        .read_derivation(&p)?
+                        .outputs
+                        .keys()
+                        .cloned()
+                        .collect()
                 } else {
                     outs.split(',').map(String::from).collect()
                 };
@@ -918,11 +1074,16 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let paths: Vec<StorePath> = wanted.iter().map(|(d, _)| d.clone()).collect();
     let built = ev.store.realise(&paths, &build_options(cli))?;
-    let ca = cli.settings.experimental_features.contains("ca-derivations");
+    let ca = cli
+        .settings
+        .experimental_features
+        .contains("ca-derivations");
     let mut json = Vec::new();
     let mut out = std::io::stdout().lock();
     for (d, o) in &wanted {
-        let path = built[d].get(o).ok_or_else(|| format!("derivation '{}' has no output '{o}'", ev.store.dir.print(d)))?;
+        let path = built[d]
+            .get(o)
+            .ok_or_else(|| format!("derivation '{}' has no output '{o}'", ev.store.dir.print(d)))?;
         if !ca {
             json.push(serde_json::json!({ "opaquePath": ev.store.dir.print(path) }));
             if !t.flags.contains("--json") {
@@ -932,7 +1093,10 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         let drv = ev.store.read_derivation(d)?;
         let r = ev.store.query_output_realisation(&drv, o)?.ok_or_else(|| {
-            format!("cannot operate on output '{o}' of the unbuilt derivation '{}'", ev.store.dir.print(d))
+            format!(
+                "cannot operate on output '{o}' of the unbuilt derivation '{}'",
+                ev.store.dir.print(d)
+            )
         })?;
         if !t.flags.contains("--json") {
             writeln!(out, "{} {}", r.id, ev.store.dir.print(&r.out_path)).ok();
@@ -957,7 +1121,9 @@ fn parse_ingestion(cli: &Cli, m: Option<&String>) -> Result<FileIngestion, Strin
             }
             Ok(FileIngestion::Git)
         }
-        Some(m) => Err(format!("Unknown file ingestion method '{m}', expect `flat`, `nar`, or `git`")),
+        Some(m) => Err(format!(
+            "Unknown file ingestion method '{m}', expect `flat`, `nar`, or `git`"
+        )),
         None => Err("--mode requires an argument".into()),
     }
 }
@@ -970,7 +1136,10 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--type" | "--algo" => algo = HashAlgo::parse(it.next().ok_or("--type requires an argument")?).ok_or("unknown hash type")?,
+            "--type" | "--algo" => {
+                algo = HashAlgo::parse(it.next().ok_or("--type requires an argument")?)
+                    .ok_or("unknown hash type")?
+            }
             "--mode" => ingestion = parse_ingestion(cli, it.next())?,
             "--base16" => enc = Encoding::Base16,
             "--base32" | "--nix32" => enc = Encoding::Nix32,
@@ -997,8 +1166,14 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
                     nar::dump(Path::new(it), &mut sink).map_err(|e| format!("{it}: {e}"))?;
                     sink.finish().0
                 }
-                FileIngestion::Flat => Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?),
-                FileIngestion::Git => cranix_core::git::dump_hash(Path::new(it), algo).map_err(|e| format!("{it}: {e}"))?.1,
+                FileIngestion::Flat => {
+                    Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?)
+                }
+                FileIngestion::Git => {
+                    cranix_core::git::dump_hash(Path::new(it), algo)
+                        .map_err(|e| format!("{it}: {e}"))?
+                        .1
+                }
             },
             "file" => Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?),
             "convert" => Hash::parse(it, None)?,
@@ -1015,7 +1190,9 @@ fn cmd_nar(args: &[String]) -> Result<(), String> {
             let stdout = std::io::stdout().lock();
             nar::dump(Path::new(p), stdout).map_err(|e| format!("{p}: {e}"))
         }
-        [m, p] if m == "restore" => nar::restore(std::io::stdin().lock(), Path::new(p)).map_err(|e| format!("{p}: {e}")),
+        [m, p] if m == "restore" => {
+            nar::restore(std::io::stdin().lock(), Path::new(p)).map_err(|e| format!("{p}: {e}"))
+        }
         _ => Err("usage: cranix nar dump PATH | nar restore DEST".into()),
     }
 }
@@ -1039,8 +1216,13 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--mode" => mode = parse_ingestion(cli, it.next())?,
-                    "--hash-algo" => algo = HashAlgo::parse(it.next().ok_or("--hash-algo requires an argument")?).ok_or("unknown hash algorithm")?,
-                    "-n" | "--name" => name_opt = Some(it.next().ok_or("--name requires an argument")?.clone()),
+                    "--hash-algo" => {
+                        algo = HashAlgo::parse(it.next().ok_or("--hash-algo requires an argument")?)
+                            .ok_or("unknown hash algorithm")?
+                    }
+                    "-n" | "--name" => {
+                        name_opt = Some(it.next().ok_or("--name requires an argument")?.clone())
+                    }
                     p => paths.push(p.to_string()),
                 }
             }
@@ -1052,14 +1234,23 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             for p in &paths {
                 let path = Path::new(p);
-                let name = name_opt.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("source".into()));
+                let name = name_opt.clone().unwrap_or_else(|| {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or("source".into())
+                });
                 let sp = store.add_path(path, &name, mode, None)?;
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
             }
         }
         Some("path-info") => return cmd_path_info(cli, &store, &args[1..]),
         Some("load-db") => return cmd_load_db(&store),
-        Some("dump-db") => return cmd_dump_db(&store, args[1..].iter().map(parse).collect::<Result<_, _>>()?),
+        Some("dump-db") => {
+            return cmd_dump_db(
+                &store,
+                args[1..].iter().map(parse).collect::<Result<_, _>>()?,
+            )
+        }
         Some("sign") => {
             let mut keys = Vec::new();
             let mut remote_signer = None;
@@ -1068,8 +1259,13 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "-k" | "--key-file" | "--key" => keys.push(it.next().ok_or("--key-file requires an argument")?.clone()),
-                    "--signer" => remote_signer = Some(it.next().ok_or("--signer requires an argument")?.clone()),
+                    "-k" | "--key-file" | "--key" => {
+                        keys.push(it.next().ok_or("--key-file requires an argument")?.clone())
+                    }
+                    "--signer" => {
+                        remote_signer =
+                            Some(it.next().ok_or("--signer requires an argument")?.clone())
+                    }
                     "-r" | "--recursive" => recursive = true,
                     _ => paths.push(parse(a)?),
                 }
@@ -1083,7 +1279,11 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             if keys.is_empty() {
                 return Err("store sign: pass a key file or PKCS#11 URI with --key-file, or a remote signer with --signer".into());
             }
-            let paths: Vec<StorePath> = if recursive { store.closure(paths)?.into_iter().collect() } else { paths };
+            let paths: Vec<StorePath> = if recursive {
+                store.closure(paths)?.into_iter().collect()
+            } else {
+                paths
+            };
             let n = store.sign_paths(&paths, &keys)?;
             eprintln!("added {n} signatures");
         }
@@ -1102,7 +1302,10 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             let mut bad = 0;
             for p in store.valid_paths()? {
                 if !store.verify(&p)? {
-                    eprintln!("path '{}' was modified! expected hash differs", store.dir.print(&p));
+                    eprintln!(
+                        "path '{}' was modified! expected hash differs",
+                        store.dir.print(&p)
+                    );
                     bad += 1;
                 }
             }
@@ -1149,7 +1352,12 @@ struct PathInfoArgs {
 }
 
 fn parse_path_info_args(args: &[String]) -> Result<PathInfoArgs, String> {
-    let mut a = PathInfoArgs { json: false, recursive: false, closure_size: false, paths: Vec::new() };
+    let mut a = PathInfoArgs {
+        json: false,
+        recursive: false,
+        closure_size: false,
+        paths: Vec::new(),
+    };
     for x in args {
         match x.as_str() {
             "--json" => a.json = true,
@@ -1171,11 +1379,27 @@ fn path_info_json(
     use serde_json::Value as J;
     let mut m = serde_json::Map::new();
     m.insert("ca".into(), info.ca.clone().map_or(J::Null, J::String));
-    m.insert("deriver".into(), info.deriver.as_ref().map_or(J::Null, |d| J::String(dir.print(d))));
+    m.insert(
+        "deriver".into(),
+        info.deriver
+            .as_ref()
+            .map_or(J::Null, |d| J::String(dir.print(d))),
+    );
     m.insert("narHash".into(), J::String(info.nar_hash.to_sri()));
     m.insert("narSize".into(), J::from(info.nar_size));
-    m.insert("references".into(), J::Array(info.references.iter().map(|r| J::String(dir.print(r))).collect()));
-    m.insert("signatures".into(), J::Array(sigs.iter().cloned().map(J::String).collect()));
+    m.insert(
+        "references".into(),
+        J::Array(
+            info.references
+                .iter()
+                .map(|r| J::String(dir.print(r)))
+                .collect(),
+        ),
+    );
+    m.insert(
+        "signatures".into(),
+        J::Array(sigs.iter().cloned().map(J::String).collect()),
+    );
     m
 }
 
@@ -1216,11 +1440,17 @@ fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), Strin
         }
         roots.push(sp);
     }
-    let paths: Vec<StorePath> = if a.recursive { store.closure(roots)?.into_iter().collect() } else { roots };
+    let paths: Vec<StorePath> = if a.recursive {
+        store.closure(roots)?.into_iter().collect()
+    } else {
+        roots
+    };
     let mut json = serde_json::Map::new();
     let mut out = std::io::stdout().lock();
     for p in &paths {
-        let info = store.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
+        let info = store
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
         let sigs = store.query_sigs(p)?;
         let closure_size = if a.closure_size {
             let mut n = 0;
@@ -1236,7 +1466,12 @@ fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), Strin
             if let Some(n) = closure_size {
                 m.insert("closureSize".into(), n.into());
             }
-            m.insert("registrationTime".into(), store.registration_time(p).map_or(serde_json::Value::Null, Into::into));
+            m.insert(
+                "registrationTime".into(),
+                store
+                    .registration_time(p)
+                    .map_or(serde_json::Value::Null, Into::into),
+            );
             m.insert("ultimate".into(), store.is_ultimate(p)?.into());
             json.insert(store.dir.print(p), m.into());
         } else {
@@ -1251,7 +1486,12 @@ fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), Strin
 
 type NarInfos = std::collections::BTreeMap<StorePath, cranix_core::NarInfo>;
 
-fn cache_info(cache: &BinaryCache, dir: &cranix_core::StoreDir, p: &StorePath, infos: &mut NarInfos) -> Result<(), String> {
+fn cache_info(
+    cache: &BinaryCache,
+    dir: &cranix_core::StoreDir,
+    p: &StorePath,
+    infos: &mut NarInfos,
+) -> Result<(), String> {
     if !infos.contains_key(p) {
         let ni = cache
             .query_narinfo(dir, p.hash_part())?
@@ -1262,13 +1502,24 @@ fn cache_info(cache: &BinaryCache, dir: &cranix_core::StoreDir, p: &StorePath, i
     Ok(())
 }
 
-fn cache_closure(cache: &BinaryCache, dir: &cranix_core::StoreDir, root: &StorePath, infos: &mut NarInfos) -> Result<BTreeSet<StorePath>, String> {
+fn cache_closure(
+    cache: &BinaryCache,
+    dir: &cranix_core::StoreDir,
+    root: &StorePath,
+    infos: &mut NarInfos,
+) -> Result<BTreeSet<StorePath>, String> {
     let mut seen = BTreeSet::new();
     let mut todo = vec![root.clone()];
     while let Some(p) = todo.pop() {
         if seen.insert(p.clone()) {
             cache_info(cache, dir, &p, infos)?;
-            todo.extend(infos[&p].references.iter().filter(|r| !seen.contains(*r)).cloned());
+            todo.extend(
+                infos[&p]
+                    .references
+                    .iter()
+                    .filter(|r| !seen.contains(*r))
+                    .cloned(),
+            );
         }
     }
     Ok(seen)
@@ -1303,7 +1554,12 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
     for p in &paths {
         let sizes = if a.closure_size {
             let c = cache_closure(&cache, &dir, p, &mut infos)?;
-            Some((c.iter().map(|q| infos[q].nar_size).sum::<u64>(), c.iter().map(|q| infos[q].file_size.unwrap_or(0)).sum::<u64>()))
+            Some((
+                c.iter().map(|q| infos[q].nar_size).sum::<u64>(),
+                c.iter()
+                    .map(|q| infos[q].file_size.unwrap_or(0))
+                    .sum::<u64>(),
+            ))
         } else {
             None
         };
@@ -1324,8 +1580,16 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
                 m.insert("closureDownloadSize".into(), d.into());
             }
             m.insert("compression".into(), J::String(ni.compression.clone()));
-            m.insert("downloadHash".into(), ni.file_hash.as_ref().map_or(J::Null, |h| J::String(h.to_sri())));
-            m.insert("downloadSize".into(), ni.file_size.map_or(J::Null, Into::into));
+            m.insert(
+                "downloadHash".into(),
+                ni.file_hash
+                    .as_ref()
+                    .map_or(J::Null, |h| J::String(h.to_sri())),
+            );
+            m.insert(
+                "downloadSize".into(),
+                ni.file_size.map_or(J::Null, Into::into),
+            );
             m.insert("registrationTime".into(), J::Null);
             m.insert("ultimate".into(), false.into());
             m.insert("url".into(), J::String(ni.url.clone()));
@@ -1346,8 +1610,17 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
 fn cmd_config(cli: &Cli, args: &[String]) -> Result<(), String> {
     let secrets = args.iter().any(|a| a == "--show-secrets");
     // `--no-net` is accepted for Nix compatibility: showing settings never uses the network.
-    let rest: Vec<&String> = args.iter().filter(|a| *a != "--show-secrets" && *a != "--no-net").collect();
-    let value = |n: &str| if secrets { cli.settings.get(n) } else { cli.settings.get_shown(n) };
+    let rest: Vec<&String> = args
+        .iter()
+        .filter(|a| *a != "--show-secrets" && *a != "--no-net")
+        .collect();
+    let value = |n: &str| {
+        if secrets {
+            cli.settings.get(n)
+        } else {
+            cli.settings.get_shown(n)
+        }
+    };
     match rest.as_slice() {
         [c] if *c == "show" => {
             for n in Settings::names() {
@@ -1371,19 +1644,29 @@ fn cmd_parse(cli: &Cli, t: &Target) -> Result<(), String> {
         (Some(e), _) => (e.clone(), "«string»".to_string(), cwd()),
         (None, Some(f)) if f == "-" => {
             let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading stdin: {e}"))?;
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+                .map_err(|e| format!("reading stdin: {e}"))?;
             (s, "«stdin»".to_string(), cwd())
         }
         (None, f) => {
             let f = f.clone().unwrap_or_else(|| "default.nix".into());
-            let p = if f.starts_with('/') { PathBuf::from(&f) } else { Path::new(&cwd()).join(&f) };
-            let src = std::fs::read_to_string(&p).map_err(|e| format!("reading '{}': {e}", p.display()))?;
-            let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(cwd);
+            let p = if f.starts_with('/') {
+                PathBuf::from(&f)
+            } else {
+                Path::new(&cwd()).join(&f)
+            };
+            let src = std::fs::read_to_string(&p)
+                .map_err(|e| format!("reading '{}': {e}", p.display()))?;
+            let dir = p
+                .parent()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(cwd);
             (src, p.to_string_lossy().into_owned(), dir)
         }
     };
     let ev = new_eval(cli)?;
-    ev.parse(&src, &name, &dir).map_err(|e| render_error(&ev, cli, &e))?;
+    ev.parse(&src, &name, &dir)
+        .map_err(|e| render_error(&ev, cli, &e))?;
     Ok(())
 }
 
@@ -1394,28 +1677,46 @@ fn cmd_parse(cli: &Cli, t: &Target) -> Result<(), String> {
 fn cmd_load_db(store: &Store) -> Result<(), String> {
     use cranix_store::PathInfo;
     let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| format!("reading stdin: {e}"))?;
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+        .map_err(|e| format!("reading stdin: {e}"))?;
     let mut lines = text.lines().peekable();
     loop {
         while lines.peek() == Some(&"") {
             lines.next();
         }
-        let Some(path) = lines.next() else { return Ok(()) };
-        let mut next = |what: &str| lines.next().ok_or_else(|| format!("registration of '{path}': missing {what}"));
+        let Some(path) = lines.next() else {
+            return Ok(());
+        };
+        let mut next = |what: &str| {
+            lines
+                .next()
+                .ok_or_else(|| format!("registration of '{path}': missing {what}"))
+        };
         let nar_hash = Hash::parse(next("NAR hash")?, Some(HashAlgo::Sha256))?;
-        let nar_size = next("NAR size")?.parse().map_err(|_| "registration: invalid NAR size")?;
+        let nar_size = next("NAR size")?
+            .parse()
+            .map_err(|_| "registration: invalid NAR size")?;
         let deriver = match next("deriver")? {
             "" => None,
             d => Some(store.dir.parse(d)?),
         };
-        let n: usize = next("reference count")?.parse().map_err(|_| "registration: invalid reference count")?;
+        let n: usize = next("reference count")?
+            .parse()
+            .map_err(|_| "registration: invalid reference count")?;
         let mut references = BTreeSet::new();
         for _ in 0..n {
             references.insert(store.dir.parse(next("reference")?)?);
         }
         let path = store.dir.parse(path)?;
         if !store.is_valid(&path) {
-            store.register(&PathInfo { path, nar_hash, nar_size, references, deriver, ca: None })?;
+            store.register(&PathInfo {
+                path,
+                nar_hash,
+                nar_size,
+                references,
+                deriver,
+                ca: None,
+            })?;
         }
     }
 }
@@ -1424,11 +1725,21 @@ fn cmd_load_db(store: &Store) -> Result<(), String> {
 /// (or of the given ones) in the format `store load-db` and Nix's
 /// `nix-store --load-db` read, the NAR hash in base16 as Nix writes it.
 fn cmd_dump_db(store: &Store, paths: Vec<cranix_core::StorePath>) -> Result<(), String> {
-    let paths = if paths.is_empty() { store.valid_paths()? } else { paths };
+    let paths = if paths.is_empty() {
+        store.valid_paths()?
+    } else {
+        paths
+    };
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for p in paths {
-        let info = store.query_info(&p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?;
-        let deriver = info.deriver.as_ref().map(|d| store.dir.print(d)).unwrap_or_default();
+        let info = store
+            .query_info(&p)?
+            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?;
+        let deriver = info
+            .deriver
+            .as_ref()
+            .map(|d| store.dir.print(d))
+            .unwrap_or_default();
         let mut s = format!(
             "{}\n{}\n{}\n{deriver}\n{}\n",
             store.dir.print(&p),
@@ -1440,7 +1751,8 @@ fn cmd_dump_db(store: &Store, paths: Vec<cranix_core::StorePath>) -> Result<(), 
             s.push_str(&store.dir.print(r));
             s.push('\n');
         }
-        out.write_all(s.as_bytes()).map_err(|e| format!("writing stdout: {e}"))?;
+        out.write_all(s.as_bytes())
+            .map_err(|e| format!("writing stdout: {e}"))?;
     }
     out.flush().map_err(|e| format!("writing stdout: {e}"))
 }
@@ -1460,7 +1772,10 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
             // reference to it, which goes into secret-key-files as is.
             [f, uri] if f == "--pkcs11" => {
                 let public = pkcs11::generate(uri, settings)?;
-                eprintln!("generated {} on the token; its public key is {public}", pkcs11::Pkcs11Uri::parse(uri)?.shown());
+                eprintln!(
+                    "generated {} on the token; its public key is {public}",
+                    pkcs11::Pkcs11Uri::parse(uri)?.shown()
+                );
                 println!("{uri}");
                 Ok(())
             }
@@ -1471,7 +1786,8 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
                 [f, uri] if f == "--pkcs11" => uri.clone(),
                 [] => {
                     let mut s = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading the secret key: {e}"))?;
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+                        .map_err(|e| format!("reading the secret key: {e}"))?;
                     s
                 }
                 _ => return Err(USAGE.into()),
@@ -1487,13 +1803,19 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
         // cosign verify --key wants the key as a PEM SubjectPublicKeyInfo.
         Some("convert-public-to-pem") => {
             let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| format!("reading the public key: {e}"))?;
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+                .map_err(|e| format!("reading the public key: {e}"))?;
             let k = cranix_core::signing::PublicKey::parse(s.trim())?;
             let raw = k.to_string();
             let raw = cranix_core::hash::base64_decode(raw.split_once(':').unwrap().1).unwrap();
-            let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+            let mut der = vec![
+                0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+            ];
             der.extend_from_slice(&raw);
-            println!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----", cranix_core::hash::base64_encode(&der));
+            println!(
+                "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----",
+                cranix_core::hash::base64_encode(&der)
+            );
             Ok(())
         }
         _ => Err(USAGE.into()),

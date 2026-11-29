@@ -17,7 +17,11 @@ pub enum Step {
     Dir { path: String, mode: u32 },
     /// A file with these contents. A file already there is kept beside it
     /// and put back on revert.
-    File { path: String, contents: String, mode: u32 },
+    File {
+        path: String,
+        contents: String,
+        mode: u32,
+    },
     /// A symbolic link, with a file already there kept as for `File`.
     Link { path: String, target: String },
     /// A line appended to a file; reverting removes that line.
@@ -25,7 +29,12 @@ pub enum Step {
     /// A group of build users.
     Group { name: String, gid: u32 },
     /// A build user in `group`.
-    User { name: String, uid: u32, group: String, gid: u32 },
+    User {
+        name: String,
+        uid: u32,
+        group: String,
+        gid: u32,
+    },
     /// The cranix closure put into the store: the paths of `dir/store` not
     /// yet in the store are copied, and the registration file is loaded
     /// into the store's database. The paths stay on revert: on a fresh
@@ -34,12 +43,22 @@ pub enum Step {
     /// A new generation of a profile pointing at `target`.
     Profile { profile: String, target: String },
     /// Host commands: `run` when applied, `undo` when reverted.
-    Command { what: String, run: Vec<Vec<String>>, undo: Vec<Vec<String>> },
+    Command {
+        what: String,
+        run: Vec<Vec<String>>,
+        undo: Vec<Vec<String>>,
+    },
 }
 
 fn quote(argv: &[String]) -> String {
     argv.iter()
-        .map(|a| if a.is_empty() || a.contains([' ', '"', '\'']) { format!("'{a}'") } else { a.clone() })
+        .map(|a| {
+            if a.is_empty() || a.contains([' ', '"', '\'']) {
+                format!("'{a}'")
+            } else {
+                a.clone()
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -53,9 +72,15 @@ impl Step {
             Step::Link { path, target } => format!("link {path} -> {target}"),
             Step::Line { path, line } => format!("add '{line}' to {path}"),
             Step::Group { name, gid } => format!("create group {name} (gid {gid})"),
-            Step::User { name, uid, group, .. } => format!("create build user {name} (uid {uid}) in {group}"),
-            Step::Closure { dir } => format!("copy the cranix closure from {dir} into /nix/store and register it"),
-            Step::Profile { profile, target } => format!("point {profile} at {target} (a new generation)"),
+            Step::User {
+                name, uid, group, ..
+            } => format!("create build user {name} (uid {uid}) in {group}"),
+            Step::Closure { dir } => {
+                format!("copy the cranix closure from {dir} into /nix/store and register it")
+            }
+            Step::Profile { profile, target } => {
+                format!("point {profile} at {target} (a new generation)")
+            }
             Step::Command { what, run, undo } => {
                 let mut s = what.clone();
                 for r in run {
@@ -72,33 +97,85 @@ impl Step {
     pub fn to_json(&self) -> Value {
         match self {
             Step::Dir { path, mode } => json!({"type": "dir", "path": path, "mode": mode}),
-            Step::File { path, contents, mode } => json!({"type": "file", "path": path, "contents": contents, "mode": mode}),
+            Step::File {
+                path,
+                contents,
+                mode,
+            } => json!({"type": "file", "path": path, "contents": contents, "mode": mode}),
             Step::Link { path, target } => json!({"type": "link", "path": path, "target": target}),
             Step::Line { path, line } => json!({"type": "line", "path": path, "line": line}),
             Step::Group { name, gid } => json!({"type": "group", "name": name, "gid": gid}),
-            Step::User { name, uid, group, gid } => json!({"type": "user", "name": name, "uid": uid, "group": group, "gid": gid}),
+            Step::User {
+                name,
+                uid,
+                group,
+                gid,
+            } => json!({"type": "user", "name": name, "uid": uid, "group": group, "gid": gid}),
             Step::Closure { dir } => json!({"type": "closure", "dir": dir}),
-            Step::Profile { profile, target } => json!({"type": "profile", "profile": profile, "target": target}),
-            Step::Command { what, run, undo } => json!({"type": "command", "what": what, "run": run, "undo": undo}),
+            Step::Profile { profile, target } => {
+                json!({"type": "profile", "profile": profile, "target": target})
+            }
+            Step::Command { what, run, undo } => {
+                json!({"type": "command", "what": what, "run": run, "undo": undo})
+            }
         }
     }
 
     pub fn from_json(v: &Value) -> Result<Step, String> {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("receipt step lacks '{k}'"));
-        let n = |k: &str| v.get(k).and_then(Value::as_u64).map(|x| x as u32).ok_or_else(|| format!("receipt step lacks '{k}'"));
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("receipt step lacks '{k}'"))
+        };
+        let n = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_u64)
+                .map(|x| x as u32)
+                .ok_or_else(|| format!("receipt step lacks '{k}'"))
+        };
         let cmds = |k: &str| -> Result<Vec<Vec<String>>, String> {
-            serde_json::from_value(v.get(k).cloned().unwrap_or(Value::Array(vec![]))).map_err(|e| e.to_string())
+            serde_json::from_value(v.get(k).cloned().unwrap_or(Value::Array(vec![])))
+                .map_err(|e| e.to_string())
         };
         Ok(match s("type")?.as_str() {
-            "dir" => Step::Dir { path: s("path")?, mode: n("mode")? },
-            "file" => Step::File { path: s("path")?, contents: s("contents")?, mode: n("mode")? },
-            "link" => Step::Link { path: s("path")?, target: s("target")? },
-            "line" => Step::Line { path: s("path")?, line: s("line")? },
-            "group" => Step::Group { name: s("name")?, gid: n("gid")? },
-            "user" => Step::User { name: s("name")?, uid: n("uid")?, group: s("group")?, gid: n("gid")? },
+            "dir" => Step::Dir {
+                path: s("path")?,
+                mode: n("mode")?,
+            },
+            "file" => Step::File {
+                path: s("path")?,
+                contents: s("contents")?,
+                mode: n("mode")?,
+            },
+            "link" => Step::Link {
+                path: s("path")?,
+                target: s("target")?,
+            },
+            "line" => Step::Line {
+                path: s("path")?,
+                line: s("line")?,
+            },
+            "group" => Step::Group {
+                name: s("name")?,
+                gid: n("gid")?,
+            },
+            "user" => Step::User {
+                name: s("name")?,
+                uid: n("uid")?,
+                group: s("group")?,
+                gid: n("gid")?,
+            },
             "closure" => Step::Closure { dir: s("dir")? },
-            "profile" => Step::Profile { profile: s("profile")?, target: s("target")? },
-            "command" => Step::Command { what: s("what")?, run: cmds("run")?, undo: cmds("undo")? },
+            "profile" => Step::Profile {
+                profile: s("profile")?,
+                target: s("target")?,
+            },
+            "command" => Step::Command {
+                what: s("what")?,
+                run: cmds("run")?,
+                undo: cmds("undo")?,
+            },
             t => return Err(format!("unknown receipt step '{t}'")),
         })
     }
@@ -112,12 +189,17 @@ impl Step {
                 std::fs::create_dir(&p).map_err(|e| format!("creating {}: {e}", p.display()))?;
                 set_mode(&p, *mode)?;
             }
-            Step::File { path, contents, mode } => {
+            Step::File {
+                path,
+                contents,
+                mode,
+            } => {
                 let p = sys.path(path);
                 if let Some(b) = backup(sys, path)? {
                     done.insert("backup".into(), b.into());
                 }
-                std::fs::write(&p, contents).map_err(|e| format!("writing {}: {e}", p.display()))?;
+                std::fs::write(&p, contents)
+                    .map_err(|e| format!("writing {}: {e}", p.display()))?;
                 set_mode(&p, *mode)?;
             }
             Step::Link { path, target } => {
@@ -151,9 +233,17 @@ impl Step {
                     }
                 }
             }
-            Step::User { name, uid, group, gid } => {
+            Step::User {
+                name,
+                uid,
+                group,
+                gid,
+            } => {
                 if sys.is_fake() {
-                    db_add(&sys.path("/etc/passwd"), &format!("{name}:x:{uid}:{gid}:Nix build user:/var/empty:/sbin/nologin"))?;
+                    db_add(
+                        &sys.path("/etc/passwd"),
+                        &format!("{name}:x:{uid}:{gid}:Nix build user:/var/empty:/sbin/nologin"),
+                    )?;
                 } else {
                     for c in user_add(sys.platform, name, *uid, group, *gid) {
                         sys.run(&c)?;
@@ -163,18 +253,26 @@ impl Step {
             Step::Closure { dir } => load_closure(sys, Path::new(dir))?,
             Step::Profile { profile, target } => {
                 let p = sys.path(profile);
-                let base = p.file_name().ok_or("invalid profile")?.to_string_lossy().into_owned();
+                let base = p
+                    .file_name()
+                    .ok_or("invalid profile")?
+                    .to_string_lossy()
+                    .into_owned();
                 let previous = std::fs::read_link(&p).ok();
                 let n = next_generation(&p)?;
                 let gen = format!("{base}-{n}-link");
-                symlink(target, p.with_file_name(&gen)).map_err(|e| format!("linking {gen}: {e}"))?;
+                symlink(target, p.with_file_name(&gen))
+                    .map_err(|e| format!("linking {gen}: {e}"))?;
                 let tmp = p.with_file_name(format!(".{base}.cranix-installer"));
                 let _ = std::fs::remove_file(&tmp);
                 symlink(&gen, &tmp).map_err(|e| e.to_string())?;
                 std::fs::rename(&tmp, &p).map_err(|e| format!("switching {}: {e}", p.display()))?;
                 done.insert("generation".into(), gen.into());
                 if let Some(prev) = previous {
-                    done.insert("previous".into(), prev.to_string_lossy().into_owned().into());
+                    done.insert(
+                        "previous".into(),
+                        prev.to_string_lossy().into_owned().into(),
+                    );
                 }
             }
             Step::Command { run, .. } => {
@@ -196,33 +294,42 @@ impl Step {
                     // Store paths are read-only; root removes them anyway,
                     // other users of a fake root make them writable first.
                     make_writable(&p);
-                    std::fs::remove_dir_all(&p).map_err(|e| format!("removing {}: {e}", p.display()))?;
+                    std::fs::remove_dir_all(&p)
+                        .map_err(|e| format!("removing {}: {e}", p.display()))?;
                 }
             }
             Step::File { path, .. } | Step::Link { path, .. } => {
                 let p = sys.path(path);
                 if std::fs::symlink_metadata(&p).is_ok() {
-                    std::fs::remove_file(&p).map_err(|e| format!("removing {}: {e}", p.display()))?;
+                    std::fs::remove_file(&p)
+                        .map_err(|e| format!("removing {}: {e}", p.display()))?;
                 }
                 if let Some(b) = get("backup") {
-                    std::fs::rename(sys.path(b), &p).map_err(|e| format!("restoring {}: {e}", p.display()))?;
+                    std::fs::rename(sys.path(b), &p)
+                        .map_err(|e| format!("restoring {}: {e}", p.display()))?;
                 }
             }
             Step::Line { path, line } => {
                 let p = sys.path(path);
-                let Ok(text) = std::fs::read_to_string(&p) else { return Ok(()) };
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    return Ok(());
+                };
                 let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
                 if let Some(i) = lines.iter().rposition(|l| l.trim_end_matches('\n') == line) {
                     lines.remove(i);
                 }
                 let mut text: String = lines.concat();
-                if done.get("added_newline").and_then(Value::as_bool) == Some(true) && text.ends_with('\n') {
+                if done.get("added_newline").and_then(Value::as_bool) == Some(true)
+                    && text.ends_with('\n')
+                {
                     text.pop();
                 }
                 if text.is_empty() && done.get("created").and_then(Value::as_bool) == Some(true) {
-                    std::fs::remove_file(&p).map_err(|e| format!("removing {}: {e}", p.display()))?;
+                    std::fs::remove_file(&p)
+                        .map_err(|e| format!("removing {}: {e}", p.display()))?;
                 } else {
-                    std::fs::write(&p, text).map_err(|e| format!("writing {}: {e}", p.display()))?;
+                    std::fs::write(&p, text)
+                        .map_err(|e| format!("writing {}: {e}", p.display()))?;
                 }
             }
             Step::Group { name, .. } => {
@@ -270,9 +377,14 @@ impl Step {
 }
 
 fn make_writable(p: &Path) {
-    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+    let Ok(md) = std::fs::symlink_metadata(p) else {
+        return;
+    };
     if md.is_dir() {
-        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(md.permissions().mode() | 0o700));
+        let _ = std::fs::set_permissions(
+            p,
+            std::fs::Permissions::from_mode(md.permissions().mode() | 0o700),
+        );
         if let Ok(rd) = std::fs::read_dir(p) {
             for e in rd.flatten() {
                 make_writable(&e.path());
@@ -282,7 +394,8 @@ fn make_writable(p: &Path) {
 }
 
 fn set_mode(p: &Path, mode: u32) -> Result<(), String> {
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("chmod {}: {e}", p.display()))
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("chmod {}: {e}", p.display()))
 }
 
 /// Moves a file at `path` aside, returning where it went.
@@ -297,13 +410,21 @@ fn backup(sys: &System, path: &str) -> Result<Option<String>, String> {
 }
 
 fn next_generation(profile: &Path) -> Result<u64, String> {
-    let base = profile.file_name().ok_or("invalid profile")?.to_string_lossy().into_owned();
+    let base = profile
+        .file_name()
+        .ok_or("invalid profile")?
+        .to_string_lossy()
+        .into_owned();
     let dir = profile.parent().ok_or("invalid profile")?;
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if let Some(g) = name.strip_prefix(&format!("{base}-")).and_then(|r| r.strip_suffix("-link")).and_then(|g| g.parse::<u64>().ok()) {
+            if let Some(g) = name
+                .strip_prefix(&format!("{base}-"))
+                .and_then(|r| r.strip_suffix("-link"))
+                .and_then(|g| g.parse::<u64>().ok())
+            {
                 n = n.max(g);
             }
         }
@@ -327,15 +448,25 @@ fn load_closure(sys: &System, dir: &Path) -> Result<(), String> {
                 .status()
                 .map_err(|e| format!("running cp: {e}"))?;
             if !st.success() {
-                return Err(format!("copying {} into the store failed", e.path().display()));
+                return Err(format!(
+                    "copying {} into the store failed",
+                    e.path().display()
+                ));
             }
         }
     }
-    let reg = ["registration", ".reginfo"].iter().map(|f| dir.join(f)).find(|p| p.exists());
+    let reg = ["registration", ".reginfo"]
+        .iter()
+        .map(|f| dir.join(f))
+        .find(|p| p.exists());
     let Some(reg) = reg else { return Ok(()) };
     let input = std::fs::File::open(&reg).map_err(|e| format!("{}: {e}", reg.display()))?;
     // A fake root is a chroot store: /nix/store paths kept below the root.
-    let store_arg = if sys.is_fake() { format!("local?root={}", sys.root.display()) } else { "/nix".to_string() };
+    let store_arg = if sys.is_fake() {
+        format!("local?root={}", sys.root.display())
+    } else {
+        "/nix".to_string()
+    };
     let st = std::process::Command::new(&sys.cranix)
         .arg("--store")
         .arg(store_arg)
@@ -344,7 +475,10 @@ fn load_closure(sys: &System, dir: &Path) -> Result<(), String> {
         .status()
         .map_err(|e| format!("running {}: {e}", sys.cranix.display()))?;
     if !st.success() {
-        return Err(format!("registering the closure from {} failed", reg.display()));
+        return Err(format!(
+            "registering the closure from {} failed",
+            reg.display()
+        ));
     }
     Ok(())
 }
@@ -408,7 +542,14 @@ fn user_add(p: Platform, name: &str, uid: u32, group: &str, gid: u32) -> Vec<Vec
                 v(&["dscl", ".", "-create", &u, "NFSHomeDirectory", "/var/empty"]),
                 v(&["dscl", ".", "-create", &u, "UserShell", "/sbin/nologin"]),
                 v(&["dscl", ".", "-create", &u, "IsHidden", "1"]),
-                v(&["dscl", ".", "-append", &format!("/Groups/{group}"), "GroupMembership", name]),
+                v(&[
+                    "dscl",
+                    ".",
+                    "-append",
+                    &format!("/Groups/{group}"),
+                    "GroupMembership",
+                    name,
+                ]),
             ]
         }
     }
@@ -418,7 +559,15 @@ fn user_del(p: Platform, name: &str, group: &str) -> Vec<Vec<String>> {
     match p {
         Platform::Linux => vec![v(&["userdel", name])],
         Platform::MacOs => vec![
-            v(&["-", "dscl", ".", "-delete", &format!("/Groups/{group}"), "GroupMembership", name]),
+            v(&[
+                "-",
+                "dscl",
+                ".",
+                "-delete",
+                &format!("/Groups/{group}"),
+                "GroupMembership",
+                name,
+            ]),
             v(&["dscl", ".", "-delete", &format!("/Users/{name}")]),
         ],
     }

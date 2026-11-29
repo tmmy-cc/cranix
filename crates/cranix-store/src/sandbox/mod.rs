@@ -32,7 +32,9 @@ impl SandboxMode {
             "true" | "yes" | "1" => Ok(SandboxMode::Enabled),
             "false" | "no" | "0" => Ok(SandboxMode::Disabled),
             "relaxed" => Ok(SandboxMode::Relaxed),
-            _ => Err(format!("option 'sandbox' has invalid value '{s}'; expected 'true', 'false' or 'relaxed'")),
+            _ => Err(format!(
+                "option 'sandbox' has invalid value '{s}'; expected 'true', 'false' or 'relaxed'"
+            )),
         }
     }
 
@@ -77,7 +79,13 @@ pub(crate) fn parse_sandbox_paths(entries: &[String]) -> BTreeMap<String, Chroot
             continue;
         }
         let (target, source) = e.split_once('=').unwrap_or((e, e));
-        m.insert(target.to_string(), ChrootPath { source: source.to_string(), optional });
+        m.insert(
+            target.to_string(),
+            ChrootPath {
+                source: source.to_string(),
+                optional,
+            },
+        );
     }
     m
 }
@@ -94,7 +102,12 @@ impl<'a> DrvAttrs<'a> {
         let json = match drv.env.get("__json") {
             Some(s) => match serde_json::from_str(s) {
                 Ok(serde_json::Value::Object(m)) => Some(m),
-                _ => return Err(format!("derivation '{}' has malformed structured attributes", drv.name)),
+                _ => {
+                    return Err(format!(
+                        "derivation '{}' has malformed structured attributes",
+                        drv.name
+                    ))
+                }
             },
             None => None,
         };
@@ -120,9 +133,18 @@ impl<'a> DrvAttrs<'a> {
             Some(m) => m
                 .get(name)
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default(),
-            None => self.drv.env.get(name).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
+            None => self
+                .drv
+                .env
+                .get(name)
+                .map(|v| v.split_whitespace().map(String::from).collect())
+                .unwrap_or_default(),
         }
     }
 }
@@ -204,12 +226,21 @@ pub(crate) fn plan(
     }
     for sp in store.closure(extra_store_paths)? {
         let s = store.dir.print(&sp);
-        paths.insert(s.clone(), ChrootPath { source: s, optional: false });
+        paths.insert(
+            s.clone(),
+            ChrootPath {
+                source: s,
+                optional: false,
+            },
+        );
     }
 
     for dep in attrs.get_strings("__impureHostDeps") {
         let canon = canon_path(&dep);
-        let allowed = opts.allowed_impure_host_deps.iter().any(|a| is_in_dir_or_eq(&canon, &canon_path(a)));
+        let allowed = opts
+            .allowed_impure_host_deps
+            .iter()
+            .any(|a| is_in_dir_or_eq(&canon, &canon_path(a)));
         if !allowed {
             return Err(format!(
                 "derivation '{printed}' requested impure path '{dep}', but it was not in allowed-impure-host-deps"
@@ -217,19 +248,37 @@ pub(crate) fn plan(
         }
         // macOS 11+ has no /usr/lib/libSystem*.dylib on disk, so impure
         // host dependencies may be missing.
-        paths.insert(dep.clone(), ChrootPath { source: dep, optional: true });
+        paths.insert(
+            dep.clone(),
+            ChrootPath {
+                source: dep,
+                optional: true,
+            },
+        );
     }
 
     if !sandboxed && cfg!(target_os = "linux") {
         // Fixed-output derivations resolve names like the host does.
         for f in ["/etc/resolv.conf", "/etc/services", "/etc/hosts"] {
-            paths.insert(f.into(), ChrootPath { source: f.into(), optional: true });
+            paths.insert(
+                f.into(),
+                ChrootPath {
+                    source: f.into(),
+                    optional: true,
+                },
+            );
         }
     }
 
     for p in inputs {
         let s = store.dir.print(p);
-        paths.insert(s.clone(), ChrootPath { source: s, optional: false });
+        paths.insert(
+            s.clone(),
+            ChrootPath {
+                source: s,
+                optional: false,
+            },
+        );
     }
 
     Ok(Some(Spec {
@@ -256,7 +305,9 @@ fn available() -> bool {
 
 fn warn_unavailable() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| eprintln!("warning: sandboxing is not supported on this system; building without a sandbox"));
+    ONCE.call_once(|| {
+        eprintln!("warning: sandboxing is not supported on this system; building without a sandbox")
+    });
 }
 
 /// Lexically normalises an absolute path (`.`, `..`, repeated slashes)
@@ -298,18 +349,33 @@ impl Sandbox {
         top: &Path,
         opts: &BuildOptions,
     ) -> Result<Sandbox> {
-        let Some(spec) = spec else { return Ok(Sandbox::None) };
+        let Some(spec) = spec else {
+            return Ok(Sandbox::None);
+        };
         #[cfg(target_os = "macos")]
         {
             let _ = drv_path;
             let outs: Vec<String> = outputs.iter().map(|p| store.dir.print(p)).collect();
-            Ok(Sandbox::Darwin(darwin::Profile::write(&spec, store.dir.as_str(), &outs, top, opts)?))
+            Ok(Sandbox::Darwin(darwin::Profile::write(
+                &spec,
+                store.dir.as_str(),
+                &outs,
+                top,
+                opts,
+            )?))
         }
         #[cfg(target_os = "linux")]
         {
             let _ = outputs;
-            let root = std::path::PathBuf::from(format!("{}.chroot", store.real_path(drv_path).display()));
-            Ok(Sandbox::Linux(linux::Chroot::prepare(root, &spec, store.dir.as_str(), top, opts)?))
+            let root =
+                std::path::PathBuf::from(format!("{}.chroot", store.real_path(drv_path).display()));
+            Ok(Sandbox::Linux(linux::Chroot::prepare(
+                root,
+                &spec,
+                store.dir.as_str(),
+                top,
+                opts,
+            )?))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -385,15 +451,40 @@ mod tests {
 
     #[test]
     fn sandbox_paths_syntax() {
-        let m = parse_sandbox_paths(&["/bin/sh=/nix/store/x-busybox/bin/sh".into(), "/usr?".into(), "/dev".into()]);
-        assert_eq!(m["/bin/sh"], ChrootPath { source: "/nix/store/x-busybox/bin/sh".into(), optional: false });
-        assert_eq!(m["/usr"], ChrootPath { source: "/usr".into(), optional: true });
-        assert_eq!(m["/dev"], ChrootPath { source: "/dev".into(), optional: false });
+        let m = parse_sandbox_paths(&[
+            "/bin/sh=/nix/store/x-busybox/bin/sh".into(),
+            "/usr?".into(),
+            "/dev".into(),
+        ]);
+        assert_eq!(
+            m["/bin/sh"],
+            ChrootPath {
+                source: "/nix/store/x-busybox/bin/sh".into(),
+                optional: false
+            }
+        );
+        assert_eq!(
+            m["/usr"],
+            ChrootPath {
+                source: "/usr".into(),
+                optional: true
+            }
+        );
+        assert_eq!(
+            m["/dev"],
+            ChrootPath {
+                source: "/dev".into(),
+                optional: false
+            }
+        );
     }
 
     #[test]
     fn impure_host_dep_prefixes() {
-        assert_eq!(canon_path("/usr/lib/../lib//libSystem.dylib"), "/usr/lib/libSystem.dylib");
+        assert_eq!(
+            canon_path("/usr/lib/../lib//libSystem.dylib"),
+            "/usr/lib/libSystem.dylib"
+        );
         assert!(is_in_dir_or_eq("/usr/lib/libSystem.dylib", "/usr/lib"));
         assert!(is_in_dir_or_eq("/bin/sh", "/bin/sh"));
         assert!(!is_in_dir_or_eq("/usr/libexec", "/usr/lib"));

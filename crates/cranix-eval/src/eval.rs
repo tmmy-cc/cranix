@@ -151,7 +151,9 @@ impl Eval {
             },
             None => None,
         };
-        self.search_resolved.borrow_mut().insert(entry.to_string(), r.clone());
+        self.search_resolved
+            .borrow_mut()
+            .insert(entry.to_string(), r.clone());
         r
     }
 
@@ -185,14 +187,23 @@ impl Eval {
     /// Applies the `__overrides` attribute of a recursive set: each of its
     /// attributes replaces the one of the same name, in the set and in the
     /// scope its bindings see, or is added.
-    fn apply_overrides(&self, def: &crate::compile::AttrsDef, env: &Rc<Env>, entries: &mut Vec<(Sym, Value)>) -> R<()> {
+    fn apply_overrides(
+        &self,
+        def: &crate::compile::AttrsDef,
+        env: &Rc<Env>,
+        entries: &mut Vec<(Sym, Value)>,
+    ) -> R<()> {
         let key = Sym::new("__overrides");
         if def.statics.binary_search_by(|(k, _)| k.cmp(&key)).is_err() {
             return Ok(());
         }
-        let Some((_, v)) = entries.iter().find(|(k, _)| *k == key) else { return Ok(()) };
+        let Some((_, v)) = entries.iter().find(|(k, _)| *k == key) else {
+            return Ok(());
+        };
         let v = v.clone();
-        let ov = self.with_frame(self.force_attrs(&v), || Frame::new("while evaluating the `__overrides` attribute", None))?;
+        let ov = self.with_frame(self.force_attrs(&v), || {
+            Frame::new("while evaluating the `__overrides` attribute", None)
+        })?;
         let mut added = false;
         for (k, x) in ov.iter() {
             match def.statics.binary_search_by(|(s, _)| s.cmp(k)) {
@@ -244,7 +255,13 @@ impl Eval {
 
     /// [`Eval::parse`] with the names `scope` in a scope in front of the
     /// globals.
-    pub fn parse_scoped(&self, src: &str, file_name: &str, base_dir: &str, scope: &[Sym]) -> R<&'static Expr> {
+    pub fn parse_scoped(
+        &self,
+        src: &str,
+        file_name: &str,
+        base_dir: &str,
+        scope: &[Sym],
+    ) -> R<&'static Expr> {
         let file = {
             let mut files = self.files.borrow_mut();
             files.push((file_name.to_string(), src.into()));
@@ -261,7 +278,10 @@ impl Eval {
             None => {
                 let ast = Parser::new(src, file, base_dir).parse_file().map_err(|e| {
                     let mut err = EvalError::new(ErrKind::Other, e.msg);
-                    err.pos = Some(Pos { file, offset: e.offset as u32 });
+                    err.pos = Some(Pos {
+                        file,
+                        offset: e.offset as u32,
+                    });
                     Box::new(err)
                 })?;
                 if let Some((c, k)) = cache.zip(key.as_deref()) {
@@ -295,7 +315,9 @@ impl Eval {
     pub fn import(&self, path: &str) -> R<Value> {
         let path = self.import_path(path);
         // Files reached through symlinks share one cache entry, as in Nix.
-        let key = std::fs::canonicalize(self.store.resolve(&path)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.clone());
+        let key = std::fs::canonicalize(self.store.resolve(&path))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.clone());
         if let Some(v) = self.import_cache.borrow().get(&key) {
             return Ok(v.clone());
         }
@@ -313,7 +335,10 @@ impl Eval {
         let (src, dir) = self.import_source(&path)?;
         let names: Vec<Sym> = scope.iter().map(|(k, _)| k.clone()).collect();
         let e = self.parse_scoped(&src, &path, &dir, &names)?;
-        let env = Env::new(Some(self.base_env().clone()), scope.iter().map(|(_, v)| v.clone()).collect());
+        let env = Env::new(
+            Some(self.base_env().clone()),
+            scope.iter().map(|(_, v)| v.clone()).collect(),
+        );
         self.eval(e, &env)
     }
 
@@ -328,7 +353,10 @@ impl Eval {
 
     /// The text of a file to import and the directory it is in.
     fn import_source(&self, path: &str) -> R<(String, String)> {
-        let src = match path.strip_prefix("/__corepkgs__/").and_then(crate::builtins::corepkg) {
+        let src = match path
+            .strip_prefix("/__corepkgs__/")
+            .and_then(crate::builtins::corepkg)
+        {
             Some(s) => s.to_string(),
             None => {
                 let real = self.store.resolve(&path);
@@ -350,7 +378,10 @@ impl Eval {
     fn lazy(&self, e: &'static Expr, env: &Rc<Env>, filled: bool) -> Value {
         match e {
             Expr::Const(v) => v.clone(),
-            Expr::Lambda(def) => Value::Lambda(Rc::new(Closure { def, env: env.clone() })),
+            Expr::Lambda(def) => Value::Lambda(Rc::new(Closure {
+                def,
+                env: env.clone(),
+            })),
             Expr::Local { up, idx } if *up > 0 || filled => lookup(env, *up).slot(*idx as usize),
             _ => Value::thunk(e, env.clone()),
         }
@@ -394,9 +425,9 @@ impl Eval {
         let r = match &st {
             ThunkState::Pending(e, env) => self.eval(e, env),
             ThunkState::App(f, x) => self.force(f).and_then(|f| self.call(&f, x.clone())),
-            ThunkState::AttrApp(f, name, x) => {
-                self.force(f).and_then(|f| self.call2(&f, name.as_value(), x.clone()))
-            }
+            ThunkState::AttrApp(f, name, x) => self
+                .force(f)
+                .and_then(|f| self.call2(&f, name.as_value(), x.clone())),
             ThunkState::Native(f) => f(self).and_then(|v| self.force(&v)),
             ThunkState::Blackhole => {
                 return err("infinite recursion encountered");
@@ -435,7 +466,12 @@ impl Eval {
                 }
                 self.undefined_with_var(name, *pos, env)
             }
-            Expr::Select { e, path, default, pos } => {
+            Expr::Select {
+                e,
+                path,
+                default,
+                pos,
+            } => {
                 let v = self.eval(e, env)?;
                 self.select(v, path, *default, env, *pos)
             }
@@ -446,7 +482,10 @@ impl Eval {
             Expr::Attrs(def) => self.make_attrs(def, env),
             Expr::Let { slots, body } => self.eval(body, &self.let_env(slots, env)),
             Expr::List(items) => Ok(self.make_list(items, env)),
-            Expr::Lambda(def) => Ok(Value::Lambda(Rc::new(Closure { def, env: env.clone() }))),
+            Expr::Lambda(def) => Ok(Value::Lambda(Rc::new(Closure {
+                def,
+                env: env.clone(),
+            }))),
             Expr::App { f, args, pos } => {
                 let mut fv = self.eval(f, env)?;
                 for a in args.iter() {
@@ -505,7 +544,14 @@ impl Eval {
 
     // ---- operations shared by the tree walker and the VM ----
 
-    pub(crate) fn select(&self, v: Value, path: &[Key], default: Option<&'static Expr>, env: &Rc<Env>, pos: Pos) -> R<Value> {
+    pub(crate) fn select(
+        &self,
+        v: Value,
+        path: &[Key],
+        default: Option<&'static Expr>,
+        env: &Rc<Env>,
+        pos: Pos,
+    ) -> R<Value> {
         self.select_hinted(v, path, None, default, env, pos)
     }
 
@@ -541,7 +587,10 @@ impl Eval {
                         if let Some(d) = default {
                             return self.eval(d, env);
                         }
-                        let hint = crate::error::did_you_mean(k.as_str(), a.iter().map(|(s, _)| s.as_str()));
+                        let hint = crate::error::did_you_mean(
+                            k.as_str(),
+                            a.iter().map(|(s, _)| s.as_str()),
+                        );
                         return err_hint(Some(pos), format!("attribute '{k}' missing"), hint);
                     }
                 },
@@ -587,15 +636,22 @@ impl Eval {
             let n = def.slots.len();
             let en = Env::new(Some(env.clone()), vec![Value::Null; n]);
             for (i, s) in def.slots.iter().enumerate() {
-                let v = if def.rec { self.lazy(s, &en, false) } else { self.lazy(s, env, true) };
+                let v = if def.rec {
+                    self.lazy(s, &en, false)
+                } else {
+                    self.lazy(s, env, true)
+                };
                 en.set(i, v);
             }
             en
         } else {
             env.clone()
         };
-        let mut entries: Vec<(Sym, Value)> =
-            def.statics.iter().map(|(k, e)| (k.clone(), self.lazy(e, &env2, true))).collect();
+        let mut entries: Vec<(Sym, Value)> = def
+            .statics
+            .iter()
+            .map(|(k, e)| (k.clone(), self.lazy(e, &env2, true)))
+            .collect();
         if !def.dynamics.is_empty() {
             for (k, v) in def.dynamics.iter() {
                 let kv = self.eval(k, &env2)?;
@@ -607,14 +663,18 @@ impl Eval {
             }
             entries.sort_by(|a, b| a.0.cmp(&b.0));
             if entries.windows(2).any(|w| w[0].0 == w[1].0) {
-                let d = entries.windows(2).find(|w| w[0].0 == w[1].0).unwrap()[0].0.clone();
+                let d = entries.windows(2).find(|w| w[0].0 == w[1].0).unwrap()[0]
+                    .0
+                    .clone();
                 return err(format!("dynamic attribute '{d}' already defined"));
             }
         }
         if def.rec {
             self.apply_overrides(def, &env2, &mut entries)?;
         }
-        Ok(Value::attrs(Attrs::from_sorted(entries).with_positions(def.positions)))
+        Ok(Value::attrs(
+            Attrs::from_sorted(entries).with_positions(def.positions),
+        ))
     }
 
     pub(crate) fn let_env(&self, slots: &'static [&'static Expr], env: &Rc<Env>) -> Rc<Env> {
@@ -626,7 +686,10 @@ impl Eval {
     }
 
     pub(crate) fn with_env(&self, attrs: &'static Expr, env: &Rc<Env>) -> Rc<Env> {
-        Rc::new(Env { parent: Some(env.clone()), kind: EnvKind::With(self.lazy(attrs, env, true)) })
+        Rc::new(Env {
+            parent: Some(env.clone()),
+            kind: EnvKind::With(self.lazy(attrs, env, true)),
+        })
     }
 
     pub(crate) fn make_list(&self, items: &'static [&'static Expr], env: &Rc<Env>) -> Value {
@@ -634,7 +697,10 @@ impl Eval {
     }
 
     pub(crate) fn closure(&self, def: &'static LambdaDef, env: &Rc<Env>) -> Value {
-        Value::Lambda(Rc::new(Closure { def, env: env.clone() }))
+        Value::Lambda(Rc::new(Closure {
+            def,
+            env: env.clone(),
+        }))
     }
 
     pub(crate) fn lazy_arg(&self, e: &'static Expr, env: &Rc<Env>) -> Value {
@@ -646,7 +712,13 @@ impl Eval {
     }
 
     pub(crate) fn assert_frame(&self, pos: Pos) -> Frame {
-        Frame::detail(format!("while evaluating the condition of the assertion '{}'", self.assert_text(pos)), Some(pos))
+        Frame::detail(
+            format!(
+                "while evaluating the condition of the assertion '{}'",
+                self.assert_text(pos)
+            ),
+            Some(pos),
+        )
     }
 
     pub(crate) fn add_frame<T>(&self, r: R<T>, frame: impl FnOnce() -> Frame) -> R<T> {
@@ -660,7 +732,14 @@ impl Eval {
     pub(crate) fn if_cond(&self, v: Value, pos: Pos) -> R<bool> {
         match v {
             Value::Bool(b) => Ok(b),
-            v => err_at(pos, format!("expected a Boolean but found {} in the condition of 'if': {}", v.describe(), self.preview(&v))),
+            v => err_at(
+                pos,
+                format!(
+                    "expected a Boolean but found {} in the condition of 'if': {}",
+                    v.describe(),
+                    self.preview(&v)
+                ),
+            ),
         }
     }
 
@@ -668,7 +747,10 @@ impl Eval {
         match v {
             Value::Bool(true) => Ok(()),
             Value::Bool(false) => {
-                let mut e = EvalError::new(ErrKind::Assert, format!("assertion '{}' failed", self.assert_text(pos)));
+                let mut e = EvalError::new(
+                    ErrKind::Assert,
+                    format!("assertion '{}' failed", self.assert_text(pos)),
+                );
                 e.pos = Some(pos);
                 Err(Box::new(e))
             }
@@ -687,30 +769,60 @@ impl Eval {
     pub(crate) fn not(&self, v: Value, pos: Pos) -> R<Value> {
         match v {
             Value::Bool(b) => Ok(Value::Bool(!b)),
-            v => err_at(pos, format!("expected a Boolean but found {} in the operand of '!': {}", v.describe(), self.preview(&v))),
+            v => err_at(
+                pos,
+                format!(
+                    "expected a Boolean but found {} in the operand of '!': {}",
+                    v.describe(),
+                    self.preview(&v)
+                ),
+            ),
         }
     }
 
     pub(crate) fn neg(&self, v: Value, pos: Pos) -> R<Value> {
         match v {
-            Value::Int(n) => n.checked_neg().map(Value::Int).ok_or(()).or_else(|_| err_at(pos, format!("integer overflow in negating {n}"))),
+            Value::Int(n) => n
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or(())
+                .or_else(|_| err_at(pos, format!("integer overflow in negating {n}"))),
             Value::Float(f) => Ok(Value::Float(-f)),
-            v => err_at(pos, format!("cannot negate {}: {}", v.describe(), self.preview(&v))),
+            v => err_at(
+                pos,
+                format!("cannot negate {}: {}", v.describe(), self.preview(&v)),
+            ),
         }
     }
 
     pub(crate) fn path_part(&self, s: &mut String, v: &Value, pos: Pos) -> R<()> {
         let mut ctx = Context::new();
-        let o = CoerceOpts { more: false, copy: false };
+        let o = CoerceOpts {
+            more: false,
+            copy: false,
+        };
         s.push_str(&self.locate(self.coerce_to_string(v, &o, &mut ctx), pos)?);
         if !ctx.is_empty() {
-            return err_at(pos, "a string that refers to a store path cannot be appended to a path");
+            return err_at(
+                pos,
+                "a string that refers to a store path cannot be appended to a path",
+            );
         }
         Ok(())
     }
 
     pub(crate) fn str_part(&self, s: &mut String, ctx: &mut Context, v: &Value, pos: Pos) -> R<()> {
-        let part = self.locate(self.coerce_to_string(v, &CoerceOpts { more: false, copy: true }, ctx), pos)?;
+        let part = self.locate(
+            self.coerce_to_string(
+                v,
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                ctx,
+            ),
+            pos,
+        )?;
         s.push_str(&part);
         Ok(())
     }
@@ -721,7 +833,12 @@ impl Eval {
             Value::Bool(b) => Ok(b),
             v => err_at(
                 pos,
-                format!("expected a Boolean but found {} in the {side} operand of {}: {}", v.describe(), op_name(op), self.preview(&v)),
+                format!(
+                    "expected a Boolean but found {} in the {side} operand of {}: {}",
+                    v.describe(),
+                    op_name(op),
+                    self.preview(&v)
+                ),
             ),
         }
     }
@@ -746,7 +863,14 @@ impl Eval {
     }
 
     /// Evaluates an operand of `&&`, `||` or `->`.
-    fn eval_bool(&self, e: &'static Expr, env: &Rc<Env>, side: &str, op: BinOp, pos: Pos) -> R<bool> {
+    fn eval_bool(
+        &self,
+        e: &'static Expr,
+        env: &Rc<Env>,
+        side: &str,
+        op: BinOp,
+        pos: Pos,
+    ) -> R<bool> {
         let v = self.eval(e, env)?;
         self.bool_operand(v, side, op, pos)
     }
@@ -754,7 +878,9 @@ impl Eval {
     /// Source text of the condition of the `assert` at `pos`.
     pub fn assert_text(&self, pos: Pos) -> String {
         let files = self.files.borrow();
-        let Some((_, src)) = files.get(pos.file as usize) else { return String::new() };
+        let Some((_, src)) = files.get(pos.file as usize) else {
+            return String::new();
+        };
         crate::parser::assert_condition(src, pos.offset as usize).unwrap_or_default()
     }
 
@@ -788,7 +914,10 @@ impl Eval {
             Value::Lambda(c) => {
                 let r = self.call_lambda(c, arg, site);
                 r.map_err(|mut e| {
-                    e.trace.push(Frame::detail(format!("while calling {}", Self::fn_name(c.def)), Some(c.def.pos)));
+                    e.trace.push(Frame::detail(
+                        format!("while calling {}", Self::fn_name(c.def)),
+                        Some(c.def.pos),
+                    ));
                     if site.is_some() {
                         e.trace.push(Frame::detail("from call site", site));
                     }
@@ -815,13 +944,20 @@ impl Eval {
                     let g = self.call_at(&fun, f.clone(), site)?;
                     self.call_at(&g, arg, site)
                 }
-                None => err(format!("attempt to call something which is not a function but a set: {}", self.preview(f))),
+                None => err(format!(
+                    "attempt to call something which is not a function but a set: {}",
+                    self.preview(f)
+                )),
             },
             Value::Thunk(_) => {
                 let f = self.force(f)?;
                 self.call_at(&f, arg, site)
             }
-            v => err(format!("attempt to call something which is not a function but {}: {}", v.describe(), self.preview(v))),
+            v => err(format!(
+                "attempt to call something which is not a function but {}: {}",
+                v.describe(),
+                self.preview(v)
+            )),
         }
     }
 
@@ -851,7 +987,13 @@ impl Eval {
 
     /// An error in matching the argument of a call to the function `def`:
     /// raised at the function, with the call site in the trace.
-    fn arg_error<T>(&self, def: &LambdaDef, site: Option<Pos>, msg: String, hint: Option<String>) -> R<T> {
+    fn arg_error<T>(
+        &self,
+        def: &LambdaDef,
+        site: Option<Pos>,
+        msg: String,
+        hint: Option<String>,
+    ) -> R<T> {
         let mut e = EvalError::new(ErrKind::Other, msg);
         e.pos = Some(def.pos);
         e.hint = hint;
@@ -875,11 +1017,18 @@ impl Eval {
             Ok(Value::Attrs(a)) => a,
             r => {
                 let r = match r {
-                    Ok(v) => err(format!("{name} called with {} but expects a set: {}", v.describe(), self.preview(&v))),
+                    Ok(v) => err(format!(
+                        "{name} called with {} but expects a set: {}",
+                        v.describe(),
+                        self.preview(&v)
+                    )),
                     Err(e) => Err(e),
                 };
                 return r.map_err(|mut e| {
-                    e.trace.push(Frame::new("while evaluating the value passed for the lambda argument", Some(def.pos)));
+                    e.trace.push(Frame::new(
+                        "while evaluating the value passed for the lambda argument",
+                        Some(def.pos),
+                    ));
                     if site.is_some() {
                         e.trace.push(Frame::new("from call site", site));
                     }
@@ -904,24 +1053,41 @@ impl Eval {
                             .map(|(k, _)| k.as_str())
                             .filter(|k| !formals.entries.iter().any(|(n, _)| n.as_str() == *k))
                             .collect();
-                        let hint = crate::error::close_matches(fname.as_str(), passed.iter().copied())
-                            .first()
-                            .map(|p| format!("Did you mean to pass '{fname}' instead of '{p}'?"));
-                        return self.arg_error(def, site, format!("{name} called without required argument '{fname}'"), hint);
+                        let hint =
+                            crate::error::close_matches(fname.as_str(), passed.iter().copied())
+                                .first()
+                                .map(|p| {
+                                    format!("Did you mean to pass '{fname}' instead of '{p}'?")
+                                });
+                        return self.arg_error(
+                            def,
+                            site,
+                            format!("{name} called without required argument '{fname}'"),
+                            hint,
+                        );
                     }
                 },
             }
         }
         if !formals.ellipsis && matched != attrs.len() {
-            let extra = attrs.iter().find(|(k, _)| !formals.entries.iter().any(|(n, _)| n == k)).unwrap();
+            let extra = attrs
+                .iter()
+                .find(|(k, _)| !formals.entries.iter().any(|(n, _)| n == k))
+                .unwrap();
             let valid: Vec<&str> = formals.entries.iter().map(|(n, _)| n.as_str()).collect();
-            let hint = crate::error::did_you_mean(extra.0.as_str(), valid.iter().copied()).or_else(|| {
-                Some(match valid.len() {
-                    0 => "The function takes no arguments.".to_string(),
-                    _ => format!("The function accepts {}.", crate::error::and_list(&valid)),
-                })
-            });
-            return self.arg_error(def, site, format!("{name} called with unexpected argument '{}'", extra.0), hint);
+            let hint =
+                crate::error::did_you_mean(extra.0.as_str(), valid.iter().copied()).or_else(|| {
+                    Some(match valid.len() {
+                        0 => "The function takes no arguments.".to_string(),
+                        _ => format!("The function accepts {}.", crate::error::and_list(&valid)),
+                    })
+                });
+            return self.arg_error(
+                def,
+                site,
+                format!("{name} called with unexpected argument '{}'", extra.0),
+                hint,
+            );
         }
         if def.arg.is_some() {
             en.set(def.n_slots - 1, arg);
@@ -995,7 +1161,9 @@ impl Eval {
                     return Ok(());
                 }
                 for (k, x) in a.iter() {
-                    let x = self.with_frame(self.force(x), || Frame::new(format!("while evaluating the attribute '{k}'"), None))?;
+                    let x = self.with_frame(self.force(x), || {
+                        Frame::new(format!("while evaluating the attribute '{k}'"), None)
+                    })?;
                     self.deep_force_inner(&x, seen)?;
                 }
             }
@@ -1004,7 +1172,9 @@ impl Eval {
                     return Ok(());
                 }
                 for (i, x) in l.iter().enumerate() {
-                    let x = self.with_frame(self.force(x), || Frame::detail(format!("while evaluating list element {i}"), None))?;
+                    let x = self.with_frame(self.force(x), || {
+                        Frame::detail(format!("while evaluating list element {i}"), None)
+                    })?;
                     self.deep_force_inner(&x, seen)?;
                 }
             }
@@ -1051,7 +1221,10 @@ impl Eval {
                 if let Some(p) = a.get(&self.syms.out_path) {
                     return self.coerce_to_string(p, o, ctx);
                 }
-                err(format!("cannot coerce a set to a string: {}", self.preview(&v)))
+                err(format!(
+                    "cannot coerce a set to a string: {}",
+                    self.preview(&v)
+                ))
             }
             Value::Null if o.more => Ok(String::new()),
             Value::Bool(b) if o.more => Ok(if *b { "1".into() } else { String::new() }),
@@ -1070,13 +1243,24 @@ impl Eval {
                 }
                 Ok(out)
             }
-            v => err(format!("cannot coerce {} to a string: {}", v.describe(), self.preview(v))),
+            v => err(format!(
+                "cannot coerce {} to a string: {}",
+                v.describe(),
+                self.preview(v)
+            )),
         }
     }
 
     /// Coerces to a path string, requiring an absolute path.
     pub fn coerce_to_path(&self, v: &Value, ctx: &mut Context) -> R<String> {
-        let s = self.coerce_to_string(v, &CoerceOpts { more: false, copy: false }, ctx)?;
+        let s = self.coerce_to_string(
+            v,
+            &CoerceOpts {
+                more: false,
+                copy: false,
+            },
+            ctx,
+        )?;
         if !s.starts_with('/') {
             return err(format!("string '{s}' doesn't represent an absolute path"));
         }
@@ -1089,14 +1273,26 @@ impl Eval {
         }
         let name = p.rsplit('/').next().unwrap_or("source");
         let real = self.store.resolve(p);
-        let sp = self.store.add_path(&real, name, FileIngestion::Recursive, None).or_else(|e| err(format!("copying '{p}' to the store: {e}")))?;
-        self.path_cache.borrow_mut().insert(p.to_string(), sp.clone());
+        let sp = self
+            .store
+            .add_path(&real, name, FileIngestion::Recursive, None)
+            .or_else(|e| err(format!("copying '{p}' to the store: {e}")))?;
+        self.path_cache
+            .borrow_mut()
+            .insert(p.to_string(), sp.clone());
         Ok(sp)
     }
 
     // ---- operators ----
 
-    fn binop(&self, op: BinOp, l: &'static Expr, r: &'static Expr, env: &Rc<Env>, pos: Pos) -> R<Value> {
+    fn binop(
+        &self,
+        op: BinOp,
+        l: &'static Expr,
+        r: &'static Expr,
+        env: &Rc<Env>,
+        pos: Pos,
+    ) -> R<Value> {
         let lhs = |s: &Self| s.eval_bool(l, env, "left", op, pos);
         let rhs = |s: &Self| s.eval_bool(r, env, "right", op, pos);
         match op {
@@ -1172,15 +1368,27 @@ impl Eval {
             (Value::Int(_) | Value::Float(_), _) => self.arith(BinOp::Add, a, b),
             (Value::Path(p), _) => {
                 let mut ctx = Context::new();
-                let s = self.coerce_to_string(b, &CoerceOpts { more: false, copy: false }, &mut ctx)?;
+                let s = self.coerce_to_string(
+                    b,
+                    &CoerceOpts {
+                        more: false,
+                        copy: false,
+                    },
+                    &mut ctx,
+                )?;
                 if !ctx.is_empty() {
-                    return err("a string that refers to a store path cannot be appended to a path");
+                    return err(
+                        "a string that refers to a store path cannot be appended to a path",
+                    );
                 }
                 Ok(Value::Path(canon_path(&format!("{p}{s}")).into()))
             }
             _ => {
                 let mut ctx = Context::new();
-                let o = CoerceOpts { more: false, copy: true };
+                let o = CoerceOpts {
+                    more: false,
+                    copy: true,
+                };
                 let mut s = self.coerce_to_string(a, &o, &mut ctx)?;
                 s.push_str(&self.coerce_to_string(b, &o, &mut ctx)?);
                 Ok(Value::str_ctx(s, ctx))
@@ -1208,7 +1416,9 @@ impl Eval {
                         x.checked_div(*y)
                     }
                 };
-                r.map(Value::Int).ok_or(()).or_else(|_| err(format!("integer overflow in {doing} {x} and {y}")))
+                r.map(Value::Int)
+                    .ok_or(())
+                    .or_else(|_| err(format!("integer overflow in {doing} {x} and {y}")))
             }
             (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
                 let x = num(a);
@@ -1234,7 +1444,11 @@ impl Eval {
                 };
                 err(format!("cannot {what}: {}", self.preview(b)))
             }
-            _ => err(format!("expected an integer or a float but found {}: {}", a.describe(), self.preview(a))),
+            _ => err(format!(
+                "expected an integer or a float but found {}: {}",
+                a.describe(),
+                self.preview(a)
+            )),
         }
     }
 
@@ -1255,7 +1469,9 @@ impl Eval {
         let b = self.force(b)?;
         Ok(match (&a, &b) {
             (Value::Int(x), Value::Int(y)) => x == y,
-            (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => num(&a) == num(&b),
+            (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
+                num(&a) == num(&b)
+            }
             (Value::Bool(x), Value::Bool(y)) => x == y,
             (Value::Null, Value::Null) => true,
             (Value::Str(x), Value::Str(y)) => x.s == y.s,
@@ -1275,7 +1491,9 @@ impl Eval {
             }
             (Value::Attrs(x), Value::Attrs(y)) => {
                 if self.is_derivation(x)? && self.is_derivation(y)? {
-                    if let (Some(p), Some(q)) = (x.get(&self.syms.out_path), y.get(&self.syms.out_path)) {
+                    if let (Some(p), Some(q)) =
+                        (x.get(&self.syms.out_path), y.get(&self.syms.out_path))
+                    {
                         return self.eq(p, q);
                     }
                 }
@@ -1315,7 +1533,11 @@ impl Eval {
                 }
                 Ok(x.len().cmp(&y.len()))
             }
-            _ => err(format!("cannot compare {} with {}", a.describe(), b.describe())),
+            _ => err(format!(
+                "cannot compare {} with {}",
+                a.describe(),
+                b.describe()
+            )),
         }
     }
 }
@@ -1338,7 +1560,9 @@ fn same_value(a: &Value, b: &Value) -> bool {
         }
         None
     };
-    let (Some(a), Some(b)) = (resolve(a), resolve(b)) else { return false };
+    let (Some(a), Some(b)) = (resolve(a), resolve(b)) else {
+        return false;
+    };
     match (&a, &b) {
         (Value::Lambda(x), Value::Lambda(y)) => Rc::ptr_eq(x, y),
         (Value::PrimOp(x), Value::PrimOp(y)) => Rc::ptr_eq(x, y),

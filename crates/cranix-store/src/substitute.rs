@@ -9,18 +9,18 @@ use std::fs;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cranix_core::signing::{PublicKey, SignerRef};
 #[cfg(test)]
 use cranix_core::signing::SecretKey;
+use cranix_core::signing::{PublicKey, SignerRef};
 use cranix_core::{Derivation, NarInfo, StorePath};
 
-use crate::binary_cache::BinaryCache;
 use crate::activity::{act, Act};
+use crate::binary_cache::BinaryCache;
 use crate::build::{log_message, BuildLogger};
-use crate::settings::Settings;
 use crate::http::HttpClient;
 use crate::narinfo_cache::{self, NarinfoCache};
 use crate::realisation::DrvOutput;
+use crate::settings::Settings;
 use crate::{canonicalise, fsutil, PathInfo, Result, Store};
 
 /// The caches a store substitutes from, and how much it trusts them.
@@ -39,13 +39,21 @@ pub struct Substituters {
 }
 
 impl Substituters {
-    pub fn new(caches: Vec<BinaryCache>, keys: Vec<PublicKey>, require_sigs: bool, jobs: usize) -> Substituters {
+    pub fn new(
+        caches: Vec<BinaryCache>,
+        keys: Vec<PublicKey>,
+        require_sigs: bool,
+        jobs: usize,
+    ) -> Substituters {
         Substituters {
             caches,
             keys,
             require_sigs,
             jobs: jobs.max(1),
-            ttls: (narinfo_cache::DEFAULT_POSITIVE_TTL, narinfo_cache::DEFAULT_NEGATIVE_TTL),
+            ttls: (
+                narinfo_cache::DEFAULT_POSITIVE_TTL,
+                narinfo_cache::DEFAULT_NEGATIVE_TTL,
+            ),
             ..Default::default()
         }
     }
@@ -59,7 +67,12 @@ impl Substituters {
 
     pub fn from_settings(s: &Settings) -> Result<Substituters> {
         if !s.substitute {
-            return Ok(Substituters::new(Vec::new(), trusted_keys(&s.trusted_public_keys), s.require_sigs, 1));
+            return Ok(Substituters::new(
+                Vec::new(),
+                trusted_keys(&s.trusted_public_keys),
+                s.require_sigs,
+                1,
+            ));
         }
         let mut caches = Vec::new();
         for u in &s.substituters {
@@ -68,8 +81,13 @@ impl Substituters {
                 Err(e) => eprintln!("warning: ignoring substituter: {e}"),
             }
         }
-        Ok(Substituters::new(caches, trusted_keys(&s.trusted_public_keys), s.require_sigs, s.max_substitution_jobs)
-            .narinfo_ttls(s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl))
+        Ok(Substituters::new(
+            caches,
+            trusted_keys(&s.trusted_public_keys),
+            s.require_sigs,
+            s.max_substitution_jobs,
+        )
+        .narinfo_ttls(s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -89,25 +107,35 @@ impl Substituters {
 /// pushes with the keys of `secret-key-files`, its `secret-key` and the
 /// `signer`, opened when the first manifest goes up.
 pub fn open_cache(url: &str, s: &Settings) -> Result<BinaryCache> {
-    let cache = BinaryCache::open(url)?.with_http(http_client(s)).with_access_tokens(&s.fetch.access_tokens);
+    let cache = BinaryCache::open(url)?
+        .with_http(http_client(s))
+        .with_access_tokens(&s.fetch.access_tokens);
     if !matches!(cache.param("sign-manifests"), Some("true" | "1")) {
         return Ok(cache);
     }
     if !url.starts_with("github://") {
-        return Err(format!("binary cache '{}': sign-manifests needs an OCI registry cache (github://)", cache.shown()));
+        return Err(format!(
+            "binary cache '{}': sign-manifests needs an OCI registry cache (github://)",
+            cache.shown()
+        ));
     }
     let mut refs: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
     refs.extend(cache.param("secret-key"));
     let signers = crate::binary_cache::read_signers(refs, s)?;
     if signers.is_empty() {
-        return Err(format!("binary cache '{}': sign-manifests needs secret-key-files, secret-key or signer", cache.shown()));
+        return Err(format!(
+            "binary cache '{}': sign-manifests needs secret-key-files, secret-key or signer",
+            cache.shown()
+        ));
     }
     Ok(cache.with_image_signers(signers))
 }
 
 /// The HTTP client for caches, configured by `s`.
 pub fn http_client(s: &Settings) -> HttpClient {
-    HttpClient::new().netrc_file(Some(s.netrc_file.clone().into())).attempts(s.download_attempts)
+    HttpClient::new()
+        .netrc_file(Some(s.netrc_file.clone().into()))
+        .attempts(s.download_attempts)
 }
 
 /// Parses `trusted-public-keys`, warning about malformed entries.
@@ -161,7 +189,12 @@ impl Store {
 
     /// The store's record of lookups in the cache at `url`.
     pub fn narinfo_cache(&self, url: &str, positive_ttl: u64, negative_ttl: u64) -> NarinfoCache {
-        NarinfoCache::new(&self.state.join("narinfo-cache"), url, positive_ttl, negative_ttl)
+        NarinfoCache::new(
+            &self.state.join("narinfo-cache"),
+            url,
+            positive_ttl,
+            negative_ttl,
+        )
     }
 
     pub fn substituters(&self) -> &Substituters {
@@ -213,7 +246,11 @@ impl Store {
                 Err(e) => eprintln!("warning: {e}"),
             }
         }
-        self.subst.lookups.lock().unwrap().insert(p.clone(), found.clone());
+        self.subst
+            .lookups
+            .lock()
+            .unwrap()
+            .insert(p.clone(), found.clone());
         found
     }
 
@@ -221,7 +258,11 @@ impl Store {
     fn prefetch(&self, paths: &[StorePath]) {
         let todo: Vec<StorePath> = {
             let l = self.subst.lookups.lock().unwrap();
-            paths.iter().filter(|p| !l.contains_key(*p)).cloned().collect()
+            paths
+                .iter()
+                .filter(|p| !l.contains_key(*p))
+                .cloned()
+                .collect()
         };
         if todo.len() > 1 {
             self.cache_order();
@@ -237,7 +278,11 @@ impl Store {
         if self.subst.is_empty() {
             return false;
         }
-        let missing: Vec<StorePath> = paths.iter().filter(|p| !self.is_valid(p)).cloned().collect();
+        let missing: Vec<StorePath> = paths
+            .iter()
+            .filter(|p| !self.is_valid(p))
+            .cloned()
+            .collect();
         self.prefetch(&missing);
         missing.iter().all(|p| self.lookup(p).is_some())
     }
@@ -247,9 +292,16 @@ impl Store {
         if self.subst.is_empty() {
             return BTreeMap::new();
         }
-        let missing: Vec<StorePath> = paths.iter().filter(|p| !self.is_valid(p)).cloned().collect();
+        let missing: Vec<StorePath> = paths
+            .iter()
+            .filter(|p| !self.is_valid(p))
+            .cloned()
+            .collect();
         self.prefetch(&missing);
-        missing.into_iter().filter_map(|p| Some((p.clone(), self.lookup(&p)?.1))).collect()
+        missing
+            .into_iter()
+            .filter_map(|p| Some((p.clone(), self.lookup(&p)?.1)))
+            .collect()
     }
 
     /// The invalid paths of the closures of `paths` that substituting them
@@ -257,7 +309,11 @@ impl Store {
     /// be substituted.
     pub fn substitution_plan(&self, paths: &[StorePath]) -> Option<BTreeMap<StorePath, NarInfo>> {
         let mut plan = BTreeMap::new();
-        let mut frontier: Vec<StorePath> = paths.iter().filter(|p| !self.is_valid(p)).cloned().collect();
+        let mut frontier: Vec<StorePath> = paths
+            .iter()
+            .filter(|p| !self.is_valid(p))
+            .cloned()
+            .collect();
         while !frontier.is_empty() {
             let infos = self.substitutable_infos(&frontier);
             let mut next = Vec::new();
@@ -266,7 +322,12 @@ impl Store {
                     continue;
                 }
                 let ni = infos.get(&p)?.clone();
-                next.extend(ni.references.iter().filter(|r| **r != p && !self.is_valid(r) && !plan.contains_key(*r)).cloned());
+                next.extend(
+                    ni.references
+                        .iter()
+                        .filter(|r| **r != p && !self.is_valid(r) && !plan.contains_key(*r))
+                        .cloned(),
+                );
                 plan.insert(p, ni);
             }
             frontier = next;
@@ -278,7 +339,11 @@ impl Store {
     /// from the caches, with the paths they name. Realisations need a
     /// signature by a trusted key when `require-sigs` is set. Returns
     /// whether every output of `drv` is known afterwards.
-    pub fn substitute_realisations(&self, drv: &Derivation, logger: Option<&Arc<dyn BuildLogger>>) -> Result<bool> {
+    pub fn substitute_realisations(
+        &self,
+        drv: &Derivation,
+        logger: Option<&Arc<dyn BuildLogger>>,
+    ) -> Result<bool> {
         if self.subst.is_empty() {
             return Ok(false);
         }
@@ -287,7 +352,10 @@ impl Store {
             if o.path.is_some() || self.query_output_realisation(drv, name)?.is_some() {
                 continue;
             }
-            let id = DrvOutput { drv_hash: h.clone(), output: name.clone() };
+            let id = DrvOutput {
+                drv_hash: h.clone(),
+                output: name.clone(),
+            };
             let mut found = None;
             for &i in self.cache_order() {
                 let c = &self.subst.caches[i];
@@ -306,7 +374,10 @@ impl Store {
                 }
             }
             let Some(r) = found else { return Ok(false) };
-            if !self.substitute_paths_logged(std::slice::from_ref(&r.out_path), logger)?.is_empty() {
+            if !self
+                .substitute_paths_logged(std::slice::from_ref(&r.out_path), logger)?
+                .is_empty()
+            {
                 return Ok(false);
             }
             self.register_realisation(&r)?;
@@ -329,8 +400,16 @@ impl Store {
     }
 
     /// [`Store::substitute_paths`], reporting progress to `logger`.
-    pub fn substitute_paths_logged(&self, paths: &[StorePath], logger: Option<&Arc<dyn BuildLogger>>) -> Result<BTreeSet<StorePath>> {
-        let requested: Vec<StorePath> = paths.iter().filter(|p| !self.is_valid(p)).cloned().collect();
+    pub fn substitute_paths_logged(
+        &self,
+        paths: &[StorePath],
+        logger: Option<&Arc<dyn BuildLogger>>,
+    ) -> Result<BTreeSet<StorePath>> {
+        let requested: Vec<StorePath> = paths
+            .iter()
+            .filter(|p| !self.is_valid(p))
+            .cloned()
+            .collect();
         if requested.is_empty() || self.subst.is_empty() {
             return Ok(requested.into_iter().collect());
         }
@@ -368,7 +447,15 @@ impl Store {
         parallel(&items, self.subst.jobs, |(p, (i, ni))| {
             let cache = &self.subst.caches[*i];
             let (path, from) = (self.dir.print(p), cache.shown());
-            let _subst = logger.map(|_| Act::start(logger, act::SUBSTITUTE, "", &[path.as_str().into(), from.as_str().into()], 0));
+            let _subst = logger.map(|_| {
+                Act::start(
+                    logger,
+                    act::SUBSTITUTE,
+                    "",
+                    &[path.as_str().into(), from.as_str().into()],
+                    0,
+                )
+            });
             let copy = Act::start(
                 logger,
                 act::COPY_PATH,
@@ -392,7 +479,13 @@ impl Store {
         loop {
             let ready: Vec<StorePath> = pending
                 .iter()
-                .filter(|p| plan[*p].1.references.iter().all(|r| r == *p || self.is_valid(r)))
+                .filter(|p| {
+                    plan[*p]
+                        .1
+                        .references
+                        .iter()
+                        .all(|r| r == *p || self.is_valid(r))
+                })
                 .cloned()
                 .collect();
             if ready.is_empty() {
@@ -417,13 +510,20 @@ impl Store {
         for p in &pending {
             let _ = fsutil::remove_all(&self.real_path(p));
         }
-        Ok(requested.into_iter().filter(|p| !self.is_valid(p)).collect())
+        Ok(requested
+            .into_iter()
+            .filter(|p| !self.is_valid(p))
+            .collect())
     }
 
     fn fetch_one(&self, cache: &BinaryCache, ni: &NarInfo) -> Result<()> {
         self.add_temp_root(&ni.path)?;
         let real = self.real_path(&ni.path);
-        let tmp = real.with_file_name(format!(".tmp-subst-{}-{}", std::process::id(), ni.path.hash_part()));
+        let tmp = real.with_file_name(format!(
+            ".tmp-subst-{}-{}",
+            std::process::id(),
+            ni.path.hash_part()
+        ));
         fsutil::remove_all(&tmp)?;
         cache.fetch_nar(&self.dir, ni, &tmp)?;
         fsutil::remove_all(&real)?;
@@ -437,11 +537,22 @@ impl Store {
     }
 
     /// [`Store::ensure_path`], reporting progress to `logger`.
-    pub fn ensure_path_logged(&self, p: &StorePath, logger: Option<&Arc<dyn BuildLogger>>) -> Result<()> {
-        if self.is_valid(p) || self.substitute_paths_logged(std::slice::from_ref(p), logger)?.is_empty() {
+    pub fn ensure_path_logged(
+        &self,
+        p: &StorePath,
+        logger: Option<&Arc<dyn BuildLogger>>,
+    ) -> Result<()> {
+        if self.is_valid(p)
+            || self
+                .substitute_paths_logged(std::slice::from_ref(p), logger)?
+                .is_empty()
+        {
             Ok(())
         } else {
-            Err(format!("path '{}' does not exist and cannot be created", self.dir.print(p)))
+            Err(format!(
+                "path '{}' does not exist and cannot be created",
+                self.dir.print(p)
+            ))
         }
     }
 
@@ -450,8 +561,13 @@ impl Store {
         if let Some(db) = &self.nix {
             return Ok(db.query(p)?.map(|r| r.sigs).unwrap_or_default());
         }
-        let text = fs::read_to_string(self.info_file(p)).map_err(|e| format!("reading metadata of '{p}': {e}"))?;
-        Ok(text.lines().filter_map(|l| l.strip_prefix("Sig: ")).map(str::to_string).collect())
+        let text = fs::read_to_string(self.info_file(p))
+            .map_err(|e| format!("reading metadata of '{p}': {e}"))?;
+        Ok(text
+            .lines()
+            .filter_map(|l| l.strip_prefix("Sig: "))
+            .map(str::to_string)
+            .collect())
     }
 
     /// Records the signatures in `sigs` that `p` does not have yet.
@@ -492,7 +608,8 @@ impl Store {
         if let Some(db) = &self.nix {
             return Ok(db.query(p)?.is_some_and(|r| r.ultimate));
         }
-        let text = fs::read_to_string(self.info_file(p)).map_err(|e| format!("reading metadata of '{p}': {e}"))?;
+        let text = fs::read_to_string(self.info_file(p))
+            .map_err(|e| format!("reading metadata of '{p}': {e}"))?;
         Ok(!text.lines().any(|l| l == "Substituted: 1"))
     }
 
@@ -502,7 +619,9 @@ impl Store {
             return db.query(p).ok()?.map(|r| r.registration_time);
         }
         let m = fs::metadata(self.info_file(p)).ok()?.modified().ok()?;
-        m.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+        m.duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
     }
 
     /// Signs `p` with each of `keys`.
@@ -515,15 +634,28 @@ impl Store {
     pub fn sign_paths(&self, paths: &[StorePath], keys: &[SignerRef]) -> Result<usize> {
         let mut items = Vec::with_capacity(paths.len());
         for p in paths {
-            let info = self.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))?;
-            let fp = cranix_core::signing::fingerprint(&self.dir, p, &info.nar_hash, info.nar_size, &info.references)?;
+            let info = self
+                .query_info(p)?
+                .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))?;
+            let fp = cranix_core::signing::fingerprint(
+                &self.dir,
+                p,
+                &info.nar_hash,
+                info.nar_size,
+                &info.references,
+            )?;
             items.push(cranix_core::signing::PathToSign::new(fp));
         }
         let mut per_path: Vec<Vec<String>> = vec![Vec::new(); paths.len()];
         for k in keys {
             let sigs = k.sign_paths(&items)?;
             if sigs.len() != paths.len() {
-                return Err(format!("signer '{}' returned {} signatures for {} paths", k.key_name(), sigs.len(), paths.len()));
+                return Err(format!(
+                    "signer '{}' returned {} signatures for {} paths",
+                    k.key_name(),
+                    sigs.len(),
+                    paths.len()
+                ));
             }
             for (slot, s) in per_path.iter_mut().zip(sigs) {
                 slot.push(s);
@@ -546,7 +678,9 @@ mod tests {
         let _ = fsutil::remove_all(&root);
         let src = Store::open_chroot(&root.join("src")).unwrap();
         let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
-        let b = src.add_text("b", src.dir.print(&a).as_bytes(), &[a.clone()].into()).unwrap();
+        let b = src
+            .add_text("b", src.dir.print(&a).as_bytes(), &[a.clone()].into())
+            .unwrap();
         let key = SecretKey::from_seed("test-1", &[9; 32]);
         let cache_url = format!("file://{}/cache", root.display());
         let cache = BinaryCache::open(&cache_url).unwrap();
@@ -555,18 +689,39 @@ mod tests {
             let info = src.query_info(p).unwrap().unwrap();
             // Text paths are content-addressed; drop CA so the signature matters.
             let info = PathInfo { ca: None, ..info };
-            cache.add_path(&src.dir, &src.real_path(p), &info, &[], &[key.clone().signer()]).unwrap();
+            cache
+                .add_path(
+                    &src.dir,
+                    &src.real_path(p),
+                    &info,
+                    &[],
+                    &[key.clone().signer()],
+                )
+                .unwrap();
         }
 
         // Without the key nothing is trusted.
         let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
-        dst.set_substituters(Substituters::new(vec![BinaryCache::open(&cache_url).unwrap()], vec![], true, 4));
+        dst.set_substituters(Substituters::new(
+            vec![BinaryCache::open(&cache_url).unwrap()],
+            vec![],
+            true,
+            4,
+        ));
         assert!(!dst.substitutable(std::slice::from_ref(&b)));
 
         let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
-        dst.set_substituters(Substituters::new(vec![BinaryCache::open(&cache_url).unwrap()], vec![key.to_public()], true, 4));
+        dst.set_substituters(Substituters::new(
+            vec![BinaryCache::open(&cache_url).unwrap()],
+            vec![key.to_public()],
+            true,
+            4,
+        ));
         assert!(dst.substitutable(std::slice::from_ref(&b)));
-        assert!(dst.substitute_paths(std::slice::from_ref(&b)).unwrap().is_empty());
+        assert!(dst
+            .substitute_paths(std::slice::from_ref(&b))
+            .unwrap()
+            .is_empty());
         assert!(dst.is_valid(&a) && dst.is_valid(&b));
         assert!(dst.verify(&b).unwrap());
         assert_eq!(dst.query_sigs(&b).unwrap().len(), 1);
@@ -576,7 +731,8 @@ mod tests {
 
     #[test]
     fn trusted_caches_need_no_signatures() {
-        let root = std::env::temp_dir().join(format!("cranix-subst-trusted-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("cranix-subst-trusted-{}", std::process::id()));
         let _ = fsutil::remove_all(&root);
         let src = Store::open_chroot(&root.join("src")).unwrap();
         let a = src.add_text("a", b"unsigned", &BTreeSet::new()).unwrap();
@@ -584,14 +740,25 @@ mod tests {
         let cache = BinaryCache::open(&cache_url).unwrap();
         cache.init_for_writing(&src.dir).unwrap();
         // Unsigned, and without a content address to vouch for it.
-        let info = PathInfo { ca: None, ..src.query_info(&a).unwrap().unwrap() };
-        cache.add_path(&src.dir, &src.real_path(&a), &info, &[], &[]).unwrap();
+        let info = PathInfo {
+            ca: None,
+            ..src.query_info(&a).unwrap().unwrap()
+        };
+        cache
+            .add_path(&src.dir, &src.real_path(&a), &info, &[], &[])
+            .unwrap();
 
-        for (param, ok) in [("", false), ("?trusted=false", false), ("?trusted=true", true)] {
+        for (param, ok) in [
+            ("", false),
+            ("?trusted=false", false),
+            ("?trusted=true", true),
+        ] {
             let dir = root.join(format!("dst{}", param.len()));
             let mut dst = Store::open_chroot(&dir).unwrap();
             let mut settings = Settings::default();
-            settings.set("substituters", &format!("{cache_url}{param}")).unwrap();
+            settings
+                .set("substituters", &format!("{cache_url}{param}"))
+                .unwrap();
             settings.set("trusted-public-keys", "").unwrap();
             settings.set("require-sigs", "true").unwrap();
             dst.set_substituters(Substituters::from_settings(&settings).unwrap());

@@ -4,9 +4,9 @@
 //! signature by the keys of `secret-key-files` and the `signer`, made
 //! when a narinfo is first asked for.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use cranix_core::narinfo::NarInfo;
@@ -27,7 +27,9 @@ struct Signing {
 }
 
 pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
-    let Some((sub, rest)) = args.split_first() else { return Err(USAGE.into()) };
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(USAGE.into());
+    };
     if sub != "serve" {
         return Err(USAGE.into());
     }
@@ -39,7 +41,9 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--listen" => listen = it.next().ok_or("--listen requires an argument")?.clone(),
             "--sign" => sign = true,
-            f if f.starts_with('-') => return Err(format!("cache serve: unknown flag '{f}'\n{USAGE}")),
+            f if f.starts_with('-') => {
+                return Err(format!("cache serve: unknown flag '{f}'\n{USAGE}"))
+            }
             u if url.is_none() => url = Some(u.to_string()),
             _ => return Err(USAGE.into()),
         }
@@ -47,18 +51,29 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
     let url = url.ok_or(USAGE)?;
     let cache = Arc::new(open_cache(&url, settings)?);
     let signing = if sign {
-        let mut refs: Vec<&str> = settings.secret_key_files.iter().map(String::as_str).collect();
+        let mut refs: Vec<&str> = settings
+            .secret_key_files
+            .iter()
+            .map(String::as_str)
+            .collect();
         refs.extend(cache.param("secret-key"));
         let keys = read_signers(refs, settings)?;
         if keys.is_empty() {
             return Err("cache serve --sign: set secret-key-files or signer".into());
         }
-        Some(Arc::new(Signing { keys, dir: StoreDir::new(cache.info()?.store_dir), signed: Mutex::new(HashMap::new()) }))
+        Some(Arc::new(Signing {
+            keys,
+            dir: StoreDir::new(cache.info()?.store_dir),
+            signed: Mutex::new(HashMap::new()),
+        }))
     } else {
         None
     };
-    let listener = TcpListener::bind(&listen).map_err(|e| format!("listening on '{listen}': {e}"))?;
-    let addr = listener.local_addr().map_err(|e| format!("listening on '{listen}': {e}"))?;
+    let listener =
+        TcpListener::bind(&listen).map_err(|e| format!("listening on '{listen}': {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("listening on '{listen}': {e}"))?;
     println!("http://{addr}");
     let _ = std::io::stdout().flush();
     eprintln!("serving '{}' on http://{addr}", cache.shown());
@@ -86,8 +101,16 @@ fn content_type(rel: &str) -> &'static str {
     }
 }
 
-fn status_line(conn: &mut TcpStream, status: u16, reason: &str, extra: &str) -> std::io::Result<()> {
-    write!(conn, "HTTP/1.1 {status} {reason}\r\nConnection: close\r\n{extra}\r\n")
+fn status_line(
+    conn: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    extra: &str,
+) -> std::io::Result<()> {
+    write!(
+        conn,
+        "HTTP/1.1 {status} {reason}\r\nConnection: close\r\n{extra}\r\n"
+    )
 }
 
 /// `data`, a narinfo, with the signatures of `s` added.
@@ -103,11 +126,18 @@ fn sign_narinfo(s: &Signing, rel: &str, data: Vec<u8>) -> Result<Vec<u8>, String
     sigs.extend(cranix_core::signing::sign_path_all(&s.keys, &item)?);
     ni.sigs = sigs.into_iter().collect();
     let out = ni.to_text(&s.dir).into_bytes();
-    s.signed.lock().unwrap().insert(rel.to_string(), out.clone());
+    s.signed
+        .lock()
+        .unwrap()
+        .insert(rel.to_string(), out.clone());
     Ok(out)
 }
 
-fn handle(mut conn: TcpStream, cache: &BinaryCache, signing: Option<&Signing>) -> Result<(), String> {
+fn handle(
+    mut conn: TcpStream,
+    cache: &BinaryCache,
+    signing: Option<&Signing>,
+) -> Result<(), String> {
     let io = |e: std::io::Error| format!("serving a request: {e}");
     let mut rd = BufReader::new(conn.try_clone().map_err(io)?);
     let mut line = String::new();
@@ -120,9 +150,19 @@ fn handle(mut conn: TcpStream, cache: &BinaryCache, signing: Option<&Signing>) -
     }
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
-    let rel = target.split('?').next().unwrap_or("").trim_start_matches('/');
+    let rel = target
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
     if method != "GET" && method != "HEAD" {
-        return status_line(&mut conn, 405, "Method Not Allowed", "Content-Length: 0\r\nAllow: GET, HEAD\r\n").map_err(io);
+        return status_line(
+            &mut conn,
+            405,
+            "Method Not Allowed",
+            "Content-Length: 0\r\nAllow: GET, HEAD\r\n",
+        )
+        .map_err(io);
     }
     if validate_rel(rel).is_err() {
         return status_line(&mut conn, 400, "Bad Request", "Content-Length: 0\r\n").map_err(io);
@@ -135,7 +175,9 @@ fn handle(mut conn: TcpStream, cache: &BinaryCache, signing: Option<&Signing>) -
     if method == "HEAD" {
         return match cache.file_exists(rel) {
             Ok(true) => status_line(&mut conn, 200, "OK", &ct).map_err(io),
-            Ok(false) => status_line(&mut conn, 404, "Not Found", "Content-Length: 0\r\n").map_err(io),
+            Ok(false) => {
+                status_line(&mut conn, 404, "Not Found", "Content-Length: 0\r\n").map_err(io)
+            }
             Err(e) => fail(&mut conn, e),
         };
     }
@@ -159,7 +201,13 @@ fn handle(mut conn: TcpStream, cache: &BinaryCache, signing: Option<&Signing>) -
     };
     match got {
         Ok(Some(d)) => {
-            status_line(&mut conn, 200, "OK", &format!("{ct}Content-Length: {}\r\n", d.len())).map_err(io)?;
+            status_line(
+                &mut conn,
+                200,
+                "OK",
+                &format!("{ct}Content-Length: {}\r\n", d.len()),
+            )
+            .map_err(io)?;
             conn.write_all(&d).map_err(io)
         }
         Ok(None) => status_line(&mut conn, 404, "Not Found", "Content-Length: 0\r\n").map_err(io),
