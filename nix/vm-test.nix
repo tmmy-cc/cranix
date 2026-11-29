@@ -21,14 +21,15 @@ let
     }
   '';
 
-  # Inside the sandbox the builder is uid 1000; its user namespace's
-  # uid_map names the host uid that maps to, the build user's.
+  # Prints the builder's host uid: its uid in /proc/self/status (1000
+  # inside the sandbox) translated through its user namespace's uid_map,
+  # so it is right with and without the sandbox.
   whoami = pkgs.writeText "whoami.nix" ''
     derivation {
       name = "build-user-check";
       system = builtins.currentSystem;
       builder = "/bin/sh";
-      args = [ "-c" "read inside host count < /proc/self/uid_map; echo $host > $out" ];
+      args = [ "-c" "read inside host count < /proc/self/uid_map; while read key uid rest; do if [ $key = Uid: ]; then echo $((host + uid - inside)) > $out; fi; done < /proc/self/status" ];
     }
   '';
 in

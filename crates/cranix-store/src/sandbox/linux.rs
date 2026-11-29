@@ -446,6 +446,14 @@ fn write_map(path: &[u8], data: &[u8]) -> io::Result<()> {
 fn enter(plan: &Plan) -> io::Result<()> {
     // SAFETY: plain system calls on buffers owned by `plan`.
     unsafe {
+        // Dropping root for a build user makes the process non-dumpable,
+        // which leaves its /proc/self files to root, so the build user
+        // could not write the maps below.
+        check(
+            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
+            b"making the builder dumpable",
+            None,
+        )?;
         check(
             libc::unshare(plan.unshare_flags),
             b"creating namespaces",
