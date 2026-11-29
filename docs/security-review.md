@@ -1,0 +1,112 @@
+# Security review: builds and the daemon
+
+This review covers how cranix isolates builds and what its daemon lets
+clients do, compared with Nix 2.24 (`local-derivation-goal.cc`,
+`daemon.cc`). It lists what was checked, what was changed, and the
+remaining differences as a checklist.
+
+## Build users
+
+A cranix process running as root with `build-users-group` set (as
+NixOS and the installer configure it) runs every build as one member of
+that group, as Nix does:
+
+* A free member is taken with an exclusive `flock` on
+  `<state>/userpool/<uid>` (`/nix/var/nix/userpool` on a system store).
+  When every member is busy, the build waits for one. A group without
+  members, a missing group, and a member whose uid is the daemon's own are
+  errors.
+* Before and after each build, every process of that user is killed
+  (`kill(-1, SIGKILL)` from a child running as the user), so nothing a
+  previous build left behind can tamper with the next one.
+* The build directory (mode 0700) and, on Linux, the chroot belong to
+  the build user. The builder runs with the user's uid and the group's
+  gid. `std::process::Command` clears the supplementary groups when it
+  drops root, before `exec` and before the Linux sandbox's namespaces are
+  entered.
+* Outputs are given back to root before they are canonicalised (mode
+  0444/0555, mtime 1). As in Nix, an output containing a file owned
+  neither by the build user nor by root with read-only permissions
+  fails the build with `invalid ownership on file`. A builder can only
+  create such a file by hard-linking it in, and canonicalising it would
+  change the file it links to.
+* Without `build-users-group`, or when not running as root (single-user
+  stores, the tests), builds run as the calling user.
+* `auto-allocate-uids = true` fails the build with an error saying that
+  cranix does not support it. Use `build-users-group` instead.
+
+## Linux sandbox
+
+| Aspect | Nix 2.24 | cranix |
+|---|---|---|
+| Namespaces | user, mount, PID, IPC, UTS; network except for fixed-output and impure derivations | the same |
+| Identity inside | uid 1000, gid 100 (`nixbld`), mapped to the build user | the same |
+| Root | chroot of bind mounts next to the derivation, `pivot_root`, host root detached | the same; inputs are remounted read-only with the flags the kernel locks |
+| `/proc` | a new procfs of the PID namespace | the same |
+| `/dev` | `full`, `null`, `random`, `tty`, `urandom`, `zero`, `fd` links, tmpfs `/dev/shm` (`sandbox-dev-shm-size`), private devpts, `/dev/kvm` with the `kvm` feature | the same |
+| Network | loopback only; fixed-output builds share the host's and see `resolv.conf`, `services`, `hosts` | the same |
+| `/etc` | generated `passwd`, `group`, `hosts` | the same |
+| seccomp (`filter-syscalls`) | setuid/setgid `chmod` → `EPERM`, `setxattr` family → `ENOTSUP`, `no_new_privs` | the same, for the native ABI and the 32-bit ABI the kernel accepts (i386 on x86_64, ARM on aarch64); x32 system calls fail with `ENOSYS`; added in this review |
+| Host name | `localhost`, domain `(none)` | the same |
+| Builder death | `PR_SET_PDEATHSIG`; the PID namespace dies with its init | the same |
+| cgroups (`use-cgroups`, `uid-range`) | experimental | not supported |
+
+The seccomp filter also applies to unsandboxed Linux builds, as in Nix.
+
+## macOS sandbox
+
+The profile is generated from the same pieces as Nix's
+(`sandbox-defaults.sb`, `sandbox-network.sb`, `sandbox-minimal.sb`):
+everything is denied except the input closure, the outputs, the build
+directory and a fixed set of system services. `file-write-setugid` is
+denied. `__sandboxProfile` is accepted only with `sandbox = relaxed`,
+`__impureHostDeps` must lie under `allowed-impure-host-deps`, and
+fixed-output builds get the network profile. No gaps were found in the
+profile itself. Build users on macOS (`_nixbld*`) use the same code as on
+Linux.
+
+## Daemon privileges
+
+Clients are trusted when they match `trusted-users` (or connect as the
+daemon's own user). The settings, path import, build, signature and
+root checks have tests in `crates/cranix-daemon/tests/daemon.rs`:
+
+| Request from an untrusted client | Nix 2.24 | cranix |
+|---|---|---|
+| Settings other than `timeout`, `max-silent-time`, the build limits and empty `builders` (for example `sandbox`, `substituters`, `trusted-public-keys`, `require-sigs`, `build-users-group`) | ignored with a warning | ignored with Nix's warning (the warning is new) |
+| Adding an input-addressed path without a signature by a trusted key | refused | refused; a false content address is caught too |
+| Registering a realisation without a trusted signature | refused | refused |
+| `BuildDerivation` of an input-addressed derivation | refused | refused, whatever `sandbox` the client asked for |
+| `AddSignatures` | refused | refused; it was accepted and ignored before this review. Trusted clients' signatures are now stored |
+| Repairing paths | refused | refused |
+| Permanent GC roots outside the store | refused | refused |
+| Collecting garbage while ignoring liveness | refused for everyone | refused for everyone |
+
+cranix is stricter than Nix for trusted clients: the daemon's own
+`sandbox`, `substituters`, signature and build-user settings apply to
+everyone, and only the build limits and experimental features the
+builder uses come from a trusted client.
+
+## Remaining work
+
+- [ ] Run the NixOS VM test's build-user subtest in CI (it needs KVM) and on
+      a non-NixOS Linux system set up by the installer.
+- [ ] Check build users on a macOS multi-user install (`_nixbld*` users,
+      store owned by `root:nixbld` with mode 1775).
+- [ ] The builder drops to the build user before it creates its user
+      namespace, so hosts that restrict unprivileged user namespaces
+      (`kernel.unprivileged_userns_clone = 0`, Ubuntu's AppArmor
+      `restrict_unprivileged_userns`) fail sandboxed builds as a build user,
+      while the availability probe, running as root, succeeds. Nix creates
+      the namespace as root and maps it to the build user. Either do the
+      same, or probe as a build user.
+- [ ] Filter system calls on architectures other than x86_64 and aarch64
+      (and their 32-bit ABIs), which Nix covers through libseccomp.
+- [ ] Support `allow-new-privileges`; `no_new_privs` is tied to
+      `filter-syscalls`.
+- [ ] Support `auto-allocate-uids` and `uid-range`, and `use-cgroups`.
+- [ ] Support `trusted-substituters`, which Nix lets untrusted clients
+      choose from.
+- [ ] Fail unsandboxed builds when `/homeless-shelter` exists, as Nix does.
+- [ ] Make a failed build's directory kept with `keep-failed` readable to
+      its owner after the build user is released.
