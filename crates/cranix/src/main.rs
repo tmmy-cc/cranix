@@ -1194,10 +1194,11 @@ fn cmd_nar(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// The daemon that serves `store`, when this is the default store and a
-/// daemon listens on its socket.
+/// The daemon that serves `store`, when this is the system store (root's
+/// `nix-*` commands name it with `--store /nix`) and a daemon listens on
+/// its socket.
 fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri> {
-    if cli.store.is_some()
+    if cli.remote.is_some()
         || store.dir.as_str() != "/nix/store"
         || store.real_dir() != Path::new("/nix/store")
     {
