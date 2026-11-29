@@ -12,9 +12,9 @@ use std::path::PathBuf;
 
 use cranix_core::signing::{PublicKey, Signer, SignerRef};
 use cranix_core::{Derivation, DrvHash, Hash, StorePath};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::{fsutil, Result, Store};
+use crate::{Result, Store, fsutil};
 
 /// One output of a derivation, keyed by the derivation's static output
 /// hash: printed as `sha256:<base16>!<output>`.
@@ -274,10 +274,10 @@ impl Store {
                 continue;
             }
             for id in r.dependent_realisations.keys() {
-                if !seen.contains_key(id) {
-                    if let Some(d) = self.query_realisation(id)? {
-                        todo.push(d);
-                    }
+                if !seen.contains_key(id)
+                    && let Some(d) = self.query_realisation(id)?
+                {
+                    todo.push(d);
                 }
             }
         }

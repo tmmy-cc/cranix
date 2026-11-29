@@ -14,8 +14,8 @@ use std::sync::{Arc, OnceLock};
 
 use cranix_core::signing::{PathToSign, PublicKey, SecretKey, Signer, SignerRef};
 
-use crate::settings::Settings;
 use crate::Result;
+use crate::settings::Settings;
 
 /// Whether `r` is a PKCS#11 URI rather than a file name.
 pub fn is_pkcs11(r: &str) -> bool {

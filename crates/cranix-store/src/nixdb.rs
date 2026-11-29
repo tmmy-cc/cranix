@@ -12,17 +12,17 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cranix_core::hash::Hash;
 use cranix_core::{StoreDir, StorePath};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::realisation::{DrvOutput, Realisation};
-use crate::{flock, PathInfo, Result};
+use crate::{PathInfo, Result, flock};
 
 /// The `db/schema` version of Nix 2.24.
 const SCHEMA_VERSION: &str = "10";
@@ -840,8 +840,8 @@ impl Drop for GcSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gc_roots::GcAction;
     use crate::Store;
+    use crate::gc_roots::GcAction;
 
     /// Nix 2.24's `schema.sql`, as a fresh `nix-store --init` writes it.
     const SCHEMA: &str = "

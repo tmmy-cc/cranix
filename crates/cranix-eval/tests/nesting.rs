@@ -1,6 +1,6 @@
 //! The parser bounds nesting instead of overflowing its stack.
 
-use cranix_eval::parser::{Parser, MAX_NESTING};
+use cranix_eval::parser::{MAX_NESTING, Parser};
 
 /// Found by the `expr_parse` fuzz target: 10000 nested parentheses,
 /// lists, attribute sets, negations, lambdas, `let`s, `if`s and

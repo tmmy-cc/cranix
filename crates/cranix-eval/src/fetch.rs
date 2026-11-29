@@ -3,9 +3,9 @@
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
 use cranix_core::{FileIngestion, StorePath};
-use cranix_fetchers::{attrs as fattrs, input::Input, Attr};
+use cranix_fetchers::{Attr, attrs as fattrs, input::Input};
 
-use crate::eval::{err, CoerceOpts, Eval, R};
+use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
 fn lift<T>(r: cranix_fetchers::Result<T>) -> R<T> {
@@ -104,7 +104,7 @@ pub fn value_to_input_attrs(
                     "{what} argument '{}' is {} while a string, Boolean or integer is expected",
                     k.as_str(),
                     v.describe()
-                ))
+                ));
             }
         };
         out.insert(k.as_str().to_string(), x);
@@ -125,7 +125,9 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
                 (false, false) => return err("attribute 'type' is missing in call to 'fetchTree'"),
                 (true, false) => {
                     if !matches!(attrs.get("type"), Some(Attr::Str(_))) {
-                        return err("expected the `type` attribute passed to builtins.fetchTree to be a string");
+                        return err(
+                            "expected the `type` attribute passed to builtins.fetchTree to be a string",
+                        );
                     }
                 }
             }
@@ -227,21 +229,27 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
         url = Some(ev.force_plain_str(&arg)?);
     }
     let mut url = url.unwrap();
-    if who == "fetchTarball" {
-        if let Some(c) = url.strip_prefix("channel:") {
-            url = format!("https://nixos.org/channels/{c}/nixexprs.tar.xz");
-        }
+    if who == "fetchTarball"
+        && let Some(c) = url.strip_prefix("channel:")
+    {
+        url = format!("https://nixos.org/channels/{c}/nixexprs.tar.xz");
     }
     if name.is_empty() {
         name = base_name_of(&url).to_string();
     }
     if let Err(e) = cranix_core::store_path::validate_name(&name) {
         let hint = if name_passed {
-            format!("Please change the value for the 'name' attribute passed to '{who}', so that it can create a valid store path.")
+            format!(
+                "Please change the value for the 'name' attribute passed to '{who}', so that it can create a valid store path."
+            )
         } else if is_attrs {
-            format!("Please add a valid 'name' attribute to the argument for '{who}', so that it can create a valid store path.")
+            format!(
+                "Please add a valid 'name' attribute to the argument for '{who}', so that it can create a valid store path."
+            )
         } else {
-            format!("Please pass an attribute set with 'url' and 'name' attributes to '{who}',  so that it can create a valid store path.")
+            format!(
+                "Please pass an attribute set with 'url' and 'name' attributes to '{who}',  so that it can create a valid store path."
+            )
         };
         return err(format!(
             "invalid store path name when fetching URL '{url}': {e}. {hint}"

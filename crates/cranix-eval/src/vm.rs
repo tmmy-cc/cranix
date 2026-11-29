@@ -108,7 +108,7 @@ impl Code {
                 ops: Vec::new(),
                 regions: Vec::new(),
             };
-            b.gen(self.src);
+            b.r#gen(self.src);
             b.regions
                 .sort_by_key(|r| (r.end, std::cmp::Reverse(r.start)));
             leak(Chunk {
@@ -209,7 +209,7 @@ impl Builder {
     }
 
     /// Emits the ops that evaluate `e` strictly and push its value.
-    fn gen(&mut self, e: &'static Expr) {
+    fn r#gen(&mut self, e: &'static Expr) {
         match e {
             Expr::Const(v) => self.ops.push(Op::Const(v.clone())),
             Expr::Local { up, idx } => self.ops.push(Op::Local { up: *up, idx: *idx }),
@@ -220,7 +220,7 @@ impl Builder {
                 default,
                 pos,
             } => {
-                self.gen(e);
+                self.r#gen(e);
                 self.ops.push(Op::Select {
                     path: lower_keys(path),
                     hints: path.iter().map(|_| Cell::new(0)).collect(),
@@ -229,7 +229,7 @@ impl Builder {
                 });
             }
             Expr::HasAttr { e, path } => {
-                self.gen(e);
+                self.r#gen(e);
                 self.ops.push(Op::HasAttr(lower_keys(path)));
             }
             Expr::Attrs(def) => {
@@ -253,13 +253,13 @@ impl Builder {
             }
             Expr::Let { slots, body } => {
                 self.ops.push(Op::PushLet(lower_all(slots)));
-                self.gen(body);
+                self.r#gen(body);
                 self.ops.push(Op::PopEnv);
             }
             Expr::List(items) => self.ops.push(Op::List(lower_all(items))),
             Expr::Lambda(def) => self.ops.push(Op::Closure(lower_lambda(def))),
             Expr::App { f, args, pos } => {
-                self.gen(f);
+                self.r#gen(f);
                 for a in args.iter() {
                     self.ops.push(Op::Call {
                         arg: lower(a),
@@ -269,31 +269,31 @@ impl Builder {
             }
             Expr::With { attrs, body } => {
                 self.ops.push(Op::PushWith(lower(attrs)));
-                self.gen(body);
+                self.r#gen(body);
                 self.ops.push(Op::PopEnv);
             }
             Expr::If { c, t, e, pos } => {
                 let start = self.here();
-                self.gen(c);
+                self.r#gen(c);
                 self.region(start, RegionKind::Cond(*pos));
                 let branch = self.here();
                 self.ops.push(Op::Branch {
                     target: 0,
                     pos: *pos,
                 });
-                self.gen(t);
+                self.r#gen(t);
                 let jump = self.here();
                 self.ops.push(Op::Jump(0));
                 self.patch(branch);
-                self.gen(e);
+                self.r#gen(e);
                 self.patch(jump);
             }
             Expr::Assert { c, body, pos } => {
                 let start = self.here();
-                self.gen(c);
+                self.r#gen(c);
                 self.region(start, RegionKind::Assert(*pos));
                 self.ops.push(Op::Assert(*pos));
-                self.gen(body);
+                self.r#gen(body);
             }
             Expr::BinOp { op, l, r, pos } => {
                 let start = self.here();
@@ -304,7 +304,7 @@ impl Builder {
                             BinOp::Or => (true, true),
                             _ => (false, true),
                         };
-                        self.gen(l);
+                        self.r#gen(l);
                         self.ops.push(Op::BoolOperand {
                             right: false,
                             op: *op,
@@ -316,7 +316,7 @@ impl Builder {
                             result,
                             target: 0,
                         });
-                        self.gen(r);
+                        self.r#gen(r);
                         self.ops.push(Op::BoolOperand {
                             right: true,
                             op: *op,
@@ -325,34 +325,34 @@ impl Builder {
                         self.patch(sc);
                     }
                     _ => {
-                        self.gen(l);
-                        self.gen(r);
+                        self.r#gen(l);
+                        self.r#gen(r);
                         self.ops.push(Op::BinOp(*op));
                     }
                 }
                 self.region(start, RegionKind::Locate(*pos));
             }
             Expr::Not(e, pos) => {
-                self.gen(e);
+                self.r#gen(e);
                 self.ops.push(Op::Not(*pos));
             }
             Expr::Neg(e, pos) => {
-                self.gen(e);
+                self.r#gen(e);
                 self.ops.push(Op::Neg(*pos));
             }
             Expr::Concat { parts, path, pos } => {
                 if *path {
-                    self.gen(parts[0]);
+                    self.r#gen(parts[0]);
                     self.ops.push(Op::PathStart);
                     for p in &parts[1..] {
-                        self.gen(p);
+                        self.r#gen(p);
                         self.ops.push(Op::PathPart(*pos));
                     }
                     self.ops.push(Op::PathEnd);
                 } else {
                     self.ops.push(Op::StrStart);
                     for p in parts.iter() {
-                        self.gen(p);
+                        self.r#gen(p);
                         self.ops.push(Op::StrPart(*pos));
                     }
                     self.ops.push(Op::StrEnd);

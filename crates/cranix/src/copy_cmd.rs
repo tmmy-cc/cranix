@@ -7,14 +7,14 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-use cranix_core::nar;
 use cranix_core::StorePath;
+use cranix_core::nar;
+use cranix_store::Store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::select::{Filter, Reason, Selection, Selector};
-use cranix_store::substitute::{open_cache, trusted_keys, Substituters};
-use cranix_store::Store;
+use cranix_store::substitute::{Substituters, open_cache, trusted_keys};
 
-use crate::{open_local_store, parse_store_path, Cli};
+use crate::{Cli, open_local_store, parse_store_path};
 
 const USAGE: &str = "usage: cranix copy (--to URL | --to-nars DIR) [--dry-run] [--type TYPES] [--exclude-host GLOB]...
                    [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] PATH...

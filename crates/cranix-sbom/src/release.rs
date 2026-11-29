@@ -9,9 +9,9 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use cranix_core::{Derivation, StorePath};
-use cranix_store::binary_cache::BinaryCache;
 use cranix_store::Store;
-use serde_json::{json, Value};
+use cranix_store::binary_cache::BinaryCache;
+use serde_json::{Value, json};
 
 use crate::{License, Meta};
 

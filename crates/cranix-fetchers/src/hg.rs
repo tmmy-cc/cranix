@@ -10,10 +10,10 @@ use std::process::{Command, Stdio};
 use cranix_core::hash::Hash;
 use cranix_store::Store;
 
-use crate::attrs::{get_int, get_str, req_str, Attr, Attrs};
+use crate::attrs::{Attr, Attrs, get_int, get_str, req_str};
 use crate::input::{Input, Tree};
 use crate::url::parse_url;
-use crate::{cache, Result, TempDir};
+use crate::{Result, TempDir, cache};
 
 fn hg(args: &[&str]) -> Result<String> {
     let out = Command::new("hg")
@@ -136,17 +136,16 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
         ("ref".to_string(), Attr::Str(r#ref.clone())),
     ]
     .into();
-    if input.get_rev()?.is_none() {
-        if let Some(v) = cache::lookup_fresh(store, "hgRefToRev", &ref_key) {
-            if let Some(rev) = get_str(&v, "rev")? {
-                input.set("rev", crate::input::parse_rev(&rev)?);
-            }
-        }
+    if input.get_rev()?.is_none()
+        && let Some(v) = cache::lookup_fresh(store, "hgRefToRev", &ref_key)
+        && let Some(rev) = get_str(&v, "rev")?
+    {
+        input.set("rev", crate::input::parse_rev(&rev)?);
     }
-    if let Some(rev) = input.get_rev()? {
-        if let Some((info, sp, _)) = cache::lookup_path(store, "hgRev", &rev_key(&rev)) {
-            return result(input, &info, Tree::Store(sp));
-        }
+    if let Some(rev) = input.get_rev()?
+        && let Some((info, sp, _)) = cache::lookup_path(store, "hgRev", &rev_key(&rev))
+    {
+        return result(input, &info, Tree::Store(sp));
     }
     let dir = cache_dir(store, &url);
     let d = dir.to_string_lossy().into_owned();

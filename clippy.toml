@@ -7,4 +7,4 @@ ignore-interior-mutability = ["cranix_eval::value::Sym"]
 too-many-arguments-threshold = 8
 
 # The oldest Rust cranix builds with (Cargo.toml rust-version).
-msrv = "1.83"
+msrv = "1.95"

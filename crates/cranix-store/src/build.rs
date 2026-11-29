@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use cranix_core::derivation::{hash_placeholder, rewrite_strings};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{nar, Derivation, FileIngestion, StorePath};
+use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::nar_import::PathLock;
 use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::upload::Uploads;
-use crate::{canonicalise, fsutil, refs, PathInfo, Result, Store};
+use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
 #[derive(Clone, Debug)]
 pub struct BuildOptions {
@@ -263,7 +263,9 @@ impl BuildOptions {
             "sandbox-fallback" => self.sandbox_fallback = parse_bool(name, value)?,
             "sandbox-build-dir" => {
                 if !value.starts_with('/') || value == "/" {
-                    return Err(format!("option 'sandbox-build-dir' must be an absolute path below '/', not '{value}'"));
+                    return Err(format!(
+                        "option 'sandbox-build-dir' must be an absolute path below '/', not '{value}'"
+                    ));
                 }
                 self.sandbox_build_dir = value.trim_end_matches('/').to_string();
             }
@@ -378,7 +380,7 @@ impl Store {
         drvs: &[StorePath],
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
-        use crate::activity::{act, Act};
+        use crate::activity::{Act, act};
         let _realise = Act::start(opts.logger.as_ref(), act::REALISE, "", &[], 0);
         let builds = Act::start(opts.logger.as_ref(), act::BUILDS, "", &[], 0);
         let _copies = Act::start(opts.logger.as_ref(), act::COPY_PATHS, "", &[], 0);
@@ -602,58 +604,60 @@ impl Store {
 
         std::thread::scope(|scope| {
             for _ in 0..opts.jobs.max(1).min(total) {
-                scope.spawn(|| loop {
-                    let next = {
-                        let mut g = state.lock().unwrap();
-                        loop {
-                            if !g.failures.is_empty() {
-                                break None;
+                scope.spawn(|| {
+                    loop {
+                        let next = {
+                            let mut g = state.lock().unwrap();
+                            loop {
+                                if !g.failures.is_empty() {
+                                    break None;
+                                }
+                                if let Some(p) = g.ready.pop_front() {
+                                    g.running += 1;
+                                    break Some(p);
+                                }
+                                if g.running == 0 {
+                                    break None;
+                                }
+                                g = cv.wait(g).unwrap();
                             }
-                            if let Some(p) = g.ready.pop_front() {
-                                g.running += 1;
-                                break Some(p);
-                            }
-                            if g.running == 0 {
-                                break None;
-                            }
-                            g = cv.wait(g).unwrap();
+                        };
+                        let Some(p) = next else {
+                            cv.notify_all();
+                            return;
+                        };
+                        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        report(0, 1, 0);
+                        let r = self.build_one(
+                            &p,
+                            &drvs[&p],
+                            drvs,
+                            opts,
+                            &format!(" ({n}/{total})"),
+                            built,
+                            up,
+                        );
+                        match &r {
+                            Ok(()) => report(1, -1, 0),
+                            Err(_) => report(0, -1, 1),
                         }
-                    };
-                    let Some(p) = next else {
-                        cv.notify_all();
-                        return;
-                    };
-                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    report(0, 1, 0);
-                    let r = self.build_one(
-                        &p,
-                        &drvs[&p],
-                        drvs,
-                        opts,
-                        &format!(" ({n}/{total})"),
-                        built,
-                        up,
-                    );
-                    match &r {
-                        Ok(()) => report(1, -1, 0),
-                        Err(_) => report(0, -1, 1),
-                    }
-                    let mut g = state.lock().unwrap();
-                    g.running -= 1;
-                    match r {
-                        Ok(()) => {
-                            for dep in g.dependents.remove(&p).unwrap_or_default() {
-                                let c = g.waiting.get_mut(&dep).unwrap();
-                                *c -= 1;
-                                if *c == 0 {
-                                    g.waiting.remove(&dep);
-                                    g.ready.push_back(dep);
+                        let mut g = state.lock().unwrap();
+                        g.running -= 1;
+                        match r {
+                            Ok(()) => {
+                                for dep in g.dependents.remove(&p).unwrap_or_default() {
+                                    let c = g.waiting.get_mut(&dep).unwrap();
+                                    *c -= 1;
+                                    if *c == 0 {
+                                        g.waiting.remove(&dep);
+                                        g.ready.push_back(dep);
+                                    }
                                 }
                             }
+                            Err(e) => g.failures.push(e),
                         }
-                        Err(e) => g.failures.push(e),
+                        cv.notify_all();
                     }
-                    cv.notify_all();
                 });
             }
         });
@@ -1285,7 +1289,9 @@ fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
         None
     };
     match missing {
-        Some(f) => Err(format!("experimental Nix feature '{f}' is disabled; add '--extra-experimental-features {f}' to enable it")),
+        Some(f) => Err(format!(
+            "experimental Nix feature '{f}' is disabled; add '--extra-experimental-features {f}' to enable it"
+        )),
         None => Ok(()),
     }
 }

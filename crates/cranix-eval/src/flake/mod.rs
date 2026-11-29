@@ -10,10 +10,10 @@ use std::rc::Rc;
 use cranix_core::StorePath;
 use cranix_fetchers::Attr;
 
-use crate::eval::{err, Eval, EvalError, R};
+use crate::eval::{Eval, EvalError, R, err};
 use crate::value::*;
 pub use flakeref::FlakeRef;
-use lockfile::{print_input_path, Edge, InputPath, LockFile, Locked, Node};
+use lockfile::{Edge, InputPath, LockFile, Locked, Node, print_input_path};
 
 /// `call-flake.nix` from Nix 2.24: turns a lock file plus the trees
 /// fetched while locking into the flake's outputs.
@@ -172,7 +172,7 @@ fn parse_input(
                             return err(format!(
                                 "flake input attribute '{n}' is {} while a string, Boolean, or integer is expected",
                                 v.describe()
-                            ))
+                            ));
                         }
                     };
                     attrs.insert(n.to_string(), x);
@@ -242,7 +242,7 @@ fn read_flake(
             return err(format!(
                 "file '{file}' must be an attribute set, but it is {}",
                 v.describe()
-            ))
+            ));
         }
     };
     let mut flake = Flake {
@@ -305,7 +305,7 @@ fn read_flake(
                         "flake configuration setting '{}' is {}",
                         k.as_str(),
                         v.describe()
-                    ))
+                    ));
                 }
             };
             flake.config.insert(k.as_str().into(), cv);
@@ -493,12 +493,11 @@ impl Locker<'_> {
         let iref = input.r#ref.clone().unwrap();
         self.updates_used.insert(path.clone());
         let mut old_lock: Option<Rc<Node>> = None;
-        if let Some(on) = &old_node {
-            if !self.flags.input_updates.contains(path) {
-                if let Some(Edge::Node(n)) = on.inputs.borrow().get(id) {
-                    old_lock = Some(n.clone());
-                }
-            }
+        if let Some(on) = &old_node
+            && !self.flags.input_updates.contains(path)
+            && let Some(Edge::Node(n)) = on.inputs.borrow().get(id)
+        {
+            old_lock = Some(n.clone());
         }
         if let Some(ol) = old_lock
             .as_ref()
@@ -589,14 +588,14 @@ impl Locker<'_> {
         };
         if input.is_flake {
             let mut local_path = parent_path.to_string();
-            if iref.input.ty() == "path" {
-                if let Some(p) = iref.input.get_source_path() {
-                    local_path = if p.starts_with('/') {
-                        p
-                    } else {
-                        cranix_fetchers::input::canon(&format!("{parent_path}/{p}"))
-                    };
-                }
+            if iref.input.ty() == "path"
+                && let Some(p) = iref.input.get_source_path()
+            {
+                local_path = if p.starts_with('/') {
+                    p
+                } else {
+                    cranix_fetchers::input::canon(&format!("{parent_path}/{p}"))
+                };
             }
             let f = get_flake_inner(self.ev, &iref, self.use_registries, &mut self.cache, path)?;
             let child = Node::locked(Locked {
@@ -725,8 +724,7 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                     if let Some(u) = new.is_unlocked() {
                         cranix_fetchers::warn(format!(
                             "will not write lock file of flake '{}' because it has an unlocked input ('{}')",
-                            top,
-                            u
+                            top, u
                         ));
                     } else {
                         if !flags.update_lock_file {

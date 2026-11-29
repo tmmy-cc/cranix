@@ -6,9 +6,9 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use cranix_core::StorePath;
 use cranix_core::base32;
 use cranix_core::store_path::HASH_PART_LEN;
-use cranix_core::StorePath;
 
 pub struct Scanner<'a> {
     candidates: HashMap<&'a [u8], &'a StorePath>,

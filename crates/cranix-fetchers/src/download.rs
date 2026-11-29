@@ -11,7 +11,7 @@ use cranix_core::{FileIngestion, StorePath};
 use cranix_store::Store;
 
 use crate::attrs::{self, Attr, Attrs};
-use crate::{cache, Result};
+use crate::{Result, cache};
 
 pub type Headers = Vec<(String, String)>;
 
@@ -88,12 +88,11 @@ pub fn download(
             "link" | "x-amz-meta-link" => {
                 for part in v.split(',') {
                     let part = part.trim();
-                    if let Some(rest) = part.strip_prefix('<') {
-                        if let Some((u, params)) = rest.split_once('>') {
-                            if params.eq_ignore_ascii_case("; rel=\"immutable\"") {
-                                immutable_url = Some(u.to_string());
-                            }
-                        }
+                    if let Some(rest) = part.strip_prefix('<')
+                        && let Some((u, params)) = rest.split_once('>')
+                        && params.eq_ignore_ascii_case("; rel=\"immutable\"")
+                    {
+                        immutable_url = Some(u.to_string());
                     }
                 }
             }
@@ -140,10 +139,10 @@ pub fn download_file(
             immutable_url: attrs::get_str(v, "immutableUrl")?,
         })
     };
-    if let Some(c) = &cached {
-        if !c.2 {
-            return use_cached(c);
-        }
+    if let Some(c) = &cached
+        && !c.2
+    {
+        return use_cached(c);
     }
     let tmp = crate::TempDir::new_in(&store.state_dir().join("tmp"), "download")?;
     let dest = tmp.path().join("file");

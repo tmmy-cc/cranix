@@ -11,7 +11,7 @@ use cranix_core::StorePath;
 
 use crate::build::{Activity, BuildLog, BuildOptions};
 use crate::nar_import::PathLock;
-use crate::{canonicalise, fsutil, Result, Store};
+use crate::{Result, Store, canonicalise, fsutil};
 
 /// An output whose rebuild differs from the registered one.
 #[derive(Debug, Clone, PartialEq, Eq)]

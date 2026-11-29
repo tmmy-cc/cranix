@@ -131,17 +131,17 @@ impl Hash {
             }
             return Hash::parse_bare(rest, a2);
         }
-        if let Some((a, rest)) = s.split_once('-') {
-            if let Some(a2) = HashAlgo::parse(a) {
-                if algo.is_some_and(|x| x != a2) {
-                    return Err(format!("hash '{s}' should have type '{}'", algo.unwrap()));
-                }
-                let bytes = base64_decode(rest).ok_or_else(|| format!("invalid SRI hash '{s}'"))?;
-                if bytes.len() != a2.size() {
-                    return Err(format!("invalid SRI hash '{s}': wrong length"));
-                }
-                return Ok(Hash::from_bytes(a2, &bytes));
+        if let Some((a, rest)) = s.split_once('-')
+            && let Some(a2) = HashAlgo::parse(a)
+        {
+            if algo.is_some_and(|x| x != a2) {
+                return Err(format!("hash '{s}' should have type '{}'", algo.unwrap()));
             }
+            let bytes = base64_decode(rest).ok_or_else(|| format!("invalid SRI hash '{s}'"))?;
+            if bytes.len() != a2.size() {
+                return Err(format!("invalid SRI hash '{s}': wrong length"));
+            }
+            return Ok(Hash::from_bytes(a2, &bytes));
         }
         match algo {
             Some(a) => Hash::parse_bare(s, a),
@@ -273,7 +273,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
         }
     }
     let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return None;
     }
     b.chunks(2)

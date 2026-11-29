@@ -3,8 +3,8 @@
 //! runs and ends with a stop. Builds, substitutions and uploads report
 //! through them, so that front ends see the same stream Nix writes.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::build::BuildLogger;
 

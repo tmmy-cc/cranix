@@ -5,15 +5,15 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use cranix_core::hash::{Encoding, Hash, HashAlgo};
 use cranix_core::FileIngestion;
+use cranix_core::hash::{Encoding, Hash, HashAlgo};
 
-use crate::eval::{err, err_kind, CoerceOpts, ErrKind, Eval, Options, R};
+use crate::eval::{CoerceOpts, ErrKind, Eval, Options, R, err, err_kind};
 use crate::parser::canon_path;
 use crate::value::*;
 
 macro_rules! prim {
-    ($name:literal, $arity:literal, $f:expr) => {
+    ($name:literal, $arity:literal, $f:expr_2021) => {
         PrimOp {
             name: $name,
             arity: $arity,
@@ -82,7 +82,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             CtxElem::Built { drv, output } => {
                 return err(format!(
                     "`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '{output}' of '{drv}'"
-                ))
+                ));
             }
         };
         Ok(Value::str_ctx(s.s.clone(), [deep].into_iter().collect()))
@@ -111,15 +111,15 @@ pub static PRIMOPS: &[PrimOp] = &[
         for (k, v) in ev.force_attrs(&a[1])?.iter() {
             let path = k.as_str().to_string();
             let info = ev.force_attrs(v)?;
-            if let Some(p) = info.get_str("path") {
-                if ev.force_bool(p)? {
-                    ctx.insert(CtxElem::Opaque(path.clone()));
-                }
+            if let Some(p) = info.get_str("path")
+                && ev.force_bool(p)?
+            {
+                ctx.insert(CtxElem::Opaque(path.clone()));
             }
-            if let Some(p) = info.get_str("allOutputs") {
-                if ev.force_bool(p)? {
-                    ctx.insert(CtxElem::DrvDeep(path.clone()));
-                }
+            if let Some(p) = info.get_str("allOutputs")
+                && ev.force_bool(p)?
+            {
+                ctx.insert(CtxElem::DrvDeep(path.clone()));
             }
             if let Some(o) = info.get_str("outputs") {
                 for o in ev.force_list(o)?.iter() {
@@ -863,7 +863,11 @@ pub static PRIMOPS: &[PrimOp] = &[
                 CtxElem::Opaque(p) => {
                     refs.insert(ev.store.dir.parse(p).or_else(err)?);
                 }
-                _ => return err(format!("in 'toFile': the file named '{name}' must not contain a reference to a derivation")),
+                _ => {
+                    return err(format!(
+                        "in 'toFile': the file named '{name}' must not contain a reference to a derivation"
+                    ));
+                }
             }
         }
         let p = ev
@@ -1211,11 +1215,11 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
 }
 
 fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
-    if let Some(core) = name.strip_prefix("nix/") {
-        if let Some(src) = corepkg(core) {
-            let _ = src;
-            return Ok(Value::Path(format!("/__corepkgs__/{core}").into()));
-        }
+    if let Some(core) = name.strip_prefix("nix/")
+        && let Some(src) = corepkg(core)
+    {
+        let _ = src;
+        return Ok(Value::Path(format!("/__corepkgs__/{core}").into()));
     }
     for e in ev.force_list(path)?.iter() {
         let e = ev.force_attrs(e)?;

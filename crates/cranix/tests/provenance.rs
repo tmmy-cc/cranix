@@ -131,10 +131,12 @@ fn statements_describe_each_output() {
         );
         let def = &st["predicate"]["buildDefinition"];
         assert_eq!(def["externalParameters"]["output"], out);
-        assert!(def["externalParameters"]["derivation"]
-            .as_str()
-            .unwrap()
-            .ends_with("-demo-1.0.drv"));
+        assert!(
+            def["externalParameters"]["derivation"]
+                .as_str()
+                .unwrap()
+                .ends_with("-demo-1.0.drv")
+        );
         let roles: Vec<&str> = def["resolvedDependencies"]
             .as_array()
             .unwrap()

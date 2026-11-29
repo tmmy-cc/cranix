@@ -294,10 +294,10 @@ impl Attrs {
             Repr::Flat(v) => v,
             Repr::Layered { top, .. } => top,
         };
-        if let Some((s, x)) = v.get(hint.get() as usize) {
-            if s == k {
-                return Some(x);
-            }
+        if let Some((s, x)) = v.get(hint.get() as usize)
+            && s == k
+        {
+            return Some(x);
         }
         let i = if v.len() <= 24 {
             v.iter().position(|(s, _)| s == k)

@@ -6,7 +6,9 @@ use cranix_core::{Derivation, StoreDir};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(text) = std::str::from_utf8(data) else { return };
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
     let sd = StoreDir::default();
     if let Ok(d) = Derivation::parse(&sd, "fuzz", text) {
         let printed = d.to_aterm(&sd);

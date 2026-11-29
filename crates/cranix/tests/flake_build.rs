@@ -25,7 +25,9 @@ impl Scratch {
                 "linux"
             }
         );
-        let script = format!("/bin/mkdir -p $out/bin; printf '#!/bin/sh\\necho hello from {name}\\n' > $out/bin/hello; /bin/chmod +x $out/bin/hello");
+        let script = format!(
+            "/bin/mkdir -p $out/bin; printf '#!/bin/sh\\necho hello from {name}\\n' > $out/bin/hello; /bin/chmod +x $out/bin/hello"
+        );
         fs::write(
             p.join("flake/flake.nix"),
             format!(

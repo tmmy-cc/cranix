@@ -16,11 +16,7 @@ const fn reverse_table() -> [u8; 256] {
 static REVERSE: [u8; 256] = reverse_table();
 
 pub fn encoded_len(n: usize) -> usize {
-    if n == 0 {
-        0
-    } else {
-        (n * 8 - 1) / 5 + 1
-    }
+    if n == 0 { 0 } else { (n * 8 - 1) / 5 + 1 }
 }
 
 pub fn is_valid_char(c: u8) -> bool {

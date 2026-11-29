@@ -29,10 +29,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::signing::{PublicKey, SignerRef};
-use cranix_core::wire::{bad, ReadExt, WriteExt};
+use cranix_core::wire::{ReadExt, WriteExt, bad};
 use cranix_core::{StoreDir, StorePath};
 use cranix_sbom::dsse;
-use cranix_store::binary_cache::{read_signers, BinaryCache, Compression};
+use cranix_store::binary_cache::{BinaryCache, Compression, read_signers};
 use cranix_store::refs::Scanner;
 use cranix_store::settings::Settings;
 use cranix_store::signer::remote::{
@@ -596,10 +596,10 @@ fn recent_signatures(log: &Path) -> VecDeque<u64> {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        if v["decision"] == "signed" {
-            if let Some(s) = v["time"].as_u64().filter(|&s| s + 60 > t) {
-                out.push_back(s);
-            }
+        if v["decision"] == "signed"
+            && let Some(s) = v["time"].as_u64().filter(|&s| s + 60 > t)
+        {
+            out.push_back(s);
         }
     }
     out

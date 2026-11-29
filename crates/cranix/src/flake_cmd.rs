@@ -8,10 +8,10 @@ use std::rc::Rc;
 
 use cranix_core::StorePath;
 use cranix_eval::eval::err;
-use cranix_eval::flake::lockfile::{parse_input_path, print_input_path, Edge, Node};
-use cranix_eval::flake::{self, flakeref, FlakeRef, LockFlags, LockedFlake};
+use cranix_eval::flake::lockfile::{Edge, Node, parse_input_path, print_input_path};
+use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
-use cranix_eval::{print, Eval, Options, Value, R};
+use cranix_eval::{Eval, Options, R, Value, print};
 use cranix_fetchers::Attr;
 
 use crate::Cli;
@@ -612,12 +612,11 @@ impl Show<'_> {
         if self.json {
             let a = self.attrs(v, path)?;
             let mut desc = None;
-            if let Some(m) = a.get_str("meta") {
-                if let Value::Attrs(m) = self.ev.force(m)? {
-                    if let Some(d) = m.get_str("description") {
-                        desc = Some(self.ev.force_plain_str(d)?);
-                    }
-                }
+            if let Some(m) = a.get_str("meta")
+                && let Value::Attrs(m) = self.ev.force(m)?
+                && let Some(d) = m.get_str("description")
+            {
+                desc = Some(self.ev.force_plain_str(d)?);
             }
             j.insert("type".into(), "derivation".into());
             j.insert("name".into(), name.into());
@@ -691,10 +690,10 @@ impl Show<'_> {
     ) -> R<serde_json::Value> {
         let mut j = serde_json::Map::new();
         let r = self.visit_inner(v, path, header, next, &mut j);
-        if let Err(e) = r {
-            if path.first().is_none_or(|p| p != "legacyPackages") {
-                return Err(e);
-            }
+        if let Err(e) = r
+            && path.first().is_none_or(|p| p != "legacyPackages")
+        {
+            return Err(e);
         }
         Ok(serde_json::Value::Object(j))
     }
@@ -894,10 +893,18 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
                 let path = parse_attr_path("config.system.build.toplevel");
                 let top = match select(ev, cv, &path)? {
                     Some(t) => ev.force(&t)?,
-                    None => return err(format!("attribute 'config' missing in NixOS configuration 'nixosConfigurations.{}'", cn.as_str())),
+                    None => {
+                        return err(format!(
+                            "attribute 'config' missing in NixOS configuration 'nixosConfigurations.{}'",
+                            cn.as_str()
+                        ));
+                    }
                 };
                 if !matches!(&top, Value::Attrs(a) if ev.is_derivation(a)?) {
-                    return err(format!("attribute 'config.system.build.toplevel' is not a derivation in NixOS configuration 'nixosConfigurations.{}'", cn.as_str()));
+                    return err(format!(
+                        "attribute 'config.system.build.toplevel' is not a derivation in NixOS configuration 'nixosConfigurations.{}'",
+                        cn.as_str()
+                    ));
                 }
             }
         } else if matches!(
@@ -1154,7 +1161,7 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                 }
             }
             "" => {
-                return err("usage: cranix flake metadata|show|lock|update|check|init|new [FLAKE]")
+                return err("usage: cranix flake metadata|show|lock|update|check|init|new [FLAKE]");
             }
             s => return err(format!("unknown flake subcommand '{s}'")),
         }
@@ -1189,10 +1196,10 @@ pub fn cmd_eval(
             &format!("eval-{mode}"),
             &inst.frag,
         );
-        if let Some(serde_json::Value::String(s)) = cache.as_ref().and_then(|c| c.get()) {
-            if crate::eval_cache::drvs_valid(&ev, &s) {
-                return Ok(s);
-            }
+        if let Some(serde_json::Value::String(s)) = cache.as_ref().and_then(|c| c.get())
+            && crate::eval_cache::drvs_valid(&ev, &s)
+        {
+            return Ok(s);
         }
         let s = eval_value(&ev, cli, &inst, json, raw)?;
         if let Some(c) = &cache {
@@ -1229,12 +1236,11 @@ fn eval_value(ev: &Eval, cli: &Cli, inst: &Installable, json: bool, raw: bool) -
 
 fn main_program(ev: &Eval, v: &Value) -> R<String> {
     let a = ev.force_attrs(v)?;
-    if let Some(m) = a.get_str("meta") {
-        if let Value::Attrs(m) = ev.force(m)? {
-            if let Some(p) = m.get_str("mainProgram") {
-                return ev.force_plain_str(p);
-            }
-        }
+    if let Some(m) = a.get_str("meta")
+        && let Value::Attrs(m) = ev.force(m)?
+        && let Some(p) = m.get_str("mainProgram")
+    {
+        return ev.force_plain_str(p);
     }
     if let Some(p) = a.get_str("pname") {
         return ev.force_plain_str(p);
@@ -1452,7 +1458,9 @@ fn develop(
                 .join(" ")
         )),
         None => {
-            rc = format!("[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n{rc}\nshopt -s expand_aliases\n");
+            rc = format!(
+                "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n{rc}\nshopt -s expand_aliases\n"
+            );
             // The flake's `nixConfig` overrides the configuration.
             let setting = |k: &str, dflt: &str| match inst.locked.flake.config.get(k) {
                 Some(flake::ConfigValue::Str(v)) => v.clone(),

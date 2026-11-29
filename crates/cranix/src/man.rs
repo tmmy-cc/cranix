@@ -11,110 +11,239 @@ use std::path::Path;
 
 use cranix_store::settings::{Kind, Settings};
 
-use crate::completion::{Arg, Cmd, Opt, COMMANDS, FLAKE_OPTS, GLOBAL_OPTS};
+use crate::completion::{Arg, COMMANDS, Cmd, FLAKE_OPTS, GLOBAL_OPTS, Opt};
 
 /// One line on what each command does, by command path.
 const ABOUT: &[(&str, &str)] = &[
-    ("eval", "evaluate an expression, a file or a flake installable and print the value"),
-    ("instantiate", "write the derivations of an expression to the store and print their paths"),
-    ("build", "build the derivations of an expression or a flake installable"),
+    (
+        "eval",
+        "evaluate an expression, a file or a flake installable and print the value",
+    ),
+    (
+        "instantiate",
+        "write the derivations of an expression to the store and print their paths",
+    ),
+    (
+        "build",
+        "build the derivations of an expression or a flake installable",
+    ),
     ("run", "build and run a flake app or package"),
     ("shell", "start a shell with the given packages on PATH"),
-    ("develop", "start a shell with the build environment of a derivation"),
-    ("print-dev-env", "print the build environment of a derivation as shell code, as direnv's use flake reads it"),
+    (
+        "develop",
+        "start a shell with the build environment of a derivation",
+    ),
+    (
+        "print-dev-env",
+        "print the build environment of a derivation as shell code, as direnv's use flake reads it",
+    ),
     ("flake", "inspect, lock and create flakes"),
     ("flake metadata", "print the metadata of a flake"),
-    ("flake info", "print the metadata of a flake (an alias of flake metadata)"),
-    ("flake archive", "print the store path of a flake's source as JSON (flake archive --json)"),
+    (
+        "flake info",
+        "print the metadata of a flake (an alias of flake metadata)",
+    ),
+    (
+        "flake archive",
+        "print the store path of a flake's source as JSON (flake archive --json)",
+    ),
     ("flake show", "print the outputs of a flake"),
     ("flake lock", "create or complete the lock file of a flake"),
     ("flake update", "update the inputs of a flake's lock file"),
     ("flake check", "evaluate and build the checks of a flake"),
-    ("flake init", "create a flake in the current directory from a template"),
-    ("flake new", "create a flake in a new directory from a template"),
+    (
+        "flake init",
+        "create a flake in the current directory from a template",
+    ),
+    (
+        "flake new",
+        "create a flake in a new directory from a template",
+    ),
     ("show-derivation", "print a derivation as JSON"),
-    ("show-config", "print the settings in effect (config show, as Nix before 2.20 spells it)"),
-    ("realisation", "work with the realisations of content-addressed outputs"),
-    ("realisation info", "print the realisations of derivation outputs"),
+    (
+        "show-config",
+        "print the settings in effect (config show, as Nix before 2.20 spells it)",
+    ),
+    (
+        "realisation",
+        "work with the realisations of content-addressed outputs",
+    ),
+    (
+        "realisation info",
+        "print the realisations of derivation outputs",
+    ),
     ("hash", "compute and convert hashes"),
-    ("hash path", "print the hash of the NAR serialisation of a path"),
+    (
+        "hash path",
+        "print the hash of the NAR serialisation of a path",
+    ),
     ("hash file", "print the hash of a file's contents"),
     ("hash convert", "convert a hash to another encoding"),
     ("nar", "write and unpack NAR archives"),
-    ("nar dump", "write the NAR serialisation of a path to standard output"),
+    (
+        "nar dump",
+        "write the NAR serialisation of a path to standard output",
+    ),
     ("nar restore", "unpack a NAR archive from standard input"),
     ("store", "work with the store"),
     ("store add", "add a file or directory to the store"),
-    ("store path-info", "print information about store paths, locally or in a binary cache"),
-    ("store sign", "add signatures to local store paths with key files, PKCS#11 keys or a remote signer"),
+    (
+        "store path-info",
+        "print information about store paths, locally or in a binary cache",
+    ),
+    (
+        "store sign",
+        "add signatures to local store paths with key files, PKCS#11 keys or a remote signer",
+    ),
     ("store closure", "print the closure of store paths"),
     ("store ls", "list the paths in the store"),
-    ("store verify", "check the contents of the store against its metadata"),
+    (
+        "store verify",
+        "check the contents of the store against its metadata",
+    ),
     ("store gc", "delete unreachable store paths"),
     ("store serve", "serve the store to ssh:// clients"),
-    ("store load-db", "register paths from Nix's registration format on standard input"),
-    ("store dump-db", "write the registrations of store paths in Nix's format"),
+    (
+        "store load-db",
+        "register paths from Nix's registration format on standard input",
+    ),
+    (
+        "store dump-db",
+        "write the registrations of store paths in Nix's format",
+    ),
     ("copy", "copy closures to or from a binary cache"),
     ("cache", "work with binary caches"),
-    ("cache serve", "serve a binary cache over HTTP, optionally adding signatures"),
+    (
+        "cache serve",
+        "serve a binary cache over HTTP, optionally adding signatures",
+    ),
     ("signer", "sign store paths for other machines"),
-    ("signer serve", "run a remote signer over SSH or a Unix socket"),
+    (
+        "signer serve",
+        "run a remote signer over SSH or a Unix socket",
+    ),
     ("sbom", "write the SBOM of a package or NixOS system"),
     ("sbom lock", "write the SBOM of a lock file"),
-    ("provenance", "write SLSA provenance of the outputs, optionally signed"),
+    (
+        "provenance",
+        "write SLSA provenance of the outputs, optionally signed",
+    ),
     ("provenance verify", "check signed provenance"),
-    ("source-archive", "bundle every source of a release with an index"),
+    (
+        "source-archive",
+        "bundle every source of a release with an index",
+    ),
     ("vuln-db", "maintain the vulnerability database"),
     ("vuln-db update", "download the vulnerability database"),
-    ("vuln-db import", "import OSV or NVD data into the vulnerability database"),
-    ("vuln-scan", "check an SBOM against the vulnerability database"),
+    (
+        "vuln-db import",
+        "import OSV or NVD data into the vulnerability database",
+    ),
+    (
+        "vuln-scan",
+        "check an SBOM against the vulnerability database",
+    ),
     ("key", "create signing keys"),
-    ("key generate-secret", "generate a secret signing key, in a file or on a PKCS#11 token"),
-    ("key convert-secret-to-public", "print the public key of a secret key read from standard input, or of a key on a PKCS#11 token"),
-    ("key convert-public-to-pem", "print a public key as PEM, for cosign verify --key"),
+    (
+        "key generate-secret",
+        "generate a secret signing key, in a file or on a PKCS#11 token",
+    ),
+    (
+        "key convert-secret-to-public",
+        "print the public key of a secret key read from standard input, or of a key on a PKCS#11 token",
+    ),
+    (
+        "key convert-public-to-pem",
+        "print a public key as PEM, for cosign verify --key",
+    ),
     ("config", "inspect the settings"),
     ("config show", "print the settings in effect"),
     ("daemon", "serve the store to Nix clients"),
-    ("nix-env", "manage a profile with manifest.nix, as nix-env does (also: cranix env)"),
-    ("profile", "manage a profile with manifest.json, as nix profile does"),
+    (
+        "nix-env",
+        "manage a profile with manifest.nix, as nix-env does (also: cranix env)",
+    ),
+    (
+        "profile",
+        "manage a profile with manifest.json, as nix profile does",
+    ),
     ("profile install", "add packages to a profile"),
-    ("profile add", "add packages to a profile (an alias of profile install)"),
+    (
+        "profile add",
+        "add packages to a profile (an alias of profile install)",
+    ),
     ("profile remove", "remove packages from a profile"),
     ("profile upgrade", "upgrade the flake packages of a profile"),
     ("profile list", "list the packages of a profile"),
-    ("profile rollback", "switch a profile to an earlier generation"),
-    ("profile history", "list the generations of a profile and what changed"),
-    ("profile diff-closures", "show how the closures of successive generations of a profile differ"),
-    ("profile wipe-history", "delete the old generations of a profile"),
+    (
+        "profile rollback",
+        "switch a profile to an earlier generation",
+    ),
+    (
+        "profile history",
+        "list the generations of a profile and what changed",
+    ),
+    (
+        "profile diff-closures",
+        "show how the closures of successive generations of a profile differ",
+    ),
+    (
+        "profile wipe-history",
+        "delete the old generations of a profile",
+    ),
     ("completion", "print a shell completion script"),
     ("man", "write the manual pages"),
 ];
 
 /// What the global and flake options do.
 const OPT_HELP: &[(&str, &str)] = &[
-    ("--store", "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info a binary cache URL"),
-    ("--builders", "remote builders in Nix's machines format, or @FILE"),
+    (
+        "--store",
+        "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info a binary cache URL",
+    ),
+    (
+        "--builders",
+        "remote builders in Nix's machines format, or @FILE",
+    ),
     ("-I", "add [PREFIX=]PATH to the search path"),
-    ("--arg", "pass the expression VALUE as argument NAME to auto-called functions"),
-    ("--argstr", "pass the string VALUE as argument NAME to auto-called functions"),
+    (
+        "--arg",
+        "pass the expression VALUE as argument NAME to auto-called functions",
+    ),
+    (
+        "--argstr",
+        "pass the string VALUE as argument NAME to auto-called functions",
+    ),
     ("--system", "the value of builtins.currentSystem"),
     ("--pure", "restrict impure builtins"),
     ("--show-trace", "show the full trace of evaluation errors"),
-    ("--log-format", "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages"),
+    (
+        "--log-format",
+        "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages",
+    ),
     ("--option", "set a setting; see cranix-conf(5)"),
     ("--relaxed-sandbox", "set sandbox to relaxed"),
     ("-h", "print the usage"),
     ("--impure", "evaluate flakes impurely"),
     ("--no-write-lock-file", "do not write the lock file"),
-    ("--no-update-lock-file", "fail if the lock file would change"),
+    (
+        "--no-update-lock-file",
+        "fail if the lock file would change",
+    ),
     ("--recreate-lock-file", "lock every input anew"),
     ("--commit-lock-file", "commit the changed lock file"),
     ("--no-registries", "do not use flake registries"),
-    ("--refresh", "fetch flakes again regardless of the tarball TTL"),
+    (
+        "--refresh",
+        "fetch flakes again regardless of the tarball TTL",
+    ),
     ("--reference-lock-file", "read the lock file from PATH"),
     ("--output-lock-file", "write the lock file to PATH"),
     ("--update-input", "update the input at the given path"),
-    ("--override-input", "use another flake reference for an input"),
+    (
+        "--override-input",
+        "use another flake reference for an input",
+    ),
     ("--override-flake", "add a registry entry for this command"),
 ];
 

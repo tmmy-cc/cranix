@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Arc, OnceLock};
 
-use cranix_store::activity::{act, lvl, res, Field};
+use cranix_store::activity::{Field, act, lvl, res};
 use cranix_store::build::BuildLogger;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogFormat {
@@ -25,7 +25,9 @@ impl LogFormat {
             "raw" | "bar" | "bar-with-logs" => Ok(LogFormat::Raw),
             "tree" => Ok(LogFormat::Tree),
             "internal-json" => Ok(LogFormat::InternalJson),
-            _ => Err(format!("option '--log-format' has invalid value '{s}'; expected raw, tree or internal-json")),
+            _ => Err(format!(
+                "option '--log-format' has invalid value '{s}'; expected raw, tree or internal-json"
+            )),
         }
     }
 }

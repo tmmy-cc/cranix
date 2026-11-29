@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::hash::{Hash, HashAlgo};
-use crate::signing::{fingerprint, verify_any, PublicKey};
+use crate::signing::{PublicKey, fingerprint, verify_any};
 use crate::{FileIngestion, StoreDir, StorePath};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,9 +262,11 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
         let ni = NarInfo::parse(&dir, minimal, "m").unwrap();
         assert_eq!(ni.compression, "bzip2");
         assert!(ni.deriver.is_none() && ni.file_hash.is_none() && ni.references.is_empty());
-        assert!(NarInfo::parse(&dir, "URL: x\n", "m")
-            .unwrap_err()
-            .contains("missing StorePath"));
+        assert!(
+            NarInfo::parse(&dir, "URL: x\n", "m")
+                .unwrap_err()
+                .contains("missing StorePath")
+        );
         assert!(NarInfo::parse(&StoreDir::new("/other"), HELLO, "m").is_err());
         assert!(
             NarInfo::parse(&dir, &HELLO.replace("NarSize: 121208", "NarSize: big"), "m").is_err()

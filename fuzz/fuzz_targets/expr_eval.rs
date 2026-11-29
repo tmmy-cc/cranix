@@ -10,7 +10,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use cranix_eval::{print, Eval, Options};
+use cranix_eval::{Eval, Options, print};
 use cranix_store::Store;
 use libfuzzer_sys::fuzz_target;
 
@@ -24,16 +24,19 @@ const STEP_LIMIT: u64 = 200_000;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         LIVE.fetch_add(l.size(), Relaxed);
-        System.alloc(l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract.
+        unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         LIVE.fetch_sub(l.size(), Relaxed);
-        System.dealloc(p, l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract.
+        unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         LIVE.fetch_add(n, Relaxed);
         LIVE.fetch_sub(l.size(), Relaxed);
-        System.realloc(p, l, n)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract.
+        unsafe { System.realloc(p, l, n) }
     }
 }
 
@@ -48,9 +51,24 @@ fn over_memory() -> bool {
 
 fn forbidden(name: &str) -> bool {
     let n = name.trim_start_matches("__");
-    ["fetch", "erivation", "mport", "Flake", "storePath", "exec", "read", "path", "Path", "hashFile", "findFile", "filterSource", "outputOf", "toFile"]
-        .iter()
-        .any(|w| n.contains(w))
+    [
+        "fetch",
+        "erivation",
+        "mport",
+        "Flake",
+        "storePath",
+        "exec",
+        "read",
+        "path",
+        "Path",
+        "hashFile",
+        "findFile",
+        "filterSource",
+        "outputOf",
+        "toFile",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
         || n == "genList"
 }
 
@@ -62,11 +80,22 @@ struct Env {
 fn env() -> Env {
     let root = cranix_fuzz::fresh_dir("eval");
     let store = Store::open_at(&root).unwrap();
-    let opts = Options { search_path: Vec::new(), system: "x86_64-linux".into(), pure: true, trace_verbose: false, experimental_features: Default::default(), resolve_search: None };
+    let opts = Options {
+        search_path: Vec::new(),
+        system: "x86_64-linux".into(),
+        pure: true,
+        trace_verbose: false,
+        experimental_features: Default::default(),
+        resolve_search: None,
+    };
     let ev = Eval::new(store, opts);
     let names = ev.eval_string("builtins.attrNames builtins", "/").unwrap();
     let names = print::print_value(&ev, &names, true).unwrap();
-    let names: Vec<String> = names.trim_matches(['[', ']', ' ']).split_whitespace().map(|s| s.trim_matches('"').to_string()).collect();
+    let names: Vec<String> = names
+        .trim_matches(['[', ']', ' '])
+        .split_whitespace()
+        .map(|s| s.trim_matches('"').to_string())
+        .collect();
     let bad: Vec<&String> = names.iter().filter(|n| forbidden(n)).collect();
     let mut shadow = String::new();
     for n in &bad {
@@ -89,20 +118,24 @@ thread_local! {
 
 fuzz_target!(|data: &[u8]| {
     cranix_fuzz::init();
-    let Ok(src) = std::str::from_utf8(data) else { return };
+    let Ok(src) = std::str::from_utf8(data) else {
+        return;
+    };
     if src.contains('/') || src.len() > 4096 {
         return;
     }
     let src = src.to_string();
-    cranix_fuzz::on_big_stack(move || ENV.with(|e| {
-        let mut e = e.borrow_mut();
-        let e = e.get_or_insert_with(env);
-        let full = e.prelude.replace("{SRC}", &src);
-        BASE.store(LIVE.load(Relaxed), Relaxed);
-        e.ev.limit(STEP_LIMIT, Some(over_memory));
-        if let Ok(v) = e.ev.eval_string(&full, "/fuzz-base") {
-            let _ = print::print_value(&e.ev, &v, true);
-        }
-        e.ev.limit(u64::MAX, None);
-    }));
+    cranix_fuzz::on_big_stack(move || {
+        ENV.with(|e| {
+            let mut e = e.borrow_mut();
+            let e = e.get_or_insert_with(env);
+            let full = e.prelude.replace("{SRC}", &src);
+            BASE.store(LIVE.load(Relaxed), Relaxed);
+            e.ev.limit(STEP_LIMIT, Some(over_memory));
+            if let Ok(v) = e.ev.eval_string(&full, "/fuzz-base") {
+                let _ = print::print_value(&e.ev, &v, true);
+            }
+            e.ev.limit(u64::MAX, None);
+        })
+    });
 });

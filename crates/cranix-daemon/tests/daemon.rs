@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cranix_core::signing::SecretKey;
-use cranix_core::{nar, Derivation, Output, StoreDir, StorePath};
+use cranix_core::{Derivation, Output, StoreDir, StorePath, nar};
 use cranix_daemon::client::{ClientOptions, Connection};
 use cranix_daemon::machines;
 use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::server::{Daemon, DaemonConfig};
 use cranix_store::binary_cache::BinaryCache;
-use cranix_store::build::{host_system, BuildOptions};
+use cranix_store::build::{BuildOptions, host_system};
 use cranix_store::settings::Settings;
 use cranix_store::substitute::Substituters;
 use cranix_store::upload::UploadTarget;
@@ -100,20 +100,22 @@ fn copy_query_and_temp_roots() {
     assert_eq!(c.query_referrers(&a).unwrap(), [b.clone()].into());
     let missing = StorePath::from_base_name("00000000000000000000000000000000-nope").unwrap();
     assert_eq!(c.query_path_info(&missing).unwrap(), None);
-    assert!(c
-        .ensure_path(&missing)
-        .unwrap_err()
-        .contains("does not exist and cannot be created"));
+    assert!(
+        c.ensure_path(&missing)
+            .unwrap_err()
+            .contains("does not exist and cannot be created")
+    );
 
     // The first connection's temporary roots keep its paths alive.
     let mut gc = connect(&daemon, true);
     let (deleted, _) = gc.collect_garbage(2, &BTreeSet::new(), u64::MAX).unwrap();
     assert!(deleted.is_empty(), "deleted {deleted:?}");
-    assert!(gc
-        .find_roots()
-        .unwrap()
-        .iter()
-        .any(|(l, p)| l.starts_with("{temp:") && *p == b));
+    assert!(
+        gc.find_roots()
+            .unwrap()
+            .iter()
+            .any(|(l, p)| l.starts_with("{temp:") && *p == b)
+    );
     drop(c);
     // The daemon drops a connection's roots once it has seen it close.
     let mut deleted = Vec::new();
@@ -188,10 +190,12 @@ fn untrusted_clients_cannot_create_perm_roots() {
         c.add_perm_root(&a, link.to_str().unwrap()).unwrap(),
         link.to_str().unwrap()
     );
-    assert!(std::fs::symlink_metadata(&link)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }
 
 fn write_drv(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str)]) -> StorePath {

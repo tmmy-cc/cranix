@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{nar, DrvHash, FileIngestion, StoreDir, StorePath};
+use cranix_core::{DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::canonicalise;
 

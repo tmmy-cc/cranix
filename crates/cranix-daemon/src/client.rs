@@ -11,7 +11,7 @@ use std::sync::Arc;
 use cranix_core::{Derivation, StoreDir, StorePath};
 use cranix_store::PathInfo;
 
-use crate::proto::{self, minor, BuildResult, DerivedPath, Field, Op};
+use crate::proto::{self, BuildResult, DerivedPath, Field, Op, minor};
 use crate::wire::{FramedWriter, ReadExt, WriteExt};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -47,12 +47,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(if b[i] == b'+' { b' ' } else { b[i] });
         i += 1;
@@ -285,7 +286,7 @@ impl Connection {
             UriKind::Ssh { .. } => {
                 return Err(format!(
                     "{ctx}: ssh:// stores speak the serve protocol; use serve::ServeConnection"
-                ))
+                ));
             }
         };
         let mut c = Connection {
@@ -583,13 +584,13 @@ impl Connection {
                 let mut res = BuildResult::new(proto::BuildStatus::Built);
                 if let DerivedPath::Built { drv, outputs } = t {
                     for (name, p) in self.query_derivation_output_map(drv)? {
-                        if outputs.as_ref().is_none_or(|o| o.contains(&name)) {
-                            if let Some(p) = p {
-                                res.built_outputs.insert(
-                                    name.clone(),
-                                    proto::Realisation::new(format!("!{name}"), p),
-                                );
-                            }
+                        if outputs.as_ref().is_none_or(|o| o.contains(&name))
+                            && let Some(p) = p
+                        {
+                            res.built_outputs.insert(
+                                name.clone(),
+                                proto::Realisation::new(format!("!{name}"), p),
+                            );
                         }
                     }
                 }
@@ -691,7 +692,7 @@ impl Connection {
     fn framed(
         &mut self,
         body: impl FnOnce(&mut FramedWriter<'_, BufWriter<Box<dyn Write + Send>>>) -> io::Result<()>
-            + Send,
+        + Send,
     ) -> Result<()> {
         self.w.flush().map_err(ioe("sending request"))?;
         let (r, w, v, log) = (&mut self.r, &mut self.w, self.version, &self.log);
@@ -776,10 +777,11 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                 let _id = r.read_u64().map_err(&e)?;
                 let ty = r.read_u64().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
-                if ty == proto::RES_BUILD_LOG_LINE && (log.build_logs || log.sink.is_some()) {
-                    if let Some(Field::Str(s)) = fields.first() {
-                        print(s);
-                    }
+                if ty == proto::RES_BUILD_LOG_LINE
+                    && (log.build_logs || log.sink.is_some())
+                    && let Some(Field::Str(s)) = fields.first()
+                {
+                    print(s);
                 }
             }
             proto::STDERR_READ | proto::STDERR_WRITE => {

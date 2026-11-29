@@ -21,8 +21,8 @@ use cryptoki::session::{Session, UserType};
 use cryptoki::slot::Slot;
 use cryptoki::types::AuthPin;
 
-use crate::settings::Settings;
 use crate::Result;
+use crate::settings::Settings;
 
 /// DER of id-Ed25519 (1.3.101.112, RFC 8410), the `CKA_EC_PARAMS` that
 /// new Ed25519 keys get.
@@ -126,7 +126,7 @@ impl Pkcs11Uri {
                     return Err(
                         "PKCS#11 URIs with pin-value are refused; put the PIN in pkcs11-pin-file"
                             .into(),
-                    )
+                    );
                 }
                 "module-name" => return Err(
                     "PKCS#11 URI module-name is not supported; use module-path or pkcs11-module"
@@ -231,11 +231,11 @@ static CONTEXTS: OnceLock<Mutex<HashMap<String, Pkcs11>>> = OnceLock::new();
 /// tear down their state in static destructors, which crash when the
 /// library is still initialised.
 extern "C" fn finalize_all() {
-    if let Some(m) = CONTEXTS.get() {
-        if let Ok(mut map) = m.lock() {
-            for (_, ctx) in map.drain() {
-                let _ = ctx.finalize();
-            }
+    if let Some(m) = CONTEXTS.get()
+        && let Ok(mut map) = m.lock()
+    {
+        for (_, ctx) in map.drain() {
+            let _ = ctx.finalize();
         }
     }
 }
@@ -391,13 +391,13 @@ fn public_key(session: &Session, u: &Pkcs11Uri, name: &str) -> Result<PublicKey>
                 return Err(format!(
                     "'{}' is a {k} key; Nix signatures need an Ed25519 key",
                     u.shown()
-                ))
+                ));
             }
             Attribute::EcParams(p) if !is_ed25519(&p) => {
                 return Err(format!(
                     "'{}' is an Edwards key on another curve; Nix signatures need Ed25519",
                     u.shown()
-                ))
+                ));
             }
             Attribute::EcPoint(p) => point = Some(p),
             _ => {}

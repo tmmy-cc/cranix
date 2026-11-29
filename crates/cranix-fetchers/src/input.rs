@@ -3,13 +3,13 @@
 
 use std::path::PathBuf;
 
-use cranix_core::hash::{Hash, HashAlgo};
 use cranix_core::StorePath;
+use cranix_core::hash::{Hash, HashAlgo};
 use cranix_store::Store;
 
-use crate::attrs::{self, get_bool, get_int, get_str, req_str, Attr, Attrs};
-use crate::url::{self, parse_url, ParsedUrl};
-use crate::{cache, storeutil, Result, TempDir};
+use crate::attrs::{self, Attr, Attrs, get_bool, get_int, get_str, req_str};
+use crate::url::{self, ParsedUrl, parse_url};
+use crate::{Result, TempDir, cache, storeutil};
 
 #[derive(Clone, Debug, Default)]
 pub struct Input {
@@ -192,13 +192,15 @@ impl Input {
             "git" => {
                 for k in ["verifyCommit", "keytype", "publicKey", "publicKeys"] {
                     if input.attrs.contains_key(k) {
-                        return Err(format!("input attribute '{k}' requires the 'verified-fetches' experimental feature"));
+                        return Err(format!(
+                            "input attribute '{k}' requires the 'verified-fetches' experimental feature"
+                        ));
                     }
                 }
-                if let Some(r) = input.get_ref()? {
-                    if url::is_bad_git_ref(&r) {
-                        return Err(format!("invalid Git branch/tag name '{r}'"));
-                    }
+                if let Some(r) = input.get_ref()?
+                    && url::is_bad_git_ref(&r)
+                {
+                    return Err(format!("invalid Git branch/tag name '{r}'"));
                 }
                 let u = url::fix_git_url(&req_str(&input.attrs, "url")?);
                 parse_url(&u)?;
@@ -208,10 +210,10 @@ impl Input {
                 }
             }
             "hg" => {
-                if let Some(r) = input.get_ref()? {
-                    if !url::ref_regex().is_match(&r) {
-                        return Err(format!("invalid Mercurial branch/tag name '{r}'"));
-                    }
+                if let Some(r) = input.get_ref()?
+                    && !url::ref_regex().is_match(&r)
+                {
+                    return Err(format!("invalid Mercurial branch/tag name '{r}'"));
                 }
                 parse_url(&req_str(&input.attrs, "url")?)?;
             }
@@ -624,20 +626,20 @@ pub fn tree_to_store(
         ]
         .into()
     });
-    if let Some(k) = &key {
-        if let Some((_, sp, _)) = cache::lookup_path(store, "fetchToStore", k) {
-            return Ok(sp);
-        }
+    if let Some(k) = &key
+        && let Some((_, sp, _)) = cache::lookup_path(store, "fetchToStore", k)
+    {
+        return Ok(sp);
     }
     let sp = match tree {
         Tree::Store(sp) => {
             let real = storeutil::real_path(store, &sp);
             if sp.name() == name && real.is_dir() {
                 // A recursive store object of the same name is its own copy.
-                if let Ok(h) = storeutil::nar_hash(store, &sp) {
-                    if storeutil::fixed_path(store, name, &h)? == sp {
-                        return Ok(sp);
-                    }
+                if let Ok(h) = storeutil::nar_hash(store, &sp)
+                    && storeutil::fixed_path(store, name, &h)? == sp
+                {
+                    return Ok(sp);
                 }
             }
             storeutil::add_to_store(store, &real, name)?.0
@@ -667,40 +669,40 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
                     specified,
                     prev.to_sri(),
                     h.to_sri()
-                ))
+                ));
             }
             None => {
                 return Err(format!(
                     "NAR hash mismatch in input '{}', expected '{}' but got none",
                     specified,
                     prev.to_sri()
-                ))
+                ));
             }
         }
     }
-    if let Some(prev) = specified.get_last_modified()? {
-        if fin.get_last_modified()? != Some(prev) {
-            return Err(format!(
-                "'lastModified' attribute mismatch in input '{}', expected {prev}",
-                fin
-            ));
-        }
+    if let Some(prev) = specified.get_last_modified()?
+        && fin.get_last_modified()? != Some(prev)
+    {
+        return Err(format!(
+            "'lastModified' attribute mismatch in input '{}', expected {prev}",
+            fin
+        ));
     }
-    if let Some(prev) = specified.get_rev()? {
-        if fin.get_rev()? != Some(prev.clone()) {
-            return Err(format!(
-                "'rev' attribute mismatch in input '{}', expected {prev}",
-                fin
-            ));
-        }
+    if let Some(prev) = specified.get_rev()?
+        && fin.get_rev()? != Some(prev.clone())
+    {
+        return Err(format!(
+            "'rev' attribute mismatch in input '{}', expected {prev}",
+            fin
+        ));
     }
-    if let Some(prev) = specified.get_rev_count()? {
-        if fin.get_rev_count()? != Some(prev) {
-            return Err(format!(
-                "'revCount' attribute mismatch in input '{}', expected {prev}",
-                fin
-            ));
-        }
+    if let Some(prev) = specified.get_rev_count()?
+        && fin.get_rev_count()? != Some(prev)
+    {
+        return Err(format!(
+            "'revCount' attribute mismatch in input '{}', expected {prev}",
+            fin
+        ));
     }
     Ok(())
 }
@@ -841,14 +843,14 @@ fn path_from_url(u: &ParsedUrl) -> Result<Input> {
                     return Err(format!(
                         "path URL '{}' has invalid parameter '{k}'",
                         u.to_url_string()
-                    ))
+                    ));
                 }
             },
             _ => {
                 return Err(format!(
                     "path URL '{}' has unsupported parameter '{k}'",
                     u.to_url_string()
-                ))
+                ));
             }
         }
     }

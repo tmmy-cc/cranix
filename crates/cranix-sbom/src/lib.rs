@@ -151,10 +151,10 @@ pub fn cpe(product: &str, version: &str) -> String {
 /// The name and version of a derivation: `pname` and `version`, else the
 /// name split before the first `-` followed by a digit.
 pub fn name_version(drv: &Derivation) -> (String, Option<String>) {
-    if let (Some(p), Some(v)) = (drv.env.get("pname"), drv.env.get("version")) {
-        if !v.is_empty() {
-            return (p.clone(), Some(v.clone()));
-        }
+    if let (Some(p), Some(v)) = (drv.env.get("pname"), drv.env.get("version"))
+        && !v.is_empty()
+    {
+        return (p.clone(), Some(v.clone()));
     }
     let n = &drv.name;
     let b = n.as_bytes();
@@ -367,10 +367,10 @@ fn from_derivations(store: &Store, drv_path: &StorePath, drv: &Derivation) -> Ve
             }
         }
     }
-    if let Some(p) = drv.env.get("goModules") {
-        if let Ok(text) = std::fs::read_to_string(store.resolve(p).join("modules.txt")) {
-            out.extend(go_modules_txt(&text));
-        }
+    if let Some(p) = drv.env.get("goModules")
+        && let Ok(text) = std::fs::read_to_string(store.resolve(p).join("modules.txt"))
+    {
+        out.extend(go_modules_txt(&text));
     }
     out.into_iter().collect()
 }
@@ -879,14 +879,14 @@ fn scan_component(store: &Store, c: &mut Component) {
                     .unwrap_or_default();
                 unlisted.insert(format!("{p}/{rel}"));
             }
-            if let Some(m) = &info.go_main {
-                if !c.purls.iter().any(|u| u.starts_with("pkg:golang/")) {
-                    c.purls.push(format!(
-                        "pkg:golang/{}@{}",
-                        purl_escape_path(m),
-                        purl_escape(&c.version)
-                    ));
-                }
+            if let Some(m) = &info.go_main
+                && !c.purls.iter().any(|u| u.starts_with("pkg:golang/"))
+            {
+                c.purls.push(format!(
+                    "pkg:golang/{}@{}",
+                    purl_escape_path(m),
+                    purl_escape(&c.version)
+                ));
             }
             embedded.extend(info.embedded);
         });
@@ -963,7 +963,9 @@ mod tests {
             Some(("serde_json".into(), "1.0.120".into()))
         );
         assert_eq!(crate_download("crate-x-y.tar.gz"), None);
-        let m = go_modules_txt("# golang.org/x/sys v0.1.0\n## explicit\ngolang.org/x/sys/unix\n# github.com/a/b v1.0.0 => github.com/fork/b v1.0.1\n");
+        let m = go_modules_txt(
+            "# golang.org/x/sys v0.1.0\n## explicit\ngolang.org/x/sys/unix\n# github.com/a/b v1.0.0 => github.com/fork/b v1.0.1\n",
+        );
         assert_eq!(
             m.iter().map(|e| e.purl()).collect::<Vec<_>>(),
             [

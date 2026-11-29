@@ -10,7 +10,7 @@ use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use cranix_store::activity::{act, res, Field};
+use cranix_store::activity::{Field, act, res};
 
 use super::{Event, Sink};
 
@@ -253,10 +253,11 @@ impl State {
     fn download(&self, drv: &str) -> Option<&Activity> {
         let mut found: Option<&Activity> = None;
         for o in self.outputs.get(drv).into_iter().flatten() {
-            if let Some(a) = self.copies.get(o).and_then(|id| self.acts.get(id)) {
-                if a.str_field(2) == "local" && found.is_none_or(|f| !f.running()) {
-                    found = Some(a);
-                }
+            if let Some(a) = self.copies.get(o).and_then(|id| self.acts.get(id))
+                && a.str_field(2) == "local"
+                && found.is_none_or(|f| !f.running())
+            {
+                found = Some(a);
             }
         }
         found
@@ -850,9 +851,11 @@ mod tests {
                     id: i,
                     ty: act::BUILD,
                     text: String::new(),
-                    fields: vec![format!("/nix/store/h-pkg{i}-with-a-long-name.drv")
-                        .as_str()
-                        .into()],
+                    fields: vec![
+                        format!("/nix/store/h-pkg{i}-with-a-long-name.drv")
+                            .as_str()
+                            .into(),
+                    ],
                     parent: 0,
                 },
                 0.0,
@@ -860,9 +863,10 @@ mod tests {
         }
         let f = st.render(MIN_WIDTH, MIN_HEIGHT, 1.0, false);
         assert_eq!(f.len(), MIN_HEIGHT);
-        assert!(f
-            .iter()
-            .all(|l| l.chars().map(columns).sum::<usize>() < MIN_WIDTH));
+        assert!(
+            f.iter()
+                .all(|l| l.chars().map(columns).sum::<usize>() < MIN_WIDTH)
+        );
         assert!(f[0].starts_with("┃ … "));
     }
 }

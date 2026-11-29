@@ -171,16 +171,20 @@ fn lists_sources_and_missing_downloads() {
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     );
     assert_eq!(fetched["licenses"][0]["id"], "MIT");
-    assert!(fetched["fetcher"]
-        .as_str()
-        .unwrap()
-        .ends_with("-hello.txt.drv"));
+    assert!(
+        fetched["fetcher"]
+            .as_str()
+            .unwrap()
+            .ends_with("-hello.txt.drv")
+    );
     let local = find(&idx, "local", "-src");
     assert_eq!(local["available"], true);
-    assert!(local["usedBy"][0]
-        .as_str()
-        .unwrap()
-        .ends_with("-pkg-1.0.drv"));
+    assert!(
+        local["usedBy"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("-pkg-1.0.drv")
+    );
     let gone = find(&idx, "fetched", "-gone.tar.gz");
     assert_eq!(gone["available"], false);
     assert_eq!(gone["urls"][0], "https://example.org/gone.tar.gz");
@@ -281,11 +285,13 @@ fn never_builds_other_derivations() {
         "{blocked}"
     );
     // Without --drvs the bundle holds no derivation.
-    assert!(idx["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|s| s["kind"] != "derivation"));
+    assert!(
+        idx["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["kind"] != "derivation")
+    );
 }
 
 #[test]
@@ -346,7 +352,9 @@ fn filters_leave_sources_out() {
         .rsplit('/')
         .next()
         .unwrap();
-    assert!(!Path::new(&out)
-        .join(format!("{}.narinfo", &base[..32]))
-        .exists());
+    assert!(
+        !Path::new(&out)
+            .join(format!("{}.narinfo", &base[..32]))
+            .exists()
+    );
 }

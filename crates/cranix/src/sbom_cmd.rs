@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use cranix_core::StorePath;
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, Value};
-use cranix_sbom::{cyclonedx, lock, spdx, License, Meta, Options, Sbom};
+use cranix_sbom::{License, Meta, Options, Sbom, cyclonedx, lock, spdx};
 
-use crate::{collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error, Cli};
+use crate::{Cli, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error};
 
 const USAGE: &str = "usage: cranix sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
                    [--build-time] [--scan-binaries] [--scan-sources] [--no-fetch-deps] [--merge DOC]...

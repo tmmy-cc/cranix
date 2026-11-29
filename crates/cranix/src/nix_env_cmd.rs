@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, Value};
-use serde_json::{json, Map, Value as J};
+use serde_json::{Map, Value as J, json};
 
-use crate::profiles::{self, compare_versions, DrvName};
-use crate::{auto_call, cwd, render_error, Cli};
+use crate::profiles::{self, DrvName, compare_versions};
+use crate::{Cli, auto_call, cwd, render_error};
 
 const USAGE: &str = "\
 usage: cranix nix-env [-p PROFILE] [-f FILE] OPERATION [ARGS]
@@ -136,14 +136,14 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
     let name = get_str(ev, &a, "name")?.unwrap_or_default();
     let out_path = get_str(ev, &a, "outPath")?.unwrap_or_default();
     let mut meta = Map::new();
-    if let Some(m) = a.get_str("meta") {
-        if let Ok(m) = ev.force_attrs(m) {
-            for (k, x) in m.iter() {
-                // Meta attributes that fail to evaluate or that Nix does
-                // not consider valid are left out.
-                if let Ok(Some(j)) = meta_json(ev, x, 0) {
-                    meta.insert(k.as_str().to_string(), j);
-                }
+    if let Some(m) = a.get_str("meta")
+        && let Ok(m) = ev.force_attrs(m)
+    {
+        for (k, x) in m.iter() {
+            // Meta attributes that fail to evaluate or that Nix does
+            // not consider valid are left out.
+            if let Ok(Some(j)) = meta_json(ev, x, 0) {
+                meta.insert(k.as_str().to_string(), j);
             }
         }
     }
@@ -661,7 +661,7 @@ fn by_attr(cli: &Cli, ev: &Eval, o: &Opts, path: &str) -> Result<Vec<Elem>, Stri
                 None => {
                     return cranix_eval::eval::err(format!(
                         "attribute '{k}' in selection path '{path}' not found"
-                    ))
+                    ));
                 }
             };
         }

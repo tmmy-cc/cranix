@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::base32;
-use crate::hash::{compress, Hash, HashAlgo};
+use crate::hash::{Hash, HashAlgo, compress};
 
 pub const HASH_PART_LEN: usize = 32;
 const DIGEST_LEN: usize = 20;
@@ -216,7 +216,9 @@ impl StoreDir {
             self.make_store_path(&self.make_type("source", refs, self_ref), hash, name)
         } else {
             if self_ref || !refs.is_empty() {
-                return Err(format!("fixed output derivation '{name}' is not allowed to refer to other store paths.\nYou may need to use the 'unsafeDiscardReferences' derivation attribute, see the manual for more details."));
+                return Err(format!(
+                    "fixed output derivation '{name}' is not allowed to refer to other store paths.\nYou may need to use the 'unsafeDiscardReferences' derivation attribute, see the manual for more details."
+                ));
             }
             let prefix = method.prefix();
             let inner = format!("fixed:out:{prefix}{}:{}:", hash.algo, hash.to_base16());

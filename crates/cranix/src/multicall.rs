@@ -221,7 +221,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                         )
                     }
                     "--max-freed" => {
-                        return Err(unsupported("nix-collect-garbage --max-freed", ""))
+                        return Err(unsupported("nix-collect-garbage --max-freed", ""));
                     }
                     _ => gc.push(a),
                 }
@@ -382,7 +382,7 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                 return Err(unsupported(
                     "nix upgrade-nix",
                     "use 'cranix-installer upgrade'",
-                ))
+                ));
             }
             c @ ("registry" | "repl" | "bundle" | "search" | "why-depends" | "edit" | "log"
             | "store-delete") => return Err(unsupported(&format!("nix {c}"), "")),
@@ -393,7 +393,7 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                 return Err(unsupported(
                     "nix derivation",
                     "use 'nix derivation show DRV'",
-                ))
+                ));
             }
             "path-info" => rename(&mut args, &["store", "path-info"], 1),
             _ => {}
@@ -429,13 +429,13 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                     }
                     "--indirect" | "-k" | "--keep-going" => {}
                     _ if a.starts_with('-') => {
-                        return Err(unsupported(&format!("nix-store --realise {a}"), ""))
+                        return Err(unsupported(&format!("nix-store --realise {a}"), ""));
                     }
                     _ if a.ends_with(".drv") || a.contains(".drv!") => {
                         return Err(unsupported(
                             "nix-store --realise DRV",
                             "use 'nix build DRV^*' or nix-build with the expression",
-                        ))
+                        ));
                     }
                     _ => paths.push(a),
                 }
@@ -475,7 +475,7 @@ fn nix_shell(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                 return Err(unsupported(
                     "nix-shell FILE",
                     "use 'nix develop' with a flake",
-                ))
+                ));
             }
         }
     }
@@ -874,9 +874,11 @@ mod tests {
                 "/p"
             ])
         );
-        assert!(plan_of("nix", &["upgrade-nix"])
-            .unwrap_err()
-            .contains("cranix-installer upgrade"));
+        assert!(
+            plan_of("nix", &["upgrade-nix"])
+                .unwrap_err()
+                .contains("cranix-installer upgrade")
+        );
         // direnv's `use flake`.
         assert_eq!(
             plan_of(
@@ -959,9 +961,11 @@ mod tests {
             plan_of("nix-shell", &["-p", "hello", "--run", "hello"]),
             cranix(&["shell", "nixpkgs#hello", "-c", "sh", "-c", "hello"])
         );
-        assert!(plan_of("nix-shell", &["shell.nix"])
-            .unwrap_err()
-            .contains("nix develop"));
+        assert!(
+            plan_of("nix-shell", &["shell.nix"])
+                .unwrap_err()
+                .contains("nix develop")
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::attrs::{self, Attrs};
 use crate::input::Input;
-use crate::{storeutil, Result};
+use crate::{Result, storeutil};
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -43,7 +43,9 @@ impl Registry {
             }
         };
         if j.get("version").and_then(|v| v.as_u64()) != Some(2) {
-            crate::warn(format!("cannot read flake registry '{path}': flake registry '{path}' has unsupported version"));
+            crate::warn(format!(
+                "cannot read flake registry '{path}': flake registry '{path}' has unsupported version"
+            ));
             return r;
         }
         let res: Result<()> = (|| {

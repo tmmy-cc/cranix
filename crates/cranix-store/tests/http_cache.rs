@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cache_server::CacheServer;
-use cranix_core::signing::SecretKey;
 use cranix_core::StorePath;
+use cranix_core::signing::SecretKey;
 use cranix_store::binary_cache::BinaryCache;
 use cranix_store::http::HttpClient;
 use cranix_store::substitute::Substituters;
@@ -114,10 +114,12 @@ fn upload_and_substitute_over_http() {
     server.state.lock().unwrap().fail_puts = Some("/nar/".into());
     let err = upload(&cache, &src, &c, &key).unwrap_err();
     assert!(err.contains("HTTP status 500"), "{err}");
-    assert!(!root
-        .join("served")
-        .join(format!("{}.narinfo", c.hash_part()))
-        .exists());
+    assert!(
+        !root
+            .join("served")
+            .join(format!("{}.narinfo", c.hash_part()))
+            .exists()
+    );
     server.state.lock().unwrap().fail_puts = None;
 
     // Transient failures are retried.
@@ -132,10 +134,11 @@ fn upload_and_substitute_over_http() {
     server.clear_log();
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
     dst.set_substituters(substituters(&server, &key));
-    assert!(dst
-        .substitute_paths(std::slice::from_ref(&b))
-        .unwrap()
-        .is_empty());
+    assert!(
+        dst.substitute_paths(std::slice::from_ref(&b))
+            .unwrap()
+            .is_empty()
+    );
     assert!(dst.is_valid(&a) && dst.verify(&b).unwrap());
     assert_eq!(std::fs::read(dst.real_path(&a)).unwrap(), b"leaf");
     assert!(!dst.substitutable(std::slice::from_ref(&c)));

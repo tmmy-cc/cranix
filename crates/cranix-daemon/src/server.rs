@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{nar, Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePath};
+use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
 use cranix_store::{PathInfo, Store};
 
-use crate::proto::{self, minor, BuildResult, BuildStatus, DerivedPath, Op, Realisation};
-use crate::wire::{bad, FramedReader, ReadExt, WriteExt};
+use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Op, Realisation, minor};
+use crate::wire::{FramedReader, ReadExt, WriteExt, bad};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -195,8 +195,11 @@ fn activated_listener() -> Option<UnixListener> {
     if pid != std::process::id() || fds < 1 {
         return None;
     }
-    std::env::remove_var("LISTEN_PID");
-    std::env::remove_var("LISTEN_FDS");
+    // SAFETY: `serve_socket` calls this before it starts any client thread,
+    // and nothing else in the daemon reads the environment concurrently.
+    unsafe { std::env::remove_var("LISTEN_PID") };
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("LISTEN_FDS") };
     // SAFETY: systemd hands this process fd 3 as an open listening socket.
     Some(unsafe { UnixListener::from_raw_fd(3) })
 }
@@ -1383,11 +1386,11 @@ impl Conn<'_> {
             }
             let static_outs: Option<Vec<StorePath>> =
                 d.outputs.values().map(|o| o.path.clone()).collect();
-            if let Some(outs) = static_outs.filter(|_| self.substitute) {
-                if let Some(plan) = s.substitution_plan(&outs) {
-                    m.add_plan(plan);
-                    continue;
-                }
+            if let Some(outs) = static_outs.filter(|_| self.substitute)
+                && let Some(plan) = s.substitution_plan(&outs)
+            {
+                m.add_plan(plan);
+                continue;
             }
             m.build.insert(p);
             todo.extend(d.input_drvs.keys().cloned());
@@ -1572,16 +1575,17 @@ impl ImportCtx<'_> {
             .entry(self.id)
             .or_default()
             .insert(info.path.clone());
-        if !self.trusted && !was_valid {
-            if let Err(e) = s.check_content_address(info) {
-                let _ = s.collect_garbage_with(
-                    GcAction::DeleteSpecific,
-                    &[info.path.clone()].into(),
-                    &BTreeSet::new(),
-                    0,
-                );
-                return Err(e);
-            }
+        if !self.trusted
+            && !was_valid
+            && let Err(e) = s.check_content_address(info)
+        {
+            let _ = s.collect_garbage_with(
+                GcAction::DeleteSpecific,
+                &[info.path.clone()].into(),
+                &BTreeSet::new(),
+                0,
+            );
+            return Err(e);
         }
         Ok(())
     }

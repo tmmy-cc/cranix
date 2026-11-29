@@ -4,15 +4,15 @@
 
 use std::io::Read;
 
-use cranix_core::signing::PublicKey;
 use cranix_core::StorePath;
+use cranix_core::signing::PublicKey;
 use cranix_sbom::{dsse, provenance};
 use cranix_store::binary_cache::read_signers;
 use cranix_store::substitute::{open_cache, trusted_keys};
 use serde_json::Value;
 
 use crate::{
-    build_options, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error, Cli,
+    Cli, build_options, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error,
 };
 
 const USAGE: &str = "usage: cranix provenance [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o FILE] [--sign] [--to URL]
@@ -145,7 +145,7 @@ fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
             )?),
             "--from" => from = Some(it.next().ok_or("--from requires an argument")?.clone()),
             f if f.starts_with('-') && f != "-" => {
-                return Err(format!("provenance verify: unknown flag '{f}'\n{USAGE}"))
+                return Err(format!("provenance verify: unknown flag '{f}'\n{USAGE}"));
             }
             f if from.is_some() => paths.push(f.to_string()),
             f => file = Some(f.to_string()),
@@ -244,24 +244,22 @@ fn verify_one(
         let sha = s["digest"]["sha256"]
             .as_str()
             .ok_or_else(|| format!("subject '{name}' has no sha256 digest"))?;
-        if let Some(store) = store {
-            if let Ok(p) = store.dir.parse(name) {
-                if let Some(info) = store.query_info(&p)? {
-                    if info.nar_hash.to_base16() != sha {
-                        return Err(format!(
-                            "subject '{name}' has digest {sha}, but the store holds {}",
-                            info.nar_hash.to_base16()
-                        ));
-                    }
-                }
-            }
+        if let Some(store) = store
+            && let Ok(p) = store.dir.parse(name)
+            && let Some(info) = store.query_info(&p)?
+            && info.nar_hash.to_base16() != sha
+        {
+            return Err(format!(
+                "subject '{name}' has digest {sha}, but the store holds {}",
+                info.nar_hash.to_base16()
+            ));
         }
         names.push(name.to_string());
     }
-    if let Some(w) = want {
-        if !names.iter().any(|n| n == w) {
-            return Err(format!("the statement is about {}", names.join(", ")));
-        }
+    if let Some(w) = want
+        && !names.iter().any(|n| n == w)
+    {
+        return Err(format!("the statement is about {}", names.join(", ")));
     }
     Ok(format!(
         "{}: signed by {}",

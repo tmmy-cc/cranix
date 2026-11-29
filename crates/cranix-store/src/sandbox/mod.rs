@@ -106,7 +106,7 @@ impl<'a> DrvAttrs<'a> {
                     return Err(format!(
                         "derivation '{}' has malformed structured attributes",
                         drv.name
-                    ))
+                    ));
                 }
             },
             None => None,

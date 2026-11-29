@@ -15,8 +15,8 @@ use cranix_store::select::{Filter, Selector};
 use cranix_store::substitute::open_cache;
 
 use crate::{
-    collect_drvs, copy_cmd, eval_target, flake_cmd, new_eval, parse_target, render_error, sbom_cmd,
-    Cli,
+    Cli, collect_drvs, copy_cmd, eval_target, flake_cmd, new_eval, parse_target, render_error,
+    sbom_cmd,
 };
 
 const USAGE: &str = "usage: cranix source-archive [FILE | --expr E | INSTALLABLE] [-A ATTR]
@@ -59,7 +59,7 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
         _ => {
             return Err(format!(
                 "source-archive: give one of -o, --tarball and --to\n{USAGE}"
-            ))
+            ));
         }
     };
     let flags = flake_cmd::take_flake_flags(&mut rest)?;

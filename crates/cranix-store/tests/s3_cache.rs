@@ -15,7 +15,7 @@ use cranix_store::http::HttpClient;
 use cranix_store::realisation::{DrvOutput, Realisation};
 use cranix_store::substitute::Substituters;
 use cranix_store::{PathInfo, Store};
-use s3_server::{S3Server, ACCESS_KEY, SECRET_KEY};
+use s3_server::{ACCESS_KEY, S3Server, SECRET_KEY};
 
 fn scratch(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("cranix-s3-{name}-{}", std::process::id()));
@@ -41,11 +41,17 @@ fn setup_env() {
     ONCE.call_once(|| {
         let f = std::env::temp_dir().join(format!("cranix-s3-credentials-{}", std::process::id()));
         std::fs::write(&f, format!("[good]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = {SECRET_KEY}\n\n[wrong]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = not-the-secret-key\n")).unwrap();
-        std::env::set_var("AWS_SHARED_CREDENTIALS_FILE", &f);
-        std::env::set_var("AWS_CONFIG_FILE", "/nonexistent");
-        std::env::set_var("AWS_ACCESS_KEY_ID", ACCESS_KEY);
-        std::env::set_var("AWS_SECRET_ACCESS_KEY", SECRET_KEY);
-        std::env::set_var("AWS_EC2_METADATA_DISABLED", "true");
+        // SAFETY: every test here calls `setup_env` before it starts a client,
+        // and `Once` makes the other tests wait until these writes are done.
+        unsafe { std::env::set_var("AWS_SHARED_CREDENTIALS_FILE", &f) };
+        // SAFETY: as above.
+        unsafe { std::env::set_var("AWS_CONFIG_FILE", "/nonexistent") };
+        // SAFETY: as above.
+        unsafe { std::env::set_var("AWS_ACCESS_KEY_ID", ACCESS_KEY) };
+        // SAFETY: as above.
+        unsafe { std::env::set_var("AWS_SECRET_ACCESS_KEY", SECRET_KEY) };
+        // SAFETY: as above.
+        unsafe { std::env::set_var("AWS_EC2_METADATA_DISABLED", "true") };
     });
 }
 
@@ -94,12 +100,16 @@ fn s3_round_trip() {
             )
             .unwrap();
     }
-    assert!(cache
-        .file_exists(&format!("{}.narinfo", b.hash_part()))
-        .unwrap());
-    assert!(!cache
-        .file_exists("00000000000000000000000000000000.narinfo")
-        .unwrap());
+    assert!(
+        cache
+            .file_exists(&format!("{}.narinfo", b.hash_part()))
+            .unwrap()
+    );
+    assert!(
+        !cache
+            .file_exists("00000000000000000000000000000000.narinfo")
+            .unwrap()
+    );
     let info = String::from_utf8(cache.get_file("nix-cache-info").unwrap().unwrap()).unwrap();
     assert!(info.contains("StoreDir: /nix/store"), "{info}");
 
@@ -120,10 +130,11 @@ fn s3_round_trip() {
         true,
         4,
     ));
-    assert!(dst
-        .substitute_paths(std::slice::from_ref(&b))
-        .unwrap()
-        .is_empty());
+    assert!(
+        dst.substitute_paths(std::slice::from_ref(&b))
+            .unwrap()
+            .is_empty()
+    );
     assert!(dst.is_valid(&a) && dst.verify(&b).unwrap());
 
     let st = server.state.lock().unwrap();
@@ -164,10 +175,12 @@ fn s3_round_trip() {
         !err.contains(SECRET_KEY) && !err.contains("not-the-secret-key"),
         "{err}"
     );
-    assert!(open(&format!("{url}&profile=good"))
-        .get_file("nix-cache-info")
-        .unwrap()
-        .is_some());
+    assert!(
+        open(&format!("{url}&profile=good"))
+            .get_file("nix-cache-info")
+            .unwrap()
+            .is_some()
+    );
     remove(&root);
 }
 
@@ -176,7 +189,10 @@ fn s3_multipart_upload() {
     setup_env();
     let root = scratch("multipart");
     let server = S3Server::start("big");
-    let url = format!("s3://big/prefix?endpoint=http://{}&compression=none&multipart-threshold=1&buffer-size=5242880", server.addr);
+    let url = format!(
+        "s3://big/prefix?endpoint=http://{}&compression=none&multipart-threshold=1&buffer-size=5242880",
+        server.addr
+    );
     let src = Store::open_chroot(&root.join("src")).unwrap();
     // 12 MiB that compress badly, so the NAR has three parts.
     let mut data = Vec::with_capacity(12 << 20);
@@ -216,10 +232,11 @@ fn s3_multipart_upload() {
 
     let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
     dst.set_substituters(Substituters::new(vec![open(&url)], Vec::new(), false, 4));
-    assert!(dst
-        .substitute_paths(std::slice::from_ref(&p))
-        .unwrap()
-        .is_empty());
+    assert!(
+        dst.substitute_paths(std::slice::from_ref(&p))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(std::fs::read(dst.real_path(&p)).unwrap(), data);
     remove(&root);
 }

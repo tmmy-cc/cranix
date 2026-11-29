@@ -10,11 +10,11 @@ use std::path::Path;
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::store_path::output_path_name;
-use cranix_core::{nar, Derivation, FileIngestion, StorePath};
+use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::build::{BuildOptions, Built};
 use crate::realisation::{DrvOutput, Realisation};
-use crate::{canonicalise, fsutil, refs, PathInfo, Result, Store};
+use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
 impl Store {
     /// The path an output with an unknown final path is built at, the same
@@ -49,7 +49,7 @@ impl Store {
                         return Err(format!(
                             "output '{name}' of '{}' is not realised",
                             self.dir.print(drv_path)
-                        ))
+                        ));
                     }
                 },
             };
@@ -343,7 +343,7 @@ fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str
         FileIngestion::Git => {
             return cranix_core::git::dump_hash(real, algo)
                 .map(|r| r.1)
-                .map_err(|e| format!("hashing '{}': {e}", real.display()))
+                .map_err(|e| format!("hashing '{}': {e}", real.display()));
         }
     };
     r.and_then(|_| w.flush_carry())

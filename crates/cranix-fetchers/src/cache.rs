@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use cranix_core::hash::Hash;
 use cranix_core::StorePath;
+use cranix_core::hash::Hash;
 use cranix_store::Store;
 use serde_json::json;
 

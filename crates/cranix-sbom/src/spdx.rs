@@ -4,9 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::{content_uuid, Component, License, Sbom};
+use crate::{Component, License, Sbom, content_uuid};
 
 fn spdx_id(key: &str) -> String {
     let h = cranix_core::hash::Hash::sha256(key.as_bytes()).to_base16();

@@ -2,7 +2,7 @@
 name = "cranix-fuzz"
 version = "0.0.0"
 publish = false
-edition = "2021"
+edition = "2024"
 license = "LGPL-2.1-or-later"
 
 [package.metadata]

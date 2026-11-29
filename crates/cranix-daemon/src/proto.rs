@@ -8,7 +8,7 @@ use cranix_core::hash::{Hash, HashAlgo};
 use cranix_core::{Derivation, Output, StoreDir, StorePath};
 use cranix_store::PathInfo;
 
-use crate::wire::{bad, ReadExt, WriteExt};
+use crate::wire::{ReadExt, WriteExt, bad};
 
 pub const WORKER_MAGIC_1: u64 = 0x6e697863;
 pub const WORKER_MAGIC_2: u64 = 0x6478696f;
@@ -37,7 +37,7 @@ pub const STDERR_RESULT: u64 = 0x52534c54;
 pub const RES_BUILD_LOG_LINE: u64 = 101;
 
 macro_rules! ops {
-    ($($name:ident = $n:expr,)*) => {
+    ($($name:ident = $n:expr_2021,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Op { $($name = $n,)* }
         impl Op {

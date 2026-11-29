@@ -230,13 +230,14 @@ impl<'a> Parser<'a> {
         if s[i..].starts_with(b"${") {
             return Ok((Tok::Interp, i, i + 2));
         }
-        if c == b'~' && s.get(i + 1) == Some(&b'/') {
-            if let Some((n, interp)) = self.match_path(i + 1) {
-                if interp {
-                    return Ok((Tok::PathStart(text(i, i + 1 + n)), i, i + 1 + n));
-                }
-                return Ok((Tok::HPath(text(i + 1, i + 1 + n)), i, i + 1 + n));
+        if c == b'~'
+            && s.get(i + 1) == Some(&b'/')
+            && let Some((n, interp)) = self.match_path(i + 1)
+        {
+            if interp {
+                return Ok((Tok::PathStart(text(i, i + 1 + n)), i, i + 1 + n));
             }
+            return Ok((Tok::HPath(text(i + 1, i + 1 + n)), i, i + 1 + n));
         }
         if c == b'<' {
             let mut j = i + 1;
@@ -329,18 +330,18 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if is_path_char(c) || c == b'/' {
-            if let Some((n, interp)) = self.match_path(i) {
-                let t = text(i, i + n);
-                consider(
-                    if interp {
-                        Tok::PathStart(t)
-                    } else {
-                        Tok::Path(t)
-                    },
-                    n,
-                );
-            }
+        if (is_path_char(c) || c == b'/')
+            && let Some((n, interp)) = self.match_path(i)
+        {
+            let t = text(i, i + n);
+            consider(
+                if interp {
+                    Tok::PathStart(t)
+                } else {
+                    Tok::Path(t)
+                },
+                n,
+            );
         }
         if let Some((t, n)) = best {
             return Ok((t, i, i + n));
@@ -490,7 +491,7 @@ impl<'a> Parser<'a> {
                         }
                         (t, at) => {
                             return self
-                                .err(at, format!("syntax error, unexpected {}", describe(&t)))
+                                .err(at, format!("syntax error, unexpected {}", describe(&t)));
                         }
                     }
                 }
@@ -598,19 +599,17 @@ impl<'a> Parser<'a> {
                                     "syntax error, unexpected {}, expecting ',' or '}}'",
                                     describe(&t)
                                 ),
-                            )
+                            );
                         }
                     }
                 }
-                (t, at) => {
-                    return self.err(
-                        at,
-                        format!(
+                (t, at) => return self.err(
+                    at,
+                    format!(
                         "syntax error, unexpected {}, expecting an argument name, '...' or '}}'",
                         describe(&t)
                     ),
-                    )
-                }
+                ),
             }
         }
         Ok(f)
@@ -656,22 +655,20 @@ impl<'a> Parser<'a> {
                                 Some(s) => names.push((Sym::new(&s), self.mkpos(at))),
                                 None => {
                                     return self
-                                        .err(at, "dynamic attributes not allowed in inherit")
+                                        .err(at, "dynamic attributes not allowed in inherit");
                                 }
                             }
                         }
                         Tok::Interp => {
-                            return self.err(at, "dynamic attributes not allowed in inherit")
+                            return self.err(at, "dynamic attributes not allowed in inherit");
                         }
-                        t => {
-                            return self.err(
-                                at,
-                                format!(
+                        t => return self.err(
+                            at,
+                            format!(
                                 "syntax error, unexpected {}, expecting an attribute name or ';'",
                                 describe(&t)
                             ),
-                            )
-                        }
+                        ),
                     }
                 }
                 out.push(Binding::Inherit(from, names));
@@ -959,7 +956,7 @@ impl<'a> Parser<'a> {
                         "syntax error, unexpected {}, expecting an expression",
                         describe(&t)
                     ),
-                )
+                );
             }
         })
     }
@@ -1011,11 +1008,12 @@ impl<'a> Parser<'a> {
                 b'$' => {
                     buf.push(b'$');
                     self.pos += 1;
-                    if let Some(&c) = s.get(i + 1) {
-                        if c != b'"' && c != b'\\' {
-                            buf.push(c);
-                            self.pos += 1;
-                        }
+                    if let Some(&c) = s.get(i + 1)
+                        && c != b'"'
+                        && c != b'\\'
+                    {
+                        buf.push(c);
+                        self.pos += 1;
                     }
                 }
                 c => {
@@ -1161,12 +1159,11 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
-                    if idx == n - 1 {
-                        if let Some(p) = lit.iter().rposition(|&c| c == b'\n') {
-                            if lit[p + 1..].iter().all(|&c| c == b' ') {
-                                lit.truncate(p + 1);
-                            }
-                        }
+                    if idx == n - 1
+                        && let Some(p) = lit.iter().rposition(|&c| c == b'\n')
+                        && lit[p + 1..].iter().all(|&c| c == b' ')
+                    {
+                        lit.truncate(p + 1);
                     }
                 }
                 P::Escaped(t) => {

@@ -8,8 +8,8 @@ use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 
 use cranix_core::{Derivation, StorePath};
-use cranix_store::build::{platform_compatible, BuildHook, BuildLog, BuildOptions, HookOutcome};
 use cranix_store::Store;
+use cranix_store::build::{BuildHook, BuildLog, BuildOptions, HookOutcome, platform_compatible};
 
 use crate::client::{ClientOptions, LogOptions};
 use crate::machines::Machine;
@@ -65,15 +65,14 @@ enum Failure {
 /// `requiredSystemFeatures` of a derivation, from its environment or its
 /// structured attributes.
 pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
-    if let Some(json) = drv.env.get("__json") {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
-            if let Some(a) = v.get("requiredSystemFeatures").and_then(|x| x.as_array()) {
-                return a
-                    .iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect();
-            }
-        }
+    if let Some(json) = drv.env.get("__json")
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(json)
+        && let Some(a) = v.get("requiredSystemFeatures").and_then(|x| x.as_array())
+    {
+        return a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
     }
     drv.env
         .get("requiredSystemFeatures")

@@ -8,17 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_core::signing::{SecretKey, SignerRef};
-use cranix_core::{nar, NarInfo, StoreDir};
+use cranix_core::{NarInfo, StoreDir, nar};
 
 use crate::http::HttpClient;
 use crate::narinfo_cache::NarinfoCache;
 use crate::registry::{Layout, Registry};
-use crate::{fsutil, PathInfo, Result};
+use crate::{PathInfo, Result, fsutil};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compression {
@@ -376,13 +376,16 @@ impl BinaryCache {
             Location::Http
         } else if base.starts_with("s3://") {
             Location::S3(Box::new(crate::s3::S3::open(&base, &params)?))
-        } else if let Some(r) = crate::registry::open(&base, &params)? {
-            Location::Registry(r)
         } else {
-            return Err(format!(
-                "don't know how to open binary cache '{}'; use a file://, https://, s3://, gitlab:// or github:// URL",
-                redact_url(url)
-            ));
+            match crate::registry::open(&base, &params)? {
+                Some(r) => Location::Registry(r),
+                _ => {
+                    return Err(format!(
+                        "don't know how to open binary cache '{}'; use a file://, https://, s3://, gitlab:// or github:// URL",
+                        redact_url(url)
+                    ));
+                }
+            }
         };
         let layout = Layout::from_params(&params)?;
         Ok(BinaryCache {
@@ -719,15 +722,15 @@ impl BinaryCache {
         };
         io::copy(&mut file_r, &mut io::sink()).map_err(err)?;
         let (file_hash, file_size) = file_r.sink.finish();
-        if let Some(want) = &ni.file_hash {
-            if *want != file_hash {
-                return Err(format!(
-                    "hash mismatch in '{}' of '{what}':\n  specified: {}\n  got:       {}",
-                    ni.url,
-                    want.to_sri(),
-                    file_hash.to_sri()
-                ));
-            }
+        if let Some(want) = &ni.file_hash
+            && *want != file_hash
+        {
+            return Err(format!(
+                "hash mismatch in '{}' of '{what}':\n  specified: {}\n  got:       {}",
+                ni.url,
+                want.to_sri(),
+                file_hash.to_sri()
+            ));
         }
         if ni.file_size.is_some_and(|n| n != file_size) {
             return Err(format!(
@@ -777,7 +780,9 @@ impl BinaryCache {
             out.flush().map_err(err)?;
             let (nar_hash, nar_size) = nar_sink.finish();
             if nar_hash != info.nar_hash || nar_size != info.nar_size {
-                return Err(format!("path '{what}' was modified: its contents no longer match the NAR hash in the store"));
+                return Err(format!(
+                    "path '{what}' was modified: its contents no longer match the NAR hash in the store"
+                ));
             }
             let (file_hash, file_size) = out.sink.finish();
             let url = self.layout.nar_rel(
@@ -868,8 +873,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    use cranix_core::signing::PublicKey;
     use cranix_core::StorePath;
+    use cranix_core::signing::PublicKey;
 
     #[test]
     fn redacts_secrets_in_urls() {
@@ -886,7 +891,10 @@ mod tests {
             r("https://glpat-TESTTOKEN0123456789@cache.example.org"),
             "https://<redacted>@cache.example.org"
         );
-        assert_eq!(r("https://c.example/x?token=abc&compression=zstd&secret-key=/k&priority=40"), "https://c.example/x?token=<redacted>&compression=zstd&secret-key=<redacted>&priority=40");
+        assert_eq!(
+            r("https://c.example/x?token=abc&compression=zstd&secret-key=/k&priority=40"),
+            "https://c.example/x?token=<redacted>&compression=zstd&secret-key=<redacted>&priority=40"
+        );
         assert_eq!(
             r("https://h/api/v4/projects/12/packages/AbCdEf0123456789xyzQRS/nix"),
             "https://h/api/v4/projects/12/packages/<redacted>/nix"
@@ -954,10 +962,12 @@ mod tests {
             let mut bad = back.clone();
             bad.nar_size += 1;
             let dest2 = root.join(format!("bad-{comp}"));
-            assert!(cache
-                .fetch_nar(&dir, &bad, &dest2)
-                .unwrap_err()
-                .contains("mismatch"));
+            assert!(
+                cache
+                    .fetch_nar(&dir, &bad, &dest2)
+                    .unwrap_err()
+                    .contains("mismatch")
+            );
             assert!(!dest2.exists());
         }
         assert!(BinaryCache::open("ftp://x").is_err());

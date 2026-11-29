@@ -773,9 +773,11 @@ mod tests {
             .make_path(&sd, &hash, "fod", &BTreeSet::new(), false)
             .unwrap();
         assert_eq!(p.base_name(), "g3am45jb0f8005kyvmyzz9a1kwq1knhj-fod");
-        assert!(method
-            .make_path(&sd, &hash, "fod", &BTreeSet::new(), true)
-            .is_err());
+        assert!(
+            method
+                .make_path(&sd, &hash, "fod", &BTreeSet::new(), true)
+                .is_err()
+        );
     }
 
     #[test]
