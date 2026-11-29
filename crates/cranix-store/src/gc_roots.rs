@@ -89,7 +89,7 @@ impl Store {
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
-        let session = self.nix.as_ref().map(|db| db.start_gc()).transpose()?;
+        let session = Some(self.nix.start_gc()?);
         let mut roots = self.roots()?;
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
@@ -154,9 +154,6 @@ impl Store {
                 fsutil::remove_all(&self.real_path(&p))?;
             }
             out.push(p);
-        }
-        if action != GcAction::ReturnDead && self.nix.is_none() {
-            self.drop_realisations_of(&out.iter().cloned().collect())?;
         }
         out.sort();
         Ok((out, freed))

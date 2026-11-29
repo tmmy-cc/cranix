@@ -134,11 +134,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_system_store_reads_nix_gcroots() {
-        let tmp = std::env::temp_dir().join(format!("cranix-nix-roots-off-{}", std::process::id()));
+    fn a_store_reads_the_gcroots_beside_its_database() {
+        let tmp = std::env::temp_dir().join(format!("cranix-nix-roots-own-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let store = Store::open_at(&tmp).unwrap();
-        assert_eq!(store.nix_gcroots(), None);
+        assert_eq!(
+            store.nix_gcroots(),
+            Some(
+                tmp.canonicalize()
+                    .unwrap()
+                    .join("var/nix/gcroots")
+                    .as_path()
+            )
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

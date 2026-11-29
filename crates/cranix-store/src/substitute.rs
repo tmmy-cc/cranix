@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(test)]
@@ -586,70 +585,27 @@ impl Store {
 
     /// Signatures recorded for a valid path.
     pub fn query_sigs(&self, p: &StorePath) -> Result<Vec<String>> {
-        if let Some(db) = &self.nix {
-            return Ok(db.query(p)?.map(|r| r.sigs).unwrap_or_default());
-        }
-        let text = fs::read_to_string(self.info_file(p))
-            .map_err(|e| format!("reading metadata of '{p}': {e}"))?;
-        Ok(text
-            .lines()
-            .filter_map(|l| l.strip_prefix("Sig: "))
-            .map(str::to_string)
-            .collect())
+        Ok(self.nix.query(p)?.map(|r| r.sigs).unwrap_or_default())
     }
 
     /// Records the signatures in `sigs` that `p` does not have yet.
     pub fn add_signatures(&self, p: &StorePath, sigs: &[String]) -> Result<()> {
-        if let Some(db) = &self.nix {
-            return db.add_signatures(p, sigs);
-        }
-        let have: BTreeSet<String> = self.query_sigs(p)?.into_iter().collect();
-        let new: BTreeSet<&String> = sigs.iter().filter(|s| !have.contains(*s)).collect();
-        if new.is_empty() {
-            return Ok(());
-        }
-        let lines: Vec<String> = new.into_iter().map(|s| format!("Sig: {s}")).collect();
-        self.append_meta(p, &lines)
-    }
-
-    fn append_meta(&self, p: &StorePath, lines: &[String]) -> Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .open(self.info_file(p))
-            .map_err(|e| format!("updating metadata of '{p}': {e}"))?;
-        for l in lines {
-            writeln!(f, "{l}").map_err(|e| format!("updating metadata of '{p}': {e}"))?;
-        }
-        Ok(())
+        self.nix.add_signatures(p, sigs)
     }
 
     fn mark_substituted(&self, p: &StorePath) -> Result<()> {
-        if let Some(db) = &self.nix {
-            return db.mark_substituted(p);
-        }
-        self.append_meta(p, &["Substituted: 1".into()])
+        self.nix.mark_substituted(p)
     }
 
     /// Whether `p` was built or added here (Nix's "ultimate" trust), as
     /// opposed to fetched from a substituter.
     pub fn is_ultimate(&self, p: &StorePath) -> Result<bool> {
-        if let Some(db) = &self.nix {
-            return Ok(db.query(p)?.is_some_and(|r| r.ultimate));
-        }
-        let text = fs::read_to_string(self.info_file(p))
-            .map_err(|e| format!("reading metadata of '{p}': {e}"))?;
-        Ok(!text.lines().any(|l| l == "Substituted: 1"))
+        Ok(self.nix.query(p)?.is_some_and(|r| r.ultimate))
     }
 
     /// When `p` was registered, in seconds since the epoch.
     pub fn registration_time(&self, p: &StorePath) -> Option<u64> {
-        if let Some(db) = &self.nix {
-            return db.query(p).ok()?.map(|r| r.registration_time);
-        }
-        let m = fs::metadata(self.info_file(p)).ok()?.modified().ok()?;
-        m.duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|d| d.as_secs())
+        self.nix.query(p).ok()?.map(|r| r.registration_time)
     }
 
     /// Signs `p` with each of `keys`.

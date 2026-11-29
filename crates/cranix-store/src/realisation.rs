@@ -6,15 +6,12 @@
 //! database for a store that has one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
-use std::path::PathBuf;
 
 use cranix_core::signing::{PublicKey, Signer, SignerRef};
 use cranix_core::{Derivation, DrvHash, Hash, StorePath};
 use serde_json::{Map, Value, json};
 
-use crate::{Result, Store, fsutil};
+use crate::{Result, Store};
 
 /// One output of a derivation, keyed by the derivation's static output
 /// hash: printed as `sha256:<base16>!<output>`.
@@ -147,10 +144,6 @@ impl Store {
         r.is_signed_by(self.substituters().keys())
     }
 
-    fn realisation_file(&self, id: &DrvOutput) -> PathBuf {
-        self.state.join("realisations").join(format!("{id}.doi"))
-    }
-
     /// Signs realisations registered from now on with `keys`.
     pub fn set_signing_keys(&mut self, keys: Vec<SignerRef>) {
         self.signing_keys = crate::SigningKeys(keys);
@@ -162,70 +155,17 @@ impl Store {
         for k in &self.signing_keys.0 {
             r.sign(k.as_ref())?;
         }
-        if let Some(db) = &self.nix {
-            return db.register_realisation(&r);
-        }
-        fsutil::write_atomic(
-            &self.realisation_file(&r.id),
-            r.to_json().to_string().as_bytes(),
-        )
+        self.nix.register_realisation(&r)
     }
 
     /// The recorded realisations whose output is one of `paths`.
     pub fn realisations_of(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<Realisation>> {
-        if let Some(db) = &self.nix {
-            return db.realisations_of(paths);
-        }
-        let dir = self.state.join("realisations");
-        let mut out = Vec::new();
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(format!("listing realisations: {e}")),
-        };
-        for e in entries {
-            let e = e.map_err(|e| format!("listing realisations: {e}"))?;
-            let r = fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .and_then(|v| Realisation::from_json(&v).ok());
-            out.extend(r.filter(|r| paths.contains(&r.out_path)));
-        }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(out)
+        self.nix.realisations_of(paths)
     }
 
     /// The realisation of `id`, if one is recorded and its path is valid.
     pub fn query_realisation(&self, id: &DrvOutput) -> Result<Option<Realisation>> {
-        if let Some(db) = &self.nix {
-            return db.query_realisation(id);
-        }
-        let text = match fs::read_to_string(self.realisation_file(id)) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("reading realisation '{id}': {e}")),
-        };
-        let v: Value =
-            serde_json::from_str(&text).map_err(|e| format!("parsing realisation '{id}': {e}"))?;
-        let r = Realisation::from_json(&v)?;
-        Ok(self.is_valid(&r.out_path).then_some(r))
-    }
-
-    /// Forgets the realisations that point at any of `paths`.
-    pub(crate) fn drop_realisations_of(&self, paths: &BTreeSet<StorePath>) -> Result<()> {
-        let dir = self.state.join("realisations");
-        for e in fs::read_dir(&dir).map_err(|e| format!("listing realisations: {e}"))? {
-            let e = e.map_err(|e| format!("listing realisations: {e}"))?;
-            let gone = fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .and_then(|v| Realisation::from_json(&v).ok())
-                .is_none_or(|r| paths.contains(&r.out_path));
-            if gone {
-                fs::remove_file(e.path()).map_err(|e| format!("removing realisation: {e}"))?;
-            }
-        }
-        Ok(())
+        self.nix.query_realisation(id)
     }
 
     /// `hashDerivationModulo(drv, maskOutputs = false)` of the `.drv` file
