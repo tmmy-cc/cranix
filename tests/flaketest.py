@@ -159,7 +159,7 @@ HG_ENV = dict(os.environ, HGUSER="t <t@example.org>", HGPLAIN="1", HGRCPATH="")
 def find_hg():
     if shutil.which("hg"):
         return True
-    p = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "nixpkgs#mercurial"], capture_output=True, text=True)
+    p = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", os.path.join(here, ".."), "nixpkgs#mercurial"], capture_output=True, text=True)
     if p.returncode != 0:
         return False
     os.environ["PATH"] = os.path.join(p.stdout.strip(), "bin") + os.pathsep + os.environ["PATH"]

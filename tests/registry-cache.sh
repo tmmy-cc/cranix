@@ -71,7 +71,7 @@ for url in "gitlab://$addr/group/project?scheme=http&$tokens" \
 done
 
 # OCI manifests signed with sign-manifests=true verify with cosign.
-cosign=$(nix build --no-link --print-out-paths nixpkgs#cosign)/bin/cosign
+cosign=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#cosign)/bin/cosign
 "$cranix" key convert-secret-to-public < "$tmp/sk" | "$cranix" key convert-public-to-pem > "$tmp/cosign.pub"
 leaf=$("$cranix" eval --raw --expr 'builtins.toFile "signed-leaf" "y"')
 "$cranix" copy --to "github://signed/repo?registry=http://$addr&sign-manifests=true&secret-key=$tmp/sk&$tokens" "$leaf"
