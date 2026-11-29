@@ -400,17 +400,36 @@ impl Sandbox {
     }
 
     /// A command running `builder`, built for `platform`, inside the
-    /// sandbox.
-    pub fn command(&self, builder: &str, args: &[String], top: &Path, platform: &str) -> Command {
+    /// sandbox. With `filter_syscalls`, the Linux builder runs under a
+    /// seccomp filter, sandboxed or not, as in Nix.
+    pub fn command(
+        &self,
+        builder: &str,
+        args: &[String],
+        top: &Path,
+        platform: &str,
+        filter_syscalls: bool,
+    ) -> Command {
         #[cfg(target_os = "linux")]
         {
             let mut c = self.command_for(builder, args, top);
             linux::set_personality(&mut c, platform);
+            if filter_syscalls {
+                use std::os::unix::process::CommandExt;
+                let f = linux::SyscallFilter::new();
+                // SAFETY: `install` only makes system calls on memory
+                // prepared here, before forking. It runs last, after the
+                // sandbox is set up, in the process that becomes the
+                // builder.
+                unsafe {
+                    c.pre_exec(move || f.install());
+                }
+            }
             c
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = platform;
+            let _ = (platform, filter_syscalls);
             self.command_for(builder, args, top)
         }
     }

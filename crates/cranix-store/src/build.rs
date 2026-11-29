@@ -50,6 +50,9 @@ pub struct BuildOptions {
     pub build_users_group: String,
     /// `auto-allocate-uids`, which cranix refuses to build with.
     pub auto_allocate_uids: bool,
+    /// `filter-syscalls`: Linux builders run under a seccomp filter that
+    /// refuses setuid/setgid files and extended attributes.
+    pub filter_syscalls: bool,
     /// Seconds a build may run; 0 for no limit.
     pub timeout: u64,
     /// Seconds a build may go without output; 0 for no limit.
@@ -219,6 +222,7 @@ impl Default for BuildOptions {
             darwin_log_sandbox_violations: false,
             build_users_group: String::new(),
             auto_allocate_uids: false,
+            filter_syscalls: true,
             timeout: 0,
             max_silent_time: 0,
             hook: None,
@@ -289,6 +293,7 @@ impl BuildOptions {
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
+            "filter-syscalls" => self.filter_syscalls = parse_bool(name, value)?,
             "max-jobs" | "build-max-jobs" => {
                 self.jobs = if value == "auto" {
                     std::thread::available_parallelism()
@@ -1064,7 +1069,13 @@ impl Store {
         let out_w2 = out_w
             .try_clone()
             .map_err(|e| format!("creating log pipe: {e}"))?;
-        let mut cmd = sb.command(&drv.builder, &args, top, &drv.platform);
+        let mut cmd = sb.command(
+            &drv.builder,
+            &args,
+            top,
+            &drv.platform,
+            opts.filter_syscalls,
+        );
         if let Some(u) = user {
             // The build directory, with the files written above, belongs
             // to the build user. `Command` drops the supplementary groups

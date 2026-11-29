@@ -575,6 +575,7 @@ impl Settings {
             "keep-failed" => b.keep_failed.to_string(),
             "build-users-group" => b.build_users_group.clone(),
             "auto-allocate-uids" => b.auto_allocate_uids.to_string(),
+            "filter-syscalls" => b.filter_syscalls.to_string(),
             "max-jobs" => b.jobs.to_string(),
             "cores" => b.cores.to_string(),
             _ => return None,
