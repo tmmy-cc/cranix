@@ -54,6 +54,60 @@ pub struct Parser<'a> {
     home: String,
     /// Nesting of the expressions being parsed, bounded by [`MAX_NESTING`].
     depth: usize,
+    /// Deprecated constructs seen, with their offsets, for the warnings
+    /// that `deprecation-warnings` and `deprecation-errors` turn on.
+    pub deprecated: Vec<(Deprecation, usize)>,
+}
+
+/// Constructs that still work as in Nix 2.24 but that Lix warns about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Deprecation {
+    /// `http://example.org` without quotes.
+    UrlLiterals,
+    /// `__curPos`; `builtins.unsafeGetAttrPos` does the same.
+    CurPos,
+    /// An attribute named `__overrides` in a set.
+    RecSetOverrides,
+    /// `let { …; body = …; }`.
+    AncientLet,
+}
+
+impl Deprecation {
+    pub const ALL: [Deprecation; 4] = [
+        Deprecation::UrlLiterals,
+        Deprecation::CurPos,
+        Deprecation::RecSetOverrides,
+        Deprecation::AncientLet,
+    ];
+
+    /// The name used in the settings, as in Lix.
+    pub fn name(self) -> &'static str {
+        match self {
+            Deprecation::UrlLiterals => "url-literals",
+            Deprecation::CurPos => "cur-pos",
+            Deprecation::RecSetOverrides => "rec-set-overrides",
+            Deprecation::AncientLet => "ancient-let",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Deprecation> {
+        Deprecation::ALL.into_iter().find(|d| d.name() == s)
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Deprecation::UrlLiterals => {
+                "URL literals are deprecated; write the URL as a string, e.g. \"https://…\""
+            }
+            Deprecation::CurPos => "__curPos is deprecated; use builtins.unsafeGetAttrPos instead",
+            Deprecation::RecSetOverrides => {
+                "__overrides is deprecated; use the // operator or a let binding instead"
+            }
+            Deprecation::AncientLet => {
+                "'let { … }' is deprecated; write 'let … in { … }' or 'rec { … }.body' instead"
+            }
+        }
+    }
 }
 
 /// The deepest nesting the parser accepts, like the 10000 entries of the
@@ -107,6 +161,7 @@ impl<'a> Parser<'a> {
             base_dir: base_dir.to_string(),
             home: std::env::var("HOME").unwrap_or_default(),
             depth: 0,
+            deprecated: Vec::new(),
         }
     }
 
@@ -530,6 +585,7 @@ impl<'a> Parser<'a> {
             (Tok::Kw("let"), Tok::Sym("{")) => {
                 self.next()?;
                 self.next()?;
+                self.deprecated.push((Deprecation::AncientLet, start));
                 let b = self.bindings("}")?;
                 self.expect("}")?;
                 Ok(Ast::LegacyLet(b, pos))
@@ -702,7 +758,12 @@ impl<'a> Parser<'a> {
     fn attrname(&mut self) -> R<AttrName> {
         let (t, at) = self.next()?;
         match t {
-            Tok::Id(n) => Ok(AttrName::Static(Sym::new(&n))),
+            Tok::Id(n) => {
+                if n == "__overrides" {
+                    self.deprecated.push((Deprecation::RecSetOverrides, at));
+                }
+                Ok(AttrName::Static(Sym::new(&n)))
+            }
             Tok::Kw(k) if k == "or" => Ok(AttrName::Static(Sym::new(k))),
             Tok::DQuote => {
                 let parts = self.string_body()?;
@@ -865,14 +926,20 @@ impl<'a> Parser<'a> {
         let (t, at) = self.next()?;
         let pos = self.mkpos(at);
         Ok(match t {
-            Tok::Id(n) if n == "__curPos" => Ast::CurPos(pos),
+            Tok::Id(n) if n == "__curPos" => {
+                self.deprecated.push((Deprecation::CurPos, at));
+                Ast::CurPos(pos)
+            }
             Tok::Id(n) => Ast::Var(Sym::new(&n), pos),
             Tok::Int(n) => Ast::Int(n),
             Tok::Float(f) => Ast::Float(f),
             Tok::Path(p) => Ast::Path(self.resolve_path(&p)),
             Tok::HPath(p) => Ast::Path(canon_path(&format!("{}{}", self.home, p))),
             Tok::SPath(p) => Ast::SearchPath(p, pos),
-            Tok::Uri(u) => Ast::Str(vec![StrPart::Lit(u)], pos),
+            Tok::Uri(u) => {
+                self.deprecated.push((Deprecation::UrlLiterals, at));
+                Ast::Str(vec![StrPart::Lit(u)], pos)
+            }
             Tok::PathStart(p) => {
                 let mut prefix = match p.strip_prefix('~') {
                     Some(rest) => canon_path(&format!("{}{rest}", self.home)),
@@ -944,6 +1011,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Tok::Kw("let") => {
+                self.deprecated.push((Deprecation::AncientLet, at));
                 self.expect("{")?;
                 let b = self.bindings("}")?;
                 self.expect("}")?;

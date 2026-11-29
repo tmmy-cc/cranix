@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use cranix_core::{Derivation, DrvHash, FileIngestion, StorePath};
@@ -11,6 +11,7 @@ use cranix_store::Store;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
+pub use crate::parser::Deprecation;
 use crate::parser::{Parser, canon_path};
 use crate::value::*;
 
@@ -41,6 +42,16 @@ pub struct Options {
     /// Turns a search path entry that is no absolute path, such as
     /// `flake:nixpkgs`, into one. Called on the first lookup that needs it.
     pub resolve_search: Option<Box<SearchResolver>>,
+    /// What to do about each deprecated construct; absent ones are
+    /// allowed silently, as in Nix.
+    pub deprecations: BTreeMap<Deprecation, Lint>,
+}
+
+/// How a deprecated construct is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lint {
+    Warn,
+    Error,
 }
 
 pub type SearchResolver = dyn Fn(&Store, &str) -> Result<String, String>;
@@ -269,7 +280,11 @@ impl Eval {
             files.push((file_name.to_string(), src.into()));
             (files.len() - 1) as u32
         };
-        let cache = self.ast_cache.as_ref().filter(|c| c.wants(src));
+        // A cached tree does not know which deprecated constructs it has.
+        let cache = self
+            .ast_cache
+            .as_ref()
+            .filter(|c| self.opts.deprecations.is_empty() && c.wants(src));
         let key = cache.map(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
             crate::astcache::AstCache::key(src, base_dir, &home)
@@ -278,7 +293,8 @@ impl Eval {
         let ast = match cached {
             Some(ast) => ast,
             None => {
-                let ast = Parser::new(src, file, base_dir).parse_file().map_err(|e| {
+                let mut parser = Parser::new(src, file, base_dir);
+                let ast = parser.parse_file().map_err(|e| {
                     let mut err = EvalError::new(ErrKind::Other, e.msg);
                     err.pos = Some(Pos {
                         file,
@@ -286,6 +302,7 @@ impl Eval {
                     });
                     Box::new(err)
                 })?;
+                self.report_deprecated(file, &parser.deprecated)?;
                 if let Some((c, k)) = cache.zip(key.as_deref()) {
                     c.store(k, &ast);
                 }
@@ -307,6 +324,36 @@ impl Eval {
             Box::new(err)
         })?;
         Ok(if self.vm { crate::vm::lower(e) } else { e })
+    }
+
+    /// Warns about, or fails on, the deprecated constructs `found` in
+    /// `file`, as `deprecation-warnings` and `deprecation-errors` say.
+    fn report_deprecated(&self, file: u32, found: &[(Deprecation, usize)]) -> R<()> {
+        for &(d, offset) in found {
+            let pos = Pos {
+                file,
+                offset: offset as u32,
+            };
+            match self.opts.deprecations.get(&d) {
+                None => {}
+                Some(Lint::Warn) => eprintln!(
+                    "warning: {} [{}]\n       at {}",
+                    d.message(),
+                    d.name(),
+                    self.fmt_pos(pos)
+                ),
+                Some(Lint::Error) => {
+                    let mut e = EvalError::new(ErrKind::Other, d.message());
+                    e.pos = Some(pos);
+                    e.hint = Some(format!(
+                        "Remove '{}' from deprecation-errors to accept it.",
+                        d.name()
+                    ));
+                    return Err(Box::new(e));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn eval_string(&self, src: &str, base_dir: &str) -> R<Value> {
