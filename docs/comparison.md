@@ -220,6 +220,24 @@ Nix's single-process, single-machine shape:
   derivations, lists sources it cannot fetch and then exits non-zero; the
   bundle restores with `copy --from` and rebuilds offline. Nix has no such
   command; `nix flake archive` copies only flake inputs.
+* Language and user-experience changes in the spirit of Lix, none of which
+  changes an evaluation result or a store path:
+  * `deprecation-warnings` and `deprecation-errors` warn about or reject
+    URL literals, `__curPos`, `__overrides` and `let { … }` (Lix's names
+    `url-literals`, `cur-pos`, `rec-set-overrides`, `ancient-let`). Both
+    are empty by default, so cranix accepts these silently, as Nix does;
+    Lix rejects some of them by default. With either set, parsed files
+    skip the syntax tree cache so every warning is seen.
+  * `nix repl` completes variables, attribute paths and commands with Tab,
+    keeps a history in `$XDG_STATE_HOME/cranix/repl-history` and has
+    `:doc` for builtins, with Nix 2.24's documentation text. Nix 2.24 has
+    these through editline; Lix adds `:doc` for lambdas with doc comments,
+    which cranix does not.
+  * `NO_COLOR` turns off the bold labels of `nix flake metadata` and the
+    colours of `nix flake show`, which Nix 2.24 writes regardless.
+  * Errors show the source lines and suggest close names ("Did you mean
+    …?") for missing attributes, undefined variables and unexpected
+    function arguments, as Nix 2.24 and Lix do.
 * `cranix build --check` rebuilds present outputs and compares them, as
   `nix build --rebuild` does, and names each differing file with its first
   differing line, where Nix reports only that the output is not
