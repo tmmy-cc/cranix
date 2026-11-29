@@ -220,7 +220,7 @@ impl Store {
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                 .and_then(|v| Realisation::from_json(&v).ok())
-                .map_or(true, |r| paths.contains(&r.out_path));
+                .is_none_or(|r| paths.contains(&r.out_path));
             if gone {
                 fs::remove_file(e.path()).map_err(|e| format!("removing realisation: {e}"))?;
             }

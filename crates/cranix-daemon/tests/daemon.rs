@@ -288,7 +288,7 @@ fn remote_build_through_cranix_daemon() {
         hook: Some(Arc::new(hook)),
         ..Default::default()
     };
-    let res = local.realise(&[top.clone()], &opts).unwrap();
+    let res = local.realise(std::slice::from_ref(&top), &opts).unwrap();
     let out = &res[&top]["out"];
     let text = std::fs::read_to_string(local.real_path(out)).unwrap();
     let dep_out = local.read_derivation(&dep).unwrap().outputs["out"]
@@ -378,7 +378,7 @@ fn daemon_and_remote_builds_upload_their_outputs() {
         upload: upload_to(&root.join("local-cache")),
         ..Default::default()
     };
-    let res = local.realise(&[top.clone()], &opts).unwrap();
+    let res = local.realise(std::slice::from_ref(&top), &opts).unwrap();
     let out = res[&top]["out"].clone();
     let dep_out = local.read_derivation(&dep).unwrap().outputs["out"]
         .path
@@ -598,13 +598,13 @@ fn daemon_substitutes_signed_paths() {
         .unwrap();
     let drv = write_drv(&src, "cached", "echo cached > $out", &[]);
     let out = src
-        .realise(&[drv.clone()], &BuildOptions::default())
+        .realise(std::slice::from_ref(&drv), &BuildOptions::default())
         .unwrap()[&drv]["out"]
         .clone();
     // Input-addressed, so only a signature makes it trusted.
     let fdrv = write_drv(&src, "foreign", "echo signed by someone else > $out", &[]);
     let foreign = src
-        .realise(&[fdrv.clone()], &BuildOptions::default())
+        .realise(std::slice::from_ref(&fdrv), &BuildOptions::default())
         .unwrap()[&fdrv]["out"]
         .clone();
 
@@ -656,7 +656,7 @@ fn daemon_substitutes_signed_paths() {
         drv: drv.clone(),
         outputs: None,
     };
-    let (build, subst, _, _, _) = c.query_missing(&[target.clone()]).unwrap();
+    let (build, subst, _, _, _) = c.query_missing(std::slice::from_ref(&target)).unwrap();
     assert!(build.is_empty());
     assert_eq!(subst, [out.clone()].into());
     let res = c.build_paths_with_results(&[target]).unwrap();

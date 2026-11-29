@@ -5,3 +5,6 @@ ignore-interior-mutability = ["cranix_eval::value::Sym"]
 # The builder's internal steps take the derivation, its inputs and the build
 # context (options, log, uploads) separately; eight is the most any takes.
 too-many-arguments-threshold = 8
+
+# The oldest Rust cranix builds with (Cargo.toml rust-version).
+msrv = "1.83"

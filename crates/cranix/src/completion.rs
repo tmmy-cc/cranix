@@ -730,9 +730,9 @@ pub fn complete(words: &[String]) -> Completions {
             Some(c) => c.subs,
         };
         if !subs.is_empty()
-            && chain.last().map_or(true, |c| {
-                c.args.is_none() || subs.iter().any(|s| s.name == w)
-            })
+            && chain
+                .last()
+                .is_none_or(|c| c.args.is_none() || subs.iter().any(|s| s.name == w))
         {
             match subs.iter().find(|s| s.name == w) {
                 Some(s) => chain.push(s),

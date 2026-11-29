@@ -571,7 +571,7 @@ impl Parser<'_> {
             self.i += 1;
             n += 1;
         }
-        out.extend(std::iter::repeat(q).take(n - 3));
+        out.extend(std::iter::repeat_n(q, n - 3));
         out
     }
 }

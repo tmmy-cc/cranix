@@ -647,7 +647,7 @@ impl Conn<'_> {
             }
             Op::EnsurePath => {
                 let p = self.path()?;
-                let res = self.substitute(&[p.clone()]);
+                let res = self.substitute(std::slice::from_ref(&p));
                 if self.store().is_valid(&p) {
                     self.add_temp_root(&p);
                     reply_u64(1)
@@ -1293,7 +1293,7 @@ impl Conn<'_> {
                     let wanted: Vec<&String> = d
                         .outputs
                         .keys()
-                        .filter(|n| outputs.as_ref().map_or(true, |o| o.contains(*n)))
+                        .filter(|n| outputs.as_ref().is_none_or(|o| o.contains(*n)))
                         .collect();
                     if wanted.iter().all(|n| present.contains_key(*n)) {
                         let built_here = wanted
