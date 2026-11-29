@@ -1,0 +1,79 @@
+# Changelog
+
+All notable changes to cranix are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and cranix uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release
+names the Nix release it is compatible with.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-29
+
+The first release. cranix 0.1.0 is compatible with Nix 2.24.10: the same
+expressions give the same `.drv` paths, it speaks the worker protocol up
+to 1.37, and it reads and writes Nix's store database.
+
+### Added
+
+- **Language and evaluation:** a parser and lazy evaluator for the Nix
+  language with a bytecode VM beside the tree walker, inline caches for
+  attribute selection, about 120 builtins (including `fromTOML` with
+  timestamps, `toXML`, `unsafeGetAttrPos`, `fetchMercurial` and
+  `addDrvOutputDependencies`), content-addressed and impure derivations,
+  `outputHashMode = "git"`, an evaluation step limit and error messages
+  with source snippets and traces. It passes the language tests of Nix
+  and Snix (#18).
+- **Evaluation speed:** an evaluation profiler, an on-disk cache of parsed
+  files and a cache of flake evaluation results (#8).
+- **Flakes and fetchers:** flakes with lock files compatible with Nix, the
+  flake commands and installables; fetchers for files, tarballs, paths,
+  Git, Mercurial and GitHub, GitLab and SourceHut, with the fetcher cache.
+- **Store:** a local store that keeps all path metadata in Nix's SQLite
+  database and shares it when Nix's exists (#27), chroot stores
+  (`--store local?root=DIR`), reference scanning, Nix's GC roots and
+  garbage collection, verification, build users, content-addressed
+  derivations with signed realisations, text-hashed outputs and the git
+  file ingestion method.
+- **Builds:** a parallel builder with Linux namespaces, a chroot, Nix's
+  system call filter and personality, the macOS sandbox, process-group
+  kills, time limits, cgroups for Linux builds (#53), build hooks,
+  `build --check` and substitution of outputs before building.
+- **Binary caches:** file, HTTP, S3 (#9) and GitLab and GitHub package
+  registry caches (#1) with retries, a narinfo cache and signed narinfos;
+  uploads while building (#2), filters for copy and upload (#3) and
+  `cache serve`.
+- **Daemon and remote builds:** `cranix daemon` serves Nix clients over the
+  worker protocol and systemd socket activation, clients for `unix://`,
+  `ssh-ng://` and `ssh://` stores, remote builders from a machines file
+  tested against a real builder (#12), a daemon that can refuse chosen
+  operations.
+- **Signing:** keys in files, PKCS#11 tokens and a remote signer with a
+  policy and audit log (#33); cosign signatures on pushed OCI manifests.
+- **EU Cyber Resilience Act tooling:** CycloneDX and SPDX SBOMs of
+  closures and lock files (#4), vulnerability scans against OSV and NVD
+  with OpenVEX assessments (#5), SLSA build provenance in DSSE envelopes
+  and a reproducibility check (#6), and source bundles of a release (#7).
+- **Command line:** the `nix` and `nix-*` names in one binary, answering
+  the commands NixOS, home-manager, nix-direnv and nixos-rebuild run;
+  profiles and `nix-env` with Nix's defaults (#10, #26), `print-dev-env`,
+  `nix repl`, `nix-shell` with a file, `config show`, shell completion for
+  bash, zsh and fish (#14), manual pages, and an optional live build tree
+  in the layout of nix-output-monitor (#15).
+- **Packaging:** a flake with an overlay, apps, a dev shell and checks; a
+  nixpkgs-style package; NixOS and nix-darwin modules (#16);
+  `cranix-installer` to install, upgrade from Nix or Lix and uninstall,
+  shipped as a self-contained bundle; a one-line `install.sh` (#54).
+- **Release engineering:** signed release bundles with SHA-256 sums,
+  SBOMs and provenance, a changelog, a support and security policy.
+- **Testing:** differential tests against Nix, nixpkgs `release.nix`
+  drvPath parity, fuzzing of the protocol, NAR, narinfo, derivation and
+  expression parsers (#45), and CI on Linux and macOS with NixOS VM tests
+  (#44).
+
+### Fixed
+
+- Profile environments built by a Nix daemon now get a `manifest.json`
+  (#25).
+
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/tmmy-cc/cranix/releases/tag/v0.1.0
