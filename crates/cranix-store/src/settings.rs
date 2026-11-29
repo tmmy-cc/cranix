@@ -573,6 +573,8 @@ impl Settings {
             "timeout" => b.timeout.to_string(),
             "max-silent-time" => b.max_silent_time.to_string(),
             "keep-failed" => b.keep_failed.to_string(),
+            "build-users-group" => b.build_users_group.clone(),
+            "auto-allocate-uids" => b.auto_allocate_uids.to_string(),
             "max-jobs" => b.jobs.to_string(),
             "cores" => b.cores.to_string(),
             _ => return None,
@@ -876,6 +878,7 @@ mod tests {
         assert!(b.sandbox_paths.ends_with(&["/x".to_string()]));
         assert_eq!((b.timeout, b.system.as_str()), (7, "x86_64-linux"));
         assert!(b.ca_derivations && !b.impure_derivations);
+        assert_eq!(b.build_users_group, "nixbld");
         assert_eq!(s.fetch.tarball_ttl, 9);
         assert_eq!(s.trusted_users, ["alice", "@wheel"]);
         assert_eq!(s.builders, "@/m");
