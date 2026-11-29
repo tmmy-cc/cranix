@@ -170,6 +170,29 @@ pub struct CacheInfo {
     pub want_mass_query: bool,
 }
 
+impl Default for CacheInfo {
+    fn default() -> Self {
+        CacheInfo { store_dir: "/nix/store".into(), priority: 50, want_mass_query: false }
+    }
+}
+
+impl CacheInfo {
+    /// Parses `nix-cache-info`; missing or malformed fields keep their
+    /// defaults.
+    pub fn parse(data: &[u8]) -> CacheInfo {
+        let mut info = CacheInfo::default();
+        for line in String::from_utf8_lossy(data).lines() {
+            match line.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
+                Some(("StoreDir", v)) => info.store_dir = v.to_string(),
+                Some(("Priority", v)) => info.priority = v.parse().unwrap_or(info.priority),
+                Some(("WantMassQuery", v)) => info.want_mass_query = v == "1",
+                _ => {}
+            }
+        }
+        info
+    }
+}
+
 /// Prefixes of access tokens issued by GitLab and GitHub.
 const TOKEN_PREFIXES: &[&str] = &["glpat-", "glptt-", "gldt-", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_"];
 
@@ -518,7 +541,7 @@ impl BinaryCache {
     pub fn info(&self) -> Result<CacheInfo> {
         self.info
             .get_or_init(|| {
-                let mut info = CacheInfo { store_dir: "/nix/store".into(), priority: 50, want_mass_query: false };
+                let mut info = CacheInfo::default();
                 let data = match self.disk.as_ref().and_then(NarinfoCache::cache_info) {
                     Some(d) => d,
                     None => {
@@ -530,14 +553,7 @@ impl BinaryCache {
                     }
                 };
                 if let Some(data) = data {
-                    for line in String::from_utf8_lossy(&data).lines() {
-                        match line.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
-                            Some(("StoreDir", v)) => info.store_dir = v.to_string(),
-                            Some(("Priority", v)) => info.priority = v.parse().unwrap_or(info.priority),
-                            Some(("WantMassQuery", v)) => info.want_mass_query = v == "1",
-                            _ => {}
-                        }
-                    }
+                    info = CacheInfo::parse(&data);
                 }
                 if let Some(p) = self.param("priority").and_then(|p| p.parse().ok()) {
                     info.priority = p;
