@@ -32,8 +32,6 @@ pub enum Plan {
     Cranix(Vec<String>),
     /// Print this and exit.
     Print(String),
-    /// Run each of these cranix command lines, stopping at a failure.
-    Sequence(Vec<Vec<String>>),
     /// Done here, without a cranix command.
     Native(Native),
 }

@@ -396,9 +396,6 @@ fn run() -> Result<(), String> {
                 println!("{s}");
                 return Ok(());
             }
-            multicall::Plan::Sequence(runs) => {
-                return runs.iter().try_for_each(|a| multicall::run_cranix(a))
-            }
             multicall::Plan::Native(n) => return multicall::run_native(n),
         }
     }

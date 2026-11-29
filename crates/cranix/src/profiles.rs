@@ -732,49 +732,6 @@ pub fn json_to_nix(v: &serde_json::Value, out: &mut String) {
     }
 }
 
-/// A value converted to JSON for storing in a manifest; functions and
-/// other values without a JSON form are left out.
-pub fn value_to_json(
-    ev: &Eval,
-    v: &cranix_eval::Value,
-    depth: usize,
-) -> cranix_eval::R<Option<serde_json::Value>> {
-    use cranix_eval::Value as V;
-    use serde_json::Value as J;
-    if depth > 16 {
-        return Ok(None);
-    }
-    Ok(Some(match ev.force(v)? {
-        V::Null => J::Null,
-        V::Bool(b) => J::Bool(b),
-        V::Int(i) => J::from(i),
-        V::Float(f) => serde_json::Number::from_f64(f).map_or(J::Null, J::Number),
-        V::Str(s) => J::String(s.s.clone()),
-        V::Path(p) => J::String(p.to_string()),
-        V::List(l) => J::Array(
-            l.iter()
-                .map(|x| value_to_json(ev, x, depth + 1))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .flatten()
-                .collect(),
-        ),
-        V::Attrs(a) => {
-            if ev.is_derivation(&a)? {
-                return Ok(None);
-            }
-            let mut m = serde_json::Map::new();
-            for (k, x) in a.iter() {
-                if let Some(j) = value_to_json(ev, x, depth + 1)? {
-                    m.insert(k.as_str().to_string(), j);
-                }
-            }
-            J::Object(m)
-        }
-        _ => return Ok(None),
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
