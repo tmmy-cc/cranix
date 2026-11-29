@@ -89,7 +89,8 @@ What `install` changes:
 
 The shell hook puts `~/.nix-profile/bin` and the default profile on
 `PATH`, as Nix's `nix-daemon.sh` does. The daemon runs each build as one of
-the `nixbld` users, as Nix does.
+the `nixbld` users, as Nix does. The store and its database are Nix's, so
+Nix can take over the same `/nix`.
 
 `--systemd-unit-dir DIR` links the units elsewhere. Units in `/run`, for
 systems whose `/etc/systemd` is read-only, are enabled until the next
