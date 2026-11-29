@@ -33,15 +33,15 @@ let
     }
   '';
 
-  # Leaves a process behind in a session of its own and records its pid
-  # and the builder's cgroup.
+  # Leaves a process behind in a session of its own and records the
+  # builder's cgroup.
   leftover = pkgs.writeText "leftover.nix" ''
     derivation {
       name = "cgroup-check";
       system = builtins.currentSystem;
       builder = "/bin/sh";
       PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${pkgs.util-linux}"}/bin";
-      args = [ "-c" "setsid sleep 7777 </dev/null >/dev/null 2>&1 & echo $! > $out; read c < /proc/self/cgroup; echo $c >> $out" ];
+      args = [ "-c" "setsid sleep 7777 </dev/null >/dev/null 2>&1 & read c < /proc/self/cgroup; echo $c > $out" ];
     }
   '';
 in
@@ -91,11 +91,20 @@ pkgs.testers.runNixOSTest {
 
     with subtest("builds run in a cgroup that is removed with their processes"):
         out = machine.succeed("su - alice -c 'nix-build ${leftover} --no-out-link'").strip().splitlines()[-1]
-        pid, cgroup = machine.succeed(f"cat {out}").strip().splitlines()
-        assert cgroup.startswith("0::/system.slice/nix-daemon.service/nix-build-uid-"), f"the build ran in {cgroup}"
-        machine.succeed(f"test ! -e /sys/fs/cgroup{cgroup[3:]}")
-        machine.succeed("test -z \"$(pgrep -f 'sleep 7777' || true)\"")
-        machine.fail(f"kill -0 {pid}")
+        cgroup = machine.succeed(f"cat {out}").strip()
+        def why():
+            # The bracket keeps pgrep from matching the shell running it.
+            return machine.execute(
+                f"echo build cgroup: {cgroup}; echo leftover:;"
+                " ps -eo pid,user,cgroup,args | grep 'sleep 777[7]';"
+                " echo daemon cgroup:;"
+                " cat /sys/fs/cgroup/system.slice/nix-daemon.service/cgroup.procs;"
+                " ls /sys/fs/cgroup/system.slice/nix-daemon.service;"
+                " journalctl -u nix-daemon.service --no-pager | tail -n 30"
+            )[1]
+        assert cgroup.startswith("0::/system.slice/nix-daemon.service/nix-build-uid-"), why()
+        assert machine.execute(f"test -e /sys/fs/cgroup{cgroup[3:]}")[0] != 0, why()
+        assert machine.execute("pgrep -f 'sleep 777[7]'")[0] != 0, why()
 
     with subtest("paths are substituted from a local cache"):
         machine.succeed(
