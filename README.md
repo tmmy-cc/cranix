@@ -1055,6 +1055,14 @@ Not implemented: channels, `nix-shell` and build users.
   only by root. Only small derivations are built there, nothing is deleted,
   and the builder's name is not printed. Without `CRANIX_TEST_BUILDER` only
   the fallback runs.
+* `fuzz/` holds cargo-fuzz targets for the parsers of untrusted input: the
+  worker protocol (daemon and client side), NAR unpacking, narinfo and
+  `nix-cache-info`, `.drv` files, Nix expressions (parsing, and evaluation
+  with a step and memory limit), lock files and flake references, the JSON,
+  TOML and XML builtins and OCI registry answers. It is a workspace of its
+  own on nightly Rust; [docs/fuzzing.md](docs/fuzzing.md) describes how to
+  run it, and `.github/workflows/fuzz.yml` runs every target on pull
+  requests and nightly.
 
 ## Profiling
 
