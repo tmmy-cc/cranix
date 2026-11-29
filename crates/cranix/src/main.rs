@@ -268,7 +268,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 std::process::exit(0);
             }
             "--version" if cli.rest.is_empty() => {
-                println!("cranix (Nix) {}", env!("CARGO_PKG_VERSION"));
+                println!("{}", multicall::cranix_version_line());
                 std::process::exit(0);
             }
             f => match setting_flag(f) {

@@ -129,6 +129,16 @@ pub fn version_line(name: &str) -> String {
     format!("{name} (cranix, compatible with Nix {minor}) {NIX_VERSION}")
 }
 
+/// `cranix --version`: cranix's own release first, then the Nix release
+/// it is compatible with. The Nix names keep [`version_line`], so tools
+/// that parse `nix --version` never see cranix's version.
+pub fn cranix_version_line() -> String {
+    format!(
+        "cranix {} (compatible with Nix {NIX_VERSION})",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
@@ -943,6 +953,13 @@ mod tests {
         assert_eq!(
             v,
             format!("nix (cranix, compatible with Nix 2.24) {NIX_VERSION}")
+        );
+        assert_eq!(
+            cranix_version_line(),
+            format!(
+                "cranix {} (compatible with Nix {NIX_VERSION})",
+                env!("CARGO_PKG_VERSION")
+            )
         );
         assert!(matches!(
             plan_of("nix-env", &["--version"]),
