@@ -65,19 +65,7 @@ enum Failure {
 /// `requiredSystemFeatures` of a derivation, from its environment or its
 /// structured attributes.
 pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
-    if let Some(json) = drv.env.get("__json")
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(json)
-        && let Some(a) = v.get("requiredSystemFeatures").and_then(|x| x.as_array())
-    {
-        return a
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect();
-    }
-    drv.env
-        .get("requiredSystemFeatures")
-        .map(|s| s.split_whitespace().map(String::from).collect())
-        .unwrap_or_default()
+    cranix_store::build::required_features(drv)
 }
 
 impl RemoteBuilders {

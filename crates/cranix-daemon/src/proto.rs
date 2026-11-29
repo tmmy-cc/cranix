@@ -433,6 +433,10 @@ pub struct BuildResult {
     pub is_non_deterministic: bool,
     pub start_time: u64,
     pub stop_time: u64,
+    /// CPU time the builder spent in user and in kernel mode, in
+    /// microseconds, when the build ran in a cgroup.
+    pub cpu_user: Option<u64>,
+    pub cpu_system: Option<u64>,
     /// Output name to realisation.
     pub built_outputs: BTreeMap<String, Realisation>,
 }
@@ -446,7 +450,18 @@ impl BuildResult {
             is_non_deterministic: false,
             start_time: 0,
             stop_time: 0,
+            cpu_user: None,
+            cpu_system: None,
             built_outputs: BTreeMap::new(),
+        }
+    }
+
+    /// Takes the CPU time of the build of `drv` from those recorded in
+    /// `opts`.
+    pub fn set_cpu_times(&mut self, opts: &cranix_store::build::BuildOptions, drv: &StorePath) {
+        if let Some(t) = opts.cpu_times.lock().unwrap().remove(drv) {
+            self.cpu_user = Some(t.user_usec);
+            self.cpu_system = Some(t.system_usec);
         }
     }
 
@@ -467,9 +482,15 @@ impl BuildResult {
             w.write_u64(self.stop_time)?;
         }
         if minor(version) >= 37 {
-            // cpuUser and cpuSystem, both absent.
-            w.write_u64(0)?;
-            w.write_u64(0)?;
+            for t in [self.cpu_user, self.cpu_system] {
+                match t {
+                    Some(t) => {
+                        w.write_u64(1)?;
+                        w.write_u64(t)?;
+                    }
+                    None => w.write_u64(0)?,
+                }
+            }
         }
         if minor(version) >= 28 {
             w.write_u64(self.built_outputs.len() as u64)?;
@@ -491,11 +512,15 @@ impl BuildResult {
             res.stop_time = r.read_u64()?;
         }
         if minor(version) >= 37 {
-            for _ in 0..2 {
-                if r.read_bool()? {
-                    r.read_u64()?;
-                }
-            }
+            let mut opt = || -> io::Result<Option<u64>> {
+                Ok(if r.read_bool()? {
+                    Some(r.read_u64()?)
+                } else {
+                    None
+                })
+            };
+            res.cpu_user = opt()?;
+            res.cpu_system = opt()?;
         }
         if minor(version) >= 28 {
             let n = r.read_u64()?;
@@ -721,6 +746,7 @@ mod tests {
         res.times_built = 1;
         res.start_time = 5;
         res.stop_time = 7;
+        res.cpu_user = Some(1500);
         res.built_outputs.insert(
             "out".into(),
             Realisation::new(
@@ -734,8 +760,14 @@ mod tests {
             let mut r = &buf[..];
             let got = BuildResult::read(&mut r, v).unwrap();
             assert!(r.is_empty());
-            if minor(v) >= 29 {
+            if minor(v) >= 37 {
                 assert_eq!(got, res);
+            } else if minor(v) >= 29 {
+                let old = BuildResult {
+                    cpu_user: None,
+                    ..res.clone()
+                };
+                assert_eq!(got, old);
             } else {
                 assert_eq!(got.built_outputs, res.built_outputs);
             }
