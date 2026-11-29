@@ -227,6 +227,11 @@ impl Store {
         &self.state
     }
 
+    /// The directory the store's objects are in on this machine.
+    pub fn real_dir(&self) -> &Path {
+        &self.real
+    }
+
     pub fn real_path(&self, p: &StorePath) -> PathBuf {
         self.real.join(p.base_name())
     }
