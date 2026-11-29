@@ -55,7 +55,7 @@ commands:
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
   develop [INSTALLABLE] [-c CMD ARGS]            shell with a derivation's build environment
   print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
-  flake metadata|show|lock|update|check|init|new [FLAKE] [--json]
+  flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
   show-derivation DRV                            print a derivation as JSON
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]

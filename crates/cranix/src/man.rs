@@ -25,6 +25,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("flake", "inspect, lock and create flakes"),
     ("flake metadata", "print the metadata of a flake"),
     ("flake info", "print the metadata of a flake (an alias of flake metadata)"),
+    ("flake archive", "print the store path of a flake's source as JSON (flake archive --json)"),
     ("flake show", "print the outputs of a flake"),
     ("flake lock", "create or complete the lock file of a flake"),
     ("flake update", "update the inputs of a flake's lock file"),
