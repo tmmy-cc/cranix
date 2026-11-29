@@ -19,7 +19,8 @@ sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"
 regex = "1"
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
+serde = "1"
 smallvec = "1"
 libc = "0.2"
 mimalloc = { version = "0.1", default-features = false }
