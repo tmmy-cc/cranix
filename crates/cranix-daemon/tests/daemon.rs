@@ -134,6 +134,22 @@ fn untrusted_clients_need_content_addresses() {
     assert!(c.is_valid_path(&a).unwrap());
 }
 
+#[test]
+fn untrusted_clients_cannot_create_perm_roots() {
+    let root = scratch("permroot");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let a = store.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let link = root.join("elsewhere");
+    let mut c = connect(&daemon, false);
+    let e = c.add_perm_root(&a, link.to_str().unwrap()).unwrap_err();
+    assert!(e.contains("not privileged"), "{e}");
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    let mut c = connect(&daemon, true);
+    assert_eq!(c.add_perm_root(&a, link.to_str().unwrap()).unwrap(), link.to_str().unwrap());
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+}
+
 fn write_drv(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str)]) -> StorePath {
     write_drv_env(store, name, script, inputs, &[])
 }
