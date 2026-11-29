@@ -38,7 +38,7 @@ let
         touch $out
       '';
 
-  evalNixos = import "${pkgs.path}/nixos/lib/eval-config.nix";
+  evalNixos = import (pkgs.path + "/nixos/lib/eval-config.nix");
 in
 {
   inherit cranix;
