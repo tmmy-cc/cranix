@@ -69,3 +69,31 @@ pub fn remove_tree(d: &Path) {
     walk(d);
     let _ = std::fs::remove_dir_all(d);
 }
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Runs `f` on a long-lived thread with 1 GiB of stack, as cranix runs its
+/// main work, and waits for it. Panics there abort the process, so
+/// libFuzzer sees them as crashes.
+pub fn on_big_stack(f: impl FnOnce() + Send + 'static) {
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    static WORKER: OnceLock<Mutex<(mpsc::Sender<Job>, mpsc::Receiver<()>)>> = OnceLock::new();
+    let w = WORKER.get_or_init(|| {
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let (done_tx, done) = mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                for job in rx {
+                    job();
+                    let _ = done_tx.send(());
+                }
+            })
+            .unwrap();
+        Mutex::new((jobs, done))
+    });
+    let w = w.lock().unwrap();
+    w.0.send(Box::new(f)).unwrap();
+    w.1.recv().unwrap();
+}

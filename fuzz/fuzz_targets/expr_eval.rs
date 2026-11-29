@@ -93,15 +93,16 @@ fuzz_target!(|data: &[u8]| {
     if src.contains('/') || src.len() > 4096 {
         return;
     }
-    ENV.with(|e| {
+    let src = src.to_string();
+    cranix_fuzz::on_big_stack(move || ENV.with(|e| {
         let mut e = e.borrow_mut();
         let e = e.get_or_insert_with(env);
-        let full = e.prelude.replace("{SRC}", src);
+        let full = e.prelude.replace("{SRC}", &src);
         BASE.store(LIVE.load(Relaxed), Relaxed);
         e.ev.limit(STEP_LIMIT, Some(over_memory));
         if let Ok(v) = e.ev.eval_string(&full, "/fuzz-base") {
             let _ = print::print_value(&e.ev, &v, true);
         }
         e.ev.limit(u64::MAX, None);
-    });
+    }));
 });
