@@ -115,7 +115,7 @@ in
         nix-env -p $TMPDIR/p --list-generations
         nix-collect-garbage --dry-run
         nix-collect-garbage -d
-        nix --version | grep -q 'compatible with Nix ${self.packages.${pkgs.stdenv.hostPlatform.system}.default.nixVersion}'
+        test "$(nix --version)" = "nix (cranix, compatible with Nix ${lib.versions.majorMinor cranix.nixVersion}) ${cranix.nixVersion}"
         ! nix-shell shell.nix > out 2>&1
         grep -q 'not implemented by cranix' out
         nix-channel --add https://example.invalid/nixpkgs-unstable

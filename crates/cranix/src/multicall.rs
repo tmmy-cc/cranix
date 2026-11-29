@@ -46,6 +46,8 @@ pub enum Native {
     CollectGarbage { store: Vec<String>, older_than: Option<String>, gc: Vec<String> },
     /// `nix-prefetch-url URL`.
     PrefetchUrl { store: Vec<String>, url: String },
+    /// `nix-store --realise PATH... [--add-root LINK]` of valid outputs.
+    Realise { store: Vec<String>, paths: Vec<String>, root: Option<String> },
     /// `nix-channel ...`.
     Channel { store: Vec<String>, op: ChannelOp },
 }
@@ -90,10 +92,13 @@ pub fn called_as(argv0: &str) -> Option<&'static str> {
     NAMES.iter().copied().find(|n| *n == base)
 }
 
-/// The `--version` line of every Nix name. Tools read the last word as the
-/// Nix version.
+/// The `--version` line of every Nix name, in the form Lix uses: tools
+/// take the first version in it (nix-direnv) or the last word as the Nix
+/// version, so both are the Nix release cranix follows. `cranix --version`
+/// prints cranix's own.
 pub fn version_line(name: &str) -> String {
-    format!("{name} (cranix) {}, compatible with Nix {NIX_VERSION}", env!("CARGO_PKG_VERSION"))
+    let minor: String = NIX_VERSION.split('.').take(2).collect::<Vec<_>>().join(".");
+    format!("{name} (cranix, compatible with Nix {minor}) {NIX_VERSION}")
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -152,6 +157,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         return Ok(Plan::Cranix(v));
     }
     let (store, args) = store_args(args, env);
+    let args = if matches!(name, "nix-build" | "nix-instantiate") { lookup_files(args) } else { args };
     let cranix = |v: Vec<String>| Plan::Cranix([store.clone(), v].concat());
     match name {
         "nix" => nix(&store, args),
@@ -283,6 +289,23 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
     }
 }
 
+/// `nix-build <nixpkgs/nixos>`: a file given as a lookup path becomes an
+/// expression that imports it.
+fn lookup_files(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut value_next = false;
+    for a in args {
+        if !value_next && a.starts_with('<') && a.ends_with('>') {
+            out.push("--expr".into());
+            out.push(format!("import {a}"));
+            continue;
+        }
+        value_next = matches!(a.as_str(), "-A" | "--attr" | "-E" | "--expr" | "-o" | "--out-link" | "-I" | "--find-file");
+        out.push(a);
+    }
+    out
+}
+
 /// The first argument of `nix` that is no option or option value.
 fn first_word(args: &[String]) -> Option<usize> {
     let mut i = 0;
@@ -331,25 +354,21 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
         "--restore" => c(&["nar", "restore"], rest),
         "--serve" => c(&["--serve"], rest),
         "-r" | "--realise" => {
-            let mut runs = Vec::new();
-            let mut it = rest.into_iter();
-            let mut flags = Vec::new();
+            let mut root = None;
             let mut paths = Vec::new();
+            let mut it = rest.into_iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--add-root" => flags.extend(["-o".to_string(), it.next().ok_or("--add-root requires an argument")?]),
+                    "--add-root" => root = Some(it.next().ok_or("--add-root requires an argument")?),
                     "--indirect" | "-k" | "--keep-going" => {}
-                    _ if a.starts_with('-') => flags.push(a),
+                    _ if a.starts_with('-') => return Err(unsupported(&format!("nix-store --realise {a}"), "")),
+                    _ if a.ends_with(".drv") || a.contains(".drv!") => {
+                        return Err(unsupported("nix-store --realise DRV", "use 'nix build DRV^*' or nix-build with the expression"))
+                    }
                     _ => paths.push(a),
                 }
             }
-            if !flags.iter().any(|f| f == "-o") {
-                flags.push("--no-link".into());
-            }
-            for p in paths {
-                runs.push([store.to_vec(), vec!["build".to_string(), p], flags.clone()].concat());
-            }
-            Ok(Plan::Sequence(runs))
+            Ok(Plan::Native(Native::Realise { store: store.to_vec(), paths, root }))
         }
         "-q" | "--query" => match rest.first().map(String::as_str) {
             Some("-R" | "--requisites") => c(&["store", "closure"], rest[1..].to_vec()),
@@ -419,7 +438,7 @@ fn write_channels(ch: &[(String, String)]) -> Result<(), String> {
 
 /// Runs cranix with `args` and returns its standard output.
 fn capture(args: &[String]) -> Result<String, String> {
-    let out = std::process::Command::new(self_exe()?)
+    let out = self_cmd()?
         .args(args)
         .stderr(std::process::Stdio::inherit())
         .output()
@@ -430,13 +449,19 @@ fn capture(args: &[String]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn self_exe() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))
+/// A command running this binary as `cranix`: the executable may be found
+/// by the Nix name it was called by, which would dispatch again.
+fn self_cmd() -> Result<std::process::Command, String> {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))?;
+    let mut c = std::process::Command::new(exe);
+    c.arg0("cranix");
+    Ok(c)
 }
 
 /// Runs cranix with `args` with this process's output.
 pub fn run_cranix(args: &[String]) -> Result<(), String> {
-    let st = std::process::Command::new(self_exe()?).args(args).status().map_err(|e| e.to_string())?;
+    let st = self_cmd()?.args(args).status().map_err(|e| e.to_string())?;
     if st.success() { Ok(()) } else { Err(format!("'cranix {}' failed", args.join(" "))) }
 }
 
@@ -500,6 +525,18 @@ pub fn run_native(n: Native) -> Result<(), String> {
             run_cranix(&[store, s(&["hash", "file", "--type", "sha256", "--base32"]), vec![path]].concat())
         }
         Native::Channel { store, op } => channel(store, op),
+        Native::Realise { store, paths, root } => {
+            for p in &paths {
+                capture(&[store.clone(), s(&["store", "path-info"]), vec![p.clone()]].concat())
+                    .map_err(|_| format!("path '{p}' is not valid; cranix realises only valid outputs here"))?;
+                if let Some(r) = &root {
+                    let _ = std::fs::remove_file(r);
+                    std::os::unix::fs::symlink(p, r).map_err(|e| format!("creating '{r}': {e}"))?;
+                }
+                println!("{p}");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -585,8 +622,7 @@ mod tests {
     #[test]
     fn version() {
         let Ok(Plan::Print(v)) = plan_of("nix", &["--version"]) else { panic!() };
-        assert!(v.starts_with("nix (cranix) "), "{v}");
-        assert!(v.ends_with(&format!("compatible with Nix {NIX_VERSION}")), "{v}");
+        assert_eq!(v, format!("nix (cranix, compatible with Nix 2.24) {NIX_VERSION}"));
         assert!(matches!(plan_of("nix-env", &["--version"]), Ok(Plan::Print(_))));
         // After a subcommand, --version belongs to it.
         assert_eq!(plan_of("nix", &["run", "nixpkgs#hello", "--", "--version"]), cranix(&["run", "nixpkgs#hello", "--", "--version"]));
@@ -622,12 +658,16 @@ mod tests {
     fn legacy_commands() {
         assert_eq!(plan_of("nix-instantiate", &["--eval", "--strict", "-E", "1"]), cranix(&["eval", "-E", "1"]));
         assert_eq!(plan_of("nix-instantiate", &["--find-file", "nixpkgs"]), cranix(&["eval", "--raw", "--expr", "toString <nixpkgs>"]));
-        assert_eq!(plan_of("nix-build", &["<nixpkgs/nixos>", "-A", "system", "-k", "--no-out-link"]), cranix(&["build", "<nixpkgs/nixos>", "-A", "system", "--no-link"]));
+        assert_eq!(
+            plan_of("nix-build", &["<nixpkgs/nixos>", "-A", "system", "-k", "--no-out-link"]),
+            cranix(&["build", "--expr", "import <nixpkgs/nixos>", "-A", "system", "--no-link"])
+        );
         assert_eq!(plan_of("nix-store", &["--load-db"]), cranix(&["store", "load-db"]));
         assert_eq!(plan_of("nix-store", &["-q", "-R", "/p"]), cranix(&["store", "closure", "/p"]));
+        assert!(plan_of("nix-store", &["-r", "/a.drv"]).is_err());
         assert_eq!(
-            plan_of("nix-store", &["-r", "/a.drv", "/b.drv"]),
-            Ok(Plan::Sequence(vec![s(&["build", "/a.drv", "--no-link"]), s(&["build", "/b.drv", "--no-link"])]))
+            plan_of("nix-store", &["-r", "/nix/store/a", "--add-root", "r", "--indirect"]),
+            Ok(Plan::Native(Native::Realise { store: vec![], paths: s(&["/nix/store/a"]), root: Some("r".into()) }))
         );
         assert_eq!(plan_of("nix-hash", &["--type", "sha256", "--flat", "f"]), cranix(&["hash", "file", "--type", "sha256", "f"]));
         assert_eq!(plan_of("nix-collect-garbage", &["--dry-run"]), cranix(&["store", "gc", "--dry-run"]));
