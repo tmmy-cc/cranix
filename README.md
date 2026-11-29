@@ -60,7 +60,9 @@ curl -sSfL https://cranix.cc/install.sh | sh -s -- install
 
 [`site/install.sh`](site/install.sh) downloads the installer bundle for
 the machine (x86_64 or aarch64 Linux, aarch64 or x86_64 macOS) from the
-latest GitHub release, checks its SHA-256 and runs its `install` with the
+latest GitHub release, checks the cosign or minisign signature of the
+release's checksums when either tool is installed, checks its SHA-256
+and runs its `install` with the
 script's arguments, through sudo; `sh -s -- upgrade --dry-run` and the
 like work the same way.
 
@@ -73,6 +75,29 @@ roots, and `uninstall` reverts exactly what either changed. Each takes
 and `nix --version` reports `nix (cranix, compatible with Nix 2.24)
 2.24.10`. [docs/install.md](docs/install.md) has the details, and
 [docs/nixos.md](docs/nixos.md) the NixOS and nix-darwin modules.
+
+## Support
+
+cranix 0.1 is compatible with **Nix 2.24** (2.24.10): the language, store
+paths and derivations, the worker protocol up to 1.37, the store
+database, `nix.conf` and the command line of Nix 2.24. `nix --version`
+reports that Nix release, and `cranix --version` cranix's own, for
+example `cranix 0.1.0 (compatible with Nix 2.24.10)`. Newer Nix features
+are taken over only when cranix moves to a newer Nix release, which is a
+minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
+
+- **Releases:** only the newest release is supported; before 1.0 there
+  are no maintenance branches, so fixes, security fixes included, come in
+  the next release.
+- **Systems:** x86_64 and aarch64 Linux with systemd, aarch64 and x86_64
+  macOS, and NixOS and nix-darwin through the modules in `nix/`. Each is
+  built and tested in CI.
+- **Compatibility bugs:** any difference from Nix 2.24's observable
+  behaviour is a bug unless [docs/comparison.md](docs/comparison.md)
+  lists it as intended.
+- **Security:** report vulnerabilities privately, as
+  [SECURITY.md](SECURITY.md) describes. Releases are signed; see
+  [RELEASING.md](RELEASING.md) for the assets and how to verify them.
 
 The core crate has no knowledge of the evaluator or the file system layout of
 a store, so it can be reused by tools that only need hashing, NAR or
