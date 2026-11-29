@@ -188,6 +188,10 @@ impl ParsedUrl {
         if let Some(a) = &self.authority {
             s.push_str("//");
             s.push_str(a);
+        } else if self.path.starts_with("//") {
+            // Without an authority, an empty one keeps the path from
+            // reading as one (RFC 3986, section 3.3).
+            s.push_str("//");
         }
         s.push_str(&percent_encode(&self.path, ":@/"));
         if !self.query.is_empty() {
@@ -223,6 +227,13 @@ pub fn fix_git_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_slash_path_round_trips() {
+        // Found by the flakeref fuzz target.
+        let u = parse_url("path:////8////ifie.").unwrap();
+        assert_eq!(parse_url(&u.to_url_string()).unwrap(), u);
+    }
 
     #[test]
     fn round_trip() {
