@@ -135,10 +135,7 @@ impl NixDb {
             .map_err(db_err("configuring the Nix database"))?;
         conn.execute_batch("pragma foreign_keys = 1; pragma synchronous = normal;")
             .map_err(db_err("configuring the Nix database"))?;
-        if !conn
-            .is_readonly(rusqlite::DatabaseName::Main)
-            .unwrap_or(true)
-        {
+        if !conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(true) {
             conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
                 .map_err(db_err("configuring the Nix database"))?;
         }
