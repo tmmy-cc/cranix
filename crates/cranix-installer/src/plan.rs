@@ -338,6 +338,7 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
                 steps.push(Step::Command { what: "restart the daemon".into(), run: vec![], undo: vec![out.clone(), boot.clone()] });
                 steps.push(Step::Command { what: "stop the running daemon".into(), run: vec![out.clone()], undo: vec![] });
             }
+            dirs(sys, "/Library/LaunchDaemons", steps);
             steps.push(Step::File { path: PLIST.into(), contents: plist(), mode: 0o644 });
             steps.push(Step::Command { what: "start the daemon".into(), run: vec![boot], undo: vec![out] });
         }
