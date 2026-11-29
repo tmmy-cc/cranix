@@ -20,7 +20,8 @@ options.
 ## Install
 
 The install script downloads the bundle for the machine from the latest
-GitHub release, checks it against the release's `SHA256SUMS`, unpacks it
+GitHub release, checks the signature of the release's `SHA256SUMS` when
+cosign or minisign is installed, checks the bundle against it, unpacks it
 into a temporary directory and runs its `install` with the script's
 arguments:
 
@@ -51,8 +52,15 @@ Nothing has to be installed first: the bundle's `cranix-installer` is
 linked statically on Linux and against the system's libraries alone on
 macOS, and everything else runs from `/nix/store` once it is there.
 
-Each release also has `SHA256SUMS`, and `SHA256SUMS.sig` when it is
-signed (`ssh-keygen -Y verify -n cranix-release`).
+Each release also has `SHA256SUMS`, signed with Sigstore cosign by the
+release workflow (`SHA256SUMS.cosign.bundle`), and with minisign
+(`SHA256SUMS.minisig`) or an SSH key (`SHA256SUMS.sig`,
+`ssh-keygen -Y verify -n cranix-release`) when those keys are set up, a
+CycloneDX and an SPDX SBOM and SLSA provenance of each system's cranix
+package. With cosign installed, the script stops if the signature does
+not verify; without cosign or minisign it prints the command to check it
+by hand. `CRANIX_REQUIRE_SIGNATURE=1` makes it stop unless it checked a
+signature. [RELEASING.md](../RELEASING.md) lists every asset.
 
 ### From the bundle by hand
 
