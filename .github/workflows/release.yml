@@ -1,0 +1,90 @@
+name: Release
+
+# On a version tag: builds the installer bundle for every system, as
+# `cranix-VERSION-SYSTEM.tar.xz`, and publishes them in a GitHub release
+# with `SHA256SUMS`. When the `RELEASE_SIGNING_KEY` secret holds an SSH
+# private key, `SHA256SUMS.sig` is signed with it (`ssh-keygen -Y sign`,
+# namespace `cranix-release`); without the secret that step is skipped.
+# `site/install.sh` downloads from these releases.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  bundle:
+    name: bundle (${{ matrix.system }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-15
+          - system: x86_64-darwin
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: release
+      - name: build the installer bundle
+        run: nix build .#packages.${{ matrix.system }}.installer-bundle --print-build-logs
+      - name: check the version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          tarball=result/cranix-$version-${{ matrix.system }}.tar.xz
+          [ -f "$tarball" ] || { echo "no $tarball: the tag does not match the workspace version" >&2; ls result >&2; exit 1; }
+          mkdir dist
+          cp "$tarball" dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.system }}
+          path: dist/*.tar.xz
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        working-directory: dist
+        run: sha256sum cranix-*.tar.xz > SHA256SUMS && cat SHA256SUMS
+      - name: sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        if: env.RELEASE_SIGNING_KEY != ''
+        working-directory: dist
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          ssh-keygen -Y sign -f "$key" -n cranix-release SHA256SUMS
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag like v0.2.0-rc.1 makes a pre-release.
+          set -- dist/*
+          case $GITHUB_REF_NAME in *-*) set -- --prerelease "$@" ;; esac
+          gh release create "$GITHUB_REF_NAME" "$@" \
+            --repo "$GITHUB_REPOSITORY" --title "cranix ${GITHUB_REF_NAME#v}" --generate-notes
