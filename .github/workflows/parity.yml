@@ -1,0 +1,37 @@
+name: nixpkgs parity
+
+# Nightly: the drvPaths of the release.nix jobs of the nixpkgs revision
+# flake.lock pins, cranix against Nix.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-parity:
+    name: release.nix drvPaths (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: parity
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo build --release
+        run: .github/dev cargo build --release --locked --bin cranix
+      - name: compare drvPaths
+        run: |
+          nixpkgs=$(nix eval --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath')
+          echo "nixpkgs $(jq -r .nodes.nixpkgs.locked.rev flake.lock) at $nixpkgs"
+          CRANIX=$PWD/target/release/cranix .github/dev \
+            python3 tests/release-parity.py --nixpkgs "$nixpkgs" --system x86_64-linux --report release-parity.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-parity
+          path: release-parity.json
+          if-no-files-found: warn
