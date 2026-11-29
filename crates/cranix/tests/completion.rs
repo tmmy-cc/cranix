@@ -119,14 +119,12 @@ fn zsh() {
     check(|line| {
         // compadd and _files only work inside the completion system; stand
         // in for them and print what the function offers.
-        let script = format!(
-            r#"compadd() {{ while [[ $1 == -* && $1 != -- ]]; do [[ $1 == -S ]] && shift; shift; done; [[ $1 == -- ]] && shift; printf '%s\n' "$@"; }}
-_files() {{ :; }}
+        let script = r#"compadd() { while [[ $1 == -* && $1 != -- ]]; do [[ $1 == -S ]] && shift; shift; done; [[ $1 == -- ]] && shift; printf '%s\n' "$@"; }
+_files() { :; }
 source ./script
-words=(${{(z)LINE}}); [[ $LINE == *' ' ]] && words+=('')
-CURRENT=${{#words}}
-_cranix"#
-        );
+words=(${(z)LINE}); [[ $LINE == *' ' ]] && words+=('')
+CURRENT=${#words}
+_cranix"#.to_string();
         run(
             &dir,
             "zsh",

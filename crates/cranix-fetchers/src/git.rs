@@ -68,7 +68,7 @@ pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
     if !r.is_local {
         return Err(format!(
             "cannot commit '{rel}' to Git repository '{}' because it's not a working tree",
-            input.to_string()
+            input
         ));
     }
     let dir = Path::new(&r.url);

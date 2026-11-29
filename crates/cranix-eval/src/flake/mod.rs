@@ -95,7 +95,7 @@ fn fetch_or_substitute_tree(
             } else {
                 return err(format!(
                     "'{}' is an indirect flake reference, but registry lookups are not allowed",
-                    original.to_string()
+                    original
                 ));
             };
             cache.push((original.clone(), f.clone()));
@@ -227,7 +227,7 @@ fn read_flake(
     if !ev.store.resolve(&file).exists() {
         return err(format!(
             "source tree referenced by '{}' does not contain a '{}flake.nix' file",
-            resolved.to_string(),
+            resolved,
             if resolved.subdir.is_empty() {
                 String::new()
             } else {
@@ -284,12 +284,7 @@ fn read_flake(
             Value::PrimOp(_) => {}
             v => return err(format!("expected a function but got {}", v.type_name())),
         },
-        None => {
-            return err(format!(
-                "flake '{}' lacks attribute 'outputs'",
-                resolved.to_string()
-            ))
-        }
+        None => return err(format!("flake '{}' lacks attribute 'outputs'", resolved)),
     }
     if let Some(c) = a.get_str("nixConfig") {
         for (k, v) in ev.force_attrs(c)?.iter() {
@@ -323,7 +318,7 @@ fn read_flake(
         ) {
             return err(format!(
                 "flake '{}' has an unsupported attribute '{}'",
-                resolved.to_string(),
+                resolved,
                 k.as_str()
             ));
         }
@@ -386,7 +381,7 @@ impl LockedFlake {
         }
         let r = &self.flake.locked_ref;
         let mut f = r.input.fingerprint(store)?;
-        f.push_str(&format!(";{};{}", r.subdir, self.lock_file.to_string()));
+        f.push_str(&format!(";{};{}", r.subdir, self.lock_file));
         if let Ok(Some(n)) = r.input.get_rev_count() {
             f.push_str(&format!(";revCount={n}"));
         }
@@ -613,10 +608,7 @@ impl Locker<'_> {
                 .borrow_mut()
                 .insert(id.into(), Edge::Node(child.clone()));
             if self.parents.contains(&iref) {
-                return err(format!(
-                    "found circular import of flake '{}'",
-                    iref.to_string()
-                ));
+                return err(format!("found circular import of flake '{}'", iref));
             }
             self.parents.push(iref.clone());
             self.node_paths.push((child.clone(), f.dir.clone()));
@@ -711,7 +703,7 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                 cranix_fetchers::warn(format!(
                     "the flag '--override-input {} {}' does not match any input",
                     print_input_path(p),
-                    r.to_string()
+                    r
                 ));
             }
         }
@@ -733,17 +725,17 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                     if let Some(u) = new.is_unlocked() {
                         cranix_fetchers::warn(format!(
                             "will not write lock file of flake '{}' because it has an unlocked input ('{}')",
-                            top.to_string(),
-                            u.to_string()
+                            top,
+                            u
                         ));
                     } else {
                         if !flags.update_lock_file {
                             return err(format!(
                                 "flake '{}' requires lock file changes but they're not allowed due to '--no-update-lock-file'",
-                                top.to_string()
+                                top
                             ));
                         }
-                        let text = format!("{}\n", new.to_string());
+                        let text = format!("{}\n", new);
                         if let Some(out) = &flags.output_lock_file {
                             std::fs::write(out, &text)
                                 .or_else(|e| err(format!("writing '{out}': {e}")))?;
@@ -781,13 +773,13 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                 } else {
                     return err(format!(
                         "cannot write modified lock file of flake '{}' (use '--no-write-lock-file' to ignore)",
-                        top.to_string()
+                        top
                     ));
                 }
             } else {
                 cranix_fetchers::warn(format!(
                     "not writing modified lock file of flake '{}':\n{diff}",
-                    top.to_string()
+                    top
                 ));
                 flake.force_dirty = true;
             }

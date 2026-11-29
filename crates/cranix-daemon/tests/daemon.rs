@@ -490,7 +490,7 @@ fn serve_protocol_roundtrip() {
     let b = src
         .add_text(
             "b",
-            format!("{}", src.dir.print(&a)).as_bytes(),
+            src.dir.print(&a).to_string().as_bytes(),
             &[a.clone()].into(),
         )
         .unwrap();

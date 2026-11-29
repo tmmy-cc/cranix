@@ -224,11 +224,6 @@ impl LockFile {
         )
     }
 
-    /// The lock file text without the trailing newline Nix adds on write.
-    pub fn to_string(&self) -> String {
-        serde_json::to_string_pretty(&self.to_json().0).unwrap()
-    }
-
     pub fn find_input(&self, path: &[String]) -> Option<Rc<Node>> {
         let mut visited = Vec::new();
         self.find(path, &mut visited).ok().flatten()
@@ -363,21 +358,23 @@ pub fn describe_locked(r: &FlakeRef) -> String {
     match r.input.get_last_modified().ok().flatten() {
         Some(t) => {
             let d = cranix_fetchers::format_date(t);
-            format!(
-                "'{}' ({}-{}-{})",
-                r.to_string(),
-                &d[0..4],
-                &d[4..6],
-                &d[6..8]
-            )
+            format!("'{}' ({}-{}-{})", r, &d[0..4], &d[4..6], &d[6..8])
         }
-        None => format!("'{}'", r.to_string()),
+        None => format!("'{}'", r),
     }
 }
 
 impl PartialEq for LockFile {
     fn eq(&self, o: &LockFile) -> bool {
         self.to_string() == o.to_string()
+    }
+}
+
+/// The lock file text without the trailing newline Nix adds on write.
+impl std::fmt::Display for LockFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s: String = { serde_json::to_string_pretty(&self.to_json().0).unwrap() };
+        f.write_str(&s)
     }
 }
 
@@ -391,7 +388,7 @@ mod tests {
     fn round_trip_nix_lock() {
         let text = include_str!("../../tests/fixtures/nix-2.24.flake.lock");
         let lf = LockFile::parse(text, "flake.lock").unwrap();
-        assert_eq!(format!("{}\n", lf.to_string()), text);
+        assert_eq!(format!("{}\n", lf), text);
         let sys = lf.find_input(&["other".into(), "systems".into()]).unwrap();
         let direct = lf.find_input(&["utils".into(), "systems".into()]).unwrap();
         assert!(Rc::ptr_eq(&sys, &direct));

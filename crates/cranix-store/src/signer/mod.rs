@@ -27,7 +27,9 @@ pub fn open_key(r: &str, s: &Settings) -> Result<SignerRef> {
     if is_pkcs11(r) {
         let name = pkcs11::Pkcs11Uri::parse(r)?.nix_name()?;
         let (r, s) = (r.to_string(), s.clone());
-        return Ok(Lazy::new(name, move || pkcs11::Pkcs11Signer::open(&r, &s)));
+        return Ok(Lazy::new_ref(name, move || {
+            pkcs11::Pkcs11Signer::open(&r, &s)
+        }));
     }
     let t = fs::read_to_string(r).map_err(|e| format!("reading secret key file '{r}': {e}"))?;
     Ok(SecretKey::parse(&t)?.signer())
@@ -37,7 +39,7 @@ pub fn open_key(r: &str, s: &Settings) -> Result<SignerRef> {
 pub fn open_remote(url: &str, s: &Settings) -> Result<SignerRef> {
     let name = remote::SignerUrl::parse(url)?.key;
     let (url, s) = (url.to_string(), s.clone());
-    Ok(Lazy::new(name, move || {
+    Ok(Lazy::new_ref(name, move || {
         remote::RemoteSigner::open(&url, &s)
     }))
 }
@@ -53,7 +55,7 @@ struct Lazy {
 }
 
 impl Lazy {
-    fn new(
+    fn new_ref(
         name: String,
         open: impl Fn() -> Result<SignerRef> + Send + Sync + 'static,
     ) -> SignerRef {

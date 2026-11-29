@@ -454,7 +454,7 @@ struct Dec<'a> {
 
 type D<T> = Option<T>;
 
-impl<'a> Dec<'a> {
+impl Dec<'_> {
     fn b(&mut self) -> D<u8> {
         let b = *self.data.get(self.at)?;
         self.at += 1;

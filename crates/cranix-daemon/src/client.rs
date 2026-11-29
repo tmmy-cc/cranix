@@ -60,6 +60,16 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What `query_missing` reports: `(will build, will substitute, unknown,
+/// download size, NAR size)`.
+pub type Missing = (
+    BTreeSet<StorePath>,
+    BTreeSet<StorePath>,
+    BTreeSet<StorePath>,
+    u64,
+    u64,
+);
+
 impl StoreUri {
     /// Recognises the URIs served by this module; `None` for anything else
     /// (such as a local store directory).
@@ -468,16 +478,7 @@ impl Connection {
     }
 
     /// `(will build, will substitute, unknown, download size, NAR size)`.
-    pub fn query_missing(
-        &mut self,
-        targets: &[DerivedPath],
-    ) -> Result<(
-        BTreeSet<StorePath>,
-        BTreeSet<StorePath>,
-        BTreeSet<StorePath>,
-        u64,
-        u64,
-    )> {
+    pub fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<Missing> {
         let sd = self.sd.clone();
         let r = self.simple(Op::QueryMissing, |w, sd| {
             proto::write_derived_paths(w, sd, targets)

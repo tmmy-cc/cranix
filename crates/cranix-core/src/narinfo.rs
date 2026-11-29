@@ -180,7 +180,7 @@ pub fn ca_matches_path(
         let self_ref = refs.contains(path);
         let others: BTreeSet<StorePath> = refs.iter().filter(|r| *r != path).cloned().collect();
         // Only recursive SHA-256 addresses can carry references.
-        if !(method == FileIngestion::Recursive && h.algo == HashAlgo::Sha256) && !refs.is_empty() {
+        if (method != FileIngestion::Recursive || h.algo != HashAlgo::Sha256) && !refs.is_empty() {
             return false;
         }
         dir.make_fixed_output_path(method, &h, path.name(), &others, self_ref)

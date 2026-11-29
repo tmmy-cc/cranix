@@ -26,12 +26,15 @@ impl PartialEq for Input {
 impl Eq for Input {}
 
 /// A fetched file system tree, before it is copied into the store.
+/// Decides which paths of a directory tree are kept.
+pub type KeepFn = Box<dyn Fn(&str) -> bool>;
+
 pub enum Tree {
     /// A directory (or file) on disk; `keep` filters entries by their path
     /// relative to the root.
     Dir {
         path: PathBuf,
-        keep: Option<Box<dyn Fn(&str) -> bool>>,
+        keep: Option<KeepFn>,
         tmp: Option<TempDir>,
     },
     /// A store object that already holds the tree.
@@ -400,10 +403,6 @@ impl Input {
         }
     }
 
-    pub fn to_string(&self) -> String {
-        self.to_url_string(&[])
-    }
-
     /// Whether `other` equals this input, possibly after removing its
     /// `ref` and `rev`.
     pub fn contains(&self, other: &Input) -> bool {
@@ -437,7 +436,7 @@ impl Input {
                 if i.get_ref()?.is_none() && i.get_rev()?.is_some() {
                     return Err(format!(
                         "Git input '{}' has a commit hash but no branch/tag name",
-                        i.to_string()
+                        i
                     ));
                 }
             }
@@ -445,7 +444,7 @@ impl Input {
                 if rev.is_some() && r#ref.is_some() {
                     return Err(format!(
                         "cannot apply both a commit hash and a branch/tag name to input '{}'",
-                        self.to_string()
+                        self
                     ));
                 }
                 if let Some(rev) = rev {
@@ -461,13 +460,13 @@ impl Input {
                 if let Some(r) = r#ref {
                     return Err(format!(
                         "don't know how to set branch/tag name of input '{}' to '{r}'",
-                        self.to_string()
+                        self
                     ));
                 }
                 if let Some(r) = rev {
                     return Err(format!(
                         "don't know how to set revision of input '{}' to '{r}'",
-                        self.to_string()
+                        self
                     ));
                 }
             }
@@ -497,18 +496,15 @@ impl Input {
             "hg" => crate::hg::put_file(self, rel, contents),
             _ => Err(format!(
                 "input '{}' does not support modifying file '{rel}'",
-                self.to_string()
+                self
             )),
         }
     }
 
     pub fn compute_store_path(&self, store: &Store) -> Result<StorePath> {
-        let h = self.get_nar_hash()?.ok_or_else(|| {
-            format!(
-                "cannot compute store path for unlocked input '{}'",
-                self.to_string()
-            )
-        })?;
+        let h = self
+            .get_nar_hash()?
+            .ok_or_else(|| format!("cannot compute store path for unlocked input '{}'", self))?;
         storeutil::fixed_path(store, &self.get_name(), &h)
     }
 
@@ -565,7 +561,7 @@ impl Input {
             "github" | "gitlab" | "sourcehut" => crate::github::fetch(store, self),
             "indirect" => Err(format!(
                 "indirect input '{}' cannot be fetched directly",
-                self.to_string()
+                self
             )),
             _ => Err(format!(
                 "cannot fetch unsupported input '{}'",
@@ -582,10 +578,7 @@ impl Input {
     }
 
     fn trace(&self, e: String) -> String {
-        format!(
-            "{e}\n       … while fetching the input '{}'",
-            self.to_string()
-        )
+        format!("{e}\n       … while fetching the input '{}'", self)
     }
 
     /// Fetches the input into the store, returning its path and the final
@@ -671,7 +664,7 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
             Some(h) => {
                 return Err(format!(
                     "NAR hash mismatch in input '{}', expected '{}' but got '{}'",
-                    specified.to_string(),
+                    specified,
                     prev.to_sri(),
                     h.to_sri()
                 ))
@@ -679,7 +672,7 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
             None => {
                 return Err(format!(
                     "NAR hash mismatch in input '{}', expected '{}' but got none",
-                    specified.to_string(),
+                    specified,
                     prev.to_sri()
                 ))
             }
@@ -689,7 +682,7 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
         if fin.get_last_modified()? != Some(prev) {
             return Err(format!(
                 "'lastModified' attribute mismatch in input '{}', expected {prev}",
-                fin.to_string()
+                fin
             ));
         }
     }
@@ -697,7 +690,7 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
         if fin.get_rev()? != Some(prev.clone()) {
             return Err(format!(
                 "'rev' attribute mismatch in input '{}', expected {prev}",
-                fin.to_string()
+                fin
             ));
         }
     }
@@ -705,7 +698,7 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
         if fin.get_rev_count()? != Some(prev) {
             return Err(format!(
                 "'revCount' attribute mismatch in input '{}', expected {prev}",
-                fin.to_string()
+                fin
             ));
         }
     }
@@ -871,7 +864,7 @@ fn fetch_path(store: &Store, input: &Input) -> Result<(Tree, Input)> {
         let parent = i.parent.clone().ok_or_else(|| {
             format!(
                 "cannot fetch input '{}' because it uses a relative path",
-                input.to_string()
+                input
             )
         })?;
         let abs = canon(&format!("{parent}/{path}"));
@@ -1001,6 +994,13 @@ fn fetch_tarball_input(store: &Store, input: &Input) -> Result<(Tree, Input)> {
         storeutil::nar_hash(store, &r.store_path)?.to_sri(),
     );
     Ok((Tree::Store(r.store_path), i))
+}
+
+impl std::fmt::Display for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s: String = { self.to_url_string(&[]) };
+        f.write_str(&s)
+    }
 }
 
 #[cfg(test)]

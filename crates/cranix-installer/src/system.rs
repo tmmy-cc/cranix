@@ -157,8 +157,11 @@ pub fn db_remove(file: &Path, name: &str) -> Result<(), String> {
     let kept: String = text
         .lines()
         .filter(|l| l.split(':').next() != Some(name))
-        .map(|l| format!("{l}\n"))
-        .collect();
+        .fold(String::new(), |mut s, l| {
+            s.push_str(l);
+            s.push('\n');
+            s
+        });
     if kept.is_empty() {
         // The file existed only for these entries.
         let _ = std::fs::remove_file(file);

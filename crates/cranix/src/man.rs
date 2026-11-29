@@ -150,11 +150,10 @@ fn opt_items(out: &mut String, opts: &[Opt]) {
             .map(|n| format!("\\fB{}\\fR", esc(n)))
             .collect::<Vec<_>>()
             .join(", ");
-        let args = o
-            .args
-            .iter()
-            .map(|a| format!(" \\fI{}\\fR", esc(&arg_name(a))))
-            .collect::<String>();
+        let args = o.args.iter().fold(String::new(), |mut s, a| {
+            s.push_str(&format!(" \\fI{}\\fR", esc(&arg_name(a))));
+            s
+        });
         out.push_str(&format!(".TP\n{names}{args}\n"));
         let help = OPT_HELP
             .iter()

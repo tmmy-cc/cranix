@@ -359,7 +359,7 @@ impl Eval {
         {
             Some(s) => s.to_string(),
             None => {
-                let real = self.store.resolve(&path);
+                let real = self.store.resolve(path);
                 std::fs::read_to_string(&real).or_else(|e| err(format!("reading '{path}': {e}")))?
             }
         };

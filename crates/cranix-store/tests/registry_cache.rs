@@ -294,8 +294,10 @@ fn oci_manifests_get_cosign_signatures() {
     let key = SecretKey::from_seed("img-1", &[8; 32]);
     let key_file = root.join("sk");
     std::fs::write(&key_file, key.to_string()).unwrap();
-    let mut s = cranix_store::settings::Settings::default();
-    s.secret_key_files = vec![key_file.display().to_string()];
+    let s = cranix_store::settings::Settings {
+        secret_key_files: vec![key_file.display().to_string()],
+        ..Default::default()
+    };
     let url = format!(
         "github://o/r?registry=http://{}&sign-manifests=true",
         server.addr

@@ -27,14 +27,6 @@ impl FlakeRef {
         }
     }
 
-    pub fn to_string(&self) -> String {
-        if self.subdir.is_empty() {
-            self.input.to_url_string(&[])
-        } else {
-            self.input.to_url_string(&[("dir", &self.subdir)])
-        }
-    }
-
     pub fn to_attrs(&self) -> Attrs {
         let mut a = self.input.attrs.clone();
         if !self.subdir.is_empty() {
@@ -252,4 +244,17 @@ fn parse_path(
     a.insert("type".into(), "path".into());
     a.insert("path".into(), Attr::Str(path));
     Ok((FlakeRef::new(Input::from_attrs(a)?, ""), fragment))
+}
+
+impl std::fmt::Display for FlakeRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s: String = {
+            if self.subdir.is_empty() {
+                self.input.to_url_string(&[])
+            } else {
+                self.input.to_url_string(&[("dir", &self.subdir)])
+            }
+        };
+        f.write_str(&s)
+    }
 }

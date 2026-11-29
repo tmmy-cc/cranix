@@ -360,7 +360,7 @@ mod tests {
     fn floats_like_printf_g() {
         assert_eq!(fmt_float(0.1), "0.1");
         assert_eq!(fmt_float(1.0), "1");
-        assert_eq!(fmt_float(3.14159265), "3.14159");
+        assert_eq!(fmt_float(1.23456789), "1.23457");
         assert_eq!(fmt_float(1e20), "1e+20");
         assert_eq!(fmt_float(123456.0), "123456");
         assert_eq!(fmt_float(1234567.0), "1.23457e+06");
@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(json_float(1000.0), "1000.0");
         assert_eq!(json_float(-0.0), "-0.0");
         assert_eq!(json_float(0.1), "0.1");
-        assert_eq!(json_float(3.14), "3.14");
+        assert_eq!(json_float(2.5), "2.5");
         assert_eq!(json_float(1e100), "1e+100");
         assert_eq!(json_float(1e-7), "1e-07");
         assert_eq!(json_float(1.5e-7), "1.5e-07");

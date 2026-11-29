@@ -162,9 +162,12 @@ pub fn document(sbom: &Sbom) -> Value {
     doc
 }
 
+/// Each component's reference with the references it depends on.
+pub type Dependencies = Vec<(String, Vec<String>)>;
+
 /// Reads the components of a CycloneDX document, to merge it into another:
 /// its root and components, with their dependencies.
-pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Vec<(String, Vec<String>)>)> {
+pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Dependencies)> {
     if doc["bomFormat"].as_str() != Some("CycloneDX") {
         return Err("not a CycloneDX document".into());
     }

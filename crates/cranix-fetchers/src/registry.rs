@@ -219,13 +219,10 @@ pub fn lookup(store: &Store, input: &Input) -> Result<(Input, Attrs)> {
         if !input.is_direct() {
             return Err(format!(
                 "cannot find flake '{}' in the flake registries",
-                input.to_string()
+                input
             ));
         }
         return Ok((input, extra));
     }
-    Err(format!(
-        "cycle detected in flake registry for '{}'",
-        orig.to_string()
-    ))
+    Err(format!("cycle detected in flake registry for '{}'", orig))
 }

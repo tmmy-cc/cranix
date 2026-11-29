@@ -66,6 +66,9 @@ pub(crate) struct Row {
     pub sigs: Vec<String>,
 }
 
+/// This process's temporary roots file and the roots written to it.
+type TempRoots = Option<(fs::File, BTreeSet<StorePath>)>;
+
 pub(crate) struct NixDb {
     /// Nix's state directory, `…/var/nix`.
     state: PathBuf,
@@ -75,7 +78,7 @@ pub(crate) struct NixDb {
     _big_lock: fs::File,
     /// `temproots/<pid>`, locked while this process lives, and the paths
     /// written to it, once a path has been rooted.
-    temp_roots: Mutex<Option<(fs::File, BTreeSet<StorePath>)>>,
+    temp_roots: Mutex<TempRoots>,
 }
 
 impl std::fmt::Debug for NixDb {
@@ -576,9 +579,7 @@ impl NixDb {
 
     /// The locked temporary roots file of this process, created on first
     /// use as Nix's `createTempRootsFile`.
-    fn temp_roots_file(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, Option<(fs::File, BTreeSet<StorePath>)>>> {
+    fn temp_roots_file(&self) -> Result<std::sync::MutexGuard<'_, TempRoots>> {
         let mut guard = self.temp_roots.lock().unwrap();
         if guard.is_none() {
             let dir = self.state.join("temproots");
@@ -658,10 +659,11 @@ impl NixDb {
         if flock(&gc_lock, libc::LOCK_SH | libc::LOCK_NB).is_err() {
             return Ok(());
         }
-        let text: String = done
-            .iter()
-            .map(|p| format!("{}\0", self.dir.print(p)))
-            .collect();
+        let text: String = done.iter().fold(String::new(), |mut s, p| {
+            s.push_str(&self.dir.print(p));
+            s.push('\0');
+            s
+        });
         let err = |e: std::io::Error| format!("rewriting temporary roots: {e}");
         f.seek(SeekFrom::Start(0)).map_err(err)?;
         f.write_all(text.as_bytes()).map_err(err)?;

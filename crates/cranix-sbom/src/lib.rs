@@ -936,7 +936,7 @@ pub fn content_uuid(data: &[u8]) -> String {
         .collect();
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let x: String = b.iter().map(|v| format!("{v:02x}")).collect();
+    let x = cranix_core::hash::hex_encode(&b);
     format!(
         "{}-{}-{}-{}-{}",
         &x[..8],

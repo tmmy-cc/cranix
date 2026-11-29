@@ -317,11 +317,7 @@ fn default_system_features() -> Vec<String> {
 }
 
 pub fn host_system() -> String {
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "aarch64",
-        "x86_64" => "x86_64",
-        a => a,
-    };
+    let arch = std::env::consts::ARCH;
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         o => o,

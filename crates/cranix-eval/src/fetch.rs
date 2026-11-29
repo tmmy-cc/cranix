@@ -178,7 +178,7 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         };
         return err(format!(
             "in pure evaluation mode, '{f}' will not fetch unlocked input '{}'",
-            input.to_string()
+            input
         ));
     }
     let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;

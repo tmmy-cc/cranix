@@ -10,6 +10,9 @@ use std::rc::Rc;
 use crate::compile::{Expr, LambdaDef};
 use crate::eval::{Eval, R};
 
+/// The code of a thunk computed by Rust rather than by Nix code.
+pub type NativeThunk = Rc<dyn Fn(&Eval) -> R<Value>>;
+
 /// Interned identifier. Equality and hashing are by pointer; ordering is
 /// by string so attribute sets iterate in Nix's lexicographic order.
 #[derive(Clone)]
@@ -438,7 +441,7 @@ pub enum ThunkState {
     /// Lazy `f name x` for one attribute of `mapAttrs` or `zipAttrsWith`;
     /// the function is shared by all attributes of one call.
     AttrApp(Rc<Value>, Sym, Value),
-    Native(Rc<dyn Fn(&Eval) -> R<Value>>),
+    Native(NativeThunk),
     Blackhole,
     Done(Value),
 }
