@@ -34,6 +34,9 @@ pub struct BuildOptions {
     pub print_logs: bool,
     pub keep_failed: bool,
     pub system: String,
+    /// `extra-platforms`: systems this machine builds besides `system`,
+    /// such as those `boot.binfmt.emulatedSystems` adds.
+    pub extra_platforms: Vec<String>,
     pub system_features: Vec<String>,
     pub sandbox: SandboxMode,
     /// `sandbox-paths` entries: `PATH`, `TARGET=SOURCE`, optionally with a
@@ -214,6 +217,7 @@ impl Default for BuildOptions {
             print_logs: false,
             keep_failed: false,
             system: host_system(),
+            extra_platforms: Vec::new(),
             system_features: default_system_features(),
             sandbox: SandboxMode::host_default(),
             sandbox_paths: option_env!("CRANIX_SANDBOX_SHELL")
@@ -272,9 +276,11 @@ impl BuildOptions {
     /// List settings also accept an `extra-` prefix, which appends. Returns
     /// `Ok(false)` for settings the builder does not use.
     pub fn set(&mut self, name: &str, value: &str) -> Result<bool> {
+        // `extra-platforms` is a setting of its own; `extra-extra-platforms`
+        // appends to it.
         let (base, append) = match name.strip_prefix("extra-") {
-            Some(n) => (n, true),
-            None => (name, false),
+            Some(n) if n != "platforms" => (n, true),
+            _ => (name, false),
         };
         let words = || value.split_whitespace().map(String::from);
         let set_list = |l: &mut Vec<String>| {
@@ -289,6 +295,7 @@ impl BuildOptions {
             }
             "allowed-impure-host-deps" => set_list(&mut self.allowed_impure_host_deps),
             "system-features" => set_list(&mut self.system_features),
+            "extra-platforms" | "build-extra-platforms" => set_list(&mut self.extra_platforms),
             _ if append => return Ok(false),
             "sandbox" | "build-use-sandbox" | "build-use-chroot" => {
                 self.sandbox = SandboxMode::parse(value)?
@@ -806,7 +813,7 @@ impl Store {
                     _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
                 }
             } else {
-                if !platform_compatible(&drv.platform, &opts.system) {
+                if !opts.can_build_platform(&drv.platform) {
                     return Err(format!(
                         "a '{}' is required to build '{}', but this machine is a '{}'",
                         drv.platform,
@@ -1507,6 +1514,14 @@ fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
             "experimental Nix feature '{f}' is disabled; add '--extra-experimental-features {f}' to enable it"
         )),
         None => Ok(()),
+    }
+}
+
+impl BuildOptions {
+    /// Whether this machine builds derivations for `want`: its own system
+    /// or one of `extra-platforms`.
+    pub fn can_build_platform(&self, want: &str) -> bool {
+        platform_compatible(want, &self.system) || self.extra_platforms.iter().any(|p| p == want)
     }
 }
 
