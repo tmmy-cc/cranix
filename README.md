@@ -864,7 +864,31 @@ Errors are printed like Nix 2.24: the position with the surrounding source
 lines, a short trace (all frames with `--show-trace`), and hints such as
 close names for a missing attribute or an undefined variable.
 
-`nix repl` has no tab completion, history or debugger.
+`nix repl` on a terminal edits lines (arrows, Ctrl-A/E/K/U/W), completes
+variables, attribute paths (`pkgs.hel<Tab>`) and commands with Tab, keeps
+its history in `$XDG_STATE_HOME/cranix/repl-history` (default
+`~/.local/state`), and shows Nix 2.24's documentation of builtins with
+`:doc map`. Piped input is read as before. It has no debugger.
+
+Deprecated constructs that Lix warns about are accepted silently, as in
+Nix. The settings `deprecation-warnings` and `deprecation-errors` (in
+`nix.conf` or with `--option`) take their names, or `all`, and warn about
+or reject them with the source position:
+
+| Name                | Construct                       |
+|---------------------|---------------------------------|
+| `url-literals`      | unquoted `http://example.org`   |
+| `cur-pos`           | `__curPos`                      |
+| `rec-set-overrides` | an attribute named `__overrides`|
+| `ancient-let`       | `let { …; body = …; }`          |
+
+```bash
+cranix --option deprecation-warnings all eval -f default.nix
+```
+
+Colour in error messages, the progress tree, `nix flake metadata`,
+`nix flake show` and `nix store diff-closures` is off when `NO_COLOR` is
+set to a non-empty value.
 
 ## Testing
 
