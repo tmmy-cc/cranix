@@ -1194,6 +1194,22 @@ fn cmd_nar(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The daemon that serves `store`, when this is the default store and a
+/// daemon listens on its socket.
+fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri> {
+    if cli.store.is_some()
+        || store.dir.as_str() != "/nix/store"
+        || store.real_dir() != Path::new("/nix/store")
+    {
+        return None;
+    }
+    let uri = cranix_daemon::client::StoreUri::parse("daemon")?;
+    let sock = std::env::var("NIX_DAEMON_SOCKET_PATH")
+        .unwrap_or_else(|_| cranix_daemon::client::DEFAULT_SOCKET.into());
+    std::os::unix::net::UnixStream::connect(sock).ok()?;
+    Some(uri)
+}
+
 fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("path-info") {
         if let Some(u) = store_url(cli) {
@@ -1312,9 +1328,21 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         Some("gc") => {
             let dry = args.iter().any(|a| a == "--dry-run");
-            let (dead, freed) = store.collect_garbage(dry)?;
+            let (dead, freed) = match store.collect_garbage(dry) {
+                Ok((dead, freed)) => (dead.iter().map(|p| store.dir.print(p)).collect(), freed),
+                // A daemon serving this store keeps it open: it collects
+                // instead, counting its clients' temporary roots as live.
+                Err(e) => match daemon_of(cli, &store) {
+                    Some(uri) => {
+                        drop(store);
+                        let mut c = cranix_daemon::client::Connection::open(&uri)?;
+                        c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
+                    }
+                    None => return Err(e),
+                },
+            };
             for p in &dead {
-                writeln!(out, "{}", store.dir.print(p)).ok();
+                writeln!(out, "{p}").ok();
             }
             eprintln!(
                 "{} {} store paths, {:.2} MiB",
