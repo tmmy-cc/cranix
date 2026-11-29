@@ -21,6 +21,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("run", "build and run a flake app or package"),
     ("shell", "start a shell with the given packages on PATH"),
     ("develop", "start a shell with the build environment of a derivation"),
+    ("print-dev-env", "print the build environment of a derivation as shell code, as direnv's use flake reads it"),
     ("flake", "inspect, lock and create flakes"),
     ("flake metadata", "print the metadata of a flake"),
     ("flake info", "print the metadata of a flake (an alias of flake metadata)"),
@@ -287,7 +288,82 @@ pub fn pages() -> Vec<(String, String)> {
         walk(c.name, c, false, &mut out);
     }
     out.push(("man5/cranix-conf.5".to_string(), conf_page()));
+    out.push(("man1/cranix-installer.1".to_string(), installer_page()));
     out
+}
+
+/// The page of `cranix-installer`, a binary of its own beside cranix.
+fn installer_page() -> String {
+    let mut s = header("cranix-installer", 1, "install, upgrade to or uninstall cranix as the system's Nix");
+    s.push_str(
+        r#".SH SYNOPSIS
+.B cranix-installer
+.RB install | upgrade | uninstall
+.RI [ options ]
+.SH DESCRIPTION
+.B install
+sets up cranix as the system's Nix on a machine without Nix: the build
+group nixbld and its users, /nix (on macOS an APFS volume named Nix Store),
+/etc/nix/nix.conf, the nix-daemon service under systemd or launchd and a
+shell hook that puts the default profile on PATH.
+.PP
+.B upgrade
+switches a multi-user Nix or Lix install to cranix in place. The store, its
+database, the profiles, GC roots, build users and nix.conf stay; the default
+profile gets a generation with cranix and the daemon is restarted from it.
+.PP
+.B uninstall
+reverts every change recorded in the receipt,
+.IR /nix/var/cranix/receipt.json ,
+in reverse order. After an upgrade, that puts the previous Nix back.
+.PP
+Every step of an install is recorded with what reverting it needs; a step
+that fails reverts the ones before it.
+.SH OPTIONS
+.TP
+.B \-\-dry\-run
+Print the plan and change nothing.
+.TP
+.B \-\-yes
+Do not ask before changing the system.
+.TP
+.BI \-\-root " DIR"
+Act on a fake root: every path is below DIR, and the commands that change
+the host are written to DIR/cranix\-installer\-commands.log instead of run.
+.TP
+.BI \-\-platform " linux|macos"
+The platform of the target; other than the host's only with \-\-root.
+.TP
+.BI \-\-package " PATH"
+The cranix package to install, a store path; by default the package the
+installer belongs to.
+.TP
+.BI \-\-closure " DIR"
+Copy the paths in DIR/store into /nix/store and register them from Nix's
+registration file DIR/registration or DIR/.reginfo.
+.TP
+.BI \-\-cranix " PATH"
+The cranix binary that registers the closure.
+.TP
+.BI \-\-build\-users " N"
+How many build users to create (default 32).
+.TP
+.BI \-\-systemd\-unit\-dir " DIR"
+Where the daemon's units are linked (default /etc/systemd/system); units in
+/run are enabled until the next boot.
+.TP
+.BI \-\-apfs\-container " DISK"
+The APFS container of the store volume (default: the container of /).
+.SH FILES
+.TP
+.I /nix/var/cranix/receipt.json
+The changes made, as JSON.
+.SH SEE ALSO
+.BR cranix (1),
+.BR cranix\-conf (5)
+"#,
+    );
+    s
 }
 
 /// `cranix man [--out DIR]`.

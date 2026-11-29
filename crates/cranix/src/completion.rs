@@ -154,6 +154,7 @@ pub const COMMANDS: &[Cmd] = &[
     fc!("run", &[], Some(Installable)),
     fc!("shell", &[o!(&["-c", "--command"], &[Any])], Some(Installable)),
     fc!("develop", &[o!(&["-c", "--command"], &[Any])], Some(Installable)),
+    fc!("print-dev-env", &[PROFILE], Some(Installable)),
     Cmd {
         name: "flake",
         subs: &[
@@ -764,12 +765,20 @@ _cranix_complete() {
             ;;
     esac
 }
-complete -F _cranix_complete cranix
+complete -F _cranix_complete cranix nix
+_cranix_installer_complete() {
+    COMPREPLY=($(compgen -W "install upgrade uninstall --dry-run --yes --root --platform --package --closure --cranix --build-users --systemd-unit-dir --apfs-container --help --version" -- "${COMP_WORDS[COMP_CWORD]}"))
+}
+complete -F _cranix_installer_complete cranix-installer
 "#;
 
-const ZSH: &str = r#"#compdef cranix
+const ZSH: &str = r#"#compdef cranix nix cranix-installer
 # cranix completion for zsh: source <(cranix completion zsh)
 _cranix() {
+    if [[ $words[1] == cranix-installer ]]; then
+        compadd -- install upgrade uninstall --dry-run --yes --root --platform --package --closure --cranix --build-users --systemd-unit-dir --apfs-container --help --version
+        return
+    fi
     local -a out
     local IFS=$'\n'
     out=($(NIX_GET_COMPLETIONS=$((CURRENT - 1)) "${(@)words[1,CURRENT]}" 2>/dev/null))
@@ -780,7 +789,7 @@ _cranix() {
     esac
 }
 if (( $+functions[compdef] )); then
-    compdef _cranix cranix
+    compdef _cranix cranix nix cranix-installer
 fi
 "#;
 
@@ -795,6 +804,8 @@ function __cranix_complete
     printf '%s\n' $out[2..-1]
 end
 complete -c cranix -f -a '(__cranix_complete)'
+complete -c nix -f -a '(__cranix_complete)'
+complete -c cranix-installer -f -a 'install upgrade uninstall --dry-run --yes --root --platform --package --closure --cranix --build-users --systemd-unit-dir --apfs-container --help --version'
 "#;
 
 #[cfg(test)]
