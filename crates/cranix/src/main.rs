@@ -469,7 +469,7 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
 
 /// Renders an evaluation error for stderr, in colour when stderr is a
 /// terminal and `NO_COLOR` is unset.
-pub fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
+pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
     use std::io::IsTerminal;
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
     ev.render_error(e, &RenderOptions { show_trace: cli.show_trace, color })
