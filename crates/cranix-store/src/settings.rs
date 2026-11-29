@@ -407,12 +407,10 @@ impl Settings {
     /// Applies one setting. Unknown names produce a warning, like Nix.
     pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
         if !self.apply(name, value)? {
+            // A name of its own first: `extra-platforms` is a setting, not
+            // an addition to `platforms`.
             let base = name.strip_prefix("extra-").unwrap_or(name);
-            let known = match Settings::kind(base) {
-                Some(Kind::List) => true,
-                Some(_) => base == name,
-                None => false,
-            };
+            let known = Settings::kind(name).is_some() || Settings::kind(base) == Some(Kind::List);
             if !known {
                 warn_unknown(name);
             }
@@ -884,7 +882,8 @@ mod tests {
             "sandbox = relaxed\nextra-sandbox-paths = /x\ntimeout = 7\ntarball-ttl = 9\n\
              experimental-features = nix-command\nextra-experimental-features = ca-derivations\n\
              trusted-users = alice\nextra-trusted-users = @wheel\nbuilders = @/m\nsystem = x86_64-linux\n\
-             auto-optimise-store = true\nbuild-users-group = nixbld\n",
+             auto-optimise-store = true\nbuild-users-group = nixbld\n\
+             extra-platforms = aarch64-linux\nextra-extra-platforms = i686-linux\n",
             Path::new("/"),
         )
         .unwrap();
@@ -894,6 +893,8 @@ mod tests {
         assert_eq!((b.timeout, b.system.as_str()), (7, "x86_64-linux"));
         assert!(b.ca_derivations && !b.impure_derivations);
         assert_eq!(b.build_users_group, "nixbld");
+        assert_eq!(b.extra_platforms, ["aarch64-linux", "i686-linux"]);
+        assert!(b.can_build_platform("aarch64-linux") && !b.can_build_platform("riscv64-linux"));
         assert_eq!(s.fetch.tarball_ttl, 9);
         assert_eq!(s.trusted_users, ["alice", "@wheel"]);
         assert_eq!(s.builders, "@/m");

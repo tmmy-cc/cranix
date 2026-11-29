@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use cranix_core::{Derivation, StorePath};
 use cranix_store::Store;
-use cranix_store::build::{BuildHook, BuildLog, BuildOptions, HookOutcome, platform_compatible};
+use cranix_store::build::{BuildHook, BuildLog, BuildOptions, HookOutcome};
 
 use crate::client::{ClientOptions, LogOptions};
 use crate::machines::Machine;
@@ -119,9 +119,8 @@ impl BuildHook for RemoteBuilders {
     ) -> Result<HookOutcome, String> {
         let inner = &self.inner;
         let features = required_features(drv);
-        let local_ok = inner.local_jobs > 0
-            && store.can_build()
-            && platform_compatible(&drv.platform, &opts.system);
+        let local_ok =
+            inner.local_jobs > 0 && store.can_build() && opts.can_build_platform(&drv.platform);
         let prefer_local = local_ok && drv.env.get("preferLocalBuild").is_some_and(|v| v == "1");
         let mut errors = Vec::new();
         loop {
