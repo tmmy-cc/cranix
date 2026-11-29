@@ -75,6 +75,12 @@ pub struct Eval {
     /// Resolved search path entries; `None` when resolving failed.
     search_resolved: RefCell<HashMap<String, Option<String>>>,
     depth: Cell<usize>,
+    /// Steps (thunks forced, functions called) left before evaluation
+    /// fails; unlimited unless [`Eval::limit`] sets it.
+    steps_left: Cell<u64>,
+    /// Asked at every step while a limit is set; `true` stops evaluation,
+    /// e.g. once it has used too much memory.
+    stop: Cell<Option<fn() -> bool>>,
 }
 
 pub struct CoerceOpts {
@@ -114,6 +120,8 @@ impl Eval {
             regex_cache: RefCell::new(HashMap::new()),
             search_resolved: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
+            steps_left: Cell::new(u64::MAX),
+            stop: Cell::new(None),
         });
         let _ = ev.base_env.set(Env::new(None, values));
         ev
@@ -355,10 +363,33 @@ impl Eval {
         }
     }
 
+    /// Limits evaluation to `steps` more steps, and stops it early when
+    /// `stop` returns `true`. Used to evaluate untrusted input such as
+    /// fuzzer output.
+    pub fn limit(&self, steps: u64, stop: Option<fn() -> bool>) {
+        self.steps_left.set(steps);
+        self.stop.set(stop);
+    }
+
+    #[inline]
+    fn count_step(&self) -> R<()> {
+        let n = self.steps_left.get();
+        if n == u64::MAX {
+            return Ok(());
+        }
+        if n == 0 || self.stop.get().is_some_and(|f| f()) {
+            self.steps_left.set(0);
+            return err("evaluation limit reached");
+        }
+        self.steps_left.set(n - 1);
+        Ok(())
+    }
+
     fn force_thunk(&self, t: &Rc<Thunk>) -> R<Value> {
         if let Some(v) = t.peek() {
             return Ok(v);
         }
+        self.count_step()?;
         let st = t.take();
         let r = match &st {
             ThunkState::Pending(e, env) => self.eval(e, env),
@@ -811,6 +842,7 @@ impl Eval {
         if d > MAX_CALL_DEPTH {
             return err("stack overflow; max-call-depth exceeded");
         }
+        self.count_step()?;
         self.depth.set(d + 1);
         let r = self.call_lambda_inner(c, arg, site);
         self.depth.set(d);
