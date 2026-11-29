@@ -43,7 +43,9 @@ pkgs.testers.runNixOSTest {
     with subtest("dry run"):
         plan = machine.succeed(f"{bundle}install install --dry-run {opts}")
         assert "create build user nixbld4" in plan, plan
-        machine.fail("getent group nixbld")
+        # NixOS always defines the nixbld group, which the installer then
+        # reuses; the dry run changes nothing.
+        assert machine.succeed(state) == before, "the dry run changed the system"
 
     with subtest("install"):
         machine.succeed(f"{bundle}install install {opts}")
@@ -62,7 +64,6 @@ pkgs.testers.runNixOSTest {
 
     with subtest("uninstall leaves nothing"):
         machine.succeed(f"{bundle}install uninstall --yes")
-        machine.fail("getent group nixbld")
         machine.fail("systemctl is-active nix-daemon.socket")
         machine.fail("test -e /etc/nix || test -e /nix/var || test -e /etc/profile.d/cranix.sh")
         machine.fail("test -e /run/systemd/system/nix-daemon.socket")
