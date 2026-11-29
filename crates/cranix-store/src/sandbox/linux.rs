@@ -461,167 +461,176 @@ fn enter(plan: &Plan) -> io::Result<()> {
 /// so `spawn` returns once the builder has been exec'd and the log pipes
 /// close when the build's processes are gone.
 unsafe fn relay(pid: libc::pid_t) -> ! {
-    if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) != 0 {
-        for fd in 0..1024 {
-            libc::close(fd);
+    // SAFETY: called only in the forked child before exec, where these
+    // async-signal-safe libc calls act on the child alone.
+    unsafe {
+        if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) != 0 {
+            for fd in 0..1024 {
+                libc::close(fd);
+            }
         }
-    }
-    let mut status = 0;
-    while libc::waitpid(pid, &mut status, 0) == -1 {
-        if *libc::__errno_location() != libc::EINTR {
-            libc::_exit(1);
+        let mut status = 0;
+        while libc::waitpid(pid, &mut status, 0) == -1 {
+            if *libc::__errno_location() != libc::EINTR {
+                libc::_exit(1);
+            }
         }
+        if libc::WIFSIGNALED(status) {
+            let sig = libc::WTERMSIG(status);
+            libc::signal(sig, libc::SIG_DFL);
+            libc::kill(libc::getpid(), sig);
+            libc::_exit(128 + sig);
+        }
+        libc::_exit(libc::WEXITSTATUS(status))
     }
-    if libc::WIFSIGNALED(status) {
-        let sig = libc::WTERMSIG(status);
-        libc::signal(sig, libc::SIG_DFL);
-        libc::kill(libc::getpid(), sig);
-        libc::_exit(128 + sig);
-    }
-    libc::_exit(libc::WEXITSTATUS(status))
 }
 
 unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
-    let null = std::ptr::null::<libc::c_char>();
-    // Keep the mounts below from propagating back to the host.
-    check(
-        libc::mount(
-            null,
-            c"/".as_ptr(),
-            null,
-            libc::MS_REC | libc::MS_PRIVATE,
-            std::ptr::null(),
-        ),
-        b"making / private",
-        None,
-    )?;
-    // pivot_root needs the new root to be a mount point.
-    check(
-        libc::mount(
-            plan.root.as_ptr(),
-            plan.root.as_ptr(),
-            null,
-            libc::MS_BIND,
-            std::ptr::null(),
-        ),
-        b"bind-mounting the chroot onto itself",
-        Some(&plan.root),
-    )?;
-    for b in &plan.binds {
+    // SAFETY: called only in the forked child before exec, where these
+    // async-signal-safe libc calls act on the child alone.
+    unsafe {
+        let null = std::ptr::null::<libc::c_char>();
+        // Keep the mounts below from propagating back to the host.
         check(
             libc::mount(
-                b.source.as_ptr(),
-                b.target.as_ptr(),
                 null,
-                libc::MS_BIND | libc::MS_REC,
+                c"/".as_ptr(),
+                null,
+                libc::MS_REC | libc::MS_PRIVATE,
                 std::ptr::null(),
             ),
-            b"bind-mounting",
-            Some(&b.source),
+            b"making / private",
+            None,
         )?;
-        if let Some(flags) = b.read_only {
+        // pivot_root needs the new root to be a mount point.
+        check(
+            libc::mount(
+                plan.root.as_ptr(),
+                plan.root.as_ptr(),
+                null,
+                libc::MS_BIND,
+                std::ptr::null(),
+            ),
+            b"bind-mounting the chroot onto itself",
+            Some(&plan.root),
+        )?;
+        for b in &plan.binds {
             check(
-                libc::mount(null, b.target.as_ptr(), null, flags, std::ptr::null()),
-                b"making read-only",
+                libc::mount(
+                    b.source.as_ptr(),
+                    b.target.as_ptr(),
+                    null,
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ),
+                b"bind-mounting",
                 Some(&b.source),
             )?;
+            if let Some(flags) = b.read_only {
+                check(
+                    libc::mount(null, b.target.as_ptr(), null, flags, std::ptr::null()),
+                    b"making read-only",
+                    Some(&b.source),
+                )?;
+            }
         }
-    }
-    check(
-        libc::mount(
-            c"none".as_ptr(),
-            plan.proc_dir.as_ptr(),
-            c"proc".as_ptr(),
-            0,
-            std::ptr::null(),
-        ),
-        b"mounting /proc",
-        None,
-    )?;
-    if let Some(d) = &plan.shm_dir {
         check(
             libc::mount(
                 c"none".as_ptr(),
-                d.as_ptr(),
-                c"tmpfs".as_ptr(),
+                plan.proc_dir.as_ptr(),
+                c"proc".as_ptr(),
                 0,
-                plan.shm_options.as_ptr().cast(),
+                std::ptr::null(),
             ),
-            b"mounting /dev/shm",
+            b"mounting /proc",
             None,
         )?;
-    }
-    if let Some(d) = &plan.pts_dir {
+        if let Some(d) = &plan.shm_dir {
+            check(
+                libc::mount(
+                    c"none".as_ptr(),
+                    d.as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    0,
+                    plan.shm_options.as_ptr().cast(),
+                ),
+                b"mounting /dev/shm",
+                None,
+            )?;
+        }
+        if let Some(d) = &plan.pts_dir {
+            check(
+                libc::mount(
+                    c"none".as_ptr(),
+                    d.as_ptr(),
+                    c"devpts".as_ptr(),
+                    0,
+                    c"newinstance,mode=0620".as_ptr().cast(),
+                ),
+                b"mounting /dev/pts",
+                None,
+            )?;
+        }
+
         check(
-            libc::mount(
-                c"none".as_ptr(),
-                d.as_ptr(),
-                c"devpts".as_ptr(),
-                0,
-                c"newinstance,mode=0620".as_ptr().cast(),
-            ),
-            b"mounting /dev/pts",
+            libc::sethostname(c"localhost".as_ptr(), 9),
+            b"setting the host name",
             None,
         )?;
+        check(
+            libc::setdomainname(c"(none)".as_ptr(), 6),
+            b"setting the domain name",
+            None,
+        )?;
+
+        if plan.private_network {
+            // The new network namespace has only a loopback device, down.
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+            check(fd, b"creating a socket", None)?;
+            let mut ifr: libc::ifreq = std::mem::zeroed();
+            ifr.ifr_name[0] = b'l' as libc::c_char;
+            ifr.ifr_name[1] = b'o' as libc::c_char;
+            ifr.ifr_ifru.ifru_flags =
+                (libc::IFF_UP | libc::IFF_LOOPBACK | libc::IFF_RUNNING) as libc::c_short;
+            let r = libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &ifr);
+            libc::close(fd);
+            check(r, b"bringing up the loopback interface", None)?;
+        }
+
+        check(
+            libc::chdir(plan.root.as_ptr()),
+            b"entering the chroot",
+            Some(&plan.root),
+        )?;
+        check(
+            libc::mkdir(c"real-root".as_ptr(), 0o500),
+            b"creating real-root",
+            None,
+        )?;
+        check(
+            libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c"real-root".as_ptr())
+                as libc::c_int,
+            b"pivot_root",
+            Some(&plan.root),
+        )?;
+        check(libc::chroot(c".".as_ptr()), b"chroot", None)?;
+        check(
+            libc::umount2(c"real-root".as_ptr(), libc::MNT_DETACH),
+            b"unmounting the host root",
+            None,
+        )?;
+        check(
+            libc::rmdir(c"real-root".as_ptr()),
+            b"removing real-root",
+            None,
+        )?;
+        check(
+            libc::chdir(plan.build_dir.as_ptr()),
+            b"entering the build directory",
+            Some(&plan.build_dir),
+        )?;
+        Ok(())
     }
-
-    check(
-        libc::sethostname(c"localhost".as_ptr(), 9),
-        b"setting the host name",
-        None,
-    )?;
-    check(
-        libc::setdomainname(c"(none)".as_ptr(), 6),
-        b"setting the domain name",
-        None,
-    )?;
-
-    if plan.private_network {
-        // The new network namespace has only a loopback device, down.
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
-        check(fd, b"creating a socket", None)?;
-        let mut ifr: libc::ifreq = std::mem::zeroed();
-        ifr.ifr_name[0] = b'l' as libc::c_char;
-        ifr.ifr_name[1] = b'o' as libc::c_char;
-        ifr.ifr_ifru.ifru_flags =
-            (libc::IFF_UP | libc::IFF_LOOPBACK | libc::IFF_RUNNING) as libc::c_short;
-        let r = libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &ifr);
-        libc::close(fd);
-        check(r, b"bringing up the loopback interface", None)?;
-    }
-
-    check(
-        libc::chdir(plan.root.as_ptr()),
-        b"entering the chroot",
-        Some(&plan.root),
-    )?;
-    check(
-        libc::mkdir(c"real-root".as_ptr(), 0o500),
-        b"creating real-root",
-        None,
-    )?;
-    check(
-        libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c"real-root".as_ptr()) as libc::c_int,
-        b"pivot_root",
-        Some(&plan.root),
-    )?;
-    check(libc::chroot(c".".as_ptr()), b"chroot", None)?;
-    check(
-        libc::umount2(c"real-root".as_ptr(), libc::MNT_DETACH),
-        b"unmounting the host root",
-        None,
-    )?;
-    check(
-        libc::rmdir(c"real-root".as_ptr()),
-        b"removing real-root",
-        None,
-    )?;
-    check(
-        libc::chdir(plan.build_dir.as_ptr()),
-        b"entering the build directory",
-        Some(&plan.build_dir),
-    )?;
-    Ok(())
 }
 
 /// Whether user namespaces (with the namespaces a build needs inside

@@ -294,10 +294,10 @@ fn builds_get_nix_personality() {
     let p = personality(&store, &host).unwrap();
     assert_eq!(p & ADDR_NO_RANDOMIZE, ADDR_NO_RANDOMIZE, "{p:#x}");
     assert_eq!(p & PER_LINUX32, 0, "{p:#x}");
-    if host == "x86_64-linux" {
-        if let Some(p) = personality(&store, "i686-linux") {
-            assert_eq!(p & PER_LINUX32, PER_LINUX32, "{p:#x}");
-        }
+    if host == "x86_64-linux"
+        && let Some(p) = personality(&store, "i686-linux")
+    {
+        assert_eq!(p & PER_LINUX32, PER_LINUX32, "{p:#x}");
     }
 }
 
