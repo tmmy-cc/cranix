@@ -1734,9 +1734,12 @@ fn cmd_parse(cli: &Cli, t: &Target) -> Result<(), String> {
 /// `store load-db`: registers paths that are already in the store from
 /// Nix's registration format on stdin (as written by `closureInfo`): the
 /// path, its NAR hash and size, the deriver, the number of references and
-/// the references, one per line.
+/// the references, one per line. As in Nix, the paths are registered
+/// together: a reference may come later in the input, so references are
+/// registered before the paths that refer to them.
 fn cmd_load_db(store: &Store) -> Result<(), String> {
     use cranix_store::PathInfo;
+    let mut infos: BTreeMap<StorePath, PathInfo> = BTreeMap::new();
     let mut text = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
         .map_err(|e| format!("reading stdin: {e}"))?;
@@ -1746,7 +1749,7 @@ fn cmd_load_db(store: &Store) -> Result<(), String> {
             lines.next();
         }
         let Some(path) = lines.next() else {
-            return Ok(());
+            break;
         };
         let mut next = |what: &str| {
             lines
@@ -1770,16 +1773,46 @@ fn cmd_load_db(store: &Store) -> Result<(), String> {
         }
         let path = store.dir.parse(path)?;
         if !store.is_valid(&path) {
-            store.register(&PathInfo {
-                path,
-                nar_hash,
-                nar_size,
-                references,
-                deriver,
-                ca: None,
-            })?;
+            infos.insert(
+                path.clone(),
+                PathInfo {
+                    path,
+                    nar_hash,
+                    nar_size,
+                    references,
+                    deriver,
+                    ca: None,
+                },
+            );
         }
     }
+    // References first; store paths cannot refer to each other in a
+    // cycle, other than a path to itself.
+    let mut done = BTreeSet::new();
+    let keys: Vec<StorePath> = infos.keys().cloned().collect();
+    for root in keys {
+        let mut stack = vec![(root, false)];
+        while let Some((p, expanded)) = stack.pop() {
+            if done.contains(&p) {
+                continue;
+            }
+            let Some(info) = infos.get(&p) else {
+                continue;
+            };
+            if expanded {
+                store.register(info)?;
+                done.insert(p);
+                continue;
+            }
+            stack.push((p.clone(), true));
+            for r in &info.references {
+                if *r != p && infos.contains_key(r) && !done.contains(r) {
+                    stack.push((r.clone(), false));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `store dump-db [PATH...]`: writes the registration of the valid paths
