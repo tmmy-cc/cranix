@@ -1,0 +1,71 @@
+//! Shared setup of the fuzz targets.
+//!
+//! Every target runs with an environment that cannot reach the user's
+//! configuration, store, daemon or the network: `HOME`, the XDG
+//! directories and `NIX_CONF_DIR` point into a fresh temporary directory,
+//! `PATH` holds only an empty directory (so `curl`, `git` and `ssh`
+//! cannot be started) and the proxy variables point at a closed port.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Isolates the process (once) and returns its scratch directory.
+pub fn init() -> &'static Path {
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("cranix-fuzz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["home", "config", "cache", "data", "state", "conf", "bin"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let set = |k: &str, v: &Path| std::env::set_var(k, v);
+        set("HOME", &root.join("home"));
+        set("XDG_CONFIG_HOME", &root.join("config"));
+        set("XDG_CACHE_HOME", &root.join("cache"));
+        set("XDG_DATA_HOME", &root.join("data"));
+        set("XDG_STATE_HOME", &root.join("state"));
+        set("XDG_CONFIG_DIRS", &root.join("config"));
+        set("NIX_CONF_DIR", &root.join("conf"));
+        set("NIX_USER_CONF_FILES", &root.join("conf/none"));
+        set("PATH", &root.join("bin"));
+        for k in ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            std::env::set_var(k, "http://127.0.0.1:9");
+        }
+        for k in ["NIX_REMOTE", "NIX_PATH", "NIX_STORE_DIR", "NIX_DAEMON_SOCKET_PATH", "no_proxy", "NO_PROXY"] {
+            std::env::remove_var(k);
+        }
+        root
+    })
+}
+
+/// A fresh, empty directory below the scratch directory.
+pub fn fresh_dir(name: &str) -> PathBuf {
+    let d = init().join(name);
+    remove_tree(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Removes `d` even where unpacking left read-only directories.
+pub fn remove_tree(d: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::remove_dir_all(d).is_ok() || !d.exists() {
+        return;
+    }
+    fn walk(p: &Path) {
+        if let Ok(md) = std::fs::symlink_metadata(p) {
+            if md.is_dir() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+                if let Ok(rd) = std::fs::read_dir(p) {
+                    for e in rd.flatten() {
+                        walk(&e.path());
+                    }
+                }
+            }
+        }
+    }
+    walk(d);
+    let _ = std::fs::remove_dir_all(d);
+}
