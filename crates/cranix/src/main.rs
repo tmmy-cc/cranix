@@ -21,6 +21,7 @@ mod completion;
 mod copy_cmd;
 mod eval_cache;
 mod flake_cmd;
+mod lineedit;
 mod man;
 mod multicall;
 mod nix_env_cmd;
