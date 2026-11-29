@@ -128,8 +128,36 @@ in
         test "$(readlink $TMPDIR/profile-1-link)" = $TMPDIR
         touch $out
       '';
+
+  # cranix-installer in a fake root, with the release bundle's closure and
+  # registration: install, a second install refused, uninstall leaving the
+  # root as it was.
+  installer =
+    let
+      bundle = self.packages.${pkgs.stdenv.hostPlatform.system}.installer-bundle;
+    in
+    pkgs.runCommand "cranix-installer-fake-root" { } ''
+      root=$TMPDIR/root
+      mkdir -p $root/etc
+      dir=$(echo ${bundle}/cranix-*/)
+      opts="--root $root --package ${cranix} --closure $dir --cranix ${cranix}/bin/cranix"
+      ${cranix}/bin/cranix-installer install --dry-run $opts | grep -q 'create build user nixbld32'
+      ${cranix}/bin/cranix-installer install $opts
+      ${cranix}/bin/cranix --store "local?root=$root" store path-info ${cranix} > /dev/null
+      test "$(readlink $root/nix/var/nix/profiles/default-1-link)" = ${cranix}
+      ! ${cranix}/bin/cranix-installer install $opts 2> /dev/null
+      ${cranix}/bin/cranix-installer uninstall --root $root
+      rm $root/cranix-installer-commands.log
+      test "$(cd $root && find . | sort | tr '\n' ' ')" = ". ./etc "
+      touch $out
+    '';
 }
 // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  installer-vm = import ./installer-vm-test.nix {
+    inherit pkgs;
+    bundle = self.packages.${pkgs.stdenv.hostPlatform.system}.installer-bundle;
+  };
+
   nixos-vm = import ./vm-test.nix {
     inherit pkgs;
     nixosModule = self.nixosModules.default;
