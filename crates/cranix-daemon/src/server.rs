@@ -34,11 +34,15 @@ pub struct DaemonConfig {
     /// Trusts clients running as the daemon's own user.
     pub trust_own_user: bool,
     pub build: BuildOptions,
+    /// Operations the daemon refuses by closing the connection, such as
+    /// the ones that build or reach the network when the daemon serves
+    /// untrusted test input.
+    pub refused_ops: Vec<Op>,
 }
 
 impl Default for DaemonConfig {
     fn default() -> Self {
-        DaemonConfig { trusted_users: vec!["root".into()], allowed_users: vec!["*".into()], trust_own_user: true, build: BuildOptions::default() }
+        DaemonConfig { trusted_users: vec!["root".into()], allowed_users: vec!["*".into()], trust_own_user: true, build: BuildOptions::default(), refused_ops: Vec::new() }
     }
 }
 
@@ -349,6 +353,9 @@ impl Conn<'_> {
             let Some(op) = Op::from_u64(op) else {
                 return Err(bad(format!("invalid operation {op}")));
             };
+            if self.d.config.refused_ops.contains(&op) {
+                return Err(bad(format!("operation {op:?} is not allowed")));
+            }
             let res = self.op(op)?;
             let sd = self.sd();
             let mut w = self.w.lock().unwrap();
