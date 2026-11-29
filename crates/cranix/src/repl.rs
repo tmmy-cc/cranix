@@ -3,11 +3,12 @@
 //! in scope for later lines.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal};
 
 use cranix_eval::print;
 
 use crate::Cli;
+use crate::lineedit::{Editor, Input};
 
 const HELP: &str = "\
 The following commands are available:
@@ -15,12 +16,16 @@ The following commands are available:
   <expr>        Evaluate and print expression
   <x> = <expr>  Bind expression to variable
   :b <expr>     Build a derivation
+  :doc <expr>   Show documentation of a builtin function
   :l <path>     Load Nix expression and add it to scope
   :lf <ref>     Load Nix flake and add it to scope
   :p <expr>     Evaluate and print expression recursively
   :t <expr>     Describe result of evaluation
   :q            Exit nix-repl
-  :?            Show this help";
+  :?            Show this help
+
+Tab completes variables, attribute paths and commands; the history is kept
+in $XDG_STATE_HOME/cranix/repl-history.";
 
 /// What is in scope: variables, and sets whose attributes are.
 #[derive(Default)]
@@ -124,23 +129,35 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
     if interactive {
         eprintln!("cranix repl, compatible with Nix 2.24\nType :? for help.");
     }
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
+    // Locked only off a terminal: the line editor reads stdin itself.
+    let mut lines = (!interactive).then(|| std::io::stdin().lock().lines());
+    let mut editor = Editor::new(crate::lineedit::history_file());
     let mut pending = String::new();
     loop {
-        if interactive {
-            eprint!(
-                "{}",
-                if pending.is_empty() {
-                    "nix-repl> "
-                } else {
-                    "          "
+        let line = if interactive {
+            let prompt = if pending.is_empty() {
+                "nix-repl> "
+            } else {
+                "          "
+            };
+            let mut complete = |before: &str| completions(&ev, &scope, before);
+            match editor.read_line(prompt, &mut complete) {
+                Input::Line(l) => {
+                    editor.add_history(&l);
+                    l
                 }
-            );
-            let _ = std::io::stderr().flush();
-        }
-        let Some(line) = lines.next() else { break };
-        let line = line.map_err(|e| e.to_string())?;
+                Input::Interrupt => {
+                    pending.clear();
+                    continue;
+                }
+                Input::Eof => break,
+            }
+        } else {
+            match lines.as_mut().and_then(|l| l.next()) {
+                Some(l) => l.map_err(|e| e.to_string())?,
+                None => break,
+            }
+        };
         if pending.is_empty() && line.trim().is_empty() {
             continue;
         }
@@ -156,7 +173,12 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
         };
         // Input that ends early continues on the next line.
         let body = binding(&arg).map_or(arg.clone(), |(_, v)| v);
-        if let Err(e) = ev.parse(&body, "«string»", &crate::cwd())
+        let takes_expr = matches!(
+            cmd.as_str(),
+            "" | "p" | "print" | "t" | "type" | "b" | "build"
+        );
+        if takes_expr
+            && let Err(e) = ev.parse(&body, "«string»", &crate::cwd())
             && incomplete(&e.to_string())
         {
             continue;
@@ -165,6 +187,14 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
             "q" | "quit" => break,
             "?" | "help" => {
                 println!("{HELP}");
+                pending.clear();
+                continue;
+            }
+            "doc" => {
+                match doc(&ev, &scope, &arg) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => eprintln!("error: {e}"),
+                }
                 pending.clear();
                 continue;
             }
@@ -238,6 +268,158 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Nix 2.24's documentation of the builtins, from `nix __dump-language`:
+/// name, arguments and the Markdown text, with newlines as `\n`.
+const BUILTIN_DOCS: &str = include_str!("builtin-docs.tsv");
+
+/// The documentation of builtin `name`, as its arguments and text.
+fn builtin_doc(name: &str) -> Option<(&'static str, String)> {
+    BUILTIN_DOCS.lines().find_map(|l| {
+        let mut f = l.splitn(3, '\t');
+        (f.next()? == name).then_some(())?;
+        let args = f.next()?;
+        let mut text = String::new();
+        let mut it = f.next()?.chars();
+        while let Some(c) = it.next() {
+            match (c, c == '\\') {
+                (_, true) => match it.next() {
+                    Some('n') => text.push('\n'),
+                    Some(o) => text.push(o),
+                    None => {}
+                },
+                _ => text.push(c),
+            }
+        }
+        Some((args, text))
+    })
+}
+
+/// `:doc expr`: the documentation of the builtin `expr` names or
+/// evaluates to.
+fn doc(ev: &cranix_eval::Eval, scope: &Scope, expr: &str) -> Result<String, String> {
+    let bare = expr.strip_prefix("builtins.").unwrap_or(expr);
+    let bare = bare.strip_prefix("__").unwrap_or(bare);
+    let name = if builtin_doc(bare).is_some() {
+        bare.to_string()
+    } else {
+        let v = ev
+            .eval_string(&scope.wrap(expr), &crate::cwd())
+            .and_then(|v| ev.force(&v))
+            .map_err(|e| e.msg.clone())?;
+        match v {
+            cranix_eval::value::Value::PrimOp(p) => p.op.name.to_string(),
+            _ => return Err("value does not have documentation".into()),
+        }
+    };
+    let (args, text) = builtin_doc(&name).ok_or("value does not have documentation")?;
+    let args: String = args.split(' ').map(|a| format!(" {a}")).collect();
+    let body: String = text
+        .lines()
+        .map(|l| {
+            if l.is_empty() {
+                "\n".into()
+            } else {
+                format!("    {l}\n")
+            }
+        })
+        .collect();
+    Ok(format!(
+        "Synopsis: builtins.{name}{args}\n\n{}",
+        body.trim_end()
+    ))
+}
+
+/// Words of the Nix language and the names the global scope has that the
+/// repl offers without evaluating anything.
+const KEYWORDS: &[&str] = &[
+    "assert",
+    "builtins",
+    "derivation",
+    "else",
+    "false",
+    "if",
+    "import",
+    "in",
+    "inherit",
+    "let",
+    "null",
+    "or",
+    "rec",
+    "then",
+    "throw",
+    "true",
+    "with",
+];
+
+const COMMANDS: &[&str] = &[
+    ":?",
+    ":b",
+    ":build",
+    ":doc",
+    ":help",
+    ":l",
+    ":lf",
+    ":load",
+    ":load-flake",
+    ":p",
+    ":print",
+    ":q",
+    ":quit",
+    ":t",
+    ":type",
+];
+
+/// The names `expr` (an expression of the scope) has as attributes, or
+/// none when it fails or is no set.
+fn attr_names(ev: &cranix_eval::Eval, scope: &Scope, expr: &str) -> Vec<String> {
+    let src = scope.wrap(&format!(
+        "let v = ({expr}); in if builtins.isAttrs v then builtins.concatStringsSep \"\\n\" (builtins.attrNames v) else \"\""
+    ));
+    ev.eval_string(&src, &crate::cwd())
+        .and_then(|v| ev.force_str(&v).map(|s| s.s.to_string()))
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Tab completion for the text `before` the cursor: where the word being
+/// completed starts, and its candidates.
+fn completions(ev: &cranix_eval::Eval, scope: &Scope, before: &str) -> (usize, Vec<String>) {
+    if !before.contains(char::is_whitespace) && before.starts_with(':') {
+        let words = COMMANDS.iter().filter(|c| c.starts_with(before));
+        return (0, words.map(|c| c.to_string()).collect());
+    }
+    let start = before
+        .rfind(|c: char| !(c.is_alphanumeric() || "_'-.".contains(c)))
+        .map_or(0, |i| i + 1);
+    let word = &before[start..];
+    let (names, prefix, partial) = match word.rsplit_once('.') {
+        Some((path, partial)) if !path.is_empty() => {
+            (attr_names(ev, scope, path), format!("{path}."), partial)
+        }
+        Some(_) => return (start, Vec::new()),
+        None => {
+            let mut names: Vec<String> = KEYWORDS.iter().map(|s| s.to_string()).collect();
+            names.extend(scope.vars.keys().cloned());
+            for set in &scope.sets {
+                names.extend(attr_names(ev, scope, &format!("({set})")));
+            }
+            (names, String::new(), word)
+        }
+    };
+    let words = names
+        .into_iter()
+        .filter(|n| n.starts_with(partial))
+        .map(|n| {
+            if cranix_eval::print::is_ident(&n) {
+                format!("{prefix}{n}")
+            } else {
+                format!("{prefix}{}", crate::profiles::nix_string(&n))
+            }
+        })
+        .collect();
+    (start, words)
 }
 
 /// Builds the derivation at `drv` and returns its outputs.
