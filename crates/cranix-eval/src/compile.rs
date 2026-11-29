@@ -87,11 +87,14 @@ pub struct CompileError {
     /// An earlier definition the error refers to.
     pub prev: Option<Pos>,
     pub hint: Option<String>,
+    /// For a duplicate attribute reached through a dotted path: the path
+    /// so far, which the enclosing sets extend as the error leaves them.
+    dup_path: Option<Vec<String>>,
 }
 
 impl CompileError {
     fn new(pos: Pos, msg: impl Into<String>) -> CompileError {
-        CompileError { pos, msg: msg.into(), prev: None, hint: None }
+        CompileError { pos, msg: msg.into(), prev: None, hint: None, dup_path: None }
     }
 }
 
@@ -117,11 +120,26 @@ struct Tree {
     sources: Vec<Ast>,
     /// A `rec` set that later definitions of the same name merge into.
     rec: bool,
+    /// Built from the rest of a dotted path such as `a.b.c = 1;`.
+    from_path: bool,
 }
 
-fn dup(name: &Sym, pos: Pos, prev: Option<&Node>) -> CompileError {
-    let mut e = CompileError::new(pos, format!("attribute '{name}' already defined"));
+/// A duplicate `name`. Like Nix, when `incoming` is the rest of a dotted
+/// path, the error names the whole path as written.
+fn dup(name: &Sym, pos: Pos, prev: Option<&Node>, incoming: &Node) -> CompileError {
+    let mut path = vec![name.to_string()];
+    let mut node = incoming;
+    while let Node::Nested(t, _) = node {
+        if !t.from_path || t.statics.len() != 1 {
+            break;
+        }
+        let (k, v) = t.statics.iter().next().unwrap();
+        path.push(k.to_string());
+        node = v;
+    }
+    let mut e = CompileError::new(pos, format!("attribute '{}' already defined", path.join(".")));
     e.prev = prev.map(Node::pos);
+    e.dup_path = Some(path);
     e
 }
 
@@ -150,13 +168,13 @@ impl Tree {
                     self.sources.len() - 1
                 });
                 for (n, pos) in names {
-                    if let Some(prev) = self.statics.get(&n) {
-                        return Err(dup(&n, pos, Some(prev)));
-                    }
                     let node = match src {
                         Some(i) => Node::InheritFrom(i, n.clone(), pos),
                         None => Node::Inherit(n.clone(), pos),
                     };
+                    if let Some(prev) = self.statics.get(&n) {
+                        return Err(dup(&n, pos, Some(prev), &node));
+                    }
                     self.statics.insert(n, node);
                 }
                 Ok(())
@@ -166,7 +184,7 @@ impl Tree {
                 let node = if path.is_empty() {
                     Node::Leaf(value, pos)
                 } else {
-                    let mut sub = Tree::default();
+                    let mut sub = Tree { from_path: true, ..Tree::default() };
                     sub.add(Binding::Attr(path, value, pos))?;
                     Node::Nested(sub, pos)
                 };
@@ -197,18 +215,31 @@ impl Tree {
                 t.rec = rec;
                 (t, p)
             }
-            e => return Err(dup(&name, pos, Some(&e))),
+            e => return Err(dup(&name, pos, Some(&e), &node)),
         };
         let incoming = match node {
             Node::Nested(t, _) => t,
             Node::Leaf(Ast::Attrs { rec: false, bindings, .. }, _) => Tree::from_bindings(bindings)?,
-            _ => {
-                let mut e = dup(&name, pos, None);
+            node => {
+                let mut e = dup(&name, pos, None, &node);
                 e.prev = Some(prev_pos);
                 return Err(e);
             }
         };
-        merged.0.merge(incoming)?;
+        let from_path = incoming.from_path;
+        merged.0.merge(incoming).map_err(|mut e| {
+            // A duplicate inside a merged attribute set literal keeps its own
+            // name; one on the path gets this attribute's name in front.
+            match e.dup_path.as_mut() {
+                Some(path) if from_path => {
+                    path.insert(0, name.to_string());
+                    e.msg = format!("attribute '{}' already defined", path.join("."));
+                }
+                _ => e.dup_path = None,
+            }
+            e
+        })?;
+        merged.0.from_path = false;
         self.statics.insert(name, Node::Nested(merged.0, merged.1));
         Ok(())
     }
@@ -501,7 +532,7 @@ impl Compiler {
     fn rec_attrs(&mut self, tree: Tree) -> R<&'static Expr> {
         let Tree { statics, dynamics: dyn_asts, sources, .. } = tree;
         let positions = pos_table(statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
-        let (slots, names) = self.rec_scope(Tree { statics, dynamics: Vec::new(), sources, rec: true })?;
+        let (slots, names) = self.rec_scope(Tree { statics, dynamics: Vec::new(), sources, rec: true, from_path: false })?;
         let result = (|| {
             let statics = names
                 .into_iter()

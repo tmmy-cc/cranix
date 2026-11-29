@@ -231,6 +231,26 @@ error: attribute 'a' already defined at «string»:1:3
 }
 
 #[test]
+fn duplicate_attribute_names_the_whole_dotted_path() {
+    check(
+        "{ a.b = 1; a.b = 2; }",
+        r#"
+error: attribute 'a.b' already defined at «string»:1:3
+       at «string»:1:12:
+            1| { a.b = 1; a.b = 2; }
+             |            ^"#,
+    );
+    check(
+        "{ a.b = 1; a.b.c = 2; }",
+        r#"
+error: attribute 'a.b.c' already defined at «string»:1:3
+       at «string»:1:12:
+            1| { a.b = 1; a.b.c = 2; }
+             |            ^"#,
+    );
+}
+
+#[test]
 fn short_trace_keeps_both_ends() {
     let src = "let s = { a = s.b; b = s.c; c = s.d; d = s.e; e = s.f; f = throw \"deep\"; }; in s.a";
     let short = render(src, false);
