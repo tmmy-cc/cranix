@@ -104,10 +104,58 @@ fn io_err(ctx: impl std::fmt::Display) -> impl FnOnce(io::Error) -> String {
     move |e| format!("{ctx}: {e}")
 }
 
+/// NixOS mounts the store read-only, as Nix expects. Like Nix, root
+/// remounts it read-write in a mount namespace of its own: the threads this
+/// one starts from here on write to it, and the rest of the system keeps the
+/// read-only mount.
+#[cfg(target_os = "linux")]
+fn make_store_writable(real: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let Ok(c) = std::ffi::CString::new(real.as_os_str().as_bytes()) else {
+        return Ok(());
+    };
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is NUL-terminated and `st` is a valid out-pointer.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 || st.f_flag & libc::ST_RDONLY == 0 {
+        return Ok(());
+    }
+    // SAFETY: unshare and mount take no pointers but `c` and static strings.
+    unsafe {
+        if libc::unshare(libc::CLONE_NEWNS) != 0 {
+            return Err(format!(
+                "setting up a mount namespace: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let none = c"none";
+        if libc::mount(
+            std::ptr::null(),
+            c.as_ptr(),
+            none.as_ptr(),
+            libc::MS_REMOUNT | libc::MS_BIND,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(format!(
+                "remounting '{}' writable: {}",
+                real.display(),
+                io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
+        #[cfg(target_os = "linux")]
+        make_store_writable(&real)?;
         for d in [
             &real,
             &state.join("db"),
