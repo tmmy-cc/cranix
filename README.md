@@ -37,7 +37,7 @@ bootstrap graph hashes identically.
 | Crate          | Lines | Contents |
 |----------------|------:|----------|
 | `cranix-core`   | 1.5k  | Hashes (md5/sha1/sha256/sha512), nix-base32, SRI, store paths and their fingerprints, streaming NAR writer/reader, derivations (ATerm, `hashDerivationModulo`, input-addressed, fixed-output, floating and impure outputs), narinfo and ed25519 signatures |
-| `cranix-store`  | 8.1k  | Local store, path metadata in files or Nix's SQLite database, `add_text`/`add_path`, reference scanning, closures, GC roots and collection, verification, parallel builder, build sandbox, realisations of content-addressed outputs, binary caches (files, HTTP, S3, GitLab and GitHub registries) and substitution, settings |
+| `cranix-store`  | 8.1k  | Local store, path metadata in Nix's SQLite database, build users, `add_text`/`add_path`, reference scanning, closures, GC roots and collection, verification, parallel builder, build sandbox, realisations of content-addressed outputs, binary caches (files, HTTP, S3, GitLab and GitHub registries) and substitution, settings |
 | `cranix-eval`   | 8.7k  | Lexer/parser, scope-resolving compiler, lazy evaluator, ~120 builtins including `fromTOML` and `toXML`, `derivationStrict`, printing, JSON, error rendering with source snippets and traces |
 | `cranix-daemon` | 3.6k  | Nix worker protocol (up to 1.37) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
 | `cranix-fetchers` | 2.7k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
@@ -127,16 +127,15 @@ root. `--store DIR` selects a store whose logical and physical directories
 coincide, which is what building requires, and `--store local?root=DIR` a
 chroot store below `DIR`, as in Nix.
 
-Path metadata (NAR hash, size, references, deriver, content address) is one
-small text file per path, written atomically with rename. A store that Nix
-made instead keeps it in Nix's SQLite database: when `var/nix/db/db.sqlite`
-exists beside the store directory (`/nix/var/nix` for `--store /nix`,
-`DIR/nix/var/nix` for `--store local?root=DIR`), cranix reads and writes
+Path metadata lives in Nix's SQLite database, `var/nix/db/db.sqlite`
+beside the store directory (`/nix/var/nix` for `--store /nix`,
+`DIR/nix/var/nix` for `--store local?root=DIR`), created as `nix-store
+--init` creates it when the store is new. cranix reads and writes
 validity, references, derivers, signatures, content addresses, derivation
 outputs and realisations there in the schema of Nix 2.24, holding
 `db/big-lock` shared and writing through SQLite's write-ahead log as Nix
-does, so either tool can add, build and collect while the other runs. Such
-a store also keeps its GC roots in Nix's `gcroots` (indirect roots in
+does, so either tool can add, build and collect while the other runs. The
+store keeps its GC roots in Nix's `gcroots` (indirect roots in
 `gcroots/auto`) and its temporary roots in `temproots/<pid>`; a collection
 takes Nix's `gc.lock` and answers on `gc-socket/socket`, and both
 collectors honour each other's roots. Objects are
@@ -865,7 +864,7 @@ Errors are printed like Nix 2.24: the position with the surrounding source
 lines, a short trace (all frames with `--show-trace`), and hints such as
 close names for a missing attribute or an undefined variable.
 
-Not implemented: channels, `nix-shell` and build users.
+`nix repl` has no tab completion, history or debugger.
 
 ## Testing
 

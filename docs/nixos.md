@@ -46,15 +46,15 @@ called by and maps Nix's command line onto its own:
 
 | Name | Does |
 |------|------|
-| `nix` | `cranix`, including `nix profile`, `nix print-dev-env`, `nix show-config` and `nix config show --no-net`; `nix derivation show` is `show-derivation`, `nix path-info` is `store path-info`, `nix upgrade-nix` points to `cranix-installer upgrade` |
+| `nix` | `cranix`, including `nix profile`, `nix print-dev-env`, `nix show-config` and `nix config show --no-net`; `nix derivation show` is `show-derivation`, `nix path-info` is `store path-info`, `nix upgrade-nix` points to `cranix-installer upgrade`; `nix repl` reads expressions, with `x = …`, `:l`, `:lf`, `:p`, `:t` and `:b` |
 | `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`) |
 | `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--find-file NAME` prints the search path entry; `--parse` checks the syntax (it prints nothing) |
 | `nix-build` | `build`, with `--no-out-link` as `--no-link`; a file given as `<nixpkgs/nixos>` is looked up in the search path |
-| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R`, and `--realise` of valid outputs with `--add-root` |
+| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R`, and `--realise` of valid paths and of derivations (`DRV`, `DRV!OUT`, `DRV^OUT`), which builds them, with `--add-root` |
 | `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild`, `darwin-rebuild` and home-manager use to switch a profile, adds a generation |
 | `nix-channel` | `--list`, `--add URL [NAME]`, `--remove NAME` and `--update [NAME...]` with `~/.nix-channels` and the channels profile, as Nix keeps them |
 | `nix-collect-garbage`, `nix-store --gc` | `store gc`, which on the system store also keeps what Nix's roots in `/nix/var/nix/gcroots` keep; `-d` and `--delete-older-than` first delete old generations of the user's profiles, and as root of all profiles |
-| `nix-shell -p PKG... [--run CMD]` | `shell nixpkgs#PKG...`; `nix-shell` with a file refuses and names `nix develop` |
+| `nix-shell` | `-p PKG... [--run CMD]` is `shell nixpkgs#PKG...`; with a file (`shell.nix`, else `default.nix`), `-A`, `--arg`, `--argstr` or `-E`, the derivation's build environment as `develop` sets it up, with `--run CMD` |
 | `nix-hash` | `hash path`, or `hash file` with `--flat` |
 | `nix-prefetch-url URL` | fetches the URL and prints its sha256 |
 
@@ -106,52 +106,34 @@ For nix-darwin, `cranix.darwinModules.default` takes the same options.
 
 ## Switching a system over
 
-cranix is built with the running Nix, so the switch takes two steps.
+cranix and Nix share the store and Nix's SQLite database in
+`/nix/var/nix/db`, so the switch needs no export in either direction.
+Build the new system with the running Nix and activate it:
 
-1. Build the new system with the running Nix, and give cranix the
-   registrations of the paths Nix already has (cranix keeps its own path
-   metadata in `/nix/var/db`; Nix keeps it in SQLite in `/nix/var/nix/db`):
+```bash
+nixos-rebuild build --flake .#host
+```
 
-   ```bash
-   nixos-rebuild build --flake .#host
-   ```
+```bash
+sudo result/bin/switch-to-configuration boot && sudo reboot
+```
 
-   ```bash
-   sudo nix-store --dump-db | sudo result/sw/bin/cranix --store /nix store load-db
-   ```
-
-2. Activate it:
-
-   ```bash
-   sudo result/bin/switch-to-configuration boot && sudo reboot
-   ```
-
-   `switch` instead of `boot` works too; it restarts `nix-daemon` as
-   cranix. From then on `nixos-rebuild switch --flake .#host` runs on
-   cranix. On macOS, step 2 is `sudo darwin-rebuild switch --flake .#host`.
+`switch` instead of `boot` works too; it restarts `nix-daemon` as cranix.
+From then on `nixos-rebuild switch --flake .#host` runs on cranix. On
+macOS, run `sudo darwin-rebuild switch --flake .#host` instead.
 
 ## Switching back
 
-Paths cranix built are only in its metadata, so hand them to Nix first,
-with the Nix binary of the configuration you return to:
+Disable `services.cranix` in the configuration, then build and activate it
+with cranix; the paths cranix built are already in Nix's database:
 
-1. Disable `services.cranix` in the configuration and build it with
-   cranix:
+```bash
+nixos-rebuild build --flake .#host
+```
 
-   ```bash
-   nixos-rebuild build --flake .#host
-   ```
-
-2. Register cranix's paths with Nix, using the Nix the new configuration
-   contains, then activate it:
-
-   ```bash
-   sudo cranix --store /nix store dump-db | sudo result/sw/bin/nix-store --load-db
-   ```
-
-   ```bash
-   sudo result/bin/switch-to-configuration boot && sudo reboot
-   ```
+```bash
+sudo result/bin/switch-to-configuration boot && sudo reboot
+```
 
 The previous generations stay in the boot menu, so a generation from before
 the switch to cranix is also a way back.

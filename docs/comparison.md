@@ -32,7 +32,7 @@ benchmark section says otherwise.
 | Variable binding       | static (level, displacement)| static                       | static, upvalue capture                | static (depth, slot); `with` dynamic    |
 | Memory management      | Boehm GC                    | Boehm GC                     | reference counting                     | reference counting, cycles live until exit |
 | I/O during evaluation  | synchronous                 | synchronous                  | VM suspends into async I/O             | synchronous                             |
-| Store model            | `/nix/store` + SQLite DB    | same as Nix                  | BLAKE3 Merkle DAG (castore) + PathInfo service; NARs computed on demand | `/nix/store` layout + Nix's SQLite DB where it exists, else one metadata file per path |
+| Store model            | `/nix/store` + SQLite DB    | same as Nix                  | BLAKE3 Merkle DAG (castore) + PathInfo service; NARs computed on demand | `/nix/store` layout + Nix's SQLite DB |
 | Store backends         | local, daemon, binary caches, SSH, S3 | same as Nix          | pluggable (memory, files, object storage, gRPC) | local, daemon, `file://`/`http(s)://`/`s3://` binary caches, GitLab and GitHub package registries, SSH |
 | Daemon protocol        | yes                         | yes, compatible              | partial (via `nix-compat`)             | yes, compatible (server and client, 1.37) |
 | Builder                | goal/worker state machine, sandbox | same, sandbox             | separate build service (OCI / bubblewrap) | thread-pool scheduler, sandbox (macOS `sandbox-exec`, Linux namespaces), remote builders |
@@ -120,10 +120,8 @@ Nix's single-process, single-machine shape:
 * The store separates the logical store directory from where objects live.
   The default is a chroot-style store in the user's home that produces real
   `/nix/store` paths without root, and that reads objects missing from it
-  from the host's `/nix/store`. A store of its own keeps metadata as one
-  text file per path written with atomic rename, which avoids SQLite at the
-  cost of query features (no referrers index, no transactional multi-path
-  registration). A store that Nix made keeps using Nix's SQLite database,
+  from the host's `/nix/store`. Every store keeps its metadata in Nix's
+  SQLite database in Nix 2.24's schema, created when the store is new,
   with Nix's locking, GC roots and temporary roots, so cranix and Nix work
   on the same store at once without a daemon.
 * The builder is a ready-queue scheduler over a scoped thread pool; it
@@ -174,17 +172,18 @@ Nix's single-process, single-machine shape:
   `nix-*` names dispatch to cranix, `nix-daemon` runs its daemon under
   systemd socket activation, and it registers paths in Nix's database, so
   a system can switch over and back without moving registrations
-  (`store load-db`/`dump-db` remain for stores without one). Garbage collection there keeps what Nix's roots in
-  `/nix/var/nix/gcroots` keep. The daemon builds as the `nixbld`
-  users; runtime roots are missing.
+  (`store load-db`/`dump-db` move registrations between stores). Garbage
+  collection there keeps what Nix's roots in `/nix/var/nix/gcroots` keep.
+  The daemon builds as the `nixbld` users; runtime roots are missing.
 * The `nix`, `nix-*` names are links to the cranix binary, which maps
   Nix's command line by the name it is called by, so scripts, direnv's
   `use flake` (also through nix-direnv), home-manager and `nixos-rebuild`
   run cranix unchanged. `nix --version` prints `nix (cranix, compatible
   with Nix 2.24) 2.24.10`, as Lix names itself, so version checks see the
-  Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d` and
-  `nix-shell -p` work; `nix-shell` with a file, `nix repl` and
-  `nix-store --realise` of a derivation do not.
+  Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d`,
+  `nix-shell` with packages or a file, `nix-store --realise` of a
+  derivation and a basic `nix repl` work; the repl has no tab completion,
+  history or debugger.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or
   launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in
