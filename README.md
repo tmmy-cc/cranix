@@ -1094,9 +1094,9 @@ cached cargo builds and Nix stores: `cargo test`, the language tests with
 both evaluators (`CRANIX_EVAL=vm`), the differential tests, the cache
 scripts with their fake services, `nix build .#default` and
 `nix flake check`, whose NixOS VM test runs on the x86_64 runner with KVM
-(the aarch64 runner has none and builds the other checks). `cargo fmt` and a
-`cargo check` that refuses compiler warnings fail the workflow; `clippy`
-runs in a job that does not. `.github/dev CMD`
+(the aarch64 runner has none and builds the other checks). Unformatted code,
+compiler warnings and `clippy` findings fail the workflow; `clippy.toml`
+holds the few lints configured for this code base. `.github/dev CMD`
 runs a command in the dev shell as the workflow does.
 
 `.github/workflows/parity.yml` runs `tests/release-parity.py` nightly for
