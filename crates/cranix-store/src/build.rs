@@ -220,7 +220,14 @@ impl Default for BuildOptions {
                 Vec::new()
             },
             darwin_log_sandbox_violations: false,
-            build_users_group: String::new(),
+            // Nix's default: `nixbld` when running as root, so systems
+            // such as NixOS that leave the setting out still use it.
+            // SAFETY: geteuid cannot fail.
+            build_users_group: if unsafe { libc::geteuid() } == 0 {
+                "nixbld".into()
+            } else {
+                String::new()
+            },
             auto_allocate_uids: false,
             filter_syscalls: true,
             timeout: 0,
