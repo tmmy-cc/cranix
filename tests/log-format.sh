@@ -33,7 +33,7 @@ let
     inherit name deps;
     system = builtins.currentSystem;
     builder = "/bin/sh";
-    args = [ "-c" "echo building ${name}; echo second line; /bin/mkdir $out; echo ${nonce} > $out/n" ];
+    args = [ "-c" "echo building ${name}; echo second line; echo ${nonce} > $out" ];
   };
 in mk "b" [ (mk "a" [ ]) ]
 NIX
@@ -46,7 +46,8 @@ grep -v '^@nix ' "$tmp/cranix.json" && fail "lines outside the format"
 if command -v nix-build > /dev/null; then
   # Nix keeps the daemon's settings; these only turn substitution off.
   NIX_CONF_DIR=/etc/nix NIX_USER_CONF_FILES= nix-build --no-out-link "$tmp/graph.nix" \
-    --option substituters "" --log-format internal-json > /dev/null 2> "$tmp/nix.json"
+    --option substituters "" --log-format internal-json > /dev/null 2> "$tmp/nix.json" ||
+    fail "nix-build failed: $(tail -n 5 "$tmp/nix.json")"
   python3 -I "$here/log-format-compare.py" "$tmp/nix.json" "$tmp/cranix.json" || fail "stream differs from Nix's"
 else
   echo "log format: no nix-build, skipping the comparison"
