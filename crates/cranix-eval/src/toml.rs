@@ -84,7 +84,12 @@ struct Parser<'a> {
     /// Dates and times become `{ _type = "timestamp"; value = …; }`, as
     /// with Nix's `parse-toml-timestamps` experimental feature.
     timestamps: bool,
+    /// How many arrays and inline tables enclose the current value.
+    depth: usize,
 }
+
+/// How deeply arrays and inline tables may nest.
+pub const MAX_TOML_DEPTH: usize = 2048;
 
 pub fn from_toml(src: &str) -> R<Value> {
     from_toml_with(src, false)
@@ -95,6 +100,7 @@ pub fn from_toml_with(src: &str, timestamps: bool) -> R<Value> {
         s: src.as_bytes(),
         i: 0,
         timestamps,
+        depth: 0,
     };
     p.document().map_err(|e| {
         let (line, col) = p.line_col();
@@ -269,6 +275,18 @@ impl<'a> Parser<'a> {
     }
 
     fn value(&mut self) -> R<Node> {
+        if matches!(self.peek(), Some(b'[' | b'{')) {
+            // Bounded like fromJSON, so that nesting cannot exhaust the stack.
+            if self.depth == MAX_TOML_DEPTH {
+                return err(format!(
+                    "arrays and inline tables nested deeper than {MAX_TOML_DEPTH} levels"
+                ));
+            }
+            self.depth += 1;
+            let v = self.nested();
+            self.depth -= 1;
+            return v;
+        }
         match self.peek() {
             None | Some(b'\n' | b'\r' | b'#') => err("expected a value after '='"),
             Some(b'"') => {
@@ -291,6 +309,21 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Node::Value(nix_string(s)))
             }
+            Some(b't') if self.at("true") => {
+                self.i += 4;
+                Ok(Node::Value(Value::Bool(true)))
+            }
+            Some(b'f') if self.at("false") => {
+                self.i += 5;
+                Ok(Node::Value(Value::Bool(false)))
+            }
+            Some(_) => self.number(),
+        }
+    }
+
+    /// An array or an inline table.
+    fn nested(&mut self) -> R<Node> {
+        match self.peek() {
             Some(b'[') => {
                 self.i += 1;
                 let mut items = Vec::new();
@@ -332,15 +365,7 @@ impl<'a> Parser<'a> {
                 t.seal();
                 Ok(Node::Table(t))
             }
-            Some(b't') if self.at("true") => {
-                self.i += 4;
-                Ok(Node::Value(Value::Bool(true)))
-            }
-            Some(b'f') if self.at("false") => {
-                self.i += 5;
-                Ok(Node::Value(Value::Bool(false)))
-            }
-            Some(_) => self.number(),
+            _ => unreachable!("nested() is called on an array or inline table"),
         }
     }
 
@@ -702,4 +727,29 @@ fn insert_dotted(t: &mut Table, key: &[String], v: Node) -> R<()> {
     }
     t.map.insert(last.clone(), v);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_toml, MAX_TOML_DEPTH};
+
+    #[test]
+    fn deeply_nested_toml_is_bounded() {
+        // 8 MiB, the size of a main thread's stack, is plenty for the bound.
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(deeply_nested_toml_is_bounded_inner)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn deeply_nested_toml_is_bounded_inner() {
+        let n = MAX_TOML_DEPTH;
+        let deep = format!("a = {}1{}", "[{ b = ".repeat(n / 2), " }]".repeat(n / 2));
+        assert!(from_toml(&deep).is_ok());
+        // The fuzzer's crash: unclosed arrays far deeper than the bound.
+        let deeper = format!("1={}", "[".repeat(13145));
+        assert!(from_toml(&deeper).is_err());
+    }
 }
