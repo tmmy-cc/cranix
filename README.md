@@ -14,6 +14,11 @@
   bit-compatible with Nix 2.24
 </p>
 
+<p align="center">
+  <a href="https://github.com/tmmy-cc/cranix/actions/workflows/ci.yml"><img src="https://github.com/tmmy-cc/cranix/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/tmmy-cc/cranix/actions/workflows/parity.yml"><img src="https://github.com/tmmy-cc/cranix/actions/workflows/parity.yml/badge.svg?branch=main" alt="nixpkgs parity status"></a>
+</p>
+
 A Rust implementation of the Nix package manager: the Nix language, store
 derivations, the NAR format, a local store with garbage collection, and a
 parallel derivation builder. It is written from the specification of Nix's
@@ -1076,6 +1081,31 @@ Not implemented: channels, `nix-shell` and build users.
   own on nightly Rust; [docs/fuzzing.md](docs/fuzzing.md) describes how to
   run it, and `.github/workflows/fuzz.yml` runs every target on pull
   requests and nightly.
+* `tests/release-parity.py --nixpkgs DIR` evaluates the jobs of a nixpkgs
+  checkout's `pkgs/top-level/release.nix` for one system with cranix and
+  with Nix, compares every job's `drvPath` and writes the differences to a
+  JSON report.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and push to `main`,
+on x86_64 and aarch64 Linux and on aarch64 macOS, with Nix 2.24.10 and
+cached cargo builds and Nix stores: `cargo test`, the language tests with
+both evaluators (`CRANIX_EVAL=vm`), the differential tests, the cache
+scripts with their fake services, `nix build .#default` and
+`nix flake check`, whose NixOS VM test runs on the x86_64 runner with KVM
+(the aarch64 runner has none and builds the other checks). `cargo fmt` and
+`clippy` run in a job that does not fail the workflow. `.github/dev CMD`
+runs a command in the dev shell as the workflow does.
+
+`.github/workflows/parity.yml` runs `tests/release-parity.py` nightly for
+x86_64-linux on the nixpkgs revision `flake.lock` pins, and uploads the
+report as the `release-parity` artifact.
+
+The tests that need private hardware or hosts are run by hand:
+`tests/remote-builder.sh` with `CRANIX_TEST_BUILDER` (CI runs only its
+fallback), `tests/registry-live.sh` and the Nitrokey
+([docs/nitrokey.md](docs/nitrokey.md)).
 
 ## Profiling
 
