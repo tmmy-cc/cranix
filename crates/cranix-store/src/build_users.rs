@@ -146,12 +146,28 @@ impl BuildUser {
         unsafe {
             let pid = libc::fork();
             if pid == 0 {
+                // As in Nix: one kill(-1), repeated only when interrupted.
+                // Looping while it succeeds spins forever on processes
+                // that cannot die yet, such as unreaped zombies.
+                let mut code = 1;
                 if libc::setgid(self.gid) == 0 && libc::setuid(uid) == 0 {
-                    // Repeats while there were processes to kill, since
-                    // one may have forked meanwhile.
-                    while libc::kill(-1, libc::SIGKILL) == 0 {}
+                    loop {
+                        if libc::kill(-1, libc::SIGKILL) == 0 {
+                            code = 0;
+                            break;
+                        }
+                        let e = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                        if e != libc::EINTR {
+                            code = if e == libc::ESRCH || e == libc::EPERM {
+                                0
+                            } else {
+                                1
+                            };
+                            break;
+                        }
+                    }
                 }
-                libc::_exit(0);
+                libc::_exit(code);
             }
             if pid > 0 {
                 let mut st = 0;
