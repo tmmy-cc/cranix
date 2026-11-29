@@ -310,4 +310,19 @@ mod tests {
         assert_eq!(json_float(f64::INFINITY), "null");
         assert_eq!(json_float(f64::NAN), "null");
     }
+
+    /// Found by the `formats` fuzz target: JSON floats must parse to the
+    /// nearest double, as with nlohmann/json in Nix, so they survive a
+    /// `toJSON`/`fromJSON` round trip.
+    #[test]
+    fn json_floats_parse_correctly_rounded() {
+        use crate::print::{from_json, json_float};
+        use crate::value::Value;
+        for src in ["4444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444", "1111111111111111111111111", "660000000000000001420289650", "4.4444444444444447e+107"] {
+            let Value::Float(f) = from_json(src).unwrap() else { panic!("{src} is no float") };
+            assert_eq!(f, src.parse::<f64>().unwrap(), "{src}");
+            let Value::Float(g) = from_json(&json_float(f)).unwrap() else { panic!() };
+            assert_eq!(f.to_bits(), g.to_bits(), "{src}");
+        }
+    }
 }
