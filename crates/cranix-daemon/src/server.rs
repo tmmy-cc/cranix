@@ -883,6 +883,11 @@ impl Conn<'_> {
     }
 
     fn add_perm_root(&self, p: &StorePath, link: &str) -> Result<()> {
+        // The link can be anywhere the daemon may write, so like Nix only
+        // trusted clients may create one.
+        if !self.trusted {
+            return Err("you are not privileged to create perm roots".into());
+        }
         let s = self.store();
         let link_path = PathBuf::from(link);
         if let Ok(md) = fs::symlink_metadata(&link_path) {

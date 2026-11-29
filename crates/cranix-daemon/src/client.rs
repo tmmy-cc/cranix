@@ -422,6 +422,15 @@ impl Connection {
         Ok(())
     }
 
+    /// Makes `link` a GC root pointing at `p`; returns the link.
+    pub fn add_perm_root(&mut self, p: &StorePath, link: &str) -> Result<String> {
+        let r = self.simple(Op::AddPermRoot, |w, sd| {
+            proto::write_path(w, sd, p)?;
+            w.write_str(link)
+        })?;
+        r.read_string().map_err(ioe("reading reply"))
+    }
+
     pub fn ensure_path(&mut self, p: &StorePath) -> Result<()> {
         let r = self.simple(Op::EnsurePath, |w, sd| proto::write_path(w, sd, p))?;
         r.read_u64().map_err(ioe("reading reply"))?;
