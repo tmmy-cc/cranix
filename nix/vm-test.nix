@@ -1,5 +1,6 @@
 # Boots NixOS with cranix as its Nix, builds a derivation as an
-# unprivileged user through the daemon, substitutes from a local cache and
+# unprivileged user through the daemon, checks that the build ran as a
+# nixbld user and its output belongs to root, substitutes from a local cache and
 # collects garbage without touching what Nix's GC roots keep.
 {
   pkgs,
@@ -17,6 +18,17 @@ let
       system = builtins.currentSystem;
       builder = "/bin/sh";
       args = [ "-c" "echo built by $(id -un 2>/dev/null || id -u) > $out" ];
+    }
+  '';
+
+  # Inside the sandbox the builder is uid 1000; its user namespace's
+  # uid_map names the host uid that maps to, the build user's.
+  whoami = pkgs.writeText "whoami.nix" ''
+    derivation {
+      name = "build-user-check";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      args = [ "-c" "read inside host count < /proc/self/uid_map; echo $host > $out" ];
     }
   '';
 in
@@ -40,6 +52,17 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"test -f {out}")
         machine.succeed(f"grep -q built {out}")
         machine.succeed("systemctl is-active nix-daemon.service")
+
+    with subtest("builds run as a nixbld user and outputs belong to root"):
+        out = machine.succeed("su - alice -c 'nix-build ${whoami} --no-out-link'").strip().splitlines()[-1]
+        uid = machine.succeed(f"cat {out}").strip()
+        assert uid != "0", "the build ran as root"
+        user = machine.succeed(f"getent passwd {uid} | cut -d: -f1").strip()
+        assert user.startswith("nixbld"), f"the build ran as {user}"
+        machine.succeed(f"id -nG {user} | grep -qw nixbld")
+        owner = machine.succeed(f"stat -c %u:%g:%a {out}").strip()
+        assert owner == "0:0:444", f"output is {owner}"
+        machine.succeed("test -z \"$(pgrep -u nixbld1,nixbld2,nixbld3,nixbld4 || true)\"")
 
     with subtest("paths are substituted from a local cache"):
         machine.succeed(
