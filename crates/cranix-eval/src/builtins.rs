@@ -972,12 +972,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let Some(pos) = ev.force_attrs(&a[1])?.position(&name) else {
             return Ok(Value::Null);
         };
-        let (file, line, column) = ev.pos_info(pos);
-        Ok(Value::attrs(Attrs::from_unsorted(vec![
-            (Sym::new("file"), Value::str(file)),
-            (Sym::new("line"), Value::Int(line as i64)),
-            (Sym::new("column"), Value::Int(column as i64)),
-        ])))
+        Ok(ev.pos_value(pos))
     }),
     prim!("warn", 2, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;
