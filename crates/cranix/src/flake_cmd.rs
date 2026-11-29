@@ -773,6 +773,18 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
                 println!("{}", metadata(&ev, &lf, has("--json"))?);
             }
+            // `flake archive --json`, as nix-direnv calls it to keep the
+            // flake's sources from the GC: the flake's own source, which
+            // locking has fetched to the store. Its inputs are not listed.
+            "archive" => {
+                if !has("--json") || has("--to") {
+                    return err("cranix supports only 'flake archive --json'");
+                }
+                let r = flake_ref_arg(&positional).or_else(err)?;
+                let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
+                let m: serde_json::Value = serde_json::from_str(&metadata(&ev, &lf, true)?).unwrap_or_default();
+                println!("{}", serde_json::json!({"path": m.get("path"), "inputs": {}}));
+            }
             "lock" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let mut l = flags.lock.clone();
@@ -978,6 +990,7 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
         None => (args.clone(), Vec::new()),
     };
     let mut command: Option<Vec<String>> = None;
+    let mut profile: Option<String> = None;
     let mut specs = Vec::new();
     let mut it = mine.iter();
     while let Some(a) = it.next() {
@@ -988,11 +1001,8 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                 command = Some(c);
                 break;
             }
-            // `print-dev-env --profile P`, as direnv's `use flake` calls
-            // it: the environment is printed, not kept in a profile.
-            "--profile" => {
-                it.next();
-            }
+            // `print-dev-env --profile P`, as direnv's `use flake` calls it.
+            "--profile" => profile = it.next().cloned(),
             a if a.starts_with('-') => {}
             a => specs.push(a.to_string()),
         }
@@ -1054,6 +1064,13 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
             "print-dev-env" => {
                 let inst = lock_installable(&ev, &flags, &specs[0]).map_err(|e| e.to_string())?;
                 let (rc, _, _) = dev_env(&ev, cli, &inst)?;
+                // The profile gets a generation with the environment's
+                // shell code, which nix-direnv links as its GC root.
+                if let Some(p) = &profile {
+                    let sp = ev.store.add_text("dev-env", rc.as_bytes(), &Default::default())?;
+                    let p = crate::profiles::absolute(std::path::Path::new(p))?;
+                    crate::profiles::set_generation(cli, &ev.store, &p, &ev.store.dir.print(&sp))?;
+                }
                 print!("{rc}");
                 Ok(())
             }

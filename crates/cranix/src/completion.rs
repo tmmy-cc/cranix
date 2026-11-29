@@ -159,6 +159,7 @@ pub const COMMANDS: &[Cmd] = &[
         name: "flake",
         subs: &[
             fc!("metadata", &[o!(&["--json"], &[])], Some(Installable)),
+            fc!("archive", &[o!(&["--json"], &[])], Some(Installable)),
             fc!("info", &[o!(&["--json"], &[])], Some(Installable)),
             fc!("show", &[o!(&["--json"], &[]), o!(&["--all-systems"], &[]), o!(&["--legacy"], &[])], Some(Installable)),
             fc!("lock", &[], Some(Installable)),
