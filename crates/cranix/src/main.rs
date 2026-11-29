@@ -326,12 +326,23 @@ fn open_store(cli: &Cli) -> Result<Store, String> {
     Ok(store)
 }
 
+/// Runs `run` on a thread with a large stack: deeply recursive Nix code
+/// (nixpkgs fixpoints) needs one. Where the system cannot reserve 1 GiB
+/// (a small VM, a low address-space limit), it takes the largest of
+/// smaller sizes it can, and the main thread's stack as a last resort.
+fn run_with_large_stack() -> std::thread::Result<Result<(), String>> {
+    for size in [1 << 30, 256 << 20, 64 << 20] {
+        if let Ok(child) = std::thread::Builder::new().stack_size(size).spawn(run) {
+            return child.join();
+        }
+    }
+    Ok(run())
+}
+
 fn main() -> ExitCode {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
-    // Deeply recursive Nix code (nixpkgs fixpoints) needs a large stack.
-    let child = std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("spawning main thread");
-    let result = child.join();
+    let result = run_with_large_stack();
     cranix_eval::astcache::flush();
     match result {
         Ok(Ok(())) => {
