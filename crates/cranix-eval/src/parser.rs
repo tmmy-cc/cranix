@@ -251,7 +251,7 @@ impl<'a> Parser<'a> {
         // Identifiers, numbers, paths and URIs: take the longest match.
         let mut best: Option<(Tok, usize)> = None;
         let mut consider = |t: Tok, len: usize| {
-            if best.as_ref().map_or(true, |(_, l)| len > *l) {
+            if best.as_ref().is_none_or(|(_, l)| len > *l) {
                 best = Some((t, len));
             }
         };

@@ -85,7 +85,8 @@ fn realisations_are_signed_uploaded_and_checked() {
         ca_derivations: true,
         ..Default::default()
     };
-    let out = src.realise(&[drv_path.clone()], &opts).unwrap()[&drv_path]["out"].clone();
+    let out =
+        src.realise(std::slice::from_ref(&drv_path), &opts).unwrap()[&drv_path]["out"].clone();
 
     // The local build signs its realisation.
     let r = src.query_output_realisation(&drv, "out").unwrap().unwrap();
@@ -121,7 +122,7 @@ fn realisations_are_signed_uploaded_and_checked() {
         &drv.references(),
     )
     .unwrap();
-    let got = dst.realise(&[drv_path.clone()], &opts).unwrap();
+    let got = dst.realise(std::slice::from_ref(&drv_path), &opts).unwrap();
     assert_eq!(got[&drv_path]["out"], out);
     assert!(dst.is_valid(&out));
     assert!(dst
@@ -141,7 +142,9 @@ fn realisations_are_signed_uploaded_and_checked() {
             &drv.references(),
         )
         .unwrap();
-    let e = other.realise(&[drv_path.clone()], &opts).unwrap_err();
+    let e = other
+        .realise(std::slice::from_ref(&drv_path), &opts)
+        .unwrap_err();
     assert!(e.contains("cannot build"), "{e}");
     assert!(other
         .query_output_realisation(&drv, "out")

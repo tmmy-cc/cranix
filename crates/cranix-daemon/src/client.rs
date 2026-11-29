@@ -583,7 +583,7 @@ impl Connection {
                 let mut res = BuildResult::new(proto::BuildStatus::Built);
                 if let DerivedPath::Built { drv, outputs } = t {
                     for (name, p) in self.query_derivation_output_map(drv)? {
-                        if outputs.as_ref().map_or(true, |o| o.contains(&name)) {
+                        if outputs.as_ref().is_none_or(|o| o.contains(&name)) {
                             if let Some(p) = p {
                                 res.built_outputs.insert(
                                     name.clone(),

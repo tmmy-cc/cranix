@@ -512,7 +512,7 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
 pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
     use std::io::IsTerminal;
     let color = std::io::stderr().is_terminal()
-        && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     ev.render_error(
         e,
         &RenderOptions {

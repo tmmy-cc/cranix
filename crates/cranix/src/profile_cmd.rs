@@ -726,7 +726,7 @@ fn print_closure_diff(
 ) -> Result<(), String> {
     use std::io::IsTerminal;
     let color = std::io::stdout().is_terminal()
-        && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let (a, b) = (
         closure_info(cli, store, before)?,
         closure_info(cli, store, after)?,

@@ -854,8 +854,7 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
             let st = statements
                 .iter()
                 .filter(|s| s.vulnerability.iter().any(|v| ids.contains(v.as_str())))
-                .filter(|s| s.products.iter().any(|p| names(p, &c.0, c.2.as_deref())))
-                .last();
+                .rfind(|s| s.products.iter().any(|p| names(p, &c.0, c.2.as_deref())));
             match st {
                 Some(s) if s.status == "not_affected" || s.status == "fixed" => {}
                 Some(s) => {

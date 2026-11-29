@@ -69,11 +69,8 @@ impl Store {
                 _ => target,
             };
             match self.dir.to_store_path(&target.to_string_lossy()) {
-                Some((p, _)) => {
-                    if self.is_valid(&p) {
-                        out.push((path.to_path_buf(), p));
-                    }
-                }
+                Some((p, _)) if self.is_valid(&p) => out.push((path.to_path_buf(), p)),
+                Some(_) => {}
                 None if follow => self.find_nix_roots(&target, false, depth + 1, out),
                 None => {}
             }

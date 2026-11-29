@@ -422,7 +422,7 @@ mod tests {
         let pkg_path = s
             .add_text("pkg-1.0.drv", pkg.to_aterm(&s.dir).as_bytes(), &refs)
             .unwrap();
-        let g = graph(&s, &[pkg_path.clone()]).unwrap();
+        let g = graph(&s, std::slice::from_ref(&pkg_path)).unwrap();
         let meta = HashMap::from([(
             pkg_path.clone(),
             Meta {
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(fetched.fetcher.as_ref(), Some(&fetch_path));
         assert!(!fetched.available);
         assert_eq!(fetched.licenses, [License::Id("MIT".into())]);
-        assert_eq!(missing_fetches(&s, &g), [fetch_path.clone()]);
+        assert_eq!(missing_fetches(&s, &g), std::slice::from_ref(&fetch_path));
         assert_eq!(blocker(&s, &g, &fetch_path), Ok(()));
         let l = entries.iter().find(|e| e.path == local).unwrap();
         assert_eq!((l.kind, l.available), (Kind::Local, true));

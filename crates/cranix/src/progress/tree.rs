@@ -254,7 +254,7 @@ impl State {
         let mut found: Option<&Activity> = None;
         for o in self.outputs.get(drv).into_iter().flatten() {
             if let Some(a) = self.copies.get(o).and_then(|id| self.acts.get(id)) {
-                if a.str_field(2) == "local" && found.map_or(true, |f| !f.running()) {
+                if a.str_field(2) == "local" && found.is_none_or(|f| !f.running()) {
                     found = Some(a);
                 }
             }
