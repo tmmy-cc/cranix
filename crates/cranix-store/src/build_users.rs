@@ -224,6 +224,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn root_defaults_to_the_nixbld_group() {
+        // SAFETY: geteuid cannot fail.
+        let root = unsafe { libc::geteuid() } == 0;
+        let want = if root { "nixbld" } else { "" };
+        assert_eq!(
+            crate::build::BuildOptions::default().build_users_group,
+            want
+        );
+    }
+
+    #[test]
     fn auto_allocate_uids_is_refused() {
         let e = acquire("nixbld", true, Path::new("/nonexistent")).unwrap_err();
         assert!(e.contains("auto-allocate-uids"), "{e}");

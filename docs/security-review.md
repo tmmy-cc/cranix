@@ -30,7 +30,9 @@ that group, as Nix does:
   fails the build with `invalid ownership on file`. A builder can only
   create such a file by hard-linking it in, and canonicalising it would
   change the file it links to.
-* Without `build-users-group`, or when not running as root (single-user
+* `build-users-group` defaults to `nixbld` for root, as in Nix; NixOS
+  relies on that default and leaves the setting out of `nix.conf`.
+* With an empty `build-users-group`, or when not running as root (single-user
   stores, the tests), builds run as the calling user.
 * `auto-allocate-uids = true` fails the build with an error saying that
   cranix does not support it. Use `build-users-group` instead.
