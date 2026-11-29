@@ -19,6 +19,7 @@ use cranix_store::Store;
 mod cache_serve;
 mod completion;
 mod man;
+mod multicall;
 mod copy_cmd;
 mod provenance_cmd;
 mod sbom_cmd;
@@ -197,7 +198,7 @@ impl Cli {
     }
 }
 
-fn parse_cli() -> Result<Cli, String> {
+fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     let mut cli = Cli {
         store: None,
         remote: None,
@@ -349,7 +350,20 @@ fn run() -> Result<(), String> {
     if completion::hook().is_some() {
         return Ok(());
     }
-    let cli = parse_cli()?;
+    let mut argv: Vec<String> = std::env::args().collect();
+    let argv0 = if argv.is_empty() { String::new() } else { argv.remove(0) };
+    if let Some(name) = multicall::called_as(&argv0) {
+        match multicall::plan(name, &argv, &multicall::Env::current())? {
+            multicall::Plan::Cranix(a) => argv = a,
+            multicall::Plan::Print(s) => {
+                println!("{s}");
+                return Ok(());
+            }
+            multicall::Plan::Sequence(runs) => return runs.iter().try_for_each(|a| multicall::run_cranix(a)),
+            multicall::Plan::Native(n) => return multicall::run_native(n),
+        }
+    }
+    let cli = parse_cli(argv)?;
     let Some(cmd) = cli.rest.first().cloned() else {
         return Err(USAGE.to_string());
     };
@@ -388,7 +402,7 @@ fn run() -> Result<(), String> {
         "flake" => flake_cmd::cmd_flake(&cli, &args),
         "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
         "profile" => profile_cmd::cmd_profile(&cli, &args),
-        "run" | "shell" | "develop" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
+        "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         c => Err(format!("unknown command '{c}'\n{USAGE}")),
     }
 }
