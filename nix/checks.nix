@@ -114,11 +114,14 @@ in
         test "$(nix-instantiate --eval --strict -E '1 + 2')" = 3
         nix-env -p $TMPDIR/p --list-generations
         nix-collect-garbage --dry-run
-        ! nix-collect-garbage -d 2> /dev/null
-        for c in nix-channel nix-shell; do
-          ! $c > out 2>&1
-          grep -q 'not implemented by cranix' out
-        done
+        nix-collect-garbage -d
+        nix --version | grep -q 'compatible with Nix ${self.packages.${pkgs.stdenv.hostPlatform.system}.default.nixVersion}'
+        ! nix-shell shell.nix > out 2>&1
+        grep -q 'not implemented by cranix' out
+        nix-channel --add https://example.invalid/nixpkgs-unstable
+        test "$(nix-channel --list)" = 'nixpkgs https://example.invalid/nixpkgs-unstable'
+        nix-channel --remove nixpkgs
+        test -z "$(nix-channel --list)"
         nix-env -p $TMPDIR/profile --set $TMPDIR
         nix-env -p $TMPDIR/profile --set $TMPDIR/home
         test "$(readlink $TMPDIR/profile)" = profile-2-link

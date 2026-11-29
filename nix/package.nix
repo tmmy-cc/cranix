@@ -12,7 +12,6 @@
   openssh,
   unzip,
   xz,
-  runtimeShell,
   symlinkJoin,
 }:
 
@@ -34,7 +33,8 @@ let
     xz
   ];
 
-  # The `nix-*` names that nix/compat.sh dispatches on.
+  # The Nix names of the cranix binary, which dispatches on the name it is
+  # called by (crates/cranix/src/multicall.rs).
   compatNames = [
     "nix"
     "nix-build"
@@ -42,6 +42,7 @@ let
     "nix-collect-garbage"
     "nix-daemon"
     "nix-env"
+    "nix-hash"
     "nix-instantiate"
     "nix-prefetch-url"
     "nix-shell"
@@ -59,7 +60,6 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../Cargo.lock
       ../crates
       ../tests
-      ./compat.sh
     ];
   };
 
@@ -78,6 +78,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   cargoBuildFlags = [
     "--package"
     "cranix"
+    "--package"
+    "cranix-installer"
   ];
 
   # The unit tests run in the flake's checks, which build the workspace
@@ -100,15 +102,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
       fi
     ''
     + ''
+      # The wrapper keeps the name it is called by (`exec -a "$0"`).
       wrapProgram $out/bin/cranix --prefix PATH : ${lib.makeBinPath runtimeTools}
-
-      mkdir -p $out/libexec/cranix
-      substitute nix/compat.sh $out/libexec/cranix/nix-compat \
-        --subst-var-by shell ${runtimeShell} \
-        --subst-var-by cranix $out/bin/cranix
-      chmod +x $out/libexec/cranix/nix-compat
       for name in ${lib.concatStringsSep " " compatNames}; do
-        ln -s $out/libexec/cranix/nix-compat $out/bin/$name
+        ln -s cranix $out/bin/$name
       done
     ''
     + lib.optionalString stdenv.hostPlatform.isLinux ''
