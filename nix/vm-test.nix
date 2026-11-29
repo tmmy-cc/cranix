@@ -58,6 +58,6 @@ pkgs.testers.runNixOSTest {
         machine.succeed("nix --version")
 
     with subtest("unsupported commands say so"):
-        machine.succeed("nix-channel --list 2>&1 | grep -q 'not implemented'")
+        machine.succeed("nix-store --optimise 2>&1 | grep -q 'not implemented'")
   '';
 }
