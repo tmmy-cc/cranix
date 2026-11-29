@@ -18,11 +18,8 @@ env:
 
 jobs:
   lint:
-    name: fmt and clippy
+    name: fmt and warnings
     runs-on: ubuntu-24.04
-    # Non-blocking until the code base is formatted and clippy-clean: both
-    # have findings across most crates.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nix
@@ -33,6 +30,22 @@ jobs:
           key: lint
       - name: cargo fmt
         run: .github/dev cargo fmt --all --check
+      - name: cargo check without warnings
+        run: RUSTFLAGS="-D warnings" .github/dev cargo check --workspace --all-targets --locked
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    # Non-blocking until the code base is clippy-clean.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: lint
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: clippy
       - name: cargo clippy
         run: .github/dev cargo clippy --workspace --all-targets --locked -- -D warnings
 
