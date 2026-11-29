@@ -62,7 +62,18 @@ pkgs.testers.runNixOSTest {
         machine.succeed(". /etc/profile.d/cranix.sh && nix --version | grep -q 'compatible with Nix 2.24'")
 
     with subtest("the daemon builds for an unprivileged user"):
-        out = machine.succeed("su - alice -c '. /etc/profile.d/cranix.sh && nix-build ${drv} --no-out-link'").strip().splitlines()[-1]
+        # Bounded, and on failure the daemon's log, the processes and the
+        # client's stderr say why.
+        status, output = machine.execute(
+            "su - alice -c '. /etc/profile.d/cranix.sh && timeout 600 nix-build ${drv} --no-out-link 2>/tmp/build.err'"
+        )
+        if status != 0:
+            print(machine.execute("cat /tmp/build.err")[1])
+            print(machine.execute("journalctl -u nix-daemon.service -u nix-daemon.socket --no-pager | tail -100")[1])
+            print(machine.execute("ps -eo pid,ppid,user,stat,wchan:20,args")[1])
+            print(machine.execute("ls -la /nix/var/nix/userpool /nix/store | head -20; getent group nixbld")[1])
+            raise Exception(f"nix-build failed with status {status}")
+        out = output.strip().splitlines()[-1]
         machine.succeed(f"grep -q built {shlex.quote(out)}")
 
     with subtest("a second install refuses"):
