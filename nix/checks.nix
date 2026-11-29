@@ -116,8 +116,10 @@ in
         nix-collect-garbage --dry-run
         nix-collect-garbage -d
         test "$(nix --version)" = "nix (cranix, compatible with Nix ${lib.versions.majorMinor cranix.nixVersion}) ${cranix.nixVersion}"
-        ! nix-shell shell.nix > out 2>&1
-        grep -q 'not implemented by cranix' out
+        cat > shell.nix <<'NIX'
+        derivation { name = "shell"; system = builtins.currentSystem; builder = "/bin/sh"; GREETING = "hello from shell.nix"; }
+        NIX
+        test "$(nix-shell --run 'echo "$GREETING"')" = 'hello from shell.nix'
         nix-channel --add https://example.invalid/nixpkgs-unstable
         test "$(nix-channel --list)" = 'nixpkgs https://example.invalid/nixpkgs-unstable'
         nix-channel --remove nixpkgs
