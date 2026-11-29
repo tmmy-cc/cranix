@@ -1,0 +1,60 @@
+# Fuzzing (#45): every target for a short time on each pull request and
+# for longer every night. Kept apart from the main CI workflows.
+name: fuzz
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "3600"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 120 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - daemon_server
+          - daemon_client
+          - nar_unpack
+          - narinfo
+          - derivation
+          - expr_parse
+          - expr_eval
+          - lockfile
+          - flakeref
+          - formats
+          - oci_manifest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.12.0
+      - name: Restore the corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Seed the corpus
+        run: python3 fuzz/seed.py
+      - name: Fuzz
+        env:
+          SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '120' || inputs.seconds || '3600' }}
+          FUZZ_SANITIZER: address
+        run: fuzz/run.sh ${{ matrix.target }} "$SECONDS_PER_TARGET"
+      - name: Keep the findings
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
