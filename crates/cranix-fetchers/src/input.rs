@@ -72,6 +72,12 @@ impl Input {
     }
 
     pub fn from_parsed_url(u: &ParsedUrl, require_tree: bool) -> Result<Input> {
+        let input = Input::from_parsed_url_inner(u, require_tree)?;
+        input.fixup()?;
+        Ok(input)
+    }
+
+    fn from_parsed_url_inner(u: &ParsedUrl, require_tree: bool) -> Result<Input> {
         let (app, transport) = url::split_scheme(&u.scheme);
         // Schemes are tried in name order, as in Nix's scheme registry.
         if ["file", "http", "https"].contains(&transport) {
@@ -158,8 +164,13 @@ impl Input {
         Ok(input)
     }
 
+    /// Checks the attributes common to all schemes, as Nix's `fixupInput`
+    /// does: a bad `rev` or `narHash` is an error here rather than when the
+    /// input is printed or fetched.
     fn fixup(&self) -> Result<()> {
         self.get_ref()?;
+        self.get_rev()?;
+        self.get_nar_hash()?;
         get_int(&self.attrs, "revCount")?;
         get_int(&self.attrs, "lastModified")?;
         Ok(())
@@ -791,4 +802,22 @@ fn fetch_tarball_input(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     }
     i.set("narHash", storeutil::nar_hash(store, &r.store_path)?.to_sri());
     Ok((Tree::Store(r.store_path), i))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Input;
+
+    /// Found by the `flakeref` fuzz target: these parsed, then printed as
+    /// JSON attributes that are no flake reference, since the bad hash
+    /// only failed when the URL was formed.
+    #[test]
+    fn bad_rev_and_nar_hash_fail_to_parse() {
+        for u in ["https://egit::a?narHash=sxh", "git:hf6b:Nix2OS/nix?rev=&/&&~3v66a", "git+https://example.org/r?rev=oaaaaa", "github:o/r?narHash=sha256-x"] {
+            assert!(Input::from_url(u, true).is_err(), "{u}");
+        }
+        let ok = format!("git+https://example.org/r?rev={}", "a".repeat(40));
+        let i = Input::from_url(&ok, true).unwrap();
+        assert_eq!(Input::from_url(&i.to_string(), true).unwrap(), i);
+    }
 }
