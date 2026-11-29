@@ -12,6 +12,7 @@
 pub mod activity;
 pub mod binary_cache;
 pub mod build;
+pub mod build_users;
 pub mod buildenv;
 mod ca;
 pub mod check;

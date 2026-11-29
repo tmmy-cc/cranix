@@ -2,7 +2,8 @@
 //! IPC, UTS and (except for fixed-output derivations) network namespaces,
 //! inside a chroot assembled from bind mounts of its input closure, like
 //! Nix's. Inside, it is `nixbld` (uid 1000, gid 100), which the user
-//! namespace maps to the invoking user, so no privileges are needed.
+//! namespace maps to the build user, or to the invoking user without build
+//! users, so entering it needs no privileges.
 //!
 //! The parent prepares the chroot's directory tree and every string the
 //! child needs; the forked child then only makes system calls, since
@@ -156,6 +157,7 @@ impl Chroot {
         store_dir: &str,
         top: &Path,
         opts: &BuildOptions,
+        user: Option<&crate::build_users::BuildUser>,
     ) -> Result<Chroot> {
         let build_dir = opts.sandbox_build_dir.clone();
         // The build directory is mounted over that part of the chroot.
@@ -279,8 +281,17 @@ impl Chroot {
             }
         }
 
-        // SAFETY: getuid and getgid cannot fail.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        // The builder enters its namespaces as the build user, if any,
+        // which then owns the chroot, so it can create mount points there
+        // and write its outputs to the chroot's store.
+        let (uid, gid) = match user {
+            Some(u) => {
+                u.give(&root)?;
+                (u.uid, u.gid)
+            }
+            // SAFETY: getuid and getgid cannot fail.
+            None => unsafe { (libc::getuid(), libc::getgid()) },
+        };
         let mut unshare_flags = libc::CLONE_NEWUSER
             | libc::CLONE_NEWNS
             | libc::CLONE_NEWPID

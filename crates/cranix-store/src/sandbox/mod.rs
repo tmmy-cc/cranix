@@ -352,13 +352,14 @@ impl Sandbox {
         outputs: &[&StorePath],
         top: &Path,
         opts: &BuildOptions,
+        user: Option<&crate::build_users::BuildUser>,
     ) -> Result<Sandbox> {
         let Some(spec) = spec else {
             return Ok(Sandbox::None);
         };
         #[cfg(target_os = "macos")]
         {
-            let _ = drv_path;
+            let _ = (drv_path, user);
             let outs: Vec<String> = outputs.iter().map(|p| store.dir.print(p)).collect();
             Ok(Sandbox::Darwin(darwin::Profile::write(
                 &spec,
@@ -379,11 +380,12 @@ impl Sandbox {
                 store.dir.as_str(),
                 top,
                 opts,
+                user,
             )?))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (store, drv_path, spec, outputs, top, opts);
+            let _ = (store, drv_path, spec, outputs, top, opts, user);
             Ok(Sandbox::None)
         }
     }

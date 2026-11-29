@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,6 +16,7 @@ use cranix_core::derivation::{hash_placeholder, rewrite_strings};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
+use crate::build_users::{self, BuildUser};
 use crate::nar_import::PathLock;
 use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::upload::Uploads;
@@ -43,6 +45,11 @@ pub struct BuildOptions {
     /// Prefixes a derivation's `__impureHostDeps` must lie under.
     pub allowed_impure_host_deps: Vec<String>,
     pub darwin_log_sandbox_violations: bool,
+    /// `build-users-group`: when running as root, each build runs as one
+    /// member of this group. Empty to build as the calling user.
+    pub build_users_group: String,
+    /// `auto-allocate-uids`, which cranix refuses to build with.
+    pub auto_allocate_uids: bool,
     /// Seconds a build may run; 0 for no limit.
     pub timeout: u64,
     /// Seconds a build may go without output; 0 for no limit.
@@ -210,6 +217,8 @@ impl Default for BuildOptions {
                 Vec::new()
             },
             darwin_log_sandbox_violations: false,
+            build_users_group: String::new(),
+            auto_allocate_uids: false,
             timeout: 0,
             max_silent_time: 0,
             hook: None,
@@ -278,6 +287,8 @@ impl BuildOptions {
                 self.max_silent_time = parse_num(name, value)?
             }
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
+            "build-users-group" => self.build_users_group = value.trim().to_string(),
+            "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
             "max-jobs" | "build-max-jobs" => {
                 self.jobs = if value == "auto" {
                     std::thread::available_parallelism()
@@ -906,6 +917,14 @@ impl Store {
         rewrites: &BTreeMap<String, String>,
     ) -> Result<()> {
         let spec = sandbox::plan(self, drv_path, drv, inputs, opts)?;
+        let state = self
+            .nix_state_dir()
+            .unwrap_or(self.state_dir())
+            .to_path_buf();
+        let user = build_users::acquire(&opts.build_users_group, opts.auto_allocate_uids, &state)?;
+        if let Some(u) = &user {
+            u.kill_processes();
+        }
 
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let top = std::env::temp_dir().join(format!(
@@ -922,16 +941,33 @@ impl Store {
             .map_err(|e| format!("resolving build directory: {e}"))?;
         let top_s = top.to_string_lossy().into_owned();
 
-        let sb = match Sandbox::prepare(self, drv_path, spec, outputs, &top, opts) {
+        let sb = match Sandbox::prepare(self, drv_path, spec, outputs, &top, opts, user.as_ref()) {
             Ok(sb) => sb,
             Err(e) => {
                 let _ = fsutil::remove_all(&top);
                 return Err(e);
             }
         };
-        let r = self.run_in(
-            drv_path, drv, &sb, &top, &top_s, outputs, opts, build_log, rewrites,
+        let mut r = self.run_in(
+            drv_path,
+            drv,
+            &sb,
+            &top,
+            &top_s,
+            outputs,
+            opts,
+            build_log,
+            rewrites,
+            user.as_ref(),
         );
+        if let (Ok(()), Some(u)) = (&r, &user) {
+            // The outputs go back to root before they are canonicalised.
+            r = outputs
+                .iter()
+                .map(|p| self.real_path(p))
+                .filter(|p| p.symlink_metadata().is_ok())
+                .try_for_each(|p| u.take_back(&p));
+        }
         let failed = r.is_err();
         let cleaned = sb.cleanup();
         if !failed || !opts.keep_failed {
@@ -952,6 +988,7 @@ impl Store {
         opts: &BuildOptions,
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
+        user: Option<&BuildUser>,
     ) -> Result<()> {
         // The build directory as the builder sees it.
         let tmp = sb.build_dir(top_s);
@@ -1027,8 +1064,18 @@ impl Store {
         let out_w2 = out_w
             .try_clone()
             .map_err(|e| format!("creating log pipe: {e}"))?;
-        let spawned = sb
-            .command(&drv.builder, &args, top, &drv.platform)
+        let mut cmd = sb.command(&drv.builder, &args, top, &drv.platform);
+        if let Some(u) = user {
+            // The build directory, with the files written above, belongs
+            // to the build user. `Command` drops the supplementary groups
+            // along with root's uid and gid before `exec`, and before the
+            // Linux sandbox's namespaces are entered.
+            u.give(top)?;
+            fs::set_permissions(top, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("setting permissions of build directory: {e}"))?;
+            cmd.uid(u.uid).gid(u.gid);
+        }
+        let spawned = cmd
             .env_clear()
             .envs(&env)
             .stdin(Stdio::null())
@@ -1037,6 +1084,8 @@ impl Store {
             // Its own process group, so the whole build can be killed.
             .process_group(0)
             .spawn();
+        // The command holds the write ends of the log pipe.
+        drop(cmd);
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
@@ -1128,6 +1177,10 @@ impl Store {
         })
         .map_err(|e| format!("waiting for builder: {e}"))?;
 
+        // Processes that left the build's process group die too.
+        if let Some(u) = user {
+            u.kill_processes();
+        }
         if let Some(why) = timed_out.into_inner().unwrap() {
             return Err(failure(format!(
                 "building of '{}' {why}",
