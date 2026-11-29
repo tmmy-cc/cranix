@@ -47,6 +47,9 @@
         inherit (pkgs) cranix;
         # For `nix.package`: cranix under the Nix version it speaks.
         default = pkgs.cranix.nix;
+        # The closure, its registration and an install script, as a
+        # directory and a .tar.xz, for machines without Nix.
+        installer-bundle = pkgs.callPackage ./nix/installer-bundle.nix { };
       });
 
       apps = forAllSystems (pkgs: {
@@ -54,6 +57,12 @@
           type = "app";
           program = lib.getExe pkgs.cranix;
           meta.description = pkgs.cranix.meta.description;
+        };
+        # `nix run .#installer -- upgrade` switches a Nix install to cranix.
+        installer = {
+          type = "app";
+          program = "${pkgs.cranix}/bin/cranix-installer";
+          meta.description = "Install, upgrade to or uninstall cranix as the system's Nix";
         };
       });
 
