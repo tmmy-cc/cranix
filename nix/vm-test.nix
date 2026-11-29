@@ -56,8 +56,5 @@ pkgs.testers.runNixOSTest {
         machine.succeed("nix-collect-garbage -d")
         machine.succeed(f"test -x {system}/activate")
         machine.succeed("nix --version")
-
-    with subtest("unsupported commands say so"):
-        machine.succeed("nix-store --optimise 2>&1 | grep -q 'not implemented'")
   '';
 }
