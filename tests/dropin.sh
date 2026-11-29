@@ -124,8 +124,17 @@ nix-channel --remove nixpkgs
 nix-env -p "$tmp/profiles/system" --set "$gen"
 XDG_STATE_HOME=$tmp/state nix-collect-garbage -d > /dev/null 2>&1 || fail "nix-collect-garbage -d"
 nix-collect-garbage --dry-run > /dev/null 2>&1 || fail "nix-collect-garbage --dry-run"
-! nix-shell shell.nix 2> "$tmp/err" || fail "nix-shell FILE"
-grep -q 'nix develop' "$tmp/err" || fail "nix-shell message"
+cat > "$tmp/shell.nix" <<'NIX'
+derivation { name = "shell"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; GREETING = "hello from shell.nix"; }
+NIX
+out=$(cd "$tmp" && nix-shell --run 'echo "$GREETING"')
+echo "$out" | grep -q 'hello from shell.nix' || fail "nix-shell FILE: $out"
+drv=$(nix-instantiate "$tmp/shell.nix")
+p=$(nix-store --realise "$drv" --add-root "$tmp/shell-root")
+[ -e "$p" ] || nix-store -q -R "$p" > /dev/null || fail "nix-store --realise DRV"
+[ "$(readlink "$tmp/shell-root")" = "$p" ] || fail "nix-store --realise --add-root"
+r=$(printf 'x = 20\nx + 22\n:t x\n' | nix repl)
+[ "$r" = "$(printf '42\nan integer')" ] || fail "nix repl: $r"
 h=$(echo hi > "$tmp/f" && nix-hash --flat --type sha256 --base32 "$tmp/f")
 [ -n "$h" ] || fail "nix-hash"
 
