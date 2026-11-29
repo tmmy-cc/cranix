@@ -32,6 +32,18 @@ let
       args = [ "-c" "read inside host count < /proc/self/uid_map; while read key uid rest; do if [ $key = Uid: ]; then echo $((host + uid - inside)) > $out; fi; done < /proc/self/status" ];
     }
   '';
+
+  # Leaves a process behind in a session of its own and records its pid
+  # and the builder's cgroup.
+  leftover = pkgs.writeText "leftover.nix" ''
+    derivation {
+      name = "cgroup-check";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${pkgs.util-linux}"}/bin";
+      args = [ "-c" "setsid sleep 7777 </dev/null >/dev/null 2>&1 & echo $! > $out; read c < /proc/self/cgroup; echo $c >> $out" ];
+    }
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "cranix";
@@ -39,8 +51,16 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ nixosModule ];
     services.cranix.enable = true;
+    nix.settings = {
+      use-cgroups = true;
+      extra-experimental-features = [ "cgroups" ];
+    };
     users.users.alice.isNormalUser = true;
     virtualisation.writableStore = true;
+    virtualisation.additionalPaths = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
   };
 
   testScript = ''
@@ -68,6 +88,14 @@ pkgs.testers.runNixOSTest {
         owner = machine.succeed(f"stat -c %u:%g:%a {out}").strip()
         assert owner == "0:0:444", f"output is {owner}"
         machine.succeed("test -z \"$(pgrep -u nixbld1,nixbld2,nixbld3,nixbld4 || true)\"")
+
+    with subtest("builds run in a cgroup that is removed with their processes"):
+        out = machine.succeed("su - alice -c 'nix-build ${leftover} --no-out-link'").strip().splitlines()[-1]
+        pid, cgroup = machine.succeed(f"cat {out}").strip().splitlines()
+        assert cgroup.startswith("0::/system.slice/nix-daemon.service/nix-build-uid-"), f"the build ran in {cgroup}"
+        machine.succeed(f"test ! -e /sys/fs/cgroup{cgroup[3:]}")
+        machine.succeed("test -z \"$(pgrep -f 'sleep 7777' || true)\"")
+        machine.fail(f"kill -0 {pid}")
 
     with subtest("paths are substituted from a local cache"):
         machine.succeed(
