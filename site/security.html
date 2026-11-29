@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Security · cranix</title>
+    <meta name="description" content="Supported versions of cranix and how to report a vulnerability privately.">
+    <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
+    <link rel="canonical" href="https://cranix.cc/security">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="./" aria-label="cranix home">
+                <img class="logo" src="favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="./">Home</a>
+                <a href="why.html">Why cranix</a>
+                <a href="install.html">Install</a>
+                <a href="compatibility.html">Compatibility</a>
+                <a href="security.html" aria-current="page">Security</a>
+                <a href="contributing.html">Contribute</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container page">
+        <h1>Security</h1>
+        <p class="lead">cranix runs builds as root-owned daemons on production systems, so we take vulnerabilities seriously and handle reports privately.</p>
+
+        <h2 id="report">Reporting a vulnerability</h2>
+        <p><strong>Please don’t open a public issue.</strong> Report it privately through GitHub’s security advisories:</p>
+        <p><a class="button button-primary" href="https://github.com/tmmy-cc/cranix/security/advisories/new">Report a vulnerability</a></p>
+        <p>Include the affected version or commit, the platform, and steps to reproduce. We acknowledge reports as soon as we can, fix the issue in a private fork, agree on a disclosure date with you, publish an advisory with a CVE where one applies, and credit you unless you prefer otherwise.</p>
+
+        <h2 id="supported">Supported versions</h2>
+        <div class="table-wrap">
+            <table class="page-table">
+                <thead><tr><th>Version</th><th>Security fixes</th></tr></thead>
+                <tbody>
+                    <tr><td>Latest release</td><td>yes</td></tr>
+                    <tr><td><code>main</code></td><td>yes</td></tr>
+                    <tr><td>Older releases</td><td>no; please upgrade</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <h2 id="scope">What’s in scope</h2>
+        <p>Anything that lets a build, a daemon client or a substituter do more than Nix 2.24 would let it: escaping the build sandbox, a build tampering with another build or the store, an untrusted daemon client gaining trusted rights, accepting an unsigned or wrongly signed path from a cache, or the installer weakening a system.</p>
+        <p>The <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/security-review.md">security review</a> describes how builds are isolated and what the daemon allows, and lists the known remaining differences from Nix.</p>
+
+        <h2>Verifying releases</h2>
+        <p>Each release has <code>SHA256SUMS</code>, and <code>SHA256SUMS.sig</code> when signed; verify it with <code>ssh-keygen -Y verify -n cranix-release</code>. The install script checks the checksums for you.</p>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix is free software under the <a href="https://github.com/tmmy-cc/cranix/blob/main/LICENSE">GNU Lesser General Public License, version 2.1 or later</a>.</p>
+                <p>Nix is a trademark of the NixOS Foundation. cranix is an independent project and is not affiliated with or endorsed by the NixOS Foundation.</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="https://github.com/tmmy-cc/cranix/releases">Changelog</a></li>
+                <li><a href="security.html">Security</a></li>
+                <li><a href="contributing.html">Contributing</a></li>
+                <li><a href="imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>
