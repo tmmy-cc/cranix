@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Install · cranix</title>
+    <meta name="description" content="Install cranix as the system's Nix, upgrade from Nix or Lix, or uninstall.">
+    <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
+    <link rel="canonical" href="https://cranix.cc/install">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="./" aria-label="cranix home">
+                <img class="logo" src="favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="./">Home</a>
+                <a href="why.html">Why cranix</a>
+                <a href="install.html" aria-current="page">Install</a>
+                <a href="compatibility.html">Compatibility</a>
+                <a href="security.html">Security</a>
+                <a href="contributing.html">Contribute</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container page">
+        <h1>Install cranix</h1>
+        <p class="lead">The installer sets cranix up the way Nix’s multi-user installer sets up Nix: a store at <code>/nix</code>, a daemon, build users and a shell hook. It can also switch an existing Nix or Lix install to cranix in place, and remove either again.</p>
+        <p>On NixOS and nix-darwin, use the flake’s modules instead: <code>services.cranix.enable = true</code> makes cranix the system’s Nix (<a href="https://github.com/tmmy-cc/cranix/blob/main/docs/nixos.md">NixOS guide</a>).</p>
+
+        <h2 id="install">Install on Linux or macOS</h2>
+        <p>The install script downloads the bundle for your machine from the latest GitHub release, checks it against the release’s <code>SHA256SUMS</code> and runs its installer. See every change first with <code>--dry-run</code>:</p>
+        <div class="code-block"><pre><span class="prompt" aria-hidden="true">$ </span>curl -sSfL https://cranix.cc/install.sh | sh -s -- install --dry-run</pre></div>
+        <p>Then install:</p>
+        <div class="code-block"><pre><span class="prompt" aria-hidden="true">$ </span>curl -sSfL https://cranix.cc/install.sh | sh -s -- install</pre></div>
+        <p>It’s good practice to <a href="install.sh">read the script</a> before you run it; it is short. It asks before it changes anything (<code>--yes</code> skips the question) and uses sudo, saying so first. <code>CRANIX_VERSION=0.1.0</code> picks a specific release. It needs <code>curl</code> or <code>wget</code>, <code>tar</code>, <code>xz</code> on Linux and <code>sha256sum</code> or <code>shasum</code>.</p>
+        <div class="table-wrap">
+            <table class="page-table">
+                <thead><tr><th>System</th><th>Notes</th></tr></thead>
+                <tbody>
+                    <tr><td>Linux x86_64, aarch64</td><td>Any distribution with systemd. Without systemd the install stops at the daemon step and reverts itself.</td></tr>
+                    <tr><td>macOS aarch64, x86_64</td><td>The store lives on an APFS volume <code>Nix Store</code> mounted at <code>/nix</code>.</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p>Then open a new shell; <code>nix --version</code> prints <code>nix (cranix, compatible with Nix 2.24) 2.24.10</code>.</p>
+        <p>Each release has <code>SHA256SUMS</code>, and <code>SHA256SUMS.sig</code> when it is signed (<code>ssh-keygen -Y verify -n cranix-release</code>).</p>
+
+        <h2 id="upgrade">Upgrade from Nix or Lix</h2>
+        <div class="code-block"><pre><span class="prompt" aria-hidden="true">$ </span>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade --dry-run</pre></div>
+        <p>Or with an existing Nix: <code>sudo nix run github:tmmy-cc/cranix#installer -- upgrade</code>.</p>
+        <p><strong>What stays:</strong> the store and Nix’s database, which cranix uses in place; every profile and its generations; GC roots; build users; <code>/etc/nix/nix.conf</code>; the shell hooks.</p>
+        <p><strong>What changes:</strong> the default profile gets a new generation pointing at cranix, and the daemon’s service is replaced (the old one is kept beside it as <code>*.before-cranix</code>) and restarted.</p>
+
+        <h2 id="uninstall">Uninstall</h2>
+        <div class="code-block"><pre><span class="prompt" aria-hidden="true">$ </span>sudo cranix-installer uninstall --dry-run
+<span class="prompt" aria-hidden="true">$ </span>sudo cranix-installer uninstall</pre></div>
+        <p>Every change is recorded in a receipt as it is made, and <code>uninstall</code> reverts it step by step. After an <code>install</code>, <code>/nix</code> goes with everything in it. After an <code>upgrade</code>, the previous Nix runs again with the store and profiles as they are. If a step fails during installation, the steps before it are reverted at once.</p>
+
+        <h2 id="source">Build from source</h2>
+        <div class="code-block"><pre><span class="prompt" aria-hidden="true">$ </span>git clone https://github.com/tmmy-cc/cranix.git
+<span class="prompt" aria-hidden="true">$ </span>cd cranix
+<span class="prompt" aria-hidden="true">$ </span>cargo build --release</pre></div>
+        <p>The full <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/install.md">installation guide</a> covers every option, installing from the bundle by hand, and testing the installer against a fake root.</p>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix is free software under the <a href="https://github.com/tmmy-cc/cranix/blob/main/LICENSE">GNU Lesser General Public License, version 2.1 or later</a>.</p>
+                <p>Nix is a trademark of the NixOS Foundation. cranix is an independent project and is not affiliated with or endorsed by the NixOS Foundation.</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="https://github.com/tmmy-cc/cranix/releases">Changelog</a></li>
+                <li><a href="security.html">Security</a></li>
+                <li><a href="contributing.html">Contributing</a></li>
+                <li><a href="imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>

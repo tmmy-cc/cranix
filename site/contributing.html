@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Contributing · cranix</title>
+    <meta name="description" content="How to contribute to cranix: issues, pull requests and the tests.">
+    <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
+    <link rel="canonical" href="https://cranix.cc/contributing">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="./" aria-label="cranix home">
+                <img class="logo" src="favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="./">Home</a>
+                <a href="why.html">Why cranix</a>
+                <a href="install.html">Install</a>
+                <a href="compatibility.html">Compatibility</a>
+                <a href="security.html">Security</a>
+                <a href="contributing.html" aria-current="page">Contribute</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container page">
+        <h1>Contributing</h1>
+        <p class="lead">Issues and pull requests are welcome, from bug reports about a difference from Nix to new commands.</p>
+
+        <h2>Report a bug</h2>
+        <p><a href="https://github.com/tmmy-cc/cranix/issues">Open an issue</a> with the command you ran, what Nix 2.24 does, and what cranix does instead. For security issues, please follow the <a href="security.html">security policy</a> instead.</p>
+
+        <h2>Find something to work on</h2>
+        <p>The <a href="https://github.com/tmmy-cc/cranix/issues/13">roadmap</a> and <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a> issues track what is planned. Comment on an issue before starting larger work, so we can agree on the approach.</p>
+
+        <h2>Make a change</h2>
+        <div class="code-block"><pre><span class="prompt" aria-hidden="true">$ </span>git clone https://github.com/tmmy-cc/cranix.git
+<span class="prompt" aria-hidden="true">$ </span>cd cranix
+<span class="prompt" aria-hidden="true">$ </span>nix develop -c cargo test</pre></div>
+        <ul>
+            <li>Use the toolchain from <code>nix develop</code>; keep <code>cargo fmt</code> and <code>cargo clippy -- -D warnings</code> clean.</li>
+            <li>Behaviour should match Nix 2.24. Add a test, ideally one that compares with Nix’s output.</li>
+            <li>Write commit messages as <a href="https://www.conventionalcommits.org/">Conventional Commits</a>, such as <code>fix(store): …</code>.</li>
+            <li>cranix is licensed under LGPL-2.1-or-later; contributions are accepted under the same license.</li>
+        </ul>
+        <p>The <a href="https://github.com/tmmy-cc/cranix/blob/main/CONTRIBUTING.md">contributing guide</a> has the details.</p>
+
+        <h2>Code of conduct</h2>
+        <p>Everyone taking part follows the <a href="https://github.com/tmmy-cc/cranix/blob/main/CODE_OF_CONDUCT.md">code of conduct</a>, based on the Contributor Covenant 2.1.</p>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix is free software under the <a href="https://github.com/tmmy-cc/cranix/blob/main/LICENSE">GNU Lesser General Public License, version 2.1 or later</a>.</p>
+                <p>Nix is a trademark of the NixOS Foundation. cranix is an independent project and is not affiliated with or endorsed by the NixOS Foundation.</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="https://github.com/tmmy-cc/cranix/releases">Changelog</a></li>
+                <li><a href="security.html">Security</a></li>
+                <li><a href="contributing.html">Contributing</a></li>
+                <li><a href="imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>

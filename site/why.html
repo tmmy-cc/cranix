@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Why cranix · cranix</title>
+    <meta name="description" content="Why cranix, and how it compares with Nix, Lix and Snix.">
+    <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
+    <link rel="canonical" href="https://cranix.cc/why">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="./" aria-label="cranix home">
+                <img class="logo" src="favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="./">Home</a>
+                <a href="why.html" aria-current="page">Why cranix</a>
+                <a href="install.html">Install</a>
+                <a href="compatibility.html">Compatibility</a>
+                <a href="security.html">Security</a>
+                <a href="contributing.html">Contribute</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container page">
+        <h1>Why cranix</h1>
+        <p class="lead">cranix is the Nix package manager rebuilt from scratch in Rust: a drop-in replacement for Nix 2.24 on your machines and your NixOS systems, built to make software supply chains easy to account for under the EU Cyber Resilience Act.</p>
+
+        <h2>What you get</h2>
+        <ul>
+            <li><strong>A drop-in <code>nix</code>.</strong> One binary under the <code>nix</code> and <code>nix-*</code> names, reading your <code>nix.conf</code>, flags and environment. The same expression gives the same <code>.drv</code> path as Nix.</li>
+            <li><strong>Your existing store and profiles.</strong> cranix uses Nix’s store, database, profiles, lock files and binary caches as they are. Switching back is one change.</li>
+            <li><strong>Supply-chain accounting.</strong> Build provenance, SBOMs and source archives for what you ship, signing with files, PKCS#11 hardware tokens or a remote signer.</li>
+            <li><strong>Less memory.</strong> The evaluator is designed to share rather than copy large package sets.</li>
+            <li><strong>Tested against Nix.</strong> Differential test suites pin cranix’s behaviour to Nix 2.24’s output, and CI runs NixOS VM tests.</li>
+            <li><strong>Usable as a library.</strong> The formats, evaluator and store are Rust crates you can embed.</li>
+        </ul>
+
+        <h2>Compared with Nix, Lix and Snix</h2>
+        <p>All four implement the same model and agree on the formats you see: store paths, <code>.drv</code> files and NARs. They differ in goals.</p>
+        <div class="table-wrap">
+            <table class="page-table">
+                <thead><tr><th></th><th>Nix 2.24</th><th>Lix</th><th>Snix</th><th>cranix</th></tr></thead>
+                <tbody>
+                    <tr><th scope="row">Written in</th><td>C++</td><td>C++, gradually Rust</td><td>Rust</td><td>Rust</td></tr>
+                    <tr><th scope="row">Lineage</th><td>original</td><td>fork of Nix 2.18</td><td>fork of Tvix</td><td>from scratch</td></tr>
+                    <tr><th scope="row">Drop-in for <code>nix</code></th><td>—</td><td>yes</td><td>no, a toolkit</td><td>yes, for the commands it has</td></tr>
+                    <tr><th scope="row">Nix’s store and profiles</th><td>yes</td><td>yes</td><td>own store model</td><td>yes</td></tr>
+                    <tr><th scope="row">Daemon protocol</th><td>yes</td><td>yes</td><td>partial</td><td>yes</td></tr>
+                    <tr><th scope="row">Flakes</th><td>experimental</td><td>experimental</td><td>no</td><td>yes, lock files compatible with Nix</td></tr>
+                    <tr><th scope="row">Hardware-backed signing</th><td>no</td><td>no</td><td>no</td><td>PKCS#11 tokens, remote signer</td></tr>
+                    <tr><th scope="row">Installer</th><td>Linux, macOS</td><td>Linux, macOS</td><td>no</td><td>Linux, macOS; upgrades Nix or Lix in place</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p><strong>Nix</strong> is the reference: every feature the ecosystem relies on exists there first. <strong>Lix</strong> keeps Nix’s architecture and compatibility and focuses on code quality, error messages and governance. <strong>Snix</strong> splits Nix into independent services, a good fit for building infrastructure out of Nix concepts. <strong>cranix</strong> keeps Nix’s single-machine shape and its compatibility promise, in Rust, with supply-chain features built in.</p>
+
+        <h2>Choosing</h2>
+        <ul>
+            <li><strong>Running NixOS or a fleet:</strong> cranix is built for this, with a NixOS module and daemon. Production readiness is tracked in <a href="https://github.com/tmmy-cc/cranix/issues/37">issue #37</a>; until it lands, keep Nix or Lix available as a fallback.</li>
+            <li><strong>Building infrastructure from Nix concepts</strong> such as remote evaluation or alternative store backends: Snix.</li>
+            <li><strong>Embedding Nix evaluation in a Rust program:</strong> cranix’s crates.</li>
+        </ul>
+        <p>See <a href="compatibility.html">what works today</a>, or read the <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/comparison.md">detailed comparison</a> with benchmarks.</p>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix is free software under the <a href="https://github.com/tmmy-cc/cranix/blob/main/LICENSE">GNU Lesser General Public License, version 2.1 or later</a>.</p>
+                <p>Nix is a trademark of the NixOS Foundation. cranix is an independent project and is not affiliated with or endorsed by the NixOS Foundation.</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="https://github.com/tmmy-cc/cranix/releases">Changelog</a></li>
+                <li><a href="security.html">Security</a></li>
+                <li><a href="contributing.html">Contributing</a></li>
+                <li><a href="imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>

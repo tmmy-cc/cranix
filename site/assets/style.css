@@ -1236,3 +1236,60 @@ h3 {
         transform: none;
     }
 }
+
+/* Content pages: install, why, compatibility, security, contributing. */
+.site-header-inner {
+    flex-wrap: wrap;
+    padding-block: 8px;
+}
+.site-nav {
+    flex-wrap: wrap;
+    row-gap: 6px;
+}
+.site-nav a[aria-current="page"] {
+    color: var(--color-ink);
+    font-weight: 600;
+}
+.page {
+    max-width: 52em;
+    padding-top: clamp(40px, 7vw, 80px);
+    padding-bottom: clamp(56px, 8vw, 96px);
+}
+.page h1 {
+    margin: 0 0 12px;
+    font-size: clamp(2rem, 6vw, 2.8rem);
+}
+.page h2 {
+    margin-top: 1.8em;
+    font-size: 1.35rem;
+}
+.page .lead {
+    color: var(--color-muted);
+    font-size: 1.1rem;
+}
+.page pre {
+    overflow-x: auto;
+}
+.page-table {
+    width: 100%;
+    min-width: 520px;
+    border-collapse: collapse;
+}
+.page-table th,
+.page-table td {
+    padding: 12px 16px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--color-line);
+}
+.page-table thead th {
+    color: var(--color-muted);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+.page-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+.footer-links {
+    flex-wrap: wrap;
+}
