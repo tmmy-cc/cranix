@@ -332,7 +332,7 @@ SHOW_FLAKE = """{
     answer = 42;
     packages.SYS.default = drv "SYS" "hello";
     packages.SYS.other = drv "SYS" "other";
-    packages.x86_64-linux.default = drv "x86_64-linux" "hello";
+    packages.OTHER.default = drv "OTHER" "hello";
     packages.riscv64-linux = { };
     devShells.SYS.default = drv "SYS" "shell";
     checks.SYS.t = drv "SYS" "check";
@@ -367,7 +367,7 @@ SHOW_FLAKES = {
       empty = { };
       bad = throw "broken";
     };
-    legacyPackages.x86_64-linux.hello = drv "hello";
+    legacyPackages.OTHER.hello = drv "hello";
     legacyPackages.aarch64-darwin = { };
   };
 }
@@ -446,8 +446,9 @@ def compare_show(label, ref, flags, cwd):
     for f in flags:
         n = subprocess.run(["nix", "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
         o = subprocess.run([cranix, "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
-        # Nix's evaluation cache keeps it from repeating evaluation warnings.
-        skip = ("evaluating", "evaluation warning:")
+        # Nix's evaluation cache keeps it from repeating evaluation warnings,
+        # and it reports unpacking a tarball the first time it fetches one.
+        skip = ("evaluating", "evaluation warning:", "unpacking ")
         nerr = [l for l in strip_ansi(n.stderr).splitlines() if l.strip() and not l.startswith(skip)]
         oerr = [l for l in strip_ansi(o.stderr).splitlines() if l.strip() and not l.startswith(skip)]
         name = f"flake show {label} " + " ".join(f)
@@ -461,13 +462,15 @@ def show_tests(tmp):
                             capture_output=True, text=True).stdout
     d = os.path.join(tmp, "show")
     os.makedirs(d)
-    write_flake(d, SHOW_FLAKE.replace("SYS", system))
+    # A second system, other than this one.
+    other = "aarch64-linux" if system == "x86_64-linux" else "x86_64-linux"
+    write_flake(d, SHOW_FLAKE.replace("SYS", system).replace("OTHER", other))
     ref = f"path:{d}"
     compare_show("show", ref, SHOW_FLAGS, tmp)
     for name, text in SHOW_FLAKES.items():
         fd = os.path.join(tmp, "show-" + name)
         os.makedirs(fd)
-        write_flake(fd, text.replace("SYS", system))
+        write_flake(fd, text.replace("SYS", system).replace("OTHER", other))
         compare_show(name, f"path:{fd}", SHOW_FLAGS, tmp)
     if run(["nix", "eval", "nixpkgs#lib.version"], tmp)[0] is None:
         print("skipping flake show nixpkgs: nix cannot resolve nixpkgs")
