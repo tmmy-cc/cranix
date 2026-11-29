@@ -192,6 +192,8 @@ stale links there stay for Nix to remove.
 
 * `auto-allocate-uids` is refused; builds use the `build-users-group`
   members. See [security-review.md](security-review.md).
+* Derivations requiring the `uid-range` system feature are refused.
+  `use-cgroups` works as in Nix.
 * `nix-instantiate --parse` checks the syntax without printing the parsed
   expression.
 * The collector does not look for runtime roots: paths that running
