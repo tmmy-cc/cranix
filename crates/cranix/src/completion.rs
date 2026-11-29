@@ -149,7 +149,6 @@ const ATTR: Opt = o!(&["-A", "--attr"], &[Any]);
 const PROFILE: Opt = o!(&["--profile"], &[File]);
 const PRIORITY: Opt = o!(&["--priority"], &[Any]);
 const EXPR_ONLY: Opt = o!(&["--expr"], &[Any]);
-const TARGET: &[Opt] = &[EXPR, ATTR];
 const EX_HOST: Opt = o!(&["--exclude-host"], &[Any]);
 const EX_NAME: Opt = o!(&["--exclude-name"], &[Any]);
 const EX_CLASS: Opt = o!(&["--exclude-class"], &[OneOf(&["system", "test"])]);
