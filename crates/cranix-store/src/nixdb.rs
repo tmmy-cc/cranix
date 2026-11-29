@@ -94,7 +94,7 @@ pub(crate) struct NixDb {
     dir: StoreDir,
     conn: Mutex<Connection>,
     /// Shared `flock` on `db/big-lock` for the handle's lifetime.
-    _big_lock: fs::File,
+    _big_lock: Option<fs::File>,
     /// `temproots/<pid>`, locked while this process lives, and the paths
     /// written to it, once a path has been rooted.
     temp_roots: Mutex<TempRoots>,
@@ -191,7 +191,28 @@ impl NixDb {
             state: state.to_path_buf(),
             dir: dir.clone(),
             conn: Mutex::new(conn),
-            _big_lock: big_lock,
+            _big_lock: Some(big_lock),
+            temp_roots: Mutex::new(None),
+        })
+    }
+
+    /// Opens an existing Nix database only to read it, without the big
+    /// lock, which only root may take on a system store: as a user reads
+    /// the host's database beside a chroot store.
+    pub fn open_read_only(state: &Path, dir: &StoreDir) -> Result<NixDb> {
+        let db_file = state.join("db/db.sqlite");
+        let conn = Connection::open_with_flags(
+            &db_file,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(db_err(format!("opening '{}'", db_file.display())))?;
+        conn.busy_timeout(Duration::from_secs(60))
+            .map_err(db_err("configuring the Nix database"))?;
+        Ok(NixDb {
+            state: state.to_path_buf(),
+            dir: dir.clone(),
+            conn: Mutex::new(conn),
+            _big_lock: None,
             temp_roots: Mutex::new(None),
         })
     }

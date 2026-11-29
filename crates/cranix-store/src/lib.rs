@@ -267,7 +267,68 @@ impl Store {
 
     pub fn register(&self, info: &PathInfo) -> Result<()> {
         self.nix.add_temp_root(&info.path)?;
+        self.import_host_references(info)?;
         self.nix.register(info, &self.drv_outputs(&info.path))
+    }
+
+    /// A chroot store reads the objects it lacks from the host's store at
+    /// the same location (see [`Store::resolve`]), so a path here may refer
+    /// to a path only the host has, as a derivation that names a host path
+    /// with `builtins.storePath` does when a daemon client evaluates it.
+    /// Such references, with their closures, are registered here from the
+    /// host's Nix database first.
+    fn import_host_references(&self, info: &PathInfo) -> Result<()> {
+        if self.can_build() {
+            return Ok(());
+        }
+        let missing: Vec<StorePath> = info
+            .references
+            .iter()
+            .filter(|r| **r != info.path && !self.is_valid(r))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let host_state = Path::new(self.dir.as_str())
+            .parent()
+            .map(|top| top.join("var/nix"));
+        let Some(host_state) = host_state.filter(|s| s.join("db/schema").exists()) else {
+            return Ok(());
+        };
+        let host = nixdb::NixDb::open_read_only(&host_state, &self.dir)?;
+        let mut done = BTreeSet::new();
+        for root in missing {
+            let mut stack = vec![(root, false)];
+            while let Some((p, expanded)) = stack.pop() {
+                if done.contains(&p) || self.is_valid(&p) {
+                    continue;
+                }
+                let Some(row) = host.query(&p)? else {
+                    continue;
+                };
+                if expanded {
+                    self.nix.register(&row.info, &Default::default())?;
+                    if !row.sigs.is_empty() {
+                        self.nix.add_signatures(&p, &row.sigs)?;
+                    }
+                    done.insert(p);
+                    continue;
+                }
+                let refs: Vec<StorePath> = row
+                    .info
+                    .references
+                    .iter()
+                    .filter(|r| **r != p)
+                    .cloned()
+                    .collect();
+                stack.push((p, true));
+                for r in refs {
+                    stack.push((r, false));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The output paths of `p` when it is a `.drv` file, which Nix lists
