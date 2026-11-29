@@ -198,6 +198,94 @@ fn untrusted_clients_cannot_create_perm_roots() {
     );
 }
 
+/// A connection whose daemon messages are collected in the returned list.
+fn connect_logged(
+    d: &Arc<Daemon>,
+    trusted: bool,
+) -> (Connection, Arc<std::sync::Mutex<Vec<String>>>) {
+    let mut c = connect(d, trusted);
+    let msgs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let m = Arc::clone(&msgs);
+    c.log.sink = Some(Arc::new(move |l: &str| {
+        m.lock().unwrap().push(l.to_string())
+    }));
+    (c, msgs)
+}
+
+#[test]
+fn untrusted_clients_cannot_override_privileged_settings() {
+    let root = scratch("settings");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let opts = cranix_daemon::client::ClientOptions {
+        overrides: [
+            ("sandbox", "false"),
+            ("substituters", "https://cache.example.org"),
+            ("extra-substituters", "https://cache.example.org"),
+            ("trusted-public-keys", "evil:AAAA"),
+            ("require-sigs", "false"),
+            ("build-users-group", ""),
+            ("timeout", "5"),
+            ("builders", ""),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec(),
+        ..Default::default()
+    };
+    let (mut c, msgs) = connect_logged(&daemon, false);
+    c.set_options(&opts).unwrap();
+    let msgs = msgs.lock().unwrap().join("\n");
+    for k in [
+        "sandbox",
+        "substituters",
+        "extra-substituters",
+        "trusted-public-keys",
+        "require-sigs",
+        "build-users-group",
+    ] {
+        assert!(
+            msgs.contains(&format!(
+                "ignoring the client-specified setting '{k}', because it is a restricted setting"
+            )),
+            "{k}: {msgs}"
+        );
+    }
+    assert!(
+        !msgs.contains("'timeout'") && !msgs.contains("'builders'"),
+        "{msgs}"
+    );
+
+    // Even after asking for no sandbox, an untrusted client cannot build an
+    // input-addressed derivation.
+    let drv = write_drv(&daemon.store, "ia", "echo > $out", &[]);
+    let d = daemon.store.read_derivation(&drv).unwrap();
+    let e = c.build_derivation(&drv, &d).unwrap_err();
+    assert!(e.contains("not privileged to build input-addressed"), "{e}");
+
+    // A trusted client is not warned.
+    let (mut c, msgs) = connect_logged(&daemon, true);
+    c.set_options(&opts).unwrap();
+    assert!(msgs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn untrusted_clients_cannot_add_signatures() {
+    let root = scratch("addsigs");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let a = store.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let sig = "test-key:AAAA".to_string();
+    let mut c = connect(&daemon, false);
+    let e = c
+        .add_signatures(&a, std::slice::from_ref(&sig))
+        .unwrap_err();
+    assert!(e.contains("not privileged to add signatures"), "{e}");
+    assert!(!daemon.store.query_sigs(&a).unwrap().contains(&sig));
+    let mut c = connect(&daemon, true);
+    c.add_signatures(&a, std::slice::from_ref(&sig)).unwrap();
+    assert!(daemon.store.query_sigs(&a).unwrap().contains(&sig));
+}
+
 fn write_drv(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str)]) -> StorePath {
     write_drv_env(store, name, script, inputs, &[])
 }

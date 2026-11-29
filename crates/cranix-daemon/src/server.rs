@@ -732,10 +732,16 @@ impl Conn<'_> {
                 self.opts.max_silent_time = max_silent;
                 if minor(self.version) >= 12 {
                     let n = self.r.read_u64()?;
+                    let mut ignored = Vec::new();
                     for _ in 0..n {
                         let k = self.r.read_string()?;
                         let v = self.r.read_string()?;
-                        self.client_setting(&k, &v);
+                        if !self.client_setting(&k, &v) {
+                            ignored.push(k);
+                        }
+                    }
+                    for k in ignored {
+                        self.log(&format!("warning: ignoring the client-specified setting '{k}', because it is a restricted setting and you are not a trusted user"))?;
                     }
                 }
                 if jobs > 0 {
@@ -802,9 +808,15 @@ impl Conn<'_> {
                     .and_then(|()| reply_none())
             }
             Op::AddSignatures => {
-                self.path()?;
-                self.r.read_strings()?;
-                reply_u64(1)
+                let p = self.path()?;
+                let sigs = self.r.read_strings()?;
+                if !self.trusted {
+                    Err("you are not privileged to add signatures".into())
+                } else {
+                    self.info(&p)
+                        .and_then(|_| self.store().add_signatures(&p, &sigs))
+                        .and_then(|()| reply_u64(1))
+                }
             }
             Op::OptimiseStore => reply_u64(1),
             Op::VerifyStore => {
@@ -1142,8 +1154,11 @@ impl Conn<'_> {
     /// Applies one setting a client sends with `SetOptions`. The build
     /// limits apply to every client; trusted clients may also enable the
     /// experimental features the builder uses. The daemon's own settings
-    /// decide everything else, such as the sandbox and the substituters.
-    fn client_setting(&mut self, name: &str, value: &str) {
+    /// decide everything else, such as the sandbox, the substituters and
+    /// the keys signatures are checked against. Returns `false` for a
+    /// setting ignored because the client is untrusted, which Nix would
+    /// apply for a trusted one.
+    fn client_setting(&mut self, name: &str, value: &str) -> bool {
         let num = || value.parse::<u64>().ok();
         match name {
             "cores" => {
@@ -1160,8 +1175,11 @@ impl Conn<'_> {
                 self.opts.ca_derivations |= f.contains("ca-derivations");
                 self.opts.impure_derivations |= f.contains("impure-derivations");
             }
-            _ => {}
+            // Nix lets untrusted clients turn off remote builders.
+            "builders" if value.is_empty() => {}
+            _ => return self.trusted,
         }
+        true
     }
 
     /// Records a realisation sent by the client. Untrusted clients need a
