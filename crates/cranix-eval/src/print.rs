@@ -255,8 +255,47 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
     Ok(())
 }
 
+/// The deepest nesting of arrays and objects `fromJSON` accepts. Nix has
+/// no limit; serde_json's default of 128 rejected JSON that `toJSON`
+/// writes. This bound keeps the recursive parse, conversion and drop well
+/// within a thread's stack.
+pub const MAX_JSON_DEPTH: usize = 2048;
+
+/// The deepest nesting of arrays and objects in `s`, outside strings.
+fn json_depth(s: &str) -> usize {
+    let (mut depth, mut max, mut in_str, mut esc) = (0usize, 0, false, false);
+    for b in s.bytes() {
+        if in_str {
+            match b {
+                _ if esc => esc = false,
+                b'\\' => esc = true,
+                b'"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
 pub fn from_json(s: &str) -> R<Value> {
-    let j: serde_json::Value = serde_json::from_str(s).or_else(|e| err(format!("invalid JSON: {e}")))?;
+    if json_depth(s) > MAX_JSON_DEPTH {
+        return err(format!("invalid JSON: nested deeper than {MAX_JSON_DEPTH} levels"));
+    }
+    let mut de = serde_json::Deserializer::from_str(s);
+    de.disable_recursion_limit();
+    let j = <serde_json::Value as serde::Deserialize>::deserialize(&mut de)
+        .and_then(|j| de.end().map(|()| j))
+        .or_else(|e| err(format!("invalid JSON: {e}")))?;
     Ok(convert(j))
 }
 
@@ -324,5 +363,25 @@ mod tests {
             let Value::Float(g) = from_json(&json_float(f)).unwrap() else { panic!() };
             assert_eq!(f.to_bits(), g.to_bits(), "{src}");
         }
+    }
+
+    /// Found by the `formats` fuzz target: `toJSON` of values nested more
+    /// than 128 levels deep did not parse with `fromJSON`.
+    #[test]
+    fn deeply_nested_json_parses() {
+        // cranix evaluates on a thread with 1 GiB of stack; 8 MiB, a main
+        // thread's, is plenty even in a debug build.
+        std::thread::Builder::new().stack_size(8 << 20).spawn(deeply_nested_json_parses_inner).unwrap().join().unwrap();
+    }
+
+    fn deeply_nested_json_parses_inner() {
+        use crate::print::{from_json, MAX_JSON_DEPTH};
+        let n = MAX_JSON_DEPTH;
+        let deep = format!("{}1{}", "[{\"a\":".repeat(n / 2), "}]".repeat(n / 2));
+        assert!(from_json(&deep).is_ok());
+        let deeper = format!("{}{}", "[".repeat(n + 1), "]".repeat(n + 1));
+        assert!(from_json(&deeper).is_err());
+        assert!(from_json("[\"[[[[\", \"\\\"{\"]").is_ok());
+        assert!(from_json("[1] x").is_err());
     }
 }
