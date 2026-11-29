@@ -390,10 +390,18 @@
             <div class="container">
                 <div class="section-header reveal">
                     <p class="section-kicker">Get started</p>
-                    <h2 id="install-title">Build it, then point it at nixpkgs</h2>
-                    <p>cranix builds with a stable Rust toolchain and Cargo. It reads store paths it does not have from the host’s <code>/nix/store</code>, so an existing nixpkgs checkout works directly.</p>
+                    <h2 id="install-title">Install it, or build it yourself</h2>
+                    <p>One command sets cranix up as the system’s Nix on Linux (x86_64 and aarch64) and macOS (Apple silicon and Intel), and switches an existing Nix or Lix install over just as easily. cranix also builds with a stable Rust toolchain and reads the host’s <code>/nix/store</code>, so an existing nixpkgs checkout works directly.</p>
                 </div>
                 <ol class="steps" data-stagger>
+                    <li class="step reveal">
+                        <h3 class="step-title">Install it</h3>
+                        <div class="code-block">
+                            <pre id="code-install"><span class="prompt" aria-hidden="true">$ </span><span data-command>curl -sSfL https://cranix.cc/install.sh | sh -s -- install</span></pre>
+                            <button class="copy-button" type="button" data-copy-target="code-install" hidden>Copy</button>
+                        </div>
+                        <p>Use <code>upgrade</code> instead of <code>install</code> to switch from Nix or Lix, and add <code>--dry-run</code> to see every change first. It’s good practice to <a href="install.sh">read the script</a> before you run it. The <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/install.md">installation guide</a> has the details, including how to uninstall.</p>
+                    </li>
                     <li class="step reveal">
                         <h3 class="step-title">Run it with Nix</h3>
                         <div class="code-block">

@@ -19,6 +19,43 @@ options.
 
 ## Install
 
+The install script downloads the bundle for the machine from the latest
+GitHub release, checks it against the release's `SHA256SUMS`, unpacks it
+into a temporary directory and runs its `install` with the script's
+arguments:
+
+```bash
+curl -sSfL https://cranix.cc/install.sh | sh -s -- install --dry-run
+```
+
+```bash
+curl -sSfL https://cranix.cc/install.sh | sh -s -- install
+```
+
+Read [the script](../site/install.sh) first if you like; it is short.
+It runs the installer through sudo, saying so before, unless it runs as
+root. The installer's question goes to the terminal, so it still asks
+before it changes anything; `--yes` skips the question. Other commands
+work the same way, for example `sh -s -- upgrade`. `CRANIX_VERSION=0.1.0`
+installs that release instead of the latest one, and `CRANIX_RELEASE_URL`
+points the script at another place with the same layout
+(`URL/download/vVERSION/FILE`, `URL/latest/download/FILE`). It needs
+`curl` or `wget`, `tar`, `xz` on Linux and `sha256sum` or `shasum`.
+
+| System | Bundle |
+|--------|--------|
+| Linux x86_64, aarch64 | `cranix-VERSION-x86_64-linux.tar.xz`, `…-aarch64-linux.tar.xz`; runs on any distribution with systemd. Without systemd, `install` fails at the daemon step and reverts what it did |
+| macOS aarch64, x86_64 | `cranix-VERSION-aarch64-darwin.tar.xz`, `…-x86_64-darwin.tar.xz` |
+
+Nothing has to be installed first: the bundle's `cranix-installer` is
+linked statically on Linux and against the system's libraries alone on
+macOS, and everything else runs from `/nix/store` once it is there.
+
+Each release also has `SHA256SUMS`, and `SHA256SUMS.sig` when it is
+signed (`ssh-keygen -Y verify -n cranix-release`).
+
+### From the bundle by hand
+
 The release bundle `packages.<system>.installer-bundle` holds the closure
 of cranix, Nix's registration of it and an `install` script, as a
 directory and as `cranix-VERSION-SYSTEM.tar.xz`. On the machine:

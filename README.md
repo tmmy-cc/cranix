@@ -52,6 +52,16 @@ nix-darwin modules, the flake checks and the NixOS VM tests.
 
 ## Installing
 
+```bash
+curl -sSfL https://cranix.cc/install.sh | sh -s -- install
+```
+
+[`site/install.sh`](site/install.sh) downloads the installer bundle for
+the machine (x86_64 or aarch64 Linux, aarch64 or x86_64 macOS) from the
+latest GitHub release, checks its SHA-256 and runs its `install` with the
+script's arguments, through sudo; `sh -s -- upgrade --dry-run` and the
+like work the same way.
+
 cranix installs in place of Nix, as Lix does. `cranix-installer install`
 sets it up on a machine without Nix, `upgrade` switches a Nix or Lix
 install to it while keeping the store, its database, profiles and GC
@@ -1098,6 +1108,13 @@ scripts with their fake services, `nix build .#default` and
 compiler warnings and `clippy` findings fail the workflow; `clippy.toml`
 holds the few lints configured for this code base. `.github/dev CMD`
 runs a command in the dev shell as the workflow does.
+
+`.github/workflows/release.yml` runs on a `v*` tag: it builds the
+installer bundle on each of the four systems, writes `SHA256SUMS` (signed
+as `SHA256SUMS.sig` with `ssh-keygen -Y sign`, namespace
+`cranix-release`, when the `RELEASE_SIGNING_KEY` secret holds an SSH key)
+and creates the GitHub release with them, which `install.sh` downloads
+from. The tag must match the workspace version.
 
 `.github/workflows/parity.yml` runs `tests/release-parity.py` nightly for
 x86_64-linux on the nixpkgs revision `flake.lock` pins, and uploads the
