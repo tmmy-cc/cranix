@@ -420,7 +420,7 @@ pub struct Roots<'a> {
     session: Option<remote::Session>,
 }
 
-impl<'a> Roots<'a> {
+impl Roots<'_> {
     pub fn add(&mut self, link: &Path) -> Result<(), String> {
         match &mut self.session {
             Some(s) => s.add_indirect_root(link),
@@ -469,7 +469,7 @@ impl DrvName {
 }
 
 fn next_component(s: &str) -> (&str, &str) {
-    let s = s.trim_start_matches(|c: char| c == '.' || c == '-');
+    let s = s.trim_start_matches(['.', '-']);
     let Some(first) = s.chars().next() else {
         return ("", "");
     };

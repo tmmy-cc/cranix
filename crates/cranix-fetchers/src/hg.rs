@@ -50,7 +50,7 @@ pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
     let dir = local_path(input).ok_or_else(|| {
         format!(
             "cannot commit '{rel}' to Mercurial repository '{}' because it's not a working tree",
-            input.to_string()
+            input
         )
     })?;
     let p = Path::new(&dir).join(rel);

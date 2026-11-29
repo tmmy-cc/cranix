@@ -111,7 +111,7 @@ pub fn from_toml_with(src: &str, timestamps: bool) -> R<Value> {
     })
 }
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     fn line_col(&self) -> (usize, usize) {
         let upto = &self.s[..self.i.min(self.s.len())];
         let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
@@ -393,7 +393,7 @@ impl<'a> Parser<'a> {
             return err("expected a value after '='");
         }
         parse_number(tok)
-            .map(|v| Node::Value(v))
+            .map(Node::Value)
             .or_else(|_| err(format!("invalid value '{tok}'")))
     }
 

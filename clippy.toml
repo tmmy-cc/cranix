@@ -1,0 +1,7 @@
+# `Sym` compares and hashes by name and identity; its interior cell only
+# caches the name as a Nix string, so it is a sound map key.
+ignore-interior-mutability = ["cranix_eval::value::Sym"]
+
+# The builder's internal steps take the derivation, its inputs and the build
+# context (options, log, uploads) separately; eight is the most any takes.
+too-many-arguments-threshold = 8

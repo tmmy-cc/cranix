@@ -58,7 +58,7 @@ impl std::fmt::Debug for Credentials {
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    cranix_core::hash::hex_encode(b)
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -155,10 +155,10 @@ pub fn authorization(
         let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
         headers.entry(n.to_ascii_lowercase()).or_default().push(v);
     }
-    let canonical_headers: String = headers
-        .iter()
-        .map(|(n, v)| format!("{n}:{}\n", v.join(",")))
-        .collect();
+    let canonical_headers: String = headers.iter().fold(String::new(), |mut s, (n, v)| {
+        s.push_str(&format!("{n}:{}\n", v.join(",")));
+        s
+    });
     let signed_headers = headers.keys().cloned().collect::<Vec<_>>().join(";");
     let canonical = format!(
         "{}\n{}\n{}\n{canonical_headers}\n{signed_headers}\n{}",

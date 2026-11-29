@@ -248,7 +248,7 @@ pub fn npm(text: &str) -> Result<Sbom> {
         let hash = p["integrity"].as_str().and_then(|i| {
             let (algo, b64) = i.split_once('-')?;
             let raw = cranix_core::hash::base64_decode(b64)?;
-            let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            let hex = cranix_core::hash::hex_encode(&raw);
             Some((algo.to_uppercase().replace("SHA", "SHA-"), hex))
         });
         sbom.components.entry(k.clone()).or_insert(Component {

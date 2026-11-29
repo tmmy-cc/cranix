@@ -526,7 +526,10 @@ fn read_channels() -> Vec<(String, String)> {
 }
 
 fn write_channels(ch: &[(String, String)]) -> Result<(), String> {
-    let text: String = ch.iter().map(|(u, n)| format!("{u} {n}\n")).collect();
+    let text = ch.iter().fold(String::new(), |mut s, (u, n)| {
+        s.push_str(&format!("{u} {n}\n"));
+        s
+    });
     std::fs::write(channels_file(), text)
         .map_err(|e| format!("writing '{}': {e}", channels_file().display()))
 }

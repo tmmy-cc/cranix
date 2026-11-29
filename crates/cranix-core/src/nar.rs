@@ -73,7 +73,7 @@ impl<W: Write> Writer<W> {
             self.s("type")?;
             self.s("directory")?;
             let mut entries: Vec<_> = fs::read_dir(path)?.collect::<io::Result<_>>()?;
-            entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+            entries.sort_by_key(|a| a.file_name());
             for e in entries {
                 let child = e.path();
                 if let Some(f) = filter.as_mut() {

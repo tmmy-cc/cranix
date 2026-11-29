@@ -91,13 +91,7 @@ impl Hash {
     }
 
     pub fn to_base16(&self) -> String {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut s = String::with_capacity(self.algo.size() * 2);
-        for b in self.as_bytes() {
-            s.push(HEX[(b >> 4) as usize] as char);
-            s.push(HEX[(b & 0xf) as usize] as char);
-        }
-        s
+        hex_encode(self.as_bytes())
     }
 
     pub fn to_nix32(&self) -> String {
@@ -256,6 +250,17 @@ pub fn compress(hash: &[u8], size: usize) -> Vec<u8> {
         out[i % size] ^= b;
     }
     out
+}
+
+/// Lower-case hexadecimal digits of `bytes`.
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0xf) as usize] as char);
+    }
+    s
 }
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {

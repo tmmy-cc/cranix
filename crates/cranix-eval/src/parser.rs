@@ -41,10 +41,13 @@ pub struct ParseError {
 
 type R<T> = Result<T, ParseError>;
 
+/// A lexed token with its start, end and following position.
+type Lexed = (usize, Tok, usize, usize);
+
 pub struct Parser<'a> {
     src: &'a [u8],
     /// Last lexed token: lookahead and consumption hit the same position.
-    cache: std::cell::RefCell<[Option<(usize, Tok, usize, usize)>; 2]>,
+    cache: std::cell::RefCell<[Option<Lexed>; 2]>,
     pos: usize,
     file: u32,
     base_dir: String,

@@ -170,10 +170,12 @@ impl Pkcs11Uri {
             parts.push(format!("object={o}"));
         }
         if let Some(id) = &self.id {
-            parts.push(format!(
-                "id={}",
-                id.iter().map(|b| format!("%{b:02x}")).collect::<String>()
-            ));
+            let mut s = String::from("id=");
+            for b in id {
+                s.push('%');
+                s.push_str(&cranix_core::hash::hex_encode(&[*b]));
+            }
+            parts.push(s);
         }
         format!("pkcs11:{}", parts.join(";"))
     }

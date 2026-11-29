@@ -419,7 +419,7 @@ impl Compiler {
         let parts = parts
             .into_iter()
             .map(|p| match p {
-                StrPart::Lit(s) => Ok(&*leak(Expr::Const(Value::str(s)))),
+                StrPart::Lit(s) => Ok(leak(Expr::Const(Value::str(s)))),
                 StrPart::Interp(e) => self.expr(e, None),
             })
             .collect::<R<_>>()?;
@@ -707,7 +707,7 @@ impl Compiler {
                 .map(|(i, k)| {
                     (
                         k,
-                        &*leak(Expr::Local {
+                        leak(Expr::Local {
                             up: 0,
                             idx: i as u32,
                         }),

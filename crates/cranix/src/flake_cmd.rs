@@ -242,10 +242,7 @@ pub fn eval_locked(ev: &Eval, cli: &Cli, inst: &Installable, kind: Kind) -> R<Se
         Some((last, init)) if !init.is_empty() => format!("{} or {last}", init.join(", ")),
         _ => quoted.join(""),
     };
-    err(format!(
-        "flake '{}' does not provide attribute {list}",
-        r.to_string()
-    ))
+    err(format!("flake '{}' does not provide attribute {list}", r))
 }
 
 /// Derivations named by a value, with the output each one selects.
@@ -402,7 +399,7 @@ fn input_tree(node: &Rc<Node>, prefix: &str, out: &mut String, visited: &mut Vec
                 };
                 out.push_str(&format!(
                     "{prefix}{branch}\x1b[1m{k}\x1b[0m: {}{lm}\n",
-                    l.locked.to_string()
+                    l.locked
                 ));
                 if !visited.contains(&Rc::as_ptr(c)) {
                     visited.push(Rc::as_ptr(c));
@@ -695,7 +692,7 @@ impl Show<'_> {
         let mut j = serde_json::Map::new();
         let r = self.visit_inner(v, path, header, next, &mut j);
         if let Err(e) = r {
-            if !(path.first().is_some_and(|p| p == "legacyPackages")) {
+            if path.first().is_none_or(|p| p != "legacyPackages") {
                 return Err(e);
             }
         }
@@ -837,12 +834,7 @@ fn show(
         Some(o) => o.clone(),
         None => outputs.clone(),
     };
-    let header = format!(
-        "{}{}{}",
-        s.c("bold"),
-        lf.flake.locked_ref.to_string(),
-        s.c("normal")
-    );
+    let header = format!("{}{}{}", s.c("bold"), lf.flake.locked_ref, s.c("normal"));
     let j = s.visit(&outs, &[], &header, "")?;
     Ok(if json {
         format!("{j}\n")
@@ -916,11 +908,8 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
                 | "lib"
                 | "darwinConfigurations"
                 | "homeConfigurations"
-        ) {
-            ev.force(v)?;
-        } else if matches!(
-            name,
-            "overlay"
+                // Deprecated names Nix still accepts.
+                | "overlay"
                 | "nixosModule"
                 | "defaultTemplate"
                 | "defaultPackage"
@@ -1136,12 +1125,9 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                         break;
                     }
                 }
-                let t = found.ok_or(()).or_else(|_| {
-                    err(format!(
-                        "flake '{}' does not provide a template",
-                        r.to_string()
-                    ))
-                })?;
+                let t = found
+                    .ok_or(())
+                    .or_else(|_| err(format!("flake '{}' does not provide a template", r)))?;
                 let ta = ev.force_attrs(&t)?;
                 let p = ta
                     .get_str("path")
