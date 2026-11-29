@@ -11,7 +11,8 @@
 
 use std::collections::BTreeMap;
 
-use cranix_core::{Derivation, StorePath};
+use cranix_core::hash::{HashAlgo, HashSink};
+use cranix_core::{Derivation, StorePath, nar};
 use cranix_store::Store;
 use cranix_store::build::BuildOptions;
 use serde_json::{Map, Value, json};
@@ -24,9 +25,18 @@ pub const BUILD_TYPE: &str =
 pub const BUILDER_ID: &str = "https://github.com/tmmy-cc/cranix";
 
 fn digest(store: &Store, p: &StorePath) -> Result<Option<Value>, String> {
-    Ok(store
-        .query_info(p)?
-        .map(|i| json!({ "sha256": i.nar_hash.to_base16() })))
+    if let Some(i) = store.query_info(p)? {
+        return Ok(Some(json!({ "sha256": i.nar_hash.to_base16() })));
+    }
+    // A path a daemon registered, in a database this user cannot read: its
+    // NAR hash is the same when it is computed from the files.
+    let real = store.resolve(&store.dir.print(p));
+    if std::fs::symlink_metadata(&real).is_err() {
+        return Ok(None);
+    }
+    let mut sink = HashSink::new(HashAlgo::Sha256);
+    nar::dump(&real, &mut sink).map_err(|e| format!("{}: {e}", real.display()))?;
+    Ok(Some(json!({ "sha256": sink.finish().0.to_base16() })))
 }
 
 /// A resource descriptor for a store path, with its digest when the path
