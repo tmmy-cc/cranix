@@ -845,8 +845,13 @@ impl Eval {
         }
     }
 
+    /// A position as `{ file, line, column }`, or null like Nix when the
+    /// code is not from a file (`--expr`, stdin, the REPL).
     pub fn pos_value(&self, pos: Pos) -> Value {
         let (file, line, col) = self.pos_info(pos);
+        if file.starts_with('«') {
+            return Value::Null;
+        }
         Value::attrs(Attrs::from_unsorted(vec![
             (self.syms.file.clone(), Value::str(file)),
             (self.syms.line.clone(), Value::Int(line as i64)),

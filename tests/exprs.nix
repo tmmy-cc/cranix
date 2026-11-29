@@ -277,3 +277,5 @@ builtins.getContext (builtins.toXML [ "${derivation { name = "x"; system = "x86_
 builtins.toXML [ (throw "x") ]
 #---
 let d = derivation { name = "d"; system = "x"; builder = "/b"; }; in [ (builtins.unsafeDiscardStringContext d) (builtins.hasContext (builtins.unsafeDiscardOutputDependency d)) (builtins.unsafeDiscardStringContext { __toString = _: "s"; }) ]
+#---
+[ (builtins.unsafeGetAttrPos "a" { a = 1; }) __curPos ]
