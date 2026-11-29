@@ -1,0 +1,29 @@
+name: Set up Nix
+description: >-
+  Installs Nix 2.24, the release cranix is compatible with and compares
+  against, with flakes, KVM on Linux and the cached Nix store.
+inputs:
+  cache-key:
+    description: What the cached Nix store is keyed on besides the system and flake.lock.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        install_url: https://releases.nixos.org/nix/nix-2.24.10/install
+        enable_kvm: true
+        extra_nix_config: |
+          experimental-features = nix-command flakes
+          system-features = nixos-test benchmark big-parallel kvm
+          keep-outputs = true
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        primary-key: nix-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/**') }}
+        restore-prefixes-first-match: nix-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-
+        gc-max-store-size-linux: 8G
+        gc-max-store-size-macos: 8G
+    # The tests compare with this Nix; the dev shell's own nix must not
+    # shadow it.
+    - shell: bash
+      run: echo "NIX_2_24=$(dirname "$(readlink -f "$(command -v nix)")")" >> "$GITHUB_ENV"
