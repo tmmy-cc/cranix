@@ -23,6 +23,12 @@ pkgs.testers.runNixOSTest {
     # The machine has no Nix: /nix/store holds the system, and nothing
     # else of Nix is there.
     nix.enable = false;
+    # A host without NixOS has a writable /nix/store, which the installer
+    # gives to the build group.
+    boot.nixStoreMountOpts = [
+      "nodev"
+      "nosuid"
+    ];
     users.users.alice.isNormalUser = true;
     virtualisation.writableStore = true;
     environment.systemPackages = [ pkgs.shadow ];
