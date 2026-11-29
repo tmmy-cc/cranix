@@ -28,7 +28,9 @@ real `/nix/store` paths, or, when a daemon is listening on
 
 | Output | Contents |
 |--------|----------|
-| `packages.<system>.cranix` | `bin/cranix` with `curl`, `git`, `ssh`, `gzip`, `tar`, `unzip` and `xz` on its `PATH`; the `nix-*` names; on Linux the `nix-daemon` systemd units |
+| `packages.<system>.cranix` | `bin/cranix` and `bin/cranix-installer`, with `curl`, `git`, `ssh`, `gzip`, `tar`, `unzip` and `xz` on its `PATH`; the `nix-*` names; on Linux the `nix-daemon` systemd units |
+| `packages.<system>.installer-bundle` | the cranix closure, its registration and an `install` script, as a directory and a `.tar.xz` ([install.md](install.md)) |
+| `apps.<system>.installer` | `cranix-installer`, for `nix run .#installer -- upgrade` |
 | `packages.<system>.default` | the same, named `cranix-nix-2.24.10`: the Nix version whose protocol and settings cranix follows. NixOS and nix-darwin choose `nix.conf` syntax and commands by `nix.package.version` |
 | `overlays.default` | `pkgs.cranix` |
 | `nixosModules.default`, `darwinModules.default` | `services.cranix` |
@@ -39,23 +41,34 @@ the sandbox.
 
 ## The `nix-*` commands
 
-Each name is a small dispatcher over `cranix`:
+The names are links to the cranix binary, which looks at the name it is
+called by and maps Nix's command line onto its own:
 
 | Name | Does |
 |------|------|
-| `nix` | `cranix`, including `nix profile`, `nix --version`, `nix show-config` and `nix config show --no-net` |
+| `nix` | `cranix`, including `nix profile`, `nix print-dev-env`, `nix show-config` and `nix config show --no-net`; `nix derivation show` is `show-derivation`, `nix path-info` is `store path-info`, `nix upgrade-nix` points to `cranix-installer upgrade` |
 | `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`) |
-| `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--parse` checks the syntax (it prints nothing) |
-| `nix-build` | `build`, with `--no-out-link` as `--no-link` |
-| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R` |
+| `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--find-file NAME` prints the search path entry; `--parse` checks the syntax (it prints nothing) |
+| `nix-build` | `build`, with `--no-out-link` as `--no-link`; a file given as `<nixpkgs/nixos>` is looked up in the search path |
+| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R`, and `--realise` of valid outputs with `--add-root` |
+| `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild`, `darwin-rebuild` and home-manager use to switch a profile, adds a generation |
+| `nix-channel` | `--list`, `--add URL [NAME]`, `--remove NAME` and `--update [NAME...]` with `~/.nix-channels` and the channels profile, as Nix keeps them |
+| `nix-collect-garbage`, `nix-store --gc` | `store gc`, which on the system store also keeps what Nix's roots in `/nix/var/nix/gcroots` keep; `-d` and `--delete-older-than` first delete old generations of the user's profiles, and as root of all profiles |
+| `nix-shell -p PKG... [--run CMD]` | `shell nixpkgs#PKG...`; `nix-shell` with a file refuses and names `nix develop` |
+| `nix-hash` | `hash path`, or `hash file` with `--flat` |
 | `nix-prefetch-url URL` | fetches the URL and prints its sha256 |
-| `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild` and `darwin-rebuild` use to switch the system profile, adds a generation in the wrapper |
-| `nix-collect-garbage`, `nix-store --gc` | `store gc`, which on the system store also keeps what Nix's roots in `/nix/var/nix/gcroots` keep; `-d` and `--delete-older-than` refuse |
-| `nix-shell`, `nix-channel` | refuse with a message naming what to use instead |
+
+`--version` prints `nix (cranix, compatible with Nix 2.24) 2.24.10`, in
+the form Lix uses: tools that read the first version in the line, such as
+nix-direnv, or its last word see the Nix release cranix follows.
+`cranix --version` prints cranix's own version.
 
 As root they use the store at `/nix` directly; as other users the daemon.
 Every command that is not implemented exits with an error that says so.
-The list lives in `nix/compat.sh` and `compatNames` in `nix/package.nix`.
+The mapping is in `crates/cranix/src/multicall.rs`, the names in
+`compatNames` in `nix/package.nix`. `tests/dropin.sh` runs them as
+home-manager, direnv's `use flake` (with nix-direnv when installed) and
+`nixos-rebuild` call them.
 
 ## The modules
 
@@ -154,11 +167,15 @@ the switch to cranix is also a way back.
 * `difftest`: `tests/difftest.py` against Nix 2.24, from nixos-24.11;
 * `langtest`: Nix 2.24.10's language tests through `tests/langtest.py`;
 * `compat`: the `nix-*` names;
+* `installer`: `cranix-installer` in a fake root with the release bundle
+  ([install.md](install.md));
 * on Linux, `nixos-config` (the `nix.conf` NixOS writes passes cranix's
   check) and `nixos-vm`: a NixOS VM with cranix as its Nix builds a
   derivation for an unprivileged user through the daemon and copies a path
-  from a `file://` cache. It needs a builder with the `kvm` and `nixos-test`
-  features.
+  from a `file://` cache, and `installer-vm`: `cranix-installer` installs
+  from the release bundle on a NixOS VM without Nix, a user builds through
+  the daemon, and `uninstall` leaves no users, files or units behind. Both
+  need a builder with the `kvm` and `nixos-test` features.
 
 ## Garbage collection
 

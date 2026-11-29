@@ -37,12 +37,25 @@ bootstrap graph hashes identically.
 | `cranix-daemon` | 3.6k  | Nix worker protocol (up to 1.37) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
 | `cranix-fetchers` | 2.7k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
 | `cranix-sbom`   | 2.4k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles |
-| `cranix`        | 5.0k  | CLI, flake commands and installables, shell completion, manual pages |
+| `cranix`        | 9.7k  | CLI, flake commands and installables, the `nix`, `nix-*` names of the binary, shell completion, manual pages |
+| `cranix-installer` | 1.3k | `install`, `upgrade` from Nix or Lix and `uninstall` on Linux (systemd) and macOS (APFS volume, launchd), with a receipt of every change |
 
 `flake.nix` and `nix/` package cranix for Nix: `nix/package.nix` (a
-nixpkgs-style `callPackage` function), the `nix-*` command names
-(`nix/compat.sh`), the NixOS and nix-darwin modules, the flake checks and
-the NixOS VM test.
+nixpkgs-style `callPackage` function, with the `nix-*` command names as
+links to the binary), the installer's release bundle, the NixOS and
+nix-darwin modules, the flake checks and the NixOS VM tests.
+
+## Installing
+
+cranix installs in place of Nix, as Lix does. `cranix-installer install`
+sets it up on a machine without Nix, `upgrade` switches a Nix or Lix
+install to it while keeping the store, its database, profiles and GC
+roots, and `uninstall` reverts exactly what either changed. Each takes
+`--dry-run`. With cranix installed, `nix`, `nix-build`, `nix-env`,
+`nix-store`, `nix-shell`, `nix-channel` and the other names run cranix,
+and `nix --version` reports `nix (cranix, compatible with Nix 2.24)
+2.24.10`. [docs/install.md](docs/install.md) has the details, and
+[docs/nixos.md](docs/nixos.md) the NixOS and nix-darwin modules.
 
 The core crate has no knowledge of the evaluator or the file system layout of
 a store, so it can be reused by tools that only need hashing, NAR or
