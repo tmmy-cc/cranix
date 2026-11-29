@@ -1,0 +1,103 @@
+[package]
+name = "cranix-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "LGPL-2.1-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Kept out of the main workspace: it needs nightly Rust and libFuzzer.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cranix-core = { path = "../crates/cranix-core" }
+cranix-store = { path = "../crates/cranix-store" }
+cranix-eval = { path = "../crates/cranix-eval" }
+cranix-daemon = { path = "../crates/cranix-daemon" }
+cranix-fetchers = { path = "../crates/cranix-fetchers" }
+
+[profile.release]
+debug = 1
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "daemon_server"
+path = "fuzz_targets/daemon_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "daemon_client"
+path = "fuzz_targets/daemon_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nar_unpack"
+path = "fuzz_targets/nar_unpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "narinfo"
+path = "fuzz_targets/narinfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "derivation"
+path = "fuzz_targets/derivation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expr_parse"
+path = "fuzz_targets/expr_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expr_eval"
+path = "fuzz_targets/expr_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lockfile"
+path = "fuzz_targets/lockfile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flakeref"
+path = "fuzz_targets/flakeref.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "formats"
+path = "fuzz_targets/formats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oci_manifest"
+path = "fuzz_targets/oci_manifest.rs"
+test = false
+doc = false
+bench = false
