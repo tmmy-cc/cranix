@@ -501,6 +501,7 @@ impl Settings {
     fn sync_features(&mut self) {
         self.build.ca_derivations = self.experimental_features.contains("ca-derivations");
         self.build.impure_derivations = self.experimental_features.contains("impure-derivations");
+        self.build.cgroups_feature = self.experimental_features.contains("cgroups");
     }
 
     /// The value of a setting cranix uses, as `nix.conf` would spell it.
@@ -576,6 +577,7 @@ impl Settings {
             "build-users-group" => b.build_users_group.clone(),
             "auto-allocate-uids" => b.auto_allocate_uids.to_string(),
             "filter-syscalls" => b.filter_syscalls.to_string(),
+            "use-cgroups" => b.use_cgroups.to_string(),
             "max-jobs" => b.jobs.to_string(),
             "cores" => b.cores.to_string(),
             _ => return None,

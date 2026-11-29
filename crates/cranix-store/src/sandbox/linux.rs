@@ -322,9 +322,16 @@ impl Chroot {
     }
 
     /// A command that enters the sandbox between `fork` and `exec`.
-    pub fn command(&self, builder: &str, args: &[String]) -> Command {
+    /// `join` is passed to [`super::set_cgroup`], which runs first.
+    pub fn command(
+        &self,
+        builder: &str,
+        args: &[String],
+        join: Option<std::os::fd::RawFd>,
+    ) -> Command {
         let mut c = Command::new(builder);
         c.args(args);
+        super::set_cgroup(&mut c, join);
         let plan = self.plan.clone();
         // SAFETY: `enter` only makes system calls on memory prepared by the
         // parent, which is async-signal-safe.

@@ -3,6 +3,7 @@
 //! them (namespaces and a chroot on Linux, `sandbox-exec` on macOS).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::RawFd;
 use std::path::Path;
 use std::process::Command;
 
@@ -409,10 +410,11 @@ impl Sandbox {
         top: &Path,
         platform: &str,
         filter_syscalls: bool,
+        join: Option<RawFd>,
     ) -> Command {
         #[cfg(target_os = "linux")]
         {
-            let mut c = self.command_for(builder, args, top);
+            let mut c = self.command_for(builder, args, top, join);
             linux::set_personality(&mut c, platform);
             if filter_syscalls {
                 use std::os::unix::process::CommandExt;
@@ -430,10 +432,31 @@ impl Sandbox {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (platform, filter_syscalls);
+            let _ = join;
             self.command_for(builder, args, top)
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn command_for(
+        &self,
+        builder: &str,
+        args: &[String],
+        top: &Path,
+        join: Option<RawFd>,
+    ) -> Command {
+        match self {
+            Sandbox::None => {
+                let mut c = Command::new(builder);
+                set_cgroup(&mut c, join);
+                c.args(args).current_dir(top);
+                c
+            }
+            Sandbox::Linux(c) => c.command(builder, args, join),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn command_for(&self, builder: &str, args: &[String], top: &Path) -> Command {
         match self {
             Sandbox::None => {
@@ -443,8 +466,6 @@ impl Sandbox {
             }
             #[cfg(target_os = "macos")]
             Sandbox::Darwin(p) => p.command(builder, args, top),
-            #[cfg(target_os = "linux")]
-            Sandbox::Linux(c) => c.command(builder, args),
         }
     }
 
@@ -467,6 +488,25 @@ impl Sandbox {
             Sandbox::Linux(c) => c.cleanup(),
             _ => Ok(()),
         }
+    }
+}
+
+/// Makes the child move itself into a cgroup, before anything else
+/// between `fork` and `exec`, by writing to `join`, its `cgroup.procs`.
+/// The kernel checks the permissions of whoever opened the file, so this
+/// works after the child has dropped root.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_cgroup(c: &mut Command, join: Option<RawFd>) {
+    use std::os::unix::process::CommandExt;
+    let Some(fd) = join else { return };
+    // SAFETY: the closure only makes system calls on static memory.
+    unsafe {
+        c.pre_exec(move || {
+            if libc::write(fd, b"0".as_ptr().cast(), 1) != 1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
 }
 

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::build_users::{self, BuildUser};
+use crate::cgroup::{self, Cgroup, CpuTimes};
 use crate::nar_import::PathLock;
 use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::upload::Uploads;
@@ -53,6 +55,14 @@ pub struct BuildOptions {
     /// `filter-syscalls`: Linux builders run under a seccomp filter that
     /// refuses setuid/setgid files and extended attributes.
     pub filter_syscalls: bool,
+    /// `use-cgroups`: Linux builds run in a cgroup of their own, which is
+    /// killed and removed when they end. Needs `cgroups_feature`.
+    pub use_cgroups: bool,
+    /// The `cgroups` experimental feature.
+    pub cgroups_feature: bool,
+    /// CPU time of the builds run with these options, by derivation, when
+    /// they ran in a cgroup.
+    pub cpu_times: Arc<Mutex<HashMap<StorePath, CpuTimes>>>,
     /// Seconds a build may run; 0 for no limit.
     pub timeout: u64,
     /// Seconds a build may go without output; 0 for no limit.
@@ -230,6 +240,9 @@ impl Default for BuildOptions {
             },
             auto_allocate_uids: false,
             filter_syscalls: true,
+            use_cgroups: false,
+            cgroups_feature: false,
+            cpu_times: Arc::default(),
             timeout: 0,
             max_silent_time: 0,
             hook: None,
@@ -301,6 +314,7 @@ impl BuildOptions {
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
             "filter-syscalls" => self.filter_syscalls = parse_bool(name, value)?,
+            "use-cgroups" => self.use_cgroups = parse_bool(name, value)?,
             "max-jobs" | "build-max-jobs" => {
                 self.jobs = if value == "auto" {
                     std::thread::available_parallelism()
@@ -960,6 +974,7 @@ impl Store {
                 return Err(e);
             }
         };
+        let cg = cgroup::for_build(opts, user.as_ref().map(|u| u.uid));
         let mut r = self.run_in(
             drv_path,
             drv,
@@ -971,7 +986,19 @@ impl Store {
             build_log,
             rewrites,
             user.as_ref(),
+            cg.as_ref(),
         );
+        // No process of the build survives it, whatever the outcome.
+        if let Some(cg) = cg {
+            let path = cg.path().display().to_string();
+            match cg.destroy() {
+                Ok(Some(t)) => {
+                    opts.cpu_times.lock().unwrap().insert(drv_path.clone(), t);
+                }
+                Ok(None) => {}
+                Err(e) => r = r.and(Err(format!("removing cgroup '{path}': {e}"))),
+            }
+        }
         if let (Ok(()), Some(u)) = (&r, &user) {
             // The outputs go back to root before they are canonicalised.
             r = outputs
@@ -1001,6 +1028,7 @@ impl Store {
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
         user: Option<&BuildUser>,
+        cg: Option<&Cgroup>,
     ) -> Result<()> {
         // The build directory as the builder sees it.
         let tmp = sb.build_dir(top_s);
@@ -1076,12 +1104,22 @@ impl Store {
         let out_w2 = out_w
             .try_clone()
             .map_err(|e| format!("creating log pipe: {e}"))?;
+        // The builder moves itself into the cgroup before it enters the
+        // sandbox, so everything it starts is there.
+        let join = match cg {
+            Some(cg) => Some(
+                cg.procs_file()
+                    .map_err(|e| format!("opening cgroup '{}': {e}", cg.path().display()))?,
+            ),
+            None => None,
+        };
         let mut cmd = sb.command(
             &drv.builder,
             &args,
             top,
             &drv.platform,
             opts.filter_syscalls,
+            join.as_ref().map(|f| f.as_raw_fd()),
         );
         if let Some(u) = user {
             // The build directory, with the files written above, belongs
@@ -1172,6 +1210,9 @@ impl Store {
                 if let Some(why) = fire {
                     *timed_out.lock().unwrap() = Some(why);
                     kill_group(pgid);
+                    if let Some(cg) = cg {
+                        cg.kill();
+                    }
                     return;
                 }
                 done = match deadline {
@@ -1187,6 +1228,9 @@ impl Store {
             // the builder is reaped so its process group still exists.
             let r = wait_exited(pgid).and_then(|()| {
                 kill_group(pgid);
+                if let Some(cg) = cg {
+                    cg.kill();
+                }
                 child.wait()
             });
             *finished.lock().unwrap() = true;
@@ -1351,7 +1395,33 @@ fn needs_resolution(drv: &Derivation) -> bool {
     !drv.input_drvs.is_empty() && drv.has_unknown_outputs()
 }
 
+/// `requiredSystemFeatures` of a derivation, from its environment or its
+/// structured attributes.
+pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
+    if let Some(json) = drv.env.get("__json")
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(json)
+        && let Some(a) = v.get("requiredSystemFeatures").and_then(|x| x.as_array())
+    {
+        return a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+    }
+    drv.env
+        .get("requiredSystemFeatures")
+        .map(|s| s.split_whitespace().map(String::from).collect())
+        .unwrap_or_default()
+}
+
 fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
+    // Nix runs these builds with a range of uids from `auto-allocate-uids`
+    // and lets them manage their cgroup.
+    if required_features(drv).contains("uid-range") {
+        return Err(format!(
+            "'{}' requires the system feature 'uid-range', which cranix does not support: it needs 'auto-allocate-uids'",
+            drv.name
+        ));
+    }
     let missing = if drv.is_impure() && !opts.impure_derivations {
         Some("impure-derivations")
     } else if drv.has_unknown_outputs() && !drv.is_impure() && !opts.ca_derivations {

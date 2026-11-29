@@ -15,6 +15,7 @@ pub mod build;
 pub mod build_users;
 pub mod buildenv;
 mod ca;
+pub mod cgroup;
 pub mod check;
 mod fsutil;
 pub mod gc_roots;
