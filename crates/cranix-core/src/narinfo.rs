@@ -38,7 +38,9 @@ impl NarInfo {
         let mut deriver = None;
         let mut sigs = Vec::new();
         let mut ca = None;
-        for line in text.lines() {
+        // Like `lines`, but a line keeps none of its trailing carriage
+        // returns, so that a value cannot end in one and print differently.
+        for line in text.split('\n').map(|l| l.trim_end_matches('\r')) {
             if line.is_empty() {
                 continue;
             }
@@ -227,5 +229,19 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
         assert!(ca_matches_path(&dir, &f, &format!("fixed:sha256:{}", h.to_nix32()), &BTreeSet::new()));
         assert!(!ca_matches_path(&dir, &f, &format!("fixed:sha256:{}", h.to_nix32()), &[q].into()));
         assert!(!ca_matches_path(&dir, &f, "nonsense", &BTreeSet::new()));
+    }
+
+    /// Found by the `narinfo` fuzz target: a value ending in several
+    /// carriage returns lost only one of them, so it printed differently
+    /// after a round trip.
+    #[test]
+    fn trailing_carriage_returns_are_dropped() {
+        let dir = StoreDir::default();
+        let text = "StorePath: /nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello-2.12\r\nURL: nar/x\r\r\r\nNarHash: sha256:0xgmsk5ws6fsnhfzyvxh2qbrbnk4wy9ijq7ckm3wsxrsqw8h4pbg\r\nNarSize: 1\r\nSig: k:\0\r\r\n";
+        let ni = NarInfo::parse(&dir, text, "t").unwrap();
+        assert_eq!(ni.url, "nar/x");
+        assert_eq!(ni.sigs, ["k:\0"]);
+        let printed = ni.to_text(&dir);
+        assert_eq!(NarInfo::parse(&dir, &printed, "t").unwrap().to_text(&dir), printed);
     }
 }
