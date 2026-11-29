@@ -628,6 +628,16 @@ impl Connection {
         BuildResult::read(r, v).map_err(ioe("reading build result"))
     }
 
+    /// Adds signatures to a valid path; trusted clients only.
+    pub fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<()> {
+        let r = self.simple(Op::AddSignatures, |w, sd| {
+            proto::write_path(w, sd, p)?;
+            w.write_strings(sigs.iter().map(String::as_str))
+        })?;
+        r.read_u64().map_err(ioe("reading reply"))?;
+        Ok(())
+    }
+
     /// Streams the NAR of `p` into `out`.
     pub fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()> {
         let r = self.simple(Op::NarFromPath, |w, sd| proto::write_path(w, sd, p))?;
