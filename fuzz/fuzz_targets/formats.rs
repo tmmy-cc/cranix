@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use cranix_eval::{print, toml, xml, Eval, Options};
+use cranix_eval::{Eval, Options, print, toml, xml};
 use cranix_store::Store;
 use libfuzzer_sys::fuzz_target;
 
@@ -17,7 +17,9 @@ thread_local! {
 
 fuzz_target!(|data: &[u8]| {
     cranix_fuzz::init();
-    let Ok(text) = std::str::from_utf8(data) else { return };
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
     EV.with(|ev| {
         let json = print::from_json(text);
         let toml = toml::from_toml(text);

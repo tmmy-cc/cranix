@@ -21,7 +21,7 @@ pub mod url;
 
 pub use attrs::{Attr, Attrs};
 pub use input::Input;
-pub use settings::{set_settings, settings, Settings};
+pub use settings::{Settings, set_settings, settings};
 
 pub type Result<T> = std::result::Result<T, String>;
 

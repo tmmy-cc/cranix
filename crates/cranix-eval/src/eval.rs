@@ -11,10 +11,10 @@ use cranix_store::Store;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
-use crate::parser::{canon_path, Parser};
+use crate::parser::{Parser, canon_path};
 use crate::value::*;
 
-pub use crate::error::{err, err_at, err_hint, err_kind, ErrKind, EvalError, Frame, R};
+pub use crate::error::{ErrKind, EvalError, Frame, R, err, err_at, err_hint, err_kind};
 
 const MAX_CALL_DEPTH: usize = 100_000;
 
@@ -51,7 +51,9 @@ impl Options {
         if self.experimental_features.contains(name) {
             Ok(())
         } else {
-            err(format!("experimental Nix feature '{name}' is disabled; add '--extra-experimental-features {name}' to enable it"))
+            err(format!(
+                "experimental Nix feature '{name}' is disabled; add '--extra-experimental-features {name}' to enable it"
+            ))
         }
     }
 }
@@ -890,10 +892,10 @@ impl Eval {
         let mut names: Vec<Sym> = Vec::new();
         let mut cur = Some(env);
         while let Some(en) = cur {
-            if let EnvKind::With(attrs) = &en.kind {
-                if let Ok(a) = self.force_attrs(attrs) {
-                    names.extend(a.iter().map(|(k, _)| k.clone()));
-                }
+            if let EnvKind::With(attrs) = &en.kind
+                && let Ok(a) = self.force_attrs(attrs)
+            {
+                names.extend(a.iter().map(|(k, _)| k.clone()));
             }
             cur = en.parent.as_ref();
         }
@@ -1490,12 +1492,12 @@ impl Eval {
                 true
             }
             (Value::Attrs(x), Value::Attrs(y)) => {
-                if self.is_derivation(x)? && self.is_derivation(y)? {
-                    if let (Some(p), Some(q)) =
+                if self.is_derivation(x)?
+                    && self.is_derivation(y)?
+                    && let (Some(p), Some(q)) =
                         (x.get(&self.syms.out_path), y.get(&self.syms.out_path))
-                    {
-                        return self.eq(p, q);
-                    }
+                {
+                    return self.eq(p, q);
                 }
                 if x.len() != y.len() {
                     return Ok(false);
@@ -1545,10 +1547,10 @@ impl Eval {
 /// Whether `a` and `b` are the same value in memory: the same thunk, or
 /// thunks forced already to the same function, primop, set or list.
 fn same_value(a: &Value, b: &Value) -> bool {
-    if let (Value::Thunk(x), Value::Thunk(y)) = (a, b) {
-        if Rc::ptr_eq(x, y) {
-            return true;
-        }
+    if let (Value::Thunk(x), Value::Thunk(y)) = (a, b)
+        && Rc::ptr_eq(x, y)
+    {
+        return true;
     }
     let resolve = |v: &Value| -> Option<Value> {
         let mut v = v.clone();

@@ -3,10 +3,10 @@
 
 use cranix_store::Store;
 
-use crate::attrs::{get_int, get_str, req_str, Attr, Attrs};
-use crate::input::{parse_rev, Input, Tree};
+use crate::attrs::{Attr, Attrs, get_int, get_str, req_str};
+use crate::input::{Input, Tree, parse_rev};
 use crate::url::{self, ParsedUrl};
-use crate::{cache, storeutil, Result, TempDir};
+use crate::{Result, TempDir, cache, storeutil};
 
 pub fn from_url(u: &ParsedUrl) -> Result<Input> {
     let parts: Vec<&str> = u.path.split('/').filter(|s| !s.is_empty()).collect();
@@ -194,10 +194,10 @@ fn rev_from_ref(store: &Store, i: &Input) -> Result<String> {
                 vec![format!("refs/heads/{r}"), format!("refs/tags/{r}")]
             };
             for line in s.lines() {
-                if let Some((sha, name)) = line.split_once('\t') {
-                    if want.iter().any(|w| w == name) {
-                        return parse_rev(sha);
-                    }
+                if let Some((sha, name)) = line.split_once('\t')
+                    && want.iter().any(|w| w == name)
+                {
+                    return parse_rev(sha);
                 }
             }
             Err(format!(
@@ -240,11 +240,11 @@ pub fn fetch(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     i.attrs.remove("ref");
     i.set("rev", rev.clone());
     let key: Attrs = [("rev".to_string(), Attr::Str(rev.clone()))].into();
-    if let Some((v, sp, _)) = cache::lookup_path(store, "gitRevToSource", &key) {
-        if let Ok(Some(lm)) = get_int(&v, "lastModified") {
-            i.set("lastModified", lm);
-            return Ok((Tree::Store(sp), i));
-        }
+    if let Some((v, sp, _)) = cache::lookup_path(store, "gitRevToSource", &key)
+        && let Ok(Some(lm)) = get_int(&v, "lastModified")
+    {
+        i.set("lastModified", lm);
+        return Ok((Tree::Store(sp), i));
     }
     let (u, headers) = archive_url(&i, &rev)?;
     eprintln!("downloading '{u}'");

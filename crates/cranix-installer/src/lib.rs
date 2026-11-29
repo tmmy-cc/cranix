@@ -10,7 +10,7 @@ pub mod plan;
 pub mod steps;
 pub mod system;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use steps::Step;
 use system::System;

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use cranix_fetchers::attrs;
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use super::flakeref::FlakeRef;
 
@@ -302,12 +302,12 @@ impl LockFile {
     /// The first locked node that is not locked, ignoring `path:` inputs.
     pub fn is_unlocked(&self) -> Option<FlakeRef> {
         for (_, e) in self.all_inputs() {
-            if let Edge::Node(n) = e {
-                if let Some(l) = &n.locked {
-                    if !l.locked.input.is_locked() && l.locked.input.ty() != "path" {
-                        return Some(l.locked.clone());
-                    }
-                }
+            if let Edge::Node(n) = e
+                && let Some(l) = &n.locked
+                && !l.locked.input.is_locked()
+                && l.locked.input.ty() != "path"
+            {
+                return Some(l.locked.clone());
             }
         }
         None
@@ -426,9 +426,10 @@ mod tests {
             "x",
         )
         .unwrap();
-        assert!(lf
-            .check()
-            .unwrap_err()
-            .contains("follows a non-existent input 'b'"));
+        assert!(
+            lf.check()
+                .unwrap_err()
+                .contains("follows a non-existent input 'b'")
+        );
     }
 }

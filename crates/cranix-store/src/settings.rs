@@ -20,9 +20,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::build::BuildOptions;
-use crate::Result;
 
 pub const DEFAULT_CACHE: &str = "https://cache.nixos.org";
 pub const DEFAULT_CACHE_KEY: &str =
@@ -850,9 +850,10 @@ mod tests {
             ),
             (0, 2, "/n")
         );
-        assert!(s
-            .apply_text("narinfo-cache-positive-ttl = soon", &dir)
-            .is_err());
+        assert!(
+            s.apply_text("narinfo-cache-positive-ttl = soon", &dir)
+                .is_err()
+        );
         assert!(s.apply_text("require-sigs = maybe", &dir).is_err());
         assert!(s.apply_text("include missing.conf", &dir).is_err());
         assert!(s.apply_text("no equals sign", &dir).is_err());

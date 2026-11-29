@@ -133,10 +133,12 @@ fn cyclonedx_of_a_closure() {
     let deps = doc["dependencies"].as_array().unwrap();
     let app_deps = deps.iter().find(|d| d["ref"] == root["bom-ref"]).unwrap();
     assert_eq!(app_deps["dependsOn"].as_array().unwrap().len(), 2);
-    assert!(doc["serialNumber"]
-        .as_str()
-        .unwrap()
-        .starts_with("urn:uuid:"));
+    assert!(
+        doc["serialNumber"]
+            .as_str()
+            .unwrap()
+            .starts_with("urn:uuid:")
+    );
     assert!(doc["metadata"].get("timestamp").is_none());
     // Two runs give the same document.
     assert_eq!(doc, env.sbom(&[]));
@@ -205,16 +207,17 @@ fn build_time_needs_no_outputs() {
     let doc = env.sbom(&["--build-time", "--no-fetch-deps"]);
     assert_eq!(doc["metadata"]["component"]["name"], "app");
     // Nothing was built.
-    assert!(!env
-        .root
-        .join("store/store")
-        .read_dir()
-        .map(|mut d| d.any(|e| e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .ends_with("-app-2.0.0")))
-        .unwrap_or(false));
+    assert!(
+        !env.root
+            .join("store/store")
+            .read_dir()
+            .map(|mut d| d.any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with("-app-2.0.0")))
+            .unwrap_or(false)
+    );
     assert_eq!(names(&doc["components"]), ["libfoo", "tool"]);
     assert_eq!(doc, env.sbom(&["--build-time", "--no-fetch-deps"]));
 }

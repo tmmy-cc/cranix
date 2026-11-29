@@ -21,13 +21,13 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cranix_core::hash::{base64_encode, Hash, HashAlgo, HashSink};
-use cranix_core::signing::SignerRef;
 use cranix_core::StorePath;
+use cranix_core::hash::{Hash, HashAlgo, HashSink, base64_encode};
+use cranix_core::signing::SignerRef;
 
+use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::http::{HttpClient, Response};
-use crate::Result;
 
 /// How NARs are grouped into registry packages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -591,7 +591,7 @@ impl Oci {
                 return Err(format!(
                     "authenticating at '{}': HTTP status {s}",
                     redact_url(&url)
-                ))
+                ));
             }
         };
         self.bearer.lock().unwrap().insert(key, token.clone());

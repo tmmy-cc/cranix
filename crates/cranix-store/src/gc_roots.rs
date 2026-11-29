@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use cranix_core::StorePath;
 
-use crate::{flock, fsutil, Result, Store};
+use crate::{Result, Store, flock, fsutil};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GcAction {
@@ -114,14 +114,14 @@ impl Store {
                     if specific.contains(q) {
                         continue;
                     }
-                    if let Some(info) = self.query_info(q)? {
-                        if let Some(p) = info.references.iter().find(|r| specific.contains(*r)) {
-                            return Err(format!(
-                                "cannot delete path '{}' since it is still referenced by '{}'",
-                                self.dir.print(p),
-                                self.dir.print(q)
-                            ));
-                        }
+                    if let Some(info) = self.query_info(q)?
+                        && let Some(p) = info.references.iter().find(|r| specific.contains(*r))
+                    {
+                        return Err(format!(
+                            "cannot delete path '{}' since it is still referenced by '{}'",
+                            self.dir.print(p),
+                            self.dir.print(q)
+                        ));
                     }
                 }
                 valid.into_iter().filter(|p| specific.contains(p)).collect()

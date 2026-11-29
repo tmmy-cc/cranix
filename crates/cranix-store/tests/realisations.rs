@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use cranix_core::signing::SecretKey;
 use cranix_core::{Derivation, Output, StorePath};
+use cranix_store::Store;
 use cranix_store::binary_cache::BinaryCache;
-use cranix_store::build::{host_system, BuildOptions};
+use cranix_store::build::{BuildOptions, host_system};
 use cranix_store::settings::Settings;
 use cranix_store::substitute::Substituters;
-use cranix_store::Store;
 
 fn scratch(name: &str) -> PathBuf {
     let d = std::env::temp_dir()
@@ -125,11 +125,12 @@ fn realisations_are_signed_uploaded_and_checked() {
     let got = dst.realise(std::slice::from_ref(&drv_path), &opts).unwrap();
     assert_eq!(got[&drv_path]["out"], out);
     assert!(dst.is_valid(&out));
-    assert!(dst
-        .query_output_realisation(&drv, "out")
-        .unwrap()
-        .unwrap()
-        .is_signed_by(&[key.to_public()]));
+    assert!(
+        dst.query_output_realisation(&drv, "out")
+            .unwrap()
+            .unwrap()
+            .is_signed_by(&[key.to_public()])
+    );
 
     // Signed by a key it does not trust: not used, and the store cannot
     // build it instead.
@@ -146,9 +147,11 @@ fn realisations_are_signed_uploaded_and_checked() {
         .realise(std::slice::from_ref(&drv_path), &opts)
         .unwrap_err();
     assert!(e.contains("cannot build"), "{e}");
-    assert!(other
-        .query_output_realisation(&drv, "out")
-        .unwrap()
-        .is_none());
+    assert!(
+        other
+            .query_output_realisation(&drv, "out")
+            .unwrap()
+            .is_none()
+    );
     remove(&root);
 }

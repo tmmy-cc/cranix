@@ -13,10 +13,10 @@ use std::process::{Command, Stdio};
 use cranix_core::hash::Hash;
 use cranix_store::Store;
 
-use crate::attrs::{get_bool, req_str, Attr, Attrs};
+use crate::attrs::{Attr, Attrs, get_bool, req_str};
 use crate::input::{Input, Tree};
 use crate::url::parse_url;
-use crate::{cache, Result, TempDir};
+use crate::{Result, TempDir, cache};
 
 const NULL_REV: &str = "0000000000000000000000000000000000000000";
 
@@ -134,11 +134,12 @@ fn read_head_cached(store: &Store, url: &str) -> Option<String> {
     let mut cached = None;
     if head.exists() {
         cached = read_head(&dir.to_string_lossy());
-        if let Some(c) = &cached {
-            if c != "__nix_dummy_branch" && !c.ends_with("/__nix_dummy_branch") && within_ttl(&head)
-            {
-                return cached;
-            }
+        if let Some(c) = &cached
+            && c != "__nix_dummy_branch"
+            && !c.ends_with("/__nix_dummy_branch")
+            && within_ttl(&head)
+        {
+            return cached;
         }
     }
     if let Some(r) = read_head(url) {
@@ -160,10 +161,10 @@ fn workdir_ref(dir: &Path) -> Option<String> {
 
 fn last_modified(store: &Store, dir: &Path, rev: &str) -> Result<u64> {
     let key: Attrs = [("rev".to_string(), Attr::from(rev))].into();
-    if let Some((v, _)) = cache::lookup(store, "gitLastModified", &key) {
-        if let Ok(Some(n)) = crate::attrs::get_int(&v, "lastModified") {
-            return Ok(n);
-        }
+    if let Some((v, _)) = cache::lookup(store, "gitLastModified", &key)
+        && let Ok(Some(n)) = crate::attrs::get_int(&v, "lastModified")
+    {
+        return Ok(n);
     }
     let n: u64 = git(dir, &["log", "-1", "--format=%ct", rev])?
         .trim()
@@ -180,10 +181,10 @@ fn last_modified(store: &Store, dir: &Path, rev: &str) -> Result<u64> {
 
 fn rev_count(store: &Store, dir: &Path, rev: &str) -> Result<u64> {
     let key: Attrs = [("rev".to_string(), Attr::from(rev))].into();
-    if let Some((v, _)) = cache::lookup(store, "gitRevCount", &key) {
-        if let Ok(Some(n)) = crate::attrs::get_int(&v, "revCount") {
-            return Ok(n);
-        }
+    if let Some((v, _)) = cache::lookup(store, "gitRevCount", &key)
+        && let Ok(Some(n)) = crate::attrs::get_int(&v, "revCount")
+    {
+        return Ok(n);
     }
     let n: u64 = git(dir, &["rev-list", "--count", rev])?
         .trim()
@@ -306,12 +307,15 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
                     return Err(e);
                 }
                 eprintln!("error: {e}");
-                crate::warn(format!("could not update local clone of Git repository '{}'; continuing with the most recent version", info.url));
+                crate::warn(format!(
+                    "could not update local clone of Git repository '{}'; continuing with the most recent version",
+                    info.url
+                ));
             }
-            if input.get_rev()?.is_none() {
-                if let Ok(f) = fs::File::options().write(true).open(&local_ref) {
-                    let _ = f.set_modified(std::time::SystemTime::now());
-                }
+            if input.get_rev()?.is_none()
+                && let Ok(f) = fs::File::options().write(true).open(&local_ref)
+            {
+                let _ = f.set_modified(std::time::SystemTime::now());
             }
             if orig_ref.is_none() && git(&repo_dir, &["symbolic-ref", "--", "HEAD", &r]).is_err() {
                 crate::warn(format!(

@@ -8,7 +8,9 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let _ = CacheInfo::parse(data);
-    let Ok(text) = std::str::from_utf8(data) else { return };
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
     let sd = StoreDir::default();
     if let Ok(ni) = NarInfo::parse(&sd, text, "fuzz") {
         let printed = ni.to_text(&sd);

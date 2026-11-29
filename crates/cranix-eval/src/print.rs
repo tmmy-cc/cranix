@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use crate::eval::{err, CoerceOpts, Eval, R};
+use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
 /// `%g` with six significant digits, as Nix prints floats.
@@ -140,12 +140,12 @@ fn print_inner(
             out.push_str(" ]");
         }
         Value::Attrs(a) => {
-            if ev.is_derivation(a)? {
-                if let Some(p) = a.get(&ev.syms.drv_path) {
-                    let p = ev.force_str(p)?;
-                    write!(out, "«derivation {}»", p.s).unwrap();
-                    return Ok(());
-                }
+            if ev.is_derivation(a)?
+                && let Some(p) = a.get(&ev.syms.drv_path)
+            {
+                let p = ev.force_str(p)?;
+                write!(out, "«derivation {}»", p.s).unwrap();
+                return Ok(());
             }
             let id = slot.unwrap_or(Rc::as_ptr(a) as usize);
             if !top && !a.is_empty() && !seen.insert(id) {
@@ -394,10 +394,19 @@ mod tests {
     fn json_floats_parse_correctly_rounded() {
         use crate::print::{from_json, json_float};
         use crate::value::Value;
-        for src in ["4444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444", "1111111111111111111111111", "660000000000000001420289650", "4.4444444444444447e+107"] {
-            let Value::Float(f) = from_json(src).unwrap() else { panic!("{src} is no float") };
+        for src in [
+            "4444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444",
+            "1111111111111111111111111",
+            "660000000000000001420289650",
+            "4.4444444444444447e+107",
+        ] {
+            let Value::Float(f) = from_json(src).unwrap() else {
+                panic!("{src} is no float")
+            };
             assert_eq!(f, src.parse::<f64>().unwrap(), "{src}");
-            let Value::Float(g) = from_json(&json_float(f)).unwrap() else { panic!() };
+            let Value::Float(g) = from_json(&json_float(f)).unwrap() else {
+                panic!()
+            };
             assert_eq!(f.to_bits(), g.to_bits(), "{src}");
         }
     }
@@ -417,7 +426,7 @@ mod tests {
     }
 
     fn deeply_nested_json_parses_inner() {
-        use crate::print::{from_json, MAX_JSON_DEPTH};
+        use crate::print::{MAX_JSON_DEPTH, from_json};
         let n = MAX_JSON_DEPTH;
         let deep = format!("{}1{}", "[{\"a\":".repeat(n / 2), "}]".repeat(n / 2));
         assert!(from_json(&deep).is_ok());

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use cranix_sbom::binaries::Embedded;
-use cranix_sbom::{cpe, cyclonedx, spdx, Component, License, Meta, Sbom, Source};
+use cranix_sbom::{Component, License, Meta, Sbom, Source, cpe, cyclonedx, spdx};
 
 fn component(key: &str, name: &str, version: &str) -> Component {
     Component {

@@ -12,9 +12,9 @@
 use std::collections::BTreeMap;
 
 use cranix_core::{Derivation, StorePath};
-use cranix_store::build::BuildOptions;
 use cranix_store::Store;
-use serde_json::{json, Map, Value};
+use cranix_store::build::BuildOptions;
+use serde_json::{Map, Value, json};
 
 pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 pub const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cranix_core::signing::SecretKey;
 use cranix_core::StorePath;
+use cranix_core::signing::SecretKey;
 use cranix_store::binary_cache::BinaryCache;
 use cranix_store::http::HttpClient;
 use cranix_store::realisation::{DrvOutput, Realisation};
@@ -93,12 +93,16 @@ fn round_trip(root: &Path, url: &str) -> (StorePath, StorePath, Vec<String>) {
     for p in [&a, &b] {
         nar_urls.push(upload(&cache, &src, p, &key).unwrap());
     }
-    assert!(cache
-        .file_exists(&format!("{}.narinfo", b.hash_part()))
-        .unwrap());
-    assert!(!cache
-        .file_exists("00000000000000000000000000000000.narinfo")
-        .unwrap());
+    assert!(
+        cache
+            .file_exists(&format!("{}.narinfo", b.hash_part()))
+            .unwrap()
+    );
+    assert!(
+        !cache
+            .file_exists("00000000000000000000000000000000.narinfo")
+            .unwrap()
+    );
     let info = String::from_utf8(cache.get_file("nix-cache-info").unwrap().unwrap()).unwrap();
     assert!(info.contains("StoreDir: /nix/store"), "{info}");
 
@@ -119,10 +123,11 @@ fn round_trip(root: &Path, url: &str) -> (StorePath, StorePath, Vec<String>) {
         true,
         4,
     ));
-    assert!(dst
-        .substitute_paths(std::slice::from_ref(&b))
-        .unwrap()
-        .is_empty());
+    assert!(
+        dst.substitute_paths(std::slice::from_ref(&b))
+            .unwrap()
+            .is_empty()
+    );
     assert!(dst.is_valid(&a) && dst.verify(&b).unwrap());
     assert_eq!(std::fs::read(dst.real_path(&a)).unwrap(), b"leaf");
     (a, b, nar_urls)
@@ -174,10 +179,12 @@ fn gitlab_round_trip_with_tokens() {
         "{base}&token-file={}",
         root.join("read").display()
     ));
-    assert!(read_only
-        .get_file(&format!("{}.narinfo", a.hash_part()))
-        .unwrap()
-        .is_some());
+    assert!(
+        read_only
+            .get_file(&format!("{}.narinfo", a.hash_part()))
+            .unwrap()
+            .is_some()
+    );
     let err = read_only
         .put_file("log/x", &root.join("read"), "text/plain")
         .unwrap_err();
@@ -284,9 +291,9 @@ fn file_names_are_checked_before_sending() {
 
 #[test]
 fn oci_manifests_get_cosign_signatures() {
-    use cranix_core::hash::{base64_decode, Hash};
+    use cranix_core::hash::{Hash, base64_decode};
     use cranix_store::registry::{
-        cosign_payload, cosign_tag, COSIGN_ANNOTATION, COSIGN_SIGNATURE_TYPE,
+        COSIGN_ANNOTATION, COSIGN_SIGNATURE_TYPE, cosign_payload, cosign_tag,
     };
 
     let root = scratch("cosign");

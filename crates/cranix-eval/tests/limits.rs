@@ -31,15 +31,16 @@ fn step_limit_stops_evaluation() {
         .and_then(|v| ev.deep_force(&v))
         .err()
         .expect("the limit is reached");
-    assert!(ev
-        .render_error(
+    assert!(
+        ev.render_error(
             &e,
             &cranix_eval::RenderOptions {
                 show_trace: false,
                 color: false
             }
         )
-        .contains("evaluation limit reached"));
+        .contains("evaluation limit reached")
+    );
     ev.limit(u64::MAX, None);
     assert!(ev.eval_string("1 + 1", "/").is_ok());
 }
@@ -48,10 +49,11 @@ fn step_limit_stops_evaluation() {
 fn stop_hook_stops_evaluation() {
     let ev = eval("hook");
     ev.limit(u64::MAX - 1, Some(|| true));
-    assert!(ev
-        .eval_string(LONG, "/")
-        .and_then(|v| ev.deep_force(&v))
-        .is_err());
+    assert!(
+        ev.eval_string(LONG, "/")
+            .and_then(|v| ev.deep_force(&v))
+            .is_err()
+    );
     ev.limit(u64::MAX, None);
     let v = ev
         .eval_string(LONG, "/")

@@ -90,10 +90,10 @@ pub fn parse(spec: &str, local_system: &str) -> Result<Vec<Machine>, String> {
             .unwrap_or_else(|| vec![local_system.to_string()]);
         let num = |i: usize, what: &str| -> Result<Option<String>, String> {
             let v = field(t.get(i));
-            if let Some(s) = &v {
-                if s.parse::<f64>().is_err() {
-                    return Err(format!("invalid {what} '{s}' for builder '{}'", t[0]));
-                }
+            if let Some(s) = &v
+                && s.parse::<f64>().is_err()
+            {
+                return Err(format!("invalid {what} '{s}' for builder '{}'", t[0]));
             }
             Ok(v)
         };
@@ -164,11 +164,13 @@ mod tests {
         let u = m[0].store_uri().unwrap();
         assert_eq!(u.params["ssh-key"], "/etc/nix/key");
         assert!(m[1].store_uri().is_ok());
-        assert!(Machine {
-            uri: "s3://bucket".into(),
-            ..m[1].clone()
-        }
-        .store_uri()
-        .is_err());
+        assert!(
+            Machine {
+                uri: "s3://bucket".into(),
+                ..m[1].clone()
+            }
+            .store_uri()
+            .is_err()
+        );
     }
 }

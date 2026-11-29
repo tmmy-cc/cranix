@@ -11,8 +11,8 @@
 
 use std::path::PathBuf;
 
-use cranix_eval::flake::LockedFlake;
 use cranix_eval::Eval;
+use cranix_eval::flake::LockedFlake;
 
 const FORMAT: &str = "eval-cache-v1";
 

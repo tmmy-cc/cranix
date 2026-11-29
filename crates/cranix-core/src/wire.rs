@@ -249,7 +249,7 @@ pub fn copy_nar(r: &mut (impl Read + ?Sized), w: &mut (impl Write + ?Sized)) -> 
                             return Err(bad(format!(
                                 "unexpected '{}' in NAR file",
                                 String::from_utf8_lossy(t)
-                            )))
+                            )));
                         }
                     }
                 },
@@ -273,7 +273,7 @@ pub fn copy_nar(r: &mut (impl Read + ?Sized), w: &mut (impl Write + ?Sized)) -> 
                             return Err(bad(format!(
                                 "unexpected '{}' in NAR directory",
                                 String::from_utf8_lossy(t)
-                            )))
+                            )));
                         }
                     }
                 },

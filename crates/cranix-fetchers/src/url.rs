@@ -108,12 +108,13 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl> {
     let authority = m.get(3).map(|a| a.as_str().to_string());
     let mut path = m.get(4).or(m.get(5)).map_or("", |p| p.as_str()).to_string();
     let transport_is_file = split_scheme(&scheme).1 == "file";
-    if let Some(a) = &authority {
-        if !a.is_empty() && transport_is_file {
-            return Err(format!(
-                "file:// URL '{url}' has unexpected authority '{a}'"
-            ));
-        }
+    if let Some(a) = &authority
+        && !a.is_empty()
+        && transport_is_file
+    {
+        return Err(format!(
+            "file:// URL '{url}' has unexpected authority '{a}'"
+        ));
     }
     if transport_is_file && path.is_empty() {
         path = "/".into();
@@ -223,10 +224,10 @@ impl ParsedUrl {
 pub fn fix_git_url(url: &str) -> String {
     static SCP: OnceLock<Regex> = OnceLock::new();
     let scp = SCP.get_or_init(|| Regex::new("^([^/]*)@(.*):(.*)$").expect("valid regex"));
-    if !url.starts_with('/') {
-        if let Some(c) = scp.captures(url) {
-            return format!("ssh://{}@{}/{}", &c[1], &c[2], &c[3]);
-        }
+    if !url.starts_with('/')
+        && let Some(c) = scp.captures(url)
+    {
+        return format!("ssh://{}@{}/{}", &c[1], &c[2], &c[3]);
     }
     if url.starts_with("file:") {
         return url.to_string();

@@ -291,10 +291,17 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             age / 86400
         );
     }
-    if let Some(max) = max_age {
-        if age > max {
-            exit(3, &format!("the vulnerability database '{}' is {} hours old, more than --max-db-age allows; run 'cranix vuln-db update'", db_dir.display(), age / 3600));
-        }
+    if let Some(max) = max_age
+        && age > max
+    {
+        exit(
+            3,
+            &format!(
+                "the vulnerability database '{}' is {} hours old, more than --max-db-age allows; run 'cranix vuln-db update'",
+                db_dir.display(),
+                age / 3600
+            ),
+        );
     }
     let (findings, suppressed) = vuln::apply_vex(vuln::scan(&db, &targets), &statements);
     if let Some(f) = &report_file {

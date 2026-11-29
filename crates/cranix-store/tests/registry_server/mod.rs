@@ -15,7 +15,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use cranix_core::hash::{base64_decode, Hash};
+use cranix_core::hash::{Hash, base64_decode};
 
 #[derive(Default)]
 pub struct State {

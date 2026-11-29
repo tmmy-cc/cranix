@@ -13,13 +13,13 @@ use crate::Result;
 /// Removes a tree, making directories writable first.
 pub fn remove_tree(p: &Path) {
     fn make_writable(p: &Path) {
-        if let Ok(md) = fs::symlink_metadata(p) {
-            if md.is_dir() {
-                let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
-                if let Ok(rd) = fs::read_dir(p) {
-                    for e in rd.flatten() {
-                        make_writable(&e.path());
-                    }
+        if let Ok(md) = fs::symlink_metadata(p)
+            && md.is_dir()
+        {
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+            if let Ok(rd) = fs::read_dir(p) {
+                for e in rd.flatten() {
+                    make_writable(&e.path());
                 }
             }
         }
@@ -67,12 +67,11 @@ pub fn nar_hash(store: &Store, p: &StorePath) -> Result<Hash> {
         return Ok(info.nar_hash);
     }
     let key: crate::Attrs = [("path".to_string(), crate::Attr::Str(store.dir.print(p)))].into();
-    if let Some((v, _)) = crate::cache::lookup(store, "hostNarHash", &key) {
-        if let Ok(Some(h)) = crate::attrs::get_str(&v, "narHash") {
-            if let Ok(h) = Hash::parse(&h, None) {
-                return Ok(h);
-            }
-        }
+    if let Some((v, _)) = crate::cache::lookup(store, "hostNarHash", &key)
+        && let Ok(Some(h)) = crate::attrs::get_str(&v, "narHash")
+        && let Ok(h) = Hash::parse(&h, None)
+    {
+        return Ok(h);
     }
     let real =
         host_path(store, p).ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
@@ -127,11 +126,11 @@ pub fn max_mtime(p: &Path) -> u64 {
         return 0;
     };
     let mut t = md.mtime().max(0) as u64;
-    if md.is_dir() {
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                t = t.max(max_mtime(&e.path()));
-            }
+    if md.is_dir()
+        && let Ok(rd) = fs::read_dir(p)
+    {
+        for e in rd.flatten() {
+            t = t.max(max_mtime(&e.path()));
         }
     }
     t

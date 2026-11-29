@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::{purl_escape, purl_escape_path, Component, Result, Sbom, Source};
+use crate::{Component, Result, Sbom, Source, purl_escape, purl_escape_path};
 
 /// Reads a lock file, telling the kind by its name.
 pub fn from_file(path: &Path) -> Result<Sbom> {

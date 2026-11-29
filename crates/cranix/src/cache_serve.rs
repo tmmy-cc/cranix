@@ -9,10 +9,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
+use cranix_core::StoreDir;
 use cranix_core::narinfo::NarInfo;
 use cranix_core::signing::{PathToSign, SignerRef};
-use cranix_core::StoreDir;
-use cranix_store::binary_cache::{read_signers, BinaryCache};
+use cranix_store::binary_cache::{BinaryCache, read_signers};
 use cranix_store::registry::validate_rel;
 use cranix_store::settings::Settings;
 use cranix_store::substitute::open_cache;
@@ -42,7 +42,7 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
             "--listen" => listen = it.next().ok_or("--listen requires an argument")?.clone(),
             "--sign" => sign = true,
             f if f.starts_with('-') => {
-                return Err(format!("cache serve: unknown flag '{f}'\n{USAGE}"))
+                return Err(format!("cache serve: unknown flag '{f}'\n{USAGE}"));
             }
             u if url.is_none() => url = Some(u.to_string()),
             _ => return Err(USAGE.into()),

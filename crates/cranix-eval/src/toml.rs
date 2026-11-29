@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::error::{err, R};
+use crate::error::{R, err};
 use crate::value::{Attrs, Sym, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -611,7 +611,7 @@ fn parse_number(tok: &str) -> Result<Value, ()> {
                 f64::NEG_INFINITY
             } else {
                 f64::INFINITY
-            }))
+            }));
         }
         "nan" => return Ok(Value::Float(f64::NAN)),
         _ => {}
@@ -718,7 +718,7 @@ fn insert_dotted(t: &mut Table, key: &[String], v: Node) -> R<()> {
             _ => {
                 return err(format!(
                     "key '{k}' is already defined and cannot be extended with dotted keys"
-                ))
+                ));
             }
         };
     }
@@ -731,7 +731,7 @@ fn insert_dotted(t: &mut Table, key: &[String], v: Node) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_toml, MAX_TOML_DEPTH};
+    use super::{MAX_TOML_DEPTH, from_toml};
 
     #[test]
     fn deeply_nested_toml_is_bounded() {

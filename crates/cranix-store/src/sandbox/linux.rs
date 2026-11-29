@@ -12,7 +12,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,7 +21,7 @@ use cranix_core::StorePath;
 
 use super::Spec;
 use crate::build::BuildOptions;
-use crate::{fsutil, Result, Store};
+use crate::{Result, Store, fsutil};
 
 /// User and group of the builder inside the sandbox.
 const SANDBOX_UID: u32 = 1000;
@@ -120,7 +120,7 @@ fn make_target(source: &Path, target: &Path, optional: bool) -> Result<bool> {
             return Err(format!(
                 "getting attributes of path '{}': {e}",
                 source.display()
-            ))
+            ));
         }
     };
     if let Some(dir) = target.parent() {
@@ -164,7 +164,9 @@ impl Chroot {
                 .strip_prefix(&build_dir)
                 .is_some_and(|r| r.starts_with('/'))
         {
-            return Err(format!("'sandbox-build-dir' ({build_dir}) must not contain the store directory '{store_dir}'"));
+            return Err(format!(
+                "'sandbox-build-dir' ({build_dir}) must not contain the store directory '{store_dir}'"
+            ));
         }
         fsutil::remove_all(&root)?;
         fs::create_dir(&root).map_err(io_err("creating", &root))?;
@@ -398,11 +400,7 @@ fn fail(msg: &[u8], arg: Option<&CString>) -> io::Error {
 }
 
 fn check(r: libc::c_int, msg: &[u8], arg: Option<&CString>) -> io::Result<()> {
-    if r == -1 {
-        Err(fail(msg, arg))
-    } else {
-        Ok(())
-    }
+    if r == -1 { Err(fail(msg, arg)) } else { Ok(()) }
 }
 
 /// Writes `data` to the NUL-terminated `path`, leaving `errno` set on

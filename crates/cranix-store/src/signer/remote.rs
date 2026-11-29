@@ -26,10 +26,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use cranix_core::signing::{PathToSign, PublicKey, Signer, SignerRef};
-use cranix_core::wire::{bad, ReadExt, WriteExt};
+use cranix_core::wire::{ReadExt, WriteExt, bad};
 
-use crate::settings::Settings;
 use crate::Result;
+use crate::settings::Settings;
 
 pub const SIGNER_MAGIC_1: u64 = 0x6372_6e78_7369_676e;
 pub const SIGNER_MAGIC_2: u64 = 0x6372_6e78_7369_6772;

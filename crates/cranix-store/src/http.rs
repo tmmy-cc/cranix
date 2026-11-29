@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-use crate::binary_cache::redact_url;
 use crate::Result;
+use crate::binary_cache::redact_url;
 
 #[derive(Clone, Debug)]
 pub struct HttpClient {

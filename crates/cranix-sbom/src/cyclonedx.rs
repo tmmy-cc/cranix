@@ -1,10 +1,10 @@
 //! CycloneDX 1.6 JSON. The document has no timestamp, and its serial
 //! number is a UUID made from the rest of its content.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::binaries::Embedded;
-use crate::{content_uuid, Component, License, Sbom};
+use crate::{Component, License, Sbom, content_uuid};
 
 fn prop(name: &str, value: &str) -> Value {
     json!({ "name": name, "value": value })
@@ -84,10 +84,10 @@ fn component(c: &Component, kind: &str) -> Value {
         let mut r = Map::new();
         r.insert("type".into(), "distribution".into());
         r.insert("url".into(), url.clone().into());
-        if let Some((alg, hex)) = &s.hash {
-            if matches!(alg.as_str(), "SHA-256" | "SHA-512" | "SHA-1" | "MD5") {
-                r.insert("hashes".into(), json!([{ "alg": alg, "content": hex }]));
-            }
+        if let Some((alg, hex)) = &s.hash
+            && matches!(alg.as_str(), "SHA-256" | "SHA-512" | "SHA-1" | "MD5")
+        {
+            r.insert("hashes".into(), json!([{ "alg": alg, "content": hex }]));
         }
         refs.push(Value::Object(r));
     }

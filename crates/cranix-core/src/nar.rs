@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 const MAGIC: &str = "nix-archive-1";
@@ -76,10 +76,10 @@ impl<W: Write> Writer<W> {
             entries.sort_by_key(|a| a.file_name());
             for e in entries {
                 let child = e.path();
-                if let Some(f) = filter.as_mut() {
-                    if !f(&child, &fs::symlink_metadata(&child)?)? {
-                        continue;
-                    }
+                if let Some(f) = filter.as_mut()
+                    && !f(&child, &fs::symlink_metadata(&child)?)?
+                {
+                    continue;
                 }
                 self.s("entry")?;
                 self.s("(")?;

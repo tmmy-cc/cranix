@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use cranix_core::StorePath;
 use cranix_eval::Eval;
-use serde_json::{json, Value as J};
+use serde_json::{Value as J, json};
 
 use crate::flake_cmd::{self, FlakeFlags};
 use crate::profiles::{self, DrvName};
-use crate::{cwd, render_error, Cli};
+use crate::{Cli, cwd, render_error};
 
 const USAGE: &str = "\
 usage: cranix profile COMMAND [--profile PATH] ...
@@ -160,7 +160,7 @@ impl Manifest {
                     return Err(format!(
                         "profile manifest '{}' has unsupported version {version}",
                         json_path.display()
-                    ))
+                    ));
                 }
             }
         } else if profile.join("manifest.nix").exists() {
@@ -300,7 +300,7 @@ fn eval_file(
                 None => {
                     return cranix_eval::eval::err(format!(
                         "attribute '{k}' in selection path '{attr}' not found"
-                    ))
+                    ));
                 }
             };
         }

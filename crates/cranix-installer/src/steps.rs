@@ -3,12 +3,12 @@
 //! profile pointed at), and the receipt keeps both, so `uninstall` undoes
 //! exactly what was done, in reverse order.
 
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::system::{db_add, db_remove, Platform, System};
+use crate::system::{Platform, System, db_add, db_remove};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -260,14 +260,14 @@ impl Step {
                     .into_owned();
                 let previous = std::fs::read_link(&p).ok();
                 let n = next_generation(&p)?;
-                let gen = format!("{base}-{n}-link");
-                symlink(target, p.with_file_name(&gen))
+                let r#gen = format!("{base}-{n}-link");
+                symlink(target, p.with_file_name(&r#gen))
                     .map_err(|e| format!("linking {gen}: {e}"))?;
                 let tmp = p.with_file_name(format!(".{base}.cranix-installer"));
                 let _ = std::fs::remove_file(&tmp);
-                symlink(&gen, &tmp).map_err(|e| e.to_string())?;
+                symlink(&r#gen, &tmp).map_err(|e| e.to_string())?;
                 std::fs::rename(&tmp, &p).map_err(|e| format!("switching {}: {e}", p.display()))?;
-                done.insert("generation".into(), gen.into());
+                done.insert("generation".into(), r#gen.into());
                 if let Some(prev) = previous {
                     done.insert(
                         "previous".into(),

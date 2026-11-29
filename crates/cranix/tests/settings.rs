@@ -218,7 +218,11 @@ fn secrets_in_substituter_urls_stay_hidden() {
     let drv = format!(
         "derivation {{ name = \"x\"; system = \"{}-{}\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo x > $out\" ]; }}",
         std::env::consts::ARCH,
-        if cfg!(target_os = "macos") { "darwin" } else { "linux" }
+        if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        }
     );
     let (out, err) = e.run(
         &env,

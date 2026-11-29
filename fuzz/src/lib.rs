@@ -20,7 +20,8 @@ pub fn init() -> &'static Path {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         let root = root.canonicalize().unwrap();
-        let set = |k: &str, v: &Path| std::env::set_var(k, v);
+        // SAFETY: this runs once, before the fuzz target starts any thread.
+        let set = |k: &str, v: &Path| unsafe { std::env::set_var(k, v) };
         set("HOME", &root.join("home"));
         set("XDG_CONFIG_HOME", &root.join("config"));
         set("XDG_CACHE_HOME", &root.join("cache"));
@@ -30,11 +31,27 @@ pub fn init() -> &'static Path {
         set("NIX_CONF_DIR", &root.join("conf"));
         set("NIX_USER_CONF_FILES", &root.join("conf/none"));
         set("PATH", &root.join("bin"));
-        for k in ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            std::env::set_var(k, "http://127.0.0.1:9");
+        for k in [
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+        ] {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(k, "http://127.0.0.1:9") };
         }
-        for k in ["NIX_REMOTE", "NIX_PATH", "NIX_STORE_DIR", "NIX_DAEMON_SOCKET_PATH", "no_proxy", "NO_PROXY"] {
-            std::env::remove_var(k);
+        for k in [
+            "NIX_REMOTE",
+            "NIX_PATH",
+            "NIX_STORE_DIR",
+            "NIX_DAEMON_SOCKET_PATH",
+            "no_proxy",
+            "NO_PROXY",
+        ] {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(k) };
         }
         root
     })
@@ -76,8 +93,8 @@ type Job = Box<dyn FnOnce() + Send>;
 /// main work, and waits for it. Panics there abort the process, so
 /// libFuzzer sees them as crashes.
 pub fn on_big_stack(f: impl FnOnce() + Send + 'static) {
-    use std::sync::mpsc;
     use std::sync::Mutex;
+    use std::sync::mpsc;
     static WORKER: OnceLock<Mutex<(mpsc::Sender<Job>, mpsc::Receiver<()>)>> = OnceLock::new();
     let w = WORKER.get_or_init(|| {
         let (jobs, rx) = mpsc::channel::<Job>();

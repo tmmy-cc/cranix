@@ -7,14 +7,14 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo, HashSink};
-use cranix_core::{nar, FileIngestion, OutputKind, StorePath};
+use cranix_core::{FileIngestion, OutputKind, StorePath, nar};
 use cranix_eval::value::{Attrs, Sym};
-use cranix_eval::{print, Eval, Options, RenderOptions, Value};
-use cranix_store::binary_cache::{read_signers, redact_url, BinaryCache};
-use cranix_store::build::{default_root, BuildOptions};
-use cranix_store::settings::{Kind, Settings};
-use cranix_store::substitute::{open_cache, Substituters};
+use cranix_eval::{Eval, Options, RenderOptions, Value, print};
 use cranix_store::Store;
+use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
+use cranix_store::build::{BuildOptions, default_root};
+use cranix_store::settings::{Kind, Settings};
+use cranix_store::substitute::{Substituters, open_cache};
 
 mod cache_serve;
 mod completion;
@@ -297,10 +297,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
 /// `--NAME VALUE` for the others and `--extra-NAME VALUE` for lists.
 fn setting_flag(flag: &str) -> Option<(String, Option<()>)> {
     let n = flag.strip_prefix("--")?;
-    if let Some(base) = n.strip_prefix("extra-") {
-        if Settings::kind(base) == Some(Kind::List) {
-            return Some((n.to_string(), Some(())));
-        }
+    if let Some(base) = n.strip_prefix("extra-")
+        && Settings::kind(base) == Some(Kind::List)
+    {
+        return Some((n.to_string(), Some(())));
     }
     match Settings::kind(n) {
         Some(Kind::Bool) => return Some((n.to_string(), None)),
@@ -591,7 +591,7 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
                     None => {
                         return cranix_eval::eval::err(format!(
                             "list index {i} in selection path '{path}' is out of bounds"
-                        ))
+                        ));
                     }
                 },
                 (v, _) => match ev.force_attrs(&v)?.get(&Sym::new(k)) {
@@ -599,7 +599,7 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
                     None => {
                         return cranix_eval::eval::err(format!(
                             "attribute '{k}' in selection path '{path}' not found"
-                        ))
+                        ));
                     }
                 },
             };
@@ -696,10 +696,10 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
         Value::Attrs(a) => {
             for (_, x) in a.iter() {
                 let x = ev.force(x)?;
-                if let Value::Attrs(b) = &x {
-                    if ev.is_derivation(b)? {
-                        collect_drvs(ev, &x, out)?;
-                    }
+                if let Value::Attrs(b) = &x
+                    && ev.is_derivation(b)?
+                {
+                    collect_drvs(ev, &x, out)?;
                 }
             }
         }
@@ -712,7 +712,7 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
             return cranix_eval::eval::err(format!(
                 "expected a derivation but found {}",
                 v.describe()
-            ))
+            ));
         }
     }
     Ok(())
@@ -810,12 +810,13 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if !build && t.flags.contains("--parse") {
         return cmd_parse(cli, &t);
     }
-    if build && t.expr.is_none() && t.attr.is_none() {
-        if let Some(f) = &t.file {
-            if build_store_path(cli, &t, f)? {
-                return Ok(());
-            }
-        }
+    if build
+        && t.expr.is_none()
+        && t.attr.is_none()
+        && let Some(f) = &t.file
+        && build_store_path(cli, &t, f)?
+    {
+        return Ok(());
     }
     let installable = t
         .file
@@ -1212,10 +1213,10 @@ fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri
 }
 
 fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
-    if args.first().map(String::as_str) == Some("path-info") {
-        if let Some(u) = store_url(cli) {
-            return cmd_cache_path_info(cli, &u, &args[1..]);
-        }
+    if args.first().map(String::as_str) == Some("path-info")
+        && let Some(u) = store_url(cli)
+    {
+        return cmd_cache_path_info(cli, &u, &args[1..]);
     }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
@@ -1263,7 +1264,7 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             return cmd_dump_db(
                 &store,
                 args[1..].iter().map(parse).collect::<Result<_, _>>()?,
-            )
+            );
         }
         Some("sign") => {
             let mut keys = Vec::new();

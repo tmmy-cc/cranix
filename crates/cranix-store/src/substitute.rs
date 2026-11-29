@@ -14,14 +14,14 @@ use cranix_core::signing::SecretKey;
 use cranix_core::signing::{PublicKey, SignerRef};
 use cranix_core::{Derivation, NarInfo, StorePath};
 
-use crate::activity::{act, Act};
+use crate::activity::{Act, act};
 use crate::binary_cache::BinaryCache;
-use crate::build::{log_message, BuildLogger};
+use crate::build::{BuildLogger, log_message};
 use crate::http::HttpClient;
 use crate::narinfo_cache::{self, NarinfoCache};
 use crate::realisation::DrvOutput;
 use crate::settings::Settings;
-use crate::{canonicalise, fsutil, PathInfo, Result, Store};
+use crate::{PathInfo, Result, Store, canonicalise, fsutil};
 
 /// The caches a store substitutes from, and how much it trusts them.
 #[derive(Debug, Default)]
@@ -156,15 +156,17 @@ fn parallel<T: Sync>(items: &[T], jobs: usize, f: impl Fn(&T) + Sync) {
     let next = Mutex::new(0usize);
     std::thread::scope(|s| {
         for _ in 0..jobs.max(1).min(items.len()) {
-            s.spawn(|| loop {
-                let i = {
-                    let mut n = next.lock().unwrap();
-                    *n += 1;
-                    *n - 1
-                };
-                match items.get(i) {
-                    Some(x) => f(x),
-                    None => return,
+            s.spawn(|| {
+                loop {
+                    let i = {
+                        let mut n = next.lock().unwrap();
+                        *n += 1;
+                        *n - 1
+                    };
+                    match items.get(i) {
+                        Some(x) => f(x),
+                        None => return,
+                    }
                 }
             });
         }
@@ -231,13 +233,23 @@ impl Store {
             let c = &self.subst.caches[i];
             match c.query_narinfo(&self.dir, p.hash_part()) {
                 Ok(Some(ni)) if ni.path != *p => {
-                    eprintln!("warning: substituter '{}' returned the narinfo of '{}' for '{p}'", c.shown(), ni.path)
+                    eprintln!(
+                        "warning: substituter '{}' returned the narinfo of '{}' for '{p}'",
+                        c.shown(),
+                        ni.path
+                    )
                 }
-                Ok(Some(ni)) if self.subst.require_sigs && !c.is_trusted() && !ni.is_trusted(&self.dir, &self.subst.keys) => eprintln!(
-                    "warning: ignoring substitute for '{}' from '{}', as it's not signed by any of the keys in 'trusted-public-keys'",
-                    self.dir.print(p),
-                    c.shown()
-                ),
+                Ok(Some(ni))
+                    if self.subst.require_sigs
+                        && !c.is_trusted()
+                        && !ni.is_trusted(&self.dir, &self.subst.keys) =>
+                {
+                    eprintln!(
+                        "warning: ignoring substitute for '{}' from '{}', as it's not signed by any of the keys in 'trusted-public-keys'",
+                        self.dir.print(p),
+                        c.shown()
+                    )
+                }
                 Ok(Some(ni)) => {
                     found = Some((i, ni));
                     break;
@@ -360,11 +372,27 @@ impl Store {
             for &i in self.cache_order() {
                 let c = &self.subst.caches[i];
                 match c.query_realisation(&id) {
-                    Ok(Some(r)) if r.id != id => log_message(logger, &format!("warning: substituter '{}' returned realisation '{}' for '{id}'", c.shown(), r.id)),
-                    Ok(Some(r)) if self.subst.require_sigs && !c.is_trusted() && !r.is_signed_by(&self.subst.keys) => log_message(
+                    Ok(Some(r)) if r.id != id => log_message(
                         logger,
-                        &format!("warning: ignoring realisation '{id}' from '{}', as it's not signed by any of the keys in 'trusted-public-keys'", c.shown()),
+                        &format!(
+                            "warning: substituter '{}' returned realisation '{}' for '{id}'",
+                            c.shown(),
+                            r.id
+                        ),
                     ),
+                    Ok(Some(r))
+                        if self.subst.require_sigs
+                            && !c.is_trusted()
+                            && !r.is_signed_by(&self.subst.keys) =>
+                    {
+                        log_message(
+                            logger,
+                            &format!(
+                                "warning: ignoring realisation '{id}' from '{}', as it's not signed by any of the keys in 'trusted-public-keys'",
+                                c.shown()
+                            ),
+                        )
+                    }
                     Ok(Some(r)) => {
                         found = Some(r);
                         break;
@@ -718,10 +746,11 @@ mod tests {
             4,
         ));
         assert!(dst.substitutable(std::slice::from_ref(&b)));
-        assert!(dst
-            .substitute_paths(std::slice::from_ref(&b))
-            .unwrap()
-            .is_empty());
+        assert!(
+            dst.substitute_paths(std::slice::from_ref(&b))
+                .unwrap()
+                .is_empty()
+        );
         assert!(dst.is_valid(&a) && dst.is_valid(&b));
         assert!(dst.verify(&b).unwrap());
         assert_eq!(dst.query_sigs(&b).unwrap().len(), 1);

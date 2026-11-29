@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, Hasher};
-use cranix_core::{nar, FileIngestion, StorePath};
+use cranix_core::{FileIngestion, StorePath, nar};
 
-use crate::{canonicalise, fsutil, PathInfo, Result, Store};
+use crate::{PathInfo, Result, Store, canonicalise, fsutil};
 
 /// Keys (paths being imported or built) held by some thread of this
 /// process; a second holder of the same key waits for the first one.

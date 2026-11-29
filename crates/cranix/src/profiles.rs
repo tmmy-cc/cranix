@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cranix_core::derivation::{Derivation, Output};
 use cranix_core::StorePath;
+use cranix_core::derivation::{Derivation, Output};
 use cranix_eval::Eval;
-use cranix_store::settings::Settings;
 use cranix_store::Store;
+use cranix_store::settings::Settings;
 
-use crate::{build_options, remote, Cli};
+use crate::{Cli, build_options, remote};
 
 /// One `profile-N-link`.
 #[derive(Clone, Debug)]

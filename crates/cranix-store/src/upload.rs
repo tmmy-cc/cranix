@@ -9,12 +9,12 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
-use cranix_core::signing::SignerRef;
 use cranix_core::StorePath;
+use cranix_core::signing::SignerRef;
 
-use crate::activity::{act, Act};
-use crate::binary_cache::{read_signers, BinaryCache};
-use crate::build::{log_message, BuildLogger};
+use crate::activity::{Act, act};
+use crate::binary_cache::{BinaryCache, read_signers};
+use crate::build::{BuildLogger, log_message};
 use crate::select::{Filter, Selector};
 use crate::settings::Settings;
 use crate::{Result, Store};
@@ -203,18 +203,18 @@ impl<'a> Uploads<'a> {
             if st.status.contains_key(&p) {
                 continue;
             }
-            if refs.is_none() {
-                if let Some(why) = self.selector.reason(&p)? {
-                    if why != crate::select::Reason::Missing || p == *root {
-                        log_message(
-                            self.logger.as_ref(),
-                            &format!("leaving out '{}': {why}", self.store.dir.print(&p)),
-                        );
-                    }
-                    st.status.insert(p, Status::Skipped);
-                    st.skipped += 1;
-                    continue;
+            if refs.is_none()
+                && let Some(why) = self.selector.reason(&p)?
+            {
+                if why != crate::select::Reason::Missing || p == *root {
+                    log_message(
+                        self.logger.as_ref(),
+                        &format!("leaving out '{}': {why}", self.store.dir.print(&p)),
+                    );
                 }
+                st.status.insert(p, Status::Skipped);
+                st.skipped += 1;
+                continue;
             }
             let Some(refs) = refs else {
                 let info = self

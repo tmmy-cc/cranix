@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 
-use crate::hash::{base64_decode, base64_encode, Hash, HashAlgo};
+use crate::hash::{Hash, HashAlgo, base64_decode, base64_encode};
 use crate::{StoreDir, StorePath};
 
 /// The text that signatures sign:

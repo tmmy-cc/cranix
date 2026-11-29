@@ -18,13 +18,23 @@ fuzz_target!(|data: &[u8]| {
     }
     let (ops, replies) = data.split_at(4);
     let sd = StoreDir::default();
-    let Ok(mut c) = Connection::from_streams(Box::new(Cursor::new(replies.to_vec())), Box::new(std::io::sink()), sd) else {
+    let Ok(mut c) = Connection::from_streams(
+        Box::new(Cursor::new(replies.to_vec())),
+        Box::new(std::io::sink()),
+        sd,
+    ) else {
         return;
     };
     c.log.sink = Some(Arc::new(|_| {}));
     let p = StorePath::from_base_name("00000000000000000000000000000000-fuzz").unwrap();
     let drv = StorePath::from_base_name("00000000000000000000000000000000-fuzz.drv").unwrap();
-    let targets = [DerivedPath::Opaque(p.clone()), DerivedPath::Built { drv: drv.clone(), outputs: None }];
+    let targets = [
+        DerivedPath::Opaque(p.clone()),
+        DerivedPath::Built {
+            drv: drv.clone(),
+            outputs: None,
+        },
+    ];
     for op in ops {
         let ok = match op % 14 {
             0 => c.set_options(&Default::default()).is_ok(),

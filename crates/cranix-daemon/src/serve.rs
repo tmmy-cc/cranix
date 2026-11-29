@@ -9,13 +9,13 @@ use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{nar, Derivation, StoreDir, StorePath};
+use cranix_core::{Derivation, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
 use cranix_store::{PathInfo, Store};
 
-use crate::client::{ssh_command, LogOptions, StoreUri, UriKind};
+use crate::client::{LogOptions, StoreUri, UriKind, ssh_command};
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Realisation};
-use crate::wire::{bad, copy_nar, ReadExt, WriteExt};
+use crate::wire::{ReadExt, WriteExt, bad, copy_nar};
 
 pub type Result<T> = std::result::Result<T, String>;
 

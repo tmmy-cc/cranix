@@ -124,11 +124,7 @@ impl Rd<'_> {
         })
     }
     fn word(&self, o: usize, wide: bool) -> Option<u64> {
-        if wide {
-            self.u64(o)
-        } else {
-            self.u32(o)
-        }
+        if wide { self.u64(o) } else { self.u32(o) }
     }
 }
 

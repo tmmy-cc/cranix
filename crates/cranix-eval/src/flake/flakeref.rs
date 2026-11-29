@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 
 use cranix_core::StorePath;
 use cranix_fetchers::attrs::{self, Attr, Attrs};
-use cranix_fetchers::input::{canon, Input};
-use cranix_fetchers::url::{self, parse_url, percent_decode, ParsedUrl};
+use cranix_fetchers::input::{Input, canon};
+use cranix_fetchers::url::{self, ParsedUrl, parse_url, percent_decode};
 use cranix_store::Store;
 use regex::Regex;
 
@@ -133,10 +133,10 @@ fn parse_path(
 ) -> Result<(FlakeRef, String)> {
     let path_end = u.find(['#', '?']);
     let mut frag_start = path_end;
-    if let Some(pe) = path_end {
-        if u.as_bytes()[pe] == b'?' {
-            frag_start = u.find('#');
-        }
+    if let Some(pe) = path_end
+        && u.as_bytes()[pe] == b'?'
+    {
+        frag_start = u.find('#');
     }
     let mut path = match path_end {
         Some(pe) => u[..pe].to_string(),

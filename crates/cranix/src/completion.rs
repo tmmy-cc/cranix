@@ -18,9 +18,9 @@
 
 use std::path::{Path, PathBuf};
 
-use cranix_eval::flake::{self, flakeref, LockFlags};
-use cranix_eval::value::Sym;
 use cranix_eval::Value;
+use cranix_eval::flake::{self, LockFlags, flakeref};
+use cranix_eval::value::Sym;
 use cranix_store::settings::{Kind as SettingKind, Settings};
 
 /// What an argument of a command or option is.
@@ -59,7 +59,7 @@ pub struct Cmd {
 }
 
 macro_rules! o {
-    ($n:expr, $a:expr $(,)?) => {
+    ($n:expr_2021, $a:expr_2021 $(,)?) => {
         Opt {
             names: $n,
             args: $a,
@@ -68,7 +68,7 @@ macro_rules! o {
 }
 
 macro_rules! c {
-    ($n:expr, $o:expr, $a:expr $(,)?) => {
+    ($n:expr_2021, $o:expr_2021, $a:expr_2021 $(,)?) => {
         Cmd {
             name: $n,
             subs: &[],
@@ -80,7 +80,7 @@ macro_rules! c {
 }
 
 macro_rules! fc {
-    ($n:expr, $o:expr, $a:expr $(,)?) => {
+    ($n:expr_2021, $o:expr_2021, $a:expr_2021 $(,)?) => {
         Cmd {
             name: $n,
             subs: &[],
@@ -92,7 +92,7 @@ macro_rules! fc {
 }
 
 macro_rules! group {
-    ($n:expr, $s:expr $(,)?) => {
+    ($n:expr_2021, $s:expr_2021 $(,)?) => {
         Cmd {
             name: $n,
             subs: $s,
@@ -887,7 +887,7 @@ fn registry_names(cur: &str) -> Vec<String> {
     if cur.is_empty() || cur.contains(['/', ':', '.']) {
         return Vec::new();
     }
-    use cranix_fetchers::registry::{system_registry_path, user_registry_path, Registry};
+    use cranix_fetchers::registry::{Registry, system_registry_path, user_registry_path};
     let mut v: Vec<String> = Vec::new();
     for p in [user_registry_path(), system_registry_path()] {
         for e in Registry::read(&p).entries {

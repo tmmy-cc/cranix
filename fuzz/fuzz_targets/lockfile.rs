@@ -7,7 +7,9 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     cranix_fuzz::init();
-    let Ok(text) = std::str::from_utf8(data) else { return };
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
     if let Ok(l) = LockFile::parse(text, "fuzz.lock") {
         let _ = l.check();
         let _ = l.all_inputs();

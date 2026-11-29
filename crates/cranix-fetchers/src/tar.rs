@@ -362,7 +362,7 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
                     "file '{}' in tarball has unsupported file type {}",
                     String::from_utf8_lossy(&name),
                     t as char
-                )))
+                )));
             }
         }
     }

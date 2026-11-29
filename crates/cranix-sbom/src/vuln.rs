@@ -19,7 +19,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::Result;
 
@@ -65,14 +65,14 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
                     Ordering::Greater
                 } else {
                     Ordering::Less
-                }
+                };
             }
             (None, Some((digit, _))) => {
                 return if *digit {
                     Ordering::Less
                 } else {
                     Ordering::Greater
-                }
+                };
             }
             (None, None) => break,
         }
@@ -258,12 +258,13 @@ pub fn parse_purl(p: &str) -> Option<(String, String, Option<String>)> {
         let mut out = Vec::new();
         let mut i = 0;
         while i < b.len() {
-            if b[i] == b'%' && i + 2 < b.len() {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+            if b[i] == b'%'
+                && i + 2 < b.len()
+                && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
             }
             out.push(b[i]);
             i += 1;
@@ -482,10 +483,10 @@ fn in_osv_range(events: &Value, v: &str) -> bool {
             if compare_versions(v, f) != Ordering::Less {
                 affected = false;
             }
-        } else if let Some(l) = e["last_affected"].as_str() {
-            if compare_versions(v, l) == Ordering::Greater {
-                affected = false;
-            }
+        } else if let Some(l) = e["last_affected"].as_str()
+            && compare_versions(v, l) == Ordering::Greater
+        {
+            affected = false;
         }
     }
     affected
@@ -868,11 +869,11 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
             suppressed += 1;
             continue;
         }
-        if open.len() == f.components.len() || status.is_some() {
-            if let Some((s, j)) = status {
-                f.status = Some(s);
-                f.justification = j;
-            }
+        if (open.len() == f.components.len() || status.is_some())
+            && let Some((s, j)) = status
+        {
+            f.status = Some(s);
+            f.justification = j;
         }
         f.components = open;
         remaining.push(f);
@@ -935,9 +936,11 @@ mod tests {
         assert_eq!(cvss3_score("CVSS:2.0/AV:N"), None);
         assert!(Threshold::parse("high").unwrap().fails(Severity::Critical));
         assert!(!Threshold::parse("high").unwrap().fails(Severity::Medium));
-        assert!(Threshold::parse("critical")
-            .unwrap()
-            .fails(Severity::Unknown));
+        assert!(
+            Threshold::parse("critical")
+                .unwrap()
+                .fails(Severity::Unknown)
+        );
         assert!(Threshold::parse("any").unwrap().fails(Severity::Low));
         assert!(Threshold::parse("nope").is_err());
     }

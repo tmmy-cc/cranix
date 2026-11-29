@@ -7,7 +7,7 @@ use std::rc::Rc;
 use cranix_core::derivation::downstream_placeholder;
 use cranix_core::{Derivation, DrvHash, Hash, HashAlgo, Output, StorePath};
 
-use crate::eval::{err, CoerceOpts, Eval, R};
+use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
 impl Eval {

@@ -5,7 +5,7 @@
 
 use cranix_core::hash::{base64_decode, base64_encode};
 use cranix_core::signing::{PublicKey, SignerRef};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The payload type of an in-toto statement.
 pub const IN_TOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
@@ -122,9 +122,11 @@ mod tests {
         let v = verify(&env, &[k.to_public()]).unwrap();
         assert_eq!(v.payload, b"{\"a\":1}");
         assert_eq!(v.keys, ["test-1"]);
-        assert!(verify(&env, &[other.to_public()])
-            .unwrap_err()
-            .contains("signed by: test-1"));
+        assert!(
+            verify(&env, &[other.to_public()])
+                .unwrap_err()
+                .contains("signed by: test-1")
+        );
 
         let mut bad = env.clone();
         bad["payload"] = json!(base64_encode(b"{\"a\":2}"));

@@ -3,7 +3,7 @@
 //! change nothing outside it.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -166,8 +166,10 @@ fn linux_install_and_uninstall() {
     let (ok, out) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(ok, "{out}");
     assert_eq!(snapshot(&root), before, "uninstall left a trace");
-    assert!(read(&root, "/cranix-installer-commands.log")
-        .contains("systemctl disable --now nix-daemon.socket"));
+    assert!(
+        read(&root, "/cranix-installer-commands.log")
+            .contains("systemctl disable --now nix-daemon.socket")
+    );
 }
 
 #[test]
@@ -321,11 +323,13 @@ fn linux_upgrade_keeps_nix_and_reverts() {
         link(&root, "/etc/systemd/system/nix-daemon.service"),
         "/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.service"
     );
-    assert!(read(
-        &root,
-        "/etc/systemd/system/nix-daemon.service.before-cranix"
-    )
-    .contains("/nix/store/old"));
+    assert!(
+        read(
+            &root,
+            "/etc/systemd/system/nix-daemon.service.before-cranix"
+        )
+        .contains("/nix/store/old")
+    );
     assert!(!root.join("etc/profile.d/cranix.sh").exists());
     let log = read(&root, "/cranix-installer-commands.log");
     assert!(log.contains("systemctl restart nix-daemon.socket"), "{log}");

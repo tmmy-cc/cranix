@@ -203,26 +203,27 @@ fn run() -> Result<(), String> {
                 },
             };
             let existing = plan::existing(&sys);
-            let steps =
-                match (a.cmd.as_str(), &existing) {
-                    (_, Existing::Cranix) => {
-                        return Err(format!(
-                            "cranix is installed already (receipt {}); uninstall it first",
-                            plan::RECEIPT
-                        ))
-                    }
-                    ("install", Existing::Nothing) => plan::install(&sys, &o),
-                    ("install", Existing::Nix(what)) => {
-                        return Err(format!(
+            let steps = match (a.cmd.as_str(), &existing) {
+                (_, Existing::Cranix) => {
+                    return Err(format!(
+                        "cranix is installed already (receipt {}); uninstall it first",
+                        plan::RECEIPT
+                    ));
+                }
+                ("install", Existing::Nothing) => plan::install(&sys, &o),
+                ("install", Existing::Nix(what)) => {
+                    return Err(format!(
                         "found {what} at /nix; switch it to cranix with 'cranix-installer upgrade'"
-                    ))
-                    }
-                    ("upgrade", Existing::Nix(_)) => plan::upgrade(&sys, &o),
-                    _ => return Err(
+                    ));
+                }
+                ("upgrade", Existing::Nix(_)) => plan::upgrade(&sys, &o),
+                _ => {
+                    return Err(
                         "no Nix install found at /nix to upgrade; use 'cranix-installer install'"
                             .into(),
-                    ),
-                };
+                    );
+                }
+            };
             println!(
                 "cranix-installer {} on {} ({}):",
                 a.cmd,

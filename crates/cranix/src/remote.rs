@@ -13,9 +13,9 @@ use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::remote_store::RemoteStore;
 use cranix_daemon::server::{Daemon, DaemonConfig};
-use cranix_store::build::{default_root, BuildOptions};
-use cranix_store::settings::Settings;
 use cranix_store::Store;
+use cranix_store::build::{BuildOptions, default_root};
+use cranix_store::settings::Settings;
 
 /// Installs remote builders from `spec` into `opts`, raising the number of
 /// concurrent builds by the machines' job slots.

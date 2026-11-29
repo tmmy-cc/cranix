@@ -45,5 +45,9 @@ fuzz_target!(|data: &[u8]| {
     } else {
         input.extend_from_slice(data);
     }
-    let _ = d.serve(Box::new(Cursor::new(input)), Box::new(std::io::sink()), false);
+    let _ = d.serve(
+        Box::new(Cursor::new(input)),
+        Box::new(std::io::sink()),
+        false,
+    );
 });

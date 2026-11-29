@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::Spec;
-use crate::build::BuildOptions;
 use crate::Result;
+use crate::build::BuildOptions;
 
 pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -233,7 +233,7 @@ fn generate(
             Err(e) => {
                 return Err(format!(
                     "getting attributes of required path '{target}': {e}"
-                ))
+                ));
             }
         }
     }
@@ -343,9 +343,11 @@ mod tests {
             extra_profile: String::new(),
             local_networking: false,
         };
-        assert!(!generate(&empty, "/s", &[], false)
-            .unwrap()
-            .contains("(allow file-read* file-write* process-exec\n)"));
+        assert!(
+            !generate(&empty, "/s", &[], false)
+                .unwrap()
+                .contains("(allow file-read* file-write* process-exec\n)")
+        );
 
         let fod = Spec {
             chroot: true,
@@ -354,9 +356,11 @@ mod tests {
             extra_profile: String::new(),
             local_networking: false,
         };
-        assert!(generate(&fod, "/s", &[], false)
-            .unwrap()
-            .contains("(allow network* (local ip) (remote ip))"));
+        assert!(
+            generate(&fod, "/s", &[], false)
+                .unwrap()
+                .contains("(allow network* (local ip) (remote ip))")
+        );
 
         let mut bad = std::collections::BTreeMap::new();
         bad.insert(

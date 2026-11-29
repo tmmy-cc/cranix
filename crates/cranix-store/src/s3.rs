@@ -28,9 +28,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
+use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::http::{HttpClient, Response};
-use crate::Result;
 
 /// The SHA-256 of nothing, the payload hash of requests without a body.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -207,10 +207,10 @@ fn profile_from_ini(text: &str, name: &str) -> Option<Credentials> {
             );
             continue;
         }
-        if section.as_deref() == Some(name) {
-            if let Some((k, v)) = line.split_once('=') {
-                found.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-            }
+        if section.as_deref() == Some(name)
+            && let Some((k, v)) = line.split_once('=')
+        {
+            found.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
     Some(Credentials {
@@ -431,7 +431,7 @@ impl S3 {
             s => {
                 return Err(format!(
                     "unknown S3 addressing style '{s}'; use 'auto', 'path' or 'virtual'"
-                ))
+                ));
             }
         };
         let (scheme, base_host) = match endpoint {

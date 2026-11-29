@@ -4,9 +4,9 @@ members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "LGPL-2.1-or-later"
-rust-version = "1.83"
+rust-version = "1.95"
 
 [workspace.dependencies]
 cranix-core = { path = "crates/cranix-core" }
