@@ -207,7 +207,7 @@ pub(crate) fn plan(
     }
     if !available() {
         if opts.sandbox_fallback {
-            warn_unavailable();
+            warn_unavailable(opts.logger.as_ref());
             return Ok(None);
         }
         return Err(format!(
@@ -303,10 +303,14 @@ fn available() -> bool {
     })
 }
 
-fn warn_unavailable() {
+/// Warns once, through the build's logger so that `--log-format` applies.
+fn warn_unavailable(logger: Option<&std::sync::Arc<dyn crate::build::BuildLogger>>) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        eprintln!("warning: sandboxing is not supported on this system; building without a sandbox")
+        crate::build::log_message(
+            logger,
+            "warning: sandboxing is not supported on this system; building without a sandbox",
+        )
     });
 }
 
