@@ -637,12 +637,49 @@ fn cached_installable_drvs(ev: &Eval, cli: &Cli, flags: &flake_cmd::FlakeFlags, 
     Ok(())
 }
 
+/// `build PATH` of a store path, or of a link to one, as Nix treats a
+/// store path installable: it is valid already, so only the out link is
+/// made. Returns whether `f` was one.
+fn build_store_path(cli: &Cli, t: &Target, f: &str) -> Result<bool, String> {
+    let store = open_local_store(cli)?;
+    let mut p = PathBuf::from(f);
+    for _ in 0..40 {
+        if store.dir.is_in_store(&p.to_string_lossy()) {
+            break;
+        }
+        match std::fs::read_link(&p) {
+            Ok(t) => p = if t.is_absolute() { t } else { p.parent().unwrap_or(Path::new("/")).join(t) },
+            Err(_) => return Ok(false),
+        }
+    }
+    let Ok(sp) = store.dir.parse(&p.to_string_lossy()) else { return Ok(false) };
+    if !store.is_valid(&sp) {
+        return Ok(false);
+    }
+    let s = store.dir.print(&sp);
+    if !t.flags.contains("--no-link") {
+        let link = t.opts.iter().find(|(k, _)| k == "-o" || k == "--out-link").map(|(_, v)| v.clone()).unwrap_or("result".into());
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&s, &link).map_err(|e| format!("creating '{link}': {e}"))?;
+        store.add_indirect_root(Path::new(&link))?;
+    }
+    println!("{s}");
+    Ok(true)
+}
+
 fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
     if !build && t.flags.contains("--parse") {
         return cmd_parse(cli, &t);
+    }
+    if build && t.expr.is_none() && t.attr.is_none() {
+        if let Some(f) = &t.file {
+            if build_store_path(cli, &t, f)? {
+                return Ok(());
+            }
+        }
     }
     let installable = t.file.clone().filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
     let ev = match &installable {
