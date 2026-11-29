@@ -51,9 +51,19 @@ that group, as Nix does:
 | seccomp (`filter-syscalls`) | setuid/setgid `chmod` → `EPERM`, `setxattr` family → `ENOTSUP`, `no_new_privs` | the same, for the native ABI and the 32-bit ABI the kernel accepts (i386 on x86_64, ARM on aarch64); x32 system calls fail with `ENOSYS`; added in this review |
 | Host name | `localhost`, domain `(none)` | the same |
 | Builder death | `PR_SET_PDEATHSIG`; the PID namespace dies with its init | the same |
-| cgroups (`use-cgroups`, `uid-range`) | experimental | not supported |
+| cgroups (`use-cgroups` with the `cgroups` feature) | cgroup v2 per build below the daemon's, `nix-build-uid-<uid>` with build users; killed through `cgroup.kill` and removed when the build ends; `cpu.stat` user and system time in the `BuildResult` (protocol 1.37) | the same; without build users the cgroup is `nix-build-pid-<pid>-<n>`, one per concurrent build; killing falls back to signalling `cgroup.procs` until it is empty; without cgroup v2 or write access, builds run as before after one warning |
+| `uid-range` | a range of 65536 uids from `auto-allocate-uids`, and the builder manages its own cgroup | refused: a derivation requiring `uid-range` fails with an error, since `auto-allocate-uids` is not supported |
 
 The seccomp filter also applies to unsandboxed Linux builds, as in Nix.
+
+With `use-cgroups`, the builder moves itself into its cgroup first thing
+after `fork`, through a `cgroup.procs` descriptor the daemon opened, so
+the kernel checks the daemon's credentials and the build user needs no
+access to the hierarchy (Linux 5.16 or later; older kernels check the
+writer and the build fails to start). Processes the builder leaves
+behind, even in a session of their own, die with the cgroup at the end
+of the build and on `timeout` or `max-silent-time`. The NixOS module sets
+`Delegate=yes` on `nix-daemon.service`.
 
 ## macOS sandbox
 
@@ -106,7 +116,7 @@ builder uses come from a trusted client.
       (and their 32-bit ABIs), which Nix covers through libseccomp.
 - [ ] Support `allow-new-privileges`; `no_new_privs` is tied to
       `filter-syscalls`.
-- [ ] Support `auto-allocate-uids` and `uid-range`, and `use-cgroups`.
+- [ ] Support `auto-allocate-uids` and `uid-range`.
 - [ ] Support `trusted-substituters`, which Nix lets untrusted clients
       choose from.
 - [ ] Fail unsandboxed builds when `/homeless-shelter` exists, as Nix does.
