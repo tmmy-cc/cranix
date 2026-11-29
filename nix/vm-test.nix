@@ -52,10 +52,12 @@ pkgs.testers.runNixOSTest {
         system = machine.succeed("readlink -f /run/current-system").strip()
         machine.succeed("nix-collect-garbage")
         machine.succeed(f"test -x {system}/activate")
+        # Deleting old generations keeps the current system too.
+        machine.succeed("nix-collect-garbage -d")
+        machine.succeed(f"test -x {system}/activate")
         machine.succeed("nix --version")
 
     with subtest("unsupported commands say so"):
-        machine.fail("nix-collect-garbage -d")
         machine.succeed("nix-channel --list 2>&1 | grep -q 'not implemented'")
   '';
 }
