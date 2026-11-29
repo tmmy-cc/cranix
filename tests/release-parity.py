@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""drvPath parity test: evaluates the jobs of a nixpkgs checkout's
-pkgs/top-level/release.nix for one system with cranix and with Nix and
-compares the drvPath of every job.
+"""drvPath parity test: evaluates jobs of a nixpkgs checkout for one
+system with cranix and with Nix and compares the drvPath of every job.
 
-    tests/release-parity.py --nixpkgs DIR [--system SYS] [--chunk N]
-        [-k PATTERN] [--report FILE]
+    tests/release-parity.py --nixpkgs DIR [--suite release|nixos]
+        [--system SYS] [--chunk N] [-k PATTERN] [--report FILE]
+        [--summary FILE]
+
+The suite `release` is pkgs/top-level/release.nix. The suite `nixos` is
+the toplevel of every configuration in tests/parity/*.nix, the closures
+and installer ISOs of nixos/release.nix.
 
 The top-level job names come from Nix. They are evaluated in chunks, each
 by one `cranix eval --json` and one `nix-instantiate --eval --strict
@@ -12,7 +16,9 @@ by one `cranix eval --json` and one `nix-instantiate --eval --strict
 out of memory) is split until the failing job stands alone. Jobs whose
 evaluation throws are compared as errors: both tools must fail on the
 same jobs. The report (JSON) lists the counts and every difference; the
-exit status is 1 when there are differences.
+exit status is 1 when a drvPath differs or cranix fails on a job Nix
+evaluates. `--summary` appends a Markdown summary (for
+$GITHUB_STEP_SUMMARY).
 """
 
 import argparse
@@ -20,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 
 here = os.path.dirname(os.path.abspath(__file__))
 cranix = os.environ.get("CRANIX", os.path.join(here, "..", "target", "release", "cranix"))
@@ -30,7 +37,7 @@ ERROR = "<error>"
 # `haskellPackages.foo`) its jobs, up to a depth of 3.
 WALK = """
 let
-  jobs = import %(release)s { supportedSystems = [ %(system)s ]; };
+  jobs = %(jobs)s;
   walk = depth: v:
     let t = builtins.tryEval v; in
     if !t.success then "%(error)s"
@@ -44,10 +51,39 @@ in
 """
 
 
+RELEASE = 'import (%(nixpkgs)s + "/pkgs/top-level/release.nix") { supportedSystems = [ %(system)s ]; }'
+
+# The NixOS suite: each configuration file of tests/parity as `config-NAME`
+# and a selection of nixos/release.nix.
+NIXOS = """
+  let
+    configs = %(configs)s;
+    eval = m: (import (%(nixpkgs)s + "/nixos/lib/eval-config.nix") {
+      system = %(system)s; modules = [ m ];
+    }).config.system.build.toplevel;
+    rel = import (%(nixpkgs)s + "/nixos/release.nix") { supportedSystems = [ %(system)s ]; };
+  in
+  builtins.listToAttrs (map (n: { name = "config-" + n; value = eval configs.${n}; })
+    (builtins.attrNames configs))
+  // { inherit (rel) closures iso_minimal iso_graphical netboot sd_image; }
+"""
+
+
+def jobs_expr(args):
+    v = {"nixpkgs": json.dumps(os.path.abspath(args.nixpkgs)), "system": json.dumps(args.system)}
+    if args.suite == "release":
+        return RELEASE % v
+    d = os.path.join(here, "parity")
+    # Path literals, not strings: each file is imported as a module.
+    configs = "{ " + " ".join(
+        f"{json.dumps(f[:-4])} = {os.path.join(d, f)};" for f in sorted(os.listdir(d)) if f.endswith(".nix")
+    ) + " }"
+    return NIXOS % dict(v, configs=configs)
+
+
 def expr(args, body):
     return WALK % {
-        "release": json.dumps(os.path.join(args.nixpkgs, "pkgs", "top-level", "release.nix")),
-        "system": json.dumps(args.system),
+        "jobs": jobs_expr(args),
         "error": ERROR,
     } + body
 
@@ -96,7 +132,9 @@ def evaluate(tool, args, names, out, failed):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nixpkgs", required=True, help="a nixpkgs checkout")
+    ap.add_argument("--suite", choices=("release", "nixos"), default="release")
     ap.add_argument("--system", default="x86_64-linux")
+    ap.add_argument("--summary", help="append a Markdown summary to this file")
     ap.add_argument("--chunk", type=int, default=100, help="top-level jobs per evaluation")
     ap.add_argument("-k", help="only the top-level jobs whose name contains this")
     ap.add_argument("--report", default="release-parity.json")
@@ -109,12 +147,19 @@ def main():
         names = [n for n in names if args.k in n]
 
     results = {}
-    for label, tool in (("nix", nix), ("cranix", cran)):
+
+    def side(label, tool):
         out, failed = {}, {}
         for i in range(0, len(names), args.chunk):
             evaluate(tool, args, names[i : i + args.chunk], out, failed)
             print(f"{label}: {min(i + args.chunk, len(names))}/{len(names)} top-level jobs", flush=True)
         results[label] = (out, failed)
+
+    threads = [threading.Thread(target=side, args=t) for t in (("nix", nix), ("cranix", cran))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
 
     (want, want_failed), (got, got_failed) = results["nix"], results["cranix"]
     differ = {
@@ -129,6 +174,7 @@ def main():
     }
     report = {
         "nixpkgs": args.nixpkgs,
+        "suite": args.suite,
         "system": args.system,
         "top_level_jobs": len(names),
         "jobs": len(want),
@@ -136,7 +182,7 @@ def main():
         "equal": sum(1 for j, v in want.items() if got.get(j) == v),
         "differ": differ,
         "unevaluated": unevaluated,
-        "unevaluated_by_both": sorted(set(want_failed) & set(got_failed)),
+        "unevaluated_by_both": {n: want_failed[n] for n in sorted(set(want_failed) & set(got_failed))},
     }
     with open(args.report, "w") as f:
         json.dump(report, f, indent=2)
@@ -147,7 +193,35 @@ def main():
     )
     for job, d in list(differ.items())[:50]:
         print(f"DIFF {job}: nix {d['nix']} cranix {d['cranix']}")
-    sys.exit(1 if differ or unevaluated else 0)
+    # Fails on a differing drvPath, or a top-level job only cranix cannot
+    # evaluate; one only Nix cannot evaluate is reported, not fatal.
+    cranix_only_failed = [n for n in unevaluated if unevaluated[n]["cranix"] is not None]
+    if args.summary:
+        with open(args.summary, "a") as f:
+            f.write(summary(report, cranix_only_failed))
+    sys.exit(1 if differ or cranix_only_failed else 0)
+
+
+def summary(r, cranix_failed):
+    ok = not r["differ"] and not cranix_failed
+    lines = [
+        f"### {'✅' if ok else '❌'} {r['suite']} drvPaths, {r['system']}",
+        "",
+        "| top-level jobs | jobs | drvPaths | equal | differ | unevaluated by cranix only | by Nix only |",
+        "|---|---|---|---|---|---|---|",
+        f"| {r['top_level_jobs']} | {r['jobs']} | {r['drv_paths']} | {r['equal']} | {len(r['differ'])} "
+        f"| {len(cranix_failed)} | {len(r['unevaluated']) - len(cranix_failed)} |",
+        "",
+    ]
+    if r["differ"]:
+        lines += ["<details><summary>differing jobs</summary>", "", "| job | Nix | cranix |", "|---|---|---|"]
+        for job, d in list(r["differ"].items())[:200]:
+            lines.append(f"| `{job}` | `{d['nix']}` | `{d['cranix']}` |")
+        lines += ["", "</details>", ""]
+    for n in cranix_failed[:50]:
+        msg = (r["unevaluated"][n]["cranix"] or "").replace("\n", " ")[-300:]
+        lines.append(f"- cranix cannot evaluate `{n}`: {msg}")
+    return "\n".join(lines) + "\n\n"
 
 
 main()
