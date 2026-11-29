@@ -275,3 +275,5 @@ builtins.getContext (builtins.toXML (derivation { name = "x"; system = "x86_64-l
 builtins.getContext (builtins.toXML [ "${derivation { name = "x"; system = "x86_64-linux"; builder = "/bin/sh"; }}" ])
 #---
 builtins.toXML [ (throw "x") ]
+#---
+let d = derivation { name = "d"; system = "x"; builder = "/b"; }; in [ (builtins.unsafeDiscardStringContext d) (builtins.hasContext (builtins.unsafeDiscardOutputDependency d)) (builtins.unsafeDiscardStringContext { __toString = _: "s"; }) ]

@@ -935,21 +935,37 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("typeOf", 1, |ev, a| Ok(Value::str(
         ev.force(&a[0])?.type_name()
     ))),
+    // Like Nix, both coerce: a derivation gives its outPath, a path is
+    // copied to the store.
     prim!("unsafeDiscardOutputDependency", 1, |ev, a| {
-        let s = ev.force_str(&a[0])?;
-        let ctx = s
-            .ctx
+        let mut c = Context::new();
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: false,
+                copy: true,
+            },
+            &mut c,
+        )?;
+        let ctx = c
             .iter()
             .map(|c| match c {
                 CtxElem::DrvDeep(p) => CtxElem::Opaque(p.clone()),
                 c => c.clone(),
             })
             .collect();
-        Ok(Value::str_ctx(s.s.clone(), ctx))
+        Ok(Value::str_ctx(s, ctx))
     }),
     prim!("unsafeDiscardStringContext", 1, |ev, a| {
-        let s = ev.force_str(&a[0])?;
-        Ok(Value::str(s.s.clone()))
+        let s = ev.coerce_to_string(
+            &a[0],
+            &CoerceOpts {
+                more: false,
+                copy: true,
+            },
+            &mut Context::new(),
+        )?;
+        Ok(Value::str(s))
     }),
     prim!("unsafeGetAttrPos", 2, |ev, a| {
         let name = Sym::new(&ev.force_plain_str(&a[0])?);
