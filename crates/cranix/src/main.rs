@@ -29,6 +29,7 @@ mod profiles;
 mod progress;
 mod provenance_cmd;
 mod remote;
+mod repl;
 mod sbom_cmd;
 mod signer_cmd;
 mod source_archive_cmd;
@@ -55,6 +56,7 @@ commands:
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
   develop [INSTALLABLE] [-c CMD ARGS]            shell with a derivation's build environment
   print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
+  repl [FILE | FLAKE]                            read expressions and print their values
   flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
   show-derivation DRV                            print a derivation as JSON
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
@@ -443,6 +445,7 @@ fn run() -> Result<(), String> {
         "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
         "profile" => profile_cmd::cmd_profile(&cli, &args),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
+        "repl" => repl::cmd_repl(&cli, &args),
         c => Err(format!("unknown command '{c}'\n{USAGE}")),
     }
 }
@@ -803,6 +806,17 @@ fn build_store_path(cli: &Cli, t: &Target, f: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// A derivation given by its store path, as `DRV`, `DRV^OUT,…`, `DRV^*`
+/// or Nix's older `DRV!OUT`: the `.drv` path and the outputs, all of them
+/// when none are named. Building one builds the outputs, not the file.
+fn derived_path(f: &str) -> Option<(String, Option<String>)> {
+    let (d, outs) = match f.split_once('^').or_else(|| f.split_once('!')) {
+        Some((d, o)) => (d, Some(o.to_string())),
+        None => (f, None),
+    };
+    (d.starts_with('/') && d.ends_with(".drv")).then(|| (d.to_string(), outs))
+}
+
 fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
@@ -810,7 +824,12 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if !build && t.flags.contains("--parse") {
         return cmd_parse(cli, &t);
     }
+    let derived = match (&t.file, t.expr.is_none() && t.attr.is_none()) {
+        (Some(f), true) => derived_path(f),
+        _ => None,
+    };
     if build
+        && derived.is_none()
         && t.expr.is_none()
         && t.attr.is_none()
         && let Some(f) = &t.file
@@ -821,17 +840,32 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     let installable = t
         .file
         .clone()
-        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
+        .filter(|f| derived.is_none() && t.expr.is_none() && flake_cmd::is_installable(f));
     let ev = match &installable {
         Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
         None => new_eval(cli)?,
     };
     let mut drvs = Vec::new();
-    let r = match &installable {
-        Some(spec) => cached_installable_drvs(&ev, cli, &flags, spec, &mut drvs),
-        None => eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, &v, &mut drvs)),
-    };
-    r.map_err(|e| render_error(&ev, cli, &e))?;
+    if let Some((d, outs)) = &derived {
+        let p = ev.store.dir.parse(d)?;
+        let names: Vec<String> = match outs {
+            Some(o) if o != "*" => o.split(',').map(String::from).collect(),
+            _ => ev
+                .store
+                .read_derivation(&p)?
+                .outputs
+                .keys()
+                .cloned()
+                .collect(),
+        };
+        drvs.extend(names.into_iter().map(|o| (p.clone(), o)));
+    } else {
+        let r = match &installable {
+            Some(spec) => cached_installable_drvs(&ev, cli, &flags, spec, &mut drvs),
+            None => eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, &v, &mut drvs)),
+        };
+        r.map_err(|e| render_error(&ev, cli, &e))?;
+    }
     if !build {
         for (d, _) in &drvs {
             println!("{}", ev.store.dir.print(d));

@@ -1,0 +1,307 @@
+//! `nix repl`: reads expressions and prints their values. Variables bound
+//! with `x = …`, files loaded with `:l` and flakes loaded with `:lf` stay
+//! in scope for later lines.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, IsTerminal, Write};
+
+use cranix_eval::print;
+
+use crate::Cli;
+
+const HELP: &str = "\
+The following commands are available:
+
+  <expr>        Evaluate and print expression
+  <x> = <expr>  Bind expression to variable
+  :b <expr>     Build a derivation
+  :l <path>     Load Nix expression and add it to scope
+  :lf <ref>     Load Nix flake and add it to scope
+  :p <expr>     Evaluate and print expression recursively
+  :t <expr>     Describe result of evaluation
+  :q            Exit nix-repl
+  :?            Show this help";
+
+/// What is in scope: variables, and sets whose attributes are.
+#[derive(Default)]
+struct Scope {
+    vars: BTreeMap<String, String>,
+    sets: Vec<String>,
+}
+
+impl Scope {
+    /// `expr` with the scope around it, as source text.
+    fn wrap(&self, expr: &str) -> String {
+        let mut s = String::new();
+        for set in &self.sets {
+            s.push_str(&format!("with ({set}); "));
+        }
+        if !self.vars.is_empty() {
+            s.push_str("let ");
+            for (k, v) in &self.vars {
+                s.push_str(&format!("{k} = ({v}); "));
+            }
+            s.push_str("in ");
+        }
+        s.push_str(&format!("(\n{expr}\n)"));
+        s
+    }
+
+    fn load_file(&mut self, path: &str) {
+        let p = if path.starts_with('/') || path.starts_with('<') {
+            path.to_string()
+        } else {
+            format!("./{path}")
+        };
+        self.sets.push(format!(
+            "let x = import {p}; in if builtins.isFunction x then x {{ }} else x"
+        ));
+    }
+
+    fn load_flake(&mut self, r: &str) {
+        let r = if r == "." || r.starts_with("./") || r.starts_with('/') {
+            format!(
+                "path:{}",
+                std::path::absolute(r)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| r.into())
+            )
+        } else {
+            r.to_string()
+        };
+        self.sets.push(format!(
+            "let f = builtins.getFlake {}; in f // (f.inputs or {{ }})",
+            crate::profiles::nix_string(&r)
+        ));
+    }
+}
+
+/// `x = expr` (not `x == …`), as the variable and the expression.
+fn binding(line: &str) -> Option<(String, String)> {
+    let (name, rest) = line.split_once('=')?;
+    let name = name.trim();
+    if rest.starts_with('=')
+        || name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_'-".contains(c))
+    {
+        return None;
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '\'') {
+        return None;
+    }
+    Some((
+        name.to_string(),
+        rest.trim().trim_end_matches(';').to_string(),
+    ))
+}
+
+pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let mut scope = Scope::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-f" | "--file" => scope.load_file(it.next().ok_or("--file requires an argument")?),
+            "--expr" => scope
+                .sets
+                .push(it.next().ok_or("--expr requires an argument")?.clone()),
+            "--impure" => {}
+            _ if a.starts_with('-') => return Err(format!("nix repl: unknown option '{a}'")),
+            // As Nix: a file or directory is loaded as an expression,
+            // anything else as a flake.
+            _ if std::path::Path::new(a).is_file()
+                || std::path::Path::new(a).join("default.nix").is_file()
+                    && !std::path::Path::new(a).join("flake.nix").is_file() =>
+            {
+                scope.load_file(a)
+            }
+            _ => scope.load_flake(a),
+        }
+    }
+    let ev = crate::new_eval(cli)?;
+    let interactive = std::io::stdin().is_terminal();
+    if interactive {
+        eprintln!("cranix repl, compatible with Nix 2.24\nType :? for help.");
+    }
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut pending = String::new();
+    loop {
+        if interactive {
+            eprint!(
+                "{}",
+                if pending.is_empty() {
+                    "nix-repl> "
+                } else {
+                    "          "
+                }
+            );
+            let _ = std::io::stderr().flush();
+        }
+        let Some(line) = lines.next() else { break };
+        let line = line.map_err(|e| e.to_string())?;
+        if pending.is_empty() && line.trim().is_empty() {
+            continue;
+        }
+        pending.push_str(&line);
+        pending.push('\n');
+        let input = pending.trim().to_string();
+        let (cmd, arg) = match input.strip_prefix(':') {
+            Some(c) => {
+                let (c, a) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
+                (c.to_string(), a.trim().to_string())
+            }
+            None => (String::new(), input.clone()),
+        };
+        // Input that ends early continues on the next line.
+        let body = binding(&arg).map_or(arg.clone(), |(_, v)| v);
+        if let Err(e) = ev.parse(&body, "«string»", &crate::cwd())
+            && incomplete(&e.to_string())
+        {
+            continue;
+        }
+        let expr = match cmd.as_str() {
+            "q" | "quit" => break,
+            "?" | "help" => {
+                println!("{HELP}");
+                pending.clear();
+                continue;
+            }
+            "l" | "load" => {
+                scope.load_file(&arg);
+                pending.clear();
+                continue;
+            }
+            "lf" | "load-flake" => {
+                scope.load_flake(&arg);
+                pending.clear();
+                continue;
+            }
+            "" => match binding(&arg) {
+                Some((k, v)) => {
+                    // Kept only if the scope still parses with it.
+                    let old = scope.vars.insert(k.clone(), v);
+                    if let Err(e) = ev.parse(&scope.wrap("null"), "«string»", &crate::cwd()) {
+                        eprintln!("{}", crate::render_error(&ev, cli, &e));
+                        match old {
+                            Some(o) => scope.vars.insert(k, o),
+                            None => scope.vars.remove(&k),
+                        };
+                    }
+                    pending.clear();
+                    continue;
+                }
+                None => arg.clone(),
+            },
+            "p" | "print" | "t" | "type" | "b" | "build" => arg.clone(),
+            c => {
+                eprintln!("error: unknown command ':{c}'");
+                pending.clear();
+                continue;
+            }
+        };
+        let src = scope.wrap(&expr);
+        let r = ev.eval_string(&src, &crate::cwd());
+        pending.clear();
+        let out = r.and_then(|v| match cmd.as_str() {
+            "t" | "type" => Ok(describe(ev.force(&v)?.type_name()).to_string()),
+            "p" | "print" => {
+                ev.deep_force(&v)?;
+                print::print_value(&ev, &v, true)
+            }
+            "b" | "build" => {
+                let a = ev.force_attrs(&v)?;
+                let drv = a
+                    .get_str("drvPath")
+                    .ok_or(())
+                    .or_else(|_| cranix_eval::eval::err("expression is not a derivation"))?;
+                Ok(ev.force_str(drv)?.s.clone())
+            }
+            _ => {
+                ev.force(&v)?;
+                print::print_value(&ev, &v, false)
+            }
+        });
+        match out {
+            Ok(s) if matches!(cmd.as_str(), "b" | "build") => match build(&ev, cli, &s) {
+                Ok(outs) => {
+                    println!("\nThis derivation produced the following outputs:");
+                    for (name, p) in outs {
+                        println!("  {name} -> {p}");
+                    }
+                }
+                Err(e) => eprintln!("error: {e}"),
+            },
+            Ok(s) => println!("{s}"),
+            Err(e) => eprintln!("{}", crate::render_error(&ev, cli, &e)),
+        }
+    }
+    Ok(())
+}
+
+/// Builds the derivation at `drv` and returns its outputs.
+fn build(ev: &cranix_eval::Eval, cli: &Cli, drv: &str) -> Result<Vec<(String, String)>, String> {
+    let d = ev.store.dir.parse(drv)?;
+    let mut opts = crate::build_options(cli);
+    crate::remote::configure_builders(&mut opts, &cli.settings.builders)?;
+    let res = ev.store.realise(std::slice::from_ref(&d), &opts)?;
+    Ok(res
+        .get(&d)
+        .map(|o| {
+            o.iter()
+                .map(|(n, p)| (n.clone(), ev.store.dir.print(p)))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// How Nix's `:t` names a type.
+fn describe(t: &str) -> &str {
+    match t {
+        "int" => "an integer",
+        "float" => "a float",
+        "bool" => "a Boolean",
+        "string" => "a string",
+        "path" => "a path",
+        "null" => "null",
+        "set" => "a set",
+        "list" => "a list",
+        "lambda" => "a function",
+        t => t,
+    }
+}
+
+/// Whether a parse error is only the input ending early, so that more
+/// lines may complete it.
+fn incomplete(msg: &str) -> bool {
+    msg.contains("unexpected end of file")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bindings_and_comparisons() {
+        assert_eq!(binding("x = 1"), Some(("x".into(), "1".into())));
+        assert_eq!(
+            binding("pkgs = import <nixpkgs> { };"),
+            Some(("pkgs".into(), "import <nixpkgs> { }".into()))
+        );
+        assert_eq!(binding("x == 1"), None);
+        assert_eq!(binding("{ a = 1; }"), None);
+        assert_eq!(binding("f { a = 1; }"), None);
+    }
+
+    #[test]
+    fn scope_wraps_vars_and_sets() {
+        let mut s = Scope::default();
+        s.vars.insert("x".into(), "1".into());
+        s.sets.push("{ y = 2; }".into());
+        assert_eq!(
+            s.wrap("x + y"),
+            "with ({ y = 2; }); let x = (1); in (\nx + y\n)"
+        );
+    }
+}

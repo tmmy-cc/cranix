@@ -33,6 +33,7 @@ const ABOUT: &[(&str, &str)] = &[
         "develop",
         "start a shell with the build environment of a derivation",
     ),
+    ("repl", "read expressions and print their values"),
     (
         "print-dev-env",
         "print the build environment of a derivation as shell code, as direnv's use flake reads it",
@@ -45,7 +46,7 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     (
         "flake archive",
-        "print the store path of a flake's source as JSON (flake archive --json)",
+        "fetch a flake's inputs into the store; --json prints the paths",
     ),
     ("flake show", "print the outputs of a flake"),
     ("flake lock", "create or complete the lock file of a flake"),

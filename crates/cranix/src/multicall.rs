@@ -56,6 +56,13 @@ pub enum Native {
     },
     /// `nix-channel ...`.
     Channel { store: Vec<String>, op: ChannelOp },
+    /// `nix-shell [FILE] [-A ATTR] [--arg …] [--run CMD]`: the derivation
+    /// the file evaluates to, entered with `develop`.
+    ShellFile {
+        store: Vec<String>,
+        instantiate: Vec<String>,
+        run: Option<String>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -384,7 +391,7 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                     "use 'cranix-installer upgrade'",
                 ));
             }
-            c @ ("registry" | "repl" | "bundle" | "search" | "why-depends" | "edit" | "log"
+            c @ ("registry" | "bundle" | "search" | "why-depends" | "edit" | "log"
             | "store-delete") => return Err(unsupported(&format!("nix {c}"), "")),
             "derivation" if args.get(i + 1).map(String::as_str) == Some("show") => {
                 rename(&mut args, &["show-derivation"], 2)
@@ -431,12 +438,6 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                     _ if a.starts_with('-') => {
                         return Err(unsupported(&format!("nix-store --realise {a}"), ""));
                     }
-                    _ if a.ends_with(".drv") || a.contains(".drv!") => {
-                        return Err(unsupported(
-                            "nix-store --realise DRV",
-                            "use 'nix build DRV^*' or nix-build with the expression",
-                        ));
-                    }
                     _ => paths.push(a),
                 }
             }
@@ -462,28 +463,62 @@ fn nix_shell(store: &[String], args: Vec<String>) -> Result<Plan, String> {
     let mut run = None;
     let mut it = args.into_iter();
     let mut packages = false;
+    let mut file = None;
+    let mut inst = Vec::new();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-p" | "--packages" => packages = true,
             "--run" | "--command" => run = Some(it.next().ok_or("--run requires an argument")?),
-            "--pure" | "-i" => {
+            "--pure" => {}
+            "-i" => {
                 it.next();
+            }
+            "-A" | "--attr" | "-I" | "--include" => {
+                inst.push(a.clone());
+                inst.push(
+                    it.next()
+                        .ok_or_else(|| format!("{a} requires an argument"))?,
+                );
+            }
+            "--arg" | "--argstr" => {
+                inst.push(a.clone());
+                inst.push(
+                    it.next()
+                        .ok_or_else(|| format!("{a} requires two arguments"))?,
+                );
+                inst.push(
+                    it.next()
+                        .ok_or_else(|| format!("{a} requires two arguments"))?,
+                );
+            }
+            "-E" | "--expr" => {
+                inst.push("--expr".into());
+                file = Some(it.next().ok_or("--expr requires an argument")?);
             }
             _ if a.starts_with('-') => return Err(unsupported(&format!("nix-shell {a}"), "")),
             _ if packages => pkgs.push(format!("nixpkgs#{a}")),
-            _ => {
-                return Err(unsupported(
-                    "nix-shell FILE",
-                    "use 'nix develop' with a flake",
-                ));
-            }
+            _ if file.is_none() => file = Some(a),
+            _ => return Err("nix-shell takes one file".into()),
         }
     }
+    if !packages {
+        // As Nix: `shell.nix` when it exists, `default.nix` otherwise.
+        let file = file.unwrap_or_else(|| {
+            if Path::new("shell.nix").exists() {
+                "shell.nix".into()
+            } else {
+                "default.nix".into()
+            }
+        });
+        inst.push(file);
+        return Ok(Plan::Native(Native::ShellFile {
+            store: store.to_vec(),
+            instantiate: inst,
+            run,
+        }));
+    }
     if pkgs.is_empty() {
-        return Err(unsupported(
-            "nix-shell without -p",
-            "use 'nix develop' with a flake",
-        ));
+        return Err("nix-shell -p needs a package".into());
     }
     let mut v = [store.to_vec(), vec!["shell".to_string()], pkgs].concat();
     if let Some(cmd) = run {
@@ -663,15 +698,56 @@ pub fn run_native(n: Native) -> Result<(), String> {
             )
         }
         Native::Channel { store, op } => channel(store, op),
+        Native::ShellFile {
+            store,
+            instantiate,
+            run,
+        } => {
+            let out = capture(&[store.clone(), s(&["instantiate"]), instantiate].concat())?;
+            let drv = out
+                .lines()
+                .next()
+                .ok_or("the expression is not a derivation")?
+                .to_string();
+            let mut v = [store, s(&["develop", "--impure"]), vec![drv]].concat();
+            if let Some(cmd) = run {
+                v.extend(s(&["-c", "sh", "-c"]));
+                v.push(cmd);
+            }
+            run_cranix(&v)
+        }
         Native::Realise { store, paths, root } => {
+            // Derivations are built, other paths must be valid (or
+            // substitutable); each resulting path is printed and, with
+            // `--add-root`, linked from the root and its numbered siblings.
+            let mut out = Vec::new();
             for p in &paths {
-                capture(&[store.clone(), s(&["store", "path-info"]), vec![p.clone()]].concat())
-                    .map_err(|_| {
-                        format!("path '{p}' is not valid; cranix realises only valid outputs here")
-                    })?;
+                let drv = p.split(['!', '^']).next().unwrap_or(p).ends_with(".drv");
+                if drv {
+                    let spec = if p.contains(['!', '^']) {
+                        p.clone()
+                    } else {
+                        format!("{p}^*")
+                    };
+                    let built =
+                        capture(&[store.clone(), s(&["build", "--no-link"]), vec![spec]].concat())?;
+                    out.extend(built.lines().map(str::to_string));
+                } else {
+                    capture(&[store.clone(), s(&["store", "path-info"]), vec![p.clone()]].concat())
+                        .map_err(|_| format!("path '{p}' is not valid"))?;
+                    out.push(p.clone());
+                }
+            }
+            for (i, p) in out.iter().enumerate() {
                 if let Some(r) = &root {
-                    let _ = std::fs::remove_file(r);
-                    std::os::unix::fs::symlink(p, r).map_err(|e| format!("creating '{r}': {e}"))?;
+                    let link = if i == 0 {
+                        r.clone()
+                    } else {
+                        format!("{r}-{}", i + 1)
+                    };
+                    let _ = std::fs::remove_file(&link);
+                    std::os::unix::fs::symlink(p, &link)
+                        .map_err(|e| format!("creating '{link}': {e}"))?;
                 }
                 println!("{p}");
             }
@@ -933,7 +1009,10 @@ mod tests {
             plan_of("nix-store", &["-q", "-R", "/p"]),
             cranix(&["store", "closure", "/p"])
         );
-        assert!(plan_of("nix-store", &["-r", "/a.drv"]).is_err());
+        assert!(matches!(
+            plan_of("nix-store", &["-r", "/a.drv"]).unwrap(),
+            Plan::Native(Native::Realise { .. })
+        ));
         assert_eq!(
             plan_of(
                 "nix-store",
@@ -961,11 +1040,10 @@ mod tests {
             plan_of("nix-shell", &["-p", "hello", "--run", "hello"]),
             cranix(&["shell", "nixpkgs#hello", "-c", "sh", "-c", "hello"])
         );
-        assert!(
-            plan_of("nix-shell", &["shell.nix"])
-                .unwrap_err()
-                .contains("nix develop")
-        );
+        assert!(matches!(
+            plan_of("nix-shell", &["shell.nix", "-A", "x"]).unwrap(),
+            Plan::Native(Native::ShellFile { .. })
+        ));
     }
 
     #[test]

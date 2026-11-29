@@ -202,6 +202,11 @@ pub const COMMANDS: &[Cmd] = &[
         Some(Installable)
     ),
     fc!("print-dev-env", &[PROFILE], Some(Installable)),
+    fc!(
+        "repl",
+        &[o!(&["-f", "--file"], &[Any]), o!(&["--expr"], &[Any])],
+        Some(Installable)
+    ),
     Cmd {
         name: "flake",
         subs: &[

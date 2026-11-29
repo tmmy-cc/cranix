@@ -415,6 +415,25 @@ fn input_tree(node: &Rc<Node>, prefix: &str, out: &mut String, visited: &mut Vec
     }
 }
 
+/// The inputs of `node`, fetched, as `flake archive --json` lists them.
+fn archive_inputs(
+    ev: &Eval,
+    node: &cranix_eval::flake::lockfile::Node,
+) -> Result<serde_json::Value, String> {
+    use cranix_eval::flake::lockfile::Edge;
+    let mut out = serde_json::Map::new();
+    for (name, edge) in node.inputs.borrow().iter() {
+        let Edge::Node(n) = edge else { continue };
+        let Some(l) = &n.locked else { continue };
+        let (sp, _) = l.locked.fetch_tree(&ev.store)?;
+        out.insert(
+            name.clone(),
+            serde_json::json!({"path": ev.store.dir.print(&sp), "inputs": archive_inputs(ev, n)?}),
+        );
+    }
+    Ok(out.into())
+}
+
 fn metadata(ev: &Eval, lf: &LockedFlake, json: bool) -> R<String> {
     let f = &lf.flake;
     let path = ev.store.dir.print(&f.store_path);
@@ -997,17 +1016,22 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
             // flake's sources from the GC: the flake's own source, which
             // locking has fetched to the store. Its inputs are not listed.
             "archive" => {
-                if !has("--json") || has("--to") {
-                    return err("cranix supports only 'flake archive --json'");
+                if has("--to") {
+                    return err(
+                        "cranix does not support 'flake archive --to'; use 'cranix copy --to' with the printed paths",
+                    );
                 }
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
-                let m: serde_json::Value =
-                    serde_json::from_str(&metadata(&ev, &lf, true)?).unwrap_or_default();
-                println!(
-                    "{}",
-                    serde_json::json!({"path": m.get("path"), "inputs": {}})
-                );
+                // Every locked input is fetched into the store, as Nix's
+                // archive does; inputs that follow others are not repeated.
+                let inputs = archive_inputs(&ev, &lf.lock_file.root).or_else(err)?;
+                if has("--json") {
+                    println!(
+                        "{}",
+                        serde_json::json!({"path": ev.store.dir.print(&lf.flake.store_path), "inputs": inputs})
+                    );
+                }
             }
             "lock" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
@@ -1372,8 +1396,8 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                 }
             }
             "print-dev-env" => {
-                let inst = lock_installable(&ev, &flags, &specs[0]).map_err(|e| e.to_string())?;
-                let (rc, _, _) = dev_env(&ev, cli, &inst)?;
+                let (drv_path, _) = dev_drv(&ev, cli, &flags, &specs[0])?;
+                let (rc, _, _) = dev_env(&ev, cli, &drv_path)?;
                 // The profile gets a generation with the environment's
                 // shell code, which nix-direnv links as its GC root.
                 if let Some(p) = &profile {
@@ -1392,6 +1416,29 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
     r
 }
 
+/// The derivation `spec` names: a `.drv` path, as `nix-shell FILE`
+/// passes it, needs no evaluation and has no flake; otherwise the flake
+/// installable's derivation.
+fn dev_drv(
+    ev: &Eval,
+    cli: &Cli,
+    flags: &FlakeFlags,
+    spec: &str,
+) -> Result<(StorePath, Option<Installable>), String> {
+    let d = spec.strip_suffix("^*").unwrap_or(spec);
+    if d.starts_with('/') && d.ends_with(".drv") {
+        return Ok((ev.store.dir.parse(d)?, None));
+    }
+    let inst = lock_installable(ev, flags, spec).map_err(|e| e.to_string())?;
+    let sel = eval_locked(ev, cli, &inst, Kind::Develop).map_err(|e| e.to_string())?;
+    let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
+    let (drv_path, _) = drvs
+        .into_iter()
+        .next()
+        .ok_or("installable is not a derivation")?;
+    Ok((drv_path, Some(inst)))
+}
+
 /// The shell code of a derivation's build environment, with its inputs
 /// built: the variables, `stdenv/setup` and the `shellHook`, as both
 /// `develop` and `print-dev-env` (direnv's `use flake`) use it. Also the
@@ -1399,11 +1446,8 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
 fn dev_env(
     ev: &Eval,
     cli: &Cli,
-    inst: &Installable,
+    drv_path: &StorePath,
 ) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
-    let sel = eval_locked(ev, cli, inst, Kind::Develop).map_err(|e| e.to_string())?;
-    let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
-    let (drv_path, _) = drvs.first().ok_or("installable is not a derivation")?;
     let drv = ev.store.read_derivation(drv_path)?;
     let mut inputs = Vec::new();
     for (d, outs) in &drv.input_drvs {
@@ -1446,8 +1490,8 @@ fn develop(
     spec: &str,
     command: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let inst = lock_installable(ev, flags, spec).map_err(|e| e.to_string())?;
-    let (mut rc, tmp, drv) = dev_env(ev, cli, &inst)?;
+    let (drv_path, inst) = dev_drv(ev, cli, flags, spec)?;
+    let (mut rc, tmp, drv) = dev_env(ev, cli, &drv_path)?;
     let command = command.filter(|c| !c.is_empty());
     match &command {
         Some(c) => rc.push_str(&format!(
@@ -1462,7 +1506,10 @@ fn develop(
                 "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n{rc}\nshopt -s expand_aliases\n"
             );
             // The flake's `nixConfig` overrides the configuration.
-            let setting = |k: &str, dflt: &str| match inst.locked.flake.config.get(k) {
+            let setting = |k: &str, dflt: &str| match inst
+                .as_ref()
+                .and_then(|i| i.locked.flake.config.get(k))
+            {
                 Some(flake::ConfigValue::Str(v)) => v.clone(),
                 _ => dflt.to_string(),
             };
@@ -1491,13 +1538,16 @@ fn develop(
         .and_then(|mut f| f.write_all(rc.as_bytes()))
         .map_err(|e| e.to_string())?;
     let rcpath = rcfile.to_string_lossy().into_owned();
-    let bash = interactive_bash(ev, cli, flags, &inst).unwrap_or_else(|| {
-        drv.env
-            .get("SHELL")
-            .filter(|s| ev.store.resolve(s).exists())
-            .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
-            .unwrap_or_else(|| "bash".into())
-    });
+    let bash = inst
+        .as_ref()
+        .and_then(|i| interactive_bash(ev, cli, flags, i))
+        .unwrap_or_else(|| {
+            drv.env
+                .get("SHELL")
+                .filter(|s| ev.store.resolve(s).exists())
+                .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
+                .unwrap_or_else(|| "bash".into())
+        });
     let mut env = BTreeMap::new();
     env.insert(
         "ORIG_PATH".into(),
