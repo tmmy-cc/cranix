@@ -988,6 +988,11 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                 command = Some(c);
                 break;
             }
+            // `print-dev-env --profile P`, as direnv's `use flake` calls
+            // it: the environment is printed, not kept in a profile.
+            "--profile" => {
+                it.next();
+            }
             a if a.starts_with('-') => {}
             a => specs.push(a.to_string()),
         }
@@ -998,7 +1003,7 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
     let ev = new_eval(cli, flags.impure)?;
     let kind = match cmd {
         "run" => Kind::Run,
-        "develop" => Kind::Develop,
+        "develop" | "print-dev-env" => Kind::Develop,
         _ => Kind::Build,
     };
     let r: Result<(), String> = (|| {
@@ -1046,18 +1051,24 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                     _ => exec(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()), &[], &env),
                 }
             }
+            "print-dev-env" => {
+                let inst = lock_installable(&ev, &flags, &specs[0]).map_err(|e| e.to_string())?;
+                let (rc, _, _) = dev_env(&ev, cli, &inst)?;
+                print!("{rc}");
+                Ok(())
+            }
             _ => develop(&ev, cli, &flags, &specs[0], command),
         }
     })();
     r
 }
 
-/// `nix develop`: the derivation's environment with its inputs built and
-/// `stdenv/setup` sourced, then its `shellHook`, in an interactive bash
-/// (from the flake's `nixpkgs` input, as in Nix) or running `--command`.
-fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option<Vec<String>>) -> Result<(), String> {
-    let inst = lock_installable(ev, flags, spec).map_err(|e| e.to_string())?;
-    let sel = eval_locked(ev, cli, &inst, Kind::Develop).map_err(|e| e.to_string())?;
+/// The shell code of a derivation's build environment, with its inputs
+/// built: the variables, `stdenv/setup` and the `shellHook`, as both
+/// `develop` and `print-dev-env` (direnv's `use flake`) use it. Also the
+/// build directory and the derivation.
+fn dev_env(ev: &Eval, cli: &Cli, inst: &Installable) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
+    let sel = eval_locked(ev, cli, inst, Kind::Develop).map_err(|e| e.to_string())?;
     let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
     let (drv_path, _) = drvs.first().ok_or("installable is not a derivation")?;
     let drv = ev.store.read_derivation(drv_path)?;
@@ -1083,6 +1094,15 @@ fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option
     rc.push_str("if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n");
     rc.push_str("export PATH=\"$PATH${ORIG_PATH:+:$ORIG_PATH}\"\nunset ORIG_PATH\n");
     rc.push_str("eval \"${shellHook:-}\"\n");
+    Ok((rc, tmp, drv))
+}
+
+/// `nix develop`: the derivation's environment with its inputs built and
+/// `stdenv/setup` sourced, then its `shellHook`, in an interactive bash
+/// (from the flake's `nixpkgs` input, as in Nix) or running `--command`.
+fn develop(ev: &Eval, cli: &Cli, flags: &FlakeFlags, spec: &str, command: Option<Vec<String>>) -> Result<(), String> {
+    let inst = lock_installable(ev, flags, spec).map_err(|e| e.to_string())?;
+    let (mut rc, tmp, drv) = dev_env(ev, cli, &inst)?;
     let command = command.filter(|c| !c.is_empty());
     match &command {
         Some(c) => rc.push_str(&format!("exec {}\n", c.iter().map(|x| shell_quote(x)).collect::<Vec<_>>().join(" "))),
