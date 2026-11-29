@@ -1,15 +1,42 @@
 name: Release
 
-# On a version tag: builds the installer bundle for every system, as
-# `cranix-VERSION-SYSTEM.tar.xz`, and publishes them in a GitHub release
-# with `SHA256SUMS`. When the `RELEASE_SIGNING_KEY` secret holds an SSH
-# private key, `SHA256SUMS.sig` is signed with it (`ssh-keygen -Y sign`,
-# namespace `cranix-release`); without the secret that step is skipped.
-# `site/install.sh` downloads from these releases.
+# On a version tag `vX.Y.Z`: checks that the tag, Cargo.toml and the
+# newest CHANGELOG.md entry agree (scripts/check-version.sh), builds the
+# installer bundle of every system as `cranix-VERSION-SYSTEM.tar.xz` with
+# the SBOMs (CycloneDX and SPDX) and SLSA provenance that cranix makes of
+# its own package, writes `SHA256SUMS` over all of them, signs it and
+# publishes everything as a GitHub release. RELEASING.md has the steps.
+#
+# Signatures of SHA256SUMS:
+#   SHA256SUMS.cosign.bundle  Sigstore cosign, keyless with this workflow's
+#                             GitHub OIDC identity; always made
+#   SHA256SUMS.minisig        minisign, when MINISIGN_SECRET_KEY is set
+#                             (a key made with minisign -G -W)
+#   SHA256SUMS.sig            ssh-keygen -Y sign, namespace cranix-release,
+#                             when RELEASE_SIGNING_KEY is set
+# GitHub's build provenance attestation covers every asset as well.
+#
+# Binary cache: when CACHE_URL is set (any URL `cranix copy --to` takes,
+# e.g. s3://bucket?region=eu-central-1 or a GitHub package registry),
+# each system's cranix closure is uploaded to it, signed with the key in
+# CACHE_SIGNING_KEY. AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
+# CACHE_TOKEN are passed through for caches that need them. Without
+# CACHE_URL the step is skipped.
+#
+# A manual run (workflow_dispatch) is a dry run: it builds and signs
+# everything the same way but uploads the release assets as the workflow
+# artifact `release-dry-run` and publishes nothing, uploads nothing to
+# the cache. Only a tag push publishes.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build, sign and upload the assets as a workflow artifact; publish nothing. Releases are published by pushing a tag.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -17,9 +44,35 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
 
+env:
+  PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+
 jobs:
+  version:
+    name: check the version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: refuse to publish from a manual run
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry-run
+        run: |
+          echo "a manual run is always a dry run: push the tag v$(scripts/check-version.sh) to publish" >&2
+          exit 1
+      - id: check
+        name: Cargo.toml, CHANGELOG.md and the tag agree
+        run: |
+          if [ "$PUBLISH" = true ]; then
+            version=$(scripts/check-version.sh "$GITHUB_REF_NAME")
+          else
+            version=$(scripts/check-version.sh)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   bundle:
     name: bundle (${{ matrix.system }})
+    needs: version
     strategy:
       fail-fast: true
       matrix:
@@ -33,33 +86,73 @@ jobs:
           - system: x86_64-darwin
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      SYSTEM: ${{ matrix.system }}
+      HAS_CACHE: ${{ secrets.CACHE_URL != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nix
         with:
           cache-key: release
-      - name: build the installer bundle
-        run: nix build .#packages.${{ matrix.system }}.installer-bundle --print-build-logs
-      - name: check the version
+      - name: build cranix and the installer bundle
         run: |
-          version=${GITHUB_REF_NAME#v}
-          tarball=result/cranix-$version-${{ matrix.system }}.tar.xz
-          [ -f "$tarball" ] || { echo "no $tarball: the tag does not match the workspace version" >&2; ls result >&2; exit 1; }
+          nix build ".#packages.$SYSTEM.cranix" --print-build-logs -o cranix
+          nix build ".#packages.$SYSTEM.installer-bundle" --print-build-logs -o bundle
+      - name: collect the bundle
+        run: |
+          tarball=bundle/cranix-$VERSION-$SYSTEM.tar.xz
+          [ -f "$tarball" ] || { echo "no $tarball: the package version is not $VERSION" >&2; ls bundle >&2; exit 1; }
           mkdir dist
           cp "$tarball" dist/
+      - name: SBOMs and provenance of the cranix package
+        run: |
+          # cranix describes itself, through the runner's Nix daemon.
+          cranix=./cranix/bin/cranix
+          "$cranix" --version
+          pkg=".#packages.$SYSTEM.cranix"
+          base=dist/cranix-$VERSION-$SYSTEM
+          "$cranix" --store daemon sbom "$pkg" --format cyclonedx -o "$base.cdx.json"
+          "$cranix" --store daemon sbom "$pkg" --format spdx -o "$base.spdx.json"
+          "$cranix" --store daemon provenance "$pkg" -o "$base.provenance.json"
+          ls -l dist
+      - name: upload cranix to the binary cache
+        if: env.PUBLISH == 'true' && env.HAS_CACHE == 'true'
+        env:
+          CACHE_URL: ${{ secrets.CACHE_URL }}
+          CACHE_SIGNING_KEY: ${{ secrets.CACHE_SIGNING_KEY }}
+          CACHE_TOKEN: ${{ secrets.CACHE_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          [ -n "$CACHE_SIGNING_KEY" ] || { echo "CACHE_URL is set but CACHE_SIGNING_KEY is not" >&2; exit 1; }
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$CACHE_SIGNING_KEY" > "$key"
+          ./cranix/bin/cranix --store daemon --secret-key-files "$key" copy --to "$CACHE_URL" ./cranix
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle-${{ matrix.system }}
-          path: dist/*.tar.xz
+          path: dist/*
           if-no-files-found: error
 
   release:
-    name: GitHub release
-    needs: bundle
+    name: sign and publish
+    needs: [version, bundle]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      HAS_MINISIGN: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
+      HAS_SSH_KEY: ${{ secrets.RELEASE_SIGNING_KEY != '' }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bundle-*
@@ -67,11 +160,33 @@ jobs:
           merge-multiple: true
       - name: checksums
         working-directory: dist
-        run: sha256sum cranix-*.tar.xz > SHA256SUMS && cat SHA256SUMS
-      - name: sign the checksums
+        run: sha256sum cranix-* > SHA256SUMS && cat SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: sign the checksums with cosign
+        working-directory: dist
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.cosign.bundle SHA256SUMS
+          # The same check install.sh runs.
+          cosign verify-blob --bundle SHA256SUMS.cosign.bundle \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+      - name: sign the checksums with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        if: env.HAS_MINISIGN == 'true'
+        working-directory: dist
+        run: |
+          sudo apt-get install -y --no-install-recommends minisign
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          # A key without a password (minisign -G -W): the secret protects it.
+          minisign -S -s "$key" -m SHA256SUMS -t "cranix $VERSION" < /dev/null
+      - name: sign the checksums with an SSH key
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        if: env.RELEASE_SIGNING_KEY != ''
+        if: env.HAS_SSH_KEY == 'true'
         working-directory: dist
         run: |
           umask 077
@@ -79,7 +194,22 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
           ssh-keygen -Y sign -f "$key" -n cranix-release SHA256SUMS
+      - name: attest the build provenance
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: list the assets
+        run: ls -l dist
+      - name: upload the dry run
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run
+          path: dist/*
+          if-no-files-found: error
       - name: create the release
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -87,4 +217,9 @@ jobs:
           set -- dist/*
           case $GITHUB_REF_NAME in *-*) set -- --prerelease "$@" ;; esac
           gh release create "$GITHUB_REF_NAME" "$@" \
-            --repo "$GITHUB_REPOSITORY" --title "cranix ${GITHUB_REF_NAME#v}" --generate-notes
+            --repo "$GITHUB_REPOSITORY" --title "cranix $VERSION" --verify-tag \
+            --notes "$(awk -v v="$VERSION" '
+              $0 ~ "^## \\[" v "\\]" { on = 1; next }
+              on && /^## \[/ { exit }
+              on && /^\[[^]]+\]: / { exit }
+              on { print }' src/CHANGELOG.md)"
