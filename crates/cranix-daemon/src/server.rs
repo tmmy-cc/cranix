@@ -293,7 +293,11 @@ impl Daemon {
             version: 0,
             trusted,
             id,
-            opts: self.config.build.clone(),
+            // Each connection records the CPU time of its own builds.
+            opts: BuildOptions {
+                cpu_times: Default::default(),
+                ..self.config.build.clone()
+            },
             substitute: true,
         };
         // An entry per connection, so the daemon knows when none is left.
@@ -1174,6 +1178,7 @@ impl Conn<'_> {
                 let f: BTreeSet<&str> = value.split_whitespace().collect();
                 self.opts.ca_derivations |= f.contains("ca-derivations");
                 self.opts.impure_derivations |= f.contains("impure-derivations");
+                self.opts.cgroups_feature |= f.contains("cgroups");
             }
             // Nix lets untrusted clients turn off remote builders.
             "builders" if value.is_empty() => {}
@@ -1327,6 +1332,9 @@ impl Conn<'_> {
                         };
                         let mut res = BuildResult::new(status);
                         res.times_built = (status == BuildStatus::Built) as u64;
+                        if status == BuildStatus::Built {
+                            res.set_cpu_times(&self.opts, drv);
+                        }
                         let h = s.static_output_hash(&d)?;
                         for n in wanted {
                             let id = cranix_store::realisation::DrvOutput {
@@ -1646,6 +1654,9 @@ pub fn build_basic_result(
     };
     res.start_time = start;
     res.stop_time = now();
+    if res.status == BuildStatus::Built {
+        res.set_cpu_times(opts, drv_path);
+    }
     if res.status.success() {
         // Input derivations are not part of a basic derivation, so its hash
         // needs no lookups.
