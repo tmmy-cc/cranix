@@ -1,0 +1,14 @@
+[package]
+name = "cranix-installer"
+description = "Installs, upgrades and uninstalls cranix as the system's Nix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cranix-installer"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
