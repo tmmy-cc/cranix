@@ -58,11 +58,17 @@ fn installer(root: &Path, args: &[&str]) -> (bool, String) {
 /// A closure directory with a fake cranix package in `store/`.
 fn closure(root: &Path) -> PathBuf {
     let c = root.with_extension("closure");
-    let _ = std::fs::remove_dir_all(&c);
+    if c.exists() {
+        Command::new("chmod").arg("-R").arg("u+w").arg(&c).status().unwrap();
+        let _ = std::fs::remove_dir_all(&c);
+    }
     let pkg = c.join("store").join(PKG.rsplit('/').next().unwrap());
     std::fs::create_dir_all(pkg.join("bin")).unwrap();
     std::fs::write(pkg.join("bin/cranix"), "#!/bin/sh\n").unwrap();
     symlink("cranix", pkg.join("bin/nix")).unwrap();
+    // Read-only, as store paths are.
+    std::fs::set_permissions(pkg.join("bin"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&pkg, std::fs::Permissions::from_mode(0o555)).unwrap();
     c
 }
 
@@ -123,7 +129,6 @@ fn macos_install_and_uninstall() {
     let root = tmp("macos");
     std::fs::write(root.join("etc/zshrc"), "# system zshrc\n").unwrap();
     std::fs::write(root.join("etc/bashrc"), "# system bashrc").unwrap();
-    std::fs::create_dir_all(root.join("Library/LaunchDaemons")).unwrap();
     let before = snapshot(&root);
     let c = closure(&root);
     let base = ["--platform", "macos", "--package", PKG, "--closure", c.to_str().unwrap(), "--build-users", "2", "--apfs-container", "disk3"];

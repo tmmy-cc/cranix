@@ -192,7 +192,10 @@ impl Step {
         match self {
             Step::Dir { path, .. } => {
                 let p = sys.path(path);
-                if p.exists() {
+                if p.exists() && std::fs::remove_dir_all(&p).is_err() {
+                    // Store paths are read-only; root removes them anyway,
+                    // other users of a fake root make them writable first.
+                    make_writable(&p);
                     std::fs::remove_dir_all(&p).map_err(|e| format!("removing {}: {e}", p.display()))?;
                 }
             }
@@ -263,6 +266,18 @@ impl Step {
             }
         }
         Ok(())
+    }
+}
+
+fn make_writable(p: &Path) {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+    if md.is_dir() {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(md.permissions().mode() | 0o700));
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for e in rd.flatten() {
+                make_writable(&e.path());
+            }
+        }
     }
 }
 

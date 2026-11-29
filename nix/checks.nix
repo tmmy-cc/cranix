@@ -141,7 +141,8 @@ in
       mkdir -p $root/etc
       dir=$(echo ${bundle}/cranix-*/)
       opts="--root $root --package ${cranix} --closure $dir --cranix ${cranix}/bin/cranix"
-      ${cranix}/bin/cranix-installer install --dry-run $opts | grep -q 'create build user nixbld32'
+      ${cranix}/bin/cranix-installer install --dry-run $opts > plan
+      grep -q 'create build user .*nixbld32' plan
       ${cranix}/bin/cranix-installer install $opts
       ${cranix}/bin/cranix --store "local?root=$root" store path-info ${cranix} > /dev/null
       test "$(readlink $root/nix/var/nix/profiles/default-1-link)" = ${cranix}
