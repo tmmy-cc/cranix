@@ -47,7 +47,14 @@ pub struct Parser<'a> {
     file: u32,
     base_dir: String,
     home: String,
+    /// Nesting of the expressions being parsed, bounded by [`MAX_NESTING`].
+    depth: usize,
 }
+
+/// The deepest nesting the parser accepts, like the 10000 entries of the
+/// Bison stack of Nix's parser. Deeper input fails with an error instead of
+/// overflowing the stack of the recursive descent.
+pub const MAX_NESTING: usize = 10_000;
 
 fn is_id_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_'
@@ -94,6 +101,7 @@ impl<'a> Parser<'a> {
             file,
             base_dir: base_dir.to_string(),
             home: std::env::var("HOME").unwrap_or_default(),
+            depth: 0,
         }
     }
 
@@ -361,6 +369,18 @@ impl<'a> Parser<'a> {
 
     // ---- grammar ----
 
+    /// Runs `f` one nesting level deeper.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_NESTING {
+            let at = self.pos;
+            return self.err(at, format!("expression nested more than {MAX_NESTING} levels deep"));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
     pub fn parse_file(&mut self) -> R<Ast> {
         let e = self.expr()?;
         let (t, at) = self.next()?;
@@ -371,6 +391,10 @@ impl<'a> Parser<'a> {
     }
 
     fn expr(&mut self) -> R<Ast> {
+        self.nested(|p| p.expr_inner())
+    }
+
+    fn expr_inner(&mut self) -> R<Ast> {
         let start = self.tok_start()?;
         let pos = self.mkpos(start);
         match self.peek2()? {
@@ -641,7 +665,7 @@ impl<'a> Parser<'a> {
                 lhs = Ast::HasAttr(Box::new(lhs), path);
                 continue;
             }
-            let rhs = self.binop(if assoc == 'r' { prec } else { prec + 1 })?;
+            let rhs = self.nested(|p| p.binop(if assoc == 'r' { prec } else { prec + 1 }))?;
             lhs = Ast::BinOp(op, Box::new(lhs), Box::new(rhs), self.mkpos(at));
         }
         Ok(lhs)
@@ -651,12 +675,12 @@ impl<'a> Parser<'a> {
         let at = self.tok_start()?;
         if self.is("!")? {
             self.next()?;
-            let e = self.binop(7)?;
+            let e = self.nested(|p| p.binop(7))?;
             return Ok(Ast::Not(Box::new(e), self.mkpos(at)));
         }
         if self.is("-")? {
             self.next()?;
-            let e = self.binop(12)?;
+            let e = self.nested(|p| p.binop(12))?;
             return Ok(Ast::Neg(Box::new(e), self.mkpos(at)));
         }
         self.app()
@@ -788,7 +812,7 @@ impl<'a> Parser<'a> {
             Tok::Sym("[") => {
                 let mut items = Vec::new();
                 while !self.is("]")? {
-                    items.push(self.select()?);
+                    items.push(self.nested(|p| p.select())?);
                 }
                 self.next()?;
                 Ast::List(items)
