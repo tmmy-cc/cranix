@@ -53,6 +53,7 @@ commands:
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
   develop [INSTALLABLE] [-c CMD ARGS]            shell with a derivation's build environment
+  print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
   flake metadata|show|lock|update|check|init|new [FLAKE] [--json]
   show-derivation DRV                            print a derivation as JSON
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
@@ -208,7 +209,7 @@ fn parse_cli() -> Result<Cli, String> {
         settings: Settings::load()?,
         rest: Vec::new(),
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = argv.into_iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} requires an argument"));
         match a.as_str() {
