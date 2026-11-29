@@ -461,9 +461,7 @@ impl Oci {
         let resp = client.get(&url)?;
         let token = match resp.status {
             200 => {
-                let v: serde_json::Value =
-                    serde_json::from_slice(&resp.body).map_err(|e| format!("parsing the answer of '{}': {e}", redact_url(&url)))?;
-                v.get("token").or_else(|| v.get("access_token")).and_then(|t| t.as_str()).map(str::to_string)
+                token_answer(&resp.body).map_err(|e| format!("parsing the answer of '{}': {e}", redact_url(&url)))?
             }
             404 => None,
             s @ (401 | 403) => return Err(denied("authenticating at", &url, s, write)),
@@ -486,10 +484,8 @@ impl Oci {
         let resp = client.send("GET", &url, &[("Accept", MANIFEST_TYPE)], None)?;
         match resp.status {
             200 => {
-                let v: serde_json::Value =
-                    serde_json::from_slice(&resp.body).map_err(|e| format!("parsing manifest '{}': {e}", redact_url(&url)))?;
-                let d = v["layers"][0]["digest"].as_str().ok_or_else(|| format!("manifest '{}' has no layer", redact_url(&url)))?;
-                Ok(Some(d.to_string()))
+                let d = manifest_layer(&resp.body).map_err(|e| format!("parsing manifest '{}': {e}", redact_url(&url)))?;
+                Ok(Some(d.ok_or_else(|| format!("manifest '{}' has no layer", redact_url(&url)))?))
             }
             404 => Ok(None),
             s => Err(oci_error("downloading", &url, &resp, s)),
@@ -519,10 +515,26 @@ impl Oci {
     }
 }
 
+/// The bearer token in the answer of a registry's token endpoint.
+pub fn token_answer(body: &[u8]) -> std::result::Result<Option<String>, String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    Ok(v.get("token").or_else(|| v.get("access_token")).and_then(|t| t.as_str()).map(str::to_string))
+}
+
+/// The digest of the first layer of an OCI image manifest, if it has one.
+pub fn manifest_layer(body: &[u8]) -> std::result::Result<Option<String>, String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    Ok(v["layers"][0]["digest"].as_str().map(str::to_string))
+}
+
+/// The first message of an OCI distribution error body.
+pub fn error_message(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    v["errors"][0]["message"].as_str().map(str::to_string)
+}
+
 fn oci_error(what: &str, url: &str, resp: &Response, status: u16) -> String {
-    let msg = serde_json::from_slice::<serde_json::Value>(&resp.body)
-        .ok()
-        .and_then(|v| v["errors"][0]["message"].as_str().map(str::to_string));
+    let msg = error_message(&resp.body);
     let hint = match status {
         401 | 403 => "; check the token of this cache",
         _ => "",
