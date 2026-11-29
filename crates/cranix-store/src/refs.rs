@@ -20,7 +20,10 @@ pub struct Scanner<'a> {
 impl<'a> Scanner<'a> {
     pub fn new(candidates: &'a BTreeSet<StorePath>) -> Scanner<'a> {
         Scanner {
-            candidates: candidates.iter().map(|p| (p.hash_part().as_bytes(), p)).collect(),
+            candidates: candidates
+                .iter()
+                .map(|p| (p.hash_part().as_bytes(), p))
+                .collect(),
             found: BTreeSet::new(),
             carry: Vec::new(),
         }
@@ -69,7 +72,10 @@ impl<'a> Scanner<'a> {
 }
 
 /// Scans every file name, symlink target and file content below `path`.
-pub fn scan_path(path: &Path, candidates: &BTreeSet<StorePath>) -> std::io::Result<BTreeSet<StorePath>> {
+pub fn scan_path(
+    path: &Path,
+    candidates: &BTreeSet<StorePath>,
+) -> std::io::Result<BTreeSet<StorePath>> {
     let mut s = Scanner::new(candidates);
     walk(path, &mut s)?;
     Ok(s.finish())

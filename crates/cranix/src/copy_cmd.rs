@@ -30,7 +30,11 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut paths = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} requires an argument"));
+        let mut value = |flag: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} requires an argument"))
+        };
         match a.as_str() {
             "--to" => to = Some(value("--to")?),
             "--to-nars" => to_nars = Some(PathBuf::from(value("--to-nars")?)),
@@ -47,9 +51,14 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
     }
     let mut store = open_local_store(cli)?;
-    let roots: Vec<StorePath> = paths.iter().map(|p| parse_store_path(&store.dir, p)).collect::<Result<_, _>>()?;
+    let roots: Vec<StorePath> = paths
+        .iter()
+        .map(|p| parse_store_path(&store.dir, p))
+        .collect::<Result<_, _>>()?;
     match (to, to_nars, from) {
-        (Some(_), Some(_), _) => Err(format!("copy: --to and --to-nars exclude each other\n{USAGE}")),
+        (Some(_), Some(_), _) => Err(format!(
+            "copy: --to and --to-nars exclude each other\n{USAGE}"
+        )),
         (to, nars, None) if to.is_some() || nars.is_some() => {
             let sel = Selector::new(&store, filter).select(&roots)?;
             report(&store, &sel, dry_run);
@@ -72,11 +81,17 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             );
             let failed = store.substitute_paths(&roots)?;
             if let Some(p) = failed.first() {
-                return Err(format!("path '{}' is not available from '{}'", store.dir.print(p), redact_url(&from)));
+                return Err(format!(
+                    "path '{}' is not available from '{}'",
+                    store.dir.print(p),
+                    redact_url(&from)
+                ));
             }
             Ok(())
         }
-        (None, None, Some(_)) => Err(format!("copy: filters and --dry-run apply to --to and --to-nars\n{USAGE}")),
+        (None, None, Some(_)) => Err(format!(
+            "copy: filters and --dry-run apply to --to and --to-nars\n{USAGE}"
+        )),
         _ => Err(USAGE.into()),
     }
 }
@@ -84,9 +99,17 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
 /// Prints what a selection left out, and with `dry_run` what it takes,
 /// one path per line on standard output.
 fn report(store: &Store, sel: &Selection, dry_run: bool) {
-    let missing: Vec<&StorePath> = sel.left_out.iter().filter(|(_, r)| **r == Reason::Missing).map(|(p, _)| p).collect();
+    let missing: Vec<&StorePath> = sel
+        .left_out
+        .iter()
+        .filter(|(_, r)| **r == Reason::Missing)
+        .map(|(p, _)| p)
+        .collect();
     if !missing.is_empty() {
-        eprintln!("warning: leaving out {} paths that are not in the local store:", missing.len());
+        eprintln!(
+            "warning: leaving out {} paths that are not in the local store:",
+            missing.len()
+        );
         for p in &missing {
             eprintln!("  {}", store.dir.print(p));
         }
@@ -108,7 +131,11 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     let s = &cli.settings;
     let cache = open_cache(url, s)?;
     // Uploads replace what the store remembers about this cache.
-    let disk = store.narinfo_cache(&cache.url, s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl);
+    let disk = store.narinfo_cache(
+        &cache.url,
+        s.narinfo_cache_positive_ttl,
+        s.narinfo_cache_negative_ttl,
+    );
     let cache = cache.with_narinfo_cache(disk);
     cache.init_for_writing(&store.dir)?;
     let mut key_files: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
@@ -122,9 +149,21 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
         if cache.file_exists(&format!("{}.narinfo", p.hash_part()))? {
             continue;
         }
-        eprintln!("copying path '{}' to '{}'...", store.dir.print(p), cache.shown());
-        let info = store.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
-        cache.add_path(&store.dir, &store.real_path(p), &info, &store.query_sigs(p)?, &keys)?;
+        eprintln!(
+            "copying path '{}' to '{}'...",
+            store.dir.print(p),
+            cache.shown()
+        );
+        let info = store
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
+        cache.add_path(
+            &store.dir,
+            &store.real_path(p),
+            &info,
+            &store.query_sigs(p)?,
+            &keys,
+        )?;
         copied += 1;
     }
     // Realisations of the copied outputs follow their paths.
@@ -141,11 +180,16 @@ fn export_nars(store: &Store, sel: &Selection, dir: &std::path::Path) -> Result<
     fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
     let mut index = Vec::new();
     for (p, _) in &sel.take {
-        let info = store.query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
+        let info = store
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
         let file = dir.join(format!("{p}.nar"));
-        let f = fs::File::create(&file).map_err(|e| format!("creating '{}': {e}", file.display()))?;
+        let f =
+            fs::File::create(&file).map_err(|e| format!("creating '{}': {e}", file.display()))?;
         let mut w = std::io::BufWriter::new(f);
-        nar::dump(&store.real_path(p), &mut w).and_then(|_| w.flush()).map_err(|e| format!("writing '{}': {e}", file.display()))?;
+        nar::dump(&store.real_path(p), &mut w)
+            .and_then(|_| w.flush())
+            .map_err(|e| format!("writing '{}': {e}", file.display()))?;
         index.push(serde_json::json!({
             "path": store.dir.print(p),
             "nar": format!("{p}.nar"),
@@ -158,7 +202,8 @@ fn export_nars(store: &Store, sel: &Selection, dir: &std::path::Path) -> Result<
         }));
     }
     let idx = dir.join("index.json");
-    fs::write(&idx, serde_json::to_string_pretty(&index).unwrap() + "\n").map_err(|e| format!("writing '{}': {e}", idx.display()))?;
+    fs::write(&idx, serde_json::to_string_pretty(&index).unwrap() + "\n")
+        .map_err(|e| format!("writing '{}': {e}", idx.display()))?;
     eprintln!("exported {} paths to '{}'", index.len(), dir.display());
     Ok(())
 }

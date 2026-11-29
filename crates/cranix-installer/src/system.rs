@@ -69,7 +69,9 @@ impl System {
             Some((f, rest)) if f == "-" => (true, rest),
             _ => (false, argv),
         };
-        let Some((prog, args)) = argv.split_first() else { return Ok(()) };
+        let Some((prog, args)) = argv.split_first() else {
+            return Ok(());
+        };
         if self.is_fake() {
             let log = self.root.join(COMMAND_LOG);
             let mut f = std::fs::OpenOptions::new()
@@ -80,7 +82,10 @@ impl System {
             writeln!(f, "{}", argv.join(" ")).map_err(|e| e.to_string())?;
             return Ok(());
         }
-        let st = Command::new(prog).args(args).status().map_err(|e| format!("running {prog}: {e}"))?;
+        let st = Command::new(prog)
+            .args(args)
+            .status()
+            .map_err(|e| format!("running {prog}: {e}"))?;
         if st.success() || may_fail {
             Ok(())
         } else {
@@ -94,7 +99,9 @@ impl System {
             return None;
         }
         let out = Command::new(argv[0]).args(&argv[1..]).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     /// Whether the group exists on the target.
@@ -104,7 +111,9 @@ impl System {
         }
         match self.platform {
             Platform::Linux => self.query(&["getent", "group", name]).is_some(),
-            Platform::MacOs => self.query(&["dscl", ".", "-read", &format!("/Groups/{name}")]).is_some(),
+            Platform::MacOs => self
+                .query(&["dscl", ".", "-read", &format!("/Groups/{name}")])
+                .is_some(),
         }
     }
 
@@ -115,13 +124,18 @@ impl System {
         }
         match self.platform {
             Platform::Linux => self.query(&["getent", "passwd", name]).is_some(),
-            Platform::MacOs => self.query(&["dscl", ".", "-read", &format!("/Users/{name}")]).is_some(),
+            Platform::MacOs => self
+                .query(&["dscl", ".", "-read", &format!("/Users/{name}")])
+                .is_some(),
         }
     }
 }
 
 fn db_has(file: &Path, name: &str) -> bool {
-    std::fs::read_to_string(file).unwrap_or_default().lines().any(|l| l.split(':').next() == Some(name))
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.split(':').next() == Some(name))
 }
 
 /// Appends a line to a passwd or group file of a fake root.
@@ -129,14 +143,22 @@ pub fn db_add(file: &Path, line: &str) -> Result<(), String> {
     if let Some(d) = file.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     writeln!(f, "{line}").map_err(|e| e.to_string())
 }
 
 /// Removes the entry `name` from a passwd or group file of a fake root.
 pub fn db_remove(file: &Path, name: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let kept: String = text.lines().filter(|l| l.split(':').next() != Some(name)).map(|l| format!("{l}\n")).collect();
+    let kept: String = text
+        .lines()
+        .filter(|l| l.split(':').next() != Some(name))
+        .map(|l| format!("{l}\n"))
+        .collect();
     if kept.is_empty() {
         // The file existed only for these entries.
         let _ = std::fs::remove_file(file);

@@ -70,7 +70,8 @@ pub fn derivation_strict(ev: &Eval, arg: &Value) -> R<Value> {
     };
     let r = derivation_inner(ev, &attrs, &name);
     r.map_err(|mut e| {
-        e.trace.push(format!("while evaluating derivation '{name}'"));
+        e.trace
+            .push(format!("while evaluating derivation '{name}'"));
         e
     })
 }
@@ -85,7 +86,10 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
     let structured = get_bool("__structuredAttrs")?;
     let ignore_nulls = get_bool("__ignoreNulls")?;
 
-    let mut drv = Derivation { name: name.to_string(), ..Default::default() };
+    let mut drv = Derivation {
+        name: name.to_string(),
+        ..Default::default()
+    };
     let mut ctx = Context::new();
     let mut json = String::from("{");
     let mut json_first = true;
@@ -95,7 +99,10 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
     let mut hash_mode: Option<String> = None;
     let mut content_addressed = false;
     let mut impure = false;
-    let coerce = CoerceOpts { more: true, copy: true };
+    let coerce = CoerceOpts {
+        more: true,
+        copy: true,
+    };
 
     for (k, v) in attrs.iter() {
         let key = k.as_str();
@@ -104,7 +111,9 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let ctxmsg = |e: Box<crate::eval::EvalError>| {
             let mut e = e;
-            e.trace.push(format!("while evaluating attribute '{key}' of derivation '{name}'"));
+            e.trace.push(format!(
+                "while evaluating attribute '{key}' of derivation '{name}'"
+            ));
             e
         };
         if ignore_nulls && matches!(ev.force(v).map_err(ctxmsg)?, Value::Null) {
@@ -118,13 +127,16 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             continue;
         }
         if key == "__impure" && ev.force_bool(v).map_err(ctxmsg)? {
-            ev.opts.require_feature("impure-derivations").map_err(ctxmsg)?;
+            ev.opts
+                .require_feature("impure-derivations")
+                .map_err(ctxmsg)?;
             impure = true;
             continue;
         }
         if key == "args" {
             for a in ev.force_list(v).map_err(ctxmsg)?.iter() {
-                drv.args.push(ev.coerce_to_string(a, &coerce, &mut ctx).map_err(ctxmsg)?);
+                drv.args
+                    .push(ev.coerce_to_string(a, &coerce, &mut ctx).map_err(ctxmsg)?);
             }
             continue;
         }
@@ -147,7 +159,8 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 "outputHashMode" => hash_mode = Some(ev.force_plain_str(v)?),
                 "outputs" => {
                     let l = ev.force_list(v)?;
-                    outputs = parse_outputs(l.iter().map(|o| ev.force_plain_str(o)).collect::<R<_>>()?)?;
+                    outputs =
+                        parse_outputs(l.iter().map(|o| ev.force_plain_str(o)).collect::<R<_>>()?)?;
                 }
                 _ => {}
             }
@@ -159,7 +172,9 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 "outputHash" => output_hash = Some(s.clone()),
                 "outputHashAlgo" => output_hash_algo = Some(s.clone()),
                 "outputHashMode" => hash_mode = Some(s.clone()),
-                "outputs" => outputs = parse_outputs(s.split_whitespace().map(String::from).collect())?,
+                "outputs" => {
+                    outputs = parse_outputs(s.split_whitespace().map(String::from).collect())?
+                }
                 _ => {}
             }
             drv.env.insert(key.to_string(), s);
@@ -177,7 +192,10 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 drv.input_srcs.insert(sd.parse(p).or_else(err)?);
             }
             CtxElem::Built { drv: d, output } => {
-                drv.input_drvs.entry(sd.parse(d).or_else(err)?).or_default().insert(output.clone());
+                drv.input_drvs
+                    .entry(sd.parse(d).or_else(err)?)
+                    .or_default()
+                    .insert(output.clone());
             }
             CtxElem::DrvDeep(d) => {
                 let p = sd.parse(d).or_else(err)?;
@@ -208,11 +226,18 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let algo = match output_hash_algo.as_deref() {
             Some("") | None => None,
-            Some(a) => Some(HashAlgo::parse(a).ok_or(()).or_else(|_| err(format!("unknown hash algorithm '{a}'")))?),
+            Some(a) => Some(
+                HashAlgo::parse(a)
+                    .ok_or(())
+                    .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
+            ),
         };
         let hash = if h.is_empty() {
             let a = algo.unwrap_or(HashAlgo::Sha256);
-            eprintln!("warning: found empty hash, assuming '{}'", Hash::from_bytes(a, &vec![0; a.size()]).to_sri());
+            eprintln!(
+                "warning: found empty hash, assuming '{}'",
+                Hash::from_bytes(a, &vec![0; a.size()]).to_sri()
+            );
             Hash::from_bytes(a, &vec![0; a.size()])
         } else {
             Hash::parse(&h, algo).or_else(|e| err(format!("invalid outputHash: {e}")))?
@@ -232,7 +257,11 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         };
         drv.outputs.insert(
             "out".into(),
-            Output { path: None, hash_algo: format!("{prefix}{}", hash.algo), hash: hash.to_base16() },
+            Output {
+                path: None,
+                hash_algo: format!("{prefix}{}", hash.algo),
+                hash: hash.to_base16(),
+            },
         );
     } else if content_addressed || impure {
         if content_addressed && impure {
@@ -240,7 +269,9 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let algo = match output_hash_algo.as_deref() {
             Some("") | None => HashAlgo::Sha256,
-            Some(a) => HashAlgo::parse(a).ok_or(()).or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
+            Some(a) => HashAlgo::parse(a)
+                .ok_or(())
+                .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
         };
         let prefix = match hash_mode.as_deref() {
             None | Some("recursive") | Some("nar") => "r:",
@@ -257,7 +288,14 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         };
         let hash = if impure { "impure" } else { "" };
         for o in &outputs {
-            drv.outputs.insert(o.clone(), Output { path: None, hash_algo: format!("{prefix}{algo}"), hash: hash.into() });
+            drv.outputs.insert(
+                o.clone(),
+                Output {
+                    path: None,
+                    hash_algo: format!("{prefix}{algo}"),
+                    hash: hash.into(),
+                },
+            );
         }
     } else {
         for o in &outputs {
@@ -275,14 +313,22 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
     });
     if let Err(m) = r {
-        return Err(failure.unwrap_or_else(|| Box::new(crate::eval::EvalError::new(crate::eval::ErrKind::Other, m))));
+        return Err(failure.unwrap_or_else(|| {
+            Box::new(crate::eval::EvalError::new(crate::eval::ErrKind::Other, m))
+        }));
     }
 
     let text = drv.to_aterm(sd);
-    let drv_path = ev.store.add_text(&format!("{name}.drv"), text.as_bytes(), &drv.references()).or_else(err)?;
+    let drv_path = ev
+        .store
+        .add_text(&format!("{name}.drv"), text.as_bytes(), &drv.references())
+        .or_else(err)?;
     let drv_s = sd.print(&drv_path);
 
-    let mut out = vec![(ev.syms.drv_path.clone(), Value::str_ctx(drv_s.clone(), [CtxElem::DrvDeep(drv_s.clone())].into()))];
+    let mut out = vec![(
+        ev.syms.drv_path.clone(),
+        Value::str_ctx(drv_s.clone(), [CtxElem::DrvDeep(drv_s.clone())].into()),
+    )];
     for (o, info) in &drv.outputs {
         // Outputs whose paths are only known after building are referred
         // to by a placeholder that the builder of a dependent rewrites.
@@ -290,12 +336,24 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             Some(p) => sd.print(p),
             None => downstream_placeholder(&drv_path, o),
         };
-        out.push((Sym::new(o), Value::str_ctx(p, [CtxElem::Built { drv: drv_s.clone(), output: o.clone() }].into())));
+        out.push((
+            Sym::new(o),
+            Value::str_ctx(
+                p,
+                [CtxElem::Built {
+                    drv: drv_s.clone(),
+                    output: o.clone(),
+                }]
+                .into(),
+            ),
+        ));
     }
     let drv = Rc::new(drv);
     ev.drvs.borrow_mut().insert(drv_path.clone(), drv.clone());
     let h = drv
-        .hash_modulo(sd, false, &mut |p| ev.drv_hash(p).map_err(|e| e.msg.clone()))
+        .hash_modulo(sd, false, &mut |p| {
+            ev.drv_hash(p).map_err(|e| e.msg.clone())
+        })
         .or_else(err)?;
     ev.drv_hashes.borrow_mut().insert(drv_path, h);
     Ok(Value::attrs(Attrs::from_unsorted(out)))
@@ -318,4 +376,3 @@ fn drv_closure(ev: &Eval, p: &StorePath) -> R<BTreeSet<StorePath>> {
     }
     Ok(seen)
 }
-

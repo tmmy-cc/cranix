@@ -20,13 +20,19 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
             } else if url::ref_regex().is_match(parts[2]) {
                 r = Some(parts[2].to_string());
             } else {
-                return Err(format!("in URL '{}', '{}' is not a commit hash or branch/tag name", u.url, parts[2]));
+                return Err(format!(
+                    "in URL '{}', '{}' is not a commit hash or branch/tag name",
+                    u.url, parts[2]
+                ));
             }
         }
         _ => {
             let rs = parts[2..].join("/");
             if !url::ref_regex().is_match(&rs) {
-                return Err(format!("in URL '{}', '{rs}' is not a branch/tag name", u.url));
+                return Err(format!(
+                    "in URL '{}', '{rs}' is not a branch/tag name",
+                    u.url
+                ));
             }
             r = Some(rs);
         }
@@ -42,10 +48,16 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
             }
             "ref" => {
                 if !url::ref_regex().is_match(v) {
-                    return Err(format!("URL '{}' contains an invalid branch/tag name", u.url));
+                    return Err(format!(
+                        "URL '{}' contains an invalid branch/tag name",
+                        u.url
+                    ));
                 }
                 if r.is_some() {
-                    return Err(format!("URL '{}' contains multiple branch/tag names", u.url));
+                    return Err(format!(
+                        "URL '{}' contains multiple branch/tag names",
+                        u.url
+                    ));
                 }
                 r = Some(v.clone());
             }
@@ -54,7 +66,10 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
         }
     }
     if let (Some(r), Some(rev)) = (&r, &rev) {
-        return Err(format!("URL '{}' contains both a commit hash and a branch/tag name {r} {rev}", u.url));
+        return Err(format!(
+            "URL '{}' contains both a commit hash and a branch/tag name {r} {rev}",
+            u.url
+        ));
     }
     let mut i = Input::default();
     i.set("type", u.scheme.clone());
@@ -81,11 +96,16 @@ fn host(i: &Input) -> String {
         "sourcehut" => "git.sr.ht",
         _ => "github.com",
     };
-    get_str(&i.attrs, "host").ok().flatten().unwrap_or_else(|| default.into())
+    get_str(&i.attrs, "host")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| default.into())
 }
 
 fn auth_headers(i: &Input, host: &str) -> Vec<(String, String)> {
-    let Some(tok) = crate::settings().access_tokens.get(host).cloned() else { return Vec::new() };
+    let Some(tok) = crate::settings().access_tokens.get(host).cloned() else {
+        return Vec::new();
+    };
     match i.ty().as_str() {
         "github" => vec![("Authorization".into(), format!("token {tok}"))],
         "gitlab" => match tok.split_once(':') {
@@ -102,7 +122,8 @@ fn auth_headers(i: &Input, host: &str) -> Vec<(String, String)> {
 
 fn read_json(store: &Store, url: &str, headers: &[(String, String)]) -> Result<serde_json::Value> {
     let f = crate::download::download_file(store, url, "source", &headers.to_vec())?;
-    let text = std::fs::read_to_string(storeutil::real_path(store, &f.store_path)).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(storeutil::real_path(store, &f.store_path))
+        .map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| format!("parsing response of '{url}': {e}"))
 }
 
@@ -120,27 +141,58 @@ fn rev_from_ref(store: &Store, i: &Input) -> Result<String> {
                 format!("https://{h}/api/v3/repos/{owner}/{repo}/commits/{r}")
             };
             let j = read_json(store, &u, &headers)?;
-            let sha = j.get("sha").and_then(|s| s.as_str()).ok_or_else(|| format!("unexpected response from '{u}'"))?;
+            let sha = j
+                .get("sha")
+                .and_then(|s| s.as_str())
+                .ok_or_else(|| format!("unexpected response from '{u}'"))?;
             parse_rev(sha)
         }
         "gitlab" => {
-            let u = format!("https://{h}/api/v4/projects/{owner}%2F{repo}/repository/commits?ref_name={r}");
+            let u = format!(
+                "https://{h}/api/v4/projects/{owner}%2F{repo}/repository/commits?ref_name={r}"
+            );
             let j = read_json(store, &u, &headers)?;
-            let sha = j.get(0).and_then(|c| c.get("id")).and_then(|s| s.as_str()).ok_or_else(|| format!("No commits returned by GitLab API -- '{u}'"))?;
+            let sha = j
+                .get(0)
+                .and_then(|c| c.get("id"))
+                .and_then(|s| s.as_str())
+                .ok_or_else(|| format!("No commits returned by GitLab API -- '{u}'"))?;
             parse_rev(sha)
         }
         _ => {
             let base = format!("https://{h}/{owner}/{repo}");
             let mut r = r;
             if r == "HEAD" {
-                let f = crate::download::download_file(store, &format!("{base}/HEAD"), "source", &headers)?;
-                let s = std::fs::read_to_string(storeutil::real_path(store, &f.store_path)).map_err(|e| e.to_string())?;
+                let f = crate::download::download_file(
+                    store,
+                    &format!("{base}/HEAD"),
+                    "source",
+                    &headers,
+                )?;
+                let s = std::fs::read_to_string(storeutil::real_path(store, &f.store_path))
+                    .map_err(|e| e.to_string())?;
                 let line = s.lines().next().unwrap_or("");
-                r = line.strip_prefix("ref: ").ok_or_else(|| format!("unable to resolve HEAD ref for SourceHut repo '{base}'"))?.trim().to_string();
+                r = line
+                    .strip_prefix("ref: ")
+                    .ok_or_else(|| {
+                        format!("unable to resolve HEAD ref for SourceHut repo '{base}'")
+                    })?
+                    .trim()
+                    .to_string();
             }
-            let f = crate::download::download_file(store, &format!("{base}/info/refs"), "source", &headers)?;
-            let s = std::fs::read_to_string(storeutil::real_path(store, &f.store_path)).map_err(|e| e.to_string())?;
-            let want: Vec<String> = if r.starts_with("refs/") { vec![r.clone()] } else { vec![format!("refs/heads/{r}"), format!("refs/tags/{r}")] };
+            let f = crate::download::download_file(
+                store,
+                &format!("{base}/info/refs"),
+                "source",
+                &headers,
+            )?;
+            let s = std::fs::read_to_string(storeutil::real_path(store, &f.store_path))
+                .map_err(|e| e.to_string())?;
+            let want: Vec<String> = if r.starts_with("refs/") {
+                vec![r.clone()]
+            } else {
+                vec![format!("refs/heads/{r}"), format!("refs/tags/{r}")]
+            };
             for line in s.lines() {
                 if let Some((sha, name)) = line.split_once('\t') {
                     if want.iter().any(|w| w == name) {
@@ -148,7 +200,9 @@ fn rev_from_ref(store: &Store, i: &Input) -> Result<String> {
                     }
                 }
             }
-            Err(format!("unable to resolve ref '{r}' for SourceHut repo '{base}'"))
+            Err(format!(
+                "unable to resolve ref '{r}' for SourceHut repo '{base}'"
+            ))
         }
     }
 }
@@ -159,10 +213,16 @@ fn archive_url(i: &Input, rev: &str) -> Result<(String, Vec<(String, String)>)> 
     let repo = req_str(&i.attrs, "repo")?;
     let headers = auth_headers(i, &h);
     let u = match i.ty().as_str() {
-        "github" if h != "github.com" => format!("https://{h}/api/v3/repos/{owner}/{repo}/tarball/{rev}"),
-        "github" if headers.is_empty() => format!("https://{h}/{owner}/{repo}/archive/{rev}.tar.gz"),
+        "github" if h != "github.com" => {
+            format!("https://{h}/api/v3/repos/{owner}/{repo}/tarball/{rev}")
+        }
+        "github" if headers.is_empty() => {
+            format!("https://{h}/{owner}/{repo}/archive/{rev}.tar.gz")
+        }
         "github" => format!("https://api.{h}/repos/{owner}/{repo}/tarball/{rev}"),
-        "gitlab" => format!("https://{h}/api/v4/projects/{owner}%2F{repo}/repository/archive.tar.gz?sha={rev}"),
+        "gitlab" => format!(
+            "https://{h}/api/v4/projects/{owner}%2F{repo}/repository/archive.tar.gz?sha={rev}"
+        ),
         _ => format!("https://{h}/{owner}/{repo}/archive/{rev}.tar.gz"),
     };
     Ok((u, headers))
@@ -196,7 +256,13 @@ pub fn fetch(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     let lm = crate::tar::unpack(&file, &dest)?;
     let root = crate::tar::singleton_root(&dest);
     let (sp, _) = storeutil::add_to_store(store, &root, "source")?;
-    cache::upsert_path(store, "gitRevToSource", &key, &[("lastModified".to_string(), Attr::Int(lm))].into(), &sp);
+    cache::upsert_path(
+        store,
+        "gitRevToSource",
+        &key,
+        &[("lastModified".to_string(), Attr::Int(lm))].into(),
+        &sp,
+    );
     i.set("lastModified", lm);
     Ok((Tree::Store(sp), i))
 }

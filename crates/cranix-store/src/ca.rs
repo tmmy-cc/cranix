@@ -19,20 +19,38 @@ use crate::{canonicalise, fsutil, refs, PathInfo, Result, Store};
 impl Store {
     /// The path an output with an unknown final path is built at, the same
     /// as Nix's so that builds see identical strings.
-    pub(crate) fn scratch_path(&self, drv_path: &StorePath, drv: &Derivation, output: &str) -> Result<StorePath> {
+    pub(crate) fn scratch_path(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        output: &str,
+    ) -> Result<StorePath> {
         let ty = format!("rewrite:{}:name:{output}", drv_path.base_name());
-        self.dir.make_store_path(&ty, &Hash::from_bytes(HashAlgo::Sha256, &[0; 32]), &output_path_name(&drv.name, output))
+        self.dir.make_store_path(
+            &ty,
+            &Hash::from_bytes(HashAlgo::Sha256, &[0; 32]),
+            &output_path_name(&drv.name, output),
+        )
     }
 
     /// The output paths of `drv`: static ones, or those of its realisations.
-    pub fn output_paths(&self, drv_path: &StorePath, drv: &Derivation) -> Result<BTreeMap<String, StorePath>> {
+    pub fn output_paths(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+    ) -> Result<BTreeMap<String, StorePath>> {
         let mut out = BTreeMap::new();
         for (name, o) in &drv.outputs {
             let p = match &o.path {
                 Some(p) => p.clone(),
                 None => match self.query_output_realisation(drv, name)? {
                     Some(r) => r.out_path,
-                    None => return Err(format!("output '{name}' of '{}' is not realised", self.dir.print(drv_path))),
+                    None => {
+                        return Err(format!(
+                            "output '{name}' of '{}' is not realised",
+                            self.dir.print(drv_path)
+                        ))
+                    }
                 },
             };
             out.insert(name.clone(), p);
@@ -68,12 +86,23 @@ impl Store {
             }
             let done = built.lock().unwrap().get(d).cloned();
             for o in outs {
-                let realisation = if dd.is_impure() { None } else { self.query_output_realisation(&dd, o)? };
-                let p = match (done.as_ref().and_then(|m| m.get(o)), &dd.outputs.get(o).and_then(|x| x.path.clone()), &realisation) {
+                let realisation = if dd.is_impure() {
+                    None
+                } else {
+                    self.query_output_realisation(&dd, o)?
+                };
+                let p = match (
+                    done.as_ref().and_then(|m| m.get(o)),
+                    &dd.outputs.get(o).and_then(|x| x.path.clone()),
+                    &realisation,
+                ) {
                     (Some(p), _, _) | (None, Some(p), _) => p.clone(),
                     (None, None, Some(r)) => r.out_path.clone(),
                     (None, None, None) => {
-                        return Err(format!("output '{o}' of input '{}' is not realised", self.dir.print(d)));
+                        return Err(format!(
+                            "output '{o}' of input '{}' is not realised",
+                            self.dir.print(d)
+                        ));
                     }
                 };
                 input_realisations.extend(realisation);
@@ -83,8 +112,16 @@ impl Store {
 
         let resolved = drv.resolve(&self.dir, &input_paths)?;
         let text = resolved.to_aterm(&self.dir);
-        let resolved_path = self.add_text(&format!("{}.drv", drv.name), text.as_bytes(), &resolved.references())?;
-        opts.message(&format!("resolved derivation: '{}' -> '{}'", self.dir.print(drv_path), self.dir.print(&resolved_path)));
+        let resolved_path = self.add_text(
+            &format!("{}.drv", drv.name),
+            text.as_bytes(),
+            &resolved.references(),
+        )?;
+        opts.message(&format!(
+            "resolved derivation: '{}' -> '{}'",
+            self.dir.print(drv_path),
+            self.dir.print(&resolved_path)
+        ));
         let outputs = if self.missing_outputs(&resolved)? {
             self.build_derivation(&resolved_path, &resolved, all, opts, progress)?
         } else {
@@ -95,9 +132,22 @@ impl Store {
             let h = self.static_output_hash(drv)?;
             let inputs = self.realisation_closure(input_realisations)?;
             for (name, p) in &outputs {
-                let mut r = Realisation::new(DrvOutput { drv_hash: h.clone(), output: name.clone() }, p.clone());
-                let refs = self.query_info(p)?.map(|i| i.references).unwrap_or_default();
-                r.dependent_realisations = inputs.iter().filter(|(_, q)| refs.contains(q)).map(|(k, q)| (k.clone(), q.clone())).collect();
+                let mut r = Realisation::new(
+                    DrvOutput {
+                        drv_hash: h.clone(),
+                        output: name.clone(),
+                    },
+                    p.clone(),
+                );
+                let refs = self
+                    .query_info(p)?
+                    .map(|i| i.references)
+                    .unwrap_or_default();
+                r.dependent_realisations = inputs
+                    .iter()
+                    .filter(|(_, q)| refs.contains(q))
+                    .map(|(k, q)| (k.clone(), q.clone()))
+                    .collect();
                 self.register_realisation(&r)?;
             }
         }
@@ -127,12 +177,17 @@ impl Store {
                 ));
             }
             canonicalise(&real)?;
-            let found = refs::scan_path(&real, candidates).map_err(|e| format!("scanning references: {e}"))?;
+            let found = refs::scan_path(&real, candidates)
+                .map_err(|e| format!("scanning references: {e}"))?;
             refs_of.insert((*name).clone(), found);
         }
-        let scratch_of: BTreeMap<&str, &StorePath> = outputs.iter().map(|(n, p)| (n.as_str(), p)).collect();
+        let scratch_of: BTreeMap<&str, &StorePath> =
+            outputs.iter().map(|(n, p)| (n.as_str(), p)).collect();
         let order = topo_order(&refs_of, &scratch_of).map_err(|cycle| {
-            format!("cycle detected in the references of '{}' from output '{cycle}'", self.dir.print(drv_path))
+            format!(
+                "cycle detected in the references of '{}' from output '{cycle}'",
+                self.dir.print(drv_path)
+            )
         })?;
 
         let mut rewrites: BTreeMap<String, String> = BTreeMap::new();
@@ -140,7 +195,9 @@ impl Store {
         for name in order {
             let scratch = scratch_of[name.as_str()];
             let real = self.real_path(scratch);
-            let (method, algo) = drv.outputs[&name].method_algo().ok_or_else(|| format!("output '{name}' has an invalid hash algorithm"))?;
+            let (method, algo) = drv.outputs[&name]
+                .method_algo()
+                .ok_or_else(|| format!("output '{name}' has an invalid hash algorithm"))?;
             if method.ingestion() == FileIngestion::Flat {
                 let md = fs::symlink_metadata(&real).map_err(|e| e.to_string())?;
                 if !md.is_file() || md.permissions().mode() & 0o100 != 0 {
@@ -182,9 +239,11 @@ impl Store {
                     fsutil::remove_all(&dest)?;
                     // macOS only renames directories whose `..` entry it may update.
                     if real.is_dir() && !real.is_symlink() {
-                        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+                        fs::set_permissions(&real, fs::Permissions::from_mode(0o755))
+                            .map_err(|e| e.to_string())?;
                     }
-                    fs::rename(&real, &dest).map_err(|e| format!("moving output to '{}': {e}", dest.display()))?;
+                    fs::rename(&real, &dest)
+                        .map_err(|e| format!("moving output to '{}': {e}", dest.display()))?;
                 }
             }
             rewrites.insert(old, fin.hash_part().to_string());
@@ -197,7 +256,14 @@ impl Store {
                     references.insert(fin.clone());
                 }
                 let ca = Some(method.content_address(&hash));
-                self.register(&PathInfo { path: fin.clone(), nar_hash, nar_size, references, deriver: Some(drv_path.clone()), ca })?;
+                self.register(&PathInfo {
+                    path: fin.clone(),
+                    nar_hash,
+                    nar_size,
+                    references,
+                    deriver: Some(drv_path.clone()),
+                    ca,
+                })?;
             }
             result.insert(name, fin);
         }
@@ -209,9 +275,12 @@ impl Store {
     fn rewrite_path(&self, real: &Path, rewrites: &BTreeMap<String, String>) -> Result<()> {
         let tmp = real.with_extension(format!("rewrite-{}", std::process::id()));
         {
-            let f = fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+            let f =
+                fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
             let mut w = RewritingWriter::new(rewrites, io::BufWriter::new(f));
-            nar::dump(real, &mut w).and_then(|_| w.finish()).map_err(|e| format!("rewriting '{}': {e}", real.display()))?;
+            nar::dump(real, &mut w)
+                .and_then(|_| w.finish())
+                .map_err(|e| format!("rewriting '{}': {e}", real.display()))?;
         }
         fsutil::remove_all(real)?;
         let r = fs::File::open(&tmp)
@@ -225,7 +294,10 @@ impl Store {
 
 /// Orders outputs so every output comes after the outputs it refers to.
 /// Fails with an output on a reference cycle.
-fn topo_order(refs: &BTreeMap<String, BTreeSet<StorePath>>, scratch: &BTreeMap<&str, &StorePath>) -> std::result::Result<Vec<String>, String> {
+fn topo_order(
+    refs: &BTreeMap<String, BTreeSet<StorePath>>,
+    scratch: &BTreeMap<&str, &StorePath>,
+) -> std::result::Result<Vec<String>, String> {
     fn visit(
         n: &str,
         refs: &BTreeMap<String, BTreeSet<StorePath>>,
@@ -269,10 +341,13 @@ fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str
         // As in Nix, Git hashes are taken without the modulus: outputs
         // hashed this way cannot refer to themselves.
         FileIngestion::Git => {
-            return cranix_core::git::dump_hash(real, algo).map(|r| r.1).map_err(|e| format!("hashing '{}': {e}", real.display()))
+            return cranix_core::git::dump_hash(real, algo)
+                .map(|r| r.1)
+                .map_err(|e| format!("hashing '{}': {e}", real.display()))
         }
     };
-    r.and_then(|_| w.flush_carry()).map_err(|e| format!("hashing '{}': {e}", real.display()))?;
+    r.and_then(|_| w.flush_carry())
+        .map_err(|e| format!("hashing '{}': {e}", real.display()))?;
     Ok(w.inner.finish().0)
 }
 
@@ -287,8 +362,18 @@ struct RewritingWriter<'a, W: Write> {
 
 impl<'a, W: Write> RewritingWriter<'a, W> {
     fn new(rewrites: &'a BTreeMap<String, String>, inner: W) -> Self {
-        let keep = rewrites.keys().map(String::len).max().unwrap_or(1).saturating_sub(1);
-        RewritingWriter { rewrites, keep, carry: Vec::new(), inner }
+        let keep = rewrites
+            .keys()
+            .map(String::len)
+            .max()
+            .unwrap_or(1)
+            .saturating_sub(1);
+        RewritingWriter {
+            rewrites,
+            keep,
+            carry: Vec::new(),
+            inner,
+        }
     }
 
     fn flush_carry(&mut self) -> io::Result<()> {

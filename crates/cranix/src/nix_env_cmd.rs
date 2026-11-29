@@ -50,7 +50,8 @@ impl Elem {
     }
 
     fn active(&self) -> bool {
-        !matches!(self.meta.get("active"), Some(J::Bool(false))) && self.meta.get("active") != Some(&J::String("false".into()))
+        !matches!(self.meta.get("active"), Some(J::Bool(false)))
+            && self.meta.get("active") != Some(&J::String("false".into()))
     }
 
     /// The element in the form `manifest.nix` lists it; `drvPath` only
@@ -67,7 +68,15 @@ impl Elem {
             o.insert("system".into(), J::String(s.clone()));
         }
         o.insert("type".into(), J::String("derivation".into()));
-        o.insert("outputs".into(), J::Array(self.outputs.iter().map(|(n, _)| J::String(n.clone())).collect()));
+        o.insert(
+            "outputs".into(),
+            J::Array(
+                self.outputs
+                    .iter()
+                    .map(|(n, _)| J::String(n.clone()))
+                    .collect(),
+            ),
+        );
         for (n, p) in &self.outputs {
             o.insert(n.clone(), json!({ "outPath": p }));
         }
@@ -90,7 +99,9 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
         Value::List(l) => {
             let mut out = Vec::new();
             for x in l.iter() {
-                let Some(j) = meta_json(ev, x, depth + 1)? else { return Ok(None) };
+                let Some(j) = meta_json(ev, x, depth + 1)? else {
+                    return Ok(None);
+                };
                 out.push(j);
             }
             Some(J::Array(out))
@@ -101,7 +112,9 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
             }
             let mut m = Map::new();
             for (k, x) in a.iter() {
-                let Some(j) = meta_json(ev, x, depth + 1)? else { return Ok(None) };
+                let Some(j) = meta_json(ev, x, depth + 1)? else {
+                    return Ok(None);
+                };
                 m.insert(k.as_str().to_string(), j);
             }
             Some(J::Object(m))
@@ -135,7 +148,11 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
         }
     }
     let mut names: Vec<String> = match a.get_str("outputs") {
-        Some(o) => ev.force_list(o)?.iter().map(|x| ev.force_plain_str(x)).collect::<Result<_, _>>()?,
+        Some(o) => ev
+            .force_list(o)?
+            .iter()
+            .map(|x| ev.force_plain_str(x))
+            .collect::<Result<_, _>>()?,
         None => vec!["out".into()],
     };
     if let Some(J::Array(want)) = meta.get("outputsToInstall") {
@@ -173,13 +190,17 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
 /// The elements of the profile's current generation.
 pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
     if profile.join("manifest.json").exists() {
-        return Err(format!("profile '{}' is incompatible with 'nix-env'; please use 'nix profile' instead", profile.display()));
+        return Err(format!(
+            "profile '{}' is incompatible with 'nix-env'; please use 'nix profile' instead",
+            profile.display()
+        ));
     }
     let manifest = profile.join("manifest.nix");
     if !manifest.exists() {
         return Ok(Vec::new());
     }
-    let target = std::fs::canonicalize(&manifest).map_err(|e| format!("resolving '{}': {e}", manifest.display()))?;
+    let target = std::fs::canonicalize(&manifest)
+        .map_err(|e| format!("resolving '{}': {e}", manifest.display()))?;
     let r = (|| -> cranix_eval::R<Vec<Elem>> {
         let v = ev.import(&target.to_string_lossy())?;
         let mut out = Vec::new();
@@ -201,15 +222,45 @@ pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> 
         for (_, p) in &e.outputs {
             refs.extend(store.dir.to_store_path(p).map(|(sp, _)| sp));
         }
-        if let Some(d) = e.drv_path.as_ref().filter(|_| cli.settings.env_keep_derivations) {
-            refs.extend(store.dir.to_store_path(d).map(|(sp, _)| sp).filter(|sp| store.is_valid(sp)));
+        if let Some(d) = e
+            .drv_path
+            .as_ref()
+            .filter(|_| cli.settings.env_keep_derivations)
+        {
+            refs.extend(
+                store
+                    .dir
+                    .to_store_path(d)
+                    .map(|(sp, _)| sp)
+                    .filter(|sp| store.is_valid(sp)),
+            );
         }
-        packages.push((e.outputs.iter().map(|(_, p)| p.clone()).collect(), e.active(), e.priority()));
+        packages.push((
+            e.outputs.iter().map(|(_, p)| p.clone()).collect(),
+            e.active(),
+            e.priority(),
+        ));
     }
     let mut text = String::new();
-    profiles::json_to_nix(&J::Array(elems.iter().map(|e| e.to_manifest(cli.settings.env_keep_derivations)).collect()), &mut text);
+    profiles::json_to_nix(
+        &J::Array(
+            elems
+                .iter()
+                .map(|e| e.to_manifest(cli.settings.env_keep_derivations))
+                .collect(),
+        ),
+        &mut text,
+    );
     let manifest = store.add_text("env-manifest.nix", text.as_bytes(), &refs)?;
-    profiles::build_user_env(cli, ev, profile, "user-environment", &packages, manifest, None)?;
+    profiles::build_user_env(
+        cli,
+        ev,
+        profile,
+        "user-environment",
+        &packages,
+        manifest,
+        None,
+    )?;
     Ok(())
 }
 
@@ -217,7 +268,14 @@ pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> 
 fn realise(cli: &Cli, ev: &Eval, elems: &[Elem]) -> Result<(), String> {
     let mut drvs = Vec::new();
     for e in elems {
-        let Some(d) = e.drv_path.as_deref().and_then(|d| ev.store.dir.to_store_path(d)).map(|(p, _)| p) else { continue };
+        let Some(d) = e
+            .drv_path
+            .as_deref()
+            .and_then(|d| ev.store.dir.to_store_path(d))
+            .map(|(p, _)| p)
+        else {
+            continue;
+        };
         for (o, _) in &e.outputs {
             drvs.push((d.clone(), o.clone()));
         }
@@ -278,7 +336,11 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut val = || it.next().cloned().ok_or_else(|| format!("{a} requires an argument"));
+        let mut val = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} requires an argument"))
+        };
         match a.as_str() {
             "-p" | "--profile" => o.profile = PathBuf::from(val()?),
             "-f" | "--file" => o.file = Some(val()?),
@@ -327,7 +389,8 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     match op.as_str() {
         "install" => install(cli, &ev, &o, &rest),
         "set" => {
-            let [e] = <[Elem; 1]>::try_from(resolve(cli, &ev, &o, &rest)?).map_err(|_| "--set requires exactly one derivation")?;
+            let [e] = <[Elem; 1]>::try_from(resolve(cli, &ev, &o, &rest)?)
+                .map_err(|_| "--set requires exactly one derivation")?;
             eprintln!("installing '{}'", e.name);
             if o.dry_run {
                 return Ok(());
@@ -355,10 +418,15 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         "upgrade" => upgrade(cli, &ev, &o, &rest),
         "query" => query(cli, &ev, &o, &rest),
         "set-flag" => {
-            let [flag, value, names @ ..] = rest.as_slice() else { return Err("--set-flag requires a flag name, a value and package names".into()) };
+            let [flag, value, names @ ..] = rest.as_slice() else {
+                return Err("--set-flag requires a flag name, a value and package names".into());
+            };
             let sel: Vec<DrvName> = names.iter().map(|s| DrvName::parse(s)).collect();
             let mut elems = installed(&ev, &profile)?;
-            for e in elems.iter_mut().filter(|e| sel.iter().any(|s| s.matches(&e.drv_name()))) {
+            for e in elems
+                .iter_mut()
+                .filter(|e| sel.iter().any(|s| s.matches(&e.drv_name())))
+            {
                 // Nix stores every flag as a string.
                 e.meta.insert(flag.clone(), J::String(value.clone()));
             }
@@ -366,7 +434,10 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         "rollback" => profiles::switch_generation(&profile, None, o.dry_run),
         "switch-generation" => {
-            let n = rest.first().and_then(|n| n.parse().ok()).ok_or("--switch-generation requires a generation number")?;
+            let n = rest
+                .first()
+                .and_then(|n| n.parse().ok())
+                .ok_or("--switch-generation requires a generation number")?;
             profiles::switch_generation(&profile, Some(n), o.dry_run)
         }
         "list-generations" => {
@@ -376,7 +447,11 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
                     "{:>4}   {}   {}",
                     g.number,
                     profiles::format_time(g.created, true),
-                    if Some(g.number) == cur { "(current)" } else { "" }
+                    if Some(g.number) == cur {
+                        "(current)"
+                    } else {
+                        ""
+                    }
                 );
             }
             Ok(())
@@ -389,16 +464,34 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
 fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<(), String> {
     match args {
         [a] if a == "old" => profiles::delete_old_generations(profile, dry_run),
-        [a] if a.ends_with('d') => profiles::delete_generations_older_than(profile, profiles::parse_older_than(a)?, dry_run),
+        [a] if a.ends_with('d') => profiles::delete_generations_older_than(
+            profile,
+            profiles::parse_older_than(a)?,
+            dry_run,
+        ),
         [a] if a.starts_with('+') => {
-            let keep: usize = a[1..].parse().map_err(|_| format!("invalid number of generations to keep '{a}'"))?;
+            let keep: usize = a[1..]
+                .parse()
+                .map_err(|_| format!("invalid number of generations to keep '{a}'"))?;
             let cur = profiles::current(profile);
             let gens = profiles::generations(profile)?;
-            let old: BTreeSet<u64> = gens.iter().rev().skip(keep).map(|g| g.number).filter(|n| Some(*n) != cur).collect();
+            let old: BTreeSet<u64> = gens
+                .iter()
+                .rev()
+                .skip(keep)
+                .map(|g| g.number)
+                .filter(|n| Some(*n) != cur)
+                .collect();
             profiles::delete_generations(profile, &old, dry_run)
         }
         _ => {
-            let numbers = args.iter().map(|a| a.parse().map_err(|_| format!("invalid generation number '{a}'"))).collect::<Result<_, String>>()?;
+            let numbers = args
+                .iter()
+                .map(|a| {
+                    a.parse()
+                        .map_err(|_| format!("invalid generation number '{a}'"))
+                })
+                .collect::<Result<_, String>>()?;
             profiles::delete_generations(profile, &numbers, dry_run)
         }
     }
@@ -408,7 +501,11 @@ fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<
 fn top_value(cli: &Cli, ev: &Eval, o: &Opts) -> cranix_eval::R<Value> {
     let v = match &o.file {
         Some(f) => {
-            let p = if f.starts_with('/') { f.clone() } else { format!("{}/{f}", cwd()) };
+            let p = if f.starts_with('/') {
+                f.clone()
+            } else {
+                format!("{}/{f}", cwd())
+            };
             if Path::new(&p).is_dir() && !Path::new(&p).join("default.nix").exists() {
                 let mut text = String::from("{ _combineChannels = [ ]; ");
                 let mut seen = BTreeSet::new();
@@ -431,24 +528,39 @@ fn top_value(cli: &Cli, ev: &Eval, o: &Opts) -> cranix_eval::R<Value> {
 /// ending in `.nix` and directories with a `default.nix`, recursing into
 /// other directories; `manifest.nix` and repeated names are skipped.
 fn channel_exprs(dir: &Path, seen: &mut BTreeSet<String>, text: &mut String) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut names: Vec<String> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     for name in names {
         if name == "manifest.nix" {
             continue;
         }
         let p = dir.join(&name);
-        let Ok(md) = std::fs::metadata(&p) else { continue };
-        let is_expr = (md.is_file() && name.ends_with(".nix")) || (md.is_dir() && p.join("default.nix").exists());
+        let Ok(md) = std::fs::metadata(&p) else {
+            continue;
+        };
+        let is_expr = (md.is_file() && name.ends_with(".nix"))
+            || (md.is_dir() && p.join("default.nix").exists());
         if is_expr {
             let attr = name.strip_suffix(".nix").unwrap_or(&name).to_string();
             if !seen.insert(attr.clone()) {
-                cranix_fetchers::warn(format!("name collision in input Nix expressions, skipping '{}'", p.display()));
+                cranix_fetchers::warn(format!(
+                    "name collision in input Nix expressions, skipping '{}'",
+                    p.display()
+                ));
                 continue;
             }
             let p = p.to_string_lossy();
-            text.push_str(&format!("{} = import {}; ", profiles::nix_string(&attr), profiles::nix_string(&p)));
+            text.push_str(&format!(
+                "{} = import {}; ",
+                profiles::nix_string(&attr),
+                profiles::nix_string(&p)
+            ));
         } else if md.is_dir() {
             channel_exprs(&p, seen, text);
         }
@@ -457,17 +569,36 @@ fn channel_exprs(dir: &Path, seen: &mut BTreeSet<String>, text: &mut String) {
 
 /// The derivations in `v`: `v` itself, the elements of a list, or the
 /// attributes of a set, descending into sets with `recurseForDerivations`.
-fn derivations(ev: &Eval, v: &Value, prefix: &str, top: bool, out: &mut Vec<Elem>) -> cranix_eval::R<()> {
+fn derivations(
+    ev: &Eval,
+    v: &Value,
+    prefix: &str,
+    top: bool,
+    out: &mut Vec<Elem>,
+) -> cranix_eval::R<()> {
     let v = ev.force(v)?;
-    let join = |k: &str| if prefix.is_empty() { k.to_string() } else { format!("{prefix}.{k}") };
+    let join = |k: &str| {
+        if prefix.is_empty() {
+            k.to_string()
+        } else {
+            format!("{prefix}.{k}")
+        }
+    };
     match &v {
         Value::Attrs(a) if ev.is_derivation(a)? => out.push(elem_of(ev, &v, prefix)?),
         Value::Attrs(a) => {
-            let recurse = top || matches!(a.get_str("recurseForDerivations").map(|r| ev.force(r)), Some(Ok(Value::Bool(true))));
+            let recurse = top
+                || matches!(
+                    a.get_str("recurseForDerivations").map(|r| ev.force(r)),
+                    Some(Ok(Value::Bool(true)))
+                );
             if !recurse {
                 return Ok(());
             }
-            let mut entries: Vec<_> = a.iter().map(|(k, x)| (k.as_str().to_string(), x.clone())).collect();
+            let mut entries: Vec<_> = a
+                .iter()
+                .map(|(k, x)| (k.as_str().to_string(), x.clone()))
+                .collect();
             entries.sort_by(|x, y| x.0.cmp(&y.0));
             for (k, x) in entries {
                 // Attributes that fail to evaluate are not derivations.
@@ -504,7 +635,11 @@ fn available(cli: &Cli, ev: &Eval, o: &Opts) -> Result<Vec<Elem>, String> {
             // Each expression of a `~/.nix-defexpr` directory is searched
             // as if it were the top-level one.
             Some(a) => {
-                let mut entries: Vec<_> = a.iter().filter(|(k, _)| k.as_str() != "_combineChannels").map(|(k, x)| (k.as_str().to_string(), x.clone())).collect();
+                let mut entries: Vec<_> = a
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != "_combineChannels")
+                    .map(|(k, x)| (k.as_str().to_string(), x.clone()))
+                    .collect();
                 entries.sort_by(|x, y| x.0.cmp(&y.0));
                 for (k, x) in entries {
                     derivations(ev, &auto_call(ev, cli, x)?, &k, true, &mut out)?;
@@ -523,7 +658,11 @@ fn by_attr(cli: &Cli, ev: &Eval, o: &Opts, path: &str) -> Result<Vec<Elem>, Stri
         for k in path.split('.').filter(|k| !k.is_empty()) {
             v = match ev.force_attrs(&v)?.get(&Sym::new(k)) {
                 Some(x) => auto_call(ev, cli, x.clone())?,
-                None => return cranix_eval::eval::err(format!("attribute '{k}' in selection path '{path}' not found")),
+                None => {
+                    return cranix_eval::eval::err(format!(
+                        "attribute '{k}' in selection path '{path}' not found"
+                    ))
+                }
             };
         }
         let mut out = Vec::new();
@@ -535,13 +674,25 @@ fn by_attr(cli: &Cli, ev: &Eval, o: &Opts, path: &str) -> Result<Vec<Elem>, Stri
 
 /// An element for a store path given on the command line.
 fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
-    let (p, _) = ev.store.dir.to_store_path(arg).ok_or_else(|| format!("'{arg}' is not in the Nix store"))?;
+    let (p, _) = ev
+        .store
+        .dir
+        .to_store_path(arg)
+        .ok_or_else(|| format!("'{arg}' is not in the Nix store"))?;
     let s = ev.store.dir.print(&p);
     if s.ends_with(".drv") {
         let drv = ev.store.read_derivation(&p)?;
-        let outputs: Vec<(String, String)> =
-            drv.outputs.iter().filter_map(|(n, o)| Some((n.clone(), ev.store.dir.print(o.path.as_ref()?)))).collect();
-        let out_path = outputs.iter().find(|(n, _)| n == "out").or(outputs.first()).map(|(_, p)| p.clone()).unwrap_or_default();
+        let outputs: Vec<(String, String)> = drv
+            .outputs
+            .iter()
+            .filter_map(|(n, o)| Some((n.clone(), ev.store.dir.print(o.path.as_ref()?))))
+            .collect();
+        let out_path = outputs
+            .iter()
+            .find(|(n, _)| n == "out")
+            .or(outputs.first())
+            .map(|(_, p)| p.clone())
+            .unwrap_or_default();
         return Ok(Elem {
             name: drv.name.clone(),
             system: Some(drv.platform.clone()),
@@ -552,7 +703,15 @@ fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
             attr_path: String::new(),
         });
     }
-    Ok(Elem { name: profiles::path_name(&s), system: None, out_path: s.clone(), drv_path: None, outputs: vec![("out".into(), s)], meta: Map::new(), attr_path: String::new() })
+    Ok(Elem {
+        name: profiles::path_name(&s),
+        system: None,
+        out_path: s.clone(),
+        drv_path: None,
+        outputs: vec![("out".into(), s)],
+        meta: Map::new(),
+        attr_path: String::new(),
+    })
 }
 
 /// Of the derivations matching each selector, the best one per name: the
@@ -567,7 +726,8 @@ fn select(avail: &[Elem], selectors: &[String]) -> Result<Vec<Elem>, String> {
             match best.iter_mut().find(|b| b.drv_name().name == n.name) {
                 Some(b) => {
                     let better = e.priority() < b.priority()
-                        || (e.priority() == b.priority() && compare_versions(&n.version, &b.drv_name().version).is_gt());
+                        || (e.priority() == b.priority()
+                            && compare_versions(&n.version, &b.drv_name().version).is_gt());
                     if better {
                         *b = e.clone();
                     }
@@ -644,7 +804,11 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
             }
             let better = match best {
                 None => true,
-                Some(b) => c.priority() < b.priority() || (c.priority() == b.priority() && compare_versions(&cv, &b.drv_name().version).is_gt()),
+                Some(b) => {
+                    c.priority() < b.priority()
+                        || (c.priority() == b.priority()
+                            && compare_versions(&cv, &b.drv_name().version).is_gt())
+                }
             };
             if better {
                 best = Some(c);
@@ -664,39 +828,77 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
 }
 
 fn query(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String> {
-    let mut elems = if o.available { available(cli, ev, o)? } else { installed(ev, &o.profile)? };
+    let mut elems = if o.available {
+        available(cli, ev, o)?
+    } else {
+        installed(ev, &o.profile)?
+    };
     if !args.is_empty() {
         let sel: Vec<DrvName> = args.iter().map(|s| DrvName::parse(s)).collect();
         elems.retain(|e| sel.iter().any(|s| s.matches(&e.drv_name())));
     }
-    elems.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.attr_path.cmp(&b.attr_path)));
+    elems.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.attr_path.cmp(&b.attr_path))
+    });
     if o.json {
         let mut root = Map::new();
         for e in &elems {
             root.insert(e.attr_path.clone(), query_json(e, o));
         }
-        println!("{}", serde_json::to_string_pretty(&J::Object(root)).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&J::Object(root)).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
     let installed_paths: BTreeSet<String> = if o.status {
-        if o.available { installed(ev, &o.profile)?.into_iter().map(|e| e.out_path).collect() } else { elems.iter().map(|e| e.out_path.clone()).collect() }
+        if o.available {
+            installed(ev, &o.profile)?
+                .into_iter()
+                .map(|e| e.out_path)
+                .collect()
+        } else {
+            elems.iter().map(|e| e.out_path.clone()).collect()
+        }
     } else {
         BTreeSet::new()
     };
     // Validity and substitutes come from the daemon when `--store` names one.
     let valid_paths: BTreeSet<cranix_core::StorePath> = match (&cli.remote, o.status) {
         (Some(u), true) => {
-            let paths = elems.iter().filter_map(|e| ev.store.dir.to_store_path(&e.out_path)).map(|(p, _)| p).collect();
+            let paths = elems
+                .iter()
+                .filter_map(|e| ev.store.dir.to_store_path(&e.out_path))
+                .map(|(p, _)| p)
+                .collect();
             crate::remote::Session::open(u)?.query_valid_paths(&paths)?
         }
         _ => BTreeSet::new(),
     };
     let status = |e: &Elem| -> String {
         let sp = ev.store.dir.to_store_path(&e.out_path).map(|(p, _)| p);
-        let valid = sp.as_ref().is_some_and(|p| if cli.remote.is_some() { valid_paths.contains(p) } else { ev.store.is_valid(p) });
-        let subst = !valid && cli.remote.is_none() && sp.as_ref().is_some_and(|p| ev.store.substitutable(std::slice::from_ref(p)));
+        let valid = sp.as_ref().is_some_and(|p| {
+            if cli.remote.is_some() {
+                valid_paths.contains(p)
+            } else {
+                ev.store.is_valid(p)
+            }
+        });
+        let subst = !valid
+            && cli.remote.is_none()
+            && sp
+                .as_ref()
+                .is_some_and(|p| ev.store.substitutable(std::slice::from_ref(p)));
         let flag = |b: bool, c: char| if b { c } else { '-' };
-        [flag(installed_paths.contains(&e.out_path), 'I'), flag(valid, 'P'), flag(subst, 'S')].iter().collect()
+        [
+            flag(installed_paths.contains(&e.out_path), 'I'),
+            flag(valid, 'P'),
+            flag(subst, 'S'),
+        ]
+        .iter()
+        .collect()
     };
     let rows: Vec<Vec<String>> = elems
         .iter()
@@ -713,14 +915,22 @@ fn query(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String> 
                 if e.outputs.len() == 1 && e.outputs[0].0 == "out" {
                     row.push(e.outputs[0].1.clone());
                 } else {
-                    row.push(e.outputs.iter().map(|(n, p)| format!("{n}={p}")).collect::<Vec<_>>().join(";"));
+                    row.push(
+                        e.outputs
+                            .iter()
+                            .map(|(n, p)| format!("{n}={p}"))
+                            .collect::<Vec<_>>()
+                            .join(";"),
+                    );
                 }
             }
             row
         })
         .collect();
     let ncols = rows.first().map_or(0, Vec::len);
-    let widths: Vec<usize> = (0..ncols).map(|c| rows.iter().map(|r| r[c].len()).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..ncols)
+        .map(|c| rows.iter().map(|r| r[c].len()).max().unwrap_or(0))
+        .collect();
     for r in rows {
         let mut line = String::new();
         for (c, cell) in r.iter().enumerate() {
@@ -745,10 +955,26 @@ fn query_json(e: &Elem, o: &Opts) -> J {
     // Installed elements do not record which output was selected.
     let output_name = if o.available { "out" } else { "" };
     obj.insert("outputName".into(), J::String(output_name.into()));
-    let outputs: Map<String, J> = e.outputs.iter().map(|(name, p)| (name.clone(), if o.out_path_col { J::String(p.clone()) } else { J::Null })).collect();
+    let outputs: Map<String, J> = e
+        .outputs
+        .iter()
+        .map(|(name, p)| {
+            (
+                name.clone(),
+                if o.out_path_col {
+                    J::String(p.clone())
+                } else {
+                    J::Null
+                },
+            )
+        })
+        .collect();
     obj.insert("outputs".into(), J::Object(outputs));
     obj.insert("pname".into(), J::String(n.name));
-    obj.insert("system".into(), J::String(e.system.clone().unwrap_or_else(|| "unknown".into())));
+    obj.insert(
+        "system".into(),
+        J::String(e.system.clone().unwrap_or_else(|| "unknown".into())),
+    );
     obj.insert("version".into(), J::String(n.version));
     J::Object(obj)
 }

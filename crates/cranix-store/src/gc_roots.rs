@@ -22,7 +22,9 @@ impl Store {
     /// Every GC root symlink and the store path it keeps alive.
     pub fn list_roots(&self) -> Result<Vec<(PathBuf, StorePath)>> {
         let mut out = Vec::new();
-        for e in fs::read_dir(self.state.join("gcroots")).map_err(|e| format!("listing GC roots: {e}"))? {
+        for e in fs::read_dir(self.state.join("gcroots"))
+            .map_err(|e| format!("listing GC roots: {e}"))?
+        {
             let e = e.map_err(|e| format!("listing GC roots: {e}"))?;
             let mut link = e.path();
             let mut target = link.clone();
@@ -64,7 +66,16 @@ impl Store {
             flock(&self.lock, libc::LOCK_SH).map_err(|e| format!("locking the store: {e}"))?;
         }
         // Nix's `ReturnDead` reports no bytes freed.
-        r.map(|(paths, freed)| (paths, if action == GcAction::ReturnDead { 0 } else { freed }))
+        r.map(|(paths, freed)| {
+            (
+                paths,
+                if action == GcAction::ReturnDead {
+                    0
+                } else {
+                    freed
+                },
+            )
+        })
     }
 
     /// The collection itself; for `ReturnDead` the bytes are those that
@@ -91,7 +102,10 @@ impl Store {
             GcAction::DeleteSpecific => {
                 for p in specific {
                     if live.contains(p) {
-                        return Err(format!("cannot delete path '{}' since it is still alive", self.dir.print(p)));
+                        return Err(format!(
+                            "cannot delete path '{}' since it is still alive",
+                            self.dir.print(p)
+                        ));
                     }
                 }
                 // A path stays alive while a valid path outside the request
@@ -153,10 +167,15 @@ impl Store {
     fn deletion_order(&self, paths: Vec<StorePath>) -> Result<Vec<StorePath>> {
         let set: BTreeSet<StorePath> = paths.iter().cloned().collect();
         let mut refs = std::collections::BTreeMap::new();
-        let mut referrers: std::collections::BTreeMap<StorePath, usize> = paths.iter().map(|p| (p.clone(), 0)).collect();
+        let mut referrers: std::collections::BTreeMap<StorePath, usize> =
+            paths.iter().map(|p| (p.clone(), 0)).collect();
         for p in &paths {
             let r: Vec<StorePath> = match self.query_info(p)? {
-                Some(i) => i.references.into_iter().filter(|r| r != p && set.contains(r)).collect(),
+                Some(i) => i
+                    .references
+                    .into_iter()
+                    .filter(|r| r != p && set.contains(r))
+                    .collect(),
                 None => Vec::new(),
             };
             for q in &r {
@@ -164,7 +183,11 @@ impl Store {
             }
             refs.insert(p.clone(), r);
         }
-        let mut ready: BTreeSet<StorePath> = referrers.iter().filter(|(_, n)| **n == 0).map(|(p, _)| p.clone()).collect();
+        let mut ready: BTreeSet<StorePath> = referrers
+            .iter()
+            .filter(|(_, n)| **n == 0)
+            .map(|(p, _)| p.clone())
+            .collect();
         let mut out = Vec::with_capacity(paths.len());
         while let Some(p) = ready.pop_first() {
             for q in &refs[&p] {
@@ -182,4 +205,3 @@ impl Store {
         Ok(out)
     }
 }
-

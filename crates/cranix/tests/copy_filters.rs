@@ -40,7 +40,10 @@ struct Env {
 
 impl Env {
     fn new(name: &str) -> Env {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("cranix-filters-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("cranix-filters-{name}-{}", std::process::id()));
         remove(&root);
         fs::create_dir_all(&root).unwrap();
         let file = root.join("graph.nix");
@@ -64,7 +67,10 @@ impl Env {
 
     fn run(&self, args: &[&str]) -> (String, String) {
         let o = self.cmd().args(args).output().unwrap();
-        let (out, err) = (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap());
+        let (out, err) = (
+            String::from_utf8(o.stdout).unwrap(),
+            String::from_utf8(o.stderr).unwrap(),
+        );
         assert!(o.status.success(), "cranix {args:?} failed:\n{err}");
         (out, err)
     }
@@ -74,11 +80,23 @@ impl Env {
     }
 
     fn out(&self, attr: &str) -> String {
-        self.run(&["eval", "--raw", "-A", &format!("{attr}.outPath"), self.file()]).0.trim().to_string()
+        self.run(&[
+            "eval",
+            "--raw",
+            "-A",
+            &format!("{attr}.outPath"),
+            self.file(),
+        ])
+        .0
+        .trim()
+        .to_string()
     }
 
     fn drv(&self, attr: &str) -> String {
-        self.run(&["instantiate", "-A", attr, self.file()]).0.trim().to_string()
+        self.run(&["instantiate", "-A", attr, self.file()])
+            .0
+            .trim()
+            .to_string()
     }
 
     fn build(&self, attrs: &[&str]) {
@@ -89,7 +107,10 @@ impl Env {
 
     /// `copy --dry-run` with `args`: the names of the paths it copies, by
     /// the type that chose them, and of those it skips, with the reason.
-    fn dry_run(&self, args: &[&str]) -> (BTreeMap<String, String>, BTreeMap<String, String>, String) {
+    fn dry_run(
+        &self,
+        args: &[&str],
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>, String) {
         let mut a = vec!["copy", "--to-nars", "/nonexistent", "--dry-run"];
         a.extend(args);
         let (out, err) = self.run(&a);
@@ -138,7 +159,17 @@ fn filters_choose_what_is_copied() {
 
     // Without filters a path goes with its closure.
     let (copy, skip, _) = env.dry_run(&[&system]);
-    assert_eq!(keys(&copy), ["app", "fod", "lib", "nixos-system-demo", "src", "unit-demo.service"]);
+    assert_eq!(
+        keys(&copy),
+        [
+            "app",
+            "fod",
+            "lib",
+            "nixos-system-demo",
+            "src",
+            "unit-demo.service"
+        ]
+    );
     assert!(skip.is_empty());
     assert_eq!(copy["nixos-system-demo"], "reference");
 
@@ -150,10 +181,27 @@ fn filters_choose_what_is_copied() {
     let c = types("fixed-output-out-path");
     assert_eq!(keys(&c), ["fod"]);
     let c = types("build-out-path");
-    assert_eq!(keys(&c), ["app", "fod", "lib", "nixos-system-demo", "project-config", "src", "unit-demo.service"]);
-    assert_eq!((c["lib"].as_str(), c["fod"].as_str(), c["src"].as_str()), ("build-out-path", "reference", "reference"));
+    assert_eq!(
+        keys(&c),
+        [
+            "app",
+            "fod",
+            "lib",
+            "nixos-system-demo",
+            "project-config",
+            "src",
+            "unit-demo.service"
+        ]
+    );
+    assert_eq!(
+        (c["lib"].as_str(), c["fod"].as_str(), c["src"].as_str()),
+        ("build-out-path", "reference", "reference")
+    );
     let c = types("drv-out-path");
-    assert_eq!((c["fod"].as_str(), c["lib"].as_str()), ("drv-out-path", "drv-out-path"));
+    assert_eq!(
+        (c["fod"].as_str(), c["lib"].as_str()),
+        ("drv-out-path", "drv-out-path")
+    );
     let c = types("fixed-output-drv");
     assert_eq!(keys(&c), ["fod.drv"]);
     let c = types("build-drv");
@@ -163,35 +211,82 @@ fn filters_choose_what_is_copied() {
     assert_eq!(c["nixos-system-demo.drv"], "toplevel-drv");
     assert_eq!(c["app.drv"], "reference");
     let c = types("drv");
-    assert!(c.contains_key("nixos-system-demo.drv") && c.contains_key("fod.drv") && !c.contains_key("lib"), "{c:?}");
+    assert!(
+        c.contains_key("nixos-system-demo.drv")
+            && c.contains_key("fod.drv")
+            && !c.contains_key("lib"),
+        "{c:?}"
+    );
 
     // Downloads from a host, and what refers to them.
     let (copy, skip, _) = env.dry_run(&["--exclude-host", "*.github.com", &system]);
     assert_eq!(keys(&copy), ["src", "unit-demo.service"]);
-    assert!(skip["fod"].contains("downloads from 'codeload.github.com'"), "{skip:?}");
+    assert!(
+        skip["fod"].contains("downloads from 'codeload.github.com'"),
+        "{skip:?}"
+    );
     assert!(skip["lib"].starts_with("refers to"), "{skip:?}");
 
     // A name pattern leaves out what is built from it, also without a
     // runtime reference.
-    let (copy, skip, _) = env.dry_run(&["--exclude-name", "project-*", "--type", "build-out-path", &system_drv]);
+    let (copy, skip, _) = env.dry_run(&[
+        "--exclude-name",
+        "project-*",
+        "--type",
+        "build-out-path",
+        &system_drv,
+    ]);
     assert_eq!(keys(&copy), ["fod", "lib", "src", "unit-demo.service"]);
-    assert!(skip["project-config"].contains("matches 'project-*'"), "{skip:?}");
-    assert!(skip["app"].starts_with("depends on '") && skip["app"].contains("project-config"), "{skip:?}");
-    assert!(skip["nixos-system-demo"].contains("project-config"), "{skip:?}");
+    assert!(
+        skip["project-config"].contains("matches 'project-*'"),
+        "{skip:?}"
+    );
+    assert!(
+        skip["app"].starts_with("depends on '") && skip["app"].contains("project-config"),
+        "{skip:?}"
+    );
+    assert!(
+        skip["nixos-system-demo"].contains("project-config"),
+        "{skip:?}"
+    );
 
     // Closure classes.
-    let (copy, skip, _) = env.dry_run(&["--exclude-class", "system", "--type", "build-out-path", &system_drv]);
-    assert!(skip["nixos-system-demo"].contains("class 'system'"), "{skip:?}");
-    assert!(skip["unit-demo.service"].contains("class 'system'"), "{skip:?}");
-    assert!(copy.contains_key("app") && copy.contains_key("lib"), "{copy:?}");
+    let (copy, skip, _) = env.dry_run(&[
+        "--exclude-class",
+        "system",
+        "--type",
+        "build-out-path",
+        &system_drv,
+    ]);
+    assert!(
+        skip["nixos-system-demo"].contains("class 'system'"),
+        "{skip:?}"
+    );
+    assert!(
+        skip["unit-demo.service"].contains("class 'system'"),
+        "{skip:?}"
+    );
+    assert!(
+        copy.contains_key("app") && copy.contains_key("lib"),
+        "{copy:?}"
+    );
     let tests = env.out("tests");
     let (copy, skip, _) = env.dry_run(&["--exclude-class", "test", &tests, &system]);
-    assert!(skip["demo-tests"].contains("class 'test'") && copy.contains_key("nixos-system-demo"), "{skip:?}");
+    assert!(
+        skip["demo-tests"].contains("class 'test'") && copy.contains_key("nixos-system-demo"),
+        "{skip:?}"
+    );
 
     // Derivations built locally.
     let (copy, skip, _) = env.dry_run(&["--exclude-local", &system]);
-    assert!(skip["unit-demo.service"].contains("built locally"), "{skip:?}");
-    assert!(skip["nixos-system-demo"].starts_with("refers to"), "{skip:?}");
+    assert!(
+        skip["unit-demo.service"].contains("built locally"),
+        "{skip:?}"
+    );
+    assert!(
+        skip["nixos-system-demo"].starts_with("refers to"),
+        "{skip:?}"
+    );
     assert!(copy.contains_key("app"));
 
     // Outputs missing from the store, with a warning that lists them.
@@ -199,7 +294,11 @@ fn filters_choose_what_is_copied() {
     let (copy, skip, err) = env.dry_run(&["--type", "build-out-path", &unbuilt]);
     assert_eq!(skip["unbuilt"], "not in the local store");
     assert!(copy.contains_key("lib"));
-    assert!(err.contains("leaving out 1 paths that are not in the local store") && err.contains("-unbuilt"), "{err}");
+    assert!(
+        err.contains("leaving out 1 paths that are not in the local store")
+            && err.contains("-unbuilt"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -208,10 +307,20 @@ fn copy_exports_nars_and_uploads_selections() {
     env.build(&["system"]);
     let system = env.out("system");
     let dir = env.root.join("nars");
-    env.run(&["copy", "--to-nars", dir.to_str().unwrap(), "--exclude-local", &system]);
-    let index: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
+    env.run(&[
+        "copy",
+        "--to-nars",
+        dir.to_str().unwrap(),
+        "--exclude-local",
+        &system,
+    ]);
+    let index: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
     let entries = index.as_array().unwrap();
-    let names: Vec<String> = entries.iter().map(|e| name(e["path"].as_str().unwrap())).collect();
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| name(e["path"].as_str().unwrap()))
+        .collect();
     assert_eq!(names.len(), 4, "{names:?}");
     // References come first.
     assert_eq!(names.last().unwrap(), "app");
@@ -225,8 +334,19 @@ fn copy_exports_nars_and_uploads_selections() {
 
     let cache = env.root.join("cache");
     let url = format!("file://{}", cache.display());
-    env.run(&["copy", "--to", &url, "--exclude-host", "*.github.com", &system]);
-    let narinfos = fs::read_dir(&cache).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".narinfo")).count();
+    env.run(&[
+        "copy",
+        "--to",
+        &url,
+        "--exclude-host",
+        "*.github.com",
+        &system,
+    ]);
+    let narinfos = fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".narinfo"))
+        .count();
     assert_eq!(narinfos, 2);
 }
 
@@ -235,13 +355,25 @@ fn uploads_while_building_use_the_filters() {
     let env = Env::new("upload");
     let cache = env.root.join("cache");
     let url = format!("file://{}", cache.display());
-    env.run(&["build", "--no-link", "-A", "system", "--upload-to", &url, "--upload-exclude-names", "project-*", "--upload-exclude-local", env.file()]);
+    env.run(&[
+        "build",
+        "--no-link",
+        "-A",
+        "system",
+        "--upload-to",
+        &url,
+        "--upload-exclude-names",
+        "project-*",
+        "--upload-exclude-local",
+        env.file(),
+    ]);
     let have: Vec<String> = fs::read_dir(&cache)
         .unwrap()
         .flatten()
         .filter_map(|e| {
             let text = fs::read_to_string(e.path()).ok()?;
-            text.lines().find_map(|l| l.strip_prefix("StorePath: ").map(name))
+            text.lines()
+                .find_map(|l| l.strip_prefix("StorePath: ").map(name))
         })
         .collect();
     let mut have = have;
@@ -261,6 +393,10 @@ fn uploads_while_building_use_the_filters() {
         "fixed-output-out-path",
         env.file(),
     ]);
-    let n = fs::read_dir(&cache2).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".narinfo")).count();
+    let n = fs::read_dir(&cache2)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".narinfo"))
+        .count();
     assert_eq!(n, 1, "{err}");
 }

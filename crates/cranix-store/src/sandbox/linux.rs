@@ -29,7 +29,14 @@ const SANDBOX_GID: u32 = 100;
 
 /// Device nodes bind-mounted from the host unless `/dev` itself is a
 /// sandbox path.
-const DEVICES: &[&str] = &["/dev/full", "/dev/null", "/dev/random", "/dev/tty", "/dev/urandom", "/dev/zero"];
+const DEVICES: &[&str] = &[
+    "/dev/full",
+    "/dev/null",
+    "/dev/random",
+    "/dev/tty",
+    "/dev/urandom",
+    "/dev/zero",
+];
 
 struct Bind {
     source: CString,
@@ -63,7 +70,8 @@ pub(crate) struct Chroot {
 }
 
 fn cstr(p: impl AsRef<Path>) -> Result<CString> {
-    CString::new(p.as_ref().as_os_str().as_bytes()).map_err(|_| format!("path '{}' contains a NUL byte", p.as_ref().display()))
+    CString::new(p.as_ref().as_os_str().as_bytes())
+        .map_err(|_| format!("path '{}' contains a NUL byte", p.as_ref().display()))
 }
 
 fn io_err(what: &str, p: &Path) -> impl FnOnce(io::Error) -> String {
@@ -78,7 +86,11 @@ fn locked_flags(p: &Path) -> Result<libc::c_ulong> {
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `c` is NUL-terminated and `st` is a valid out-pointer.
     if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return Err(format!("getting mount flags of '{}': {}", p.display(), io::Error::last_os_error()));
+        return Err(format!(
+            "getting mount flags of '{}': {}",
+            p.display(),
+            io::Error::last_os_error()
+        ));
     }
     let f = st.f_flag;
     let mut m = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
@@ -104,7 +116,12 @@ fn make_target(source: &Path, target: &Path, optional: bool) -> Result<bool> {
     let md = match fs::symlink_metadata(source) {
         Ok(m) => m,
         Err(e) if optional && e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("getting attributes of path '{}': {e}", source.display())),
+        Err(e) => {
+            return Err(format!(
+                "getting attributes of path '{}': {e}",
+                source.display()
+            ))
+        }
     };
     if let Some(dir) = target.parent() {
         fs::create_dir_all(dir).map_err(io_err("creating", dir))?;
@@ -133,21 +150,33 @@ impl Chroot {
     /// Builds the chroot's directory tree at `root` (Nix places it next to
     /// the derivation, `<drv>.chroot`, so outputs can be renamed into the
     /// store) and plans the mounts.
-    pub fn prepare(root: PathBuf, spec: &Spec, store_dir: &str, top: &Path, opts: &BuildOptions) -> Result<Chroot> {
+    pub fn prepare(
+        root: PathBuf,
+        spec: &Spec,
+        store_dir: &str,
+        top: &Path,
+        opts: &BuildOptions,
+    ) -> Result<Chroot> {
         let build_dir = opts.sandbox_build_dir.clone();
         // The build directory is mounted over that part of the chroot.
-        if store_dir == build_dir || store_dir.strip_prefix(&build_dir).is_some_and(|r| r.starts_with('/')) {
+        if store_dir == build_dir
+            || store_dir
+                .strip_prefix(&build_dir)
+                .is_some_and(|r| r.starts_with('/'))
+        {
             return Err(format!("'sandbox-build-dir' ({build_dir}) must not contain the store directory '{store_dir}'"));
         }
         fsutil::remove_all(&root)?;
         fs::create_dir(&root).map_err(io_err("creating", &root))?;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o750)).map_err(io_err("setting permissions of", &root))?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o750))
+            .map_err(io_err("setting permissions of", &root))?;
         let inside = |p: &str| root.join(p.trim_start_matches('/'));
 
         // A world-writable /tmp, since many builders ignore $TMPDIR.
         let tmp = inside("/tmp");
         fs::create_dir(&tmp).map_err(io_err("creating", &tmp))?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777)).map_err(io_err("setting permissions of", &tmp))?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))
+            .map_err(io_err("setting permissions of", &tmp))?;
 
         let etc = inside("/etc");
         fs::create_dir(&etc).map_err(io_err("creating", &etc))?;
@@ -157,21 +186,29 @@ impl Chroot {
                 "root:x:0:0:Nix build user:{build_dir}:/noshell\nnixbld:x:{SANDBOX_UID}:{SANDBOX_GID}:Nix build user:{build_dir}:/noshell\nnobody:x:65534:65534:Nobody:/:/noshell\n"
             ),
         )?;
-        write(&etc.join("group"), &format!("root:x:0:\nnixbld:!:{SANDBOX_GID}:\nnogroup:x:65534:\n"))?;
+        write(
+            &etc.join("group"),
+            &format!("root:x:0:\nnixbld:!:{SANDBOX_GID}:\nnogroup:x:65534:\n"),
+        )?;
         if !spec.network {
             write(&etc.join("hosts"), "127.0.0.1 localhost\n::1 localhost\n")?;
         }
 
         let store = inside(store_dir);
         fs::create_dir_all(&store).map_err(io_err("creating", &store))?;
-        fs::set_permissions(&store, fs::Permissions::from_mode(0o1775)).map_err(io_err("setting permissions of", &store))?;
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o1775))
+            .map_err(io_err("setting permissions of", &store))?;
 
         let mut binds = Vec::new();
         let has = |p: &str| spec.paths.contains_key(p);
 
         let build_target = inside(&build_dir);
         fs::create_dir_all(&build_target).map_err(io_err("creating", &build_target))?;
-        binds.push(Bind { source: cstr(top)?, target: cstr(&build_target)?, read_only: None });
+        binds.push(Bind {
+            source: cstr(top)?,
+            target: cstr(&build_target)?,
+            read_only: None,
+        });
 
         let dev = inside("/dev");
         fs::create_dir_all(&dev).map_err(io_err("creating", &dev))?;
@@ -181,13 +218,21 @@ impl Chroot {
             for d in DEVICES {
                 let t = inside(d);
                 if make_target(Path::new(d), &t, true)? {
-                    binds.push(Bind { source: cstr(d)?, target: cstr(&t)?, read_only: None });
+                    binds.push(Bind {
+                        source: cstr(d)?,
+                        target: cstr(&t)?,
+                        read_only: None,
+                    });
                 }
             }
             if opts.system_features.iter().any(|f| f == "kvm") {
                 let t = inside("/dev/kvm");
                 if make_target(Path::new("/dev/kvm"), &t, true)? {
-                    binds.push(Bind { source: cstr("/dev/kvm")?, target: cstr(&t)?, read_only: None });
+                    binds.push(Bind {
+                        source: cstr("/dev/kvm")?,
+                        target: cstr(&t)?,
+                        read_only: None,
+                    });
                 }
             }
             for (link, to) in [
@@ -206,7 +251,8 @@ impl Chroot {
             if !has("/dev/pts") && Path::new("/dev/pts/ptmx").exists() {
                 let d = dev.join("pts");
                 fs::create_dir(&d).map_err(io_err("creating", &d))?;
-                symlink("/dev/pts/ptmx", dev.join("ptmx")).map_err(io_err("creating", &dev.join("ptmx")))?;
+                symlink("/dev/pts/ptmx", dev.join("ptmx"))
+                    .map_err(io_err("creating", &dev.join("ptmx")))?;
                 pts_dir = Some(cstr(&d)?);
             }
         }
@@ -218,15 +264,26 @@ impl Chroot {
             let t = inside(target);
             let source = Path::new(&p.source);
             if make_target(source, &t, p.optional)? {
-                let read_only = if target.starts_with("/dev") { None } else { Some(locked_flags(source)?) };
-                binds.push(Bind { source: cstr(source)?, target: cstr(&t)?, read_only });
+                let read_only = if target.starts_with("/dev") {
+                    None
+                } else {
+                    Some(locked_flags(source)?)
+                };
+                binds.push(Bind {
+                    source: cstr(source)?,
+                    target: cstr(&t)?,
+                    read_only,
+                });
             }
         }
 
         // SAFETY: getuid and getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let mut unshare_flags =
-            libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
+        let mut unshare_flags = libc::CLONE_NEWUSER
+            | libc::CLONE_NEWNS
+            | libc::CLONE_NEWPID
+            | libc::CLONE_NEWIPC
+            | libc::CLONE_NEWUTS;
         if !spec.network {
             unshare_flags |= libc::CLONE_NEWNET;
         }
@@ -238,12 +295,17 @@ impl Chroot {
             binds,
             proc_dir: cstr(&proc_dir)?,
             shm_dir,
-            shm_options: CString::new(format!("size={}", opts.sandbox_dev_shm_size)).map_err(|_| "bad sandbox-dev-shm-size")?,
+            shm_options: CString::new(format!("size={}", opts.sandbox_dev_shm_size))
+                .map_err(|_| "bad sandbox-dev-shm-size")?,
             pts_dir,
             private_network: !spec.network,
             build_dir: cstr(&build_dir)?,
         };
-        Ok(Chroot { root, build_dir, plan: std::sync::Arc::new(plan) })
+        Ok(Chroot {
+            root,
+            build_dir,
+            plan: std::sync::Arc::new(plan),
+        })
     }
 
     /// A command that enters the sandbox between `fork` and `exec`.
@@ -375,7 +437,11 @@ fn write_map(path: &[u8], data: &[u8]) -> io::Result<()> {
 fn enter(plan: &Plan) -> io::Result<()> {
     // SAFETY: plain system calls on buffers owned by `plan`.
     unsafe {
-        check(libc::unshare(plan.unshare_flags), b"creating namespaces", None)?;
+        check(
+            libc::unshare(plan.unshare_flags),
+            b"creating namespaces",
+            None,
+        )?;
         write_map(b"/proc/self/setgroups\0", b"deny")?;
         write_map(b"/proc/self/uid_map\0", &plan.uid_map)?;
         write_map(b"/proc/self/gid_map\0", &plan.gid_map)?;
@@ -421,19 +487,37 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
     let null = std::ptr::null::<libc::c_char>();
     // Keep the mounts below from propagating back to the host.
     check(
-        libc::mount(null, c"/".as_ptr(), null, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()),
+        libc::mount(
+            null,
+            c"/".as_ptr(),
+            null,
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ),
         b"making / private",
         None,
     )?;
     // pivot_root needs the new root to be a mount point.
     check(
-        libc::mount(plan.root.as_ptr(), plan.root.as_ptr(), null, libc::MS_BIND, std::ptr::null()),
+        libc::mount(
+            plan.root.as_ptr(),
+            plan.root.as_ptr(),
+            null,
+            libc::MS_BIND,
+            std::ptr::null(),
+        ),
         b"bind-mounting the chroot onto itself",
         Some(&plan.root),
     )?;
     for b in &plan.binds {
         check(
-            libc::mount(b.source.as_ptr(), b.target.as_ptr(), null, libc::MS_BIND | libc::MS_REC, std::ptr::null()),
+            libc::mount(
+                b.source.as_ptr(),
+                b.target.as_ptr(),
+                null,
+                libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
+            ),
             b"bind-mounting",
             Some(&b.source),
         )?;
@@ -446,7 +530,13 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
         }
     }
     check(
-        libc::mount(c"none".as_ptr(), plan.proc_dir.as_ptr(), c"proc".as_ptr(), 0, std::ptr::null()),
+        libc::mount(
+            c"none".as_ptr(),
+            plan.proc_dir.as_ptr(),
+            c"proc".as_ptr(),
+            0,
+            std::ptr::null(),
+        ),
         b"mounting /proc",
         None,
     )?;
@@ -477,8 +567,16 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
         )?;
     }
 
-    check(libc::sethostname(c"localhost".as_ptr(), 9), b"setting the host name", None)?;
-    check(libc::setdomainname(c"(none)".as_ptr(), 6), b"setting the domain name", None)?;
+    check(
+        libc::sethostname(c"localhost".as_ptr(), 9),
+        b"setting the host name",
+        None,
+    )?;
+    check(
+        libc::setdomainname(c"(none)".as_ptr(), 6),
+        b"setting the domain name",
+        None,
+    )?;
 
     if plan.private_network {
         // The new network namespace has only a loopback device, down.
@@ -487,23 +585,44 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
         let mut ifr: libc::ifreq = std::mem::zeroed();
         ifr.ifr_name[0] = b'l' as libc::c_char;
         ifr.ifr_name[1] = b'o' as libc::c_char;
-        ifr.ifr_ifru.ifru_flags = (libc::IFF_UP | libc::IFF_LOOPBACK | libc::IFF_RUNNING) as libc::c_short;
+        ifr.ifr_ifru.ifru_flags =
+            (libc::IFF_UP | libc::IFF_LOOPBACK | libc::IFF_RUNNING) as libc::c_short;
         let r = libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &ifr);
         libc::close(fd);
         check(r, b"bringing up the loopback interface", None)?;
     }
 
-    check(libc::chdir(plan.root.as_ptr()), b"entering the chroot", Some(&plan.root))?;
-    check(libc::mkdir(c"real-root".as_ptr(), 0o500), b"creating real-root", None)?;
+    check(
+        libc::chdir(plan.root.as_ptr()),
+        b"entering the chroot",
+        Some(&plan.root),
+    )?;
+    check(
+        libc::mkdir(c"real-root".as_ptr(), 0o500),
+        b"creating real-root",
+        None,
+    )?;
     check(
         libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c"real-root".as_ptr()) as libc::c_int,
         b"pivot_root",
         Some(&plan.root),
     )?;
     check(libc::chroot(c".".as_ptr()), b"chroot", None)?;
-    check(libc::umount2(c"real-root".as_ptr(), libc::MNT_DETACH), b"unmounting the host root", None)?;
-    check(libc::rmdir(c"real-root".as_ptr()), b"removing real-root", None)?;
-    check(libc::chdir(plan.build_dir.as_ptr()), b"entering the build directory", Some(&plan.build_dir))?;
+    check(
+        libc::umount2(c"real-root".as_ptr(), libc::MNT_DETACH),
+        b"unmounting the host root",
+        None,
+    )?;
+    check(
+        libc::rmdir(c"real-root".as_ptr()),
+        b"removing real-root",
+        None,
+    )?;
+    check(
+        libc::chdir(plan.build_dir.as_ptr()),
+        b"entering the build directory",
+        Some(&plan.build_dir),
+    )?;
     Ok(())
 }
 
@@ -531,7 +650,13 @@ pub(crate) fn supported() -> bool {
                 && write_proc(b"/proc/self/setgroups\0", b"deny")
                 && write_proc(b"/proc/self/uid_map\0", uid_map.as_bytes())
                 && write_proc(b"/proc/self/gid_map\0", gid_map.as_bytes())
-                && libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) == 0;
+                && libc::mount(
+                    std::ptr::null(),
+                    c"/".as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_REC | libc::MS_PRIVATE,
+                    std::ptr::null(),
+                ) == 0;
             libc::_exit(if ok { 0 } else { 1 });
         }
         if pid < 0 {

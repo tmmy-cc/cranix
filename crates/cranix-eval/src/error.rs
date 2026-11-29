@@ -33,11 +33,19 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(msg: impl Into<String>, pos: Option<Pos>) -> Frame {
-        Frame { msg: msg.into(), pos, detail: false }
+        Frame {
+            msg: msg.into(),
+            pos,
+            detail: false,
+        }
     }
 
     pub fn detail(msg: impl Into<String>, pos: Option<Pos>) -> Frame {
-        Frame { msg: msg.into(), pos, detail: true }
+        Frame {
+            msg: msg.into(),
+            pos,
+            detail: true,
+        }
     }
 }
 
@@ -111,7 +119,13 @@ pub struct EvalError {
 
 impl EvalError {
     pub fn new(kind: ErrKind, msg: impl Into<String>) -> EvalError {
-        EvalError { kind, msg: msg.into(), pos: None, hint: None, trace: Trace::default() }
+        EvalError {
+            kind,
+            msg: msg.into(),
+            pos: None,
+            hint: None,
+            trace: Trace::default(),
+        }
     }
 }
 
@@ -163,7 +177,11 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     for (i, ca) in a.chars().enumerate() {
         let mut cur = vec![i + 1];
         for (j, cb) in b.iter().enumerate() {
-            cur.push((prev[j] + (ca != *cb) as usize).min(prev[j + 1] + 1).min(cur[j] + 1));
+            cur.push(
+                (prev[j] + (ca != *cb) as usize)
+                    .min(prev[j + 1] + 1)
+                    .min(cur[j] + 1),
+            );
         }
         prev = cur;
     }
@@ -173,7 +191,10 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
 /// Up to three of `candidates` that are plausible misspellings of `name`,
 /// closest first. The allowed edit distance grows with the name's length
 /// so that one-letter names do not match every other one-letter name.
-pub fn close_matches<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+pub fn close_matches<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'a str> {
     let max = (name.chars().count() + 1) / 3;
     let mut found: Vec<(usize, &str)> = candidates
         .into_iter()
@@ -207,7 +228,10 @@ pub fn and_list(items: &[&str]) -> String {
 }
 
 /// "Did you mean foo?" for the close matches, if there are any.
-pub fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
+pub fn did_you_mean<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
     let close = close_matches(name, candidates);
     match close.len() {
         0 => None,
@@ -286,7 +310,10 @@ impl Eval {
                         out.push_str("\n\n");
                     }
                     Item::Duplicates(n) => {
-                        let s = format!("({n} duplicate frame{} omitted)", if n == 1 { "" } else { "s" });
+                        let s = format!(
+                            "({n} duplicate frame{} omitted)",
+                            if n == 1 { "" } else { "s" }
+                        );
                         write!(out, "{INDENT}{}\n\n", st.yellow(&s)).unwrap();
                     }
                     Item::Truncated(n) => {
@@ -312,9 +339,16 @@ impl Eval {
     fn render_pos(&self, out: &mut String, pos: Option<Pos>, at_indent: &str, st: &Style) {
         let Some(pos) = pos else { return };
         let files = self.files.borrow();
-        let Some((name, src)) = files.get(pos.file as usize) else { return };
+        let Some((name, src)) = files.get(pos.file as usize) else {
+            return;
+        };
         let (_, line, col) = self.pos_info(pos);
-        write!(out, "\n{at_indent}at {}:", st.magenta(&format!("{name}:{line}:{col}"))).unwrap();
+        write!(
+            out,
+            "\n{at_indent}at {}:",
+            st.magenta(&format!("{name}:{line}:{col}"))
+        )
+        .unwrap();
         let lines: Vec<&str> = src.split('\n').collect();
         let gutter = |n: usize| format!("{n:>13}|");
         let first = line.saturating_sub(1).max(1);
@@ -324,8 +358,18 @@ impl Eval {
             write!(out, "\n{} {text}", st.blue(&gutter(n))).unwrap();
             if n == line {
                 // Tabs keep their width so the caret lines up.
-                let pad: String = text.chars().take(col - 1).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
-                write!(out, "\n{} {pad}{}", st.blue(&format!("{:>14}", "|")), st.red("^")).unwrap();
+                let pad: String = text
+                    .chars()
+                    .take(col - 1)
+                    .map(|c| if c == '\t' { '\t' } else { ' ' })
+                    .collect();
+                write!(
+                    out,
+                    "\n{} {pad}{}",
+                    st.blue(&format!("{:>14}", "|")),
+                    st.red("^")
+                )
+                .unwrap();
             }
         }
     }
@@ -430,7 +474,11 @@ impl Eval {
 
     /// "expected a list but found an integer: 5".
     pub fn type_error<T>(&self, expected: &str, v: &Value) -> R<T> {
-        err(format!("expected {expected} but found {}: {}", v.describe(), self.preview(v)))
+        err(format!(
+            "expected {expected} but found {}: {}",
+            v.describe(),
+            self.preview(v)
+        ))
     }
 }
 
@@ -468,7 +516,9 @@ fn select_frames(e: &EvalError, show_trace: bool) -> Vec<Item<'_>> {
         items.push(Item::Duplicates(dups));
     }
     if !show_trace {
-        let frames: Vec<usize> = (0..items.len()).filter(|&i| matches!(items[i], Item::Frame(_))).collect();
+        let frames: Vec<usize> = (0..items.len())
+            .filter(|&i| matches!(items[i], Item::Frame(_)))
+            .collect();
         if frames.len() > 2 * SHORT_TRACE_ENDS + 1 {
             let cut_from = frames[SHORT_TRACE_ENDS];
             let cut_to = frames[frames.len() - SHORT_TRACE_ENDS];

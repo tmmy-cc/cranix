@@ -32,7 +32,9 @@ fn decompressor(magic: &[u8]) -> Option<&'static [&'static str]> {
 /// newest mtime among the entries.
 pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
     let mut magic = [0u8; 6];
-    let n = fs::File::open(archive).and_then(|mut f| f.read(&mut magic)).map_err(|e| format!("reading '{}': {e}", archive.display()))?;
+    let n = fs::File::open(archive)
+        .and_then(|mut f| f.read(&mut magic))
+        .map_err(|e| format!("reading '{}': {e}", archive.display()))?;
     let magic = &magic[..n];
     if magic.starts_with(b"PK") {
         return unpack_zip(archive, dest);
@@ -50,7 +52,11 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
             let r = unpack_stream(io::BufReader::with_capacity(1 << 20, stdout), dest);
             let out = child.wait_with_output().map_err(|e| e.to_string())?;
             if r.is_ok() && !out.status.success() {
-                return Err(format!("decompressing '{}': {}", archive.display(), String::from_utf8_lossy(&out.stderr).trim()));
+                return Err(format!(
+                    "decompressing '{}': {}",
+                    archive.display(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
             }
             r
         }
@@ -63,10 +69,22 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
 }
 
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
-    let bsdtar = ["/usr/bin/bsdtar", "/usr/bin/tar", "bsdtar"].into_iter().find(|t| !t.starts_with('/') || Path::new(t).exists());
+    let bsdtar = ["/usr/bin/bsdtar", "/usr/bin/tar", "bsdtar"]
+        .into_iter()
+        .find(|t| !t.starts_with('/') || Path::new(t).exists());
     let st = match bsdtar {
-        Some(t) => Command::new(t).arg("-xf").arg(archive).arg("-C").arg(dest).status(),
-        None => Command::new("unzip").arg("-q").arg(archive).arg("-d").arg(dest).status(),
+        Some(t) => Command::new(t)
+            .arg("-xf")
+            .arg(archive)
+            .arg("-C")
+            .arg(dest)
+            .status(),
+        None => Command::new("unzip")
+            .arg("-q")
+            .arg(archive)
+            .arg("-d")
+            .arg(dest)
+            .status(),
     }
     .map_err(|e| format!("extracting '{}': {e}", archive.display()))?;
     if !st.success() {
@@ -85,7 +103,10 @@ fn normalise_modes(p: &Path) {
             }
         } else if md.is_file() {
             let exec = md.permissions().mode() & 0o100 != 0;
-            let _ = fs::set_permissions(p, fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }));
+            let _ = fs::set_permissions(
+                p,
+                fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+            );
         }
     }
 }
@@ -99,12 +120,17 @@ fn octal(field: &[u8]) -> io::Result<u64> {
         }
         return Ok(v);
     }
-    let s: String = field.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect();
+    let s: String = field
+        .iter()
+        .take_while(|&&b| b != 0)
+        .map(|&b| b as char)
+        .collect();
     let s = s.trim();
     if s.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(s, 8).map_err(|_| io::Error::other(format!("invalid number '{s}' in tar header")))
+    u64::from_str_radix(s, 8)
+        .map_err(|_| io::Error::other(format!("invalid number '{s}' in tar header")))
 }
 
 fn cstr(field: &[u8]) -> Vec<u8> {
@@ -119,7 +145,10 @@ fn read_exact_or_eof<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<bool> {
             if got == 0 {
                 return Ok(false);
             }
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated tar archive"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated tar archive",
+            ));
         }
         got += n;
     }
@@ -149,7 +178,9 @@ fn components(name: &[u8]) -> io::Result<Vec<String>> {
             "" | "." => {}
             ".." => {
                 if out.pop().is_none() {
-                    return Err(io::Error::other(format!("tar member '{s}' points outside the archive")));
+                    return Err(io::Error::other(format!(
+                        "tar member '{s}' points outside the archive"
+                    )));
                 }
             }
             c => out.push(c.to_string()),
@@ -184,15 +215,25 @@ fn prepare_parent(p: &Path) -> io::Result<()> {
 fn parse_pax(data: &[u8], out: &mut Vec<(String, Vec<u8>)>) {
     let mut rest = data;
     while !rest.is_empty() {
-        let Some(sp) = rest.iter().position(|&b| b == b' ') else { break };
-        let Ok(len) = std::str::from_utf8(&rest[..sp]).unwrap_or("").parse::<usize>() else { break };
+        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
+            break;
+        };
+        let Ok(len) = std::str::from_utf8(&rest[..sp])
+            .unwrap_or("")
+            .parse::<usize>()
+        else {
+            break;
+        };
         if len == 0 || len > rest.len() {
             break;
         }
         let rec = &rest[sp + 1..len];
         let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
         if let Some(eq) = rec.iter().position(|&b| b == b'=') {
-            out.push((String::from_utf8_lossy(&rec[..eq]).into_owned(), rec[eq + 1..].to_vec()));
+            out.push((
+                String::from_utf8_lossy(&rec[..eq]).into_owned(),
+                rec[eq + 1..].to_vec(),
+            ));
         }
         rest = &rest[len..];
     }
@@ -269,7 +310,10 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
         match ty {
             b'5' => {
                 if !comps.is_empty() {
-                    if fs::symlink_metadata(&path).map(|m| !m.is_dir()).unwrap_or(false) {
+                    if fs::symlink_metadata(&path)
+                        .map(|m| !m.is_dir())
+                        .unwrap_or(false)
+                    {
                         fs::remove_file(&path)?;
                     }
                     fs::create_dir_all(&path)?;
@@ -285,11 +329,17 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
                 let mut f = fs::File::create(&path)?;
                 let copied = io::copy(&mut (&mut r).take(size), &mut f)?;
                 if copied != size {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated tar archive"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated tar archive",
+                    ));
                 }
                 skip_padding(&mut r, size)?;
                 let exec = mode & 0o100 != 0;
-                fs::set_permissions(&path, fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
+                fs::set_permissions(
+                    &path,
+                    fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+                )?;
             }
             b'2' => {
                 prepare_parent(&path)?;
@@ -299,7 +349,12 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
             b'1' => {
                 let src = target(dest, &components(&link)?);
                 prepare_parent(&path)?;
-                fs::copy(&src, &path).map_err(|e| io::Error::other(format!("hard link to '{}': {e}", String::from_utf8_lossy(&link))))?;
+                fs::copy(&src, &path).map_err(|e| {
+                    io::Error::other(format!(
+                        "hard link to '{}': {e}",
+                        String::from_utf8_lossy(&link)
+                    ))
+                })?;
                 skip_data(&mut r, size)?;
             }
             t => {
@@ -325,7 +380,10 @@ pub fn singleton_root(dest: &Path) -> PathBuf {
     let entries: Vec<_> = fs::read_dir(dest).into_iter().flatten().flatten().collect();
     if entries.len() == 1 {
         let p = entries[0].path();
-        if fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
+        if fs::symlink_metadata(&p)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
             return p;
         }
     }

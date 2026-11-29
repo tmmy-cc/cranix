@@ -68,10 +68,13 @@ impl PathType {
     }
 
     pub fn parse(s: &str) -> Result<PathType> {
-        PathType::ALL.into_iter().find(|t| t.name() == s).ok_or_else(|| {
-            let names: Vec<&str> = PathType::ALL.iter().map(|t| t.name()).collect();
-            format!("unknown path type '{s}'; use one of {}", names.join(", "))
-        })
+        PathType::ALL
+            .into_iter()
+            .find(|t| t.name() == s)
+            .ok_or_else(|| {
+                let names: Vec<&str> = PathType::ALL.iter().map(|t| t.name()).collect();
+                format!("unknown path type '{s}'; use one of {}", names.join(", "))
+            })
     }
 }
 
@@ -116,14 +119,22 @@ const SYSTEM_PATTERNS: &[&str] = &[
     "security-wrapper-*",
 ];
 
-const TEST_PATTERNS: &[&str] = &["vm-test-run-*", "nixos-test-driver*", "nixos-test-*", "*-test", "*-tests"];
+const TEST_PATTERNS: &[&str] = &[
+    "vm-test-run-*",
+    "nixos-test-driver*",
+    "nixos-test-*",
+    "*-test",
+    "*-tests",
+];
 
 impl Class {
     pub fn parse(s: &str) -> Result<Class> {
         match s {
             "system" => Ok(Class::System),
             "test" => Ok(Class::Test),
-            _ => Err(format!("unknown closure class '{s}'; use 'system' or 'test'")),
+            _ => Err(format!(
+                "unknown closure class '{s}'; use 'system' or 'test'"
+            )),
         }
     }
 
@@ -182,14 +193,30 @@ impl Filter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
     Missing,
-    Host { drv: String, host: String },
-    Name { drv: String, pattern: String },
-    Class { drv: String, class: Class },
-    Local { drv: String },
+    Host {
+        drv: String,
+        host: String,
+    },
+    Name {
+        drv: String,
+        pattern: String,
+    },
+    Class {
+        drv: String,
+        class: Class,
+    },
+    Local {
+        drv: String,
+    },
     /// Built from a derivation left out for `why`.
-    DependsOn { drv: String, why: Box<Reason> },
+    DependsOn {
+        drv: String,
+        why: Box<Reason>,
+    },
     /// Its closure holds a left-out path.
-    Refers { path: String },
+    Refers {
+        path: String,
+    },
 }
 
 impl fmt::Display for Reason {
@@ -199,7 +226,10 @@ impl fmt::Display for Reason {
             Reason::Host { drv, host } => write!(f, "'{drv}' downloads from '{host}'"),
             Reason::Name { drv, pattern } => write!(f, "'{drv}' matches '{pattern}'"),
             Reason::Class { drv, class } => write!(f, "'{drv}' is of class '{}'", class.name()),
-            Reason::Local { drv } => write!(f, "'{drv}' is built locally (preferLocalBuild or allowSubstitutes)"),
+            Reason::Local { drv } => write!(
+                f,
+                "'{drv}' is built locally (preferLocalBuild or allowSubstitutes)"
+            ),
             Reason::DependsOn { drv, why } => write!(f, "depends on '{drv}': {why}"),
             Reason::Refers { path } => write!(f, "refers to '{path}', which is left out"),
         }
@@ -235,19 +265,33 @@ fn url_host(url: &str) -> Option<&str> {
     let rest = url.split_once("://")?.1;
     let auth = rest.split(['/', '?', '#']).next()?;
     let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
-    let host = if host.starts_with('[') { host.split_once(']').map_or(host, |(h, _)| &h[1..]) } else { host.split(':').next()? };
+    let host = if host.starts_with('[') {
+        host.split_once(']').map_or(host, |(h, _)| &h[1..])
+    } else {
+        host.split(':').next()?
+    };
     (!host.is_empty()).then_some(host)
 }
 
 /// The URLs a fixed-output derivation downloads, from `url`, `urls` and
 /// the same keys of structured attributes.
 fn download_urls(drv: &Derivation) -> Vec<String> {
-    let mut out: Vec<String> = ["url", "urls"].iter().filter_map(|k| drv.env.get(*k)).flat_map(|v| v.split_whitespace().map(str::to_string)).collect();
-    if let Some(j) = drv.env.get("__json").and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) {
+    let mut out: Vec<String> = ["url", "urls"]
+        .iter()
+        .filter_map(|k| drv.env.get(*k))
+        .flat_map(|v| v.split_whitespace().map(str::to_string))
+        .collect();
+    if let Some(j) = drv
+        .env
+        .get("__json")
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+    {
         for k in ["url", "urls"] {
             match &j[k] {
                 serde_json::Value::String(s) => out.push(s.clone()),
-                serde_json::Value::Array(a) => out.extend(a.iter().filter_map(|v| v.as_str().map(str::to_string))),
+                serde_json::Value::Array(a) => {
+                    out.extend(a.iter().filter_map(|v| v.as_str().map(str::to_string)))
+                }
                 _ => {}
             }
         }
@@ -270,7 +314,8 @@ fn attr(drv: &Derivation, name: &str) -> Option<String> {
 }
 
 fn is_local(drv: &Derivation) -> bool {
-    attr(drv, "preferLocalBuild").as_deref() == Some("1") || attr(drv, "allowSubstitutes").as_deref() == Some("")
+    attr(drv, "preferLocalBuild").as_deref() == Some("1")
+        || attr(drv, "allowSubstitutes").as_deref() == Some("")
 }
 
 #[derive(Clone, Default)]
@@ -300,7 +345,11 @@ pub struct Selection {
 
 impl<'a> Selector<'a> {
     pub fn new(store: &'a Store, filter: Filter) -> Selector<'a> {
-        Selector { store, filter, drvs: Mutex::new(HashMap::new()) }
+        Selector {
+            store,
+            filter,
+            drvs: Mutex::new(HashMap::new()),
+        }
     }
 
     fn drv_verdict(&self, drv_path: &StorePath) -> Result<DrvVerdict> {
@@ -323,7 +372,11 @@ impl<'a> Selector<'a> {
             if !expanded {
                 let todo: Vec<StorePath> = {
                     let m = self.drvs.lock().unwrap();
-                    drv.input_drvs.keys().filter(|i| !m.contains_key(*i)).cloned().collect()
+                    drv.input_drvs
+                        .keys()
+                        .filter(|i| !m.contains_key(*i))
+                        .cloned()
+                        .collect()
                 };
                 stack.push((p, true));
                 stack.extend(todo.into_iter().map(|i| (i, false)));
@@ -332,16 +385,36 @@ impl<'a> Selector<'a> {
             let v = self.judge(&drv);
             self.drvs.lock().unwrap().insert(p, v);
         }
-        Ok(self.drvs.lock().unwrap().get(drv_path).cloned().unwrap_or_default())
+        Ok(self
+            .drvs
+            .lock()
+            .unwrap()
+            .get(drv_path)
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// The verdict on `drv`, whose inputs have verdicts already.
     fn judge(&self, drv: &Derivation) -> DrvVerdict {
         let name = drv.name.clone();
         let f = &self.filter;
-        let mut spreads = f.names.iter().find(|pat| glob(pat, &name)).map(|pat| Reason::Name { drv: name.clone(), pattern: pat.clone() });
+        let mut spreads = f
+            .names
+            .iter()
+            .find(|pat| glob(pat, &name))
+            .map(|pat| Reason::Name {
+                drv: name.clone(),
+                pattern: pat.clone(),
+            });
         if spreads.is_none() {
-            spreads = f.classes.iter().find(|c| c.patterns().iter().any(|pat| glob(pat, &name))).map(|c| Reason::Class { drv: name.clone(), class: *c });
+            spreads = f
+                .classes
+                .iter()
+                .find(|c| c.patterns().iter().any(|pat| glob(pat, &name)))
+                .map(|c| Reason::Class {
+                    drv: name.clone(),
+                    class: *c,
+                });
         }
         if spreads.is_none() {
             let m = self.drvs.lock().unwrap();
@@ -350,15 +423,27 @@ impl<'a> Selector<'a> {
                 // Name the derivation where the reason started.
                 Some(match why {
                     Reason::DependsOn { .. } => why,
-                    why => Reason::DependsOn { drv: self.store.dir.print(i), why: Box::new(why) },
+                    why => Reason::DependsOn {
+                        drv: self.store.dir.print(i),
+                        why: Box::new(why),
+                    },
                 })
             });
         }
         let mut own = None;
         if drv.is_fixed_output() && !f.hosts.is_empty() {
-            own = download_urls(drv).iter().filter_map(|u| url_host(u)).find_map(|h| {
-                f.hosts.iter().any(|pat| glob(pat, h)).then(|| Reason::Host { drv: name.clone(), host: h.to_string() })
-            });
+            own = download_urls(drv)
+                .iter()
+                .filter_map(|u| url_host(u))
+                .find_map(|h| {
+                    f.hosts
+                        .iter()
+                        .any(|pat| glob(pat, h))
+                        .then(|| Reason::Host {
+                            drv: name.clone(),
+                            host: h.to_string(),
+                        })
+                });
         }
         if own.is_none() && f.local && !drv.is_fixed_output() && is_local(drv) {
             own = Some(Reason::Local { drv: name });
@@ -368,10 +453,17 @@ impl<'a> Selector<'a> {
 
     /// The derivation that produced `p`, when this store has it.
     fn deriver_of(&self, p: &StorePath) -> Result<Option<(StorePath, Derivation)>> {
-        let Some(info) = self.store.query_info(p)? else { return Ok(None) };
-        let Some(d) = info.deriver else { return Ok(None) };
-        let Ok(drv) = self.store.read_derivation(&d) else { return Ok(None) };
-        let produced = drv.outputs.values().any(|o| o.path.as_ref() == Some(p)) || drv.outputs.values().any(|o| o.path.is_none());
+        let Some(info) = self.store.query_info(p)? else {
+            return Ok(None);
+        };
+        let Some(d) = info.deriver else {
+            return Ok(None);
+        };
+        let Ok(drv) = self.store.read_derivation(&d) else {
+            return Ok(None);
+        };
+        let produced = drv.outputs.values().any(|o| o.path.as_ref() == Some(p))
+            || drv.outputs.values().any(|o| o.path.is_none());
         Ok(produced.then_some((d, drv)))
     }
 
@@ -380,7 +472,11 @@ impl<'a> Selector<'a> {
         if !self.store.is_valid(p) {
             return Ok(Some(Reason::Missing));
         }
-        if self.filter.hosts.is_empty() && self.filter.names.is_empty() && self.filter.classes.is_empty() && !self.filter.local {
+        if self.filter.hosts.is_empty()
+            && self.filter.names.is_empty()
+            && self.filter.classes.is_empty()
+            && !self.filter.local
+        {
             return Ok(None);
         }
         // Downloads and local builds are left out as outputs; their `.drv`
@@ -389,24 +485,42 @@ impl<'a> Selector<'a> {
         if p.is_derivation() {
             return Ok(self.drv_verdict(p)?.spreads);
         }
-        let Some((d, _)) = self.deriver_of(p)? else { return Ok(None) };
+        let Some((d, _)) = self.deriver_of(p)? else {
+            return Ok(None);
+        };
         let v = self.drv_verdict(&d)?;
         Ok(v.spreads.or(v.own))
     }
 
     /// The types of `p`; `toplevel` names the root derivations.
-    pub fn types(&self, p: &StorePath, toplevel: &BTreeSet<StorePath>) -> Result<BTreeSet<PathType>> {
+    pub fn types(
+        &self,
+        p: &StorePath,
+        toplevel: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<PathType>> {
         let mut t = BTreeSet::new();
         if p.is_derivation() {
-            let fixed = self.store.read_derivation(p).map(|d| d.is_fixed_output()).unwrap_or(false);
+            let fixed = self
+                .store
+                .read_derivation(p)
+                .map(|d| d.is_fixed_output())
+                .unwrap_or(false);
             t.insert(PathType::Drv);
-            t.insert(if fixed { PathType::FixedOutputDrv } else { PathType::BuildDrv });
+            t.insert(if fixed {
+                PathType::FixedOutputDrv
+            } else {
+                PathType::BuildDrv
+            });
             if toplevel.contains(p) {
                 t.insert(PathType::ToplevelDrv);
             }
         } else if let Some((_, drv)) = self.deriver_of(p)? {
             t.insert(PathType::DrvOutPath);
-            t.insert(if drv.is_fixed_output() { PathType::FixedOutputOutPath } else { PathType::BuildOutPath });
+            t.insert(if drv.is_fixed_output() {
+                PathType::FixedOutputOutPath
+            } else {
+                PathType::BuildOutPath
+            });
         } else {
             t.insert(PathType::Source);
         }
@@ -419,7 +533,10 @@ impl<'a> Selector<'a> {
         if self.filter.types.is_empty() {
             return Ok(true);
         }
-        Ok(self.types(p, &BTreeSet::new())?.iter().any(|t| self.filter.types.contains(t)))
+        Ok(self
+            .types(p, &BTreeSet::new())?
+            .iter()
+            .any(|t| self.filter.types.contains(t)))
     }
 
     /// The candidates for `roots`: the roots without types, else the paths
@@ -450,10 +567,17 @@ impl<'a> Selector<'a> {
                 continue;
             }
             graph.insert(d.clone());
-            let Ok(drv) = self.store.read_derivation(&d) else { continue };
+            let Ok(drv) = self.store.read_derivation(&d) else {
+                continue;
+            };
             graph.extend(drv.outputs.values().filter_map(|o| o.path.clone()));
             graph.extend(drv.input_srcs.iter().cloned());
-            todo.extend(drv.input_drvs.keys().filter(|i| !seen.contains(*i)).cloned());
+            todo.extend(
+                drv.input_drvs
+                    .keys()
+                    .filter(|i| !seen.contains(*i))
+                    .cloned(),
+            );
         }
         let mut out = Vec::new();
         for p in graph {
@@ -484,7 +608,13 @@ impl<'a> Selector<'a> {
 
     /// Adds `root` after its references unless it or one of them is left
     /// out; iterative post-order.
-    fn visit(&self, root: &StorePath, ty: Option<PathType>, done: &mut BTreeSet<StorePath>, sel: &mut Selection) -> Result<()> {
+    fn visit(
+        &self,
+        root: &StorePath,
+        ty: Option<PathType>,
+        done: &mut BTreeSet<StorePath>,
+        sel: &mut Selection,
+    ) -> Result<()> {
         if done.contains(root) {
             if let Some(e) = sel.take.iter_mut().find(|(p, _)| p == root) {
                 e.1 = e.1.or(ty);
@@ -501,11 +631,18 @@ impl<'a> Selector<'a> {
                 sel.left_out.insert(p, r);
                 continue;
             }
-            let info = self.store.query_info(&p)?.ok_or_else(|| format!("path '{}' is not valid", self.store.dir.print(&p)))?;
+            let info = self
+                .store
+                .query_info(&p)?
+                .ok_or_else(|| format!("path '{}' is not valid", self.store.dir.print(&p)))?;
             let refs: Vec<StorePath> = info.references.into_iter().filter(|r| *r != p).collect();
             if !expanded {
                 stack.push((p, true));
-                stack.extend(refs.into_iter().filter(|r| !done.contains(r)).map(|r| (r, false)));
+                stack.extend(
+                    refs.into_iter()
+                        .filter(|r| !done.contains(r))
+                        .map(|r| (r, false)),
+                );
                 continue;
             }
             done.insert(p.clone());
@@ -514,7 +651,9 @@ impl<'a> Selector<'a> {
                     let path = self.store.dir.print(r);
                     sel.left_out.insert(p, Reason::Refers { path });
                 }
-                None => sel.take.push((p.clone(), if p == *root { ty } else { None })),
+                None => sel
+                    .take
+                    .push((p.clone(), if p == *root { ty } else { None })),
             }
         }
         Ok(())
@@ -537,7 +676,10 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert_eq!(url_host("https://user:pw@example.org:8080/x?y"), Some("example.org"));
+        assert_eq!(
+            url_host("https://user:pw@example.org:8080/x?y"),
+            Some("example.org")
+        );
         assert_eq!(url_host("mirror://gnu/hello.tar.gz"), Some("gnu"));
         assert_eq!(url_host("http://[::1]:80/"), Some("::1"));
         assert_eq!(url_host("not a url"), None);

@@ -29,22 +29,71 @@ impl Eq for Input {}
 pub enum Tree {
     /// A directory (or file) on disk; `keep` filters entries by their path
     /// relative to the root.
-    Dir { path: PathBuf, keep: Option<Box<dyn Fn(&str) -> bool>>, tmp: Option<TempDir> },
+    Dir {
+        path: PathBuf,
+        keep: Option<Box<dyn Fn(&str) -> bool>>,
+        tmp: Option<TempDir>,
+    },
     /// A store object that already holds the tree.
     Store(StorePath),
 }
 
-const SCHEMES: &[&str] = &["file", "git", "github", "gitlab", "hg", "indirect", "path", "sourcehut", "tarball"];
+const SCHEMES: &[&str] = &[
+    "file",
+    "git",
+    "github",
+    "gitlab",
+    "hg",
+    "indirect",
+    "path",
+    "sourcehut",
+    "tarball",
+];
 
 fn allowed_attrs(ty: &str) -> &'static [&'static str] {
     match ty {
-        "file" | "tarball" => &["type", "url", "narHash", "name", "unpack", "rev", "revCount", "lastModified"],
+        "file" | "tarball" => &[
+            "type",
+            "url",
+            "narHash",
+            "name",
+            "unpack",
+            "rev",
+            "revCount",
+            "lastModified",
+        ],
         "path" => &["type", "path", "rev", "revCount", "lastModified", "narHash"],
         "git" => &[
-            "type", "url", "ref", "rev", "shallow", "submodules", "exportIgnore", "lastModified", "revCount", "narHash", "allRefs",
-            "name", "dirtyRev", "dirtyShortRev", "verifyCommit", "keytype", "publicKey", "publicKeys",
+            "type",
+            "url",
+            "ref",
+            "rev",
+            "shallow",
+            "submodules",
+            "exportIgnore",
+            "lastModified",
+            "revCount",
+            "narHash",
+            "allRefs",
+            "name",
+            "dirtyRev",
+            "dirtyShortRev",
+            "verifyCommit",
+            "keytype",
+            "publicKey",
+            "publicKeys",
         ],
-        "github" | "gitlab" | "sourcehut" => &["type", "owner", "repo", "ref", "rev", "narHash", "lastModified", "host", "treeHash"],
+        "github" | "gitlab" | "sourcehut" => &[
+            "type",
+            "owner",
+            "repo",
+            "ref",
+            "rev",
+            "narHash",
+            "lastModified",
+            "host",
+            "treeHash",
+        ],
         "hg" => &["type", "url", "ref", "rev", "revCount", "narHash", "name"],
         "indirect" => &["type", "id", "ref", "rev", "narHash"],
         _ => &[],
@@ -52,19 +101,28 @@ fn allowed_attrs(ty: &str) -> &'static [&'static str] {
 }
 
 fn has_tarball_ext(p: &str) -> bool {
-    [".zip", ".tar", ".tgz", ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"].iter().any(|e| p.ends_with(e))
+    [
+        ".zip", ".tar", ".tgz", ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst",
+    ]
+    .iter()
+    .any(|e| p.ends_with(e))
 }
 
 /// Parses a Git revision (40 hex digits or another SHA-1 encoding) into
 /// lowercase hex.
 pub fn parse_rev(s: &str) -> Result<String> {
     let s2 = s.strip_prefix("sha1:").unwrap_or(s);
-    Hash::parse_bare(s2, HashAlgo::Sha1).map(|h| h.to_base16()).map_err(|_| format!("invalid Git revision '{s}'"))
+    Hash::parse_bare(s2, HashAlgo::Sha1)
+        .map(|h| h.to_base16())
+        .map_err(|_| format!("invalid Git revision '{s}'"))
 }
 
 impl Input {
     pub fn from_attrs_unchecked(attrs: Attrs) -> Input {
-        Input { attrs, parent: None }
+        Input {
+            attrs,
+            parent: None,
+        }
     }
 
     pub fn from_url(u: &str, require_tree: bool) -> Result<Input> {
@@ -105,8 +163,12 @@ impl Input {
     }
 
     pub fn from_attrs(attrs: Attrs) -> Result<Input> {
-        let ty = get_str(&attrs, "type")?.ok_or("'type' attribute to specify input scheme is required but not provided")?;
-        let input = Input { attrs, parent: None };
+        let ty = get_str(&attrs, "type")?
+            .ok_or("'type' attribute to specify input scheme is required but not provided")?;
+        let input = Input {
+            attrs,
+            parent: None,
+        };
         if !SCHEMES.contains(&ty.as_str()) {
             input.fixup()?;
             return Ok(input);
@@ -114,7 +176,9 @@ impl Input {
         let allowed = allowed_attrs(&ty);
         for k in input.attrs.keys() {
             if !allowed.contains(&k.as_str()) {
-                return Err(format!("input attribute '{k}' not supported by scheme '{ty}'"));
+                return Err(format!(
+                    "input attribute '{k}' not supported by scheme '{ty}'"
+                ));
             }
         }
         let mut input = input;
@@ -177,7 +241,10 @@ impl Input {
     }
 
     pub fn ty(&self) -> String {
-        get_str(&self.attrs, "type").ok().flatten().unwrap_or_default()
+        get_str(&self.attrs, "type")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     fn known(&self) -> bool {
@@ -189,7 +256,9 @@ impl Input {
     }
 
     pub fn get_rev(&self) -> Result<Option<String>> {
-        get_str(&self.attrs, "rev")?.map(|r| parse_rev(&r)).transpose()
+        get_str(&self.attrs, "rev")?
+            .map(|r| parse_rev(&r))
+            .transpose()
     }
 
     pub fn get_nar_hash(&self) -> Result<Option<Hash>> {
@@ -215,7 +284,10 @@ impl Input {
     }
 
     pub fn get_name(&self) -> String {
-        get_str(&self.attrs, "name").ok().flatten().unwrap_or_else(|| "source".into())
+        get_str(&self.attrs, "name")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "source".into())
     }
 
     pub fn set(&mut self, k: &str, v: impl Into<Attr>) {
@@ -229,7 +301,9 @@ impl Input {
     pub fn is_locked(&self) -> bool {
         match self.ty().as_str() {
             "file" | "tarball" | "path" => matches!(self.get_nar_hash(), Ok(Some(_))),
-            "git" | "hg" | "github" | "gitlab" | "sourcehut" => matches!(self.get_rev(), Ok(Some(_))),
+            "git" | "hg" | "github" | "gitlab" | "sourcehut" => {
+                matches!(self.get_rev(), Ok(Some(_)))
+            }
             _ => false,
         }
     }
@@ -307,7 +381,10 @@ impl Input {
                 }
                 Ok(ParsedUrl::new("flake", None, &path))
             }
-            _ => Err(format!("cannot show unsupported input '{}'", attrs::to_json_string(a))),
+            _ => Err(format!(
+                "cannot show unsupported input '{}'",
+                attrs::to_json_string(a)
+            )),
         }
     }
 
@@ -358,12 +435,18 @@ impl Input {
                     i.set("ref", r);
                 }
                 if i.get_ref()?.is_none() && i.get_rev()?.is_some() {
-                    return Err(format!("Git input '{}' has a commit hash but no branch/tag name", i.to_string()));
+                    return Err(format!(
+                        "Git input '{}' has a commit hash but no branch/tag name",
+                        i.to_string()
+                    ));
                 }
             }
             "github" | "gitlab" | "sourcehut" => {
                 if rev.is_some() && r#ref.is_some() {
-                    return Err(format!("cannot apply both a commit hash and a branch/tag name to input '{}'", self.to_string()));
+                    return Err(format!(
+                        "cannot apply both a commit hash and a branch/tag name to input '{}'",
+                        self.to_string()
+                    ));
                 }
                 if let Some(rev) = rev {
                     i.set("rev", rev);
@@ -376,10 +459,16 @@ impl Input {
             }
             _ => {
                 if let Some(r) = r#ref {
-                    return Err(format!("don't know how to set branch/tag name of input '{}' to '{r}'", self.to_string()));
+                    return Err(format!(
+                        "don't know how to set branch/tag name of input '{}' to '{r}'",
+                        self.to_string()
+                    ));
                 }
                 if let Some(r) = rev {
-                    return Err(format!("don't know how to set revision of input '{}' to '{r}'", self.to_string()));
+                    return Err(format!(
+                        "don't know how to set revision of input '{}' to '{r}'",
+                        self.to_string()
+                    ));
                 }
             }
         }
@@ -406,12 +495,20 @@ impl Input {
             }
             "git" => crate::git::put_file(self, rel, contents),
             "hg" => crate::hg::put_file(self, rel, contents),
-            _ => Err(format!("input '{}' does not support modifying file '{rel}'", self.to_string())),
+            _ => Err(format!(
+                "input '{}' does not support modifying file '{rel}'",
+                self.to_string()
+            )),
         }
     }
 
     pub fn compute_store_path(&self, store: &Store) -> Result<StorePath> {
-        let h = self.get_nar_hash()?.ok_or_else(|| format!("cannot compute store path for unlocked input '{}'", self.to_string()))?;
+        let h = self.get_nar_hash()?.ok_or_else(|| {
+            format!(
+                "cannot compute store path for unlocked input '{}'",
+                self.to_string()
+            )
+        })?;
         storeutil::fixed_path(store, &self.get_name(), &h)
     }
 
@@ -420,8 +517,16 @@ impl Input {
         match self.ty().as_str() {
             "git" => {
                 let rev = self.get_rev().ok()??;
-                let s = if get_bool(&self.attrs, "submodules").ok()?.unwrap_or(false) { ";s" } else { "" };
-                let e = if get_bool(&self.attrs, "exportIgnore").ok()?.unwrap_or(false) { ";e" } else { "" };
+                let s = if get_bool(&self.attrs, "submodules").ok()?.unwrap_or(false) {
+                    ";s"
+                } else {
+                    ""
+                };
+                let e = if get_bool(&self.attrs, "exportIgnore").ok()?.unwrap_or(false) {
+                    ";e"
+                } else {
+                    ""
+                };
                 Some(format!("{rev}{s}{e}"))
             }
             "github" | "gitlab" | "sourcehut" => self.get_rev().ok()?,
@@ -444,7 +549,12 @@ impl Input {
             "path" => fetch_path(store, self),
             "file" => {
                 let mut i = self.clone();
-                let f = crate::download::download_file(store, &req_str(&i.attrs, "url")?, &i.get_name(), &Vec::new())?;
+                let f = crate::download::download_file(
+                    store,
+                    &req_str(&i.attrs, "url")?,
+                    &i.get_name(),
+                    &Vec::new(),
+                )?;
                 let h = storeutil::nar_hash(store, &f.store_path)?;
                 i.set("narHash", h.to_sri());
                 Ok((Tree::Store(f.store_path), i))
@@ -453,8 +563,14 @@ impl Input {
             "git" => crate::git::fetch(store, self),
             "hg" => crate::hg::fetch(store, self),
             "github" | "gitlab" | "sourcehut" => crate::github::fetch(store, self),
-            "indirect" => Err(format!("indirect input '{}' cannot be fetched directly", self.to_string())),
-            _ => Err(format!("cannot fetch unsupported input '{}'", attrs::to_json_string(&self.attrs))),
+            "indirect" => Err(format!(
+                "indirect input '{}' cannot be fetched directly",
+                self.to_string()
+            )),
+            _ => Err(format!(
+                "cannot fetch unsupported input '{}'",
+                attrs::to_json_string(&self.attrs)
+            )),
         }
     }
 
@@ -466,14 +582,20 @@ impl Input {
     }
 
     fn trace(&self, e: String) -> String {
-        format!("{e}\n       … while fetching the input '{}'", self.to_string())
+        format!(
+            "{e}\n       … while fetching the input '{}'",
+            self.to_string()
+        )
     }
 
     /// Fetches the input into the store, returning its path and the final
     /// (locked) input with `narHash` set.
     pub fn fetch_to_store(&self, store: &Store) -> Result<(StorePath, Input)> {
         if !self.known() {
-            return Err(format!("cannot fetch unsupported input '{}'", attrs::to_json_string(&self.attrs)));
+            return Err(format!(
+                "cannot fetch unsupported input '{}'",
+                attrs::to_json_string(&self.attrs)
+            ));
         }
         if self.get_nar_hash()?.is_some() {
             let sp = self.compute_store_path(store)?;
@@ -494,7 +616,12 @@ impl Input {
 
 /// Copies a fetched tree into the store under `name`, remembering the
 /// result per fingerprint.
-pub fn tree_to_store(store: &Store, tree: Tree, fingerprint: Option<String>, name: &str) -> Result<StorePath> {
+pub fn tree_to_store(
+    store: &Store,
+    tree: Tree,
+    fingerprint: Option<String>,
+    name: &str,
+) -> Result<StorePath> {
     let key: Option<Attrs> = fingerprint.map(|f| {
         [
             ("name".to_string(), Attr::Str(name.into())),
@@ -522,8 +649,14 @@ pub fn tree_to_store(store: &Store, tree: Tree, fingerprint: Option<String>, nam
             }
             storeutil::add_to_store(store, &real, name)?.0
         }
-        Tree::Dir { path, keep: Some(keep), .. } => storeutil::add_filtered(store, &path, name, &*keep)?.0,
-        Tree::Dir { path, keep: None, .. } => storeutil::add_to_store(store, &path, name)?.0,
+        Tree::Dir {
+            path,
+            keep: Some(keep),
+            ..
+        } => storeutil::add_filtered(store, &path, name, &*keep)?.0,
+        Tree::Dir {
+            path, keep: None, ..
+        } => storeutil::add_to_store(store, &path, name)?.0,
     };
     if let Some(k) = &key {
         cache::upsert_path(store, "fetchToStore", k, &Attrs::new(), &sp);
@@ -543,22 +676,37 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
                     h.to_sri()
                 ))
             }
-            None => return Err(format!("NAR hash mismatch in input '{}', expected '{}' but got none", specified.to_string(), prev.to_sri())),
+            None => {
+                return Err(format!(
+                    "NAR hash mismatch in input '{}', expected '{}' but got none",
+                    specified.to_string(),
+                    prev.to_sri()
+                ))
+            }
         }
     }
     if let Some(prev) = specified.get_last_modified()? {
         if fin.get_last_modified()? != Some(prev) {
-            return Err(format!("'lastModified' attribute mismatch in input '{}', expected {prev}", fin.to_string()));
+            return Err(format!(
+                "'lastModified' attribute mismatch in input '{}', expected {prev}",
+                fin.to_string()
+            ));
         }
     }
     if let Some(prev) = specified.get_rev()? {
         if fin.get_rev()? != Some(prev.clone()) {
-            return Err(format!("'rev' attribute mismatch in input '{}', expected {prev}", fin.to_string()));
+            return Err(format!(
+                "'rev' attribute mismatch in input '{}', expected {prev}",
+                fin.to_string()
+            ));
         }
     }
     if let Some(prev) = specified.get_rev_count()? {
         if fin.get_rev_count()? != Some(prev) {
-            return Err(format!("'revCount' attribute mismatch in input '{}', expected {prev}", fin.to_string()));
+            return Err(format!(
+                "'revCount' attribute mismatch in input '{}', expected {prev}",
+                fin.to_string()
+            ));
         }
     }
     Ok(())
@@ -640,16 +788,25 @@ fn indirect_from_url(u: &ParsedUrl) -> Result<Input> {
             } else if url::ref_regex().is_match(parts[1]) {
                 r = Some(parts[1].to_string());
             } else {
-                return Err(format!("in flake URL '{}', '{}' is not a commit hash or branch/tag name", u.url, parts[1]));
+                return Err(format!(
+                    "in flake URL '{}', '{}' is not a commit hash or branch/tag name",
+                    u.url, parts[1]
+                ));
             }
         }
         3 => {
             if !url::ref_regex().is_match(parts[1]) {
-                return Err(format!("in flake URL '{}', '{}' is not a branch/tag name", u.url, parts[1]));
+                return Err(format!(
+                    "in flake URL '{}', '{}' is not a branch/tag name",
+                    u.url, parts[1]
+                ));
             }
             r = Some(parts[1].to_string());
             if !url::rev_regex().is_match(parts[2]) {
-                return Err(format!("in flake URL '{}', '{}' is not a commit hash", u.url, parts[2]));
+                return Err(format!(
+                    "in flake URL '{}', '{}' is not a commit hash",
+                    u.url, parts[2]
+                ));
             }
             rev = Some(parse_rev(parts[2])?);
         }
@@ -673,7 +830,11 @@ fn indirect_from_url(u: &ParsedUrl) -> Result<Input> {
 
 fn path_from_url(u: &ParsedUrl) -> Result<Input> {
     if u.authority.as_deref().is_some_and(|a| !a.is_empty()) {
-        return Err(format!("path URL '{}' should not have an authority ('{}')", u.url, u.authority.as_deref().unwrap()));
+        return Err(format!(
+            "path URL '{}' should not have an authority ('{}')",
+            u.url,
+            u.authority.as_deref().unwrap()
+        ));
     }
     let mut i = Input::default();
     i.set("type", "path");
@@ -683,9 +844,19 @@ fn path_from_url(u: &ParsedUrl) -> Result<Input> {
             "rev" | "narHash" => i.set(k, v.clone()),
             "revCount" | "lastModified" => match v.parse::<u64>() {
                 Ok(n) => i.set(k, n),
-                Err(_) => return Err(format!("path URL '{}' has invalid parameter '{k}'", u.to_url_string())),
+                Err(_) => {
+                    return Err(format!(
+                        "path URL '{}' has invalid parameter '{k}'",
+                        u.to_url_string()
+                    ))
+                }
             },
-            _ => return Err(format!("path URL '{}' has unsupported parameter '{k}'", u.to_url_string())),
+            _ => {
+                return Err(format!(
+                    "path URL '{}' has unsupported parameter '{k}'",
+                    u.to_url_string()
+                ))
+            }
         }
     }
     Ok(i)
@@ -697,19 +868,32 @@ fn fetch_path(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     let abs = if path.starts_with('/') {
         path
     } else {
-        let parent = i.parent.clone().ok_or_else(|| format!("cannot fetch input '{}' because it uses a relative path", input.to_string()))?;
+        let parent = i.parent.clone().ok_or_else(|| {
+            format!(
+                "cannot fetch input '{}' because it uses a relative path",
+                input.to_string()
+            )
+        })?;
         let abs = canon(&format!("{parent}/{path}"));
         if let Some((sp, _)) = store.dir.to_store_path(&parent) {
             let root = store.dir.print(&sp);
             if abs != root && !abs.starts_with(&format!("{root}/")) {
-                return Err(format!("relative path '{path}' points outside of its parent's store path '{root}'"));
+                return Err(format!(
+                    "relative path '{path}' points outside of its parent's store path '{root}'"
+                ));
             }
         }
         abs
     };
-    let as_store_path = store.dir.to_store_path(&abs).filter(|(_, rest)| rest.is_empty()).map(|(p, _)| p);
+    let as_store_path = store
+        .dir
+        .to_store_path(&abs)
+        .filter(|(_, rest)| rest.is_empty())
+        .map(|(p, _)| p);
     let (tree, mtime) = match as_store_path {
-        Some(sp) if sp.name() == "source" && storeutil::is_available(store, &sp) => (Tree::Store(sp), 0),
+        Some(sp) if sp.name() == "source" && storeutil::is_available(store, &sp) => {
+            (Tree::Store(sp), 0)
+        }
         _ => {
             let real = store.resolve(&abs);
             if real.symlink_metadata().is_err() {
@@ -748,7 +932,11 @@ pub struct TarballResult {
 
 /// Downloads and unpacks a tarball into a store path named `source`,
 /// cached per URL with `tarball-ttl` and ETag revalidation.
-pub fn download_tarball(store: &Store, u: &str, headers: &crate::download::Headers) -> Result<TarballResult> {
+pub fn download_tarball(
+    store: &Store,
+    u: &str,
+    headers: &crate::download::Headers,
+) -> Result<TarballResult> {
     let mut key: Attrs = [("url".to_string(), Attr::from(u))].into();
     let cached = cache::lookup_path(store, "tarball", &key);
     let to_result = |v: &Attrs, sp: &StorePath| -> Result<TarballResult> {
@@ -763,7 +951,9 @@ pub fn download_tarball(store: &Store, u: &str, headers: &crate::download::Heade
     }
     let tmp = TempDir::new_in(&store.state_dir().join("tmp"), "tarball")?;
     let file = tmp.path().join("archive");
-    let etag = cached.as_ref().and_then(|c| get_str(&c.0, "etag").ok().flatten());
+    let etag = cached
+        .as_ref()
+        .and_then(|c| get_str(&c.0, "etag").ok().flatten());
     let res = crate::download::download(u, headers, etag.as_deref(), &file)?;
     let (info, sp) = match (&cached, res.not_modified) {
         (Some((v, sp, _)), true) => (v.clone(), sp.clone()),
@@ -773,7 +963,11 @@ pub fn download_tarball(store: &Store, u: &str, headers: &crate::download::Heade
             let last_modified = crate::tar::unpack(&file, &dest)?;
             let root = crate::tar::singleton_root(&dest);
             let (sp, _) = storeutil::add_to_store(store, &root, "source")?;
-            let mut info: Attrs = [("etag".to_string(), Attr::Str(res.etag.clone())), ("lastModified".to_string(), Attr::Int(last_modified))].into();
+            let mut info: Attrs = [
+                ("etag".to_string(), Attr::Str(res.etag.clone())),
+                ("lastModified".to_string(), Attr::Int(last_modified)),
+            ]
+            .into();
             if let Some(iu) = &res.immutable_url {
                 info.insert("immutableUrl".into(), Attr::Str(iu.clone()));
             }
@@ -793,14 +987,19 @@ fn fetch_tarball_input(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     if let Some(iu) = &r.immutable_url {
         let imm = Input::from_url(iu, false)?;
         if imm.ty() != "tarball" {
-            return Err("tarball 'Link' headers that redirect to non-tarball URLs are not supported".into());
+            return Err(
+                "tarball 'Link' headers that redirect to non-tarball URLs are not supported".into(),
+            );
         }
         i = imm;
     }
     if r.last_modified != 0 && !i.attrs.contains_key("lastModified") {
         i.set("lastModified", r.last_modified);
     }
-    i.set("narHash", storeutil::nar_hash(store, &r.store_path)?.to_sri());
+    i.set(
+        "narHash",
+        storeutil::nar_hash(store, &r.store_path)?.to_sri(),
+    );
     Ok((Tree::Store(r.store_path), i))
 }
 
@@ -813,7 +1012,12 @@ mod tests {
     /// only failed when the URL was formed.
     #[test]
     fn bad_rev_and_nar_hash_fail_to_parse() {
-        for u in ["https://egit::a?narHash=sxh", "git:hf6b:Nix2OS/nix?rev=&/&&~3v66a", "git+https://example.org/r?rev=oaaaaa", "github:o/r?narHash=sha256-x"] {
+        for u in [
+            "https://egit::a?narHash=sxh",
+            "git:hf6b:Nix2OS/nix?rev=&/&&~3v66a",
+            "git+https://example.org/r?rev=oaaaaa",
+            "github:o/r?narHash=sha256-x",
+        ] {
             assert!(Input::from_url(u, true).is_err(), "{u}");
         }
         let ok = format!("git+https://example.org/r?rev={}", "a".repeat(40));

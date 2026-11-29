@@ -53,7 +53,10 @@ impl Sym {
             if let Some(k) = i.get(s) {
                 return Sym(k.0.clone());
             }
-            let r = Rc::new(SymInner { name: s.into(), value: OnceCell::new() });
+            let r = Rc::new(SymInner {
+                name: s.into(),
+                value: OnceCell::new(),
+            });
             i.insert(SymKey(r.clone()));
             Sym(r)
         })
@@ -62,7 +65,12 @@ impl Sym {
         &self.0.name
     }
     pub fn as_value(&self) -> Value {
-        Value::Str(self.0.value.get_or_init(|| Rc::new(NixStr::plain(&*self.0.name))).clone())
+        Value::Str(
+            self.0
+                .value
+                .get_or_init(|| Rc::new(NixStr::plain(&*self.0.name)))
+                .clone(),
+        )
     }
 }
 
@@ -133,7 +141,10 @@ pub struct NixStr {
 
 impl NixStr {
     pub fn plain(s: impl Into<String>) -> NixStr {
-        NixStr { s: s.into(), ctx: Context::new() }
+        NixStr {
+            s: s.into(),
+            ctx: Context::new(),
+        }
     }
 }
 
@@ -191,7 +202,9 @@ fn find<'a>(v: &'a [Entry], k: &Sym) -> Option<&'a Value> {
 }
 
 fn find_str<'a>(v: &'a [Entry], k: &str) -> Option<&'a Value> {
-    v.binary_search_by(|(s, _)| s.as_str().cmp(k)).ok().map(|i| &v[i].1)
+    v.binary_search_by(|(s, _)| s.as_str().cmp(k))
+        .ok()
+        .map(|i| &v[i].1)
 }
 
 /// Merges two sorted entry lists; `b` wins on equal keys.
@@ -223,7 +236,11 @@ fn merge(a: &[Entry], b: &[Entry]) -> Vec<Entry> {
 impl Attrs {
     /// Wraps entries that are already sorted by key without duplicates.
     pub fn from_sorted(v: Vec<Entry>) -> Attrs {
-        Attrs { len: v.len(), repr: Repr::Flat(v), pos: None }
+        Attrs {
+            len: v.len(),
+            repr: Repr::Flat(v),
+            pos: None,
+        }
     }
 
     /// The set with the attribute positions of one set expression.
@@ -236,7 +253,10 @@ impl Attrs {
 
     /// Where the attribute `k` was defined, if a set expression made it.
     pub fn position(&self, k: &Sym) -> Option<crate::ast::Pos> {
-        self.pos.as_ref()?.iter().find_map(|t| t.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| t[i].1))
+        self.pos
+            .as_ref()?
+            .iter()
+            .find_map(|t| t.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| t[i].1))
     }
 
     fn merged_positions(a: &Attrs, b: &Attrs) -> Option<Rc<[PosTable]>> {
@@ -244,7 +264,13 @@ impl Attrs {
             (None, None) => None,
             (Some(x), None) => Some(x.clone()),
             (None, Some(y)) => Some(y.clone()),
-            (Some(x), Some(y)) => Some(y.iter().chain(x.iter()).take(POS_TABLES_MAX).copied().collect()),
+            (Some(x), Some(y)) => Some(
+                y.iter()
+                    .chain(x.iter())
+                    .take(POS_TABLES_MAX)
+                    .copied()
+                    .collect(),
+            ),
         }
     }
 
@@ -270,7 +296,11 @@ impl Attrs {
                 return Some(x);
             }
         }
-        let i = if v.len() <= 24 { v.iter().position(|(s, _)| s == k) } else { v.binary_search_by(|(s, _)| s.cmp(k)).ok() };
+        let i = if v.len() <= 24 {
+            v.iter().position(|(s, _)| s == k)
+        } else {
+            v.binary_search_by(|(s, _)| s.cmp(k)).ok()
+        };
         match (i, &self.repr) {
             (Some(i), _) => {
                 hint.set(i as u32);
@@ -301,7 +331,9 @@ impl Attrs {
     pub fn entries(&self) -> &[Entry] {
         match &self.repr {
             Repr::Flat(v) => v,
-            Repr::Layered { base, top, flat, .. } => flat.get_or_init(|| merge(&base.entries_uncached(), top)),
+            Repr::Layered {
+                base, top, flat, ..
+            } => flat.get_or_init(|| merge(&base.entries_uncached(), top)),
         }
     }
 
@@ -310,7 +342,9 @@ impl Attrs {
     pub fn entries_uncached(&self) -> Cow<'_, [Entry]> {
         match &self.repr {
             Repr::Flat(v) => Cow::Borrowed(v),
-            Repr::Layered { base, top, flat, .. } => match flat.get() {
+            Repr::Layered {
+                base, top, flat, ..
+            } => match flat.get() {
                 Some(v) => Cow::Borrowed(v),
                 None => Cow::Owned(merge(&base.entries_uncached(), top)),
             },
@@ -341,7 +375,12 @@ impl Attrs {
             let shadowed = top.iter().filter(|(k, _)| a.get(k).is_some()).count();
             return Rc::new(Attrs {
                 len: a.len + top.len() - shadowed,
-                repr: Repr::Layered { base: a.clone(), top, depth: a.depth() + 1, flat: OnceCell::new() },
+                repr: Repr::Layered {
+                    base: a.clone(),
+                    top,
+                    depth: a.depth() + 1,
+                    flat: OnceCell::new(),
+                },
                 pos: Attrs::merged_positions(a, b),
             });
         }
@@ -531,7 +570,10 @@ pub struct Env {
 
 impl Env {
     pub fn new(parent: Option<Rc<Env>>, slots: Vec<Value>) -> Rc<Env> {
-        Rc::new(Env { parent, kind: EnvKind::Slots(RefCell::new(slots)) })
+        Rc::new(Env {
+            parent,
+            kind: EnvKind::Slots(RefCell::new(slots)),
+        })
     }
 
     pub fn slot(&self, i: usize) -> Value {
@@ -562,7 +604,11 @@ mod tests {
     }
 
     fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {
-        Rc::new(Attrs::from_unsorted(keys.into_iter().map(|(k, v)| (Sym::new(&k), Value::Int(v))).collect()))
+        Rc::new(Attrs::from_unsorted(
+            keys.into_iter()
+                .map(|(k, v)| (Sym::new(&k), Value::Int(v)))
+                .collect(),
+        ))
     }
 
     fn dump(a: &Attrs) -> Vec<(String, i64)> {
@@ -598,6 +644,8 @@ mod tests {
         assert!(layered.depth() <= LAYER_MAX_DEPTH);
         assert_eq!(dump(&layered), dump(&flat));
         let k = Sym::new("k007");
-        assert!(matches!((layered.get(&k), flat.get(&k)), (Some(Value::Int(a)), Some(Value::Int(b))) if a == b));
+        assert!(
+            matches!((layered.get(&k), flat.get(&k)), (Some(Value::Int(a)), Some(Value::Int(b))) if a == b)
+        );
     }
 }

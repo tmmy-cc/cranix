@@ -13,25 +13,25 @@ pub mod activity;
 pub mod binary_cache;
 pub mod build;
 pub mod buildenv;
-pub mod check;
 mod ca;
-pub mod settings;
-pub mod signer;
+pub mod check;
 mod fsutil;
 pub mod gc_roots;
 pub mod http;
 mod nar_import;
-mod nixdb;
-pub mod nix_roots;
 pub mod narinfo_cache;
+pub mod nix_roots;
+mod nixdb;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
 pub mod s3;
+pub mod sandbox;
 pub mod select;
+pub mod settings;
+pub mod signer;
 pub mod substitute;
 pub mod upload;
-pub mod sandbox;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -82,7 +82,9 @@ pub(crate) struct SigningKeys(pub(crate) Vec<cranix_core::signing::SignerRef>);
 
 impl std::fmt::Debug for SigningKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.0.iter().map(|k| k.key_name().to_string())).finish()
+        f.debug_list()
+            .entries(self.0.iter().map(|k| k.key_name().to_string()))
+            .finish()
     }
 }
 
@@ -106,7 +108,13 @@ impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
-        for d in [&real, &state.join("db"), &state.join("gcroots"), &state.join("log"), &state.join("realisations")] {
+        for d in [
+            &real,
+            &state.join("db"),
+            &state.join("gcroots"),
+            &state.join("log"),
+            &state.join("realisations"),
+        ] {
             fs::create_dir_all(d).map_err(io_err(format!("creating '{}'", d.display())))?;
         }
         let lock_path = state.join("gc.lock");
@@ -148,7 +156,9 @@ impl Store {
     pub fn open_at(root: &Path) -> Result<Store> {
         let real = root.join("store");
         fs::create_dir_all(&real).map_err(io_err(format!("creating '{}'", real.display())))?;
-        let real = real.canonicalize().map_err(io_err("resolving store directory"))?;
+        let real = real
+            .canonicalize()
+            .map_err(io_err("resolving store directory"))?;
         let dir = StoreDir::new(real.to_string_lossy().into_owned());
         Store::open(dir, real, root.join("var"))
     }
@@ -177,7 +187,10 @@ impl Store {
     /// under the store directory are looked up in this store first, then in
     /// the host's store at the same location.
     pub fn resolve(&self, logical: &str) -> PathBuf {
-        if let Some(rest) = logical.strip_prefix(self.dir.as_str()).and_then(|r| r.strip_prefix('/')) {
+        if let Some(rest) = logical
+            .strip_prefix(self.dir.as_str())
+            .and_then(|r| r.strip_prefix('/'))
+        {
             let candidate = self.real.join(rest);
             if candidate.symlink_metadata().is_ok() {
                 return candidate;
@@ -245,7 +258,9 @@ impl Store {
             ca: None,
         };
         for line in text.lines() {
-            let Some((k, v)) = line.split_once(": ") else { continue };
+            let Some((k, v)) = line.split_once(": ") else {
+                continue;
+            };
             match k {
                 "NarHash" => info.nar_hash = Hash::parse(v, None)?,
                 "NarSize" => info.nar_size = v.parse().map_err(|_| "bad NarSize")?,
@@ -290,10 +305,19 @@ impl Store {
     /// The output paths of `p` when it is a `.drv` file, which Nix lists
     /// in `DerivationOutputs`.
     fn drv_outputs(&self, p: &StorePath) -> std::collections::BTreeMap<String, StorePath> {
-        let Some(name) = p.name().strip_suffix(".drv") else { return Default::default() };
-        let Ok(text) = fs::read_to_string(self.real_path(p)) else { return Default::default() };
-        let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else { return Default::default() };
-        drv.outputs.into_iter().filter_map(|(n, o)| Some((n, o.path?))).collect()
+        let Some(name) = p.name().strip_suffix(".drv") else {
+            return Default::default();
+        };
+        let Ok(text) = fs::read_to_string(self.real_path(p)) else {
+            return Default::default();
+        };
+        let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else {
+            return Default::default();
+        };
+        drv.outputs
+            .into_iter()
+            .filter_map(|(n, o)| Some((n, o.path?)))
+            .collect()
     }
 
     /// Forgets that `p` is valid.
@@ -311,8 +335,15 @@ impl Store {
     }
 
     /// Adds a text object (`builtins.toFile`, `.drv` files).
-    pub fn add_text(&self, name: &str, contents: &[u8], refs: &BTreeSet<StorePath>) -> Result<StorePath> {
-        let p = self.dir.make_text_path(name, &Hash::sha256(contents), refs)?;
+    pub fn add_text(
+        &self,
+        name: &str,
+        contents: &[u8],
+        refs: &BTreeSet<StorePath>,
+    ) -> Result<StorePath> {
+        let p = self
+            .dir
+            .make_text_path(name, &Hash::sha256(contents), refs)?;
         self.add_temp_root(&p)?;
         if self.is_valid(&p) {
             return Ok(p);
@@ -337,11 +368,23 @@ impl Store {
 
     /// Computes the store path `src` would get when added recursively,
     /// honouring `filter`, without copying anything.
-    pub fn compute_path(&self, src: &Path, name: &str, filter: Option<nar::Filter<'_>>) -> Result<(StorePath, Hash, u64)> {
+    pub fn compute_path(
+        &self,
+        src: &Path,
+        name: &str,
+        filter: Option<nar::Filter<'_>>,
+    ) -> Result<(StorePath, Hash, u64)> {
         let mut sink = HashSink::new(HashAlgo::Sha256);
-        nar::dump_filtered(src, &mut sink, filter).map_err(io_err(format!("archiving '{}'", src.display())))?;
+        nar::dump_filtered(src, &mut sink, filter)
+            .map_err(io_err(format!("archiving '{}'", src.display())))?;
         let (h, size) = sink.finish();
-        let p = self.dir.make_fixed_output_path(FileIngestion::Recursive, &h, name, &BTreeSet::new(), false)?;
+        let p = self.dir.make_fixed_output_path(
+            FileIngestion::Recursive,
+            &h,
+            name,
+            &BTreeSet::new(),
+            false,
+        )?;
         Ok((p, h, size))
     }
 
@@ -356,14 +399,24 @@ impl Store {
     ) -> Result<StorePath> {
         let (p, nar_hash, nar_size, ca) = match method {
             FileIngestion::Recursive => {
-                let (p, h, size) = self.compute_path(src, name, filter.as_mut().map(|f| &mut **f as nar::Filter<'_>))?;
+                let (p, h, size) = self.compute_path(
+                    src,
+                    name,
+                    filter.as_mut().map(|f| &mut **f as nar::Filter<'_>),
+                )?;
                 let ca = format!("fixed:r:sha256:{}", h.to_nix32());
                 (p, h, size, ca)
             }
             FileIngestion::Flat => {
                 let data = fs::read(src).map_err(io_err(format!("reading '{}'", src.display())))?;
                 let h = Hash::sha256(&data);
-                let p = self.dir.make_fixed_output_path(FileIngestion::Flat, &h, name, &BTreeSet::new(), false)?;
+                let p = self.dir.make_fixed_output_path(
+                    FileIngestion::Flat,
+                    &h,
+                    name,
+                    &BTreeSet::new(),
+                    false,
+                )?;
                 let mut sink = HashSink::new(HashAlgo::Sha256);
                 nar::dump_bytes(&data, false, &mut sink).map_err(|e| e.to_string())?;
                 let (nh, ns) = sink.finish();
@@ -373,8 +426,15 @@ impl Store {
                 if filter.is_some() {
                     return Err("Git file ingestion does not support filters".into());
                 }
-                let (_, h) = cranix_core::git::dump_hash(src, HashAlgo::Sha1).map_err(io_err(format!("hashing '{}'", src.display())))?;
-                let p = self.dir.make_fixed_output_path(FileIngestion::Git, &h, name, &BTreeSet::new(), false)?;
+                let (_, h) = cranix_core::git::dump_hash(src, HashAlgo::Sha1)
+                    .map_err(io_err(format!("hashing '{}'", src.display())))?;
+                let p = self.dir.make_fixed_output_path(
+                    FileIngestion::Git,
+                    &h,
+                    name,
+                    &BTreeSet::new(),
+                    false,
+                )?;
                 let (nh, ns) = Store::nar_hash(src)?;
                 (p, nh, ns, format!("fixed:git:sha1:{}", h.to_nix32()))
             }
@@ -385,10 +445,14 @@ impl Store {
         }
         let real = self.real_path(&p);
         fsutil::remove_all(&real)?;
-        let tmp = self.real.join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
+        let tmp = self
+            .real
+            .join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
         fsutil::remove_all(&tmp)?;
         match method {
-            FileIngestion::Recursive | FileIngestion::Git => fsutil::copy_tree(src, &tmp, &mut filter)?,
+            FileIngestion::Recursive | FileIngestion::Git => {
+                fsutil::copy_tree(src, &tmp, &mut filter)?
+            }
             FileIngestion::Flat => {
                 fs::copy(src, &tmp).map_err(io_err("copying into store"))?;
             }
@@ -397,12 +461,22 @@ impl Store {
         // that to update their `..` entry), then made read-only in place.
         fs::rename(&tmp, &real).map_err(io_err("moving into store"))?;
         canonicalise(&real)?;
-        self.register(&PathInfo { path: p.clone(), nar_hash, nar_size, references: BTreeSet::new(), deriver: None, ca: Some(ca) })?;
+        self.register(&PathInfo {
+            path: p.clone(),
+            nar_hash,
+            nar_size,
+            references: BTreeSet::new(),
+            deriver: None,
+            ca: Some(ca),
+        })?;
         Ok(p)
     }
 
     /// All paths reachable from `roots` through references.
-    pub fn closure(&self, roots: impl IntoIterator<Item = StorePath>) -> Result<BTreeSet<StorePath>> {
+    pub fn closure(
+        &self,
+        roots: impl IntoIterator<Item = StorePath>,
+    ) -> Result<BTreeSet<StorePath>> {
         let mut seen = BTreeSet::new();
         let mut todo: Vec<StorePath> = roots.into_iter().collect();
         while let Some(p) = todo.pop() {
@@ -439,8 +513,11 @@ impl Store {
         let root = match &self.nix {
             Some(db) => {
                 let auto = db.state().join("gcroots/auto");
-                fs::create_dir_all(&auto).map_err(io_err(format!("creating '{}'", auto.display())))?;
-                auto.join(Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32())
+                fs::create_dir_all(&auto)
+                    .map_err(io_err(format!("creating '{}'", auto.display())))?;
+                auto.join(
+                    Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32(),
+                )
             }
             None => {
                 let name = Hash::sha256(abs.as_os_str().as_encoded_bytes()).to_nix32();
@@ -489,14 +566,20 @@ impl Store {
         flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
             .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
         let none = BTreeSet::new();
-        let action = if dry_run { gc_roots::GcAction::ReturnDead } else { gc_roots::GcAction::DeleteDead };
+        let action = if dry_run {
+            gc_roots::GcAction::ReturnDead
+        } else {
+            gc_roots::GcAction::DeleteDead
+        };
         let r = self.gc_locked(action, &none, &none, u64::MAX);
         flock(&self.lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         r
     }
 
     pub fn verify(&self, p: &StorePath) -> Result<bool> {
-        let info = self.query_info(p)?.ok_or_else(|| format!("path '{p}' is not valid"))?;
+        let info = self
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{p}' is not valid"))?;
         let (h, size) = Store::nar_hash(&self.real_path(p))?;
         Ok(h == info.nar_hash && size == info.nar_size)
     }

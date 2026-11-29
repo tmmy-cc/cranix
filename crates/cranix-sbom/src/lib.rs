@@ -93,8 +93,15 @@ pub struct Sbom {
 pub fn known_license(id: &str) -> bool {
     static IDS: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
     IDS.get_or_init(|| {
-        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/schemas/spdx.schema.json")).unwrap_or_default();
-        v["enum"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/schemas/spdx.schema.json"))
+                .unwrap_or_default();
+        v["enum"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect()
     })
     .contains(id)
 }
@@ -134,7 +141,11 @@ pub fn cpe(product: &str, version: &str) -> String {
         }
         o
     };
-    format!("cpe:2.3:a:*:{}:{}:*:*:*:*:*:*:*", esc(product), esc(version))
+    format!(
+        "cpe:2.3:a:*:{}:{}:*:*:*:*:*:*:*",
+        esc(product),
+        esc(version)
+    )
 }
 
 /// The name and version of a derivation: `pname` and `version`, else the
@@ -158,27 +169,54 @@ pub fn name_version(drv: &Derivation) -> (String, Option<String>) {
 /// (`cargoDeps`).
 fn ecosystem_purls(drv: &Derivation, name: &str, version: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let py = drv.name.strip_prefix("python").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains('-'));
-    if py || drv.env.contains_key("pyproject") || drv.env.get("format").is_some_and(|f| matches!(f.as_str(), "setuptools" | "pyproject" | "wheel" | "flit")) {
+    let py = drv
+        .name
+        .strip_prefix("python")
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains('-'));
+    if py
+        || drv.env.contains_key("pyproject")
+        || drv
+            .env
+            .get("format")
+            .is_some_and(|f| matches!(f.as_str(), "setuptools" | "pyproject" | "wheel" | "flit"))
+    {
         let n = name.to_lowercase().replace(['_', '.'], "-");
-        out.push(format!("pkg:pypi/{}@{}", purl_escape(&n), purl_escape(version)));
+        out.push(format!(
+            "pkg:pypi/{}@{}",
+            purl_escape(&n),
+            purl_escape(version)
+        ));
     }
     if drv.env.contains_key("npmDeps") {
-        let n = if let Some(scoped) = name.strip_prefix('@') { format!("%40{}", purl_escape_path(scoped)) } else { purl_escape(name) };
+        let n = if let Some(scoped) = name.strip_prefix('@') {
+            format!("%40{}", purl_escape_path(scoped))
+        } else {
+            purl_escape(name)
+        };
         out.push(format!("pkg:npm/{n}@{}", purl_escape(version)));
     }
     if drv.env.contains_key("cargoDeps") {
-        out.push(format!("pkg:cargo/{}@{}", purl_escape(name), purl_escape(version)));
+        out.push(format!(
+            "pkg:cargo/{}@{}",
+            purl_escape(name),
+            purl_escape(version)
+        ));
     }
     out
 }
 
 /// The downloads of `drv`: fixed-output inputs named by `src` or `srcs`.
 fn sources(store: &Store, drv: &Derivation) -> Vec<Source> {
-    let named: BTreeSet<&str> = ["src", "srcs"].iter().filter_map(|k| drv.env.get(*k)).flat_map(|v| v.split_whitespace()).collect();
+    let named: BTreeSet<&str> = ["src", "srcs"]
+        .iter()
+        .filter_map(|k| drv.env.get(*k))
+        .flat_map(|v| v.split_whitespace())
+        .collect();
     let mut out = BTreeSet::new();
     for d in drv.input_drvs.keys() {
-        let Ok(i) = store.read_derivation(d) else { continue };
+        let Ok(i) = store.read_derivation(d) else {
+            continue;
+        };
         if !i.is_fixed_output() {
             continue;
         }
@@ -187,7 +225,12 @@ fn sources(store: &Store, drv: &Derivation) -> Vec<Source> {
         if !named.contains(store.dir.print(p).as_str()) {
             continue;
         }
-        let url = ["url", "urls"].iter().filter_map(|k| i.env.get(*k)).flat_map(|v| v.split_whitespace()).next().map(str::to_string);
+        let url = ["url", "urls"]
+            .iter()
+            .filter_map(|k| i.env.get(*k))
+            .flat_map(|v| v.split_whitespace())
+            .next()
+            .map(str::to_string);
         // A flat hash is the hash of the downloaded file.
         let algo = o.hash_algo.as_str();
         let hash = (!algo.starts_with("r:") && !o.hash.is_empty()).then(|| {
@@ -222,16 +265,24 @@ pub struct Options {
 pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String)> {
     let mut out = BTreeSet::new();
     for key in sbom.components.keys() {
-        let Ok(d) = store.dir.parse(key) else { continue };
-        let Ok(drv) = store.read_derivation(&d) else { continue };
+        let Ok(d) = store.dir.parse(key) else {
+            continue;
+        };
+        let Ok(drv) = store.read_derivation(&d) else {
+            continue;
+        };
         for var in ["cargoDeps", "goModules"] {
             let Some(p) = drv.env.get(var) else { continue };
             if store.resolve(p).exists() {
                 continue;
             }
             for i in drv.input_drvs.keys() {
-                let Ok(id) = store.read_derivation(i) else { continue };
-                if let Some((name, _)) = id.outputs.iter().find(|(_, o)| o.path.as_ref().map(|x| store.dir.print(x)).as_deref() == Some(p.as_str())) {
+                let Ok(id) = store.read_derivation(i) else {
+                    continue;
+                };
+                if let Some((name, _)) = id.outputs.iter().find(|(_, o)| {
+                    o.path.as_ref().map(|x| store.dir.print(x)).as_deref() == Some(p.as_str())
+                }) {
                     out.insert((i.clone(), name.clone()));
                 }
             }
@@ -244,7 +295,9 @@ pub fn missing_vendor_drvs(store: &Store, sbom: &Sbom) -> Vec<(StorePath, String
 fn crate_download(name: &str) -> Option<(String, String)> {
     let base = name.strip_prefix("crate-")?.strip_suffix(".tar.gz")?;
     let b = base.as_bytes();
-    let i = (0..b.len()).rev().find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit))?;
+    let i = (0..b.len())
+        .rev()
+        .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit))?;
     Some((base[..i].to_string(), base[i + 1..].to_string()))
 }
 
@@ -261,10 +314,22 @@ fn from_derivations(store: &Store, drv_path: &StorePath, drv: &Derivation) -> Ve
         if !seen.insert(d.clone()) {
             continue;
         }
-        let Ok(i) = store.read_derivation(&d) else { continue };
+        let Ok(i) = store.read_derivation(&d) else {
+            continue;
+        };
         if let Some((name, version)) = crate_download(&i.name) {
-            let checksum = i.outputs.get("out").filter(|o| o.hash_algo == "sha256").map(|o| o.hash.clone());
-            out.insert(Embedded { ecosystem: "cargo", name, version, checksum, found_in: "derivation" });
+            let checksum = i
+                .outputs
+                .get("out")
+                .filter(|o| o.hash_algo == "sha256")
+                .map(|o| o.hash.clone());
+            out.insert(Embedded {
+                ecosystem: "cargo",
+                name,
+                version,
+                checksum,
+                found_in: "derivation",
+            });
             continue;
         }
         if i.name.ends_with("-go-modules") {
@@ -280,11 +345,25 @@ fn from_derivations(store: &Store, drv_path: &StorePath, drv: &Derivation) -> Ve
     // `Cargo.lock`) and `goModules` (with `modules.txt`).
     if let Some(p) = drv.env.get("cargoDeps") {
         let real = store.resolve(p);
-        let text = if real.is_dir() { vendored_lock(&real) } else { tar_gz_member(&real, "Cargo.lock") };
+        let text = if real.is_dir() {
+            vendored_lock(&real)
+        } else {
+            tar_gz_member(&real, "Cargo.lock")
+        };
         if let Some(s) = text.and_then(|t| lock::cargo(&t).ok()) {
             for c in s.components.values() {
-                let checksum = c.sources.first().and_then(|s| s.hash.as_ref()).map(|h| h.1.clone());
-                out.insert(Embedded { ecosystem: "cargo", name: c.name.clone(), version: c.version.clone(), checksum, found_in: "derivation" });
+                let checksum = c
+                    .sources
+                    .first()
+                    .and_then(|s| s.hash.as_ref())
+                    .map(|h| h.1.clone());
+                out.insert(Embedded {
+                    ecosystem: "cargo",
+                    name: c.name.clone(),
+                    version: c.version.clone(),
+                    checksum,
+                    found_in: "derivation",
+                });
             }
         }
     }
@@ -301,9 +380,14 @@ fn vendored_lock(dir: &Path) -> Option<String> {
     if let Ok(t) = std::fs::read_to_string(dir.join("Cargo.lock")) {
         return Some(t);
     }
-    let mut subs: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    let mut subs: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     subs.sort();
-    subs.iter().find_map(|d| std::fs::read_to_string(d.join("Cargo.lock")).ok())
+    subs.iter()
+        .find_map(|d| std::fs::read_to_string(d.join("Cargo.lock")).ok())
 }
 
 /// The contents of the first member of a `.tar.gz` file named `name` at
@@ -321,19 +405,32 @@ pub fn tar_gz_member(path: &Path, name: &str) -> Option<String> {
         }
         let field = |a: usize, b: usize| {
             let raw = &hdr[a..b];
-            String::from_utf8_lossy(&raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())]).into_owned()
+            String::from_utf8_lossy(&raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())])
+                .into_owned()
         };
         let size = usize::from_str_radix(field(124, 136).trim(), 8).unwrap_or(0);
         let kind = hdr[156];
         let prefix = field(345, 500);
-        let mut member = long_name.take().unwrap_or_else(|| if prefix.is_empty() { field(0, 100) } else { format!("{prefix}/{}", field(0, 100)) });
+        let mut member = long_name.take().unwrap_or_else(|| {
+            if prefix.is_empty() {
+                field(0, 100)
+            } else {
+                format!("{prefix}/{}", field(0, 100))
+            }
+        });
         let padded = size.div_ceil(512) * 512;
         let mut body = vec![0u8; padded];
         r.read_exact(&mut body).ok()?;
         body.truncate(size);
         match kind {
             // GNU long name for the next member.
-            b'L' => long_name = Some(String::from_utf8_lossy(&body).trim_end_matches('\0').to_string()),
+            b'L' => {
+                long_name = Some(
+                    String::from_utf8_lossy(&body)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                )
+            }
             b'0' | 0 => {
                 member = member.trim_start_matches("./").to_string();
                 let depth = member.matches('/').count();
@@ -351,14 +448,22 @@ pub fn tar_gz_member(path: &Path, name: &str) -> Option<String> {
 pub fn go_modules_txt(text: &str) -> Vec<Embedded> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.strip_prefix("# ") else { continue };
+        let Some(rest) = line.strip_prefix("# ") else {
+            continue;
+        };
         let f: Vec<&str> = rest.split_whitespace().collect();
         let (name, version) = match f.as_slice() {
             [_, _, "=>", p, v, ..] => (p, v),
             [p, v, ..] if v.starts_with('v') => (p, v),
             _ => continue,
         };
-        out.push(Embedded { ecosystem: "golang", name: name.to_string(), version: version.to_string(), checksum: None, found_in: "derivation" });
+        out.push(Embedded {
+            ecosystem: "golang",
+            name: name.to_string(),
+            version: version.to_string(),
+            checksum: None,
+            found_in: "derivation",
+        });
     }
     out
 }
@@ -367,23 +472,45 @@ pub fn go_modules_txt(text: &str) -> Vec<Embedded> {
 /// package (`src` when it is a directory in the store).
 fn from_sources(store: &Store, drv: &Derivation) -> Vec<Embedded> {
     let mut out = BTreeSet::new();
-    for src in ["src", "srcs"].iter().filter_map(|k| drv.env.get(*k)).flat_map(|v| v.split_whitespace()) {
+    for src in ["src", "srcs"]
+        .iter()
+        .filter_map(|k| drv.env.get(*k))
+        .flat_map(|v| v.split_whitespace())
+    {
         let real = store.resolve(src);
         if !real.is_dir() {
             continue;
         }
         let mut locks = Vec::new();
         walk_files(&real, &mut |f| {
-            if matches!(f.file_name().and_then(|n| n.to_str()), Some("Cargo.lock" | "package-lock.json")) && !f.components().any(|c| c.as_os_str() == "node_modules") {
+            if matches!(
+                f.file_name().and_then(|n| n.to_str()),
+                Some("Cargo.lock" | "package-lock.json")
+            ) && !f.components().any(|c| c.as_os_str() == "node_modules")
+            {
                 locks.push(f.to_path_buf());
             }
         });
         for l in locks {
             let Ok(s) = lock::from_file(&l) else { continue };
             for c in s.components.values() {
-                let ecosystem = if c.purl().starts_with("pkg:npm/") { "npm" } else { "cargo" };
-                let checksum = c.sources.first().and_then(|s| s.hash.as_ref()).map(|h| h.1.clone());
-                out.insert(Embedded { ecosystem, name: c.name.clone(), version: c.version.clone(), checksum, found_in: "source" });
+                let ecosystem = if c.purl().starts_with("pkg:npm/") {
+                    "npm"
+                } else {
+                    "cargo"
+                };
+                let checksum = c
+                    .sources
+                    .first()
+                    .and_then(|s| s.hash.as_ref())
+                    .map(|h| h.1.clone());
+                out.insert(Embedded {
+                    ecosystem,
+                    name: c.name.clone(),
+                    version: c.version.clone(),
+                    checksum,
+                    found_in: "source",
+                });
             }
         }
     }
@@ -392,23 +519,40 @@ fn from_sources(store: &Store, drv: &Derivation) -> Vec<Embedded> {
 
 /// The references of `p`: its registered ones, or for a path from the host
 /// store a scan of its files for the hashes of `candidates`.
-fn references(store: &Store, p: &StorePath, candidates: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+fn references(
+    store: &Store,
+    p: &StorePath,
+    candidates: &BTreeSet<StorePath>,
+) -> Result<BTreeSet<StorePath>> {
     if let Some(info) = store.query_info(p)? {
         return Ok(info.references);
     }
     let real = store.resolve(&store.dir.print(p));
-    cranix_store::refs::scan_path(&real, candidates).map_err(|e| format!("scanning '{}': {e}", real.display()))
+    cranix_store::refs::scan_path(&real, candidates)
+        .map_err(|e| format!("scanning '{}': {e}", real.display()))
 }
 
 /// The deriver of `p`: the registered one, else the derivation among
 /// `known` that names `p` as an output.
-fn deriver(store: &Store, p: &StorePath, by_output: &HashMap<StorePath, StorePath>) -> Option<StorePath> {
-    store.query_info(p).ok().flatten().and_then(|i| i.deriver).or_else(|| by_output.get(p).cloned())
+fn deriver(
+    store: &Store,
+    p: &StorePath,
+    by_output: &HashMap<StorePath, StorePath>,
+) -> Option<StorePath> {
+    store
+        .query_info(p)
+        .ok()
+        .flatten()
+        .and_then(|i| i.deriver)
+        .or_else(|| by_output.get(p).cloned())
 }
 
 /// The outputs and sources of the build graph of `drvs`, which reference
 /// scans look for, and the derivation that makes each output.
-fn build_graph(store: &Store, drvs: &[StorePath]) -> (BTreeSet<StorePath>, HashMap<StorePath, StorePath>) {
+fn build_graph(
+    store: &Store,
+    drvs: &[StorePath],
+) -> (BTreeSet<StorePath>, HashMap<StorePath, StorePath>) {
     let mut cands = BTreeSet::new();
     let mut by_output = HashMap::new();
     let mut seen = BTreeSet::new();
@@ -417,7 +561,9 @@ fn build_graph(store: &Store, drvs: &[StorePath]) -> (BTreeSet<StorePath>, HashM
         if !seen.insert(d.clone()) {
             continue;
         }
-        let Ok(drv) = store.read_derivation(&d) else { continue };
+        let Ok(drv) = store.read_derivation(&d) else {
+            continue;
+        };
         for o in drv.outputs.values().filter_map(|o| o.path.clone()) {
             by_output.insert(o.clone(), d.clone());
             cands.insert(o);
@@ -430,7 +576,13 @@ fn build_graph(store: &Store, drvs: &[StorePath]) -> (BTreeSet<StorePath>, HashM
 
 /// Builds the SBOM of the runtime closure of `roots`, the outputs of
 /// `drvs`. `meta` holds what evaluation found, by derivation.
-pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &HashMap<StorePath, Meta>, opts: &Options) -> Result<Sbom> {
+pub fn collect(
+    store: &Store,
+    drvs: &[StorePath],
+    roots: &[StorePath],
+    meta: &HashMap<StorePath, Meta>,
+    opts: &Options,
+) -> Result<Sbom> {
     let (cands, by_output) = build_graph(store, drvs);
     // The runtime closure, with references.
     let mut refs: BTreeMap<StorePath, BTreeSet<StorePath>> = BTreeMap::new();
@@ -439,7 +591,10 @@ pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &Ha
         if refs.contains_key(&p) {
             continue;
         }
-        let r: BTreeSet<StorePath> = references(store, &p, &cands)?.into_iter().filter(|r| *r != p).collect();
+        let r: BTreeSet<StorePath> = references(store, &p, &cands)?
+            .into_iter()
+            .filter(|r| *r != p)
+            .collect();
         todo.extend(r.iter().filter(|x| !refs.contains_key(*x)).cloned());
         refs.insert(p, r);
     }
@@ -448,14 +603,25 @@ pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &Ha
     let mut comps: BTreeMap<String, Component> = BTreeMap::new();
     let mut drv_cache: HashMap<StorePath, Option<Derivation>> = HashMap::new();
     for p in refs.keys() {
-        let Some(d) = deriver(store, p, &by_output) else { continue };
-        let drv = drv_cache.entry(d.clone()).or_insert_with(|| store.read_derivation(&d).ok()).clone();
+        let Some(d) = deriver(store, p, &by_output) else {
+            continue;
+        };
+        let drv = drv_cache
+            .entry(d.clone())
+            .or_insert_with(|| store.read_derivation(&d).ok())
+            .clone();
         let Some(drv) = drv else { continue };
-        let (name, Some(version)) = name_version(&drv) else { continue };
+        let (name, Some(version)) = name_version(&drv) else {
+            continue;
+        };
         let key = store.dir.print(&d);
         let c = comps.entry(key.clone()).or_insert_with(|| {
             let m = meta.get(&d).cloned().unwrap_or_default();
-            let mut purls = vec![format!("pkg:nix/{}@{}", purl_escape(&name), purl_escape(&version))];
+            let mut purls = vec![format!(
+                "pkg:nix/{}@{}",
+                purl_escape(&name),
+                purl_escape(&version)
+            )];
             purls.extend(ecosystem_purls(&drv, &name, &version));
             Component {
                 key: key.clone(),
@@ -517,7 +683,9 @@ pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &Ha
         let Some(k) = comp_of(p) else { continue };
         let mut stack = BTreeSet::new();
         let r = reach(p, &refs, &comp_of, &mut reach_memo, &mut stack);
-        deps.entry(k.clone()).or_default().extend(r.into_iter().filter(|d| *d != k));
+        deps.entry(k.clone())
+            .or_default()
+            .extend(r.into_iter().filter(|d| *d != k));
     }
     for c in comps.values_mut() {
         c.paths.sort();
@@ -528,7 +696,12 @@ pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &Ha
         Some(k) if root_keys.len() == 1 => comps[k].clone(),
         _ => {
             let names: Vec<String> = roots.iter().map(|r| r.name().to_string()).collect();
-            Component { key: "root".into(), name: names.join("+"), purls: Vec::new(), ..Default::default() }
+            Component {
+                key: "root".into(),
+                name: names.join("+"),
+                purls: Vec::new(),
+                ..Default::default()
+            }
         }
     };
     if root.key == "root" {
@@ -544,7 +717,12 @@ pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &Ha
         }
         deps.insert("root".into(), d);
     }
-    Ok(Sbom { root, components: comps, deps, merged: Vec::new() })
+    Ok(Sbom {
+        root,
+        components: comps,
+        deps,
+        merged: Vec::new(),
+    })
 }
 
 /// Builds the SBOM of the build graph of `drvs`, for which no output
@@ -552,7 +730,12 @@ pub fn collect(store: &Store, drvs: &[StorePath], roots: &[StorePath], meta: &Ha
 /// from downloads (fixed-output derivations), which are the sources of
 /// the components that use them, and a derivation depends on the
 /// components among its inputs.
-pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<StorePath, Meta>, opts: &Options) -> Result<Sbom> {
+pub fn collect_build_time(
+    store: &Store,
+    drvs: &[StorePath],
+    meta: &HashMap<StorePath, Meta>,
+    opts: &Options,
+) -> Result<Sbom> {
     let mut loaded: BTreeMap<StorePath, Derivation> = BTreeMap::new();
     let mut todo = drvs.to_vec();
     while let Some(d) = todo.pop() {
@@ -560,10 +743,19 @@ pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<Stor
             continue;
         }
         let drv = store.read_derivation(&d)?;
-        todo.extend(drv.input_drvs.keys().filter(|i| !loaded.contains_key(*i)).cloned());
+        todo.extend(
+            drv.input_drvs
+                .keys()
+                .filter(|i| !loaded.contains_key(*i))
+                .cloned(),
+        );
         loaded.insert(d, drv);
     }
-    let is_comp = |d: &StorePath| loaded.get(d).is_some_and(|drv| !drv.is_fixed_output() && name_version(drv).1.is_some());
+    let is_comp = |d: &StorePath| {
+        loaded
+            .get(d)
+            .is_some_and(|drv| !drv.is_fixed_output() && name_version(drv).1.is_some())
+    };
     let mut comps = BTreeMap::new();
     for (d, drv) in &loaded {
         if !is_comp(d) {
@@ -572,7 +764,11 @@ pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<Stor
         let (name, version) = name_version(drv);
         let version = version.unwrap_or_default();
         let m = meta.get(d).cloned().unwrap_or_default();
-        let mut purls = vec![format!("pkg:nix/{}@{}", purl_escape(&name), purl_escape(&version))];
+        let mut purls = vec![format!(
+            "pkg:nix/{}@{}",
+            purl_escape(&name),
+            purl_escape(&version)
+        )];
         purls.extend(ecosystem_purls(drv, &name, &version));
         let key = store.dir.print(d);
         let mut c = Component {
@@ -582,7 +778,11 @@ pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<Stor
             version,
             purls,
             meta: m,
-            paths: drv.outputs.values().filter_map(|o| o.path.as_ref().map(|p| store.dir.print(p))).collect(),
+            paths: drv
+                .outputs
+                .values()
+                .filter_map(|o| o.path.as_ref().map(|p| store.dir.print(p)))
+                .collect(),
             sources: sources(store, drv),
             embedded: from_derivations(store, d, drv),
             ..Default::default()
@@ -599,12 +799,22 @@ pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<Stor
     }
     // Dependencies pass through derivations that are no components.
     let mut memo: HashMap<StorePath, BTreeSet<String>> = HashMap::new();
-    fn reach(d: &StorePath, loaded: &BTreeMap<StorePath, Derivation>, is_comp: &dyn Fn(&StorePath) -> bool, dir: &cranix_core::StoreDir, memo: &mut HashMap<StorePath, BTreeSet<String>>) -> BTreeSet<String> {
+    fn reach(
+        d: &StorePath,
+        loaded: &BTreeMap<StorePath, Derivation>,
+        is_comp: &dyn Fn(&StorePath) -> bool,
+        dir: &cranix_core::StoreDir,
+        memo: &mut HashMap<StorePath, BTreeSet<String>>,
+    ) -> BTreeSet<String> {
         if let Some(r) = memo.get(d) {
             return r.clone();
         }
         let mut out = BTreeSet::new();
-        for i in loaded.get(d).map(|x| x.input_drvs.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        for i in loaded
+            .get(d)
+            .map(|x| x.input_drvs.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
             if is_comp(&i) {
                 out.insert(dir.print(&i));
             } else {
@@ -616,7 +826,10 @@ pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<Stor
     }
     let mut deps = BTreeMap::new();
     for d in loaded.keys().filter(|d| is_comp(d)) {
-        deps.insert(store.dir.print(d), reach(d, &loaded, &is_comp, &store.dir, &mut memo));
+        deps.insert(
+            store.dir.print(d),
+            reach(d, &loaded, &is_comp, &store.dir, &mut memo),
+        );
     }
     let root = match drvs {
         [d] if is_comp(d) => comps[&store.dir.print(d)].clone(),
@@ -630,11 +843,23 @@ pub fn collect_build_time(store: &Store, drvs: &[StorePath], meta: &HashMap<Stor
                 }
             }
             deps.insert("root".into(), r);
-            let names: Vec<String> = drvs.iter().map(|d| d.name().trim_end_matches(".drv").to_string()).collect();
-            Component { key: "root".into(), name: names.join("+"), ..Default::default() }
+            let names: Vec<String> = drvs
+                .iter()
+                .map(|d| d.name().trim_end_matches(".drv").to_string())
+                .collect();
+            Component {
+                key: "root".into(),
+                name: names.join("+"),
+                ..Default::default()
+            }
         }
     };
-    Ok(Sbom { root, components: comps, deps, merged: Vec::new() })
+    Ok(Sbom {
+        root,
+        components: comps,
+        deps,
+        merged: Vec::new(),
+    })
 }
 
 /// Reads the binaries of `c` for linked modules and crates.
@@ -644,29 +869,47 @@ fn scan_component(store: &Store, c: &mut Component) {
     for p in &c.paths {
         let real = store.resolve(p);
         walk_files(&real, &mut |f| {
-            let Some(info) = binaries::inspect(f) else { return };
+            let Some(info) = binaries::inspect(f) else {
+                return;
+            };
             if info.unlisted {
-                let rel = f.strip_prefix(&real).map(|r| r.display().to_string()).unwrap_or_default();
+                let rel = f
+                    .strip_prefix(&real)
+                    .map(|r| r.display().to_string())
+                    .unwrap_or_default();
                 unlisted.insert(format!("{p}/{rel}"));
             }
             if let Some(m) = &info.go_main {
                 if !c.purls.iter().any(|u| u.starts_with("pkg:golang/")) {
-                    c.purls.push(format!("pkg:golang/{}@{}", purl_escape_path(m), purl_escape(&c.version)));
+                    c.purls.push(format!(
+                        "pkg:golang/{}@{}",
+                        purl_escape_path(m),
+                        purl_escape(&c.version)
+                    ));
                 }
             }
             embedded.extend(info.embedded);
         });
     }
     // Entries the derivations name already stay as they are.
-    let known: BTreeSet<(&str, String, String)> = c.embedded.iter().map(|e| (e.ecosystem, e.name.clone(), e.version.clone())).collect();
-    let extra: Vec<Embedded> = embedded.into_iter().filter(|e| !known.contains(&(e.ecosystem, e.name.clone(), e.version.clone()))).collect();
+    let known: BTreeSet<(&str, String, String)> = c
+        .embedded
+        .iter()
+        .map(|e| (e.ecosystem, e.name.clone(), e.version.clone()))
+        .collect();
+    let extra: Vec<Embedded> = embedded
+        .into_iter()
+        .filter(|e| !known.contains(&(e.ecosystem, e.name.clone(), e.version.clone())))
+        .collect();
     c.embedded.extend(extra);
     c.embedded.sort();
     c.unlisted = unlisted.into_iter().collect();
 }
 
 fn walk_files(dir: &Path, f: &mut dyn FnMut(&Path)) {
-    let Ok(md) = dir.symlink_metadata() else { return };
+    let Ok(md) = dir.symlink_metadata() else {
+        return;
+    };
     if md.is_file() {
         f(dir);
         return;
@@ -674,7 +917,9 @@ fn walk_files(dir: &Path, f: &mut dyn FnMut(&Path)) {
     if !md.is_dir() {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for e in entries {
@@ -686,11 +931,20 @@ fn walk_files(dir: &Path, f: &mut dyn FnMut(&Path)) {
 /// with the version and variant bits of a name-based UUID.
 pub fn content_uuid(data: &[u8]) -> String {
     let h = cranix_core::hash::Hash::sha256(data).to_base16();
-    let mut b: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect();
+    let mut b: Vec<u8> = (0..16)
+        .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
     let x: String = b.iter().map(|v| format!("{v:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &x[..8],
+        &x[8..12],
+        &x[12..16],
+        &x[16..20],
+        &x[20..]
+    )
 }
 
 #[cfg(test)]
@@ -699,21 +953,41 @@ mod tests {
 
     #[test]
     fn names_and_identifiers() {
-        let mut d = Derivation { name: "openssl-3.0.13".into(), ..Default::default() };
+        let mut d = Derivation {
+            name: "openssl-3.0.13".into(),
+            ..Default::default()
+        };
         assert_eq!(name_version(&d), ("openssl".into(), Some("3.0.13".into())));
-        assert_eq!(crate_download("crate-serde_json-1.0.120.tar.gz"), Some(("serde_json".into(), "1.0.120".into())));
+        assert_eq!(
+            crate_download("crate-serde_json-1.0.120.tar.gz"),
+            Some(("serde_json".into(), "1.0.120".into()))
+        );
         assert_eq!(crate_download("crate-x-y.tar.gz"), None);
         let m = go_modules_txt("# golang.org/x/sys v0.1.0\n## explicit\ngolang.org/x/sys/unix\n# github.com/a/b v1.0.0 => github.com/fork/b v1.0.1\n");
-        assert_eq!(m.iter().map(|e| e.purl()).collect::<Vec<_>>(), ["pkg:golang/golang.org/x/sys@v0.1.0", "pkg:golang/github.com/fork/b@v1.0.1"]);
+        assert_eq!(
+            m.iter().map(|e| e.purl()).collect::<Vec<_>>(),
+            [
+                "pkg:golang/golang.org/x/sys@v0.1.0",
+                "pkg:golang/github.com/fork/b@v1.0.1"
+            ]
+        );
         d.name = "etc".into();
         assert_eq!(name_version(&d).1, None);
         d.env.insert("pname".into(), "requests".into());
         d.env.insert("version".into(), "2.31.0".into());
         d.name = "python3.12-requests-2.31.0".into();
-        assert_eq!(ecosystem_purls(&d, "requests", "2.31.0"), ["pkg:pypi/requests@2.31.0"]);
-        assert_eq!(cpe("Foo Bar", "1.0+x"), "cpe:2.3:a:*:foo_bar:1.0\\+x:*:*:*:*:*:*:*");
+        assert_eq!(
+            ecosystem_purls(&d, "requests", "2.31.0"),
+            ["pkg:pypi/requests@2.31.0"]
+        );
+        assert_eq!(
+            cpe("Foo Bar", "1.0+x"),
+            "cpe:2.3:a:*:foo_bar:1.0\\+x:*:*:*:*:*:*:*"
+        );
         assert_eq!(purl_escape("1.0+x"), "1.0%2Bx");
-        assert!(known_license("MIT") && known_license("Apache-2.0") && !known_license("NOT-A-LICENCE"));
+        assert!(
+            known_license("MIT") && known_license("Apache-2.0") && !known_license("NOT-A-LICENCE")
+        );
         let u = content_uuid(b"x");
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "5");

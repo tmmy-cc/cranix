@@ -6,15 +6,15 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cranix_core::{nar, Derivation, Output, StoreDir, StorePath};
 use cranix_core::signing::SecretKey;
+use cranix_core::{nar, Derivation, Output, StoreDir, StorePath};
 use cranix_daemon::client::{ClientOptions, Connection};
-use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::machines;
+use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::server::{Daemon, DaemonConfig};
-use cranix_store::build::{host_system, BuildOptions};
 use cranix_store::binary_cache::BinaryCache;
+use cranix_store::build::{host_system, BuildOptions};
 use cranix_store::settings::Settings;
 use cranix_store::substitute::Substituters;
 use cranix_store::upload::UploadTarget;
@@ -22,7 +22,11 @@ use cranix_store::{PathInfo, Store};
 
 fn scratch(name: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("cranix-daemon-test-{name}-{}", std::process::id()));
-    let _ = std::process::Command::new("chmod").arg("-R").arg("u+w").arg(&p).status();
+    let _ = std::process::Command::new("chmod")
+        .arg("-R")
+        .arg("u+w")
+        .arg(&p)
+        .status();
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p.canonicalize().unwrap()
@@ -51,10 +55,23 @@ fn copy_query_and_temp_roots() {
     let daemon = Arc::new(Daemon::new(dst, DaemonConfig::default()));
 
     let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
-    let b = src.add_text("b", format!("refers to {}", sd.print(&a)).as_bytes(), &[a.clone()].into()).unwrap();
+    let b = src
+        .add_text(
+            "b",
+            format!("refers to {}", sd.print(&a)).as_bytes(),
+            &[a.clone()].into(),
+        )
+        .unwrap();
     std::fs::create_dir_all(root.join("tree/sub")).unwrap();
     std::fs::write(root.join("tree/sub/f"), "x").unwrap();
-    let t = src.add_path(&root.join("tree"), "tree", cranix_core::FileIngestion::Recursive, None).unwrap();
+    let t = src
+        .add_path(
+            &root.join("tree"),
+            "tree",
+            cranix_core::FileIngestion::Recursive,
+            None,
+        )
+        .unwrap();
 
     let mut c = connect(&daemon, true);
     assert_eq!(c.version, cranix_daemon::proto::PROTOCOL_VERSION);
@@ -65,8 +82,12 @@ fn copy_query_and_temp_roots() {
 
     let order = src.topo_sort(&all).unwrap();
     assert!(order.iter().position(|p| *p == a) < order.iter().position(|p| *p == b));
-    let infos: Vec<PathInfo> = order.iter().map(|p| src.query_info(p).unwrap().unwrap()).collect();
-    c.add_multiple_to_store(&infos, &nar_of(&src), true).unwrap();
+    let infos: Vec<PathInfo> = order
+        .iter()
+        .map(|p| src.query_info(p).unwrap().unwrap())
+        .collect();
+    c.add_multiple_to_store(&infos, &nar_of(&src), true)
+        .unwrap();
     assert_eq!(c.query_valid_paths(&all).unwrap(), all);
     for i in &infos {
         assert_eq!(c.query_path_info(&i.path).unwrap().as_ref(), Some(i));
@@ -79,13 +100,20 @@ fn copy_query_and_temp_roots() {
     assert_eq!(c.query_referrers(&a).unwrap(), [b.clone()].into());
     let missing = StorePath::from_base_name("00000000000000000000000000000000-nope").unwrap();
     assert_eq!(c.query_path_info(&missing).unwrap(), None);
-    assert!(c.ensure_path(&missing).unwrap_err().contains("does not exist and cannot be created"));
+    assert!(c
+        .ensure_path(&missing)
+        .unwrap_err()
+        .contains("does not exist and cannot be created"));
 
     // The first connection's temporary roots keep its paths alive.
     let mut gc = connect(&daemon, true);
     let (deleted, _) = gc.collect_garbage(2, &BTreeSet::new(), u64::MAX).unwrap();
     assert!(deleted.is_empty(), "deleted {deleted:?}");
-    assert!(gc.find_roots().unwrap().iter().any(|(l, p)| l.starts_with("{temp:") && *p == b));
+    assert!(gc
+        .find_roots()
+        .unwrap()
+        .iter()
+        .any(|(l, p)| l.starts_with("{temp:") && *p == b));
     drop(c);
     // The daemon drops a connection's roots once it has seen it close.
     let mut deleted = Vec::new();
@@ -104,7 +132,12 @@ fn copy_query_and_temp_roots() {
 fn untrusted_clients_need_content_addresses() {
     let root = scratch("untrusted");
     let src = Store::open_at(&root.join("src")).unwrap();
-    let dst = Store::open(src.dir.clone(), root.join("dst/store"), root.join("dst/var")).unwrap();
+    let dst = Store::open(
+        src.dir.clone(),
+        root.join("dst/store"),
+        root.join("dst/var"),
+    )
+    .unwrap();
     let daemon = Arc::new(Daemon::new(dst, DaemonConfig::default()));
     let mut c = connect(&daemon, false);
     assert_eq!(c.trusted, Some(false));
@@ -112,7 +145,8 @@ fn untrusted_clients_need_content_addresses() {
     let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
     let mut info = src.query_info(&a).unwrap().unwrap();
     // A content-addressed path is accepted from anyone.
-    c.add_multiple_to_store(&[info.clone()], &nar_of(&src), true).unwrap();
+    c.add_multiple_to_store(&[info.clone()], &nar_of(&src), true)
+        .unwrap();
     assert!(daemon.store.is_valid(&a));
 
     // The same contents claimed as an input-addressed path are not.
@@ -123,11 +157,15 @@ fn untrusted_clients_need_content_addresses() {
         nar::dump(&src.real_path(&a), &mut v).unwrap();
         v
     };
-    let e = c.add_to_store_nar(&info, &mut &nar_bytes[..], true).unwrap_err();
+    let e = c
+        .add_to_store_nar(&info, &mut &nar_bytes[..], true)
+        .unwrap_err();
     assert!(e.contains("lacks a signature"), "{e}");
     // A false content address is caught too.
     info.ca = src.query_info(&a).unwrap().unwrap().ca;
-    let e = c.add_to_store_nar(&info, &mut &nar_bytes[..], true).unwrap_err();
+    let e = c
+        .add_to_store_nar(&info, &mut &nar_bytes[..], true)
+        .unwrap_err();
     assert!(e.contains("does not match"), "{e}");
     assert!(!daemon.store.is_valid(&info.path));
     // The connection is still usable after errors.
@@ -146,8 +184,14 @@ fn untrusted_clients_cannot_create_perm_roots() {
     assert!(e.contains("not privileged"), "{e}");
     assert!(std::fs::symlink_metadata(&link).is_err());
     let mut c = connect(&daemon, true);
-    assert_eq!(c.add_perm_root(&a, link.to_str().unwrap()).unwrap(), link.to_str().unwrap());
-    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(
+        c.add_perm_root(&a, link.to_str().unwrap()).unwrap(),
+        link.to_str().unwrap()
+    );
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }
 
 fn write_drv(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str)]) -> StorePath {
@@ -156,7 +200,13 @@ fn write_drv(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str
 
 /// Writes a `/bin/sh -c script` derivation; the outputs of the inputs are
 /// in `$dep`, `$dep1`, `$dep2`, ….
-fn write_drv_env(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str)], env: &[(&str, &str)]) -> StorePath {
+fn write_drv_env(
+    store: &Store,
+    name: &str,
+    script: &str,
+    inputs: &[(StorePath, &str)],
+    env: &[(&str, &str)],
+) -> StorePath {
     let sd = store.dir.clone();
     let mut d = Derivation {
         name: name.into(),
@@ -168,17 +218,34 @@ fn write_drv_env(store: &Store, name: &str, script: &str, inputs: &[(StorePath, 
     d.outputs.insert("out".into(), Output::default());
     d.env.insert("name".into(), name.into());
     for (i, (p, o)) in inputs.iter().enumerate() {
-        d.input_drvs.entry(p.clone()).or_default().insert(o.to_string());
+        d.input_drvs
+            .entry(p.clone())
+            .or_default()
+            .insert(o.to_string());
         let dep = store.read_derivation(p).unwrap();
-        let var = if i == 0 { "dep".to_string() } else { format!("dep{i}") };
-        d.env.insert(var, sd.print(dep.outputs["out"].path.as_ref().unwrap()));
+        let var = if i == 0 {
+            "dep".to_string()
+        } else {
+            format!("dep{i}")
+        };
+        d.env
+            .insert(var, sd.print(dep.outputs["out"].path.as_ref().unwrap()));
     }
     for (k, v) in env {
         d.env.insert(k.to_string(), v.to_string());
     }
     let mut hashes = std::collections::HashMap::new();
-    d.fill_output_paths(&sd, &mut |p| cranix_daemon::server::drv_hash(store, p, &mut hashes)).unwrap();
-    store.add_text(&format!("{name}.drv"), d.to_aterm(&sd).as_bytes(), &d.references()).unwrap()
+    d.fill_output_paths(&sd, &mut |p| {
+        cranix_daemon::server::drv_hash(store, p, &mut hashes)
+    })
+    .unwrap();
+    store
+        .add_text(
+            &format!("{name}.drv"),
+            d.to_aterm(&sd).as_bytes(),
+            &d.references(),
+        )
+        .unwrap()
 }
 
 #[test]
@@ -207,15 +274,27 @@ fn remote_build_through_cranix_daemon() {
     }
 
     let dep = write_drv(&local, "dep", "echo dep > $out", &[]);
-    let top = write_drv(&local, "top", "read x < $dep; echo \"$x and top\" > $out; echo $dep >> $out", &[(dep.clone(), "out")]);
+    let top = write_drv(
+        &local,
+        "top",
+        "read x < $dep; echo \"$x and top\" > $out; echo $dep >> $out",
+        &[(dep.clone(), "out")],
+    );
 
     let spec = format!("unix://{} {} - 2", sock.display(), host_system());
     let hook = RemoteBuilders::new(machines::parse(&spec, &host_system()).unwrap(), 1);
-    let opts = BuildOptions { jobs: hook.total_slots(), hook: Some(Arc::new(hook)), ..Default::default() };
+    let opts = BuildOptions {
+        jobs: hook.total_slots(),
+        hook: Some(Arc::new(hook)),
+        ..Default::default()
+    };
     let res = local.realise(&[top.clone()], &opts).unwrap();
     let out = &res[&top]["out"];
     let text = std::fs::read_to_string(local.real_path(out)).unwrap();
-    let dep_out = local.read_derivation(&dep).unwrap().outputs["out"].path.clone().unwrap();
+    let dep_out = local.read_derivation(&dep).unwrap().outputs["out"]
+        .path
+        .clone()
+        .unwrap();
     assert_eq!(text, format!("dep and top\n{}\n", sd.print(&dep_out)));
     let info = local.query_info(out).unwrap().unwrap();
     assert_eq!(info.references, [dep_out].into());
@@ -225,8 +304,15 @@ fn remote_build_through_cranix_daemon() {
     // With no machine able to take it and no local slot, building fails
     // with an explanation.
     let other = write_drv(&local, "other", "echo > $out", &[]);
-    let hook = RemoteBuilders::new(machines::parse("unix:///nonexistent riscv64-linux", &host_system()).unwrap(), 0);
-    let opts = BuildOptions { jobs: 1, hook: Some(Arc::new(hook)), ..Default::default() };
+    let hook = RemoteBuilders::new(
+        machines::parse("unix:///nonexistent riscv64-linux", &host_system()).unwrap(),
+        0,
+    );
+    let opts = BuildOptions {
+        jobs: 1,
+        hook: Some(Arc::new(hook)),
+        ..Default::default()
+    };
     let e = local.realise(&[other], &opts).unwrap_err();
     assert!(e.contains("max-jobs = 0"), "{e}");
     let _ = std::fs::remove_file(&sock);
@@ -234,12 +320,22 @@ fn remote_build_through_cranix_daemon() {
 
 /// The narinfo names (`<hash>.narinfo`) in the file cache `dir`.
 fn narinfos(dir: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".narinfo")).collect()
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".narinfo"))
+        .collect()
 }
 
 fn upload_to(dir: &Path) -> Option<Arc<UploadTarget>> {
     let cache = BinaryCache::open(&format!("file://{}", dir.display())).unwrap();
-    Some(Arc::new(UploadTarget::new(cache, vec![SecretKey::from_seed("up-1", &[7; 32]).signer()], 2, true)))
+    Some(Arc::new(UploadTarget::new(
+        cache,
+        vec![SecretKey::from_seed("up-1", &[7; 32]).signer()],
+        2,
+        true,
+    )))
 }
 
 #[test]
@@ -251,7 +347,13 @@ fn daemon_and_remote_builds_upload_their_outputs() {
 
     // The daemon uploads what it builds for its clients.
     let sock: PathBuf = format!("/tmp/cranix-test-up-{}.sock", std::process::id()).into();
-    let config = DaemonConfig { build: BuildOptions { upload: upload_to(&root.join("daemon-cache")), ..Default::default() }, ..Default::default() };
+    let config = DaemonConfig {
+        build: BuildOptions {
+            upload: upload_to(&root.join("daemon-cache")),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let daemon = Arc::new(Daemon::new(remote, config));
     {
         let d = Arc::clone(&daemon);
@@ -270,11 +372,22 @@ fn daemon_and_remote_builds_upload_their_outputs() {
     let spec = format!("unix://{} {} - 2", sock.display(), host_system());
     let hook = RemoteBuilders::new(machines::parse(&spec, &host_system()).unwrap(), 1);
     // The local store uploads the outputs remote builders return.
-    let opts = BuildOptions { jobs: hook.total_slots(), hook: Some(Arc::new(hook)), upload: upload_to(&root.join("local-cache")), ..Default::default() };
+    let opts = BuildOptions {
+        jobs: hook.total_slots(),
+        hook: Some(Arc::new(hook)),
+        upload: upload_to(&root.join("local-cache")),
+        ..Default::default()
+    };
     let res = local.realise(&[top.clone()], &opts).unwrap();
     let out = res[&top]["out"].clone();
-    let dep_out = local.read_derivation(&dep).unwrap().outputs["out"].path.clone().unwrap();
-    let want: BTreeSet<String> = [&out, &dep_out].iter().map(|p| format!("{}.narinfo", p.hash_part())).collect();
+    let dep_out = local.read_derivation(&dep).unwrap().outputs["out"]
+        .path
+        .clone()
+        .unwrap();
+    let want: BTreeSet<String> = [&out, &dep_out]
+        .iter()
+        .map(|p| format!("{}.narinfo", p.hash_part()))
+        .collect();
     assert_eq!(narinfos(&root.join("local-cache")), want);
     assert_eq!(narinfos(&root.join("daemon-cache")), want);
     let _ = std::fs::remove_file(&sock);
@@ -291,16 +404,34 @@ fn concurrent_clients_build_shared_derivations_once() {
     let leaf = write_drv_env(&store, "leaf", script, &[], &env);
     let a = write_drv_env(&store, "a", script, &[(leaf.clone(), "out")], &env);
     let b = write_drv_env(&store, "b", script, &[(leaf.clone(), "out")], &env);
-    let top = write_drv_env(&store, "top", script, &[(a.clone(), "out"), (b.clone(), "out")], &env);
+    let top = write_drv_env(
+        &store,
+        "top",
+        script,
+        &[(a.clone(), "out"), (b.clone(), "out")],
+        &env,
+    );
     let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
 
-    let requests = [vec![a.clone()], vec![b.clone()], vec![top.clone()], vec![top.clone(), a.clone()], vec![leaf.clone()]];
+    let requests = [
+        vec![a.clone()],
+        vec![b.clone()],
+        vec![top.clone()],
+        vec![top.clone(), a.clone()],
+        vec![leaf.clone()],
+    ];
     let handles: Vec<_> = requests
         .into_iter()
         .map(|drvs| {
             let mut c = connect(&daemon, true);
             std::thread::spawn(move || {
-                let targets: Vec<DerivedPath> = drvs.iter().map(|d| DerivedPath::Built { drv: d.clone(), outputs: None }).collect();
+                let targets: Vec<DerivedPath> = drvs
+                    .iter()
+                    .map(|d| DerivedPath::Built {
+                        drv: d.clone(),
+                        outputs: None,
+                    })
+                    .collect();
                 c.build_paths_with_results(&targets).unwrap()
             })
         })
@@ -311,18 +442,34 @@ fn concurrent_clients_build_shared_derivations_once() {
             assert_eq!(res.built_outputs.len(), 1);
         }
     }
-    let mut built: Vec<String> = std::fs::read_to_string(&counter).unwrap().lines().map(String::from).collect();
+    let mut built: Vec<String> = std::fs::read_to_string(&counter)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
     built.sort();
-    assert_eq!(built, ["a", "b", "leaf", "top"], "every derivation is built exactly once");
+    assert_eq!(
+        built,
+        ["a", "b", "leaf", "top"],
+        "every derivation is built exactly once"
+    );
 }
 
 fn serve_client(store: Arc<Store>, write: bool) -> cranix_daemon::serve::ServeConnection {
     let (a, b) = UnixStream::pair().unwrap();
     let sd = store.dir.clone();
     let b2 = b.try_clone().unwrap();
-    std::thread::spawn(move || cranix_daemon::serve::serve(&store, b, b2, write, &BuildOptions::default()));
+    std::thread::spawn(move || {
+        cranix_daemon::serve::serve(&store, b, b2, write, &BuildOptions::default())
+    });
     let a2 = a.try_clone().unwrap();
-    let mut c = cranix_daemon::serve::ServeConnection::from_streams(Box::new(a), Box::new(a2), sd, None, "test".into());
+    let mut c = cranix_daemon::serve::ServeConnection::from_streams(
+        Box::new(a),
+        Box::new(a2),
+        sd,
+        None,
+        "test".into(),
+    );
     c.handshake().unwrap();
     c
 }
@@ -331,14 +478,33 @@ fn serve_client(store: Arc<Store>, write: bool) -> cranix_daemon::serve::ServeCo
 fn serve_protocol_roundtrip() {
     let root = scratch("serve");
     let src = Store::open_at(&root.join("src")).unwrap();
-    let dst = Arc::new(Store::open(src.dir.clone(), root.join("dst/store"), root.join("dst/var")).unwrap());
+    let dst = Arc::new(
+        Store::open(
+            src.dir.clone(),
+            root.join("dst/store"),
+            root.join("dst/var"),
+        )
+        .unwrap(),
+    );
     let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
-    let b = src.add_text("b", format!("{}", src.dir.print(&a)).as_bytes(), &[a.clone()].into()).unwrap();
-    let infos: Vec<PathInfo> = [&a, &b].iter().map(|p| src.query_info(p).unwrap().unwrap()).collect();
+    let b = src
+        .add_text(
+            "b",
+            format!("{}", src.dir.print(&a)).as_bytes(),
+            &[a.clone()].into(),
+        )
+        .unwrap();
+    let infos: Vec<PathInfo> = [&a, &b]
+        .iter()
+        .map(|p| src.query_info(p).unwrap().unwrap())
+        .collect();
 
     let mut ro = serve_client(Arc::clone(&dst), false);
     assert_eq!(ro.version, cranix_daemon::serve::SERVE_PROTOCOL_VERSION);
-    assert!(ro.add_paths(&infos, &nar_of(&src)).is_err(), "writing needs --write");
+    assert!(
+        ro.add_paths(&infos, &nar_of(&src)).is_err(),
+        "writing needs --write"
+    );
 
     let mut c = serve_client(Arc::clone(&dst), true);
     let all: BTreeSet<StorePath> = [a.clone(), b.clone()].into();
@@ -363,18 +529,38 @@ fn serve_protocol_roundtrip() {
     let d1 = write_drv(&bs, "one", "echo one > $out", &[]);
     let d2 = write_drv(&bs, "two", "echo two > $out", &[]);
     let mut c = serve_client(Arc::clone(&bs), true);
-    let res = c.build_paths(&[DerivedPath::Built { drv: d1.clone(), outputs: None }]).unwrap();
+    let res = c
+        .build_paths(&[DerivedPath::Built {
+            drv: d1.clone(),
+            outputs: None,
+        }])
+        .unwrap();
     assert!(res[0].1.status.success(), "{}", res[0].1.error_msg);
-    let out1 = bs.read_derivation(&d1).unwrap().outputs["out"].path.clone().unwrap();
+    let out1 = bs.read_derivation(&d1).unwrap().outputs["out"]
+        .path
+        .clone()
+        .unwrap();
     assert!(bs.is_valid(&out1));
     let drv2 = bs.read_derivation(&d2).unwrap();
     let res = c.build_derivation(&d2, &drv2).unwrap();
     assert!(res.status.success(), "{}", res.error_msg);
-    assert_eq!(res.built_outputs["out"].out_path, drv2.outputs["out"].path.clone().unwrap());
+    assert_eq!(
+        res.built_outputs["out"].out_path,
+        drv2.outputs["out"].path.clone().unwrap()
+    );
     let bad = write_drv(&bs, "bad", "exit 3", &[]);
-    let res = c.build_paths(&[DerivedPath::Built { drv: bad, outputs: None }]).unwrap();
+    let res = c
+        .build_paths(&[DerivedPath::Built {
+            drv: bad,
+            outputs: None,
+        }])
+        .unwrap();
     assert!(!res[0].1.status.success());
-    assert!(res[0].1.error_msg.contains("failed"), "{}", res[0].1.error_msg);
+    assert!(
+        res[0].1.error_msg.contains("failed"),
+        "{}",
+        res[0].1.error_msg
+    );
 }
 
 #[path = "../../cranix-store/tests/cache_server/mod.rs"]
@@ -386,7 +572,9 @@ fn substituting_store(root: &Path, sd: &StoreDir, url: &str, key: &SecretKey) ->
     let mut s = Store::open(sd.clone(), root.join("store"), root.join("var")).unwrap();
     let mut settings = Settings::default();
     settings.set("substituters", url).unwrap();
-    settings.set("trusted-public-keys", &key.to_public().to_string()).unwrap();
+    settings
+        .set("trusted-public-keys", &key.to_public().to_string())
+        .unwrap();
     settings.set("narinfo-cache-negative-ttl", "0").unwrap();
     s.set_substituters(Substituters::from_settings(&settings).unwrap());
     s
@@ -401,18 +589,38 @@ fn daemon_substitutes_signed_paths() {
     let stranger = SecretKey::from_seed("stranger-1", &[9; 32]);
 
     let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
-    let b = src.add_text("b", format!("refers to {}", sd.print(&a)).as_bytes(), &[a.clone()].into()).unwrap();
+    let b = src
+        .add_text(
+            "b",
+            format!("refers to {}", sd.print(&a)).as_bytes(),
+            &[a.clone()].into(),
+        )
+        .unwrap();
     let drv = write_drv(&src, "cached", "echo cached > $out", &[]);
-    let out = src.realise(&[drv.clone()], &BuildOptions::default()).unwrap()[&drv]["out"].clone();
+    let out = src
+        .realise(&[drv.clone()], &BuildOptions::default())
+        .unwrap()[&drv]["out"]
+        .clone();
     // Input-addressed, so only a signature makes it trusted.
     let fdrv = write_drv(&src, "foreign", "echo signed by someone else > $out", &[]);
-    let foreign = src.realise(&[fdrv.clone()], &BuildOptions::default()).unwrap()[&fdrv]["out"].clone();
+    let foreign = src
+        .realise(&[fdrv.clone()], &BuildOptions::default())
+        .unwrap()[&fdrv]["out"]
+        .clone();
 
     let server = cache_server::CacheServer::start(&root.join("cache"));
     let cache = BinaryCache::open(&server.url).unwrap();
     cache.init_for_writing(&sd).unwrap();
     for (p, k) in [(&a, &key), (&b, &key), (&out, &key), (&foreign, &stranger)] {
-        cache.add_path(&sd, &src.real_path(p), &src.query_info(p).unwrap().unwrap(), &[], &[k.clone().signer()]).unwrap();
+        cache
+            .add_path(
+                &sd,
+                &src.real_path(p),
+                &src.query_info(p).unwrap().unwrap(),
+                &[],
+                &[k.clone().signer()],
+            )
+            .unwrap();
     }
 
     let dst = substituting_store(&root.join("dst"), &sd, &server.url, &key);
@@ -421,11 +629,14 @@ fn daemon_substitutes_signed_paths() {
     let mut c = connect(&daemon, true);
     c.set_options(&Default::default()).unwrap();
 
-    let (build, subst, unknown, download, nar) = c.query_missing(&[DerivedPath::Opaque(b.clone())]).unwrap();
+    let (build, subst, unknown, download, nar) =
+        c.query_missing(&[DerivedPath::Opaque(b.clone())]).unwrap();
     assert!(build.is_empty() && unknown.is_empty());
     assert_eq!(subst, [a.clone(), b.clone()].into());
     assert!(download > 0 && nar > 0);
-    let (_, subst, unknown, _, _) = c.query_missing(&[DerivedPath::Opaque(foreign.clone())]).unwrap();
+    let (_, subst, unknown, _, _) = c
+        .query_missing(&[DerivedPath::Opaque(foreign.clone())])
+        .unwrap();
     assert!(subst.is_empty(), "{subst:?}");
     assert_eq!(unknown, [foreign.clone()].into());
 
@@ -439,19 +650,36 @@ fn daemon_substitutes_signed_paths() {
     // A derivation whose output is in the cache is substituted, although
     // this store cannot build.
     let drv_info = src.query_info(&drv).unwrap().unwrap();
-    c.add_multiple_to_store(&[drv_info], &nar_of(&src), true).unwrap();
-    let target = DerivedPath::Built { drv: drv.clone(), outputs: None };
+    c.add_multiple_to_store(&[drv_info], &nar_of(&src), true)
+        .unwrap();
+    let target = DerivedPath::Built {
+        drv: drv.clone(),
+        outputs: None,
+    };
     let (build, subst, _, _, _) = c.query_missing(&[target.clone()]).unwrap();
     assert!(build.is_empty());
     assert_eq!(subst, [out.clone()].into());
     let res = c.build_paths_with_results(&[target]).unwrap();
-    assert_eq!(res[0].1.status, cranix_daemon::proto::BuildStatus::Substituted, "{}", res[0].1.error_msg);
+    assert_eq!(
+        res[0].1.status,
+        cranix_daemon::proto::BuildStatus::Substituted,
+        "{}",
+        res[0].1.error_msg
+    );
     assert_eq!(res[0].1.built_outputs["out"].out_path, out);
-    assert_eq!(std::fs::read_to_string(daemon.store.real_path(&out)).unwrap(), "cached\n");
+    assert_eq!(
+        std::fs::read_to_string(daemon.store.real_path(&out)).unwrap(),
+        "cached\n"
+    );
     assert_eq!(daemon.store.query_sigs(&out).unwrap().len(), 1);
 
     // A cache marked `trusted=true` needs no signature by a trusted key.
-    let trusting = substituting_store(&root.join("trusting"), &sd, &format!("{}?trusted=true", server.url), &key);
+    let trusting = substituting_store(
+        &root.join("trusting"),
+        &sd,
+        &format!("{}?trusted=true", server.url),
+        &key,
+    );
     let trusting = Arc::new(Daemon::new(trusting, DaemonConfig::default()));
     let mut t = connect(&trusting, true);
     t.set_options(&Default::default()).unwrap();
@@ -460,7 +688,11 @@ fn daemon_substitutes_signed_paths() {
 
     // Clients that turn substitution off get nothing from the caches.
     let mut c = connect(&daemon, true);
-    c.set_options(&ClientOptions { use_substitutes: false, ..Default::default() }).unwrap();
+    c.set_options(&ClientOptions {
+        use_substitutes: false,
+        ..Default::default()
+    })
+    .unwrap();
     let (_, _, unknown, _, _) = c.query_missing(&[DerivedPath::Opaque(foreign)]).unwrap();
     assert_eq!(unknown.len(), 1);
 }

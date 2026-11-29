@@ -44,7 +44,11 @@ impl RegistryServer {
         RegistryServer::start_on(0, read_token, write_token)
     }
 
-    pub fn start_on(port: u16, read_token: Option<&str>, write_token: Option<&str>) -> RegistryServer {
+    pub fn start_on(
+        port: u16,
+        read_token: Option<&str>,
+        write_token: Option<&str>,
+    ) -> RegistryServer {
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let state = Arc::new(Mutex::new(State {
@@ -90,7 +94,11 @@ fn pct_decode(v: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        match (b[i], v.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+        match (
+            b[i],
+            v.get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok()),
+        ) {
             (b'%', Some(c)) => {
                 out.push(c);
                 i += 3;
@@ -109,12 +117,23 @@ fn pct_decode(v: &str) -> String {
 }
 
 fn reply(status: u16) -> Reply {
-    Reply { status, headers: Vec::new(), body: Vec::new() }
+    Reply {
+        status,
+        headers: Vec::new(),
+        body: Vec::new(),
+    }
 }
 
 fn oci_error(status: u16, code: &str) -> Reply {
-    let body = format!(r#"{{"errors":[{{"code":"{code}","message":"{}"}}]}}"#, code.to_lowercase().replace('_', " "));
-    Reply { status, headers: vec![("Content-Type".into(), "application/json".into())], body: body.into_bytes() }
+    let body = format!(
+        r#"{{"errors":[{{"code":"{code}","message":"{}"}}]}}"#,
+        code.to_lowercase().replace('_', " ")
+    );
+    Reply {
+        status,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: body.into_bytes(),
+    }
 }
 
 fn read_request(conn: &mut TcpStream) -> std::io::Result<Request> {
@@ -134,10 +153,16 @@ fn read_request(conn: &mut TcpStream) -> std::io::Result<Request> {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
-    if headers.get("expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")) {
+    if headers
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
         conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
-    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut body = vec![0; len];
     rd.read_exact(&mut body)?;
     let (path, q) = target.split_once('?').unwrap_or((&target, ""));
@@ -149,7 +174,13 @@ fn read_request(conn: &mut TcpStream) -> std::io::Result<Request> {
             (k.to_string(), pct_decode(v))
         })
         .collect();
-    Ok(Request { method, path: path.to_string(), query, headers, body })
+    Ok(Request {
+        method,
+        path: path.to_string(),
+        query,
+        headers,
+        body,
+    })
 }
 
 fn handle(mut conn: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
@@ -165,10 +196,15 @@ fn handle(mut conn: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         } else {
             reply(404)
         };
-        st.log.push(format!("{} {} {}", req.method, req.path, rep.status));
+        st.log
+            .push(format!("{} {} {}", req.method, req.path, rep.status));
         rep
     };
-    let mut head = format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n", rep.status, rep.body.len());
+    let mut head = format!(
+        "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+        rep.status,
+        rep.body.len()
+    );
     for (k, v) in &rep.headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -182,16 +218,24 @@ fn handle(mut conn: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
 
 /// GitLab's rules for generic package names, versions and file names.
 fn gitlab_name_ok(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~')) && s != "." && s != ".."
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~'))
+        && s != "."
+        && s != ".."
 }
 
 fn gitlab(st: &mut State, req: &Request, rest: &str) -> Reply {
-    let Some((project, rest)) = rest.split_once("/packages/generic/") else { return reply(404) };
+    let Some((project, rest)) = rest.split_once("/packages/generic/") else {
+        return reply(404);
+    };
     if project.contains('/') {
         return reply(404);
     }
     let parts: Vec<&str> = rest.split('/').collect();
-    let [package, version, file] = parts.as_slice() else { return reply(400) };
+    let [package, version, file] = parts.as_slice() else {
+        return reply(400);
+    };
     if !parts.iter().all(|p| gitlab_name_ok(p)) {
         return reply(400);
     }
@@ -204,7 +248,11 @@ fn gitlab(st: &mut State, req: &Request, rest: &str) -> Reply {
                 return reply(if token.is_some() { 403 } else { 401 });
             }
             match st.generic.get(&key) {
-                Some(d) => Reply { status: 200, headers: Vec::new(), body: d.clone() },
+                Some(d) => Reply {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: d.clone(),
+                },
                 None => reply(404),
             }
         }
@@ -213,7 +261,11 @@ fn gitlab(st: &mut State, req: &Request, rest: &str) -> Reply {
                 return reply(if token.is_some() { 403 } else { 401 });
             }
             st.generic.insert(key, req.body.clone());
-            Reply { status: 201, headers: Vec::new(), body: br#"{"message":"201 Created"}"#.to_vec() }
+            Reply {
+                status: 201,
+                headers: Vec::new(),
+                body: br#"{"message":"201 Created"}"#.to_vec(),
+            }
         }
         _ => reply(405),
     }
@@ -230,29 +282,56 @@ fn token(st: &State, req: &Request) -> Reply {
         .and_then(|d| String::from_utf8(d).ok())
         .and_then(|up| up.split_once(':').map(|(_, p)| p.to_string()));
     let is = |t: &Option<String>| t.is_none() || t.as_deref() == password.as_deref();
-    let allowed = if push { is(&st.write_token) } else { is(&st.read_token) || is(&st.write_token) };
+    let allowed = if push {
+        is(&st.write_token)
+    } else {
+        is(&st.read_token) || is(&st.write_token)
+    };
     if !allowed {
         return oci_error(401, "UNAUTHORIZED");
     }
-    let repo = scope.strip_prefix("repository:").and_then(|s| s.rsplit_once(':')).map_or("", |(r, _)| r);
+    let repo = scope
+        .strip_prefix("repository:")
+        .and_then(|s| s.rsplit_once(':'))
+        .map_or("", |(r, _)| r);
     let bearer = format!("{}.{repo}", if push { "push" } else { "pull" });
-    Reply { status: 200, headers: Vec::new(), body: serde_json::json!({ "token": bearer }).to_string().into_bytes() }
+    Reply {
+        status: 200,
+        headers: Vec::new(),
+        body: serde_json::json!({ "token": bearer })
+            .to_string()
+            .into_bytes(),
+    }
 }
 
 /// Whether the bearer token of `req` allows `push` (or only pull) on `repo`.
 fn bearer_ok(req: &Request, repo: &str, push: bool) -> bool {
-    let Some(t) = req.headers.get("authorization").and_then(|a| a.strip_prefix("Bearer ")) else { return false };
+    let Some(t) = req
+        .headers
+        .get("authorization")
+        .and_then(|a| a.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
     t == format!("push.{repo}") || !push && t == format!("pull.{repo}")
 }
 
 fn oci_repo_ok(r: &str) -> bool {
-    r.split('/').all(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')))
+    r.split('/').all(|c| {
+        !c.is_empty()
+            && c.chars().all(|ch| {
+                ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')
+            })
+    })
 }
 
 fn oci_tag_ok(t: &str) -> bool {
     t.len() <= 128
-        && t.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && t.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn digest(data: &[u8]) -> String {
@@ -265,7 +344,10 @@ fn oci(st: &mut State, req: &Request, rest: &str) -> Reply {
     if rest.is_empty() {
         let host = req.headers.get("host").cloned().unwrap_or_default();
         let mut r = oci_error(401, "UNAUTHORIZED");
-        r.headers.push(("WWW-Authenticate".into(), format!(r#"Bearer realm="http://{host}/token",service="{host}""#)));
+        r.headers.push((
+            "WWW-Authenticate".into(),
+            format!(r#"Bearer realm="http://{host}/token",service="{host}""#),
+        ));
         return r;
     }
     let (repo, kind, arg) = if let Some((r, a)) = rest.split_once("/blobs/uploads/") {
@@ -294,14 +376,22 @@ fn oci(st: &mut State, req: &Request, rest: &str) -> Reply {
     }
     match (kind, req.method.as_str()) {
         ("blob", "GET" | "HEAD") => match st.blobs.get(&format!("{repo}@{arg}")) {
-            Some(d) => Reply { status: 200, headers: vec![("Docker-Content-Digest".into(), arg.into())], body: d.clone() },
+            Some(d) => Reply {
+                status: 200,
+                headers: vec![("Docker-Content-Digest".into(), arg.into())],
+                body: d.clone(),
+            },
             None => oci_error(404, "BLOB_UNKNOWN"),
         },
         ("upload", "POST") if arg.is_empty() => {
             st.next += 1;
             let id = format!("u{}", st.next);
             st.uploads.insert(id.clone(), repo.to_string());
-            Reply { status: 202, headers: vec![("Location".into(), format!("/v2/{repo}/blobs/uploads/{id}"))], body: Vec::new() }
+            Reply {
+                status: 202,
+                headers: vec![("Location".into(), format!("/v2/{repo}/blobs/uploads/{id}"))],
+                body: Vec::new(),
+            }
         }
         ("upload", "PUT") => {
             if st.uploads.remove(arg).as_deref() != Some(repo) {
@@ -312,12 +402,19 @@ fn oci(st: &mut State, req: &Request, rest: &str) -> Reply {
                 return oci_error(400, "DIGEST_INVALID");
             }
             st.blobs.insert(format!("{repo}@{want}"), req.body.clone());
-            Reply { status: 201, headers: vec![("Location".into(), format!("/v2/{repo}/blobs/{want}"))], body: Vec::new() }
+            Reply {
+                status: 201,
+                headers: vec![("Location".into(), format!("/v2/{repo}/blobs/{want}"))],
+                body: Vec::new(),
+            }
         }
         ("manifest", "GET" | "HEAD") => match st.manifests.get(&format!("{repo}:{arg}")) {
             Some(d) => Reply {
                 status: 200,
-                headers: vec![("Content-Type".into(), "application/vnd.oci.image.manifest.v1+json".into())],
+                headers: vec![(
+                    "Content-Type".into(),
+                    "application/vnd.oci.image.manifest.v1+json".into(),
+                )],
                 body: d.clone(),
             },
             None => oci_error(404, "MANIFEST_UNKNOWN"),
@@ -326,13 +423,25 @@ fn oci(st: &mut State, req: &Request, rest: &str) -> Reply {
             if !oci_tag_ok(arg) {
                 return oci_error(400, "TAG_INVALID");
             }
-            let Ok(m) = serde_json::from_slice::<serde_json::Value>(&req.body) else { return oci_error(400, "MANIFEST_INVALID") };
+            let Ok(m) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+                return oci_error(400, "MANIFEST_INVALID");
+            };
             let mut refs = vec![m["config"]["digest"].as_str().unwrap_or("").to_string()];
-            refs.extend(m["layers"].as_array().into_iter().flatten().map(|l| l["digest"].as_str().unwrap_or("").to_string()));
-            if refs.iter().any(|d| !st.blobs.contains_key(&format!("{repo}@{d}"))) {
+            refs.extend(
+                m["layers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|l| l["digest"].as_str().unwrap_or("").to_string()),
+            );
+            if refs
+                .iter()
+                .any(|d| !st.blobs.contains_key(&format!("{repo}@{d}")))
+            {
                 return oci_error(400, "MANIFEST_BLOB_UNKNOWN");
             }
-            st.manifests.insert(format!("{repo}:{arg}"), req.body.clone());
+            st.manifests
+                .insert(format!("{repo}:{arg}"), req.body.clone());
             reply(201)
         }
         _ => oci_error(405, "UNSUPPORTED"),

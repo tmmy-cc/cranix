@@ -36,14 +36,21 @@ pub enum OutputKind {
 /// The string standing in for output `name` of the derivation being
 /// defined: `builtins.placeholder name`.
 pub fn hash_placeholder(name: &str) -> String {
-    format!("/{}", Hash::sha256(format!("nix-output:{name}").as_bytes()).to_nix32())
+    format!(
+        "/{}",
+        Hash::sha256(format!("nix-output:{name}").as_bytes()).to_nix32()
+    )
 }
 
 /// The string standing in for output `output` of `drv` while that output's
 /// path is unknown (a content-addressed or deferred input).
 pub fn downstream_placeholder(drv: &StorePath, output: &str) -> String {
     let name = drv.name().strip_suffix(".drv").unwrap_or(drv.name());
-    let clear = format!("nix-upstream-output:{}:{}", drv.hash_part(), crate::store_path::output_path_name(name, output));
+    let clear = format!(
+        "nix-upstream-output:{}:{}",
+        drv.hash_part(),
+        crate::store_path::output_path_name(name, output)
+    );
     format!("/{}", Hash::sha256(clear.as_bytes()).to_nix32())
 }
 
@@ -156,14 +163,24 @@ impl CaMethod {
     }
 
     /// The store path of content with `hash` and the given references.
-    pub fn make_path(self, sd: &StoreDir, hash: &Hash, name: &str, refs: &BTreeSet<StorePath>, self_ref: bool) -> Result<StorePath, String> {
+    pub fn make_path(
+        self,
+        sd: &StoreDir,
+        hash: &Hash,
+        name: &str,
+        refs: &BTreeSet<StorePath>,
+        self_ref: bool,
+    ) -> Result<StorePath, String> {
         match self {
             CaMethod::Text => {
                 if self_ref {
                     return Err("reference to self not allowed with text hashing".into());
                 }
                 if hash.algo != HashAlgo::Sha256 {
-                    return Err(format!("text hashing requires SHA-256, but '{name}' uses {}", hash.algo));
+                    return Err(format!(
+                        "text hashing requires SHA-256, but '{name}' uses {}",
+                        hash.algo
+                    ));
                 }
                 sd.make_text_path(name, hash, refs)
             }
@@ -223,11 +240,17 @@ where
 
 impl Derivation {
     pub fn is_fixed_output(&self) -> bool {
-        self.outputs.len() == 1 && self.outputs.get("out").is_some_and(|o| o.kind() == OutputKind::Fixed)
+        self.outputs.len() == 1
+            && self
+                .outputs
+                .get("out")
+                .is_some_and(|o| o.kind() == OutputKind::Fixed)
     }
 
     pub fn is_impure(&self) -> bool {
-        self.outputs.values().any(|o| o.kind() == OutputKind::Impure)
+        self.outputs
+            .values()
+            .any(|o| o.kind() == OutputKind::Impure)
     }
 
     /// Whether some output's path is only known after building (or after
@@ -238,11 +261,20 @@ impl Derivation {
 
     /// The ATerm text of the `.drv` file.
     pub fn to_aterm(&self, sd: &StoreDir) -> String {
-        let inputs: Vec<(String, &BTreeSet<String>)> = self.input_drvs.iter().map(|(p, o)| (sd.print(p), o)).collect();
+        let inputs: Vec<(String, &BTreeSet<String>)> = self
+            .input_drvs
+            .iter()
+            .map(|(p, o)| (sd.print(p), o))
+            .collect();
         self.unparse(sd, false, &inputs)
     }
 
-    fn unparse(&self, sd: &StoreDir, mask_outputs: bool, input_drvs: &[(String, &BTreeSet<String>)]) -> String {
+    fn unparse(
+        &self,
+        sd: &StoreDir,
+        mask_outputs: bool,
+        input_drvs: &[(String, &BTreeSet<String>)],
+    ) -> String {
         let mut s = String::with_capacity(4096);
         s.push_str("Derive(");
         list(&mut s, &self.outputs, |s, (name, o)| {
@@ -302,20 +334,36 @@ impl Derivation {
             let o = &self.outputs["out"];
             let path = o.path.as_ref().map(|p| sd.print(p)).unwrap_or_default();
             let s = format!("fixed:out:{}:{}:{}", o.hash_algo, o.hash, path);
-            return Ok(DrvHash { hash: Hash::sha256(s.as_bytes()), deferred: false });
+            return Ok(DrvHash {
+                hash: Hash::sha256(s.as_bytes()),
+                deferred: false,
+            });
         }
         if self.is_impure() {
-            return Ok(DrvHash { hash: Hash::sha256(b"impure"), deferred: true });
+            return Ok(DrvHash {
+                hash: Hash::sha256(b"impure"),
+                deferred: true,
+            });
         }
-        let mut deferred = self.outputs.values().any(|o| o.kind() == OutputKind::Floating);
+        let mut deferred = self
+            .outputs
+            .values()
+            .any(|o| o.kind() == OutputKind::Floating);
         let mut by_hash: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (p, outs) in &self.input_drvs {
             let h = input_hash(p)?;
             deferred |= h.deferred;
-            by_hash.entry(h.hash.to_base16()).or_default().extend(outs.iter().cloned());
+            by_hash
+                .entry(h.hash.to_base16())
+                .or_default()
+                .extend(outs.iter().cloned());
         }
-        let inputs: Vec<(String, &BTreeSet<String>)> = by_hash.iter().map(|(h, o)| (h.clone(), o)).collect();
-        Ok(DrvHash { hash: Hash::sha256(self.unparse(sd, mask_outputs, &inputs).as_bytes()), deferred })
+        let inputs: Vec<(String, &BTreeSet<String>)> =
+            by_hash.iter().map(|(h, o)| (h.clone(), o)).collect();
+        Ok(DrvHash {
+            hash: Hash::sha256(self.unparse(sd, mask_outputs, &inputs).as_bytes()),
+            deferred,
+        })
     }
 
     /// References of the `.drv` file itself.
@@ -335,13 +383,19 @@ impl Derivation {
         input_hash: &mut dyn FnMut(&StorePath) -> Result<DrvHash, String>,
     ) -> Result<(), String> {
         if self.is_fixed_output() {
-            let (method, hash) = self.outputs["out"].fixed().ok_or("invalid fixed-output hash")?;
+            let (method, hash) = self.outputs["out"]
+                .fixed()
+                .ok_or("invalid fixed-output hash")?;
             let p = method.make_path(sd, &hash, &self.name, &BTreeSet::new(), false)?;
             self.env.insert("out".into(), sd.print(&p));
             self.outputs.get_mut("out").unwrap().path = Some(p);
             return Ok(());
         }
-        if self.outputs.values().any(|o| matches!(o.kind(), OutputKind::Floating | OutputKind::Impure)) {
+        if self
+            .outputs
+            .values()
+            .any(|o| matches!(o.kind(), OutputKind::Floating | OutputKind::Impure))
+        {
             for (k, o) in self.outputs.iter_mut() {
                 o.path = None;
                 self.env.insert(k.clone(), hash_placeholder(k));
@@ -375,12 +429,18 @@ impl Derivation {
     /// every input derivation output; those paths become input sources, the
     /// placeholders standing for them are rewritten, and deferred outputs
     /// get their input-addressed paths.
-    pub fn resolve(&self, sd: &StoreDir, inputs: &BTreeMap<(StorePath, String), StorePath>) -> Result<Derivation, String> {
+    pub fn resolve(
+        &self,
+        sd: &StoreDir,
+        inputs: &BTreeMap<(StorePath, String), StorePath>,
+    ) -> Result<Derivation, String> {
         let mut r = self.clone();
         let mut rewrites = BTreeMap::new();
         for (d, outs) in &self.input_drvs {
             for o in outs {
-                let p = inputs.get(&(d.clone(), o.clone())).ok_or_else(|| format!("output '{o}' of '{}' is not realised", sd.print(d)))?;
+                let p = inputs
+                    .get(&(d.clone(), o.clone()))
+                    .ok_or_else(|| format!("output '{o}' of '{}' is not realised", sd.print(d)))?;
                 rewrites.insert(downstream_placeholder(d, o), sd.print(p));
                 r.input_srcs.insert(p.clone());
             }
@@ -390,17 +450,29 @@ impl Derivation {
         for a in &mut r.args {
             *a = rewrite_strings(a, &rewrites);
         }
-        r.env = r.env.iter().map(|(k, v)| (rewrite_strings(k, &rewrites), rewrite_strings(v, &rewrites))).collect();
+        r.env = r
+            .env
+            .iter()
+            .map(|(k, v)| (rewrite_strings(k, &rewrites), rewrite_strings(v, &rewrites)))
+            .collect();
         if r.outputs.values().any(|o| o.kind() == OutputKind::Deferred) {
-            let h = r.hash_modulo(sd, true, &mut |_| unreachable!("resolved derivations have no input derivations"))?;
+            let h = r.hash_modulo(sd, true, &mut |_| {
+                unreachable!("resolved derivations have no input derivations")
+            })?;
             r.set_input_addressed_paths(sd, &h.hash)?;
         }
         Ok(r)
     }
 
     pub fn parse(sd: &StoreDir, name: &str, text: &str) -> Result<Derivation, String> {
-        let mut p = AtermParser { s: text.as_bytes(), i: 0 };
-        let mut d = Derivation { name: name.to_string(), ..Default::default() };
+        let mut p = AtermParser {
+            s: text.as_bytes(),
+            i: 0,
+        };
+        let mut d = Derivation {
+            name: name.to_string(),
+            ..Default::default()
+        };
         p.lit("Derive(")?;
         p.list(|p| {
             p.lit("(")?;
@@ -412,8 +484,19 @@ impl Derivation {
             p.lit(",")?;
             let hash = p.string()?;
             p.lit(")")?;
-            let path = if path.is_empty() { None } else { Some(sd.parse(&path)?) };
-            d.outputs.insert(name, Output { path, hash_algo, hash });
+            let path = if path.is_empty() {
+                None
+            } else {
+                Some(sd.parse(&path)?)
+            };
+            d.outputs.insert(
+                name,
+                Output {
+                    path,
+                    hash_algo,
+                    hash,
+                },
+            );
             Ok(())
         })?;
         p.lit(",")?;
@@ -477,7 +560,10 @@ impl AtermParser<'_> {
         }
     }
 
-    fn list(&mut self, mut item: impl FnMut(&mut Self) -> Result<(), String>) -> Result<(), String> {
+    fn list(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
         self.lit("[")?;
         if self.s.get(self.i) == Some(&b']') {
             self.i += 1;
@@ -545,10 +631,18 @@ mod tests {
             d.env.insert(k.into(), v.into());
         }
         d.fill_output_paths(&sd, &mut |_| unreachable!()).unwrap();
-        assert_eq!(sd.print(d.outputs["out"].path.as_ref().unwrap()), "/nix/store/6clbak7fmwwqzh1qpdwlpbs1d5sijkq8-t");
+        assert_eq!(
+            sd.print(d.outputs["out"].path.as_ref().unwrap()),
+            "/nix/store/6clbak7fmwwqzh1qpdwlpbs1d5sijkq8-t"
+        );
         let text = d.to_aterm(&sd);
-        let drv = sd.make_text_path("t.drv", &Hash::sha256(text.as_bytes()), &d.references()).unwrap();
-        assert_eq!(sd.print(&drv), "/nix/store/pjqkd6csp29mdqlkk9lvhjlqfvjyz2x5-t.drv");
+        let drv = sd
+            .make_text_path("t.drv", &Hash::sha256(text.as_bytes()), &d.references())
+            .unwrap();
+        assert_eq!(
+            sd.print(&drv),
+            "/nix/store/pjqkd6csp29mdqlkk9lvhjlqfvjyz2x5-t.drv"
+        );
         assert_eq!(Derivation::parse(&sd, "t", &text).unwrap(), d);
     }
 
@@ -560,7 +654,14 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             ..Default::default()
         };
-        d.outputs.insert("out".into(), Output { path: None, hash_algo: "r:sha256".into(), hash: String::new() });
+        d.outputs.insert(
+            "out".into(),
+            Output {
+                path: None,
+                hash_algo: "r:sha256".into(),
+                hash: String::new(),
+            },
+        );
         for (k, v) in [
             ("builder", "/bin/sh"),
             ("name", name),
@@ -580,47 +681,77 @@ mod tests {
         let sd = StoreDir::default();
         let mut a = ca_drv("a", "echo hello > $out");
         a.fill_output_paths(&sd, &mut |_| unreachable!()).unwrap();
-        assert_eq!(a.env["out"], "/1rz4g4znpzjwh1xymhjpm42vipw92pr73vdgl6xs1hycac8kf2n9");
+        assert_eq!(
+            a.env["out"],
+            "/1rz4g4znpzjwh1xymhjpm42vipw92pr73vdgl6xs1hycac8kf2n9"
+        );
         let text = a.to_aterm(&sd);
         assert_eq!(Derivation::parse(&sd, "a", &text).unwrap(), a);
-        let a_path = sd.make_text_path("a.drv", &Hash::sha256(text.as_bytes()), &a.references()).unwrap();
+        let a_path = sd
+            .make_text_path("a.drv", &Hash::sha256(text.as_bytes()), &a.references())
+            .unwrap();
         assert_eq!(a_path.base_name(), "vyqpa8j3gqrl0bycrl93n6x14h8bmgxf-a.drv");
         let a_ph = downstream_placeholder(&a_path, "out");
-        assert_eq!(a_ph, "/0bjlhr1gzaw07ajxj6m1bjdv5kxj2wn17ip38l2qqd83gxkyyli2");
+        assert_eq!(
+            a_ph,
+            "/0bjlhr1gzaw07ajxj6m1bjdv5kxj2wn17ip38l2qqd83gxkyyli2"
+        );
         let a_hash = a.hash_modulo(&sd, false, &mut |_| unreachable!()).unwrap();
         assert!(a_hash.deferred);
 
-        let mut b = ca_drv("b", &format!("/bin/mkdir $out; echo {a_ph} > $out/a; echo $out > $out/self"));
-        b.input_drvs.insert(a_path.clone(), ["out".to_string()].into());
-        b.fill_output_paths(&sd, &mut |_| Ok(a_hash.clone())).unwrap();
+        let mut b = ca_drv(
+            "b",
+            &format!("/bin/mkdir $out; echo {a_ph} > $out/a; echo $out > $out/self"),
+        );
+        b.input_drvs
+            .insert(a_path.clone(), ["out".to_string()].into());
+        b.fill_output_paths(&sd, &mut |_| Ok(a_hash.clone()))
+            .unwrap();
         let text = b.to_aterm(&sd);
-        let b_path = sd.make_text_path("b.drv", &Hash::sha256(text.as_bytes()), &b.references()).unwrap();
+        let b_path = sd
+            .make_text_path("b.drv", &Hash::sha256(text.as_bytes()), &b.references())
+            .unwrap();
         assert_eq!(b_path.base_name(), "glgnfq21bblhyqzfhj14apdwd2jxiw5v-b.drv");
-        let b_hash = b.hash_modulo(&sd, false, &mut |_| Ok(a_hash.clone())).unwrap();
+        let b_hash = b
+            .hash_modulo(&sd, false, &mut |_| Ok(a_hash.clone()))
+            .unwrap();
 
         // An input-addressed derivation depending on `b` is deferred.
         let mut c = Derivation {
             name: "c".into(),
             platform: "aarch64-darwin".into(),
             builder: "/bin/sh".into(),
-            args: vec!["-c".into(), format!("echo {} > $out", downstream_placeholder(&b_path, "out"))],
+            args: vec![
+                "-c".into(),
+                format!("echo {} > $out", downstream_placeholder(&b_path, "out")),
+            ],
             ..Default::default()
         };
         c.outputs.insert("out".into(), Output::default());
-        for (k, v) in [("builder", "/bin/sh"), ("name", "c"), ("system", "aarch64-darwin")] {
+        for (k, v) in [
+            ("builder", "/bin/sh"),
+            ("name", "c"),
+            ("system", "aarch64-darwin"),
+        ] {
             c.env.insert(k.into(), v.into());
         }
-        c.input_drvs.insert(b_path.clone(), ["out".to_string()].into());
-        c.fill_output_paths(&sd, &mut |_| Ok(b_hash.clone())).unwrap();
+        c.input_drvs
+            .insert(b_path.clone(), ["out".to_string()].into());
+        c.fill_output_paths(&sd, &mut |_| Ok(b_hash.clone()))
+            .unwrap();
         assert_eq!(c.outputs["out"].kind(), OutputKind::Deferred);
         assert_eq!(c.env["out"], "");
         let text = c.to_aterm(&sd);
-        let c_path = sd.make_text_path("c.drv", &Hash::sha256(text.as_bytes()), &c.references()).unwrap();
+        let c_path = sd
+            .make_text_path("c.drv", &Hash::sha256(text.as_bytes()), &c.references())
+            .unwrap();
         assert_eq!(c_path.base_name(), "ksvrzivrldgb4s8rdsa9qzhpmfylnn6v-c.drv");
 
         // Resolving `c` against a realised `b` makes it input-addressed.
         let b_out = StorePath::from_base_name("i8kmnqh12ywrs4h8hh66lq954klihyqn-b").unwrap();
-        let r = c.resolve(&sd, &[((b_path, "out".to_string()), b_out.clone())].into()).unwrap();
+        let r = c
+            .resolve(&sd, &[((b_path, "out".to_string()), b_out.clone())].into())
+            .unwrap();
         assert!(r.input_drvs.is_empty() && r.input_srcs.contains(&b_out));
         assert_eq!(r.args[1], format!("echo {} > $out", sd.print(&b_out)));
         assert_eq!(r.outputs["out"].kind(), OutputKind::InputAddressed);
@@ -638,14 +769,22 @@ mod tests {
         };
         let (method, hash) = o.fixed().unwrap();
         assert_eq!(method, CaMethod::Text);
-        let p = method.make_path(&sd, &hash, "fod", &BTreeSet::new(), false).unwrap();
+        let p = method
+            .make_path(&sd, &hash, "fod", &BTreeSet::new(), false)
+            .unwrap();
         assert_eq!(p.base_name(), "g3am45jb0f8005kyvmyzz9a1kwq1knhj-fod");
-        assert!(method.make_path(&sd, &hash, "fod", &BTreeSet::new(), true).is_err());
+        assert!(method
+            .make_path(&sd, &hash, "fod", &BTreeSet::new(), true)
+            .is_err());
     }
 
     #[test]
     fn impure_outputs_are_recognised() {
-        let o = Output { path: None, hash_algo: "r:sha256".into(), hash: "impure".into() };
+        let o = Output {
+            path: None,
+            hash_algo: "r:sha256".into(),
+            hash: "impure".into(),
+        };
         assert_eq!(o.kind(), OutputKind::Impure);
         assert_eq!(o.fixed(), None);
     }

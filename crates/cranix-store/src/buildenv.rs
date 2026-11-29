@@ -30,7 +30,11 @@ pub fn parse_packages(s: &str) -> Result<Vec<Package>, String> {
         let n: usize = it.next().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
         for _ in 0..n {
             let path = it.next().ok_or_else(bad)?;
-            pkgs.push(Package { path: path.to_string(), active: active != "false", priority });
+            pkgs.push(Package {
+                path: path.to_string(),
+                active: active != "false",
+                priority,
+            });
         }
     }
     Ok(pkgs)
@@ -39,9 +43,17 @@ pub fn parse_packages(s: &str) -> Result<Vec<Package>, String> {
 /// Files that stay out of user environments.
 fn is_ignored(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    ["/propagated-build-inputs", "/nix-support", "/perllocal.pod", "/info/dir", "/log", "/manifest.nix", "/manifest.json"]
-        .iter()
-        .any(|suffix| s.ends_with(suffix))
+    [
+        "/propagated-build-inputs",
+        "/nix-support",
+        "/perllocal.pod",
+        "/info/dir",
+        "/log",
+        "/manifest.nix",
+        "/manifest.json",
+    ]
+    .iter()
+    .any(|suffix| s.ends_with(suffix))
 }
 
 struct Env {
@@ -62,7 +74,9 @@ impl Env {
             let src_file = src.join(&name);
             let dst_file = dst.join(&name);
             // Dangling symlinks in packages are skipped.
-            let Ok(st) = fs::metadata(&src_file) else { continue };
+            let Ok(st) = fs::metadata(&src_file) else {
+                continue;
+            };
             if is_ignored(&src_file) {
                 continue;
             }
@@ -75,14 +89,21 @@ impl Env {
                     if dst_st.is_symlink() {
                         // Two packages provide this directory: replace the
                         // link by a directory holding links to both.
-                        let target = fs::read_link(&dst_file).map_err(|e| format!("reading '{}': {e}", dst_file.display()))?;
+                        let target = fs::read_link(&dst_file)
+                            .map_err(|e| format!("reading '{}': {e}", dst_file.display()))?;
                         let target = dst.join(target);
                         if !target.is_dir() {
-                            return Err(format!("collision between '{}' and non-directory '{}'", src_file.display(), target.display()));
+                            return Err(format!(
+                                "collision between '{}' and non-directory '{}'",
+                                src_file.display(),
+                                target.display()
+                            ));
                         }
                         let prev = self.priorities.get(&dst_file).copied().unwrap_or(priority);
-                        fs::remove_file(&dst_file).map_err(|e| format!("removing '{}': {e}", dst_file.display()))?;
-                        fs::create_dir(&dst_file).map_err(|e| format!("creating '{}': {e}", dst_file.display()))?;
+                        fs::remove_file(&dst_file)
+                            .map_err(|e| format!("removing '{}': {e}", dst_file.display()))?;
+                        fs::create_dir(&dst_file)
+                            .map_err(|e| format!("creating '{}': {e}", dst_file.display()))?;
                         self.link_tree(&target, &dst_file, prev)?;
                         self.link_tree(&src_file, &dst_file, priority)?;
                         continue;
@@ -104,12 +125,18 @@ impl Env {
                     if prev < priority {
                         continue;
                     }
-                    fs::remove_file(&dst_file).map_err(|e| format!("removing '{}': {e}", dst_file.display()))?;
+                    fs::remove_file(&dst_file)
+                        .map_err(|e| format!("removing '{}': {e}", dst_file.display()))?;
                 } else if dst_st.is_dir() {
-                    return Err(format!("collision between non-directories '{}' and '{}'", src_file.display(), dst_file.display()));
+                    return Err(format!(
+                        "collision between non-directories '{}' and '{}'",
+                        src_file.display(),
+                        dst_file.display()
+                    ));
                 }
             }
-            symlink(&src_file, &dst_file).map_err(|e| format!("creating '{}': {e}", dst_file.display()))?;
+            symlink(&src_file, &dst_file)
+                .map_err(|e| format!("creating '{}': {e}", dst_file.display()))?;
             self.priorities.insert(dst_file, priority);
         }
         Ok(())
@@ -124,10 +151,16 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
     // Higher priorities (lower numbers) first; the sort is stable, so
     // packages of equal priority keep their order.
     pkgs.sort_by_key(|p| p.priority);
-    let mut env = Env { priorities: BTreeMap::new() };
+    let mut env = Env {
+        priorities: BTreeMap::new(),
+    };
     let mut done = BTreeSet::new();
     let mut postponed: Vec<(String, i64)> = Vec::new();
-    let mut add = |env: &mut Env, path: &str, priority: i64, postponed: &mut Vec<(String, i64)>| -> Result<(), String> {
+    let mut add = |env: &mut Env,
+                   path: &str,
+                   priority: i64,
+                   postponed: &mut Vec<(String, i64)>|
+     -> Result<(), String> {
         if !done.insert(path.to_string()) {
             return Ok(());
         }
@@ -136,7 +169,9 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
             env.link_tree(dir, out, priority)?;
         } else {
             // A package that is a single file is linked under its name.
-            let name = dir.file_name().ok_or_else(|| format!("bad package path '{path}'"))?;
+            let name = dir
+                .file_name()
+                .ok_or_else(|| format!("bad package path '{path}'"))?;
             let dst = out.join(name);
             if fs::symlink_metadata(&dst).is_err() {
                 symlink(dir, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
@@ -194,7 +229,10 @@ mod tests {
     fn parses_groups() {
         let p = parse_packages("true 5 1 /s/a false 3 2 /s/b /s/c").unwrap();
         assert_eq!(p.len(), 3);
-        assert_eq!((p[1].path.as_str(), p[1].active, p[1].priority), ("/s/b", false, 3));
+        assert_eq!(
+            (p[1].path.as_str(), p[1].active, p[1].priority),
+            ("/s/b", false, 3)
+        );
         assert!(parse_packages("true 5 2 /s/a").is_err());
     }
 
@@ -202,24 +240,59 @@ mod tests {
     fn merges_directories_and_resolves_priorities() {
         let d = tmp("merge");
         let a = pkg(&d, "a", &["bin/a", "bin/same", "share/x/a"]);
-        let b = pkg(&d, "b", &["bin/b", "bin/same", "nix-support/propagated-build-inputs"]);
+        let b = pkg(
+            &d,
+            "b",
+            &["bin/b", "bin/same", "nix-support/propagated-build-inputs"],
+        );
         let out = d.join("out");
-        build_env(&out, &[
-            Package { path: a.clone(), active: true, priority: 5 },
-            Package { path: b.clone(), active: true, priority: 4 },
-        ])
+        build_env(
+            &out,
+            &[
+                Package {
+                    path: a.clone(),
+                    active: true,
+                    priority: 5,
+                },
+                Package {
+                    path: b.clone(),
+                    active: true,
+                    priority: 4,
+                },
+            ],
+        )
         .unwrap();
         assert!(fs::symlink_metadata(out.join("bin")).unwrap().is_dir());
-        assert_eq!(fs::read_link(out.join("bin/same")).unwrap(), Path::new(&b).join("bin/same"));
-        assert_eq!(fs::read_link(out.join("bin/a")).unwrap(), Path::new(&a).join("bin/a"));
-        assert_eq!(fs::read_link(out.join("share")).unwrap(), Path::new(&a).join("share"));
+        assert_eq!(
+            fs::read_link(out.join("bin/same")).unwrap(),
+            Path::new(&b).join("bin/same")
+        );
+        assert_eq!(
+            fs::read_link(out.join("bin/a")).unwrap(),
+            Path::new(&a).join("bin/a")
+        );
+        assert_eq!(
+            fs::read_link(out.join("share")).unwrap(),
+            Path::new(&a).join("share")
+        );
         assert!(fs::symlink_metadata(out.join("nix-support")).is_err());
 
         let out2 = d.join("out2");
-        let err = build_env(&out2, &[
-            Package { path: a, active: true, priority: 5 },
-            Package { path: b, active: true, priority: 5 },
-        ]);
+        let err = build_env(
+            &out2,
+            &[
+                Package {
+                    path: a,
+                    active: true,
+                    priority: 5,
+                },
+                Package {
+                    path: b,
+                    active: true,
+                    priority: 5,
+                },
+            ],
+        );
         assert!(err.unwrap_err().contains("same priority"));
         fs::remove_dir_all(&d).unwrap();
     }

@@ -19,7 +19,9 @@ pub struct StorePath {
 impl StorePath {
     pub fn from_digest(digest: &[u8], name: &str) -> Result<StorePath, String> {
         validate_name(name)?;
-        Ok(StorePath { base: format!("{}-{}", base32::encode(digest), name).into() })
+        Ok(StorePath {
+            base: format!("{}-{}", base32::encode(digest), name).into(),
+        })
     }
 
     /// Parses a base name `<hash>-<name>`.
@@ -69,13 +71,20 @@ pub fn validate_name(name: &str) -> Result<(), String> {
         return Err("store path name is empty".into());
     }
     if name.len() > 211 {
-        return Err(format!("store path name '{name}' is longer than 211 characters"));
+        return Err(format!(
+            "store path name '{name}' is longer than 211 characters"
+        ));
     }
     if name.starts_with('.') {
         return Err(format!("store path name '{name}' starts with a period"));
     }
-    if let Some(c) = name.chars().find(|c| !(c.is_ascii_alphanumeric() || "+-._?=".contains(*c))) {
-        return Err(format!("store path name '{name}' contains illegal character '{c}'"));
+    if let Some(c) = name
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || "+-._?=".contains(*c)))
+    {
+        return Err(format!(
+            "store path name '{name}' contains illegal character '{c}'"
+        ));
     }
     Ok(())
 }
@@ -134,7 +143,10 @@ impl StoreDir {
 
     /// Parses an absolute path that names a store object exactly.
     pub fn parse(&self, s: &str) -> Result<StorePath, String> {
-        match s.strip_prefix(self.dir.as_str()).and_then(|r| r.strip_prefix('/')) {
+        match s
+            .strip_prefix(self.dir.as_str())
+            .and_then(|r| r.strip_prefix('/'))
+        {
             Some(base) if !base.contains('/') => StorePath::from_base_name(base),
             _ => Err(format!("path '{s}' is not a store path in {}", self.dir)),
         }
@@ -157,7 +169,12 @@ impl StoreDir {
 
     /// `makeStorePath`: digest = compress(sha256("<type>:<hash>:<dir>:<name>")).
     pub fn make_store_path(&self, ty: &str, hash: &Hash, name: &str) -> Result<StorePath, String> {
-        let fingerprint = format!("{ty}:{}:{}:{}:{name}", hash.algo, hash.to_base16(), self.dir);
+        let fingerprint = format!(
+            "{ty}:{}:{}:{}:{name}",
+            hash.algo,
+            hash.to_base16(),
+            self.dir
+        );
         let digest = compress(Hash::sha256(fingerprint.as_bytes()).as_bytes(), DIGEST_LEN);
         StorePath::from_digest(&digest, name)
     }
@@ -175,7 +192,12 @@ impl StoreDir {
     }
 
     /// Path of a text file such as a `.drv` or `builtins.toFile` result.
-    pub fn make_text_path(&self, name: &str, content_hash: &Hash, refs: &BTreeSet<StorePath>) -> Result<StorePath, String> {
+    pub fn make_text_path(
+        &self,
+        name: &str,
+        content_hash: &Hash,
+        refs: &BTreeSet<StorePath>,
+    ) -> Result<StorePath, String> {
         self.make_store_path(&self.make_type("text", refs, false), content_hash, name)
     }
 
@@ -203,7 +225,12 @@ impl StoreDir {
     }
 
     /// Output path of an input-addressed derivation output.
-    pub fn make_output_path(&self, output: &str, drv_hash: &Hash, drv_name: &str) -> Result<StorePath, String> {
+    pub fn make_output_path(
+        &self,
+        output: &str,
+        drv_hash: &Hash,
+        drv_name: &str,
+    ) -> Result<StorePath, String> {
         let name = output_path_name(drv_name, output);
         self.make_store_path(&format!("output:{output}"), drv_hash, &name)
     }
@@ -225,7 +252,12 @@ mod tests {
     fn text_path_matches_nix() {
         // nix-instantiate --eval -E 'builtins.toFile "hello.txt" "hello"'
         let sd = StoreDir::default();
-        let p = sd.make_text_path("hello.txt", &Hash::sha256(b"hello"), &BTreeSet::new()).unwrap();
-        assert_eq!(sd.print(&p), "/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt");
+        let p = sd
+            .make_text_path("hello.txt", &Hash::sha256(b"hello"), &BTreeSet::new())
+            .unwrap();
+        assert_eq!(
+            sd.print(&p),
+            "/nix/store/q790zdjk75hm2cn42nh77pqw4gbv1b88-hello.txt"
+        );
     }
 }

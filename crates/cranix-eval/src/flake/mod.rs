@@ -70,8 +70,14 @@ impl Flake {
 
 type FlakeCache = Vec<(FlakeRef, (StorePath, FlakeRef))>;
 
-fn fetch_or_substitute_tree(ev: &Eval, original: &FlakeRef, allow_lookup: bool, cache: &mut FlakeCache) -> R<(StorePath, FlakeRef, FlakeRef)> {
-    let find = |c: &FlakeCache, r: &FlakeRef| c.iter().find(|(k, _)| k == r).map(|(_, v)| v.clone());
+fn fetch_or_substitute_tree(
+    ev: &Eval,
+    original: &FlakeRef,
+    allow_lookup: bool,
+    cache: &mut FlakeCache,
+) -> R<(StorePath, FlakeRef, FlakeRef)> {
+    let find =
+        |c: &FlakeCache, r: &FlakeRef| c.iter().find(|(k, _)| k == r).map(|(_, v)| v.clone());
     let mut resolved = original.clone();
     let fetched = match find(cache, original) {
         Some(f) => f,
@@ -87,7 +93,10 @@ fn fetch_or_substitute_tree(ev: &Eval, original: &FlakeRef, allow_lookup: bool, 
                 cache.push((resolved.clone(), f.clone()));
                 f
             } else {
-                return err(format!("'{}' is an indirect flake reference, but registry lookups are not allowed", original.to_string()));
+                return err(format!(
+                    "'{}' is an indirect flake reference, but registry lookups are not allowed",
+                    original.to_string()
+                ));
             };
             cache.push((original.clone(), f.clone()));
             f
@@ -99,7 +108,10 @@ fn fetch_or_substitute_tree(ev: &Eval, original: &FlakeRef, allow_lookup: bool, 
 fn expect_str(ev: &Eval, v: &Value, what: &str) -> R<String> {
     match ev.force(v)? {
         Value::Str(s) => Ok(s.s.clone()),
-        v => err(format!("expected a string but got {} at {what}", v.type_name())),
+        v => err(format!(
+            "expected a string but got {} at {what}",
+            v.type_name()
+        )),
     }
 }
 
@@ -110,18 +122,29 @@ fn parse_inputs(ev: &Eval, v: &Value, base_dir: &str, lock_root: &InputPath) -> 
     };
     let mut out = FlakeInputs::new();
     for (k, v) in a.iter() {
-        let i = trace(parse_input(ev, k.as_str(), v, base_dir, lock_root), || format!("while evaluating flake input '{}'", k.as_str()))?;
+        let i = trace(parse_input(ev, k.as_str(), v, base_dir, lock_root), || {
+            format!("while evaluating flake input '{}'", k.as_str())
+        })?;
         out.insert(k.as_str().to_string(), i);
     }
     Ok(out)
 }
 
-fn parse_input(ev: &Eval, name: &str, v: &Value, base_dir: &str, lock_root: &InputPath) -> R<FlakeInput> {
+fn parse_input(
+    ev: &Eval,
+    name: &str,
+    v: &Value,
+    base_dir: &str,
+    lock_root: &InputPath,
+) -> R<FlakeInput> {
     let a = match ev.force(v)? {
         Value::Attrs(a) => a,
         v => return err(format!("expected a set but got {}", v.type_name())),
     };
-    let mut input = FlakeInput { is_flake: true, ..Default::default() };
+    let mut input = FlakeInput {
+        is_flake: true,
+        ..Default::default()
+    };
     let mut attrs = cranix_fetchers::Attrs::new();
     let mut url = None;
     for (k, v) in a.iter() {
@@ -157,7 +180,9 @@ fn parse_input(ev: &Eval, name: &str, v: &Value, base_dir: &str, lock_root: &Inp
             }
             Ok(())
         })();
-        trace(r, || format!("while evaluating flake attribute '{}'", k.as_str()))?;
+        trace(r, || {
+            format!("while evaluating flake attribute '{}'", k.as_str())
+        })?;
     }
     if attrs.contains_key("type") {
         input.r#ref = Some(lift(FlakeRef::from_attrs(attrs))?);
@@ -167,7 +192,12 @@ fn parse_input(ev: &Eval, name: &str, v: &Value, base_dir: &str, lock_root: &Inp
             return err(format!("unexpected flake input attribute '{k}'"));
         }
         if let Some(u) = url {
-            input.r#ref = Some(lift(flakeref::parse(&u, Some(base_dir), true, input.is_flake))?);
+            input.r#ref = Some(lift(flakeref::parse(
+                &u,
+                Some(base_dir),
+                true,
+                input.is_flake,
+            ))?);
         }
     }
     if input.follows.is_none() && input.r#ref.is_none() {
@@ -179,21 +209,41 @@ fn parse_input(ev: &Eval, name: &str, v: &Value, base_dir: &str, lock_root: &Inp
     Ok(input)
 }
 
-fn read_flake(ev: &Eval, original: FlakeRef, resolved: FlakeRef, locked: FlakeRef, sp: StorePath, lock_root: &InputPath) -> R<Flake> {
+fn read_flake(
+    ev: &Eval,
+    original: FlakeRef,
+    resolved: FlakeRef,
+    locked: FlakeRef,
+    sp: StorePath,
+    lock_root: &InputPath,
+) -> R<Flake> {
     let root = ev.store.dir.print(&sp);
-    let dir = if resolved.subdir.is_empty() { root.clone() } else { cranix_fetchers::input::canon(&format!("{root}/{}", resolved.subdir)) };
+    let dir = if resolved.subdir.is_empty() {
+        root.clone()
+    } else {
+        cranix_fetchers::input::canon(&format!("{root}/{}", resolved.subdir))
+    };
     let file = format!("{dir}/flake.nix");
     if !ev.store.resolve(&file).exists() {
         return err(format!(
             "source tree referenced by '{}' does not contain a '{}flake.nix' file",
             resolved.to_string(),
-            if resolved.subdir.is_empty() { String::new() } else { format!("{}/", resolved.subdir) }
+            if resolved.subdir.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", resolved.subdir)
+            }
         ));
     }
     let v = ev.import(&file)?;
     let a = match ev.force(&v)? {
         Value::Attrs(a) => a,
-        v => return err(format!("file '{file}' must be an attribute set, but it is {}", v.describe())),
+        v => {
+            return err(format!(
+                "file '{file}' must be an attribute set, but it is {}",
+                v.describe()
+            ))
+        }
     };
     let mut flake = Flake {
         original_ref: original,
@@ -219,7 +269,14 @@ fn read_flake(ev: &Eval, original: FlakeRef, resolved: FlakeRef, locked: FlakeRe
                     for (s, _) in f.entries.iter() {
                         if s.as_str() != "self" && !flake.inputs.contains_key(s.as_str()) {
                             let r = lift(flakeref::parse(s.as_str(), None, false, true))?;
-                            flake.inputs.insert(s.as_str().into(), FlakeInput { r#ref: Some(r), is_flake: true, ..Default::default() });
+                            flake.inputs.insert(
+                                s.as_str().into(),
+                                FlakeInput {
+                                    r#ref: Some(r),
+                                    is_flake: true,
+                                    ..Default::default()
+                                },
+                            );
                         }
                     }
                 }
@@ -227,7 +284,12 @@ fn read_flake(ev: &Eval, original: FlakeRef, resolved: FlakeRef, locked: FlakeRe
             Value::PrimOp(_) => {}
             v => return err(format!("expected a function but got {}", v.type_name())),
         },
-        None => return err(format!("flake '{}' lacks attribute 'outputs'", resolved.to_string())),
+        None => {
+            return err(format!(
+                "flake '{}' lacks attribute 'outputs'",
+                resolved.to_string()
+            ))
+        }
     }
     if let Some(c) = a.get_str("nixConfig") {
         for (k, v) in ev.force_attrs(c)?.iter() {
@@ -243,20 +305,39 @@ fn read_flake(ev: &Eval, original: FlakeRef, resolved: FlakeRef, locked: FlakeRe
                     }
                     ConfigValue::List(ss)
                 }
-                v => return err(format!("flake configuration setting '{}' is {}", k.as_str(), v.describe())),
+                v => {
+                    return err(format!(
+                        "flake configuration setting '{}' is {}",
+                        k.as_str(),
+                        v.describe()
+                    ))
+                }
             };
             flake.config.insert(k.as_str().into(), cv);
         }
     }
     for (k, _) in a.iter() {
-        if !matches!(k.as_str(), "description" | "inputs" | "outputs" | "nixConfig") {
-            return err(format!("flake '{}' has an unsupported attribute '{}'", resolved.to_string(), k.as_str()));
+        if !matches!(
+            k.as_str(),
+            "description" | "inputs" | "outputs" | "nixConfig"
+        ) {
+            return err(format!(
+                "flake '{}' has an unsupported attribute '{}'",
+                resolved.to_string(),
+                k.as_str()
+            ));
         }
     }
     Ok(flake)
 }
 
-fn get_flake_inner(ev: &Eval, r: &FlakeRef, allow_lookup: bool, cache: &mut FlakeCache, lock_root: &InputPath) -> R<Flake> {
+fn get_flake_inner(
+    ev: &Eval,
+    r: &FlakeRef,
+    allow_lookup: bool,
+    cache: &mut FlakeCache,
+    lock_root: &InputPath,
+) -> R<Flake> {
     let (sp, resolved, locked) = fetch_or_substitute_tree(ev, r, allow_lookup, cache)?;
     read_flake(ev, r.clone(), resolved, locked, sp, lock_root)
 }
@@ -281,7 +362,12 @@ pub struct LockFlags {
 
 impl LockFlags {
     pub fn cli() -> LockFlags {
-        LockFlags { update_lock_file: true, write_lock_file: true, allow_unlocked: true, ..Default::default() }
+        LockFlags {
+            update_lock_file: true,
+            write_lock_file: true,
+            allow_unlocked: true,
+            ..Default::default()
+        }
     }
 }
 
@@ -365,7 +451,16 @@ impl Locker<'_> {
             let mut path = prefix.clone();
             path.push(id.clone());
             let ps = print_input_path(&path);
-            let r = self.compute_one(id, input2, node, &path, old_node.clone(), lock_root, parent_path, trust_lock);
+            let r = self.compute_one(
+                id,
+                input2,
+                node,
+                &path,
+                old_node.clone(),
+                lock_root,
+                parent_path,
+                trust_lock,
+            );
             trace(r, || format!("while updating the flake input '{ps}'"))?;
         }
         Ok(())
@@ -389,9 +484,15 @@ impl Locker<'_> {
             self.overrides_used.insert(path.clone());
             self.overrides.get_mut(path).unwrap().is_flake = input2.is_flake;
         }
-        let input = if has_override { self.overrides[path].clone() } else { input2.clone() };
+        let input = if has_override {
+            self.overrides[path].clone()
+        } else {
+            input2.clone()
+        };
         if let Some(f) = &input.follows {
-            node.inputs.borrow_mut().insert(id.into(), Edge::Follows(f.clone()));
+            node.inputs
+                .borrow_mut()
+                .insert(id.into(), Edge::Follows(f.clone()));
             return Ok(());
         }
         let iref = input.r#ref.clone().unwrap();
@@ -404,18 +505,34 @@ impl Locker<'_> {
                 }
             }
         }
-        if let Some(ol) = old_lock.as_ref().filter(|ol| ol.locked.as_ref().unwrap().original == iref && !has_cli) {
+        if let Some(ol) = old_lock
+            .as_ref()
+            .filter(|ol| ol.locked.as_ref().unwrap().original == iref && !has_cli)
+        {
             let l = ol.locked.clone().unwrap();
             let child = Node::locked(l.clone());
-            node.inputs.borrow_mut().insert(id.into(), Edge::Node(child.clone()));
-            let mut must_refetch = self.flags.input_updates.iter().any(|u| u.len() > path.len() && u.starts_with(path));
+            node.inputs
+                .borrow_mut()
+                .insert(id.into(), Edge::Node(child.clone()));
+            let mut must_refetch = self
+                .flags
+                .input_updates
+                .iter()
+                .any(|u| u.len() > path.len() && u.starts_with(path));
             let mut fake = FlakeInputs::new();
             if !must_refetch {
                 for (k, e) in ol.inputs.borrow().iter() {
                     match e {
                         Edge::Node(n) => {
                             let nl = n.locked.as_ref().unwrap();
-                            fake.insert(k.clone(), FlakeInput { r#ref: Some(nl.original.clone()), is_flake: nl.is_flake, ..Default::default() });
+                            fake.insert(
+                                k.clone(),
+                                FlakeInput {
+                                    r#ref: Some(nl.original.clone()),
+                                    is_flake: nl.is_flake,
+                                    ..Default::default()
+                                },
+                            );
                         }
                         Edge::Follows(f) => {
                             if !trust_lock {
@@ -428,7 +545,14 @@ impl Locker<'_> {
                             }
                             let mut abs = lock_root.clone();
                             abs.extend(f.iter().cloned());
-                            fake.insert(k.clone(), FlakeInput { follows: Some(abs), is_flake: true, ..Default::default() });
+                            fake.insert(
+                                k.clone(),
+                                FlakeInput {
+                                    follows: Some(abs),
+                                    is_flake: true,
+                                    ..Default::default()
+                                },
+                            );
                         }
                     }
                 }
@@ -436,14 +560,33 @@ impl Locker<'_> {
             if must_refetch {
                 let f = get_flake_inner(self.ev, &l.locked, false, &mut self.cache, path)?;
                 self.node_paths.push((child.clone(), f.dir.clone()));
-                self.compute(&f.inputs, &child, path, Some(ol.clone()), lock_root, parent_path, false)?;
+                self.compute(
+                    &f.inputs,
+                    &child,
+                    path,
+                    Some(ol.clone()),
+                    lock_root,
+                    parent_path,
+                    false,
+                )?;
             } else {
-                self.compute(&fake, &child, path, Some(ol.clone()), lock_root, parent_path, true)?;
+                self.compute(
+                    &fake,
+                    &child,
+                    path,
+                    Some(ol.clone()),
+                    lock_root,
+                    parent_path,
+                    true,
+                )?;
             }
             return Ok(());
         }
         if !self.flags.allow_unlocked && !iref.input.is_locked() {
-            return err(format!("cannot update unlocked flake input '{}' in pure mode", print_input_path(path)));
+            return err(format!(
+                "cannot update unlocked flake input '{}' in pure mode",
+                print_input_path(path)
+            ));
         }
         let original = match (&input2.r#ref, has_cli) {
             (Some(r), true) => r.clone(),
@@ -453,29 +596,53 @@ impl Locker<'_> {
             let mut local_path = parent_path.to_string();
             if iref.input.ty() == "path" {
                 if let Some(p) = iref.input.get_source_path() {
-                    local_path = if p.starts_with('/') { p } else { cranix_fetchers::input::canon(&format!("{parent_path}/{p}")) };
+                    local_path = if p.starts_with('/') {
+                        p
+                    } else {
+                        cranix_fetchers::input::canon(&format!("{parent_path}/{p}"))
+                    };
                 }
             }
             let f = get_flake_inner(self.ev, &iref, self.use_registries, &mut self.cache, path)?;
-            let child = Node::locked(Locked { locked: f.locked_ref.clone(), original, is_flake: true });
-            node.inputs.borrow_mut().insert(id.into(), Edge::Node(child.clone()));
+            let child = Node::locked(Locked {
+                locked: f.locked_ref.clone(),
+                original,
+                is_flake: true,
+            });
+            node.inputs
+                .borrow_mut()
+                .insert(id.into(), Edge::Node(child.clone()));
             if self.parents.contains(&iref) {
-                return err(format!("found circular import of flake '{}'", iref.to_string()));
+                return err(format!(
+                    "found circular import of flake '{}'",
+                    iref.to_string()
+                ));
             }
             self.parents.push(iref.clone());
             self.node_paths.push((child.clone(), f.dir.clone()));
             let (old, root) = match &old_lock {
                 Some(ol) => (Some(ol.clone()), lock_root.clone()),
-                None => (Some(read_lock_file(self.ev, &f.lock_file_path())?.root), path.clone()),
+                None => (
+                    Some(read_lock_file(self.ev, &f.lock_file_path())?.root),
+                    path.clone(),
+                ),
             };
             let r = self.compute(&f.inputs, &child, path, old, &root, &local_path, false);
             self.parents.pop();
             r?;
         } else {
-            let (sp, _, locked) = fetch_or_substitute_tree(self.ev, &iref, self.use_registries, &mut self.cache)?;
-            let child = Node::locked(Locked { locked, original, is_flake: false });
-            self.node_paths.push((child.clone(), self.ev.store.dir.print(&sp)));
-            node.inputs.borrow_mut().insert(id.into(), Edge::Node(child));
+            let (sp, _, locked) =
+                fetch_or_substitute_tree(self.ev, &iref, self.use_registries, &mut self.cache)?;
+            let child = Node::locked(Locked {
+                locked,
+                original,
+                is_flake: false,
+            });
+            self.node_paths
+                .push((child.clone(), self.ev.store.dir.print(&sp)));
+            node.inputs
+                .borrow_mut()
+                .insert(id.into(), Edge::Node(child));
         }
         Ok(())
     }
@@ -484,11 +651,19 @@ impl Locker<'_> {
 /// Computes the lock file of `top`, writing it back when it changed and
 /// `flags` allow it.
 pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake> {
-    let use_registries = flags.use_registries.unwrap_or_else(|| cranix_fetchers::settings().use_registries);
+    let use_registries = flags
+        .use_registries
+        .unwrap_or_else(|| cranix_fetchers::settings().use_registries);
     let mut cache = FlakeCache::new();
     let mut flake = get_flake_inner(ev, top, use_registries, &mut cache, &Vec::new())?;
     let r: R<LockedFlake> = (|| {
-        let old = read_lock_file(ev, flags.reference_lock_file.as_deref().unwrap_or(&flake.lock_file_path()))?;
+        let old = read_lock_file(
+            ev,
+            flags
+                .reference_lock_file
+                .as_deref()
+                .unwrap_or(&flake.lock_file_path()),
+        )?;
         let mut locker = Locker {
             ev,
             flags,
@@ -502,22 +677,50 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
             parents: Vec::new(),
         };
         for (p, r) in &flags.input_overrides {
-            locker.overrides.insert(p.clone(), FlakeInput { r#ref: Some(r.clone()), is_flake: true, ..Default::default() });
+            locker.overrides.insert(
+                p.clone(),
+                FlakeInput {
+                    r#ref: Some(r.clone()),
+                    is_flake: true,
+                    ..Default::default()
+                },
+            );
             locker.explicit_cli.insert(p.clone());
         }
         let new = LockFile::default();
-        locker.node_paths.push((new.root.clone(), flake.dir.clone()));
-        let old_root = if flags.recreate_lock_file { None } else { Some(old.root.clone()) };
+        locker
+            .node_paths
+            .push((new.root.clone(), flake.dir.clone()));
+        let old_root = if flags.recreate_lock_file {
+            None
+        } else {
+            Some(old.root.clone())
+        };
         let parent = flake.dir.clone();
-        locker.compute(&flake.inputs.clone(), &new.root, &Vec::new(), old_root, &Vec::new(), &parent, false)?;
+        locker.compute(
+            &flake.inputs.clone(),
+            &new.root,
+            &Vec::new(),
+            old_root,
+            &Vec::new(),
+            &parent,
+            false,
+        )?;
         for (p, r) in &flags.input_overrides {
             if !locker.overrides_used.contains(p) {
-                cranix_fetchers::warn(format!("the flag '--override-input {} {}' does not match any input", print_input_path(p), r.to_string()));
+                cranix_fetchers::warn(format!(
+                    "the flag '--override-input {} {}' does not match any input",
+                    print_input_path(p),
+                    r.to_string()
+                ));
             }
         }
         for p in &flags.input_updates {
             if !locker.updates_used.contains(p) {
-                cranix_fetchers::warn(format!("'{}' does not match any input of this flake", print_input_path(p)));
+                cranix_fetchers::warn(format!(
+                    "'{}' does not match any input of this flake",
+                    print_input_path(p)
+                ));
             }
         }
         lift(new.check())?;
@@ -542,19 +745,28 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                         }
                         let text = format!("{}\n", new.to_string());
                         if let Some(out) = &flags.output_lock_file {
-                            std::fs::write(out, &text).or_else(|e| err(format!("writing '{out}': {e}")))?;
+                            std::fs::write(out, &text)
+                                .or_else(|e| err(format!("writing '{out}': {e}")))?;
                         } else {
-                            let rel = if top.subdir.is_empty() { "flake.lock".to_string() } else { format!("{}/flake.lock", top.subdir) };
+                            let rel = if top.subdir.is_empty() {
+                                "flake.lock".to_string()
+                            } else {
+                                format!("{}/flake.lock", top.subdir)
+                            };
                             let out = format!("{}/{rel}", source_path.unwrap());
                             let exists = std::path::Path::new(&out).exists();
                             if exists {
                                 if diff.is_empty() {
                                     cranix_fetchers::warn(format!("updating lock file '{out}'"));
                                 } else {
-                                    cranix_fetchers::warn(format!("updating lock file '{out}':\n{diff}"));
+                                    cranix_fetchers::warn(format!(
+                                        "updating lock file '{out}':\n{diff}"
+                                    ));
                                 }
                             } else {
-                                cranix_fetchers::warn(format!("creating lock file '{out}': \n{diff}"));
+                                cranix_fetchers::warn(format!(
+                                    "creating lock file '{out}': \n{diff}"
+                                ));
                             }
                             lift(top.input.put_file(&rel, &text))?;
                             if flags.commit_lock_file {
@@ -563,7 +775,8 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                         }
                         // The source changed; the root keeps the tree it
                         // was locked from, as in Nix.
-                        flake = get_flake_inner(ev, top, use_registries, &mut Vec::new(), &Vec::new())?;
+                        flake =
+                            get_flake_inner(ev, top, use_registries, &mut Vec::new(), &Vec::new())?;
                     }
                 } else {
                     return err(format!(
@@ -572,19 +785,33 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                     ));
                 }
             } else {
-                cranix_fetchers::warn(format!("not writing modified lock file of flake '{}':\n{diff}", top.to_string()));
+                cranix_fetchers::warn(format!(
+                    "not writing modified lock file of flake '{}':\n{diff}",
+                    top.to_string()
+                ));
                 flake.force_dirty = true;
             }
         }
-        Ok(LockedFlake { flake: flake.clone(), lock_file: new, node_paths: locker.node_paths })
+        Ok(LockedFlake {
+            flake: flake.clone(),
+            lock_file: new,
+            node_paths: locker.node_paths,
+        })
     })();
     let locked = flake.locked_ref.to_string();
-    trace(r, || format!("while updating the lock file of flake '{locked}'"))
+    trace(r, || {
+        format!("while updating the lock file of flake '{locked}'")
+    })
 }
 
 fn commit_lock_file(top: &FlakeRef, rel: &str, existed: bool, diff: &str) -> R<()> {
-    let Some(dir) = top.input.get_source_path() else { return Ok(()) };
-    let msg = format!("{rel}: {}\n\nFlake lock file updates:\n\n{diff}\n", if existed { "Update" } else { "Add" });
+    let Some(dir) = top.input.get_source_path() else {
+        return Ok(());
+    };
+    let msg = format!(
+        "{rel}: {}\n\nFlake lock file updates:\n\n{diff}\n",
+        if existed { "Update" } else { "Add" }
+    );
     let mut child = std::process::Command::new("git")
         .arg("-C")
         .arg(&dir)
@@ -607,13 +834,22 @@ pub fn call_flake(ev: &Eval, lf: &LockedFlake) -> R<Value> {
     let lock_str = serde_json::to_string_pretty(&json).unwrap();
     let mut overrides = Vec::new();
     for (node, path) in &lf.node_paths {
-        let (sp, sub) = ev.store.dir.to_store_path(path).ok_or(()).or_else(|_| err(format!("'{path}' is not in the store")))?;
+        let (sp, sub) = ev
+            .store
+            .dir
+            .to_store_path(path)
+            .ok_or(())
+            .or_else(|_| err(format!("'{path}' is not in the store")))?;
         let (input, dirty) = match &node.locked {
             Some(l) => (&l.locked.input, false),
             None => (&lf.flake.locked_ref.input, lf.flake.force_dirty),
         };
         let si = crate::fetch::emit_tree_attrs(ev, &sp, input, false, dirty)?;
-        let key = keys.iter().find(|(n, _)| Rc::ptr_eq(n, node)).map(|(_, k)| k.clone()).unwrap();
+        let key = keys
+            .iter()
+            .find(|(n, _)| Rc::ptr_eq(n, node))
+            .map(|(_, k)| k.clone())
+            .unwrap();
         let o = Value::attrs(Attrs::from_unsorted(vec![
             (Sym::new("sourceInfo"), si),
             (Sym::new("dir"), Value::str(sub.trim_start_matches('/'))),
@@ -630,7 +866,9 @@ pub fn prim_get_flake(ev: &Eval, a: &[Value]) -> R<Value> {
     let s = ev.force_plain_str(&a[0])?;
     let r = lift(flakeref::parse(&s, None, true, true))?;
     if ev.opts.pure && !r.input.is_locked() {
-        return err(format!("cannot call 'getFlake' on unlocked flake reference '{s}' (use --impure to override)"));
+        return err(format!(
+            "cannot call 'getFlake' on unlocked flake reference '{s}' (use --impure to override)"
+        ));
     }
     let flags = LockFlags {
         update_lock_file: false,

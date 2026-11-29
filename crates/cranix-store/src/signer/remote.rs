@@ -235,7 +235,10 @@ impl RemoteSigner {
         })()
         .map_err(|e| format!("talking to signer '{shown}': {e}"))?
         .map_err(|e| format!("signer '{shown}': {e}"))?;
-        let text = text.into_iter().next().ok_or_else(|| format!("signer '{shown}' sent no public key"))?;
+        let text = text
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("signer '{shown}' sent no public key"))?;
         let public = PublicKey::parse(&text)?;
         Ok(Arc::new(RemoteSigner {
             name: public.name.clone(),

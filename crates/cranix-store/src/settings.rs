@@ -25,7 +25,8 @@ use crate::build::BuildOptions;
 use crate::Result;
 
 pub const DEFAULT_CACHE: &str = "https://cache.nixos.org";
-pub const DEFAULT_CACHE_KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
+pub const DEFAULT_CACHE_KEY: &str =
+    "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
 
 /// The shape of a setting's value, which decides the command line flags
 /// it gets: `--NAME`/`--no-NAME` for Booleans, `--NAME VALUE` for the
@@ -349,7 +350,8 @@ pub fn parse_bool(name: &str, v: &str) -> Result<bool> {
 }
 
 fn parse_int<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
-    v.parse().map_err(|_| format!("setting '{name}' has invalid value '{v}'"))
+    v.parse()
+        .map_err(|_| format!("setting '{name}' has invalid value '{v}'"))
 }
 
 fn words(v: &str) -> Vec<String> {
@@ -367,7 +369,10 @@ fn set_list(list: &mut Vec<String>, extra: bool, value: &str) {
 fn dedup_urls(urls: &mut Vec<String>) {
     let key = |u: &str| {
         let (base, query) = u.split_once('?').map_or((u, None), |(b, q)| (b, Some(q)));
-        (base.trim_end_matches('/').to_string(), query.map(str::to_string))
+        (
+            base.trim_end_matches('/').to_string(),
+            query.map(str::to_string),
+        )
     };
     let mut seen = BTreeSet::new();
     urls.retain(|u| seen.insert(key(u)));
@@ -385,7 +390,10 @@ impl Settings {
     /// The kind of the setting `name` (without an `extra-` prefix), if Nix
     /// or cranix knows it.
     pub fn kind(name: &str) -> Option<Kind> {
-        NIX_SETTINGS.iter().find(|(n, _)| *n == name).map(|(_, k)| *k)
+        NIX_SETTINGS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, k)| *k)
     }
 
     /// Applies one setting. Unknown names produce a warning, like Nix.
@@ -415,7 +423,9 @@ impl Settings {
                 set_list(&mut self.substituters, extra, value);
                 dedup_urls(&mut self.substituters);
             }
-            "trusted-public-keys" | "binary-cache-public-keys" => set_list(&mut self.trusted_public_keys, extra, value),
+            "trusted-public-keys" | "binary-cache-public-keys" => {
+                set_list(&mut self.trusted_public_keys, extra, value)
+            }
             "secret-key-files" => set_list(&mut self.secret_key_files, extra, value),
             "trusted-users" => set_list(&mut self.trusted_users, extra, value),
             "upload-types" => set_list(&mut self.upload_types, extra, value),
@@ -436,7 +446,9 @@ impl Settings {
                 }
                 for tok in value.split_whitespace() {
                     if let Some((h, t)) = tok.split_once('=') {
-                        self.fetch.access_tokens.insert(h.to_string(), t.to_string());
+                        self.fetch
+                            .access_tokens
+                            .insert(h.to_string(), t.to_string());
                     }
                 }
             }
@@ -447,8 +459,12 @@ impl Settings {
                 self.build.substitute = self.substitute;
             }
             "max-substitution-jobs" => self.max_substitution_jobs = parse_int(name, value)?,
-            "narinfo-cache-positive-ttl" => self.narinfo_cache_positive_ttl = parse_int(name, value)?,
-            "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl = parse_int(name, value)?,
+            "narinfo-cache-positive-ttl" => {
+                self.narinfo_cache_positive_ttl = parse_int(name, value)?
+            }
+            "narinfo-cache-negative-ttl" => {
+                self.narinfo_cache_negative_ttl = parse_int(name, value)?
+            }
             "netrc-file" => self.netrc_file = value.to_string(),
             "upload-to" => self.upload_to = value.to_string(),
             "bash-prompt" => self.bash_prompt = value.to_string(),
@@ -497,7 +513,12 @@ impl Settings {
             "secret-key-files" => list(&self.secret_key_files),
             "trusted-users" => list(&self.trusted_users),
             "allowed-users" => list(&self.allowed_users),
-            "experimental-features" => self.experimental_features.iter().cloned().collect::<Vec<_>>().join(" "),
+            "experimental-features" => self
+                .experimental_features
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" "),
             "require-sigs" => self.require_sigs.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories.to_string(),
             "env-keep-derivations" => self.env_keep_derivations.to_string(),
@@ -534,7 +555,13 @@ impl Settings {
             "allow-dirty" => self.fetch.allow_dirty.to_string(),
             "warn-dirty" => self.fetch.warn_dirty.to_string(),
             "use-registries" => self.fetch.use_registries.to_string(),
-            "access-tokens" => self.fetch.access_tokens.iter().map(|(h, t)| format!("{h}={t}")).collect::<Vec<_>>().join(" "),
+            "access-tokens" => self
+                .fetch
+                .access_tokens
+                .iter()
+                .map(|(h, t)| format!("{h}={t}"))
+                .collect::<Vec<_>>()
+                .join(" "),
             "sandbox" => b.sandbox.name().to_string(),
             "sandbox-paths" => list(&b.sandbox_paths),
             "sandbox-fallback" => b.sandbox_fallback.to_string(),
@@ -556,9 +583,22 @@ impl Settings {
     /// [`redact_url`] and the tokens of `access-tokens`.
     pub fn get_shown(&self, name: &str) -> Option<String> {
         match name {
-            "substituters" => Some(self.substituters.iter().map(|u| redact_url(u)).collect::<Vec<_>>().join(" ")),
+            "substituters" => Some(
+                self.substituters
+                    .iter()
+                    .map(|u| redact_url(u))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
             "upload-to" => Some(redact_url(&self.upload_to)),
-            "access-tokens" => Some(self.fetch.access_tokens.keys().map(|h| format!("{h}=<redacted>")).collect::<Vec<_>>().join(" ")),
+            "access-tokens" => Some(
+                self.fetch
+                    .access_tokens
+                    .keys()
+                    .map(|h| format!("{h}=<redacted>"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
             _ => self.get(name),
         }
     }
@@ -572,7 +612,10 @@ impl Settings {
     /// The names [`Settings::get`] knows, sorted.
     pub fn names() -> impl Iterator<Item = &'static str> {
         let s = Settings::default();
-        NIX_SETTINGS.iter().map(|(n, _)| *n).filter(move |n| s.get(n).is_some())
+        NIX_SETTINGS
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(move |n| s.get(n).is_some())
     }
 
     /// Applies the settings in `text`; `base` resolves relative includes.
@@ -584,7 +627,9 @@ impl Settings {
             }
             let mut toks = line.split_whitespace();
             if let Some(kw @ ("include" | "!include")) = toks.next() {
-                let f = toks.next().ok_or_else(|| format!("syntax error in configuration line '{raw}'"))?;
+                let f = toks
+                    .next()
+                    .ok_or_else(|| format!("syntax error in configuration line '{raw}'"))?;
                 let p = base.join(f);
                 match fs::read_to_string(&p) {
                     Ok(t) => self.apply_text(&t, p.parent().unwrap_or(base))?,
@@ -593,7 +638,9 @@ impl Settings {
                 }
                 continue;
             }
-            let (k, v) = line.split_once('=').ok_or_else(|| format!("illegal configuration line '{raw}'"))?;
+            let (k, v) = line
+                .split_once('=')
+                .ok_or_else(|| format!("illegal configuration line '{raw}'"))?;
             self.set(k.trim(), v.trim())?;
         }
         Ok(())
@@ -622,12 +669,21 @@ impl Settings {
     /// The settings from the configuration files and the environment, in
     /// the order the module documentation lists.
     pub fn load() -> Result<Settings> {
-        let texts: Vec<String> = ["CRANIX_CONFIG", "NIX_CONFIG"].iter().filter_map(|v| std::env::var(v).ok()).collect();
+        let texts: Vec<String> = ["CRANIX_CONFIG", "NIX_CONFIG"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .collect();
         let files = config_files();
         let s = Settings::load_from(&files, &texts)?;
-        if s.secret_key_files.iter().any(|k| crate::signer::is_pkcs11(k)) {
-            let nix_files: Vec<PathBuf> = files.into_iter().filter(|f| *f != config_file()).collect();
-            for place in pkcs11_in_nix_config(&nix_files, std::env::var("NIX_CONFIG").ok().as_deref()) {
+        if s.secret_key_files
+            .iter()
+            .any(|k| crate::signer::is_pkcs11(k))
+        {
+            let nix_files: Vec<PathBuf> =
+                files.into_iter().filter(|f| *f != config_file()).collect();
+            for place in
+                pkcs11_in_nix_config(&nix_files, std::env::var("NIX_CONFIG").ok().as_deref())
+            {
                 eprintln!(
                     "warning: {place} sets a PKCS#11 URI in secret-key-files, which Nix reads as a file name; \
                      move it to {} or CRANIX_CONFIG",
@@ -661,7 +717,11 @@ impl Settings {
 /// of `NIX_CONFIG`) that put a PKCS#11 URI into `secret-key-files`. Nix
 /// reads them too and would fail to open the URI as a key file.
 pub fn pkcs11_in_nix_config(files: &[PathBuf], nix_config: Option<&str>) -> Vec<String> {
-    let has = |s: &Settings| s.secret_key_files.iter().any(|k| crate::signer::is_pkcs11(k));
+    let has = |s: &Settings| {
+        s.secret_key_files
+            .iter()
+            .any(|k| crate::signer::is_pkcs11(k))
+    };
     let mut out = Vec::new();
     for f in files {
         let mut s = Settings::default();
@@ -695,7 +755,11 @@ pub fn config_files() -> Vec<PathBuf> {
     let mut files = vec![nix_conf_dir().join("nix.conf")];
     // Nix applies the user files in reverse, so the first one wins.
     let user: Vec<PathBuf> = match std::env::var("NIX_USER_CONF_FILES") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_else(|_| "/etc/xdg".into());
             std::iter::once(config_home())
@@ -733,18 +797,36 @@ mod tests {
     #[test]
     fn finds_pkcs11_uris_in_files_nix_reads() {
         let dir = scratch("pkcs11");
-        fs::write(dir.join("nix.conf"), "secret-key-files = /k pkcs11:token=t;object=k\n").unwrap();
+        fs::write(
+            dir.join("nix.conf"),
+            "secret-key-files = /k pkcs11:token=t;object=k\n",
+        )
+        .unwrap();
         fs::write(dir.join("plain.conf"), "secret-key-files = /k\n").unwrap();
-        let found = pkcs11_in_nix_config(&[dir.join("nix.conf"), dir.join("plain.conf"), dir.join("missing.conf")], None);
+        let found = pkcs11_in_nix_config(
+            &[
+                dir.join("nix.conf"),
+                dir.join("plain.conf"),
+                dir.join("missing.conf"),
+            ],
+            None,
+        );
         assert_eq!(found, [format!("'{}'", dir.join("nix.conf").display())]);
-        assert_eq!(pkcs11_in_nix_config(&[], Some("extra-secret-key-files = pkcs11:object=k")), ["NIX_CONFIG"]);
+        assert_eq!(
+            pkcs11_in_nix_config(&[], Some("extra-secret-key-files = pkcs11:object=k")),
+            ["NIX_CONFIG"]
+        );
         assert!(pkcs11_in_nix_config(&[], Some("secret-key-files = /k")).is_empty());
     }
 
     #[test]
     fn parses_nix_conf_syntax() {
         let dir = scratch("syntax");
-        fs::write(dir.join("more.conf"), "extra-trusted-public-keys = k:AAAA\n").unwrap();
+        fs::write(
+            dir.join("more.conf"),
+            "extra-trusted-public-keys = k:AAAA\n",
+        )
+        .unwrap();
         let mut s = Settings::default();
         s.apply_text(
             "# comment\nsubstituters = file:///a  https://b # trailing\nrequire-sigs = false\n\
@@ -755,9 +837,22 @@ mod tests {
         assert_eq!(s.substituters, ["file:///a", "https://b", "file:///c"]);
         assert_eq!(s.trusted_public_keys, [DEFAULT_CACHE_KEY, "k:AAAA"]);
         assert!(!s.require_sigs);
-        s.apply_text("narinfo-cache-negative-ttl = 0\ndownload-attempts = 2\nnetrc-file = /n\n", &dir).unwrap();
-        assert_eq!((s.narinfo_cache_negative_ttl, s.download_attempts, s.netrc_file.as_str()), (0, 2, "/n"));
-        assert!(s.apply_text("narinfo-cache-positive-ttl = soon", &dir).is_err());
+        s.apply_text(
+            "narinfo-cache-negative-ttl = 0\ndownload-attempts = 2\nnetrc-file = /n\n",
+            &dir,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                s.narinfo_cache_negative_ttl,
+                s.download_attempts,
+                s.netrc_file.as_str()
+            ),
+            (0, 2, "/n")
+        );
+        assert!(s
+            .apply_text("narinfo-cache-positive-ttl = soon", &dir)
+            .is_err());
         assert!(s.apply_text("require-sigs = maybe", &dir).is_err());
         assert!(s.apply_text("include missing.conf", &dir).is_err());
         assert!(s.apply_text("no equals sign", &dir).is_err());
@@ -783,7 +878,10 @@ mod tests {
         assert_eq!(s.fetch.tarball_ttl, 9);
         assert_eq!(s.trusted_users, ["alice", "@wheel"]);
         assert_eq!(s.builders, "@/m");
-        assert_eq!(s.get("experimental-features").unwrap(), "ca-derivations nix-command");
+        assert_eq!(
+            s.get("experimental-features").unwrap(),
+            "ca-derivations nix-command"
+        );
         assert_eq!(Settings::kind("sandbox"), Some(Kind::Bool));
         assert_eq!(Settings::kind("substituters"), Some(Kind::List));
         assert_eq!(Settings::kind("no-such-setting"), None);
@@ -799,19 +897,50 @@ mod tests {
             Path::new("/"),
         )
         .unwrap();
-        assert_eq!(s.substituters, ["https://a.example/?priority=10", "https://cache.nixos.org/", "https://b.example"]);
+        assert_eq!(
+            s.substituters,
+            [
+                "https://a.example/?priority=10",
+                "https://cache.nixos.org/",
+                "https://b.example"
+            ]
+        );
     }
 
     #[test]
     fn later_sources_win() {
         let dir = scratch("order");
-        fs::write(dir.join("system.conf"), "timeout = 1\nmax-silent-time = 1\ntarball-ttl = 1\nsubstituters = file:///sys\n").unwrap();
-        fs::write(dir.join("user.conf"), "max-silent-time = 2\ntarball-ttl = 2\nextra-substituters = file:///user\n").unwrap();
+        fs::write(
+            dir.join("system.conf"),
+            "timeout = 1\nmax-silent-time = 1\ntarball-ttl = 1\nsubstituters = file:///sys\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("user.conf"),
+            "max-silent-time = 2\ntarball-ttl = 2\nextra-substituters = file:///user\n",
+        )
+        .unwrap();
         fs::write(dir.join("cranix.conf"), "tarball-ttl = 3\ncores = 3\n").unwrap();
-        let files = [dir.join("system.conf"), dir.join("user.conf"), dir.join("missing.conf"), dir.join("cranix.conf")];
-        let texts = ["cores = 4\nkeep-failed = true".to_string(), "keep-failed = false".to_string()];
+        let files = [
+            dir.join("system.conf"),
+            dir.join("user.conf"),
+            dir.join("missing.conf"),
+            dir.join("cranix.conf"),
+        ];
+        let texts = [
+            "cores = 4\nkeep-failed = true".to_string(),
+            "keep-failed = false".to_string(),
+        ];
         let s = Settings::load_from(&files, &texts).unwrap();
-        assert_eq!((s.build.timeout, s.build.max_silent_time, s.fetch.tarball_ttl, s.build.cores), (1, 2, 3, 4));
+        assert_eq!(
+            (
+                s.build.timeout,
+                s.build.max_silent_time,
+                s.fetch.tarball_ttl,
+                s.build.cores
+            ),
+            (1, 2, 3, 4)
+        );
         assert!(!s.build.keep_failed);
         assert_eq!(s.substituters, ["file:///sys", "file:///user"]);
         fs::remove_dir_all(&dir).unwrap();

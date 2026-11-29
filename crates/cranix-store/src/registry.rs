@@ -49,7 +49,9 @@ impl Layout {
             (Some("group"), None) => Err("layout 'group' needs a 'group' parameter".into()),
             (None | Some("hash"), None) => Ok(Layout::Hash),
             (Some("name"), None) => Ok(Layout::Name),
-            (Some(l), _) => Err(format!("unknown registry layout '{l}'; use 'hash', 'name' or 'group'")),
+            (Some(l), _) => Err(format!(
+                "unknown registry layout '{l}'; use 'hash', 'name' or 'group'"
+            )),
         }
     }
 
@@ -68,13 +70,25 @@ impl Layout {
 /// `[a-z0-9._-]` replaced by `_`.
 fn name_package(name: &str) -> String {
     let b = name.as_bytes();
-    let end = (0..b.len()).find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit)).unwrap_or(b.len());
+    let end = (0..b.len())
+        .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
+        .unwrap_or(b.len());
     let p: String = name[..end]
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     let p = p.trim_start_matches(['.', '-', '_']);
-    if p.is_empty() { "nix-unnamed".into() } else { p.to_string() }
+    if p.is_empty() {
+        "nix-unnamed".into()
+    } else {
+        p.to_string()
+    }
 }
 
 /// Checks a package name given by the user: lower-case letters, digits,
@@ -82,8 +96,13 @@ fn name_package(name: &str) -> String {
 fn package_name(g: &str) -> Result<String> {
     let ok = g.len() <= 100
         && g.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && g.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
-    if ok { Ok(g.to_string()) } else { Err(format!("invalid registry package name '{g}'")) }
+        && g.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(g.to_string())
+    } else {
+        Err(format!("invalid registry package name '{g}'"))
+    }
 }
 
 /// Checks a cache-relative file name: segments of `[A-Za-z0-9._+:!=-]`,
@@ -91,9 +110,17 @@ fn package_name(g: &str) -> Result<String> {
 pub fn validate_rel(rel: &str) -> Result<()> {
     let ok = !rel.is_empty()
         && rel.split('/').all(|s| {
-            !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || "._+:!=-".contains(c))
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._+:!=-".contains(c))
         });
-    if ok { Ok(()) } else { Err(format!("invalid binary cache file name '{rel}'")) }
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("invalid binary cache file name '{rel}'"))
+    }
 }
 
 /// Where a file lives in a registry: its package and its file name.
@@ -105,7 +132,9 @@ pub struct Place {
 
 fn nix32_prefix(s: &str) -> Option<&str> {
     let head = s.get(..2)?;
-    head.bytes().all(|c| cranix_core::base32::ALPHABET.contains(&c)).then_some(head)
+    head.bytes()
+        .all(|c| cranix_core::base32::ALPHABET.contains(&c))
+        .then_some(head)
 }
 
 /// The place of `rel`. File names outside `[A-Za-z0-9._-]` are encoded by
@@ -113,17 +142,29 @@ fn nix32_prefix(s: &str) -> Option<&str> {
 pub fn place(rel: &str, escape: fn(&str) -> String) -> Result<Place> {
     validate_rel(rel)?;
     let segs: Vec<&str> = rel.split('/').collect();
-    let meta = || Place { package: "nix-meta".into(), file: escape(rel) };
+    let meta = || Place {
+        package: "nix-meta".into(),
+        file: escape(rel),
+    };
     Ok(match segs.as_slice() {
         [f] if f.ends_with(".narinfo") => match nix32_prefix(f) {
-            Some(p) => Place { package: format!("nix-{p}"), file: f.to_string() },
+            Some(p) => Place {
+                package: format!("nix-{p}"),
+                file: f.to_string(),
+            },
             None => meta(),
         },
         ["nar", f] => match nix32_prefix(f) {
-            Some(p) => Place { package: format!("nix-{p}"), file: escape(f) },
+            Some(p) => Place {
+                package: format!("nix-{p}"),
+                file: escape(f),
+            },
             None => meta(),
         },
-        ["nar", g, f] => Place { package: package_name(g)?, file: escape(f) },
+        ["nar", g, f] => Place {
+            package: package_name(g)?,
+            file: escape(f),
+        },
         _ => meta(),
     })
 }
@@ -166,7 +207,12 @@ pub struct Tokens {
 
 impl std::fmt::Debug for Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Tokens {{ read: {}, write: {} }}", self.read.is_some(), self.write.is_some())
+        write!(
+            f,
+            "Tokens {{ read: {}, write: {} }}",
+            self.read.is_some(),
+            self.write.is_some()
+        )
     }
 }
 
@@ -179,9 +225,18 @@ impl Tokens {
     /// From the `token-file`, `read-token-file` and `write-token-file`
     /// parameters.
     pub fn from_params(params: &BTreeMap<String, String>) -> Result<Tokens> {
-        let file = |k: &str| params.get(k).filter(|v| !v.is_empty()).map(|p| read_token_file(p)).transpose();
+        let file = |k: &str| {
+            params
+                .get(k)
+                .filter(|v| !v.is_empty())
+                .map(|p| read_token_file(p))
+                .transpose()
+        };
         let both = file("token-file")?;
-        Ok(Tokens { read: file("read-token-file")?.or(both.clone()), write: file("write-token-file")?.or(both) })
+        Ok(Tokens {
+            read: file("read-token-file")?.or(both.clone()),
+            write: file("write-token-file")?.or(both),
+        })
     }
 
     /// Uses `token` for whatever has no token yet.
@@ -193,7 +248,11 @@ impl Tokens {
     }
 
     fn get(&self, write: bool) -> Option<&str> {
-        let (a, b) = if write { (&self.write, &self.read) } else { (&self.read, &self.write) };
+        let (a, b) = if write {
+            (&self.write, &self.read)
+        } else {
+            (&self.read, &self.write)
+        };
         a.as_deref().or(b.as_deref())
     }
 }
@@ -217,30 +276,64 @@ pub trait Registry: Send + Sync {
 /// Opens `gitlab://…` or `github://…`; `None` for other URLs.
 pub fn open(url: &str, params: &BTreeMap<String, String>) -> Result<Option<Box<dyn Registry>>> {
     let tokens = Tokens::from_params(params)?;
-    let version = params.get("version").cloned().unwrap_or_else(|| "v1".into());
-    if !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) || version.is_empty() {
+    let version = params
+        .get("version")
+        .cloned()
+        .unwrap_or_else(|| "v1".into());
+    if !version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        || version.is_empty()
+    {
         return Err(format!("invalid registry package version '{version}'"));
     }
     if let Some(rest) = url.strip_prefix("gitlab://") {
-        let (host, project) = rest.split_once('/').filter(|(h, p)| !h.is_empty() && !p.is_empty()).ok_or_else(|| {
-            format!("binary cache URL '{}' must have the form gitlab://HOST/GROUP/PROJECT", redact_url(url))
-        })?;
+        let (host, project) = rest
+            .split_once('/')
+            .filter(|(h, p)| !h.is_empty() && !p.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "binary cache URL '{}' must have the form gitlab://HOST/GROUP/PROJECT",
+                    redact_url(url)
+                )
+            })?;
         let scheme = params.get("scheme").map_or("https", String::as_str);
-        let api = format!("{scheme}://{host}/api/v4/projects/{}/packages/generic", project.replace('/', "%2F"));
+        let api = format!(
+            "{scheme}://{host}/api/v4/projects/{}/packages/generic",
+            project.replace('/', "%2F")
+        );
         let token_type = params.get("token-type").cloned();
-        return Ok(Some(Box::new(GitLab { host: host.to_string(), api, version, tokens, token_type })));
+        return Ok(Some(Box::new(GitLab {
+            host: host.to_string(),
+            api,
+            version,
+            tokens,
+            token_type,
+        })));
     }
     if let Some(rest) = url.strip_prefix("github://") {
         let mut it = rest.split('/');
         let (Some(owner), Some(repo), None) = (it.next(), it.next(), it.next()) else {
-            return Err(format!("binary cache URL '{}' must have the form github://OWNER/REPO", redact_url(url)));
+            return Err(format!(
+                "binary cache URL '{}' must have the form github://OWNER/REPO",
+                redact_url(url)
+            ));
         };
         if owner.is_empty() || repo.is_empty() {
-            return Err(format!("binary cache URL '{}' must have the form github://OWNER/REPO", redact_url(url)));
+            return Err(format!(
+                "binary cache URL '{}' must have the form github://OWNER/REPO",
+                redact_url(url)
+            ));
         }
-        let base = params.get("registry").cloned().unwrap_or_else(|| "https://ghcr.io".into());
+        let base = params
+            .get("registry")
+            .cloned()
+            .unwrap_or_else(|| "https://ghcr.io".into());
         let base = base.trim_end_matches('/').to_string();
-        let service = base.split_once("://").map_or(base.as_str(), |(_, h)| h).to_string();
+        let service = base
+            .split_once("://")
+            .map_or(base.as_str(), |(_, h)| h)
+            .to_string();
         return Ok(Some(Box::new(Oci {
             base,
             service,
@@ -268,13 +361,18 @@ struct GitLab {
 impl GitLab {
     fn url(&self, rel: &str) -> Result<String> {
         let p = place(rel, escape_plus)?;
-        Ok(format!("{}/{}/{}/{}", self.api, p.package, self.version, p.file))
+        Ok(format!(
+            "{}/{}/{}/{}",
+            self.api, p.package, self.version, p.file
+        ))
     }
 
     fn client(&self, http: &HttpClient, write: bool) -> HttpClient {
         match self.tokens.get(write) {
             None => http.clone(),
-            Some(t) if self.token_type.as_deref() == Some("job") => http.clone().header("JOB-TOKEN", t),
+            Some(t) if self.token_type.as_deref() == Some("job") => {
+                http.clone().header("JOB-TOKEN", t)
+            }
             Some(t) if t.starts_with("gldt-") => http.clone().header("Deploy-Token", t),
             Some(t) => http.clone().header("PRIVATE-TOKEN", t),
         }
@@ -283,7 +381,10 @@ impl GitLab {
 
 fn denied(what: &str, url: &str, status: u16, write: bool) -> String {
     let token = if write { "write" } else { "read" };
-    format!("{what} '{}': HTTP status {status}; check the {token} token of this cache", redact_url(url))
+    format!(
+        "{what} '{}': HTTP status {status}; check the {token} token of this cache",
+        redact_url(url)
+    )
 }
 
 impl Registry for GitLab {
@@ -302,7 +403,10 @@ impl Registry for GitLab {
             200 => Ok(Some(resp.body)),
             404 => Ok(None),
             s @ (401 | 403) => Err(denied("downloading", &url, s, false)),
-            s => Err(format!("downloading '{}': HTTP status {s}", redact_url(&url))),
+            s => Err(format!(
+                "downloading '{}': HTTP status {s}",
+                redact_url(&url)
+            )),
         }
     }
 
@@ -326,14 +430,18 @@ impl Registry for GitLab {
         match resp.status {
             200..=299 => Ok(()),
             s @ (401 | 403) => Err(denied("uploading to", &url, s, true)),
-            s => Err(format!("uploading to '{}': HTTP status {s}", redact_url(&url))),
+            s => Err(format!(
+                "uploading to '{}': HTTP status {s}",
+                redact_url(&url)
+            )),
         }
     }
 }
 
 const MANIFEST_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 const EMPTY_TYPE: &str = "application/vnd.oci.empty.v1+json";
-const EMPTY_DIGEST: &str = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+const EMPTY_DIGEST: &str =
+    "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 
 /// An OCI registry (the GitHub container registry by default). Each file
 /// is a manifest, tagged `<version>.<file>` in the repository
@@ -398,7 +506,9 @@ impl Oci {
         let mut layers = Vec::new();
         for k in &self.signers {
             for sig in k.sign_data("cosign", &[&payload])? {
-                let (_, b64) = sig.split_once(':').ok_or("a signer returned a malformed signature")?;
+                let (_, b64) = sig
+                    .split_once(':')
+                    .ok_or("a signer returned a malformed signature")?;
                 layers.push(serde_json::json!({
                     "mediaType": COSIGN_SIGNATURE_TYPE,
                     "digest": payload_digest,
@@ -413,7 +523,10 @@ impl Oci {
         })
         .to_string();
         let config_digest = format!("sha256:{}", Hash::sha256(config.as_bytes()).to_base16());
-        for (data, d) in [(payload.as_slice(), &payload_digest), (config.as_bytes(), &config_digest)] {
+        for (data, d) in [
+            (payload.as_slice(), &payload_digest),
+            (config.as_bytes(), &config_digest),
+        ] {
             let f = tmp_file(data)?;
             let r = self.put_blob(client, repo, &f, d);
             let _ = fs::remove_file(&f);
@@ -440,7 +553,11 @@ impl Oci {
         let p = place(rel, escape_underscore)?;
         let mut tag = format!("{}.{}", self.version, p.file);
         if tag.len() > 128 {
-            tag = format!("{}.h{}", self.version, Hash::sha256(p.file.as_bytes()).to_base16());
+            tag = format!(
+                "{}.h{}",
+                self.version,
+                Hash::sha256(p.file.as_bytes()).to_base16()
+            );
         }
         Ok((format!("{}/{}", self.prefix, p.package), tag))
     }
@@ -453,19 +570,29 @@ impl Oci {
         if let Some(t) = self.bearer.lock().unwrap().get(&key) {
             return Ok(t.clone());
         }
-        let url = format!("{}/token?service={}&scope=repository:{repo}:{actions}", self.base, self.service);
+        let url = format!(
+            "{}/token?service={}&scope=repository:{repo}:{actions}",
+            self.base, self.service
+        );
         let client = match self.tokens.get(write) {
-            Some(t) => http.clone().header("Authorization", &format!("Basic {}", base64_encode(format!("cranix:{t}").as_bytes()))),
+            Some(t) => http.clone().header(
+                "Authorization",
+                &format!("Basic {}", base64_encode(format!("cranix:{t}").as_bytes())),
+            ),
             None => http.clone(),
         };
         let resp = client.get(&url)?;
         let token = match resp.status {
-            200 => {
-                token_answer(&resp.body).map_err(|e| format!("parsing the answer of '{}': {e}", redact_url(&url)))?
-            }
+            200 => token_answer(&resp.body)
+                .map_err(|e| format!("parsing the answer of '{}': {e}", redact_url(&url)))?,
             404 => None,
             s @ (401 | 403) => return Err(denied("authenticating at", &url, s, write)),
-            s => return Err(format!("authenticating at '{}': HTTP status {s}", redact_url(&url))),
+            s => {
+                return Err(format!(
+                    "authenticating at '{}': HTTP status {s}",
+                    redact_url(&url)
+                ))
+            }
         };
         self.bearer.lock().unwrap().insert(key, token.clone());
         Ok(token)
@@ -484,8 +611,11 @@ impl Oci {
         let resp = client.send("GET", &url, &[("Accept", MANIFEST_TYPE)], None)?;
         match resp.status {
             200 => {
-                let d = manifest_layer(&resp.body).map_err(|e| format!("parsing manifest '{}': {e}", redact_url(&url)))?;
-                Ok(Some(d.ok_or_else(|| format!("manifest '{}' has no layer", redact_url(&url)))?))
+                let d = manifest_layer(&resp.body)
+                    .map_err(|e| format!("parsing manifest '{}': {e}", redact_url(&url)))?;
+                Ok(Some(d.ok_or_else(|| {
+                    format!("manifest '{}' has no layer", redact_url(&url))
+                })?))
             }
             404 => Ok(None),
             s => Err(oci_error("downloading", &url, &resp, s)),
@@ -503,11 +633,22 @@ impl Oci {
         if resp.status != 202 {
             return Err(oci_error("uploading to", &start, &resp, resp.status));
         }
-        let loc = resp.header("location").ok_or_else(|| format!("uploading to '{}': no upload location", redact_url(&start)))?;
-        let loc = if loc.starts_with('/') { format!("{}{loc}", self.base) } else { loc.to_string() };
+        let loc = resp
+            .header("location")
+            .ok_or_else(|| format!("uploading to '{}': no upload location", redact_url(&start)))?;
+        let loc = if loc.starts_with('/') {
+            format!("{}{loc}", self.base)
+        } else {
+            loc.to_string()
+        };
         let sep = if loc.contains('?') { '&' } else { '?' };
         let put = format!("{loc}{sep}digest={digest}");
-        let resp = client.send("PUT", &put, &[("Content-Type", "application/octet-stream")], Some(src))?;
+        let resp = client.send(
+            "PUT",
+            &put,
+            &[("Content-Type", "application/octet-stream")],
+            Some(src),
+        )?;
         match resp.status {
             201 | 204 => Ok(()),
             s => Err(oci_error("uploading to", &blob, &resp, s)),
@@ -518,7 +659,10 @@ impl Oci {
 /// The bearer token in the answer of a registry's token endpoint.
 pub fn token_answer(body: &[u8]) -> std::result::Result<Option<String>, String> {
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    Ok(v.get("token").or_else(|| v.get("access_token")).and_then(|t| t.as_str()).map(str::to_string))
+    Ok(v.get("token")
+        .or_else(|| v.get("access_token"))
+        .and_then(|t| t.as_str())
+        .map(str::to_string))
 }
 
 /// The digest of the first layer of an OCI image manifest, if it has one.
@@ -540,7 +684,10 @@ fn oci_error(what: &str, url: &str, resp: &Response, status: u16) -> String {
         _ => "",
     };
     match msg {
-        Some(m) => format!("{what} '{}': HTTP status {status}: {m}{hint}", redact_url(url)),
+        Some(m) => format!(
+            "{what} '{}': HTTP status {status}: {m}{hint}",
+            redact_url(url)
+        ),
         None => format!("{what} '{}': HTTP status {status}{hint}", redact_url(url)),
     }
 }
@@ -555,7 +702,11 @@ fn tmp_file(data: &[u8]) -> Result<PathBuf> {
 
 impl Registry for Oci {
     fn token_host(&self) -> &str {
-        if self.service == "ghcr.io" { "github.com" } else { &self.service }
+        if self.service == "ghcr.io" {
+            "github.com"
+        } else {
+            &self.service
+        }
     }
 
     fn set_tokens(&mut self, tokens: Tokens) {
@@ -566,7 +717,9 @@ impl Registry for Oci {
     fn get(&self, http: &HttpClient, rel: &str) -> Result<Option<Vec<u8>>> {
         let (repo, tag) = self.repo_tag(rel)?;
         let client = self.client(http, &repo, false)?;
-        let Some(digest) = self.layer(&client, &repo, &tag)? else { return Ok(None) };
+        let Some(digest) = self.layer(&client, &repo, &tag)? else {
+            return Ok(None);
+        };
         let url = format!("{}/v2/{repo}/blobs/{digest}", self.base);
         let resp = client.get(&url)?;
         if resp.status != 200 {
@@ -574,7 +727,10 @@ impl Registry for Oci {
         }
         let got = format!("sha256:{}", Hash::sha256(&resp.body).to_base16());
         if got != digest {
-            return Err(format!("downloading '{}': digest mismatch, got {got}", redact_url(&url)));
+            return Err(format!(
+                "downloading '{}': digest mismatch, got {got}",
+                redact_url(&url)
+            ));
         }
         Ok(Some(resp.body))
     }
@@ -582,8 +738,13 @@ impl Registry for Oci {
     fn open(&self, http: &HttpClient, rel: &str) -> Result<Box<dyn Read + Send>> {
         let (repo, tag) = self.repo_tag(rel)?;
         let client = self.client(http, &repo, false)?;
-        let digest = self.layer(&client, &repo, &tag)?.ok_or_else(|| format!("file '{rel}' is missing from the registry"))?;
-        Ok(Box::new(client.open(&format!("{}/v2/{repo}/blobs/{digest}", self.base))?))
+        let digest = self
+            .layer(&client, &repo, &tag)?
+            .ok_or_else(|| format!("file '{rel}' is missing from the registry"))?;
+        Ok(Box::new(client.open(&format!(
+            "{}/v2/{repo}/blobs/{digest}",
+            self.base
+        ))?))
     }
 
     fn exists(&self, http: &HttpClient, rel: &str) -> Result<bool> {
@@ -629,7 +790,10 @@ impl Registry for Oci {
             s => return Err(oci_error("uploading to", &url, &resp, s)),
         }
         if !self.signers.is_empty() {
-            let digest = format!("sha256:{}", Hash::sha256(manifest.to_string().as_bytes()).to_base16());
+            let digest = format!(
+                "sha256:{}",
+                Hash::sha256(manifest.to_string().as_bytes()).to_base16()
+            );
             self.push_cosign(&client, &repo, &digest)?;
         }
         Ok(())
@@ -647,24 +811,76 @@ mod tests {
     #[test]
     fn places() {
         let h = "0123456789abcdfghijklmnpqrsvwxyz";
-        assert_eq!(place(&format!("{h}.narinfo"), escape_plus).unwrap(), Place { package: "nix-01".into(), file: format!("{h}.narinfo") });
-        assert_eq!(place("nar/ab12.nar.xz", escape_plus).unwrap().package, "nix-ab");
-        assert_eq!(place("nar/hello/ab12.nar.xz", escape_plus).unwrap(), Place { package: "hello".into(), file: "ab12.nar.xz".into() });
+        assert_eq!(
+            place(&format!("{h}.narinfo"), escape_plus).unwrap(),
+            Place {
+                package: "nix-01".into(),
+                file: format!("{h}.narinfo")
+            }
+        );
+        assert_eq!(
+            place("nar/ab12.nar.xz", escape_plus).unwrap().package,
+            "nix-ab"
+        );
+        assert_eq!(
+            place("nar/hello/ab12.nar.xz", escape_plus).unwrap(),
+            Place {
+                package: "hello".into(),
+                file: "ab12.nar.xz".into()
+            }
+        );
         let r = place("realisations/sha256:00!out.doi", escape_plus).unwrap();
-        assert_eq!(r, Place { package: "nix-meta".into(), file: "realisations+2Fsha256+3A00+21out.doi".into() });
+        assert_eq!(
+            r,
+            Place {
+                package: "nix-meta".into(),
+                file: "realisations+2Fsha256+3A00+21out.doi".into()
+            }
+        );
         assert_eq!(place("log/x", escape_underscore).unwrap().file, "log_2Fx");
-        for bad in ["", "/x", "a//b", "../x", "nar/../x", "a/./b", "a b", "a%2Fb", "nar/Upper/x", "x?y"] {
+        for bad in [
+            "",
+            "/x",
+            "a//b",
+            "../x",
+            "nar/../x",
+            "a/./b",
+            "a b",
+            "a%2Fb",
+            "nar/Upper/x",
+            "x?y",
+        ] {
             assert!(place(bad, escape_plus).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn layouts() {
-        let p = StorePath::from_base_name("0123456789abcdfghijklmnpqrsvwxyz-Hello+World-2.12.1").unwrap();
-        let params = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        assert_eq!(Layout::from_params(&params(&[])).unwrap().nar_rel(&p, "f.nar"), "nar/f.nar");
-        assert_eq!(Layout::from_params(&params(&[("layout", "name")])).unwrap().nar_rel(&p, "f.nar"), "nar/hello_world/f.nar");
-        assert_eq!(Layout::from_params(&params(&[("group", "rel-1.0")])).unwrap().nar_rel(&p, "f.nar"), "nar/rel-1.0/f.nar");
+        let p = StorePath::from_base_name("0123456789abcdfghijklmnpqrsvwxyz-Hello+World-2.12.1")
+            .unwrap();
+        let params = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            Layout::from_params(&params(&[]))
+                .unwrap()
+                .nar_rel(&p, "f.nar"),
+            "nar/f.nar"
+        );
+        assert_eq!(
+            Layout::from_params(&params(&[("layout", "name")]))
+                .unwrap()
+                .nar_rel(&p, "f.nar"),
+            "nar/hello_world/f.nar"
+        );
+        assert_eq!(
+            Layout::from_params(&params(&[("group", "rel-1.0")]))
+                .unwrap()
+                .nar_rel(&p, "f.nar"),
+            "nar/rel-1.0/f.nar"
+        );
         assert!(Layout::from_params(&params(&[("layout", "group")])).is_err());
         assert!(Layout::from_params(&params(&[("group", "../x")])).is_err());
         assert!(Layout::from_params(&params(&[("layout", "other")])).is_err());
@@ -679,13 +895,18 @@ mod tests {
         assert!(open("https://x", &none).unwrap().is_none());
         let g = open("github://Owner/Repo", &none).unwrap().unwrap();
         assert_eq!(g.token_host(), "github.com");
-        let l = open("gitlab://gitlab.example.com/group/sub/project", &none).unwrap().unwrap();
+        let l = open("gitlab://gitlab.example.com/group/sub/project", &none)
+            .unwrap()
+            .unwrap();
         assert_eq!(l.token_host(), "gitlab.example.com");
     }
 
     #[test]
     fn tokens_fall_back() {
-        let mut t = Tokens { read: Some("r".into()), write: None };
+        let mut t = Tokens {
+            read: Some("r".into()),
+            write: None,
+        };
         assert_eq!((t.get(false), t.get(true)), (Some("r"), Some("r")));
         t.or(Some(&"w".to_string()));
         assert_eq!((t.get(false), t.get(true)), (Some("r"), Some("w")));

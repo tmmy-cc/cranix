@@ -28,10 +28,16 @@ struct Env {
 
 impl Env {
     fn new(name: &str) -> Env {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("cranix-provenance-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("cranix-provenance-{name}-{}", std::process::id()));
         remove(&root);
         fs::create_dir_all(&root).unwrap();
-        let o = Command::new(CRANIX).args(["key", "generate-secret", "--key-name", "test-1"]).output().unwrap();
+        let o = Command::new(CRANIX)
+            .args(["key", "generate-secret", "--key-name", "test-1"])
+            .output()
+            .unwrap();
         assert!(o.status.success());
         fs::write(root.join("key.sec"), &o.stdout).unwrap();
         Env { root }
@@ -57,7 +63,11 @@ impl Env {
 
     fn run(&self, args: &[&str]) -> String {
         let o = self.cmd(args);
-        assert!(o.status.success(), "cranix {args:?} failed:\n{}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "cranix {args:?} failed:\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8(o.stdout).unwrap()
     }
 
@@ -83,7 +93,10 @@ impl Drop for Env {
 }
 
 fn remove(p: &std::path::Path) {
-    let _ = Command::new("/bin/chmod").args(["-R", "u+w"]).arg(p).status();
+    let _ = Command::new("/bin/chmod")
+        .args(["-R", "u+w"])
+        .arg(p)
+        .status();
     let _ = fs::remove_dir_all(p);
 }
 
@@ -91,18 +104,37 @@ fn remove(p: &std::path::Path) {
 fn statements_describe_each_output() {
     let env = Env::new("stmt");
     let text = env.run(&["provenance", "--expr", EXPR]);
-    assert_eq!(env.run(&["provenance", "--expr", EXPR]), text, "statements differ between runs");
-    let sts: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(
+        env.run(&["provenance", "--expr", EXPR]),
+        text,
+        "statements differ between runs"
+    );
+    let sts: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     assert_eq!(sts.len(), 2);
     for (st, out) in sts.iter().zip(["doc", "out"]) {
         assert_eq!(st["_type"], "https://in-toto.io/Statement/v1");
         assert_eq!(st["predicateType"], "https://slsa.dev/provenance/v1");
         let name = st["subject"][0]["name"].as_str().unwrap();
-        assert!(name.ends_with(&format!("-demo-1.0{}", if out == "out" { "" } else { "-doc" })), "{name}");
-        assert_eq!(st["subject"][0]["digest"]["sha256"].as_str().unwrap().len(), 64);
+        assert!(
+            name.ends_with(&format!(
+                "-demo-1.0{}",
+                if out == "out" { "" } else { "-doc" }
+            )),
+            "{name}"
+        );
+        assert_eq!(
+            st["subject"][0]["digest"]["sha256"].as_str().unwrap().len(),
+            64
+        );
         let def = &st["predicate"]["buildDefinition"];
         assert_eq!(def["externalParameters"]["output"], out);
-        assert!(def["externalParameters"]["derivation"].as_str().unwrap().ends_with("-demo-1.0.drv"));
+        assert!(def["externalParameters"]["derivation"]
+            .as_str()
+            .unwrap()
+            .ends_with("-demo-1.0.drv"));
         let roles: Vec<&str> = def["resolvedDependencies"]
             .as_array()
             .unwrap()
@@ -119,7 +151,10 @@ fn statements_describe_each_output() {
         for k in ["sandbox", "timeout", "maxSilentTime", "system"] {
             assert!(params.get(k).is_some(), "missing {k}");
         }
-        assert_eq!(st["predicate"]["runDetails"]["builder"]["id"], "https://github.com/tmmy-cc/cranix");
+        assert_eq!(
+            st["predicate"]["runDetails"]["builder"]["id"],
+            "https://github.com/tmmy-cc/cranix"
+        );
     }
 }
 
@@ -132,7 +167,10 @@ fn signatures_verify_and_tampering_fails() {
     let pk = env.public_key();
     let ok = env.run(&["provenance", "verify", &signed, "--public-key", &pk]);
     assert_eq!(ok.lines().count(), 2);
-    assert!(ok.lines().all(|l| l.ends_with(": signed by test-1")), "{ok}");
+    assert!(
+        ok.lines().all(|l| l.ends_with(": signed by test-1")),
+        "{ok}"
+    );
 
     // Without the key, nothing verifies.
     let o = env.cmd(&["provenance", "verify", &signed]);
@@ -153,7 +191,20 @@ fn signatures_verify_and_tampering_fails() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("no valid signature by a trusted key"));
 
     // The cache holds each statement beside the narinfo.
-    let subject = ok.lines().next().unwrap().strip_suffix(": signed by test-1").unwrap();
-    let from = env.run(&["provenance", "verify", "--from", &cache, subject, "--public-key", &pk]);
+    let subject = ok
+        .lines()
+        .next()
+        .unwrap()
+        .strip_suffix(": signed by test-1")
+        .unwrap();
+    let from = env.run(&[
+        "provenance",
+        "verify",
+        "--from",
+        &cache,
+        subject,
+        "--public-key",
+        &pk,
+    ]);
     assert_eq!(from.trim(), format!("{subject}: signed by test-1"));
 }

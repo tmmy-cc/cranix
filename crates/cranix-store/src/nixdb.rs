@@ -113,19 +113,39 @@ impl NixDb {
             .open(&lock_path)
             .or_else(|_| fs::File::open(&lock_path))
             .map_err(|e| format!("opening '{}': {e}", lock_path.display()))?;
-        flock(&big_lock, libc::LOCK_SH).map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
-        let conn = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-            .or_else(|_| Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX))
-            .map_err(db_err(format!("opening '{}'", db_file.display())))?;
+        flock(&big_lock, libc::LOCK_SH)
+            .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+        let conn = Connection::open_with_flags(
+            &db_file,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .or_else(|_| {
+            Connection::open_with_flags(
+                &db_file,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+        })
+        .map_err(db_err(format!("opening '{}'", db_file.display())))?;
         // Nix waits for other writers as long as it takes; so does cranix,
         // up to an hour.
-        conn.busy_timeout(Duration::from_secs(3600)).map_err(db_err("configuring the Nix database"))?;
+        conn.busy_timeout(Duration::from_secs(3600))
+            .map_err(db_err("configuring the Nix database"))?;
         conn.execute_batch("pragma foreign_keys = 1; pragma synchronous = normal;")
             .map_err(db_err("configuring the Nix database"))?;
-        if !conn.is_readonly(rusqlite::DatabaseName::Main).unwrap_or(true) {
-            conn.query_row("pragma journal_mode = wal", [], |_| Ok(())).map_err(db_err("configuring the Nix database"))?;
+        if !conn
+            .is_readonly(rusqlite::DatabaseName::Main)
+            .unwrap_or(true)
+        {
+            conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
+                .map_err(db_err("configuring the Nix database"))?;
         }
-        Ok(Some(NixDb { state: state.to_path_buf(), dir: dir.clone(), conn: Mutex::new(conn), _big_lock: big_lock, temp_roots: Mutex::new(None) }))
+        Ok(Some(NixDb {
+            state: state.to_path_buf(),
+            dir: dir.clone(),
+            conn: Mutex::new(conn),
+            _big_lock: big_lock,
+            temp_roots: Mutex::new(None),
+        }))
     }
 
     pub fn state(&self) -> &Path {
@@ -142,10 +162,14 @@ impl NixDb {
 
     pub fn is_valid(&self, p: &StorePath) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row("select 1 from ValidPaths where path = ?", [self.dir.print(p)], |_| Ok(()))
-            .optional()
-            .map(|r| r.is_some())
-            .map_err(db_err("querying the Nix database"))
+        conn.query_row(
+            "select 1 from ValidPaths where path = ?",
+            [self.dir.print(p)],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|r| r.is_some())
+        .map_err(db_err("querying the Nix database"))
     }
 
     pub fn query(&self, p: &StorePath) -> Result<Option<Row>> {
@@ -170,12 +194,19 @@ impl NixDb {
             )
             .optional()
             .map_err(db_err(err()))?;
-        let Some((id, hash, time, deriver, size, ultimate, sigs, ca)) = row else { return Ok(None) };
+        let Some((id, hash, time, deriver, size, ultimate, sigs, ca)) = row else {
+            return Ok(None);
+        };
         let mut stmt = conn
-            .prepare_cached("select path from Refs join ValidPaths on reference = id where referrer = ?")
+            .prepare_cached(
+                "select path from Refs join ValidPaths on reference = id where referrer = ?",
+            )
             .map_err(db_err(err()))?;
-        let refs: Vec<String> =
-            stmt.query_map([id], |r| r.get(0)).map_err(db_err(err()))?.collect::<rusqlite::Result<_>>().map_err(db_err(err()))?;
+        let refs: Vec<String> = stmt
+            .query_map([id], |r| r.get(0))
+            .map_err(db_err(err()))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err(err()))?;
         let mut references = BTreeSet::new();
         for r in refs {
             references.insert(self.parse_path(&r)?);
@@ -185,14 +216,21 @@ impl NixDb {
             nar_hash: Hash::parse(&hash, None)?,
             nar_size: size.unwrap_or(0) as u64,
             references,
-            deriver: deriver.filter(|d| !d.is_empty()).map(|d| self.parse_path(&d)).transpose()?,
+            deriver: deriver
+                .filter(|d| !d.is_empty())
+                .map(|d| self.parse_path(&d))
+                .transpose()?,
             ca: ca.filter(|c| !c.is_empty()),
         };
         Ok(Some(Row {
             info,
             registration_time: time.unwrap_or(0) as u64,
             ultimate: ultimate.unwrap_or(0) != 0,
-            sigs: sigs.unwrap_or_default().split_whitespace().map(String::from).collect(),
+            sigs: sigs
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
         }))
     }
 
@@ -204,12 +242,20 @@ impl NixDb {
         let mut conn = self.conn.lock().unwrap();
         let path = self.dir.print(&info.path);
         let err = || format!("registering '{path}' in the Nix database");
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err(err()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err(err()))?;
         let hash = format!("{}:{}", info.nar_hash.algo, info.nar_hash.to_base16());
         let deriver = info.deriver.as_ref().map(|d| self.dir.print(d));
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let existing: Option<i64> =
-            tx.query_row("select id from ValidPaths where path = ?", [&path], |r| r.get(0)).optional().map_err(db_err(err()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let existing: Option<i64> = tx
+            .query_row("select id from ValidPaths where path = ?", [&path], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(db_err(err()))?;
         let id = match existing {
             Some(id) => {
                 tx.execute(
@@ -230,10 +276,20 @@ impl NixDb {
         };
         for r in &info.references {
             let rp = self.dir.print(r);
-            let rid: Option<i64> =
-                tx.query_row("select id from ValidPaths where path = ?", [&rp], |r| r.get(0)).optional().map_err(db_err(err()))?;
-            let rid = rid.ok_or_else(|| format!("cannot register '{path}': its reference '{rp}' is not valid"))?;
-            tx.execute("insert or replace into Refs (referrer, reference) values (?, ?)", [id, rid]).map_err(db_err(err()))?;
+            let rid: Option<i64> = tx
+                .query_row("select id from ValidPaths where path = ?", [&rp], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(db_err(err()))?;
+            let rid = rid.ok_or_else(|| {
+                format!("cannot register '{path}': its reference '{rp}' is not valid")
+            })?;
+            tx.execute(
+                "insert or replace into Refs (referrer, reference) values (?, ?)",
+                [id, rid],
+            )
+            .map_err(db_err(err()))?;
         }
         for (name, out) in outputs {
             tx.execute(
@@ -250,37 +306,60 @@ impl NixDb {
         let mut conn = self.conn.lock().unwrap();
         let path = self.dir.print(p);
         let err = || format!("updating '{path}' in the Nix database");
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err(err()))?;
-        let have: Option<Option<String>> =
-            tx.query_row("select sigs from ValidPaths where path = ?", [&path], |r| r.get(0)).optional().map_err(db_err(err()))?;
-        let have = have.ok_or_else(|| format!("path '{path}' is not valid"))?.unwrap_or_default();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err(err()))?;
+        let have: Option<Option<String>> = tx
+            .query_row("select sigs from ValidPaths where path = ?", [&path], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(db_err(err()))?;
+        let have = have
+            .ok_or_else(|| format!("path '{path}' is not valid"))?
+            .unwrap_or_default();
         let mut all: Vec<String> = have.split_whitespace().map(String::from).collect();
         for s in sigs {
             if !all.contains(s) {
                 all.push(s.clone());
             }
         }
-        tx.execute("update ValidPaths set sigs = ? where path = ?", params![all.join(" "), path]).map_err(db_err(err()))?;
+        tx.execute(
+            "update ValidPaths set sigs = ? where path = ?",
+            params![all.join(" "), path],
+        )
+        .map_err(db_err(err()))?;
         tx.commit().map_err(db_err(err()))
     }
 
     /// Marks `p` as fetched from a substituter (`ultimate` cleared).
     pub fn mark_substituted(&self, p: &StorePath) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("update ValidPaths set ultimate = null where path = ?", [self.dir.print(p)])
-            .map(|_| ())
-            .map_err(db_err(format!("updating '{}' in the Nix database", self.dir.print(p))))
+        conn.execute(
+            "update ValidPaths set ultimate = null where path = ?",
+            [self.dir.print(p)],
+        )
+        .map(|_| ())
+        .map_err(db_err(format!(
+            "updating '{}' in the Nix database",
+            self.dir.print(p)
+        )))
     }
 
     pub fn valid_paths(&self) -> Result<Vec<StorePath>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("select path from ValidPaths").map_err(db_err("listing the Nix database"))?;
+        let mut stmt = conn
+            .prepare("select path from ValidPaths")
+            .map_err(db_err("listing the Nix database"))?;
         let rows: Vec<String> = stmt
             .query_map([], |r| r.get(0))
             .map_err(db_err("listing the Nix database"))?
             .collect::<rusqlite::Result<_>>()
             .map_err(db_err("listing the Nix database"))?;
-        let mut v = rows.iter().filter_map(|s| self.parse_path(s).ok()).collect::<Vec<_>>();
+        let mut v = rows
+            .iter()
+            .filter_map(|s| self.parse_path(s).ok())
+            .collect::<Vec<_>>();
         v.sort();
         Ok(v)
     }
@@ -291,17 +370,27 @@ impl NixDb {
         let conn = self.conn.lock().unwrap();
         conn.execute("delete from ValidPaths where path = ?", [self.dir.print(p)])
             .map(|_| ())
-            .map_err(db_err(format!("unregistering '{}' from the Nix database", self.dir.print(p))))
+            .map_err(db_err(format!(
+                "unregistering '{}' from the Nix database",
+                self.dir.print(p)
+            )))
     }
 
     fn has_ca_schema(conn: &Connection) -> Result<bool> {
-        conn.query_row("select 1 from sqlite_master where type = 'table' and name = 'Realisations'", [], |_| Ok(()))
-            .optional()
-            .map(|r| r.is_some())
-            .map_err(db_err("querying the Nix database"))
+        conn.query_row(
+            "select 1 from sqlite_master where type = 'table' and name = 'Realisations'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|r| r.is_some())
+        .map_err(db_err("querying the Nix database"))
     }
 
-    fn realisation_core(conn: &Connection, id: &DrvOutput) -> rusqlite::Result<Option<(i64, String, Option<String>)>> {
+    fn realisation_core(
+        conn: &Connection,
+        id: &DrvOutput,
+    ) -> rusqlite::Result<Option<(i64, String, Option<String>)>> {
         conn.query_row(
             "select Realisations.id, path, signatures from Realisations join ValidPaths on outputPath = ValidPaths.id \
              where drvPath = ? and outputName = ?",
@@ -317,9 +406,16 @@ impl NixDb {
             return Ok(None);
         }
         let err = || format!("querying realisation '{id}' in the Nix database");
-        let Some((rid, path, sigs)) = Self::realisation_core(&conn, id).map_err(db_err(err()))? else { return Ok(None) };
+        let Some((rid, path, sigs)) = Self::realisation_core(&conn, id).map_err(db_err(err()))?
+        else {
+            return Ok(None);
+        };
         let mut r = Realisation::new(id.clone(), self.parse_path(&path)?);
-        r.signatures = sigs.unwrap_or_default().split_whitespace().map(String::from).collect();
+        r.signatures = sigs
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
         let mut stmt = conn
             .prepare_cached(
                 "select drvPath, outputName, path from RealisationsRefs \
@@ -333,7 +429,8 @@ impl NixDb {
             .collect::<rusqlite::Result<_>>()
             .map_err(db_err(err()))?;
         for (h, o, p) in deps {
-            r.dependent_realisations.insert(DrvOutput::parse(&format!("{h}!{o}"))?, self.parse_path(&p)?);
+            r.dependent_realisations
+                .insert(DrvOutput::parse(&format!("{h}!{o}"))?, self.parse_path(&p)?);
         }
         Ok(Some(r))
     }
@@ -343,7 +440,9 @@ impl NixDb {
     pub fn register_realisation(&self, r: &Realisation) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let err = || format!("registering realisation '{}' in the Nix database", r.id);
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err(err()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err(err()))?;
         if !Self::has_ca_schema(&tx)? {
             tx.execute_batch(CA_SCHEMA).map_err(db_err(err()))?;
             let file = self.state.join("db/ca-schema");
@@ -351,20 +450,37 @@ impl NixDb {
         }
         let out = self.dir.print(&r.out_path);
         let out_id: i64 = tx
-            .query_row("select id from ValidPaths where path = ?", [&out], |r| r.get(0))
+            .query_row("select id from ValidPaths where path = ?", [&out], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(db_err(err()))?
-            .ok_or_else(|| format!("cannot register realisation '{}': '{out}' is not valid", r.id))?;
+            .ok_or_else(|| {
+                format!(
+                    "cannot register realisation '{}': '{out}' is not valid",
+                    r.id
+                )
+            })?;
         let rid = match Self::realisation_core(&tx, &r.id).map_err(db_err(err()))? {
             Some((rid, path, sigs)) => {
                 if path != out {
-                    return Err(format!("realisation '{}' maps to '{path}' in the Nix database, not to '{out}'", r.id));
+                    return Err(format!(
+                        "realisation '{}' maps to '{path}' in the Nix database, not to '{out}'",
+                        r.id
+                    ));
                 }
-                let mut all: BTreeSet<String> = sigs.unwrap_or_default().split_whitespace().map(String::from).collect();
+                let mut all: BTreeSet<String> = sigs
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect();
                 all.extend(r.signatures.iter().cloned());
                 let all: Vec<String> = all.into_iter().collect();
-                tx.execute("update Realisations set signatures = ? where id = ?", params![all.join(" "), rid])
-                    .map_err(db_err(err()))?;
+                tx.execute(
+                    "update Realisations set signatures = ? where id = ?",
+                    params![all.join(" "), rid],
+                )
+                .map_err(db_err(err()))?;
                 rid
             }
             None => {
@@ -378,8 +494,12 @@ impl NixDb {
             }
         };
         for dep in r.dependent_realisations.keys() {
-            let Some((dep_id, _, _)) = Self::realisation_core(&tx, dep).map_err(db_err(err()))? else {
-                return Err(format!("cannot register realisation '{}': its dependency '{dep}' is not registered", r.id));
+            let Some((dep_id, _, _)) = Self::realisation_core(&tx, dep).map_err(db_err(err()))?
+            else {
+                return Err(format!(
+                    "cannot register realisation '{}': its dependency '{dep}' is not registered",
+                    r.id
+                ));
             };
             let have: Option<i64> = tx
                 .query_row(
@@ -390,8 +510,11 @@ impl NixDb {
                 .optional()
                 .map_err(db_err(err()))?;
             if have.is_none() {
-                tx.execute("insert into RealisationsRefs (referrer, realisationReference) values (?, ?)", [rid, dep_id])
-                    .map_err(db_err(err()))?;
+                tx.execute(
+                    "insert into RealisationsRefs (referrer, realisationReference) values (?, ?)",
+                    [rid, dep_id],
+                )
+                .map_err(db_err(err()))?;
             }
         }
         tx.commit().map_err(db_err(err()))
@@ -414,7 +537,10 @@ impl NixDb {
                 let rows = stmt
                     .query_map([self.dir.print(p)], |r| Ok((r.get(0)?, r.get(1)?)))
                     .map_err(db_err("querying realisations"))?;
-                ids.extend(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err("querying realisations"))?);
+                ids.extend(
+                    rows.collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(db_err("querying realisations"))?,
+                );
             }
             ids
         };
@@ -450,7 +576,9 @@ impl NixDb {
 
     /// The locked temporary roots file of this process, created on first
     /// use as Nix's `createTempRootsFile`.
-    fn temp_roots_file(&self) -> Result<std::sync::MutexGuard<'_, Option<(fs::File, BTreeSet<StorePath>)>>> {
+    fn temp_roots_file(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<(fs::File, BTreeSet<StorePath>)>>> {
         let mut guard = self.temp_roots.lock().unwrap();
         if guard.is_none() {
             let dir = self.state.join("temproots");
@@ -461,7 +589,8 @@ impl NixDb {
                 // share one.
                 let _ = fs::remove_file(&path);
                 let f = Self::open_lock_file(&path)?;
-                flock(&f, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", path.display()))?;
+                flock(&f, libc::LOCK_EX)
+                    .map_err(|e| format!("locking '{}': {e}", path.display()))?;
                 // A collector that removed the file before we locked it
                 // wrote to it; try again.
                 if f.metadata().map(|m| m.len()).unwrap_or(1) == 0 {
@@ -489,9 +618,11 @@ impl NixDb {
             let (sock, _link) = short_socket_path(&self.state.join("gc-socket"))?;
             match UnixStream::connect(&sock) {
                 Ok(mut s) => {
-                    s.write_all(format!("{printed}\n").as_bytes()).map_err(|e| format!("talking to the garbage collector: {e}"))?;
+                    s.write_all(format!("{printed}\n").as_bytes())
+                        .map_err(|e| format!("talking to the garbage collector: {e}"))?;
                     let mut ack = [0u8; 1];
-                    s.read_exact(&mut ack).map_err(|e| format!("talking to the garbage collector: {e}"))?;
+                    s.read_exact(&mut ack)
+                        .map_err(|e| format!("talking to the garbage collector: {e}"))?;
                     break;
                 }
                 // The collector has not opened its socket yet or has
@@ -500,7 +631,8 @@ impl NixDb {
             }
         }
         let (f, done) = guard.as_mut().expect("temporary roots file is open");
-        f.write_all(format!("{printed}\0").as_bytes()).map_err(|e| format!("recording temporary root: {e}"))?;
+        f.write_all(format!("{printed}\0").as_bytes())
+            .map_err(|e| format!("recording temporary root: {e}"))?;
         done.insert(p.clone());
         Ok(())
     }
@@ -511,7 +643,9 @@ impl NixDb {
     pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
         use std::io::{Seek, SeekFrom};
         let mut guard = self.temp_roots.lock().unwrap();
-        let Some((f, done)) = guard.as_mut() else { return Ok(()) };
+        let Some((f, done)) = guard.as_mut() else {
+            return Ok(());
+        };
         let before = done.len();
         match paths {
             Some(ps) => done.retain(|p| !ps.contains(p)),
@@ -524,7 +658,10 @@ impl NixDb {
         if flock(&gc_lock, libc::LOCK_SH | libc::LOCK_NB).is_err() {
             return Ok(());
         }
-        let text: String = done.iter().map(|p| format!("{}\0", self.dir.print(p))).collect();
+        let text: String = done
+            .iter()
+            .map(|p| format!("{}\0", self.dir.print(p)))
+            .collect();
         let err = |e: std::io::Error| format!("rewriting temporary roots: {e}");
         f.seek(SeekFrom::Start(0)).map_err(err)?;
         f.write_all(text.as_bytes()).map_err(err)?;
@@ -541,14 +678,18 @@ impl NixDb {
     fn temp_roots(&self) -> Result<BTreeSet<StorePath>> {
         let mut out = BTreeSet::new();
         let dir = self.state.join("temproots");
-        let Ok(entries) = fs::read_dir(&dir) else { return Ok(out) };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Ok(out);
+        };
         let own = dir.join(std::process::id().to_string());
         for e in entries.flatten() {
             let path = e.path();
             if path == own {
                 continue;
             }
-            let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
+            let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
+                continue;
+            };
             if flock(&f, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
                 let _ = fs::remove_file(&path);
                 let _ = f.write_all(b"d");
@@ -570,16 +711,21 @@ impl NixDb {
     pub fn start_gc(&self) -> Result<GcSession> {
         let lock_path = self.state.join("gc.lock");
         let lock = Self::open_lock_file(&lock_path)?;
-        flock(&lock, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+        flock(&lock, libc::LOCK_EX)
+            .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
         let sock_dir = self.state.join("gc-socket");
-        fs::create_dir_all(&sock_dir).map_err(|e| format!("creating '{}': {e}", sock_dir.display()))?;
+        fs::create_dir_all(&sock_dir)
+            .map_err(|e| format!("creating '{}': {e}", sock_dir.display()))?;
         let sock = sock_dir.join("socket");
         let _ = fs::remove_file(&sock);
         let listener = {
             let (short, _link) = short_socket_path(&sock_dir)?;
-            UnixListener::bind(short).map_err(|e| format!("listening on '{}': {e}", sock.display()))?
+            UnixListener::bind(short)
+                .map_err(|e| format!("listening on '{}': {e}", sock.display()))?
         };
-        listener.set_nonblocking(true).map_err(|e| format!("listening on '{}': {e}", sock.display()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("listening on '{}': {e}", sock.display()))?;
         let roots = Arc::new(Mutex::new(BTreeSet::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -588,7 +734,13 @@ impl NixDb {
         };
         // Roots recorded before the lock was taken.
         roots.lock().unwrap().extend(self.temp_roots()?);
-        Ok(GcSession { _lock: lock, sock, roots, stop, thread: Some(thread) })
+        Ok(GcSession {
+            _lock: lock,
+            sock,
+            roots,
+            stop,
+            thread: Some(thread),
+        })
     }
 }
 
@@ -601,10 +753,19 @@ fn short_socket_path(dir: &Path) -> Result<(PathBuf, Option<TempLink>)> {
         return Ok((sock, None));
     }
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let base = if Path::new("/tmp").is_dir() { PathBuf::from("/tmp") } else { std::env::temp_dir() };
-    let link = base.join(format!("cranix-gc-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let base = if Path::new("/tmp").is_dir() {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let link = base.join(format!(
+        "cranix-gc-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::remove_file(&link);
-    std::os::unix::fs::symlink(dir, &link).map_err(|e| format!("creating '{}': {e}", link.display()))?;
+    std::os::unix::fs::symlink(dir, &link)
+        .map_err(|e| format!("creating '{}': {e}", link.display()))?;
     Ok((link.join("socket"), Some(TempLink(link))))
 }
 
@@ -618,7 +779,12 @@ impl Drop for TempLink {
 
 /// Answers clients that add temporary roots during a collection: one path
 /// per line, each acknowledged with `1`.
-fn serve_gc_socket(listener: UnixListener, dir: &StoreDir, roots: &Mutex<BTreeSet<StorePath>>, stop: &AtomicBool) {
+fn serve_gc_socket(
+    listener: UnixListener,
+    dir: &StoreDir,
+    roots: &Mutex<BTreeSet<StorePath>>,
+    stop: &AtomicBool,
+) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut s, _)) => {
@@ -704,7 +870,10 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         let db = tmp.join("var/nix/db");
         fs::create_dir_all(&db).unwrap();
         fs::write(db.join("schema"), "10").unwrap();
-        Connection::open(db.join("db.sqlite")).unwrap().execute_batch(SCHEMA).unwrap();
+        Connection::open(db.join("db.sqlite"))
+            .unwrap()
+            .execute_batch(SCHEMA)
+            .unwrap();
         let store = Store::open_at(&tmp).unwrap();
         assert!(store.uses_nix_db());
         (tmp, store)
@@ -713,7 +882,10 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
     fn sql(tmp: &Path, q: &str) -> Vec<String> {
         let c = Connection::open(tmp.join("var/nix/db/db.sqlite")).unwrap();
         let mut s = c.prepare(q).unwrap();
-        s.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()).collect()
+        s.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
     }
 
     #[test]
@@ -731,13 +903,27 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
             v
         });
         // Nix's encoding: full paths and base16 hashes.
-        let rows = sql(&tmp, "select path || ' ' || hash from ValidPaths order by id");
-        assert_eq!(rows[0], format!("{} sha256:{}", store.dir.print(&a), info_hash(&store, &a)));
-        assert!(!tmp.join("var/db").join(a.base_name()).exists(), "metadata file written as well");
+        let rows = sql(
+            &tmp,
+            "select path || ' ' || hash from ValidPaths order by id",
+        );
+        assert_eq!(
+            rows[0],
+            format!("{} sha256:{}", store.dir.print(&a), info_hash(&store, &a))
+        );
+        assert!(
+            !tmp.join("var/db").join(a.base_name()).exists(),
+            "metadata file written as well"
+        );
 
-        store.add_signatures(&b, &["k:1".into(), "k:2".into()]).unwrap();
+        store
+            .add_signatures(&b, &["k:1".into(), "k:2".into()])
+            .unwrap();
         store.add_signatures(&b, &["k:2".into()]).unwrap();
-        assert_eq!(store.query_sigs(&b).unwrap(), vec!["k:1".to_string(), "k:2".to_string()]);
+        assert_eq!(
+            store.query_sigs(&b).unwrap(),
+            vec!["k:1".to_string(), "k:2".to_string()]
+        );
         assert!(store.is_ultimate(&b).unwrap());
         assert!(store.registration_time(&b).unwrap() > 0);
 
@@ -759,20 +945,46 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         let (tmp, store) = nix_store("realisations");
         let none = BTreeSet::new();
         let dep_out = store.add_text("dep", b"dep", &none).unwrap();
-        let out = store.add_text("out", b"out", &[dep_out.clone()].into()).unwrap();
-        let dep = Realisation::new(DrvOutput { drv_hash: Hash::sha256(b"dep-drv"), output: "out".into() }, dep_out.clone());
-        let mut r = Realisation::new(DrvOutput { drv_hash: Hash::sha256(b"drv"), output: "out".into() }, out.clone());
-        r.dependent_realisations.insert(dep.id.clone(), dep_out.clone());
+        let out = store
+            .add_text("out", b"out", &[dep_out.clone()].into())
+            .unwrap();
+        let dep = Realisation::new(
+            DrvOutput {
+                drv_hash: Hash::sha256(b"dep-drv"),
+                output: "out".into(),
+            },
+            dep_out.clone(),
+        );
+        let mut r = Realisation::new(
+            DrvOutput {
+                drv_hash: Hash::sha256(b"drv"),
+                output: "out".into(),
+            },
+            out.clone(),
+        );
+        r.dependent_realisations
+            .insert(dep.id.clone(), dep_out.clone());
         store.register_realisation(&dep).unwrap();
         store.register_realisation(&r).unwrap();
-        assert_eq!(fs::read_to_string(tmp.join("var/nix/db/ca-schema")).unwrap(), "4");
+        assert_eq!(
+            fs::read_to_string(tmp.join("var/nix/db/ca-schema")).unwrap(),
+            "4"
+        );
         assert_eq!(store.query_realisation(&r.id).unwrap(), Some(r.clone()));
-        assert_eq!(store.realisations_of(&[out.clone()].into()).unwrap(), vec![r.clone()]);
-        assert_eq!(sql(&tmp, "select drvPath from Realisations order by id")[1], format!("sha256:{}", Hash::sha256(b"drv").to_base16()));
+        assert_eq!(
+            store.realisations_of(&[out.clone()].into()).unwrap(),
+            vec![r.clone()]
+        );
+        assert_eq!(
+            sql(&tmp, "select drvPath from Realisations order by id")[1],
+            format!("sha256:{}", Hash::sha256(b"drv").to_base16())
+        );
 
         // Collecting both paths drops their realisations with them; the
         // referrer goes first, as the foreign keys demand.
-        let (dead, _) = store.collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX).unwrap();
+        let (dead, _) = store
+            .collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX)
+            .unwrap();
         assert_eq!(dead.len(), 2);
         assert_eq!(store.query_realisation(&r.id).unwrap(), None);
         assert!(sql(&tmp, "select drvPath from Realisations").is_empty());
@@ -789,7 +1001,10 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         let link = tmp.join("result");
         std::os::unix::fs::symlink(store.dir.print(&kept), &link).unwrap();
         store.add_indirect_root(&link).unwrap();
-        let auto: Vec<_> = fs::read_dir(tmp.join("var/nix/gcroots/auto")).unwrap().flatten().collect();
+        let auto: Vec<_> = fs::read_dir(tmp.join("var/nix/gcroots/auto"))
+            .unwrap()
+            .flatten()
+            .collect();
         assert_eq!(auto.len(), 1);
         assert_eq!(fs::read_link(auto[0].path()).unwrap(), link);
 
@@ -800,12 +1015,16 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         // flock locks belong to the open file, so this one holds against
         // the collector's own.
         flock(&held, libc::LOCK_EX).unwrap();
-        let (dead, _) = store.collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX).unwrap();
+        let (dead, _) = store
+            .collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX)
+            .unwrap();
         assert_eq!(dead, vec![gone.clone()]);
         assert!(store.is_valid(&temp));
         // Once its owner is gone the file is stale and removed.
         drop(held);
-        let (dead, _) = store.collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX).unwrap();
+        let (dead, _) = store
+            .collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX)
+            .unwrap();
         assert!(dead.contains(&temp));
         assert!(!other.exists());
         assert!(store.is_valid(&kept));
@@ -818,14 +1037,19 @@ create index IndexDerivationOutputs on DerivationOutputs(path);
         let none = BTreeSet::new();
         let a = store.add_text("a", b"a", &none).unwrap();
         let b = store.add_text("b", b"b", &none).unwrap();
-        let file = tmp.join("var/nix/temproots").join(std::process::id().to_string());
+        let file = tmp
+            .join("var/nix/temproots")
+            .join(std::process::id().to_string());
         let read = || fs::read_to_string(&file).unwrap();
         assert!(read().contains(a.base_name()) && read().contains(b.base_name()));
         store.release_temp_roots(Some(&[a.clone()].into())).unwrap();
         assert_eq!(read(), format!("{}\0", store.dir.print(&b)));
         // Rooting again appends after the kept roots.
         store.add_temp_root(&a).unwrap();
-        assert_eq!(read(), format!("{}\0{}\0", store.dir.print(&b), store.dir.print(&a)));
+        assert_eq!(
+            read(),
+            format!("{}\0{}\0", store.dir.print(&b), store.dir.print(&a))
+        );
         // Nothing is dropped while a collector holds the GC lock.
         let gc = NixDb::open_lock_file(&tmp.join("var/nix/gc.lock")).unwrap();
         flock(&gc, libc::LOCK_EX).unwrap();

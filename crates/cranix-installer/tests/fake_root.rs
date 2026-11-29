@@ -36,7 +36,10 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
                 todo.push(p);
                 format!("dir {mode:o}")
             } else {
-                format!("file {mode:o} {}", std::fs::read_to_string(&p).unwrap_or_default())
+                format!(
+                    "file {mode:o} {}",
+                    std::fs::read_to_string(&p).unwrap_or_default()
+                )
             };
             out.insert(rel, v);
         }
@@ -51,7 +54,11 @@ fn installer(root: &Path, args: &[&str]) -> (bool, String) {
         .arg(root)
         .output()
         .unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     (out.status.success(), text)
 }
 
@@ -59,7 +66,12 @@ fn installer(root: &Path, args: &[&str]) -> (bool, String) {
 fn closure(root: &Path) -> PathBuf {
     let c = root.with_extension("closure");
     if c.exists() {
-        Command::new("chmod").arg("-R").arg("u+w").arg(&c).status().unwrap();
+        Command::new("chmod")
+            .arg("-R")
+            .arg("u+w")
+            .arg(&c)
+            .status()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&c);
     }
     let pkg = c.join("store").join(PKG.rsplit('/').next().unwrap());
@@ -77,7 +89,9 @@ fn read(root: &Path, p: &str) -> String {
 }
 
 fn link(root: &Path, p: &str) -> String {
-    std::fs::read_link(root.join(p.trim_start_matches('/'))).map(|t| t.display().to_string()).unwrap_or_default()
+    std::fs::read_link(root.join(p.trim_start_matches('/')))
+        .map(|t| t.display().to_string())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -87,12 +101,27 @@ fn linux_install_and_uninstall() {
     std::fs::write(root.join("etc/passwd"), "root:x:0:0::/root:/bin/sh\n").unwrap();
     let before = snapshot(&root);
     let c = closure(&root);
-    let base = ["--platform", "linux", "--package", PKG, "--closure", c.to_str().unwrap(), "--build-users", "4"];
+    let base = [
+        "--platform",
+        "linux",
+        "--package",
+        PKG,
+        "--closure",
+        c.to_str().unwrap(),
+        "--build-users",
+        "4",
+    ];
 
     let (ok, out) = installer(&root, &[&["install", "--dry-run"][..], &base].concat());
     assert!(ok, "{out}");
-    assert!(out.contains("create build user nixbld4 (uid 30004)"), "{out}");
-    assert!(out.contains("systemctl enable --now nix-daemon.socket"), "{out}");
+    assert!(
+        out.contains("create build user nixbld4 (uid 30004)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("systemctl enable --now nix-daemon.socket"),
+        "{out}"
+    );
     assert_eq!(snapshot(&root), before, "a dry run changed the root");
 
     let (ok, out) = installer(&root, &[&["install"][..], &base].concat());
@@ -100,16 +129,29 @@ fn linux_install_and_uninstall() {
     assert!(read(&root, "/etc/group").contains("nixbld:x:30000:"));
     assert!(read(&root, "/etc/passwd").contains("nixbld4:x:30004:30000:"));
     assert!(read(&root, "/etc/nix/nix.conf").contains("build-users-group = nixbld"));
-    assert_eq!(link(&root, "/nix/var/nix/profiles/default"), "default-1-link");
+    assert_eq!(
+        link(&root, "/nix/var/nix/profiles/default"),
+        "default-1-link"
+    );
     assert_eq!(link(&root, "/nix/var/nix/profiles/default-1-link"), PKG);
     assert!(root.join(&PKG[1..]).join("bin/cranix").exists());
-    assert_eq!(link(&root, "/etc/systemd/system/nix-daemon.socket"), "/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket");
+    assert_eq!(
+        link(&root, "/etc/systemd/system/nix-daemon.socket"),
+        "/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket"
+    );
     assert!(read(&root, "/etc/profile.d/cranix.sh").contains("/nix/var/nix/profiles/default/bin"));
-    let mode = std::fs::metadata(root.join("nix/store")).unwrap().permissions().mode() & 0o7777;
+    let mode = std::fs::metadata(root.join("nix/store"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
     assert_eq!(mode, 0o1775);
     let log = read(&root, "/cranix-installer-commands.log");
     assert!(log.contains("chown root:nixbld /nix/store"), "{log}");
-    assert!(log.contains("systemctl enable --now nix-daemon.socket"), "{log}");
+    assert!(
+        log.contains("systemctl enable --now nix-daemon.socket"),
+        "{log}"
+    );
     let receipt = read(&root, "/nix/var/cranix/receipt.json");
     assert!(receipt.contains("\"kind\": \"install\""), "{receipt}");
 
@@ -117,11 +159,15 @@ fn linux_install_and_uninstall() {
     assert!(!ok && out.contains("installed already"), "{out}");
 
     let (ok, out) = installer(&root, &["uninstall", "--dry-run", "--platform", "linux"]);
-    assert!(ok && out.contains("undo: create build user nixbld1"), "{out}");
+    assert!(
+        ok && out.contains("undo: create build user nixbld1"),
+        "{out}"
+    );
     let (ok, out) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(ok, "{out}");
     assert_eq!(snapshot(&root), before, "uninstall left a trace");
-    assert!(read(&root, "/cranix-installer-commands.log").contains("systemctl disable --now nix-daemon.socket"));
+    assert!(read(&root, "/cranix-installer-commands.log")
+        .contains("systemctl disable --now nix-daemon.socket"));
 }
 
 #[test]
@@ -131,48 +177,103 @@ fn macos_install_and_uninstall() {
     std::fs::write(root.join("etc/bashrc"), "# system bashrc").unwrap();
     let before = snapshot(&root);
     let c = closure(&root);
-    let base = ["--platform", "macos", "--package", PKG, "--closure", c.to_str().unwrap(), "--build-users", "2", "--apfs-container", "disk3"];
+    let base = [
+        "--platform",
+        "macos",
+        "--package",
+        PKG,
+        "--closure",
+        c.to_str().unwrap(),
+        "--build-users",
+        "2",
+        "--apfs-container",
+        "disk3",
+    ];
 
     let (ok, out) = installer(&root, &[&["install"][..], &base].concat());
     assert!(ok, "{out}");
     assert_eq!(read(&root, "/etc/synthetic.conf"), "nix\n");
     assert!(read(&root, "/etc/fstab").contains("LABEL=Nix\\040Store /nix apfs"));
     assert!(read(&root, "/etc/zshrc").ends_with(". /etc/cranix-shell-hook.sh\n"));
-    assert!(read(&root, "/Library/LaunchDaemons/org.nixos.nix-daemon.plist").contains("<string>org.nixos.nix-daemon</string>"));
+    assert!(
+        read(&root, "/Library/LaunchDaemons/org.nixos.nix-daemon.plist")
+            .contains("<string>org.nixos.nix-daemon</string>")
+    );
     assert!(read(&root, "/etc/passwd").contains("_nixbld2:x:352:350:"));
     let log = read(&root, "/cranix-installer-commands.log");
-    assert!(log.contains("diskutil apfs addVolume disk3 APFS Nix Store -mountpoint /nix"), "{log}");
-    assert!(log.contains("launchctl bootstrap system /Library/LaunchDaemons/org.nixos.nix-daemon.plist"), "{log}");
+    assert!(
+        log.contains("diskutil apfs addVolume disk3 APFS Nix Store -mountpoint /nix"),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            "launchctl bootstrap system /Library/LaunchDaemons/org.nixos.nix-daemon.plist"
+        ),
+        "{log}"
+    );
 
     let (ok, out) = installer(&root, &["uninstall", "--platform", "macos"]);
     assert!(ok, "{out}");
     assert_eq!(snapshot(&root), before, "uninstall left a trace");
     let log = read(&root, "/cranix-installer-commands.log");
     assert!(log.contains("diskutil apfs deleteVolume /nix"), "{log}");
-    assert!(log.contains("launchctl bootout system/org.nixos.nix-daemon"), "{log}");
+    assert!(
+        log.contains("launchctl bootout system/org.nixos.nix-daemon"),
+        "{log}"
+    );
 }
 
 /// A multi-user Nix install as Nix's installer leaves it.
 fn fake_nix(root: &Path) {
     let r = |p: &str| root.join(p.trim_start_matches('/'));
-    for d in ["/nix/var/nix/db", "/nix/var/nix/gcroots/auto", "/nix/var/nix/profiles/per-user/alice", "/etc/nix", "/etc/systemd/system", "/etc/profile.d"] {
+    for d in [
+        "/nix/var/nix/db",
+        "/nix/var/nix/gcroots/auto",
+        "/nix/var/nix/profiles/per-user/alice",
+        "/etc/nix",
+        "/etc/systemd/system",
+        "/etc/profile.d",
+    ] {
         std::fs::create_dir_all(r(d)).unwrap();
     }
     std::fs::create_dir_all(r(OLD_NIX).join("bin")).unwrap();
     std::fs::create_dir_all(r(PKG).join("bin")).unwrap();
     std::fs::write(r("/nix/var/nix/db/db.sqlite"), "SQLite format 3\0").unwrap();
-    symlink("/home/alice/project/result", r("/nix/var/nix/gcroots/auto/abc")).unwrap();
+    symlink(
+        "/home/alice/project/result",
+        r("/nix/var/nix/gcroots/auto/abc"),
+    )
+    .unwrap();
     symlink(OLD_NIX, r("/nix/var/nix/profiles/default-1-link")).unwrap();
     symlink("default-1-link", r("/nix/var/nix/profiles/default")).unwrap();
-    symlink("/nix/store/x-user-env", r("/nix/var/nix/profiles/per-user/alice/profile-3-link")).unwrap();
-    std::fs::write(r("/etc/nix/nix.conf"), "build-users-group = nixbld\nsubstituters = https://cache.example.org\n").unwrap();
-    symlink("/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket", r("/etc/systemd/system/nix-daemon.socket")).unwrap();
-    std::fs::write(r("/etc/systemd/system/nix-daemon.service"), "[Service]\nExecStart=@/nix/store/old/bin/nix-daemon\n").unwrap();
+    symlink(
+        "/nix/store/x-user-env",
+        r("/nix/var/nix/profiles/per-user/alice/profile-3-link"),
+    )
+    .unwrap();
+    std::fs::write(
+        r("/etc/nix/nix.conf"),
+        "build-users-group = nixbld\nsubstituters = https://cache.example.org\n",
+    )
+    .unwrap();
+    symlink(
+        "/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket",
+        r("/etc/systemd/system/nix-daemon.socket"),
+    )
+    .unwrap();
+    std::fs::write(
+        r("/etc/systemd/system/nix-daemon.service"),
+        "[Service]\nExecStart=@/nix/store/old/bin/nix-daemon\n",
+    )
+    .unwrap();
     std::fs::write(r("/etc/profile.d/nix-daemon.sh"), "# Nix\n").unwrap();
     let mut group = String::from("root:x:0:\nnixbld:x:30000:nixbld1,nixbld2\n");
     let mut passwd = String::from("root:x:0:0::/root:/bin/sh\n");
     for i in 1..=2 {
-        passwd.push_str(&format!("nixbld{i}:x:{}:30000::/var/empty:/sbin/nologin\n", 30000 + i));
+        passwd.push_str(&format!(
+            "nixbld{i}:x:{}:30000::/var/empty:/sbin/nologin\n",
+            30000 + i
+        ));
     }
     group.push('\n');
     std::fs::write(r("/etc/group"), group.trim_end().to_string() + "\n").unwrap();
@@ -185,7 +286,14 @@ fn linux_upgrade_keeps_nix_and_reverts() {
     fake_nix(&root);
     // The cranix package is in the store already, as after `nix copy`.
     let before = snapshot(&root);
-    let base = ["--platform", "linux", "--package", PKG, "--build-users", "2"];
+    let base = [
+        "--platform",
+        "linux",
+        "--package",
+        PKG,
+        "--build-users",
+        "2",
+    ];
 
     let (ok, out) = installer(&root, &[&["install"][..], &base].concat());
     assert!(!ok && out.contains("cranix-installer upgrade"), "{out}");
@@ -194,21 +302,41 @@ fn linux_upgrade_keeps_nix_and_reverts() {
     assert!(ok, "{out}");
     assert!(!out.contains("create build user"), "{out}");
     assert!(!out.contains("write /etc/nix/nix.conf"), "{out}");
-    assert_eq!(link(&root, "/nix/var/nix/profiles/default"), "default-2-link");
+    assert_eq!(
+        link(&root, "/nix/var/nix/profiles/default"),
+        "default-2-link"
+    );
     assert_eq!(link(&root, "/nix/var/nix/profiles/default-2-link"), PKG);
     assert_eq!(link(&root, "/nix/var/nix/profiles/default-1-link"), OLD_NIX);
-    assert_eq!(read(&root, "/nix/var/nix/db/db.sqlite"), "SQLite format 3\0");
-    assert_eq!(link(&root, "/nix/var/nix/gcroots/auto/abc"), "/home/alice/project/result");
+    assert_eq!(
+        read(&root, "/nix/var/nix/db/db.sqlite"),
+        "SQLite format 3\0"
+    );
+    assert_eq!(
+        link(&root, "/nix/var/nix/gcroots/auto/abc"),
+        "/home/alice/project/result"
+    );
     assert!(read(&root, "/etc/nix/nix.conf").contains("cache.example.org"));
-    assert_eq!(link(&root, "/etc/systemd/system/nix-daemon.service"), "/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.service");
-    assert!(read(&root, "/etc/systemd/system/nix-daemon.service.before-cranix").contains("/nix/store/old"));
+    assert_eq!(
+        link(&root, "/etc/systemd/system/nix-daemon.service"),
+        "/nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.service"
+    );
+    assert!(read(
+        &root,
+        "/etc/systemd/system/nix-daemon.service.before-cranix"
+    )
+    .contains("/nix/store/old"));
     assert!(!root.join("etc/profile.d/cranix.sh").exists());
     let log = read(&root, "/cranix-installer-commands.log");
     assert!(log.contains("systemctl restart nix-daemon.socket"), "{log}");
 
     let (ok, out) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(ok, "{out}");
-    assert_eq!(snapshot(&root), before, "uninstall did not restore the Nix install");
+    assert_eq!(
+        snapshot(&root),
+        before,
+        "uninstall did not restore the Nix install"
+    );
 }
 
 #[test]
@@ -218,7 +346,10 @@ fn refusals() {
     assert!(!ok && out.contains("no Nix install"), "{out}");
     let (ok, out) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(!ok && out.contains("no cranix-installer receipt"), "{out}");
-    let (ok, out) = installer(&root, &["install", "--platform", "linux", "--package", "/usr/local"]);
+    let (ok, out) = installer(
+        &root,
+        &["install", "--platform", "linux", "--package", "/usr/local"],
+    );
     assert!(!ok && out.contains("not in /nix/store"), "{out}");
 }
 
@@ -232,7 +363,17 @@ fn failed_install_rolls_back() {
     std::fs::write(c.join("registration"), "not a registration\n").unwrap();
     let (ok, out) = installer(
         &root,
-        &["install", "--platform", "linux", "--package", PKG, "--closure", c.to_str().unwrap(), "--cranix", "/nonexistent/cranix"],
+        &[
+            "install",
+            "--platform",
+            "linux",
+            "--package",
+            PKG,
+            "--closure",
+            c.to_str().unwrap(),
+            "--cranix",
+            "/nonexistent/cranix",
+        ],
     );
     assert!(!ok && out.contains("reverting what was done"), "{out}");
     assert_eq!(snapshot(&root), before);
@@ -256,15 +397,44 @@ fn closure_is_registered() {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         o.stdout
     };
-    let hash = String::from_utf8(out(&["hash", "path", "--type", "sha256", "--base32", pkg.to_str().unwrap()])).unwrap();
+    let hash = String::from_utf8(out(&[
+        "hash",
+        "path",
+        "--type",
+        "sha256",
+        "--base32",
+        pkg.to_str().unwrap(),
+    ]))
+    .unwrap();
     let size = out(&["nar", "dump", pkg.to_str().unwrap()]).len();
-    std::fs::write(c.join("registration"), format!("{PKG}\nsha256:{}\n{size}\n\n0\n", hash.trim())).unwrap();
+    std::fs::write(
+        c.join("registration"),
+        format!("{PKG}\nsha256:{}\n{size}\n\n0\n", hash.trim()),
+    )
+    .unwrap();
     let (ok, o) = installer(
         &root,
-        &["install", "--platform", "linux", "--package", PKG, "--closure", c.to_str().unwrap(), "--cranix", cranix.to_str().unwrap()],
+        &[
+            "install",
+            "--platform",
+            "linux",
+            "--package",
+            PKG,
+            "--closure",
+            c.to_str().unwrap(),
+            "--cranix",
+            cranix.to_str().unwrap(),
+        ],
     );
     assert!(ok, "{o}");
-    let info = String::from_utf8(out(&["--store", &format!("local?root={}", root.display()), "store", "path-info", PKG])).unwrap();
+    let info = String::from_utf8(out(&[
+        "--store",
+        &format!("local?root={}", root.display()),
+        "store",
+        "path-info",
+        PKG,
+    ]))
+    .unwrap();
     assert!(info.contains(&format!("NarSize: {size}")), "{info}");
     let (ok, o) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(ok, "{o}");

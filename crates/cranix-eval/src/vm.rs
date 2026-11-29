@@ -27,28 +27,50 @@ use crate::value::{Context, Env, Value};
 
 pub enum Op {
     Const(Value),
-    Local { up: u32, idx: u32 },
+    Local {
+        up: u32,
+        idx: u32,
+    },
     /// Evaluates the expression with the tree walker.
     Tree(&'static Expr),
     /// Selects `path`; `hints` are the inline caches of its elements.
-    Select { path: &'static [Key], hints: Box<[Cell<u32>]>, default: Option<&'static Expr>, pos: Pos },
+    Select {
+        path: &'static [Key],
+        hints: Box<[Cell<u32>]>,
+        default: Option<&'static Expr>,
+        pos: Pos,
+    },
     HasAttr(&'static [Key]),
     Attrs(&'static AttrsDef),
     List(&'static [&'static Expr]),
     Closure(&'static LambdaDef),
     /// Applies the function on the stack to a lazy argument.
-    Call { arg: &'static Expr, pos: Pos },
+    Call {
+        arg: &'static Expr,
+        pos: Pos,
+    },
     PushLet(&'static [&'static Expr]),
     PushWith(&'static Expr),
     PopEnv,
     Jump(u32),
     /// Pops the condition of an `if`; jumps when it is false.
-    Branch { target: u32, pos: Pos },
+    Branch {
+        target: u32,
+        pos: Pos,
+    },
     Assert(Pos),
     /// Checks the Boolean operand of `&&`, `||` or `->`.
-    BoolOperand { right: bool, op: BinOp, pos: Pos },
+    BoolOperand {
+        right: bool,
+        op: BinOp,
+        pos: Pos,
+    },
     /// Pops a Boolean; when it equals `when`, pushes `result` and jumps.
-    ShortCircuit { when: bool, result: bool, target: u32 },
+    ShortCircuit {
+        when: bool,
+        result: bool,
+        target: u32,
+    },
     BinOp(BinOp),
     Not(Pos),
     Neg(Pos),
@@ -82,10 +104,17 @@ pub struct Code {
 impl Code {
     fn chunk(&self) -> &'static Chunk {
         self.chunk.get_or_init(|| {
-            let mut b = Builder { ops: Vec::new(), regions: Vec::new() };
+            let mut b = Builder {
+                ops: Vec::new(),
+                regions: Vec::new(),
+            };
             b.gen(self.src);
-            b.regions.sort_by_key(|r| (r.end, std::cmp::Reverse(r.start)));
-            leak(Chunk { ops: b.ops.into_boxed_slice(), regions: b.regions.into_boxed_slice() })
+            b.regions
+                .sort_by_key(|r| (r.end, std::cmp::Reverse(r.start)));
+            leak(Chunk {
+                ops: b.ops.into_boxed_slice(),
+                regions: b.regions.into_boxed_slice(),
+            })
         })
     }
 }
@@ -109,7 +138,10 @@ pub fn lower(e: &'static Expr) -> &'static Expr {
     match e {
         Expr::Const(_) | Expr::Local { .. } | Expr::Code(_) => e,
         Expr::Lambda(def) => leak(Expr::Lambda(lower_lambda(def))),
-        _ => leak(Expr::Code(leak(Code { src: e, chunk: OnceCell::new() }))),
+        _ => leak(Expr::Code(leak(Code {
+            src: e,
+            chunk: OnceCell::new(),
+        }))),
     }
 }
 
@@ -119,11 +151,22 @@ fn lower_all(es: &[&'static Expr]) -> &'static [&'static Expr] {
 
 fn lower_lambda(def: &'static LambdaDef) -> &'static LambdaDef {
     let formals = def.formals.as_ref().map(|f| FormalsDef {
-        entries: f.entries.iter().map(|(n, d)| (n.clone(), d.map(lower))).collect(),
+        entries: f
+            .entries
+            .iter()
+            .map(|(n, d)| (n.clone(), d.map(lower)))
+            .collect(),
         ellipsis: f.ellipsis,
         positions: f.positions,
     });
-    leak(LambdaDef { name: def.name.clone(), arg: def.arg.clone(), formals, n_slots: def.n_slots, body: lower(def.body), pos: def.pos })
+    leak(LambdaDef {
+        name: def.name.clone(),
+        arg: def.arg.clone(),
+        formals,
+        n_slots: def.n_slots,
+        body: lower(def.body),
+        pos: def.pos,
+    })
 }
 
 fn lower_keys(path: &[Key]) -> &'static [Key] {
@@ -148,13 +191,19 @@ impl Builder {
     }
 
     fn region(&mut self, start: u32, kind: RegionKind) {
-        self.regions.push(Region { start, end: self.here(), kind });
+        self.regions.push(Region {
+            start,
+            end: self.here(),
+            kind,
+        });
     }
 
     fn patch(&mut self, at: u32) {
         let to = self.here();
         match &mut self.ops[at as usize] {
-            Op::Jump(t) | Op::Branch { target: t, .. } | Op::ShortCircuit { target: t, .. } => *t = to,
+            Op::Jump(t) | Op::Branch { target: t, .. } | Op::ShortCircuit { target: t, .. } => {
+                *t = to
+            }
             _ => unreachable!(),
         }
     }
@@ -165,7 +214,12 @@ impl Builder {
             Expr::Const(v) => self.ops.push(Op::Const(v.clone())),
             Expr::Local { up, idx } => self.ops.push(Op::Local { up: *up, idx: *idx }),
             Expr::WithVar { .. } | Expr::CurPos(_) | Expr::Code(_) => self.ops.push(Op::Tree(e)),
-            Expr::Select { e, path, default, pos } => {
+            Expr::Select {
+                e,
+                path,
+                default,
+                pos,
+            } => {
                 self.gen(e);
                 self.ops.push(Op::Select {
                     path: lower_keys(path),
@@ -183,8 +237,16 @@ impl Builder {
                     slots: lower_all(&def.slots).into(),
                     new_env: def.new_env,
                     rec: def.rec,
-                    statics: def.statics.iter().map(|(k, e)| (k.clone(), lower(e))).collect(),
-                    dynamics: def.dynamics.iter().map(|(k, v)| (lower(k), lower(v))).collect(),
+                    statics: def
+                        .statics
+                        .iter()
+                        .map(|(k, e)| (k.clone(), lower(e)))
+                        .collect(),
+                    dynamics: def
+                        .dynamics
+                        .iter()
+                        .map(|(k, v)| (lower(k), lower(v)))
+                        .collect(),
                     positions: def.positions,
                 };
                 self.ops.push(Op::Attrs(leak(def)));
@@ -199,7 +261,10 @@ impl Builder {
             Expr::App { f, args, pos } => {
                 self.gen(f);
                 for a in args.iter() {
-                    self.ops.push(Op::Call { arg: lower(a), pos: *pos });
+                    self.ops.push(Op::Call {
+                        arg: lower(a),
+                        pos: *pos,
+                    });
                 }
             }
             Expr::With { attrs, body } => {
@@ -212,7 +277,10 @@ impl Builder {
                 self.gen(c);
                 self.region(start, RegionKind::Cond(*pos));
                 let branch = self.here();
-                self.ops.push(Op::Branch { target: 0, pos: *pos });
+                self.ops.push(Op::Branch {
+                    target: 0,
+                    pos: *pos,
+                });
                 self.gen(t);
                 let jump = self.here();
                 self.ops.push(Op::Jump(0));
@@ -237,11 +305,23 @@ impl Builder {
                             _ => (false, true),
                         };
                         self.gen(l);
-                        self.ops.push(Op::BoolOperand { right: false, op: *op, pos: *pos });
+                        self.ops.push(Op::BoolOperand {
+                            right: false,
+                            op: *op,
+                            pos: *pos,
+                        });
                         let sc = self.here();
-                        self.ops.push(Op::ShortCircuit { when, result, target: 0 });
+                        self.ops.push(Op::ShortCircuit {
+                            when,
+                            result,
+                            target: 0,
+                        });
                         self.gen(r);
-                        self.ops.push(Op::BoolOperand { right: true, op: *op, pos: *pos });
+                        self.ops.push(Op::BoolOperand {
+                            right: true,
+                            op: *op,
+                            pos: *pos,
+                        });
                         self.patch(sc);
                     }
                     _ => {
@@ -312,7 +392,12 @@ impl Eval {
     }
 
     /// Applies the regions around the op at `pc` to an error leaving it.
-    fn unwind(&self, chunk: &Chunk, pc: u32, e: Box<crate::eval::EvalError>) -> Box<crate::eval::EvalError> {
+    fn unwind(
+        &self,
+        chunk: &Chunk,
+        pc: u32,
+        e: Box<crate::eval::EvalError>,
+    ) -> Box<crate::eval::EvalError> {
         let mut r: R<()> = Err(e);
         for reg in chunk.regions.iter().filter(|g| g.start <= pc && pc < g.end) {
             r = match reg.kind {
@@ -328,7 +413,14 @@ impl Eval {
     }
 
     #[inline(always)]
-    fn step(&self, op: &'static Op, stack: &mut Stack, strs: &mut Vec<(String, Context)>, env: &mut Rc<Env>, pc: &mut usize) -> R<()> {
+    fn step(
+        &self,
+        op: &'static Op,
+        stack: &mut Stack,
+        strs: &mut Vec<(String, Context)>,
+        env: &mut Rc<Env>,
+        pc: &mut usize,
+    ) -> R<()> {
         *pc += 1;
         match op {
             Op::Const(v) => stack.push(v.clone()),
@@ -337,7 +429,12 @@ impl Eval {
                 stack.push(self.force(&v)?);
             }
             Op::Tree(e) => stack.push(self.eval(e, env)?),
-            Op::Select { path, hints, default, pos } => {
+            Op::Select {
+                path,
+                hints,
+                default,
+                pos,
+            } => {
                 let v = stack.pop().unwrap();
                 stack.push(self.select_hinted(v, path, Some(hints), *default, env, *pos)?);
             }
@@ -375,8 +472,14 @@ impl Eval {
                 let b = self.bool_operand(v, if *right { "right" } else { "left" }, *op, *pos)?;
                 stack.push(Value::Bool(b));
             }
-            Op::ShortCircuit { when, result, target } => {
-                let Some(Value::Bool(b)) = stack.pop() else { unreachable!() };
+            Op::ShortCircuit {
+                when,
+                result,
+                target,
+            } => {
+                let Some(Value::Bool(b)) = stack.pop() else {
+                    unreachable!()
+                };
                 if b == *when {
                     stack.push(Value::Bool(*result));
                     *pc = *target as usize;

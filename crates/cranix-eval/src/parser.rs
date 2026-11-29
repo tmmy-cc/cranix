@@ -25,11 +25,13 @@ enum Tok {
     Eof,
 }
 
-const KEYWORDS: &[&str] = &["if", "then", "else", "assert", "with", "let", "in", "rec", "inherit", "or"];
+const KEYWORDS: &[&str] = &[
+    "if", "then", "else", "assert", "with", "let", "in", "rec", "inherit", "or",
+];
 
 const PUNCT: &[&str] = &[
-    "...", "->", "||", "&&", "==", "!=", "<=", ">=", "//", "++", "{", "}", "[", "]", "(", ")", ";", ":", ",", ".", "@",
-    "=", "?", "!", "+", "-", "*", "/", "<", ">",
+    "...", "->", "||", "&&", "==", "!=", "<=", ">=", "//", "++", "{", "}", "[", "]", "(", ")", ";",
+    ":", ",", ".", "@", "=", "?", "!", "+", "-", "*", "/", "<", ">",
 ];
 
 pub struct ParseError {
@@ -106,11 +108,17 @@ impl<'a> Parser<'a> {
     }
 
     fn err<T>(&self, offset: usize, msg: impl Into<String>) -> R<T> {
-        Err(ParseError { offset, msg: msg.into() })
+        Err(ParseError {
+            offset,
+            msg: msg.into(),
+        })
     }
 
     fn mkpos(&self, off: usize) -> Pos {
-        Pos { file: self.file, offset: off as u32 }
+        Pos {
+            file: self.file,
+            offset: off as u32,
+        }
     }
 
     // ---- lexing ----
@@ -131,7 +139,8 @@ impl<'a> Parser<'a> {
                 i += 2;
                 loop {
                     if i + 1 >= s.len() {
-                        return self.err(start, "unterminated comment: '/*' without a matching '*/'");
+                        return self
+                            .err(start, "unterminated comment: '/*' without a matching '*/'");
                     }
                     if s[i] == b'*' && s[i + 1] == b'/' {
                         i += 2;
@@ -289,7 +298,11 @@ impl<'a> Parser<'a> {
                 while k < s.len() && s[k].is_ascii_digit() {
                     k += 1;
                 }
-                let valid = if c == b'0' || c == b'.' { k > j + 1 } else { true };
+                let valid = if c == b'0' || c == b'.' {
+                    k > j + 1
+                } else {
+                    true
+                };
                 if valid {
                     f_end = Some(k);
                 }
@@ -316,7 +329,14 @@ impl<'a> Parser<'a> {
         if is_path_char(c) || c == b'/' {
             if let Some((n, interp)) = self.match_path(i) {
                 let t = text(i, i + n);
-                consider(if interp { Tok::PathStart(t) } else { Tok::Path(t) }, n);
+                consider(
+                    if interp {
+                        Tok::PathStart(t)
+                    } else {
+                        Tok::Path(t)
+                    },
+                    n,
+                );
             }
         }
         if let Some((t, n)) = best {
@@ -338,7 +358,10 @@ impl<'a> Parser<'a> {
         let (a, _, e) = self.lex_at(self.pos)?;
         // An opening quote or path prefix starts string text, which the
         // caller scans itself.
-        if matches!(a, Tok::DQuote | Tok::IndOpen | Tok::PathStart(_) | Tok::Interp) {
+        if matches!(
+            a,
+            Tok::DQuote | Tok::IndOpen | Tok::PathStart(_) | Tok::Interp
+        ) {
             return Ok((a, Tok::Eof));
         }
         let (b, _, _) = self.lex_at(e)?;
@@ -359,7 +382,13 @@ impl<'a> Parser<'a> {
         let (t, start) = self.next()?;
         match t {
             Tok::Sym(s) | Tok::Kw(s) if s == sym => Ok(start),
-            t => self.err(start, format!("syntax error, unexpected {}, expecting '{sym}'", describe(&t))),
+            t => self.err(
+                start,
+                format!(
+                    "syntax error, unexpected {}, expecting '{sym}'",
+                    describe(&t)
+                ),
+            ),
         }
     }
 
@@ -373,7 +402,10 @@ impl<'a> Parser<'a> {
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if self.depth >= MAX_NESTING {
             let at = self.pos;
-            return self.err(at, format!("expression nested more than {MAX_NESTING} levels deep"));
+            return self.err(
+                at,
+                format!("expression nested more than {MAX_NESTING} levels deep"),
+            );
         }
         self.depth += 1;
         let r = f(self);
@@ -385,7 +417,13 @@ impl<'a> Parser<'a> {
         let e = self.expr()?;
         let (t, at) = self.next()?;
         if t != Tok::Eof {
-            return self.err(at, format!("syntax error, unexpected {}, expecting end of file", describe(&t)));
+            return self.err(
+                at,
+                format!(
+                    "syntax error, unexpected {}, expecting end of file",
+                    describe(&t)
+                ),
+            );
         }
         Ok(e)
     }
@@ -402,7 +440,12 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 self.next()?;
                 let body = self.expr()?;
-                Ok(Ast::Lambda { arg: Some(Sym::new(&name)), formals: None, body: Box::new(body), pos })
+                Ok(Ast::Lambda {
+                    arg: Some(Sym::new(&name)),
+                    formals: None,
+                    body: Box::new(body),
+                    pos,
+                })
             }
             (Tok::Id(name), Tok::Sym("@")) => {
                 self.next()?;
@@ -411,11 +454,19 @@ impl<'a> Parser<'a> {
                 let formals = self.formals()?;
                 let arg = Sym::new(&name);
                 if formals.entries.iter().any(|(s, _)| *s == arg) {
-                    return self.err(start, format!("duplicate formal function argument '{name}'"));
+                    return self.err(
+                        start,
+                        format!("duplicate formal function argument '{name}'"),
+                    );
                 }
                 self.expect(":")?;
                 let body = self.expr()?;
-                Ok(Ast::Lambda { arg: Some(arg), formals: Some(formals), body: Box::new(body), pos })
+                Ok(Ast::Lambda {
+                    arg: Some(arg),
+                    formals: Some(formals),
+                    body: Box::new(body),
+                    pos,
+                })
             }
             (Tok::Sym("{"), _) if self.looks_like_formals()? => {
                 self.next()?;
@@ -427,16 +478,27 @@ impl<'a> Parser<'a> {
                         (Tok::Id(n), _) => {
                             let sym = Sym::new(&n);
                             if formals.entries.iter().any(|(s, _)| *s == sym) {
-                                return self.err(start, format!("duplicate formal function argument '{n}'"));
+                                return self.err(
+                                    start,
+                                    format!("duplicate formal function argument '{n}'"),
+                                );
                             }
                             arg = Some(sym)
                         }
-                        (t, at) => return self.err(at, format!("syntax error, unexpected {}", describe(&t))),
+                        (t, at) => {
+                            return self
+                                .err(at, format!("syntax error, unexpected {}", describe(&t)))
+                        }
                     }
                 }
                 self.expect(":")?;
                 let body = self.expr()?;
-                Ok(Ast::Lambda { arg, formals: Some(formals), body: Box::new(body), pos })
+                Ok(Ast::Lambda {
+                    arg,
+                    formals: Some(formals),
+                    body: Box::new(body),
+                    pos,
+                })
             }
             (Tok::Kw("if"), _) => {
                 self.next()?;
@@ -497,7 +559,11 @@ impl<'a> Parser<'a> {
     }
 
     fn formals(&mut self) -> R<Formals> {
-        let mut f = Formals { entries: Vec::new(), ellipsis: false, positions: Vec::new() };
+        let mut f = Formals {
+            entries: Vec::new(),
+            ellipsis: false,
+            positions: Vec::new(),
+        };
         loop {
             match self.next()? {
                 (Tok::Sym("}"), _) => break,
@@ -522,11 +588,25 @@ impl<'a> Parser<'a> {
                     match self.next()? {
                         (Tok::Sym(","), _) => {}
                         (Tok::Sym("}"), _) => break,
-                        (t, at) => return self.err(at, format!("syntax error, unexpected {}, expecting ',' or '}}'", describe(&t))),
+                        (t, at) => {
+                            return self.err(
+                                at,
+                                format!(
+                                    "syntax error, unexpected {}, expecting ',' or '}}'",
+                                    describe(&t)
+                                ),
+                            )
+                        }
                     }
                 }
                 (t, at) => {
-                    return self.err(at, format!("syntax error, unexpected {}, expecting an argument name, '...' or '}}'", describe(&t)))
+                    return self.err(
+                        at,
+                        format!(
+                        "syntax error, unexpected {}, expecting an argument name, '...' or '}}'",
+                        describe(&t)
+                    ),
+                    )
                 }
             }
         }
@@ -571,11 +651,24 @@ impl<'a> Parser<'a> {
                             let parts = self.string_body()?;
                             match static_string(&parts) {
                                 Some(s) => names.push((Sym::new(&s), self.mkpos(at))),
-                                None => return self.err(at, "dynamic attributes not allowed in inherit"),
+                                None => {
+                                    return self
+                                        .err(at, "dynamic attributes not allowed in inherit")
+                                }
                             }
                         }
-                        Tok::Interp => return self.err(at, "dynamic attributes not allowed in inherit"),
-                        t => return self.err(at, format!("syntax error, unexpected {}, expecting an attribute name or ';'", describe(&t))),
+                        Tok::Interp => {
+                            return self.err(at, "dynamic attributes not allowed in inherit")
+                        }
+                        t => {
+                            return self.err(
+                                at,
+                                format!(
+                                "syntax error, unexpected {}, expecting an attribute name or ';'",
+                                describe(&t)
+                            ),
+                            )
+                        }
                     }
                 }
                 out.push(Binding::Inherit(from, names));
@@ -583,7 +676,10 @@ impl<'a> Parser<'a> {
             }
             let path = self.attrpath().map_err(|mut e| {
                 if e.offset == start {
-                    e.msg = e.msg.replace("expecting an attribute name", &format!("expecting an attribute name, 'inherit' or '{end}'"));
+                    e.msg = e.msg.replace(
+                        "expecting an attribute name",
+                        &format!("expecting an attribute name, 'inherit' or '{end}'"),
+                    );
                 }
                 e
             })?;
@@ -627,7 +723,13 @@ impl<'a> Parser<'a> {
                     _ => Ok(AttrName::Dynamic(e)),
                 }
             }
-            t => self.err(at, format!("syntax error, unexpected {}, expecting an attribute name", describe(&t))),
+            t => self.err(
+                at,
+                format!(
+                    "syntax error, unexpected {}, expecting an attribute name",
+                    describe(&t)
+                ),
+            ),
         }
     }
 
@@ -787,11 +889,16 @@ impl<'a> Parser<'a> {
                     parts.push(StrPart::Interp(e));
                     let s = self.src;
                     let mut j = self.pos;
-                    while j < s.len() && (is_path_char(s[j]) || s[j] == b'/') && !s[j..].starts_with(b"${") {
+                    while j < s.len()
+                        && (is_path_char(s[j]) || s[j] == b'/')
+                        && !s[j..].starts_with(b"${")
+                    {
                         j += 1;
                     }
                     if j > self.pos {
-                        parts.push(StrPart::Lit(String::from_utf8_lossy(&s[self.pos..j]).into_owned()));
+                        parts.push(StrPart::Lit(
+                            String::from_utf8_lossy(&s[self.pos..j]).into_owned(),
+                        ));
                         self.pos = j;
                     }
                     if self.src[self.pos..].starts_with(b"${") {
@@ -820,13 +927,21 @@ impl<'a> Parser<'a> {
             Tok::Sym("{") => {
                 let b = self.bindings("}")?;
                 self.expect("}")?;
-                Ast::Attrs { rec: false, bindings: b, pos }
+                Ast::Attrs {
+                    rec: false,
+                    bindings: b,
+                    pos,
+                }
             }
             Tok::Kw("rec") => {
                 self.expect("{")?;
                 let b = self.bindings("}")?;
                 self.expect("}")?;
-                Ast::Attrs { rec: true, bindings: b, pos }
+                Ast::Attrs {
+                    rec: true,
+                    bindings: b,
+                    pos,
+                }
             }
             Tok::Kw("let") => {
                 self.expect("{")?;
@@ -834,7 +949,15 @@ impl<'a> Parser<'a> {
                 self.expect("}")?;
                 Ast::LegacyLet(b, pos)
             }
-            t => return self.err(at, format!("syntax error, unexpected {}, expecting an expression", describe(&t))),
+            t => {
+                return self.err(
+                    at,
+                    format!(
+                        "syntax error, unexpected {}, expecting an expression",
+                        describe(&t)
+                    ),
+                )
+            }
         })
     }
 
@@ -873,7 +996,9 @@ impl<'a> Parser<'a> {
                 }
                 b'$' if s.get(i + 1) == Some(&b'{') => {
                     if !buf.is_empty() {
-                        parts.push(StrPart::Lit(String::from_utf8_lossy(&std::mem::take(&mut buf)).into_owned()));
+                        parts.push(StrPart::Lit(
+                            String::from_utf8_lossy(&std::mem::take(&mut buf)).into_owned(),
+                        ));
                     }
                     self.pos += 2;
                     let e = self.expr()?;
@@ -1050,7 +1175,9 @@ impl<'a> Parser<'a> {
                     at_sol = false;
                     dropped = 0;
                     if !lit.is_empty() {
-                        out.push(StrPart::Lit(String::from_utf8_lossy(&std::mem::take(&mut lit)).into_owned()));
+                        out.push(StrPart::Lit(
+                            String::from_utf8_lossy(&std::mem::take(&mut lit)).into_owned(),
+                        ));
                     }
                     out.push(StrPart::Interp(e));
                 }

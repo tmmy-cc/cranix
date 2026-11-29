@@ -119,7 +119,11 @@ pub fn write_path(w: &mut (impl Write + ?Sized), sd: &StoreDir, p: &StorePath) -
     w.write_str(&sd.print(p))
 }
 
-pub fn write_opt_path(w: &mut (impl Write + ?Sized), sd: &StoreDir, p: Option<&StorePath>) -> io::Result<()> {
+pub fn write_opt_path(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    p: Option<&StorePath>,
+) -> io::Result<()> {
     w.write_str(&p.map(|p| sd.print(p)).unwrap_or_default())
 }
 
@@ -139,7 +143,12 @@ pub fn write_paths<'a>(
 /// `ValidPathInfo` without its path. Signatures, the registration time and
 /// the `ultimate` flag are not tracked by the store, so they are written
 /// as empty and dropped on reading.
-pub fn write_path_info_unkeyed(w: &mut (impl Write + ?Sized), sd: &StoreDir, info: &PathInfo, version: u64) -> io::Result<()> {
+pub fn write_path_info_unkeyed(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    info: &PathInfo,
+    version: u64,
+) -> io::Result<()> {
     write_opt_path(w, sd, info.deriver.as_ref())?;
     w.write_str(&info.nar_hash.to_base16())?;
     write_paths(w, sd, &info.references)?;
@@ -153,7 +162,12 @@ pub fn write_path_info_unkeyed(w: &mut (impl Write + ?Sized), sd: &StoreDir, inf
     Ok(())
 }
 
-pub fn read_path_info_unkeyed(r: &mut (impl Read + ?Sized), sd: &StoreDir, path: StorePath, version: u64) -> io::Result<PathInfo> {
+pub fn read_path_info_unkeyed(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+    path: StorePath,
+    version: u64,
+) -> io::Result<PathInfo> {
     let deriver = read_opt_path(r, sd)?;
     let nar_hash = Hash::parse(&r.read_string()?, Some(HashAlgo::Sha256)).map_err(bad)?;
     let references = read_paths(r, sd)?;
@@ -168,15 +182,31 @@ pub fn read_path_info_unkeyed(r: &mut (impl Read + ?Sized), sd: &StoreDir, path:
             ca = Some(s);
         }
     }
-    Ok(PathInfo { path, nar_hash, nar_size, references, deriver, ca })
+    Ok(PathInfo {
+        path,
+        nar_hash,
+        nar_size,
+        references,
+        deriver,
+        ca,
+    })
 }
 
-pub fn write_path_info(w: &mut (impl Write + ?Sized), sd: &StoreDir, info: &PathInfo, version: u64) -> io::Result<()> {
+pub fn write_path_info(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    info: &PathInfo,
+    version: u64,
+) -> io::Result<()> {
     write_path(w, sd, &info.path)?;
     write_path_info_unkeyed(w, sd, info, version)
 }
 
-pub fn read_path_info(r: &mut (impl Read + ?Sized), sd: &StoreDir, version: u64) -> io::Result<PathInfo> {
+pub fn read_path_info(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+    version: u64,
+) -> io::Result<PathInfo> {
     let p = read_path(r, sd)?;
     read_path_info_unkeyed(r, sd, p, version)
 }
@@ -187,7 +217,10 @@ pub fn read_path_info(r: &mut (impl Read + ?Sized), sd: &StoreDir, version: u64)
 pub enum DerivedPath {
     Opaque(StorePath),
     /// `None` selects all outputs (`drv!*`).
-    Built { drv: StorePath, outputs: Option<BTreeSet<String>> },
+    Built {
+        drv: StorePath,
+        outputs: Option<BTreeSet<String>>,
+    },
 }
 
 impl DerivedPath {
@@ -198,7 +231,11 @@ impl DerivedPath {
             Some(i) if s[..i].ends_with(".drv") => {
                 let drv = sd.parse(&s[..i])?;
                 let outs = &s[i + 1..];
-                let outputs = if outs == "*" { None } else { Some(outs.split(',').map(String::from).collect()) };
+                let outputs = if outs == "*" {
+                    None
+                } else {
+                    Some(outs.split(',').map(String::from).collect())
+                };
                 Ok(DerivedPath::Built { drv, outputs })
             }
             _ => Ok(DerivedPath::Opaque(sd.parse(s)?)),
@@ -209,18 +246,35 @@ impl DerivedPath {
         match self {
             DerivedPath::Opaque(p) => sd.print(p),
             DerivedPath::Built { drv, outputs: None } => format!("{}!*", sd.print(drv)),
-            DerivedPath::Built { drv, outputs: Some(o) } => {
-                format!("{}!{}", sd.print(drv), o.iter().cloned().collect::<Vec<_>>().join(","))
+            DerivedPath::Built {
+                drv,
+                outputs: Some(o),
+            } => {
+                format!(
+                    "{}!{}",
+                    sd.print(drv),
+                    o.iter().cloned().collect::<Vec<_>>().join(",")
+                )
             }
         }
     }
 }
 
-pub fn read_derived_paths(r: &mut (impl Read + ?Sized), sd: &StoreDir) -> io::Result<Vec<DerivedPath>> {
-    r.read_strings()?.iter().map(|s| DerivedPath::parse(sd, s).map_err(bad)).collect()
+pub fn read_derived_paths(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+) -> io::Result<Vec<DerivedPath>> {
+    r.read_strings()?
+        .iter()
+        .map(|s| DerivedPath::parse(sd, s).map_err(bad))
+        .collect()
 }
 
-pub fn write_derived_paths(w: &mut (impl Write + ?Sized), sd: &StoreDir, ps: &[DerivedPath]) -> io::Result<()> {
+pub fn write_derived_paths(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    ps: &[DerivedPath],
+) -> io::Result<()> {
     let v: Vec<String> = ps.iter().map(|p| p.render(sd)).collect();
     w.write_strings(v.iter().map(String::as_str))
 }
@@ -270,7 +324,13 @@ impl BuildStatus {
     }
 
     pub fn success(self) -> bool {
-        matches!(self, BuildStatus::Built | BuildStatus::Substituted | BuildStatus::AlreadyValid | BuildStatus::ResolvesToAlreadyValid)
+        matches!(
+            self,
+            BuildStatus::Built
+                | BuildStatus::Substituted
+                | BuildStatus::AlreadyValid
+                | BuildStatus::ResolvesToAlreadyValid
+        )
     }
 }
 
@@ -286,12 +346,20 @@ pub struct Realisation {
 
 impl Realisation {
     pub fn new(id: String, out_path: StorePath) -> Realisation {
-        Realisation { id, out_path, signatures: BTreeSet::new(), dependent_realisations: BTreeMap::new() }
+        Realisation {
+            id,
+            out_path,
+            signatures: BTreeSet::new(),
+            dependent_realisations: BTreeMap::new(),
+        }
     }
 
     pub fn to_json(&self) -> String {
-        let deps: serde_json::Map<String, serde_json::Value> =
-            self.dependent_realisations.iter().map(|(k, v)| (k.clone(), v.base_name().into())).collect();
+        let deps: serde_json::Map<String, serde_json::Value> = self
+            .dependent_realisations
+            .iter()
+            .map(|(k, v)| (k.clone(), v.base_name().into()))
+            .collect();
         serde_json::json!({
             "dependentRealisations": deps,
             "id": self.id,
@@ -302,16 +370,29 @@ impl Realisation {
     }
 
     pub fn from_json(s: &str) -> io::Result<Realisation> {
-        let v: serde_json::Value = serde_json::from_str(s).map_err(|e| bad(format!("invalid realisation: {e}")))?;
-        let id = v["id"].as_str().ok_or_else(|| bad("realisation without id"))?.to_string();
-        let path = |s: &str| StorePath::from_base_name(s.rsplit('/').next().unwrap_or(s)).map_err(bad);
-        let out = v["outPath"].as_str().ok_or_else(|| bad("realisation without outPath"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(s).map_err(|e| bad(format!("invalid realisation: {e}")))?;
+        let id = v["id"]
+            .as_str()
+            .ok_or_else(|| bad("realisation without id"))?
+            .to_string();
+        let path =
+            |s: &str| StorePath::from_base_name(s.rsplit('/').next().unwrap_or(s)).map_err(bad);
+        let out = v["outPath"]
+            .as_str()
+            .ok_or_else(|| bad("realisation without outPath"))?;
         let mut r = Realisation::new(id, path(out)?);
         for s in v["signatures"].as_array().into_iter().flatten() {
             r.signatures.extend(s.as_str().map(String::from));
         }
         for (k, p) in v["dependentRealisations"].as_object().into_iter().flatten() {
-            r.dependent_realisations.insert(k.clone(), path(p.as_str().ok_or_else(|| bad("invalid dependent realisation"))?)?);
+            r.dependent_realisations.insert(
+                k.clone(),
+                path(
+                    p.as_str()
+                        .ok_or_else(|| bad("invalid dependent realisation"))?,
+                )?,
+            );
         }
         Ok(r)
     }
@@ -322,7 +403,8 @@ impl Realisation {
         let mut r = R::new(DrvOutput::parse(&self.id)?, self.out_path.clone());
         r.signatures = self.signatures.clone();
         for (k, p) in &self.dependent_realisations {
-            r.dependent_realisations.insert(DrvOutput::parse(k)?, p.clone());
+            r.dependent_realisations
+                .insert(DrvOutput::parse(k)?, p.clone());
         }
         Ok(r)
     }
@@ -334,7 +416,11 @@ impl From<&cranix_store::realisation::Realisation> for Realisation {
             id: r.id.to_string(),
             out_path: r.out_path.clone(),
             signatures: r.signatures.clone(),
-            dependent_realisations: r.dependent_realisations.iter().map(|(k, p)| (k.to_string(), p.clone())).collect(),
+            dependent_realisations: r
+                .dependent_realisations
+                .iter()
+                .map(|(k, p)| (k.to_string(), p.clone()))
+                .collect(),
         }
     }
 }
@@ -365,7 +451,10 @@ impl BuildResult {
     }
 
     pub fn failure(msg: String) -> BuildResult {
-        BuildResult { error_msg: msg, ..BuildResult::new(BuildStatus::MiscFailure) }
+        BuildResult {
+            error_msg: msg,
+            ..BuildResult::new(BuildStatus::MiscFailure)
+        }
     }
 
     pub fn write(&self, w: &mut (impl Write + ?Sized), version: u64) -> io::Result<()> {
@@ -413,7 +502,10 @@ impl BuildResult {
             for _ in 0..n {
                 let id = r.read_string()?;
                 let real = Realisation::from_json(&r.read_string()?)?;
-                let name = id.rsplit_once('!').map(|(_, o)| o.to_string()).ok_or_else(|| bad("invalid output id"))?;
+                let name = id
+                    .rsplit_once('!')
+                    .map(|(_, o)| o.to_string())
+                    .ok_or_else(|| bad("invalid output id"))?;
                 res.built_outputs.insert(name, real);
             }
         }
@@ -423,7 +515,11 @@ impl BuildResult {
 
 /// A derivation without its input derivations (`BasicDerivation`), as sent
 /// with `BuildDerivation`; the sender lists all input paths in `inputSrcs`.
-pub fn write_basic_derivation(w: &mut (impl Write + ?Sized), sd: &StoreDir, d: &Derivation) -> io::Result<()> {
+pub fn write_basic_derivation(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    d: &Derivation,
+) -> io::Result<()> {
     w.write_u64(d.outputs.len() as u64)?;
     for (name, o) in &d.outputs {
         w.write_str(name)?;
@@ -443,15 +539,29 @@ pub fn write_basic_derivation(w: &mut (impl Write + ?Sized), sd: &StoreDir, d: &
     Ok(())
 }
 
-pub fn read_basic_derivation(r: &mut (impl Read + ?Sized), sd: &StoreDir, name: &str) -> io::Result<Derivation> {
-    let mut d = Derivation { name: name.to_string(), ..Default::default() };
+pub fn read_basic_derivation(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+    name: &str,
+) -> io::Result<Derivation> {
+    let mut d = Derivation {
+        name: name.to_string(),
+        ..Default::default()
+    };
     let n = r.read_u64()?;
     for _ in 0..n {
         let out = r.read_string()?;
         let path = read_opt_path(r, sd)?;
         let hash_algo = r.read_string()?;
         let hash = r.read_string()?;
-        d.outputs.insert(out, Output { path, hash_algo, hash });
+        d.outputs.insert(
+            out,
+            Output {
+                path,
+                hash_algo,
+                hash,
+            },
+        );
     }
     d.input_srcs = read_paths(r, sd)?;
     d.platform = r.read_string()?;
@@ -565,7 +675,14 @@ mod tests {
             let mut buf = Vec::new();
             write_path_info(&mut buf, &sd(), &info, v).unwrap();
             let got = read_path_info(&mut &buf[..], &sd(), v).unwrap();
-            let want = if minor(v) >= 16 { info.clone() } else { PathInfo { ca: None, ..info.clone() } };
+            let want = if minor(v) >= 16 {
+                info.clone()
+            } else {
+                PathInfo {
+                    ca: None,
+                    ..info.clone()
+                }
+            };
             assert_eq!(got, want);
         }
     }
@@ -582,10 +699,20 @@ mod tests {
             }
         );
         assert_eq!(p.render(&sd()), s);
-        let all = DerivedPath::parse(&sd(), "/nix/store/11111111111111111111111111111111-foo.drv^*").unwrap();
-        assert_eq!(all.render(&sd()), "/nix/store/11111111111111111111111111111111-foo.drv!*");
+        let all = DerivedPath::parse(
+            &sd(),
+            "/nix/store/11111111111111111111111111111111-foo.drv^*",
+        )
+        .unwrap();
+        assert_eq!(
+            all.render(&sd()),
+            "/nix/store/11111111111111111111111111111111-foo.drv!*"
+        );
         let o = "/nix/store/00000000000000000000000000000000-bar";
-        assert_eq!(DerivedPath::parse(&sd(), o).unwrap(), DerivedPath::Opaque(sp("00000000000000000000000000000000-bar")));
+        assert_eq!(
+            DerivedPath::parse(&sd(), o).unwrap(),
+            DerivedPath::Opaque(sp("00000000000000000000000000000000-bar"))
+        );
     }
 
     #[test]
@@ -596,7 +723,10 @@ mod tests {
         res.stop_time = 7;
         res.built_outputs.insert(
             "out".into(),
-            Realisation::new(format!("{}!out", Hash::sha256(b"d")), sp("00000000000000000000000000000000-bar")),
+            Realisation::new(
+                format!("{}!out", Hash::sha256(b"d")),
+                sp("00000000000000000000000000000000-bar"),
+            ),
         );
         for v in [PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 28] {
             let mut buf = Vec::new();
@@ -614,14 +744,32 @@ mod tests {
 
     #[test]
     fn basic_derivation_roundtrip() {
-        let mut d = Derivation { name: "foo".into(), platform: "x86_64-linux".into(), builder: "/bin/sh".into(), ..Default::default() };
+        let mut d = Derivation {
+            name: "foo".into(),
+            platform: "x86_64-linux".into(),
+            builder: "/bin/sh".into(),
+            ..Default::default()
+        };
         d.args = vec!["-c".into(), "echo > $out".into()];
-        d.outputs.insert("out".into(), Output { path: Some(sp("00000000000000000000000000000000-foo")), ..Default::default() });
-        d.input_srcs.insert(sp("11111111111111111111111111111111-src"));
-        d.env.insert("out".into(), "/nix/store/00000000000000000000000000000000-foo".into());
+        d.outputs.insert(
+            "out".into(),
+            Output {
+                path: Some(sp("00000000000000000000000000000000-foo")),
+                ..Default::default()
+            },
+        );
+        d.input_srcs
+            .insert(sp("11111111111111111111111111111111-src"));
+        d.env.insert(
+            "out".into(),
+            "/nix/store/00000000000000000000000000000000-foo".into(),
+        );
         let mut buf = Vec::new();
         write_basic_derivation(&mut buf, &sd(), &d).unwrap();
-        assert_eq!(read_basic_derivation(&mut &buf[..], &sd(), "foo").unwrap(), d);
+        assert_eq!(
+            read_basic_derivation(&mut &buf[..], &sd(), "foo").unwrap(),
+            d
+        );
     }
 
     #[test]

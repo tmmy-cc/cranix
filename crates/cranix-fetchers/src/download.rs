@@ -25,12 +25,28 @@ pub struct Transfer {
 }
 
 /// Downloads `url` into `dest`.
-pub fn download(url: &str, headers: &Headers, expected_etag: Option<&str>, dest: &Path) -> Result<Transfer> {
+pub fn download(
+    url: &str,
+    headers: &Headers,
+    expected_etag: Option<&str>,
+    dest: &Path,
+) -> Result<Transfer> {
     let hdr_file = dest.with_extension("headers");
     let mut cmd = Command::new("curl");
-    cmd.args(["--silent", "--show-error", "--location", "--fail", "--compressed", "--retry", "2"]);
+    cmd.args([
+        "--silent",
+        "--show-error",
+        "--location",
+        "--fail",
+        "--compressed",
+        "--retry",
+        "2",
+    ]);
     cmd.args(["--user-agent", "curl/8 Nix/2.24.10"]);
-    cmd.arg("--dump-header").arg(&hdr_file).arg("--output").arg(dest);
+    cmd.arg("--dump-header")
+        .arg(&hdr_file)
+        .arg("--output")
+        .arg(dest);
     cmd.args(["--write-out", "%{http_code} %{url_effective}"]);
     for (k, v) in headers {
         cmd.arg("--header").arg(format!("{k}: {v}"));
@@ -44,7 +60,10 @@ pub fn download(url: &str, headers: &Headers, expected_etag: Option<&str>, dest:
     let _ = std::fs::remove_file(&hdr_file);
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("unable to download '{url}': {}", msg.trim().trim_start_matches("curl: ")));
+        return Err(format!(
+            "unable to download '{url}': {}",
+            msg.trim().trim_start_matches("curl: ")
+        ));
     }
     let w = String::from_utf8_lossy(&out.stdout);
     let (code, effective) = w.split_once(' ').unwrap_or((&w, url));
@@ -59,7 +78,9 @@ pub fn download(url: &str, headers: &Headers, expected_etag: Option<&str>, dest:
             etag.clear();
             continue;
         }
-        let Some((k, v)) = line.split_once(':') else { continue };
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
         let v = v.trim();
         match k.to_ascii_lowercase().as_str() {
             "etag" => etag = v.to_string(),
@@ -82,7 +103,12 @@ pub fn download(url: &str, headers: &Headers, expected_etag: Option<&str>, dest:
     if !effective.is_empty() && effective != url {
         urls.push(effective.to_string());
     }
-    Ok(Transfer { not_modified: code == "304", etag, urls, immutable_url })
+    Ok(Transfer {
+        not_modified: code == "304",
+        etag,
+        urls,
+        immutable_url,
+    })
 }
 
 pub struct DownloadFileResult {
@@ -94,8 +120,17 @@ pub struct DownloadFileResult {
 
 /// Downloads `url` into the store as a flat file named `name`, reusing
 /// a cached copy younger than `tarball-ttl` and revalidating older ones.
-pub fn download_file(store: &Store, url: &str, name: &str, headers: &Headers) -> Result<DownloadFileResult> {
-    let mut key: Attrs = [("url".into(), Attr::from(url)), ("name".into(), Attr::from(name))].into();
+pub fn download_file(
+    store: &Store,
+    url: &str,
+    name: &str,
+    headers: &Headers,
+) -> Result<DownloadFileResult> {
+    let mut key: Attrs = [
+        ("url".into(), Attr::from(url)),
+        ("name".into(), Attr::from(name)),
+    ]
+    .into();
     let cached = cache::lookup_path(store, "file", &key);
     let use_cached = |(v, sp, _): &(Attrs, StorePath, bool)| -> Result<DownloadFileResult> {
         Ok(DownloadFileResult {
@@ -112,7 +147,9 @@ pub fn download_file(store: &Store, url: &str, name: &str, headers: &Headers) ->
     }
     let tmp = crate::TempDir::new_in(&store.state_dir().join("tmp"), "download")?;
     let dest = tmp.path().join("file");
-    let etag = cached.as_ref().and_then(|c| attrs::get_str(&c.0, "etag").ok().flatten());
+    let etag = cached
+        .as_ref()
+        .and_then(|c| attrs::get_str(&c.0, "etag").ok().flatten());
     let res = match download(url, headers, etag.as_deref(), &dest) {
         Ok(r) => r,
         Err(e) => match &cached {
@@ -137,7 +174,12 @@ pub fn download_file(store: &Store, url: &str, name: &str, headers: &Headers) ->
         key.insert("url".into(), Attr::Str(u.clone()));
         cache::upsert_path(store, "file", &key, &info, &sp);
     }
-    Ok(DownloadFileResult { store_path: sp, etag: res.etag, effective_url: last, immutable_url: res.immutable_url })
+    Ok(DownloadFileResult {
+        store_path: sp,
+        etag: res.etag,
+        effective_url: last,
+        immutable_url: res.immutable_url,
+    })
 }
 
 /// SHA-256 of a file's contents.

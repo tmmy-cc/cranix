@@ -39,7 +39,11 @@ pub fn existing(sys: &System) -> Existing {
     }
     let db = sys.path("/nix/var/nix/db/db.sqlite");
     if db.exists() {
-        let what = if sys.path("/nix/receipt.json").exists() { "a Nix install with a receipt of its own installer" } else { "a Nix install" };
+        let what = if sys.path("/nix/receipt.json").exists() {
+            "a Nix install with a receipt of its own installer"
+        } else {
+            "a Nix install"
+        };
         return Existing::Nix(what.into());
     }
     Existing::Nothing
@@ -50,7 +54,10 @@ fn v(args: &[&str]) -> Vec<String> {
 }
 
 fn dir(path: &str, mode: u32) -> Step {
-    Step::Dir { path: path.into(), mode }
+    Step::Dir {
+        path: path.into(),
+        mode,
+    }
 }
 
 /// Steps for `path` and each of its missing parents, outermost first.
@@ -163,12 +170,20 @@ fn users(sys: &System, n: u32, steps: &mut Vec<Step>) {
         Platform::MacOs => (350, 351, "_nixbld"),
     };
     if !sys.has_group(GROUP) {
-        steps.push(Step::Group { name: GROUP.into(), gid });
+        steps.push(Step::Group {
+            name: GROUP.into(),
+            gid,
+        });
     }
     for i in 0..n {
         let name = format!("{prefix}{}", i + 1);
         if !sys.has_user(&name) {
-            steps.push(Step::User { name, uid: first_uid + i, group: GROUP.into(), gid });
+            steps.push(Step::User {
+                name,
+                uid: first_uid + i,
+                group: GROUP.into(),
+                gid,
+            });
         }
     }
 }
@@ -185,7 +200,10 @@ fn closure_and_profile(o: &Options, steps: &mut Vec<Step>) {
     if let Some(c) = &o.closure {
         steps.push(Step::Closure { dir: c.clone() });
     }
-    steps.push(Step::Profile { profile: DEFAULT_PROFILE.into(), target: o.package.clone() });
+    steps.push(Step::Profile {
+        profile: DEFAULT_PROFILE.into(),
+        target: o.package.clone(),
+    });
 }
 
 fn unit_links(o: &Options, steps: &mut Vec<Step>) {
@@ -207,10 +225,15 @@ fn hooks(sys: &System, steps: &mut Vec<Step>) {
                 }
             }
             dirs(sys, "/etc/profile.d", steps);
-            steps.push(Step::File { path: "/etc/profile.d/cranix.sh".into(), contents: shell_hook(sys.platform), mode: 0o644 });
+            steps.push(Step::File {
+                path: "/etc/profile.d/cranix.sh".into(),
+                contents: shell_hook(sys.platform),
+                mode: 0o644,
+            });
         }
         Platform::MacOs => {
-            let line = "[ -e /etc/cranix-shell-hook.sh ] && . /etc/cranix-shell-hook.sh".to_string();
+            let line =
+                "[ -e /etc/cranix-shell-hook.sh ] && . /etc/cranix-shell-hook.sh".to_string();
             let mut any = false;
             for rc in ["/etc/zshrc", "/etc/bashrc"] {
                 let text = std::fs::read_to_string(sys.path(rc)).unwrap_or_default();
@@ -218,10 +241,17 @@ fn hooks(sys: &System, steps: &mut Vec<Step>) {
                     continue;
                 }
                 any = true;
-                steps.push(Step::Line { path: rc.into(), line: line.clone() });
+                steps.push(Step::Line {
+                    path: rc.into(),
+                    line: line.clone(),
+                });
             }
             if any {
-                steps.push(Step::File { path: "/etc/cranix-shell-hook.sh".into(), contents: shell_hook(sys.platform), mode: 0o644 });
+                steps.push(Step::File {
+                    path: "/etc/cranix-shell-hook.sh".into(),
+                    contents: shell_hook(sys.platform),
+                    mode: 0o644,
+                });
             }
         }
     }
@@ -231,21 +261,40 @@ fn hooks(sys: &System, steps: &mut Vec<Step>) {
 pub fn install(sys: &System, o: &Options) -> Vec<Step> {
     let mut steps = Vec::new();
     if sys.platform == Platform::MacOs && !sys.path("/nix").exists() {
-        steps.push(Step::Line { path: "/etc/synthetic.conf".into(), line: "nix".into() });
+        steps.push(Step::Line {
+            path: "/etc/synthetic.conf".into(),
+            line: "nix".into(),
+        });
         steps.push(Step::Command {
             what: "create the /nix mount point".into(),
-            run: vec![v(&["-", "/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs.util", "-t"])],
+            run: vec![v(&[
+                "-",
+                "/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs.util",
+                "-t",
+            ])],
             undo: vec![],
         });
         steps.push(Step::Command {
             what: format!("create the APFS volume '{VOLUME}' at /nix"),
             run: vec![
-                v(&["diskutil", "apfs", "addVolume", &o.apfs_container, "APFS", VOLUME, "-mountpoint", "/nix"]),
+                v(&[
+                    "diskutil",
+                    "apfs",
+                    "addVolume",
+                    &o.apfs_container,
+                    "APFS",
+                    VOLUME,
+                    "-mountpoint",
+                    "/nix",
+                ]),
                 v(&["diskutil", "enableOwnership", "/nix"]),
             ],
             undo: vec![v(&["diskutil", "apfs", "deleteVolume", "/nix"])],
         });
-        steps.push(Step::Line { path: "/etc/fstab".into(), line: "LABEL=Nix\\040Store /nix apfs rw,nobrowse".into() });
+        steps.push(Step::Line {
+            path: "/etc/fstab".into(),
+            line: "LABEL=Nix\\040Store /nix apfs rw,nobrowse".into(),
+        });
     }
     users(sys, o.build_users, &mut steps);
     store_dirs(sys, &mut steps);
@@ -258,7 +307,11 @@ pub fn install(sys: &System, o: &Options) -> Vec<Step> {
     steps.push(dir("/nix/var/cranix", 0o755));
     closure_and_profile(o, &mut steps);
     dirs(sys, "/etc/nix", &mut steps);
-    steps.push(Step::File { path: "/etc/nix/nix.conf".into(), contents: nix_conf(sys.platform), mode: 0o644 });
+    steps.push(Step::File {
+        path: "/etc/nix/nix.conf".into(),
+        contents: nix_conf(sys.platform),
+        mode: 0o644,
+    });
     daemon(sys, o, &mut steps, false);
     hooks(sys, &mut steps);
     steps
@@ -275,7 +328,11 @@ pub fn upgrade(sys: &System, o: &Options) -> Vec<Step> {
     closure_and_profile(o, &mut steps);
     if !sys.path("/etc/nix/nix.conf").exists() {
         dirs(sys, "/etc/nix", &mut steps);
-        steps.push(Step::File { path: "/etc/nix/nix.conf".into(), contents: nix_conf(sys.platform), mode: 0o644 });
+        steps.push(Step::File {
+            path: "/etc/nix/nix.conf".into(),
+            contents: nix_conf(sys.platform),
+            mode: 0o644,
+        });
     }
     // The install's shell hooks stay: they put the default profile, now
     // cranix, on PATH.
@@ -292,12 +349,41 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
             // Units in /run (where /etc is read-only, as on NixOS) are
             // enabled until the next boot.
             let runtime = o.unit_dir.starts_with("/run/");
-            let tmpfiles = if runtime { "/run/tmpfiles.d" } else { "/etc/tmpfiles.d" };
-            let enable: &[&str] = if runtime { &["systemctl", "enable", "--runtime", "--now", "nix-daemon.socket"] } else { &["systemctl", "enable", "--now", "nix-daemon.socket"] };
-            let disable: &[&str] = if runtime {
-                &["-", "systemctl", "disable", "--runtime", "--now", "nix-daemon.socket", "nix-daemon.service"]
+            let tmpfiles = if runtime {
+                "/run/tmpfiles.d"
             } else {
-                &["-", "systemctl", "disable", "--now", "nix-daemon.socket", "nix-daemon.service"]
+                "/etc/tmpfiles.d"
+            };
+            let enable: &[&str] = if runtime {
+                &[
+                    "systemctl",
+                    "enable",
+                    "--runtime",
+                    "--now",
+                    "nix-daemon.socket",
+                ]
+            } else {
+                &["systemctl", "enable", "--now", "nix-daemon.socket"]
+            };
+            let disable: &[&str] = if runtime {
+                &[
+                    "-",
+                    "systemctl",
+                    "disable",
+                    "--runtime",
+                    "--now",
+                    "nix-daemon.socket",
+                    "nix-daemon.service",
+                ]
+            } else {
+                &[
+                    "-",
+                    "systemctl",
+                    "disable",
+                    "--now",
+                    "nix-daemon.socket",
+                    "nix-daemon.service",
+                ]
             };
             if upgrade {
                 // First in the receipt, so last on uninstall: the old
@@ -305,10 +391,23 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
                 steps.push(Step::Command {
                     what: "restart the daemon".into(),
                     run: vec![],
-                    undo: vec![reload.clone(), v(&["-", "systemctl", "restart", "nix-daemon.socket", "nix-daemon.service"])],
+                    undo: vec![
+                        reload.clone(),
+                        v(&[
+                            "-",
+                            "systemctl",
+                            "restart",
+                            "nix-daemon.socket",
+                            "nix-daemon.service",
+                        ]),
+                    ],
                 });
             } else {
-                steps.push(Step::Command { what: "reload systemd".into(), run: vec![], undo: vec![reload.clone()] });
+                steps.push(Step::Command {
+                    what: "reload systemd".into(),
+                    run: vec![],
+                    undo: vec![reload.clone()],
+                });
             }
             dirs(sys, &o.unit_dir, steps);
             unit_links(o, steps);
@@ -320,7 +419,11 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
             if upgrade {
                 steps.push(Step::Command {
                     what: "restart the daemon from the cranix profile".into(),
-                    run: vec![reload, v(&["systemctl", "restart", "nix-daemon.socket"]), v(&["-", "systemctl", "restart", "nix-daemon.service"])],
+                    run: vec![
+                        reload,
+                        v(&["systemctl", "restart", "nix-daemon.socket"]),
+                        v(&["-", "systemctl", "restart", "nix-daemon.service"]),
+                    ],
                     undo: vec![],
                 });
             } else {
@@ -335,12 +438,28 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
             let boot = v(&["launchctl", "bootstrap", "system", PLIST]);
             let out = v(&["-", "launchctl", "bootout", &format!("system/{LABEL}")]);
             if upgrade {
-                steps.push(Step::Command { what: "restart the daemon".into(), run: vec![], undo: vec![out.clone(), boot.clone()] });
-                steps.push(Step::Command { what: "stop the running daemon".into(), run: vec![out.clone()], undo: vec![] });
+                steps.push(Step::Command {
+                    what: "restart the daemon".into(),
+                    run: vec![],
+                    undo: vec![out.clone(), boot.clone()],
+                });
+                steps.push(Step::Command {
+                    what: "stop the running daemon".into(),
+                    run: vec![out.clone()],
+                    undo: vec![],
+                });
             }
             dirs(sys, "/Library/LaunchDaemons", steps);
-            steps.push(Step::File { path: PLIST.into(), contents: plist(), mode: 0o644 });
-            steps.push(Step::Command { what: "start the daemon".into(), run: vec![boot], undo: vec![out] });
+            steps.push(Step::File {
+                path: PLIST.into(),
+                contents: plist(),
+                mode: 0o644,
+            });
+            steps.push(Step::Command {
+                what: "start the daemon".into(),
+                run: vec![boot],
+                undo: vec![out],
+            });
         }
     }
 }

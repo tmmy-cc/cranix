@@ -52,7 +52,10 @@ pub fn flake_id_regex() -> &'static Regex {
 pub fn is_bad_git_ref(r: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     let re = R.get_or_init(|| {
-        Regex::new(r"//|^[./]|/\.|\.\.|[[:cntrl:][:space:]:?^~\[]|\\|\*|\.lock$|\.lock/|@\{|[/.]$|^@$|^$").expect("valid regex")
+        Regex::new(
+            r"//|^[./]|/\.|\.\.|[[:cntrl:][:space:]:?^~\[]|\\|\*|\.lock$|\.lock/|@\{|[/.]$|^@$|^$",
+        )
+        .expect("valid regex")
     });
     re.is_match(r)
 }
@@ -98,14 +101,18 @@ pub fn split_scheme(scheme: &str) -> (Option<&str>, &str) {
 }
 
 pub fn parse_url(url: &str) -> Result<ParsedUrl> {
-    let m = uri_regex().captures(url).ok_or_else(|| format!("'{url}' is not a valid URL"))?;
+    let m = uri_regex()
+        .captures(url)
+        .ok_or_else(|| format!("'{url}' is not a valid URL"))?;
     let scheme = m[2].to_string();
     let authority = m.get(3).map(|a| a.as_str().to_string());
     let mut path = m.get(4).or(m.get(5)).map_or("", |p| p.as_str()).to_string();
     let transport_is_file = split_scheme(&scheme).1 == "file";
     if let Some(a) = &authority {
         if !a.is_empty() && transport_is_file {
-            return Err(format!("file:// URL '{url}' has unexpected authority '{a}'"));
+            return Err(format!(
+                "file:// URL '{url}' has unexpected authority '{a}'"
+            ));
         }
     }
     if transport_is_file && path.is_empty() {
@@ -166,7 +173,13 @@ pub fn percent_encode(s: &str, keep: &str) -> String {
 
 pub fn encode_query(q: &BTreeMap<String, String>) -> String {
     q.iter()
-        .map(|(k, v)| format!("{}={}", percent_encode(k, ":@/?"), percent_encode(v, ":@/?")))
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                percent_encode(k, ":@/?"),
+                percent_encode(v, ":@/?")
+            )
+        })
         .collect::<Vec<_>>()
         .join("&")
 }
@@ -244,18 +257,27 @@ mod tests {
         assert_eq!(u.query["ref"], "main");
         assert_eq!(u.fragment, "frag");
         assert_eq!(u.base, "git+https://example.org/a%20b.git");
-        assert_eq!(u.to_url_string(), "git+https://example.org/a%20b.git?ref=main&rev=x#frag");
+        assert_eq!(
+            u.to_url_string(),
+            "git+https://example.org/a%20b.git?ref=main&rev=x#frag"
+        );
         let p = parse_url("github:NixOS/nixpkgs/nixos-24.05").unwrap();
         assert_eq!(p.path, "NixOS/nixpkgs/nixos-24.05");
         assert!(p.authority.is_none());
         let q = parse_url("path:/nix/store/x-source?narHash=sha256-VIA%3D").unwrap();
         assert_eq!(q.query["narHash"], "sha256-VIA=");
-        assert_eq!(q.to_url_string(), "path:/nix/store/x-source?narHash=sha256-VIA%3D");
+        assert_eq!(
+            q.to_url_string(),
+            "path:/nix/store/x-source?narHash=sha256-VIA%3D"
+        );
     }
 
     #[test]
     fn git_urls() {
-        assert_eq!(fix_git_url("git@github.com:o/r.git"), "ssh://git@github.com/o/r.git");
+        assert_eq!(
+            fix_git_url("git@github.com:o/r.git"),
+            "ssh://git@github.com/o/r.git"
+        );
         assert_eq!(fix_git_url("/tmp/repo"), "file:///tmp/repo");
         assert_eq!(fix_git_url("https://x/y"), "https://x/y");
         assert!(is_bad_git_ref("a..b"));

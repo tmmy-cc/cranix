@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 /// Host paths the test builders run from.
@@ -73,7 +76,10 @@ fn stderr(o: &Output) -> String {
 /// Output paths printed by a successful build.
 fn outputs(o: &Output) -> Vec<String> {
     assert!(o.status.success(), "build failed:\n{}", stderr(o));
-    String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect()
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 /// Whether sandboxed builds can run here, judged by a build that may not
@@ -101,12 +107,26 @@ fn serve() -> u16 {
     port
 }
 
-const SANDBOX: &[&str] = &["--option", "sandbox", "true", "--option", "sandbox-fallback", "false"];
+const SANDBOX: &[&str] = &[
+    "--option",
+    "sandbox",
+    "true",
+    "--option",
+    "sandbox-fallback",
+    "false",
+];
 
 #[test]
 fn build_nix_in_sandbox() {
     let store = TempStore::new("build");
-    let mut args = vec!["tests/build.nix", "-j", "8", "--option", "sandbox-paths", sandbox_paths()];
+    let mut args = vec![
+        "tests/build.nix",
+        "-j",
+        "8",
+        "--option",
+        "sandbox-paths",
+        sandbox_paths(),
+    ];
     args.extend(SANDBOX);
     let o = build(&store, &args);
     if !sandbox_works(&o) {
@@ -116,7 +136,10 @@ fn build_nix_in_sandbox() {
     assert_eq!(outs.len(), 4);
     let all = std::fs::read_to_string(Path::new(&outs[0]).join("all")).unwrap();
     assert_eq!(all, "leaf 1\nleaf 2\nleaf 3\nleaf 4\n");
-    assert_eq!(std::fs::read_to_string(&outs[1]).unwrap(), "passed as a file");
+    assert_eq!(
+        std::fs::read_to_string(&outs[1]).unwrap(),
+        "passed as a file"
+    );
     assert_eq!(std::fs::read_to_string(&outs[3]).unwrap(), "hello");
 }
 
@@ -184,7 +207,12 @@ fn no_chroot_needs_relaxed_mode() {
     args.extend(SANDBOX);
     let o = build(&store, &args);
     assert!(!o.status.success());
-    assert!(stderr(&o).contains("has '__noChroot' set, but that's not allowed when 'sandbox' is 'true'"), "{}", stderr(&o));
+    assert!(
+        stderr(&o)
+            .contains("has '__noChroot' set, but that's not allowed when 'sandbox' is 'true'"),
+        "{}",
+        stderr(&o)
+    );
 
     let mut args = probe_args(&secret, "1", "", "nochroot");
     args.extend(["--option", "sandbox", "relaxed"]);
@@ -195,7 +223,10 @@ fn no_chroot_needs_relaxed_mode() {
 /// The slow builder outlives a limit; the build fails promptly although a
 /// background process keeps the log pipe open.
 fn check_limit(sandboxed: bool, limit: &[&str], message: &str) {
-    let store = TempStore::new(&format!("limit-{sandboxed}-{}", limit[0].trim_start_matches('-')));
+    let store = TempStore::new(&format!(
+        "limit-{sandboxed}-{}",
+        limit[0].trim_start_matches('-')
+    ));
     let mut args = probe_args("/", "1", "", "slow");
     args.extend(limit);
     if sandboxed {
@@ -210,7 +241,11 @@ fn check_limit(sandboxed: bool, limit: &[&str], message: &str) {
     }
     assert!(!o.status.success());
     assert!(stderr(&o).contains(message), "{}", stderr(&o));
-    assert!(start.elapsed() < Duration::from_secs(30), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "took {:?}",
+        start.elapsed()
+    );
 }
 
 #[test]
@@ -221,8 +256,16 @@ fn timeout_kills_the_build() {
 
 #[test]
 fn max_silent_time_kills_the_build() {
-    check_limit(false, &["--max-silent-time", "1"], "timed out after 1 seconds of silence");
-    check_limit(true, &["--max-silent-time", "1"], "timed out after 1 seconds of silence");
+    check_limit(
+        false,
+        &["--max-silent-time", "1"],
+        "timed out after 1 seconds of silence",
+    );
+    check_limit(
+        true,
+        &["--max-silent-time", "1"],
+        "timed out after 1 seconds of silence",
+    );
 }
 
 /// The personality a Linux builder of `system` runs with, in either
@@ -291,7 +334,11 @@ impl DaemonProcess {
 
     /// Builds through the daemon, with a client of its own configuration.
     fn build(&self, store: &TempStore, args: &[&str]) -> Output {
-        let uri = format!("unix://{}?store={}", self.socket.display(), store.0.join("store").display());
+        let uri = format!(
+            "unix://{}?store={}",
+            self.socket.display(),
+            store.0.join("store").display()
+        );
         Command::new(CRANIX)
             .args(["--store", &uri, "build", "--no-link"])
             .args(args)
@@ -338,7 +385,10 @@ fn daemon_builds_use_its_sandbox_setting() {
     let mut settings = vec!["--no-sandbox"];
     settings.extend(paths);
     let daemon = DaemonProcess::start(&store, &settings);
-    let o = daemon.build(&store, &probe_args(&secret, &port, "-daemon-unsandboxed", "probe"));
+    let o = daemon.build(
+        &store,
+        &probe_args(&secret, &port, "-daemon-unsandboxed", "probe"),
+    );
     let report = std::fs::read_to_string(&outputs(&o)[0]).unwrap();
     assert!(report.contains("read: allowed\n"), "{report}");
 }

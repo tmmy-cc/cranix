@@ -68,7 +68,12 @@ pub fn graph(store: &Store, drvs: &[StorePath]) -> Result<BTreeMap<StorePath, De
             continue;
         }
         let drv = store.read_derivation(&d)?;
-        todo.extend(drv.input_drvs.keys().filter(|i| !loaded.contains_key(*i)).cloned());
+        todo.extend(
+            drv.input_drvs
+                .keys()
+                .filter(|i| !loaded.contains_key(*i))
+                .cloned(),
+        );
         loaded.insert(d, drv);
     }
     Ok(loaded)
@@ -80,7 +85,12 @@ pub fn missing_fetches(store: &Store, graph: &BTreeMap<StorePath, Derivation>) -
     graph
         .iter()
         .filter(|(_, drv)| drv.is_fixed_output())
-        .filter(|(_, drv)| drv.outputs["out"].path.as_ref().is_none_or(|p| !store.is_valid(p)))
+        .filter(|(_, drv)| {
+            drv.outputs["out"]
+                .path
+                .as_ref()
+                .is_none_or(|p| !store.is_valid(p))
+        })
         .map(|(d, _)| d.clone())
         .collect()
 }
@@ -90,18 +100,30 @@ pub fn missing_fetches(store: &Store, graph: &BTreeMap<StorePath, Derivation>) -
 /// the store, `Err(Some(input))` for a missing input that is a
 /// fixed-output derivation itself (to be fetched first), and `Err(None)`
 /// with a message when a missing input would have to be built.
-pub fn blocker(store: &Store, graph: &BTreeMap<StorePath, Derivation>, d: &StorePath) -> Result<(), Result<StorePath, String>> {
+pub fn blocker(
+    store: &Store,
+    graph: &BTreeMap<StorePath, Derivation>,
+    d: &StorePath,
+) -> Result<(), Result<StorePath, String>> {
     let drv = &graph[d];
     for (i, outs) in &drv.input_drvs {
         let Some(idrv) = graph.get(i) else { continue };
-        let present = outs.iter().all(|o| idrv.outputs.get(o).and_then(|x| x.path.as_ref()).is_some_and(|p| store.is_valid(p)));
+        let present = outs.iter().all(|o| {
+            idrv.outputs
+                .get(o)
+                .and_then(|x| x.path.as_ref())
+                .is_some_and(|p| store.is_valid(p))
+        });
         if present {
             continue;
         }
         return Err(if idrv.is_fixed_output() {
             Ok(i.clone())
         } else {
-            Err(format!("fetching it needs '{}', which is not fixed-output and is not built", store.dir.print(i)))
+            Err(format!(
+                "fetching it needs '{}', which is not fixed-output and is not built",
+                store.dir.print(i)
+            ))
         });
     }
     Ok(())
@@ -110,7 +132,11 @@ pub fn blocker(store: &Store, graph: &BTreeMap<StorePath, Derivation>, d: &Store
 /// Lists the sources and derivations of `graph`, sorted by path.
 /// `meta` gives the licences of packages; a source carries those of the
 /// derivations that use it.
-pub fn collect(store: &Store, graph: &BTreeMap<StorePath, Derivation>, meta: &HashMap<StorePath, Meta>) -> Vec<Entry> {
+pub fn collect(
+    store: &Store,
+    graph: &BTreeMap<StorePath, Derivation>,
+    meta: &HashMap<StorePath, Meta>,
+) -> Vec<Entry> {
     let mut entries: BTreeMap<StorePath, Entry> = BTreeMap::new();
     let licenses_of = |d: &StorePath| meta.get(d).map(|m| m.licenses.clone()).unwrap_or_default();
     for (d, drv) in graph {
@@ -125,24 +151,40 @@ pub fn collect(store: &Store, graph: &BTreeMap<StorePath, Derivation>, meta: &Ha
             available: store.is_valid(p),
             reason: None,
         };
-        entries.entry(d.clone()).or_insert_with(|| entry(d, Kind::Derivation)).licenses.extend(licenses_of(d));
+        entries
+            .entry(d.clone())
+            .or_insert_with(|| entry(d, Kind::Derivation))
+            .licenses
+            .extend(licenses_of(d));
         if drv.is_fixed_output() {
             let o = &drv.outputs["out"];
             if let Some(p) = &o.path {
-                let e = entries.entry(p.clone()).or_insert_with(|| entry(p, Kind::Fetched));
+                let e = entries
+                    .entry(p.clone())
+                    .or_insert_with(|| entry(p, Kind::Fetched));
                 e.fetcher = Some(d.clone());
                 e.urls = fetch_urls(drv);
                 e.hash = (!o.hash.is_empty()).then(|| (o.hash_algo.clone(), o.hash.clone()));
             }
         }
         for s in &drv.input_srcs {
-            let e = entries.entry(s.clone()).or_insert_with(|| entry(s, Kind::Local));
+            let e = entries
+                .entry(s.clone())
+                .or_insert_with(|| entry(s, Kind::Local));
             e.used_by.insert(d.clone());
             e.licenses.extend(licenses_of(d));
         }
         for i in drv.input_drvs.keys() {
-            let Some(p) = graph.get(i).filter(|x| x.is_fixed_output()).and_then(|x| x.outputs["out"].path.clone()) else { continue };
-            let e = entries.entry(p.clone()).or_insert_with(|| entry(&p, Kind::Fetched));
+            let Some(p) = graph
+                .get(i)
+                .filter(|x| x.is_fixed_output())
+                .and_then(|x| x.outputs["out"].path.clone())
+            else {
+                continue;
+            };
+            let e = entries
+                .entry(p.clone())
+                .or_insert_with(|| entry(&p, Kind::Fetched));
             e.used_by.insert(d.clone());
             e.licenses.extend(licenses_of(d));
         }
@@ -162,7 +204,13 @@ pub fn collect(store: &Store, graph: &BTreeMap<StorePath, Derivation>, meta: &Ha
 fn fetch_urls(drv: &Derivation) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for k in ["url", "urls", "gitRepoUrl", "repository"] {
-        for u in drv.env.get(k).map(|v| v.split_whitespace()).into_iter().flatten() {
+        for u in drv
+            .env
+            .get(k)
+            .map(|v| v.split_whitespace())
+            .into_iter()
+            .flatten()
+        {
             if !out.iter().any(|x| x == u) {
                 out.push(u.to_string());
             }
@@ -207,13 +255,19 @@ pub fn index(store: &Store, entries: &[Entry]) -> Value {
                 o.insert("reason".into(), json!(r));
             }
             if !e.used_by.is_empty() {
-                o.insert("usedBy".into(), json!(e.used_by.iter().map(p).collect::<Vec<_>>()));
+                o.insert(
+                    "usedBy".into(),
+                    json!(e.used_by.iter().map(p).collect::<Vec<_>>()),
+                );
             }
             v
         })
         .collect();
     let missing = entries.iter().filter(|e| !e.available).count();
-    let excluded = entries.iter().filter(|e| e.available && e.reason.is_some()).count();
+    let excluded = entries
+        .iter()
+        .filter(|e| e.available && e.reason.is_some())
+        .count();
     json!({
         "storeDir": store.dir.as_str(),
         "sources": sources,
@@ -251,8 +305,14 @@ pub fn write_tar_gz(dir: &Path, out: impl Write) -> io::Result<()> {
     gz.finish()?.flush()
 }
 
-fn list_files(root: &Path, rel: &Path, out: &mut Vec<(std::path::PathBuf, bool)>) -> io::Result<()> {
-    let mut names: Vec<_> = std::fs::read_dir(root.join(rel))?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
+fn list_files(
+    root: &Path,
+    rel: &Path,
+    out: &mut Vec<(std::path::PathBuf, bool)>,
+) -> io::Result<()> {
+    let mut names: Vec<_> = std::fs::read_dir(root.join(rel))?
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<Result<_, _>>()?;
     names.sort();
     for n in names {
         let r = rel.join(n);
@@ -299,32 +359,77 @@ mod tests {
     use cranix_core::derivation::Output;
 
     fn store() -> (std::path::PathBuf, Store) {
-        let root = std::env::temp_dir().join(format!("cranix-release-{}-{}", std::process::id(), rand_suffix()));
+        let root = std::env::temp_dir().join(format!(
+            "cranix-release-{}-{}",
+            std::process::id(),
+            rand_suffix()
+        ));
         let s = Store::open_at(&root).unwrap();
         (root, s)
     }
 
     fn rand_suffix() -> u128 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     }
 
     #[test]
     fn collects_fetched_and_local_sources() {
         let (root, s) = store();
-        let local = s.add_text("build.sh", b"echo hi", &BTreeSet::new()).unwrap();
-        let mut fetch = Derivation { name: "src.tar.gz".into(), platform: "x".into(), builder: "builtin:fetchurl".into(), ..Default::default() };
-        fetch.outputs.insert("out".into(), Output { path: None, hash_algo: "sha256".into(), hash: "ab".repeat(32) });
-        fetch.env.insert("url".into(), "https://example.org/src.tar.gz".into());
-        fetch.fill_output_paths(&s.dir, &mut |_| Err("no inputs".into())).unwrap();
-        let fetch_path = s.add_text("src.tar.gz.drv", fetch.to_aterm(&s.dir).as_bytes(), &BTreeSet::new()).unwrap();
-        let mut pkg = Derivation { name: "pkg-1.0".into(), platform: "x".into(), builder: "/bin/sh".into(), ..Default::default() };
+        let local = s
+            .add_text("build.sh", b"echo hi", &BTreeSet::new())
+            .unwrap();
+        let mut fetch = Derivation {
+            name: "src.tar.gz".into(),
+            platform: "x".into(),
+            builder: "builtin:fetchurl".into(),
+            ..Default::default()
+        };
+        fetch.outputs.insert(
+            "out".into(),
+            Output {
+                path: None,
+                hash_algo: "sha256".into(),
+                hash: "ab".repeat(32),
+            },
+        );
+        fetch
+            .env
+            .insert("url".into(), "https://example.org/src.tar.gz".into());
+        fetch
+            .fill_output_paths(&s.dir, &mut |_| Err("no inputs".into()))
+            .unwrap();
+        let fetch_path = s
+            .add_text(
+                "src.tar.gz.drv",
+                fetch.to_aterm(&s.dir).as_bytes(),
+                &BTreeSet::new(),
+            )
+            .unwrap();
+        let mut pkg = Derivation {
+            name: "pkg-1.0".into(),
+            platform: "x".into(),
+            builder: "/bin/sh".into(),
+            ..Default::default()
+        };
         pkg.outputs.insert("out".into(), Output::default());
         pkg.input_srcs.insert(local.clone());
-        pkg.input_drvs.insert(fetch_path.clone(), ["out".to_string()].into());
+        pkg.input_drvs
+            .insert(fetch_path.clone(), ["out".to_string()].into());
         let refs: BTreeSet<StorePath> = [local.clone(), fetch_path.clone()].into();
-        let pkg_path = s.add_text("pkg-1.0.drv", pkg.to_aterm(&s.dir).as_bytes(), &refs).unwrap();
+        let pkg_path = s
+            .add_text("pkg-1.0.drv", pkg.to_aterm(&s.dir).as_bytes(), &refs)
+            .unwrap();
         let g = graph(&s, &[pkg_path.clone()]).unwrap();
-        let meta = HashMap::from([(pkg_path.clone(), Meta { licenses: vec![License::Id("MIT".into())], ..Default::default() })]);
+        let meta = HashMap::from([(
+            pkg_path.clone(),
+            Meta {
+                licenses: vec![License::Id("MIT".into())],
+                ..Default::default()
+            },
+        )]);
         let entries = collect(&s, &g, &meta);
         let fetched = entries.iter().find(|e| e.kind == Kind::Fetched).unwrap();
         assert_eq!(fetched.urls, ["https://example.org/src.tar.gz"]);
@@ -335,7 +440,13 @@ mod tests {
         assert_eq!(blocker(&s, &g, &fetch_path), Ok(()));
         let l = entries.iter().find(|e| e.path == local).unwrap();
         assert_eq!((l.kind, l.available), (Kind::Local, true));
-        assert_eq!(entries.iter().filter(|e| e.kind == Kind::Derivation).count(), 2);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.kind == Kind::Derivation)
+                .count(),
+            2
+        );
         let idx = index(&s, &entries);
         assert_eq!(idx["missing"], 1);
         let _ = std::fs::remove_dir_all(root);

@@ -8,21 +8,42 @@ use cranix_store::Store;
 fn eval() -> Rc<Eval> {
     let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
     let store = Store::open_at(&root).expect("opening a temporary store");
-    let opts = Options { search_path: Vec::new(), system: "x86_64-linux".into(), pure: true, trace_verbose: false, experimental_features: Default::default(), resolve_search: None };
+    let opts = Options {
+        search_path: Vec::new(),
+        system: "x86_64-linux".into(),
+        pure: true,
+        trace_verbose: false,
+        experimental_features: Default::default(),
+        resolve_search: None,
+    };
     Eval::new(store, opts)
 }
 
 /// The rendered error of evaluating `src` strictly.
 fn render(src: &str, show_trace: bool) -> String {
     let ev = eval();
-    let e = ev.eval_string(src, "/").and_then(|v| ev.deep_force(&v)).err().expect("evaluation should fail");
-    ev.render_error(&e, &RenderOptions { show_trace, color: false })
+    let e = ev
+        .eval_string(src, "/")
+        .and_then(|v| ev.deep_force(&v))
+        .err()
+        .expect("evaluation should fail");
+    ev.render_error(
+        &e,
+        &RenderOptions {
+            show_trace,
+            color: false,
+        },
+    )
 }
 
 #[track_caller]
 fn check(src: &str, want: &str) {
     let got = render(src, false);
-    assert_eq!(got, want.strip_prefix('\n').unwrap(), "\n--- got ---\n{got}\n");
+    assert_eq!(
+        got,
+        want.strip_prefix('\n').unwrap(),
+        "\n--- got ---\n{got}\n"
+    );
 }
 
 #[test]
@@ -252,15 +273,25 @@ error: attribute 'a.b.c' already defined at «string»:1:3
 
 #[test]
 fn short_trace_keeps_both_ends() {
-    let src = "let s = { a = s.b; b = s.c; c = s.d; d = s.e; e = s.f; f = throw \"deep\"; }; in s.a";
+    let src =
+        "let s = { a = s.b; b = s.c; c = s.d; d = s.e; e = s.f; f = throw \"deep\"; }; in s.a";
     let short = render(src, false);
-    assert!(short.contains("(3 frames omitted; use '--show-trace' to show the full, detailed trace)"), "{short}");
-    assert!(short.contains("attribute 'a'") && short.contains("attribute 'f'"), "{short}");
+    assert!(
+        short.contains("(3 frames omitted; use '--show-trace' to show the full, detailed trace)"),
+        "{short}"
+    );
+    assert!(
+        short.contains("attribute 'a'") && short.contains("attribute 'f'"),
+        "{short}"
+    );
     assert!(!short.contains("attribute 'c'"), "{short}");
     let full = render(src, true);
     assert!(!full.contains("omitted"), "{full}");
     for k in ["a", "b", "c", "d", "e", "f"] {
-        assert!(full.contains(&format!("while evaluating the attribute '{k}'")), "{full}");
+        assert!(
+            full.contains(&format!("while evaluating the attribute '{k}'")),
+            "{full}"
+        );
     }
 }
 
@@ -279,7 +310,16 @@ fn full_trace_collapses_repeated_frames() {
 fn colour_marks_the_error_and_caret() {
     let ev = eval();
     let e = ev.eval_string("x", "/").err().unwrap();
-    let out = ev.render_error(&e, &RenderOptions { show_trace: false, color: true });
-    assert!(out.starts_with("\x1b[31;1merror:\x1b[0m undefined variable 'x'"), "{out:?}");
+    let out = ev.render_error(
+        &e,
+        &RenderOptions {
+            show_trace: false,
+            color: true,
+        },
+    );
+    assert!(
+        out.starts_with("\x1b[31;1merror:\x1b[0m undefined variable 'x'"),
+        "{out:?}"
+    );
     assert!(out.contains("\x1b[31;1m^\x1b[0m"), "{out:?}");
 }

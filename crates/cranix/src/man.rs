@@ -144,16 +144,35 @@ fn arg_name(a: &Arg) -> String {
 
 fn opt_items(out: &mut String, opts: &[Opt]) {
     for o in opts {
-        let names = o.names.iter().map(|n| format!("\\fB{}\\fR", esc(n))).collect::<Vec<_>>().join(", ");
-        let args = o.args.iter().map(|a| format!(" \\fI{}\\fR", esc(&arg_name(a)))).collect::<String>();
+        let names = o
+            .names
+            .iter()
+            .map(|n| format!("\\fB{}\\fR", esc(n)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let args = o
+            .args
+            .iter()
+            .map(|a| format!(" \\fI{}\\fR", esc(&arg_name(a))))
+            .collect::<String>();
         out.push_str(&format!(".TP\n{names}{args}\n"));
-        let help = OPT_HELP.iter().find(|(n, _)| o.names.contains(n)).map(|(_, h)| *h);
-        out.push_str(&format!("{}\n", esc(help.unwrap_or("See the description of the command."))));
+        let help = OPT_HELP
+            .iter()
+            .find(|(n, _)| o.names.contains(n))
+            .map(|(_, h)| *h);
+        out.push_str(&format!(
+            "{}\n",
+            esc(help.unwrap_or("See the description of the command."))
+        ));
     }
 }
 
 fn about(path: &str) -> &'static str {
-    ABOUT.iter().find(|(p, _)| *p == path).map(|(_, a)| *a).unwrap_or("")
+    ABOUT
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, a)| *a)
+        .unwrap_or("")
 }
 
 fn page_name(path: &str) -> String {
@@ -167,7 +186,9 @@ fn date() -> String {
 }
 
 fn date_of(epoch: Option<&str>) -> String {
-    let secs = epoch.and_then(|v| v.parse::<i64>().ok()).unwrap_or(1_795_824_000);
+    let secs = epoch
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(1_795_824_000);
     // Days to civil date (Howard Hinnant's algorithm).
     let z = secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -182,16 +203,29 @@ fn date_of(epoch: Option<&str>) -> String {
 }
 
 fn header(name: &str, section: u8, about: &str) -> String {
-    format!(".TH {} {section} \"{}\" \"cranix {VERSION}\" \"cranix manual\"\n.SH NAME\n{} \\- {}\n", esc(&name.to_uppercase()), date(), esc(name), esc(about))
+    format!(
+        ".TH {} {section} \"{}\" \"cranix {VERSION}\" \"cranix manual\"\n.SH NAME\n{} \\- {}\n",
+        esc(&name.to_uppercase()),
+        date(),
+        esc(name),
+        esc(about)
+    )
 }
 
 /// The page of the command at `path` (its words, space separated).
 fn command_page(path: &str, cmd: &Cmd, flake: bool) -> String {
     let mut s = header(&page_name(path), 1, about(path));
     s.push_str(".SH SYNOPSIS\n");
-    s.push_str(&format!("\\fBcranix\\fR [\\fIglobal options\\fR] \\fB{}\\fR", esc(path)));
+    s.push_str(&format!(
+        "\\fBcranix\\fR [\\fIglobal options\\fR] \\fB{}\\fR",
+        esc(path)
+    ));
     if !cmd.subs.is_empty() {
-        s.push_str(if cmd.args.is_some() { " [\\fIsubcommand\\fR]" } else { " \\fIsubcommand\\fR" });
+        s.push_str(if cmd.args.is_some() {
+            " [\\fIsubcommand\\fR]"
+        } else {
+            " \\fIsubcommand\\fR"
+        });
     }
     if !cmd.opts.is_empty() || flake {
         s.push_str(" [\\fIoptions\\fR]");
@@ -199,12 +233,20 @@ fn command_page(path: &str, cmd: &Cmd, flake: bool) -> String {
     if let Some(a) = &cmd.args {
         s.push_str(&format!(" [\\fI{}\\fR...]", esc(&arg_name(a))));
     }
-    s.push_str(&format!("\n.SH DESCRIPTION\n{}.\n", esc(&capitalise(about(path)))));
+    s.push_str(&format!(
+        "\n.SH DESCRIPTION\n{}.\n",
+        esc(&capitalise(about(path)))
+    ));
     if !cmd.subs.is_empty() {
         s.push_str(".SH SUBCOMMANDS\n");
         for sub in cmd.subs {
             let p = format!("{path} {}", sub.name);
-            s.push_str(&format!(".TP\n\\fB{}\\fR\n{} See \\fB{}\\fR(1).\n", esc(sub.name), esc(&capitalise(about(&p))) + ".", esc(&page_name(&p))));
+            s.push_str(&format!(
+                ".TP\n\\fB{}\\fR\n{} See \\fB{}\\fR(1).\n",
+                esc(sub.name),
+                esc(&capitalise(about(&p))) + ".",
+                esc(&page_name(&p))
+            ));
         }
     }
     if !cmd.opts.is_empty() {
@@ -231,11 +273,17 @@ fn capitalise(s: &str) -> String {
 
 fn main_page() -> String {
     let mut s = header("cranix", 1, "build and evaluate Nix packages");
-    s.push_str(".SH SYNOPSIS\n\\fBcranix\\fR [\\fIglobal options\\fR] \\fIcommand\\fR [\\fIargs\\fR]\n");
+    s.push_str(
+        ".SH SYNOPSIS\n\\fBcranix\\fR [\\fIglobal options\\fR] \\fIcommand\\fR [\\fIargs\\fR]\n",
+    );
     s.push_str(".SH DESCRIPTION\n\\fBcranix\\fR evaluates Nix expressions and flakes, builds derivations, and manages stores and binary caches. Installables are flake references with an optional attribute path, such as \\fB.#hello\\fR or \\fBnixpkgs#hello\\fR.\n");
     s.push_str(".SH COMMANDS\n");
     for c in COMMANDS {
-        s.push_str(&format!(".TP\n\\fB{}\\fR(1)\n{}.\n", esc(&page_name(c.name)), esc(&capitalise(about(c.name)))));
+        s.push_str(&format!(
+            ".TP\n\\fB{}\\fR(1)\n{}.\n",
+            esc(&page_name(c.name)),
+            esc(&capitalise(about(c.name)))
+        ));
     }
     s.push_str(".SH GLOBAL OPTIONS\n");
     opt_items(&mut s, GLOBAL_OPTS);
@@ -259,11 +307,17 @@ fn conf_page() -> String {
             (_, Some(Kind::List)) => "a list separated by white space".into(),
             _ => "a string".into(),
         };
-        s.push_str(&format!(".TP\n\\fB{}\\fR\nValues: {}.\n", esc(n), esc(&values)));
+        s.push_str(&format!(
+            ".TP\n\\fB{}\\fR\nValues: {}.\n",
+            esc(n),
+            esc(&values)
+        ));
         match defaults.get(n).filter(|_| !HOST_DEFAULTS.contains(&n)) {
             Some(d) if d.is_empty() => s.push_str(".br\nDefault: empty.\n"),
             Some(d) => s.push_str(&format!(".br\nDefault: \\fB{}\\fR.\n", esc(&d))),
-            None if HOST_DEFAULTS.contains(&n) => s.push_str(".br\nDefault: depends on the machine.\n"),
+            None if HOST_DEFAULTS.contains(&n) => {
+                s.push_str(".br\nDefault: depends on the machine.\n")
+            }
             None => s.push_str(".br\nAccepted and not used by cranix.\n"),
         }
     }
@@ -273,13 +327,28 @@ fn conf_page() -> String {
 
 /// Settings whose default comes from the machine; the pages leave them
 /// out so that they are the same everywhere.
-const HOST_DEFAULTS: &[&str] = &["system", "netrc-file", "builders", "cores", "max-jobs", "extra-platforms", "build-dir", "sandbox-build-dir", "build-users-group", "trusted-users", "allowed-users"];
+const HOST_DEFAULTS: &[&str] = &[
+    "system",
+    "netrc-file",
+    "builders",
+    "cores",
+    "max-jobs",
+    "extra-platforms",
+    "build-dir",
+    "sandbox-build-dir",
+    "build-users-group",
+    "trusted-users",
+    "allowed-users",
+];
 
 /// Every page, as (relative path, contents), in a fixed order.
 pub fn pages() -> Vec<(String, String)> {
     fn walk(path: &str, c: &Cmd, flake: bool, out: &mut Vec<(String, String)>) {
         let flake = flake || c.flake;
-        out.push((format!("man1/{}.1", page_name(path)), command_page(path, c, flake)));
+        out.push((
+            format!("man1/{}.1", page_name(path)),
+            command_page(path, c, flake),
+        ));
         for s in c.subs {
             walk(&format!("{path} {}", s.name), s, flake, out);
         }
@@ -295,7 +364,11 @@ pub fn pages() -> Vec<(String, String)> {
 
 /// The page of `cranix-installer`, a binary of its own beside cranix.
 fn installer_page() -> String {
-    let mut s = header("cranix-installer", 1, "install, upgrade to or uninstall cranix as the system's Nix");
+    let mut s = header(
+        "cranix-installer",
+        1,
+        "install, upgrade to or uninstall cranix as the system's Nix",
+    );
     s.push_str(
         r#".SH SYNOPSIS
 .B cranix-installer
@@ -433,7 +506,10 @@ mod tests {
                 if cmd.starts_with('-') || cmd == "env" {
                     continue;
                 }
-                assert!(all.contains(&format!("\\fB{}\\fR", esc(&page_name(cmd)))), "command '{cmd}' has no page");
+                assert!(
+                    all.contains(&format!("\\fB{}\\fR", esc(&page_name(cmd)))),
+                    "command '{cmd}' has no page"
+                );
             }
         }
         let sources = [
@@ -451,14 +527,25 @@ mod tests {
         ];
         // Literals that are not options of cranix: the end of options, the
         // ssh entry point, and flags passed to other programs.
-        let not_options = ["--", "--serve", "-C", "--intent-to-add", "--force", "--rcfile"];
+        let not_options = [
+            "--",
+            "--serve",
+            "-C",
+            "--intent-to-add",
+            "--force",
+            "--rcfile",
+        ];
         let mut missing = Vec::new();
         for src in sources {
             for (i, _) in src.match_indices("\"-") {
                 let lit = &src[i + 1..];
                 let Some(end) = lit.find('"') else { continue };
                 let lit = &lit[..end];
-                let ok = lit.len() > 1 && lit.chars().skip(1).all(|c| c.is_ascii_alphanumeric() || c == '-');
+                let ok = lit.len() > 1
+                    && lit
+                        .chars()
+                        .skip(1)
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-');
                 if !ok || not_options.contains(&lit) {
                     continue;
                 }
@@ -467,6 +554,9 @@ mod tests {
                 }
             }
         }
-        assert!(missing.is_empty(), "parsed but not in the pages: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "parsed but not in the pages: {missing:?}"
+        );
     }
 }

@@ -30,24 +30,38 @@ impl Store {
     /// each rebuilt output with the registered one. The registered outputs
     /// stay in place and are returned to their paths whatever the outcome.
     /// Returns the outputs that differ.
-    pub fn check_derivation(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<Vec<OutputDiff>> {
+    pub fn check_derivation(
+        &self,
+        drv_path: &StorePath,
+        opts: &BuildOptions,
+    ) -> Result<Vec<OutputDiff>> {
         let drv = self.read_derivation(drv_path)?;
         let drv_s = self.dir.print(drv_path);
         if drv.has_unknown_outputs() {
-            return Err(format!("cannot check '{drv_s}': the paths of its outputs depend on their contents"));
+            return Err(format!(
+                "cannot check '{drv_s}': the paths of its outputs depend on their contents"
+            ));
         }
         let mut outputs: Vec<(&String, StorePath)> = Vec::new();
         for (n, o) in &drv.outputs {
-            let p = o.path.clone().ok_or_else(|| format!("output '{n}' of '{drv_s}' has no path"))?;
+            let p = o
+                .path
+                .clone()
+                .ok_or_else(|| format!("output '{n}' of '{drv_s}' has no path"))?;
             if !self.is_valid(&p) {
-                return Err(format!("cannot check '{drv_s}': its output '{n}' is not valid; build it first"));
+                return Err(format!(
+                    "cannot check '{drv_s}': its output '{n}' is not valid; build it first"
+                ));
             }
             outputs.push((n, p));
         }
         if !self.can_build() {
             return Err(format!("cannot check '{drv_s}': this store cannot build"));
         }
-        let mut keys: Vec<String> = outputs.iter().map(|(_, p)| format!("build:{}", self.real_path(p).display())).collect();
+        let mut keys: Vec<String> = outputs
+            .iter()
+            .map(|(_, p)| format!("build:{}", self.real_path(p).display()))
+            .collect();
         keys.sort();
         let _locks: Vec<PathLock> = keys.into_iter().map(PathLock::take).collect();
 
@@ -55,7 +69,12 @@ impl Store {
         let mut opts = opts.clone();
         opts.upload = None;
         opts.hook = None;
-        let log = BuildLog::start(&opts, &drv_s, &drv.name, &format!("checking outputs of '{drv_s}'"));
+        let log = BuildLog::start(
+            &opts,
+            &drv_s,
+            &drv.name,
+            &format!("checking outputs of '{drv_s}'"),
+        );
         let _activity = Activity(&log);
 
         // The registered outputs wait beside their paths during the rebuild.
@@ -69,19 +88,26 @@ impl Store {
             .collect();
         for (real, orig) in &aside {
             fsutil::remove_all(orig)?;
-            move_object(real, orig).map_err(|e| format!("moving '{}' aside: {e}", real.display()))?;
+            move_object(real, orig)
+                .map_err(|e| format!("moving '{}' aside: {e}", real.display()))?;
         }
         let restore = || -> Result<()> {
             for (real, orig) in &aside {
                 fsutil::remove_all(real)?;
-                move_object(orig, real).map_err(|e| format!("restoring '{}': {e}", real.display()))?;
+                move_object(orig, real)
+                    .map_err(|e| format!("restoring '{}': {e}", real.display()))?;
             }
             Ok(())
         };
 
         let rewrites: BTreeMap<String, String> = outputs
             .iter()
-            .map(|(n, p)| (cranix_core::derivation::hash_placeholder(n), self.dir.print(p)))
+            .map(|(n, p)| {
+                (
+                    cranix_core::derivation::hash_placeholder(n),
+                    self.dir.print(p),
+                )
+            })
             .collect();
         let built = if drv.builder.starts_with("builtin:") {
             match drv.builder.as_str() {
@@ -97,7 +123,9 @@ impl Store {
             let mut diffs = Vec::new();
             for ((name, p), (real, orig)) in outputs.iter().zip(&aside) {
                 if real.symlink_metadata().is_err() {
-                    return Err(format!("the rebuild of '{drv_s}' did not produce output '{name}'"));
+                    return Err(format!(
+                        "the rebuild of '{drv_s}' did not produce output '{name}'"
+                    ));
                 }
                 canonicalise(real)?;
                 let want = self.query_info(p)?.map(|i| i.nar_hash);
@@ -113,12 +141,18 @@ impl Store {
                 let kept = if opts.keep_failed {
                     let dest = suffixed(real, ".check");
                     fsutil::remove_all(&dest)?;
-                    move_object(real, &dest).map_err(|e| format!("keeping '{}': {e}", dest.display()))?;
+                    move_object(real, &dest)
+                        .map_err(|e| format!("keeping '{}': {e}", dest.display()))?;
                     Some(dest)
                 } else {
                     None
                 };
-                diffs.push(OutputDiff { output: (*name).clone(), path: p.clone(), differences, kept });
+                diffs.push(OutputDiff {
+                    output: (*name).clone(),
+                    path: p.clone(),
+                    differences,
+                    kept,
+                });
             }
             Ok(diffs)
         });
@@ -174,12 +208,20 @@ fn compare_trees(a: &Path, b: &Path, rel: &Path, out: &mut Vec<String>) -> Resul
         }
     };
     if kind(&ma) != kind(&mb) {
-        out.push(format!("{}: a {} in the existing output, a {} in the rebuild", show(rel), kind(&ma), kind(&mb)));
+        out.push(format!(
+            "{}: a {} in the existing output, a {} in the rebuild",
+            show(rel),
+            kind(&ma),
+            kind(&mb)
+        ));
         return Ok(());
     }
     if ma.is_dir() {
         let names = |p: &Path| -> Result<BTreeSet<std::ffi::OsString>> {
-            fs::read_dir(p).map_err(err(p))?.map(|e| e.map(|e| e.file_name()).map_err(err(p))).collect()
+            fs::read_dir(p)
+                .map_err(err(p))?
+                .map(|e| e.map(|e| e.file_name()).map_err(err(p)))
+                .collect()
         };
         let (na, nb) = (names(a)?, names(b)?);
         for n in na.union(&nb) {
@@ -191,9 +233,17 @@ fn compare_trees(a: &Path, b: &Path, rel: &Path, out: &mut Vec<String>) -> Resul
             }
         }
     } else if ma.file_type().is_symlink() {
-        let (ta, tb) = (fs::read_link(a).map_err(err(a))?, fs::read_link(b).map_err(err(b))?);
+        let (ta, tb) = (
+            fs::read_link(a).map_err(err(a))?,
+            fs::read_link(b).map_err(err(b))?,
+        );
         if ta != tb {
-            out.push(format!("{}: symlink target '{}' became '{}'", show(rel), ta.display(), tb.display()));
+            out.push(format!(
+                "{}: symlink target '{}' became '{}'",
+                show(rel),
+                ta.display(),
+                tb.display()
+            ));
         }
     } else {
         let exec = |m: &fs::Metadata| m.permissions().mode() & 0o100 != 0;
@@ -202,7 +252,11 @@ fn compare_trees(a: &Path, b: &Path, rel: &Path, out: &mut Vec<String>) -> Resul
         }
         let (da, db) = (fs::read(a).map_err(err(a))?, fs::read(b).map_err(err(b))?);
         if da != db {
-            out.push(format!("{}: contents differ{}", show(rel), first_line_diff(&da, &db)));
+            out.push(format!(
+                "{}: contents differ{}",
+                show(rel),
+                first_line_diff(&da, &db)
+            ));
         }
     }
     Ok(())
@@ -269,7 +323,13 @@ mod tests {
             ]
         );
         let mut out = Vec::new();
-        compare_trees(&a.join("share/same"), &b.join("share/same"), Path::new(""), &mut out).unwrap();
+        compare_trees(
+            &a.join("share/same"),
+            &b.join("share/same"),
+            Path::new(""),
+            &mut out,
+        )
+        .unwrap();
         assert!(out.is_empty());
         fsutil::remove_all(&t).unwrap();
     }

@@ -21,5 +21,6 @@ pub fn set_settings(f: impl FnOnce(&mut Settings)) {
 
 /// `$XDG_CONFIG_HOME`, by default `~/.config`.
 pub fn config_dir() -> String {
-    std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))
+    std::env::var("XDG_CONFIG_HOME")
+        .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))
 }

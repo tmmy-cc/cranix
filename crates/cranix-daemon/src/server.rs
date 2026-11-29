@@ -42,7 +42,13 @@ pub struct DaemonConfig {
 
 impl Default for DaemonConfig {
     fn default() -> Self {
-        DaemonConfig { trusted_users: vec!["root".into()], allowed_users: vec!["*".into()], trust_own_user: true, build: BuildOptions::default(), refused_ops: Vec::new() }
+        DaemonConfig {
+            trusted_users: vec!["root".into()],
+            allowed_users: vec!["*".into()],
+            trust_own_user: true,
+            build: BuildOptions::default(),
+            refused_ops: Vec::new(),
+        }
     }
 }
 
@@ -64,7 +70,13 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: cred and len are valid for the duration of the call.
         let r = unsafe {
-            libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len)
+            libc::getsockopt(
+                s.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
         };
         (r == 0).then_some(cred.uid)
     }
@@ -88,12 +100,16 @@ fn user_info(uid: u32) -> Option<(String, u32)> {
         return None;
     }
     // SAFETY: pw_name points into buf, NUL-terminated by getpwuid_r.
-    let name = unsafe { CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned();
+    let name = unsafe { CStr::from_ptr(pw.pw_name) }
+        .to_string_lossy()
+        .into_owned();
     Some((name, pw.pw_gid))
 }
 
 fn in_group(user: &str, primary_gid: u32, group: &str) -> bool {
-    let Ok(g) = CString::new(group) else { return false };
+    let Ok(g) = CString::new(group) else {
+        return false;
+    };
     let mut buf = vec![0 as libc::c_char; 1 << 16];
     let mut gr: libc::group = unsafe { std::mem::zeroed() };
     let mut res = std::ptr::null_mut();
@@ -190,10 +206,12 @@ fn bind_socket(socket: &Path) -> Result<UnixListener> {
         fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
     }
     let _ = fs::remove_file(socket);
-    let l = UnixListener::bind(socket).map_err(|e| format!("binding '{}': {e}", socket.display()))?;
+    let l =
+        UnixListener::bind(socket).map_err(|e| format!("binding '{}': {e}", socket.display()))?;
     // Access is decided per connection by `allowed-users`.
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(socket, fs::Permissions::from_mode(0o666)).map_err(|e| format!("setting socket permissions: {e}"))?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
+        .map_err(|e| format!("setting socket permissions: {e}"))?;
     eprintln!("cranix daemon listening on '{}'", socket.display());
     Ok(l)
 }
@@ -229,15 +247,22 @@ impl Daemon {
                 }
             };
             let uid = peer_uid(&s);
-            let allowed = uid.is_some_and(|u| u == me || u == 0 || matches_users(&self.config.allowed_users, u));
+            let allowed = uid
+                .is_some_and(|u| u == me || u == 0 || matches_users(&self.config.allowed_users, u));
             if !allowed {
                 eprintln!("refusing connection from user {uid:?}: not in allowed-users");
                 continue;
             }
-            let trusted = uid.is_some_and(|u| (u == me && self.config.trust_own_user) || matches_users(&self.config.trusted_users, u));
+            let trusted = uid.is_some_and(|u| {
+                (u == me && self.config.trust_own_user)
+                    || matches_users(&self.config.trusted_users, u)
+            });
             let d = Arc::clone(self);
             std::thread::spawn(move || {
-                let r = s.try_clone().map_err(|e| e.to_string()).and_then(|r| d.serve(Box::new(r), Box::new(s), trusted));
+                let r = s
+                    .try_clone()
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| d.serve(Box::new(r), Box::new(s), trusted));
                 if let Err(e) = r {
                     eprintln!("connection from user {uid:?} failed: {e}");
                 }
@@ -251,7 +276,12 @@ impl Daemon {
         self.serve(Box::new(io::stdin()), Box::new(io::stdout()), trusted)
     }
 
-    pub fn serve(&self, r: Box<dyn Read + Send>, w: Box<dyn Write + Send>, trusted: bool) -> Result<()> {
+    pub fn serve(
+        &self,
+        r: Box<dyn Read + Send>,
+        w: Box<dyn Write + Send>,
+        trusted: bool,
+    ) -> Result<()> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut c = Conn {
             d: self,
@@ -285,7 +315,8 @@ impl Daemon {
             self.store.release_temp_roots(None)
         } else {
             let held: BTreeSet<StorePath> = roots.values().flatten().cloned().collect();
-            self.store.release_temp_roots(Some(&mine.difference(&held).cloned().collect()))
+            self.store
+                .release_temp_roots(Some(&mine.difference(&held).cloned().collect()))
         };
         if let Err(e) = r {
             eprintln!("warning: {e}");
@@ -293,7 +324,13 @@ impl Daemon {
     }
 
     fn all_temp_roots(&self) -> BTreeSet<StorePath> {
-        self.temp_roots.lock().unwrap().values().flatten().cloned().collect()
+        self.temp_roots
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 }
 
@@ -307,7 +344,13 @@ impl Conn<'_> {
     }
 
     fn add_temp_root(&self, p: &StorePath) {
-        self.d.temp_roots.lock().unwrap().entry(self.id).or_default().insert(p.clone());
+        self.d
+            .temp_roots
+            .lock()
+            .unwrap()
+            .entry(self.id)
+            .or_default()
+            .insert(p.clone());
         // Nix's collector sees it as well, on a store with Nix's database.
         if let Err(e) = self.d.store.add_temp_root(p) {
             eprintln!("warning: {e}");
@@ -325,7 +368,11 @@ impl Conn<'_> {
         w.flush()?;
         let client = self.r.read_u64()?;
         if client >> 8 != 1 || client < proto::MIN_CLIENT_VERSION {
-            return Err(bad(format!("unsupported client protocol version {}.{}", client >> 8, minor(client))));
+            return Err(bad(format!(
+                "unsupported client protocol version {}.{}",
+                client >> 8,
+                minor(client)
+            )));
         }
         self.version = client.min(proto::PROTOCOL_VERSION);
         if minor(self.version) >= 14 && self.r.read_u64()? != 0 {
@@ -379,7 +426,9 @@ impl Conn<'_> {
     }
 
     fn info(&self, p: &StorePath) -> Result<PathInfo> {
-        self.store().query_info(p)?.ok_or_else(|| format!("path '{}' is not valid", self.store().dir.print(p)))
+        self.store()
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{}' is not valid", self.store().dir.print(p)))
     }
 
     /// Reads the operation's arguments, then performs it. I/O errors end
@@ -396,7 +445,11 @@ impl Conn<'_> {
                 if minor(self.version) >= 27 {
                     self.r.read_bool()?; // substitute
                 }
-                reply_paths(ps.into_iter().filter(|p| self.store().is_valid(p)).collect())
+                reply_paths(
+                    ps.into_iter()
+                        .filter(|p| self.store().is_valid(p))
+                        .collect(),
+                )
             }
             Op::QuerySubstitutablePaths => {
                 let ps: Vec<StorePath> = self.paths()?.into_iter().collect();
@@ -408,7 +461,8 @@ impl Conn<'_> {
             }
             Op::QueryPathHash => {
                 let p = self.path()?;
-                self.info(&p).and_then(|i| reply(move |w, _, _| w.write_str(&i.nar_hash.to_base16())))
+                self.info(&p)
+                    .and_then(|i| reply(move |w, _, _| w.write_str(&i.nar_hash.to_base16())))
             }
             Op::QueryReferences => {
                 let p = self.path()?;
@@ -422,16 +476,22 @@ impl Conn<'_> {
                 let p = self.path()?;
                 let deriver = self.info(&p).map(|i| i.deriver);
                 match op {
-                    Op::QueryDeriver => deriver.and_then(|d| reply(move |w, sd, _| proto::write_opt_path(w, sd, d.as_ref()))),
+                    Op::QueryDeriver => deriver.and_then(|d| {
+                        reply(move |w, sd, _| proto::write_opt_path(w, sd, d.as_ref()))
+                    }),
                     _ => deriver.and_then(|d| reply_paths(d.into_iter().collect())),
                 }
             }
-            Op::QueryDerivationOutputs | Op::QueryDerivationOutputNames | Op::QueryDerivationOutputMap => {
+            Op::QueryDerivationOutputs
+            | Op::QueryDerivationOutputNames
+            | Op::QueryDerivationOutputMap => {
                 let p = self.path()?;
                 match self.store().read_derivation(&p) {
                     Err(e) => Err(e),
                     Ok(d) => match op {
-                        Op::QueryDerivationOutputs => reply_paths(d.outputs.values().filter_map(|o| o.path.clone()).collect()),
+                        Op::QueryDerivationOutputs => {
+                            reply_paths(d.outputs.values().filter_map(|o| o.path.clone()).collect())
+                        }
                         Op::QueryDerivationOutputNames => {
                             let names: Vec<String> = d.outputs.keys().cloned().collect();
                             reply(move |w, _, _| w.write_strings(names.iter().map(String::as_str)))
@@ -441,7 +501,12 @@ impl Conn<'_> {
                             for (name, o) in &d.outputs {
                                 let p = match &o.path {
                                     Some(p) => Some(p.clone()),
-                                    None => self.store().query_output_realisation(&d, name).ok().flatten().map(|r| r.out_path),
+                                    None => self
+                                        .store()
+                                        .query_output_realisation(&d, name)
+                                        .ok()
+                                        .flatten()
+                                        .map(|r| r.out_path),
                                 };
                                 map.push((name.clone(), p));
                             }
@@ -459,14 +524,19 @@ impl Conn<'_> {
             }
             Op::QueryPathFromHashPart => {
                 let h = self.r.read_string()?;
-                let found = self.store().valid_paths().map(|v| v.into_iter().find(|p| p.hash_part() == h));
+                let found = self
+                    .store()
+                    .valid_paths()
+                    .map(|v| v.into_iter().find(|p| p.hash_part() == h));
                 found.and_then(|p| reply(move |w, sd, _| proto::write_opt_path(w, sd, p.as_ref())))
             }
             Op::QueryPathInfo => {
                 let p = self.path()?;
                 match self.store().query_info(&p) {
                     Err(e) => Err(e),
-                    Ok(None) if minor(self.version) < 17 => Err(format!("path '{}' is not valid", sd.print(&p))),
+                    Ok(None) if minor(self.version) < 17 => {
+                        Err(format!("path '{}' is not valid", sd.print(&p)))
+                    }
                     Ok(None) => reply_u64(0),
                     Ok(Some(info)) => reply(move |w, sd, v| {
                         if minor(v) >= 17 {
@@ -476,7 +546,10 @@ impl Conn<'_> {
                     }),
                 }
             }
-            Op::QueryAllValidPaths => self.store().valid_paths().and_then(|v| reply_paths(v.into_iter().collect())),
+            Op::QueryAllValidPaths => self
+                .store()
+                .valid_paths()
+                .and_then(|v| reply_paths(v.into_iter().collect())),
             Op::QuerySubstitutablePathInfo => {
                 let p = self.path()?;
                 let info = self.substitutable_infos(&[p]).into_values().next();
@@ -527,33 +600,49 @@ impl Conn<'_> {
                 let p = self.path()?;
                 let mut log = Vec::new();
                 FramedReader::new(&mut self.r).read_to_end(&mut log)?;
-                fs::write(self.store().log_path(&p), log).map_err(|e| format!("writing build log: {e}")).and_then(|()| reply_u64(1))
+                fs::write(self.store().log_path(&p), log)
+                    .map_err(|e| format!("writing build log: {e}"))
+                    .and_then(|()| reply_u64(1))
             }
             Op::BuildPaths => {
                 let targets = proto::read_derived_paths(&mut self.r, &sd)?;
-                let mode = if minor(self.version) >= 15 { self.r.read_u64()? } else { 0 };
-                self.check_mode(mode).and_then(|()| self.build_targets(&targets)).and_then(|_| reply_u64(1))
+                let mode = if minor(self.version) >= 15 {
+                    self.r.read_u64()?
+                } else {
+                    0
+                };
+                self.check_mode(mode)
+                    .and_then(|()| self.build_targets(&targets))
+                    .and_then(|_| reply_u64(1))
             }
             Op::BuildPathsWithResults => {
                 let targets = proto::read_derived_paths(&mut self.r, &sd)?;
                 let mode = self.r.read_u64()?;
-                self.check_mode(mode).and_then(|()| self.build_with_results(&targets)).and_then(|results| {
-                    reply(move |w, sd, v| {
-                        w.write_u64(results.len() as u64)?;
-                        for (t, res) in &results {
-                            w.write_str(&t.render(sd))?;
-                            res.write(w, v)?;
-                        }
-                        Ok(())
+                self.check_mode(mode)
+                    .and_then(|()| self.build_with_results(&targets))
+                    .and_then(|results| {
+                        reply(move |w, sd, v| {
+                            w.write_u64(results.len() as u64)?;
+                            for (t, res) in &results {
+                                w.write_str(&t.render(sd))?;
+                                res.write(w, v)?;
+                            }
+                            Ok(())
+                        })
                     })
-                })
             }
             Op::BuildDerivation => {
                 let drv_path = self.path()?;
-                let name = drv_path.name().strip_suffix(".drv").unwrap_or(drv_path.name()).to_string();
+                let name = drv_path
+                    .name()
+                    .strip_suffix(".drv")
+                    .unwrap_or(drv_path.name())
+                    .to_string();
                 let drv = proto::read_basic_derivation(&mut self.r, &sd, &name)?;
                 let mode = self.r.read_u64()?;
-                let res = self.check_mode(mode).and_then(|()| self.build_derivation(&drv_path, &drv));
+                let res = self
+                    .check_mode(mode)
+                    .and_then(|()| self.build_derivation(&drv_path, &drv));
                 res.and_then(|res| reply(move |w, _, v| res.write(w, v)))
             }
             Op::EnsurePath => {
@@ -563,7 +652,9 @@ impl Conn<'_> {
                     self.add_temp_root(&p);
                     reply_u64(1)
                 } else {
-                    Err(res.err().unwrap_or_else(|| format!("path '{}' is not valid", sd.print(&p))))
+                    Err(res
+                        .err()
+                        .unwrap_or_else(|| format!("path '{}' is not valid", sd.print(&p))))
                 }
             }
             Op::AddTempRoot => {
@@ -574,19 +665,24 @@ impl Conn<'_> {
             Op::AddPermRoot => {
                 let p = self.path()?;
                 let link = self.r.read_string()?;
-                self.add_perm_root(&p, &link).and_then(|()| reply(move |w, _, _| w.write_str(&link)))
+                self.add_perm_root(&p, &link)
+                    .and_then(|()| reply(move |w, _, _| w.write_str(&link)))
             }
             Op::AddIndirectRoot => {
                 let link = self.r.read_string()?;
-                self.store().add_indirect_root(Path::new(&link)).and_then(|()| reply_u64(1))
+                self.store()
+                    .add_indirect_root(Path::new(&link))
+                    .and_then(|()| reply_u64(1))
             }
             Op::SyncWithGC => reply_u64(1),
             Op::FindRoots => {
                 let temp = self.d.temp_roots.lock().unwrap().clone();
                 self.store().list_roots().and_then(|roots| {
                     reply(move |w, sd, _| {
-                        let mut all: Vec<(String, &StorePath)> =
-                            roots.iter().map(|(l, p)| (l.to_string_lossy().into_owned(), p)).collect();
+                        let mut all: Vec<(String, &StorePath)> = roots
+                            .iter()
+                            .map(|(l, p)| (l.to_string_lossy().into_owned(), p))
+                            .collect();
                         for (id, ps) in &temp {
                             all.extend(ps.iter().map(|p| (format!("{{temp:{id}}}"), p)));
                         }
@@ -607,14 +703,15 @@ impl Conn<'_> {
                 for _ in 0..3 {
                     self.r.read_u64()?;
                 }
-                self.collect_garbage(action, &specific, ignore_liveness, max_freed).and_then(|(paths, freed)| {
-                    reply(move |w, sd, _| {
-                        let v: Vec<String> = paths.iter().map(|p| sd.print(p)).collect();
-                        w.write_strings(v.iter().map(String::as_str))?;
-                        w.write_u64(freed)?;
-                        w.write_u64(0)
+                self.collect_garbage(action, &specific, ignore_liveness, max_freed)
+                    .and_then(|(paths, freed)| {
+                        reply(move |w, sd, _| {
+                            let v: Vec<String> = paths.iter().map(|p| sd.print(p)).collect();
+                            w.write_strings(v.iter().map(String::as_str))?;
+                            w.write_u64(freed)?;
+                            w.write_u64(0)
+                        })
                     })
-                })
             }
             Op::SetOptions => {
                 self.opts.keep_failed = self.r.read_bool()?;
@@ -668,14 +765,22 @@ impl Conn<'_> {
             }
             Op::QueryRealisation => {
                 let id = self.r.read_string()?;
-                let found = DrvOutput::parse(&id).and_then(|id| self.store().query_realisation(&id));
+                let found =
+                    DrvOutput::parse(&id).and_then(|id| self.store().query_realisation(&id));
                 found.and_then(|r| {
                     reply(move |w, sd, v| {
                         if minor(v) < 31 {
-                            let paths: BTreeSet<StorePath> = r.iter().map(|r| r.out_path.clone()).collect();
+                            let paths: BTreeSet<StorePath> =
+                                r.iter().map(|r| r.out_path.clone()).collect();
                             proto::write_paths(w, sd, &paths)
                         } else {
-                            w.write_strings(r.iter().map(|r| Realisation::from(r).to_json()).collect::<Vec<_>>().iter().map(String::as_str))
+                            w.write_strings(
+                                r.iter()
+                                    .map(|r| Realisation::from(r).to_json())
+                                    .collect::<Vec<_>>()
+                                    .iter()
+                                    .map(String::as_str),
+                            )
                         }
                     })
                 })
@@ -684,12 +789,14 @@ impl Conn<'_> {
                 let r = if minor(self.version) < 31 {
                     let id = self.r.read_string()?;
                     let p = self.path()?;
-                    DrvOutput::parse(&id).map(|id| cranix_store::realisation::Realisation::new(id, p))
+                    DrvOutput::parse(&id)
+                        .map(|id| cranix_store::realisation::Realisation::new(id, p))
                 } else {
                     let json = self.r.read_string()?;
                     Realisation::from_json(&json)?.to_store()
                 };
-                r.and_then(|r| self.register_drv_output(r)).and_then(|()| reply_none())
+                r.and_then(|r| self.register_drv_output(r))
+                    .and_then(|()| reply_none())
             }
             Op::AddSignatures => {
                 self.path()?;
@@ -704,7 +811,10 @@ impl Conn<'_> {
                 if check {
                     for p in self.store().valid_paths().unwrap_or_default() {
                         if !self.store().verify(&p).unwrap_or(false) {
-                            self.log(&format!("path '{}' was modified! expected hash differs", sd.print(&p)))?;
+                            self.log(&format!(
+                                "path '{}' was modified! expected hash differs",
+                                sd.print(&p)
+                            ))?;
                             errors = true;
                         }
                     }
@@ -726,14 +836,24 @@ impl Conn<'_> {
 
     /// The client's build options, with build output sent to the client.
     fn build_opts(&self) -> BuildOptions {
-        let logger = ClientLogger { w: Arc::clone(&self.w), version: self.version };
-        BuildOptions { logger: Some(Arc::new(logger)), ..self.opts.clone() }
+        let logger = ClientLogger {
+            w: Arc::clone(&self.w),
+            version: self.version,
+        };
+        BuildOptions {
+            logger: Some(Arc::new(logger)),
+            ..self.opts.clone()
+        }
     }
 
     fn referrers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
         let mut out = BTreeSet::new();
         for q in self.store().valid_paths()? {
-            if self.store().query_info(&q)?.is_some_and(|i| i.references.contains(p)) {
+            if self
+                .store()
+                .query_info(&q)?
+                .is_some_and(|i| i.references.contains(p))
+            {
                 out.insert(q);
             }
         }
@@ -742,23 +862,33 @@ impl Conn<'_> {
 
     fn check_mode(&self, mode: u64) -> Result<()> {
         if mode == 2 && !self.trusted {
-            return Err("repairing or checking is not allowed because you are not in 'trusted-users'".into());
+            return Err(
+                "repairing or checking is not allowed because you are not in 'trusted-users'"
+                    .into(),
+            );
         }
         Ok(())
     }
 
     fn add_to_store(&mut self) -> io::Result<Reply> {
         if minor(self.version) < 25 {
-            return Err(bad("AddToStore from clients older than protocol 1.25 is not supported"));
+            return Err(bad(
+                "AddToStore from clients older than protocol 1.25 is not supported",
+            ));
         }
         let name = self.r.read_string()?;
         let cam = self.r.read_string()?;
         let refs = self.paths()?;
         let _repair = self.r.read_bool()?;
-        let tmp = self.store().state_dir().join(format!("add-{}-{}.tmp", std::process::id(), self.id));
+        let tmp =
+            self.store()
+                .state_dir()
+                .join(format!("add-{}-{}.tmp", std::process::id(), self.id));
         let res = (|| -> Result<PathInfo> {
-            let mut f = fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
-            io::copy(&mut FramedReader::new(&mut self.r), &mut f).map_err(|e| format!("receiving data: {e}"))?;
+            let mut f =
+                fs::File::create(&tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+            io::copy(&mut FramedReader::new(&mut self.r), &mut f)
+                .map_err(|e| format!("receiving data: {e}"))?;
             drop(f);
             let _g = self.d.gc.read().unwrap();
             let info = self.add_dump(&name, &cam, &refs, &tmp)?;
@@ -771,7 +901,13 @@ impl Conn<'_> {
 
     /// Adds the data `AddToStore` received: the contents of a text or flat
     /// file, or the NAR of a recursively hashed tree.
-    fn add_dump(&self, name: &str, cam: &str, refs: &BTreeSet<StorePath>, data: &Path) -> Result<PathInfo> {
+    fn add_dump(
+        &self,
+        name: &str,
+        cam: &str,
+        refs: &BTreeSet<StorePath>,
+        data: &Path,
+    ) -> Result<PathInfo> {
         let s = self.store();
         let read = || fs::read(data).map_err(|e| format!("reading upload: {e}"));
         if cam == "text:sha256" {
@@ -786,7 +922,8 @@ impl Conn<'_> {
             },
             None => return Err(format!("unsupported content-address method '{cam}'")),
         };
-        let algo = HashAlgo::parse(algo).ok_or_else(|| format!("unsupported content-address method '{cam}'"))?;
+        let algo = HashAlgo::parse(algo)
+            .ok_or_else(|| format!("unsupported content-address method '{cam}'"))?;
         let (ca_hash, nar_bytes): (Hash, Option<Vec<u8>>) = match method {
             FileIngestion::Flat => {
                 let bytes = read()?;
@@ -796,24 +933,40 @@ impl Conn<'_> {
             }
             FileIngestion::Recursive => {
                 let mut sink = HashSink::new(algo);
-                io::copy(&mut fs::File::open(data).map_err(|e| e.to_string())?, &mut sink).map_err(|e| e.to_string())?;
+                io::copy(
+                    &mut fs::File::open(data).map_err(|e| e.to_string())?,
+                    &mut sink,
+                )
+                .map_err(|e| e.to_string())?;
                 (sink.finish().0, None)
             }
             // Git-hashed objects arrive as a NAR.
             FileIngestion::Git => {
                 let tree = data.with_extension("git");
                 let _ = fs::remove_dir_all(&tree);
-                nar::restore(fs::File::open(data).map_err(|e| e.to_string())?, &tree).map_err(|e| e.to_string())?;
+                nar::restore(fs::File::open(data).map_err(|e| e.to_string())?, &tree)
+                    .map_err(|e| e.to_string())?;
                 let h = cranix_core::git::dump_hash(&tree, algo).map_err(|e| e.to_string());
-                let _ = std::process::Command::new("chmod").arg("-R").arg("u+w").arg(&tree).status();
+                let _ = std::process::Command::new("chmod")
+                    .arg("-R")
+                    .arg("u+w")
+                    .arg(&tree)
+                    .status();
                 let _ = fs::remove_dir_all(&tree).or_else(|_| fs::remove_file(&tree));
                 (h?.1, None)
             }
         };
         let mut refs = refs.clone();
-        let p0 = s.dir.make_fixed_output_path(method, &ca_hash, name, &refs, false)?;
+        let p0 = s
+            .dir
+            .make_fixed_output_path(method, &ca_hash, name, &refs, false)?;
         let self_ref = refs.remove(&p0);
-        let p = if self_ref { s.dir.make_fixed_output_path(method, &ca_hash, name, &refs, true)? } else { p0 };
+        let p = if self_ref {
+            s.dir
+                .make_fixed_output_path(method, &ca_hash, name, &refs, true)?
+        } else {
+            p0
+        };
         if self_ref {
             refs.insert(p.clone());
         }
@@ -834,7 +987,11 @@ impl Conn<'_> {
             }
             None => {
                 let mut sink = HashSink::new(HashAlgo::Sha256);
-                io::copy(&mut fs::File::open(data).map_err(|e| e.to_string())?, &mut sink).map_err(|e| e.to_string())?;
+                io::copy(
+                    &mut fs::File::open(data).map_err(|e| e.to_string())?,
+                    &mut sink,
+                )
+                .map_err(|e| e.to_string())?;
                 (info.nar_hash, info.nar_size) = sink.finish();
                 s.import_nar(&info, fs::File::open(data).map_err(|e| e.to_string())?)?;
             }
@@ -845,7 +1002,8 @@ impl Conn<'_> {
     fn add_to_store_nar(&mut self) -> io::Result<Reply> {
         let sd = self.sd();
         let path = self.path()?;
-        let info = proto::read_path_info_unkeyed(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
+        let info =
+            proto::read_path_info_unkeyed(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
         let _repair = self.r.read_bool()?;
         let _dont_check_sigs = self.r.read_bool()?;
         let _g = self.d.gc.read().unwrap();
@@ -867,7 +1025,11 @@ impl Conn<'_> {
         for _ in 0..n {
             let info = proto::read_path_info(&mut f, &sd, 1 << 8 | 16)?;
             let mut nar = (&mut f).take(info.nar_size);
-            let r = if res.is_ok() { Conn::import_with(d, trusted, id, &info, &mut nar) } else { Ok(()) };
+            let r = if res.is_ok() {
+                Conn::import_with(d, trusted, id, &info, &mut nar)
+            } else {
+                Ok(())
+            };
             io::copy(&mut nar, &mut io::sink())?;
             if res.is_ok() {
                 res = r;
@@ -877,7 +1039,13 @@ impl Conn<'_> {
         Ok(res.and_then(|()| reply_none()))
     }
 
-    fn import_with(d: &Daemon, trusted: bool, id: u64, info: &PathInfo, nar: &mut dyn Read) -> Result<()> {
+    fn import_with(
+        d: &Daemon,
+        trusted: bool,
+        id: u64,
+        info: &PathInfo,
+        nar: &mut dyn Read,
+    ) -> Result<()> {
         let c = ImportCtx { d, trusted, id };
         c.import(info, nar)
     }
@@ -896,11 +1064,18 @@ impl Conn<'_> {
             }
             fs::remove_file(&link_path).map_err(|e| format!("removing '{link}': {e}"))?;
         }
-        std::os::unix::fs::symlink(s.dir.print(p), &link_path).map_err(|e| format!("creating '{link}': {e}"))?;
+        std::os::unix::fs::symlink(s.dir.print(p), &link_path)
+            .map_err(|e| format!("creating '{link}': {e}"))?;
         s.add_indirect_root(&link_path)
     }
 
-    fn collect_garbage(&self, action: u64, specific: &BTreeSet<StorePath>, ignore_liveness: bool, max_freed: u64) -> Result<(Vec<StorePath>, u64)> {
+    fn collect_garbage(
+        &self,
+        action: u64,
+        specific: &BTreeSet<StorePath>,
+        ignore_liveness: bool,
+        max_freed: u64,
+    ) -> Result<(Vec<StorePath>, u64)> {
         if ignore_liveness {
             return Err("you are not allowed to ignore liveness".into());
         }
@@ -913,12 +1088,16 @@ impl Conn<'_> {
         };
         let _g = self.d.gc.write().unwrap();
         let max = if max_freed == u64::MAX { 0 } else { max_freed };
-        self.store().collect_garbage_with(action, specific, &self.d.all_temp_roots(), max)
+        self.store()
+            .collect_garbage_with(action, specific, &self.d.all_temp_roots(), max)
     }
 
     /// The client's logger for messages of this request.
     fn logger(&self) -> Arc<dyn cranix_store::build::BuildLogger> {
-        Arc::new(ClientLogger { w: Arc::clone(&self.w), version: self.version })
+        Arc::new(ClientLogger {
+            w: Arc::clone(&self.w),
+            version: self.version,
+        })
     }
 
     /// The narinfos the daemon's substituters offer for `paths`, if the
@@ -933,17 +1112,26 @@ impl Conn<'_> {
     /// Substitutes the invalid ones among `paths`, with progress sent to
     /// the client, and roots them for this connection.
     fn substitute(&self, paths: &[StorePath]) -> Result<()> {
-        let missing: Vec<StorePath> = paths.iter().filter(|p| !self.store().is_valid(p)).cloned().collect();
+        let missing: Vec<StorePath> = paths
+            .iter()
+            .filter(|p| !self.store().is_valid(p))
+            .cloned()
+            .collect();
         if missing.is_empty() || !self.substitute {
             return Ok(());
         }
         let _g = self.d.gc.read().unwrap();
-        let failed = self.store().substitute_paths_logged(&missing, Some(&self.logger()))?;
+        let failed = self
+            .store()
+            .substitute_paths_logged(&missing, Some(&self.logger()))?;
         for p in paths.iter().filter(|p| !failed.contains(*p)) {
             self.add_temp_root(p);
         }
         match failed.first() {
-            Some(p) => Err(format!("path '{}' does not exist and cannot be created", self.store().dir.print(p))),
+            Some(p) => Err(format!(
+                "path '{}' does not exist and cannot be created",
+                self.store().dir.print(p)
+            )),
             None => Ok(()),
         }
     }
@@ -961,7 +1149,9 @@ impl Conn<'_> {
                 }
             }
             "timeout" | "build-timeout" => self.opts.timeout = num().unwrap_or(self.opts.timeout),
-            "max-silent-time" | "build-max-silent-time" => self.opts.max_silent_time = num().unwrap_or(self.opts.max_silent_time),
+            "max-silent-time" | "build-max-silent-time" => {
+                self.opts.max_silent_time = num().unwrap_or(self.opts.max_silent_time)
+            }
             "experimental-features" | "extra-experimental-features" if self.trusted => {
                 let f: BTreeSet<&str> = value.split_whitespace().collect();
                 self.opts.ca_derivations |= f.contains("ca-derivations");
@@ -982,7 +1172,10 @@ impl Conn<'_> {
             ));
         }
         if !s.is_valid(&r.out_path) {
-            return Err(format!("cannot register realisation '{}': its output path is not valid", r.id));
+            return Err(format!(
+                "cannot register realisation '{}': its output path is not valid",
+                r.id
+            ));
         }
         s.register_realisation(&r)
     }
@@ -1008,7 +1201,10 @@ impl Conn<'_> {
         Ok(drvs)
     }
 
-    fn realise(&self, drvs: &[StorePath]) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
+    fn realise(
+        &self,
+        drvs: &[StorePath],
+    ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let _g = self.d.gc.read().unwrap();
         let mut opts = self.build_opts();
         if !self.substitute {
@@ -1023,7 +1219,10 @@ impl Conn<'_> {
         Ok(res)
     }
 
-    fn build_targets(&self, targets: &[DerivedPath]) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
+    fn build_targets(
+        &self,
+        targets: &[DerivedPath],
+    ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let drvs = self.drvs_of(targets)?;
         self.realise(&drvs)
     }
@@ -1035,7 +1234,11 @@ impl Conn<'_> {
         for (n, o) in &drv.outputs {
             let p = match &o.path {
                 Some(p) => Some(p.clone()),
-                None => s.query_output_realisation(drv, n).ok().flatten().map(|r| r.out_path),
+                None => s
+                    .query_output_realisation(drv, n)
+                    .ok()
+                    .flatten()
+                    .map(|r| r.out_path),
             };
             if let Some(p) = p.filter(|p| s.is_valid(p)) {
                 out.insert(n.clone(), p);
@@ -1044,14 +1247,20 @@ impl Conn<'_> {
         out
     }
 
-    fn build_with_results(&self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
+    fn build_with_results(
+        &self,
+        targets: &[DerivedPath],
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let s = self.store();
         let mut before = BTreeMap::new();
         for t in targets {
             match t {
                 DerivedPath::Built { drv, .. } => {
                     let d = s.read_derivation(drv)?;
-                    before.insert(drv.clone(), self.present_outputs(&d).len() == d.outputs.len());
+                    before.insert(
+                        drv.clone(),
+                        self.present_outputs(&d).len() == d.outputs.len(),
+                    );
                 }
                 DerivedPath::Opaque(p) => {
                     before.insert(p.clone(), s.is_valid(p));
@@ -1062,19 +1271,34 @@ impl Conn<'_> {
         let mut out = Vec::new();
         for t in targets {
             let res = match t {
-                DerivedPath::Opaque(p) if s.is_valid(p) => {
-                    BuildResult::new(if before[p] { BuildStatus::AlreadyValid } else { BuildStatus::Substituted })
-                }
+                DerivedPath::Opaque(p) if s.is_valid(p) => BuildResult::new(if before[p] {
+                    BuildStatus::AlreadyValid
+                } else {
+                    BuildStatus::Substituted
+                }),
                 DerivedPath::Opaque(p) => {
-                    let msg = all.as_ref().err().cloned().unwrap_or_else(|| format!("path '{}' is not valid", s.dir.print(p)));
-                    BuildResult { status: BuildStatus::NoSubstituters, ..BuildResult::failure(msg) }
+                    let msg = all
+                        .as_ref()
+                        .err()
+                        .cloned()
+                        .unwrap_or_else(|| format!("path '{}' is not valid", s.dir.print(p)));
+                    BuildResult {
+                        status: BuildStatus::NoSubstituters,
+                        ..BuildResult::failure(msg)
+                    }
                 }
                 DerivedPath::Built { drv, outputs } => {
                     let d = s.read_derivation(drv)?;
                     let present = self.present_outputs(&d);
-                    let wanted: Vec<&String> = d.outputs.keys().filter(|n| outputs.as_ref().map_or(true, |o| o.contains(*n))).collect();
+                    let wanted: Vec<&String> = d
+                        .outputs
+                        .keys()
+                        .filter(|n| outputs.as_ref().map_or(true, |o| o.contains(*n)))
+                        .collect();
                     if wanted.iter().all(|n| present.contains_key(*n)) {
-                        let built_here = wanted.iter().any(|n| s.is_ultimate(&present[*n]).unwrap_or(false));
+                        let built_here = wanted
+                            .iter()
+                            .any(|n| s.is_ultimate(&present[*n]).unwrap_or(false));
                         let status = match before.get(drv) {
                             Some(true) => BuildStatus::AlreadyValid,
                             _ if built_here => BuildStatus::Built,
@@ -1084,7 +1308,10 @@ impl Conn<'_> {
                         res.times_built = (status == BuildStatus::Built) as u64;
                         let h = s.static_output_hash(&d)?;
                         for n in wanted {
-                            let id = cranix_store::realisation::DrvOutput { drv_hash: h.clone(), output: n.clone() };
+                            let id = cranix_store::realisation::DrvOutput {
+                                drv_hash: h.clone(),
+                                output: n.clone(),
+                            };
                             let r = match s.query_realisation(&id)? {
                                 Some(r) if r.out_path == present[n] => Realisation::from(&r),
                                 _ => Realisation::new(id.to_string(), present[n].clone()),
@@ -1093,8 +1320,15 @@ impl Conn<'_> {
                         }
                         res
                     } else {
-                        let msg = all.as_ref().err().cloned().unwrap_or_else(|| "build failed".into());
-                        BuildResult { status: BuildStatus::PermanentFailure, ..BuildResult::failure(msg) }
+                        let msg = all
+                            .as_ref()
+                            .err()
+                            .cloned()
+                            .unwrap_or_else(|| "build failed".into());
+                        BuildResult {
+                            status: BuildStatus::PermanentFailure,
+                            ..BuildResult::failure(msg)
+                        }
                     }
                 }
             };
@@ -1147,7 +1381,8 @@ impl Conn<'_> {
             if self.present_outputs(&d).len() == d.outputs.len() {
                 continue;
             }
-            let static_outs: Option<Vec<StorePath>> = d.outputs.values().map(|o| o.path.clone()).collect();
+            let static_outs: Option<Vec<StorePath>> =
+                d.outputs.values().map(|o| o.path.clone()).collect();
             if let Some(outs) = static_outs.filter(|_| self.substitute) {
                 if let Some(plan) = s.substitution_plan(&outs) {
                     m.add_plan(plan);
@@ -1159,7 +1394,10 @@ impl Conn<'_> {
             want_subst.extend(d.input_srcs.iter().filter(|q| !s.is_valid(q)).cloned());
         }
         for p in want_subst {
-            match s.substitution_plan(std::slice::from_ref(&p)).filter(|_| self.substitute) {
+            match s
+                .substitution_plan(std::slice::from_ref(&p))
+                .filter(|_| self.substitute)
+            {
                 Some(plan) => m.add_plan(plan),
                 None => {
                     m.unknown.insert(p);
@@ -1232,7 +1470,13 @@ impl ClientLogger {
 impl cranix_store::build::BuildLogger for ClientLogger {
     fn start(&self, id: u64, drv_path: &str, text: &str) {
         // Fields of actBuild: derivation, machine, round, total rounds.
-        self.start_activity(id, ACT_BUILD, text, &[drv_path.into(), "".into(), 1.into(), 1.into()], 0);
+        self.start_activity(
+            id,
+            ACT_BUILD,
+            text,
+            &[drv_path.into(), "".into(), 1.into(), 1.into()],
+            0,
+        );
     }
 
     fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[proto::Field], parent: u64) {
@@ -1314,14 +1558,28 @@ impl ImportCtx<'_> {
         let s = &self.d.store;
         if !self.trusted && info.ca.is_none() {
             io::copy(nar, &mut io::sink()).map_err(|e| e.to_string())?;
-            return Err(format!("cannot add path '{}' because it lacks a signature by a trusted key", s.dir.print(&info.path)));
+            return Err(format!(
+                "cannot add path '{}' because it lacks a signature by a trusted key",
+                s.dir.print(&info.path)
+            ));
         }
         let was_valid = s.is_valid(&info.path);
         s.import_nar(info, nar)?;
-        self.d.temp_roots.lock().unwrap().entry(self.id).or_default().insert(info.path.clone());
+        self.d
+            .temp_roots
+            .lock()
+            .unwrap()
+            .entry(self.id)
+            .or_default()
+            .insert(info.path.clone());
         if !self.trusted && !was_valid {
             if let Err(e) = s.check_content_address(info) {
-                let _ = s.collect_garbage_with(GcAction::DeleteSpecific, &[info.path.clone()].into(), &BTreeSet::new(), 0);
+                let _ = s.collect_garbage_with(
+                    GcAction::DeleteSpecific,
+                    &[info.path.clone()].into(),
+                    &BTreeSet::new(),
+                    0,
+                );
                 return Err(e);
             }
         }
@@ -1331,15 +1589,37 @@ impl ImportCtx<'_> {
 
 /// Builds a derivation sent with `BuildDerivation` and describes the
 /// outcome as a `BuildResult`.
-pub fn build_basic_result(s: &Store, drv_path: &StorePath, drv: &Derivation, opts: &BuildOptions) -> BuildResult {
-    let valid = s.output_paths(drv_path, drv).is_ok_and(|o| o.values().all(|p| s.is_valid(p)));
+pub fn build_basic_result(
+    s: &Store,
+    drv_path: &StorePath,
+    drv: &Derivation,
+    opts: &BuildOptions,
+) -> BuildResult {
+    let valid = s
+        .output_paths(drv_path, drv)
+        .is_ok_and(|o| o.values().all(|p| s.is_valid(p)));
     let start = now();
     let (mut res, outputs) = if valid {
-        (BuildResult::new(BuildStatus::AlreadyValid), s.output_paths(drv_path, drv).unwrap_or_default())
+        (
+            BuildResult::new(BuildStatus::AlreadyValid),
+            s.output_paths(drv_path, drv).unwrap_or_default(),
+        )
     } else {
         match s.build_basic(drv_path, drv, opts) {
-            Ok(o) => (BuildResult { times_built: 1, ..BuildResult::new(BuildStatus::Built) }, o),
-            Err(e) => (BuildResult { status: BuildStatus::PermanentFailure, ..BuildResult::failure(e) }, BTreeMap::new()),
+            Ok(o) => (
+                BuildResult {
+                    times_built: 1,
+                    ..BuildResult::new(BuildStatus::Built)
+                },
+                o,
+            ),
+            Err(e) => (
+                BuildResult {
+                    status: BuildStatus::PermanentFailure,
+                    ..BuildResult::failure(e)
+                },
+                BTreeMap::new(),
+            ),
         }
     };
     res.start_time = start;
@@ -1347,14 +1627,21 @@ pub fn build_basic_result(s: &Store, drv_path: &StorePath, drv: &Derivation, opt
     if res.status.success() {
         // Input derivations are not part of a basic derivation, so its hash
         // needs no lookups.
-        let h = drv.hash_modulo(&s.dir, true, &mut |p| Err(format!("unexpected input derivation '{p}'")));
+        let h = drv.hash_modulo(&s.dir, true, &mut |p| {
+            Err(format!("unexpected input derivation '{p}'"))
+        });
         let id = |n: &str| match &h {
             Ok(h) => format!("sha256:{}!{n}", h.hash.to_base16()),
             Err(_) => format!("!{n}"),
         };
         for (n, p) in &outputs {
-            let r = DrvOutput::parse(&id(n)).ok().and_then(|i| s.query_realisation(&i).ok().flatten()).filter(|r| r.out_path == *p);
-            let r = r.map(|r| Realisation::from(&r)).unwrap_or_else(|| Realisation::new(id(n), p.clone()));
+            let r = DrvOutput::parse(&id(n))
+                .ok()
+                .and_then(|i| s.query_realisation(&i).ok().flatten())
+                .filter(|r| r.out_path == *p);
+            let r = r
+                .map(|r| Realisation::from(&r))
+                .unwrap_or_else(|| Realisation::new(id(n), p.clone()));
             res.built_outputs.insert(n.clone(), r);
         }
     }
@@ -1362,11 +1649,18 @@ pub fn build_basic_result(s: &Store, drv_path: &StorePath, drv: &Derivation, opt
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `hashDerivationModulo` of a derivation in the store, memoised.
-pub fn drv_hash(s: &Store, drv: &StorePath, memo: &mut HashMap<StorePath, DrvHash>) -> Result<DrvHash> {
+pub fn drv_hash(
+    s: &Store,
+    drv: &StorePath,
+    memo: &mut HashMap<StorePath, DrvHash>,
+) -> Result<DrvHash> {
     if let Some(h) = memo.get(drv) {
         return Ok(h.clone());
     }
@@ -1375,7 +1669,12 @@ pub fn drv_hash(s: &Store, drv: &StorePath, memo: &mut HashMap<StorePath, DrvHas
     for p in d.input_drvs.keys() {
         inputs.insert(p.clone(), drv_hash(s, p, memo)?);
     }
-    let h = d.hash_modulo(&s.dir, false, &mut |p| inputs.get(p).cloned().ok_or_else(|| format!("missing input '{p}'")))?;
+    let h = d.hash_modulo(&s.dir, false, &mut |p| {
+        inputs
+            .get(p)
+            .cloned()
+            .ok_or_else(|| format!("missing input '{p}'"))
+    })?;
     memo.insert(drv.clone(), h.clone());
     Ok(h)
 }

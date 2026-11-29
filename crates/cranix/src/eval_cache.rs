@@ -25,17 +25,33 @@ impl EvalCache {
     /// The cache entry for `what` (command kind and output mode) and
     /// fragment `frag` of the locked flake, or `None` when the cache does
     /// not apply.
-    pub fn open(cli: &crate::Cli, ev: &Eval, impure: bool, locked: &LockedFlake, what: &str, frag: &str) -> Option<EvalCache> {
+    pub fn open(
+        cli: &crate::Cli,
+        ev: &Eval,
+        impure: bool,
+        locked: &LockedFlake,
+        what: &str,
+        frag: &str,
+    ) -> Option<EvalCache> {
         if impure || !ev.opts.pure || !cli.settings.eval_cache || locked.flake.force_dirty {
             return None;
         }
         let fp = locked.fingerprint(&ev.store)?;
         let base = match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
             Some(d) => PathBuf::from(d),
-            None => PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache"),
+            None => {
+                PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache")
+            }
         };
-        let key = format!("{what}\u{0}{}\u{0}{}\u{0}{frag}", cli.system(), ev.store.dir.as_str());
-        Some(EvalCache { path: base.join("cranix").join(FORMAT).join(format!("{fp}.json")), key })
+        let key = format!(
+            "{what}\u{0}{}\u{0}{}\u{0}{frag}",
+            cli.system(),
+            ev.store.dir.as_str()
+        );
+        Some(EvalCache {
+            path: base.join("cranix").join(FORMAT).join(format!("{fp}.json")),
+            key,
+        })
     }
 
     fn read(&self) -> serde_json::Map<String, serde_json::Value> {
@@ -55,13 +71,17 @@ impl EvalCache {
 
     /// Adds the entry to the file; failures leave the cache without it.
     pub fn put(&self, value: serde_json::Value) {
-        let Some(dir) = self.path.parent() else { return };
+        let Some(dir) = self.path.parent() else {
+            return;
+        };
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
         let mut m = self.read();
         m.insert(self.key.clone(), value);
-        let tmp = self.path.with_extension(format!("json.{}", std::process::id()));
+        let tmp = self
+            .path
+            .with_extension(format!("json.{}", std::process::id()));
         let data = serde_json::Value::Object(m).to_string();
         if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -76,7 +96,9 @@ pub fn drvs_valid(ev: &Eval, s: &str) -> bool {
     let mut rest = s;
     while let Some(i) = rest.find(&dir) {
         let tail = &rest[i..];
-        let end = tail[dir.len()..].find(|c: char| !(c.is_ascii_alphanumeric() || "+-._?=".contains(c))).map_or(tail.len(), |e| e + dir.len());
+        let end = tail[dir.len()..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || "+-._?=".contains(c)))
+            .map_or(tail.len(), |e| e + dir.len());
         let p = &tail[..end];
         if p.ends_with(".drv") {
             match ev.store.dir.parse(p) {

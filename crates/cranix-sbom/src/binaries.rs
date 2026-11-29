@@ -21,7 +21,12 @@ pub struct Embedded {
 
 impl Embedded {
     pub fn purl(&self) -> String {
-        format!("pkg:{}/{}@{}", self.ecosystem, crate::purl_escape_path(&self.name), crate::purl_escape(&self.version))
+        format!(
+            "pkg:{}/{}@{}",
+            self.ecosystem,
+            crate::purl_escape_path(&self.name),
+            crate::purl_escape(&self.version)
+        )
     }
 }
 
@@ -96,25 +101,44 @@ struct Rd<'a> {
 impl Rd<'_> {
     fn u16(&self, o: usize) -> Option<u64> {
         let b: [u8; 2] = self.d.get(o..o + 2)?.try_into().ok()?;
-        Some(if self.le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) } as u64)
+        Some(if self.le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        } as u64)
     }
     fn u32(&self, o: usize) -> Option<u64> {
         let b: [u8; 4] = self.d.get(o..o + 4)?.try_into().ok()?;
-        Some(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } as u64)
+        Some(if self.le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        } as u64)
     }
     fn u64(&self, o: usize) -> Option<u64> {
         let b: [u8; 8] = self.d.get(o..o + 8)?.try_into().ok()?;
-        Some(if self.le { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) })
+        Some(if self.le {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        })
     }
     fn word(&self, o: usize, wide: bool) -> Option<u64> {
-        if wide { self.u64(o) } else { self.u32(o) }
+        if wide {
+            self.u64(o)
+        } else {
+            self.u32(o)
+        }
     }
 }
 
 /// Section headers of an ELF file: (name, offset, size, type).
 fn elf_sections(data: &[u8]) -> Option<Vec<(String, usize, usize, u64)>> {
     let wide = *data.get(4)? == 2;
-    let r = Rd { d: data, le: *data.get(5)? == 1 };
+    let r = Rd {
+        d: data,
+        le: *data.get(5)? == 1,
+    };
     let (shoff, shentsize, shnum, shstrndx) = if wide {
         (r.u64(0x28)?, r.u16(0x3a)?, r.u16(0x3c)?, r.u16(0x3e)?)
     } else {
@@ -132,14 +156,21 @@ fn elf_sections(data: &[u8]) -> Option<Vec<(String, usize, usize, u64)>> {
         let size = r.word(h + size_at, wide)? as usize;
         let name_bytes = data.get(strtab + name_off..)?;
         let end = name_bytes.iter().position(|&b| b == 0)?;
-        out.push((String::from_utf8_lossy(&name_bytes[..end]).into_owned(), off, size, ty));
+        out.push((
+            String::from_utf8_lossy(&name_bytes[..end]).into_owned(),
+            off,
+            size,
+            ty,
+        ));
     }
     Some(out)
 }
 
 fn elf_section<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
     // SHT_NOBITS sections have no contents in the file.
-    let (_, off, size, _) = elf_sections(data)?.into_iter().find(|(n, _, _, ty)| n == name && *ty != 8)?;
+    let (_, off, size, _) = elf_sections(data)?
+        .into_iter()
+        .find(|(n, _, _, ty)| n == name && *ty != 8)?;
     data.get(off..off + size)
 }
 
@@ -148,9 +179,16 @@ fn elf_section<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
 fn elf_is_static_executable(data: &[u8]) -> bool {
     (|| {
         let wide = *data.get(4)? == 2;
-        let r = Rd { d: data, le: *data.get(5)? == 1 };
+        let r = Rd {
+            d: data,
+            le: *data.get(5)? == 1,
+        };
         let ty = r.u16(0x10)?;
-        let (phoff, phentsize, phnum) = if wide { (r.u64(0x20)?, r.u16(0x36)?, r.u16(0x38)?) } else { (r.u32(0x1c)?, r.u16(0x2a)?, r.u16(0x2c)?) };
+        let (phoff, phentsize, phnum) = if wide {
+            (r.u64(0x20)?, r.u16(0x36)?, r.u16(0x38)?)
+        } else {
+            (r.u32(0x1c)?, r.u16(0x2a)?, r.u16(0x2c)?)
+        };
         let mut interp = false;
         let mut dynamic = false;
         for i in 0..phnum {
@@ -199,7 +237,10 @@ fn macho_section<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
 pub fn auditable_crates(data: &[u8]) -> Option<Vec<Embedded>> {
     let sec = section(data, ".dep-v0")?;
     let mut json = Vec::new();
-    flate2::read::ZlibDecoder::new(sec).take(64 << 20).read_to_end(&mut json).ok()?;
+    flate2::read::ZlibDecoder::new(sec)
+        .take(64 << 20)
+        .read_to_end(&mut json)
+        .ok()?;
     let v: serde_json::Value = serde_json::from_slice(&json).ok()?;
     let mut out = Vec::new();
     for p in v["packages"].as_array()? {
@@ -207,18 +248,28 @@ pub fn auditable_crates(data: &[u8]) -> Option<Vec<Embedded>> {
         if p["root"].as_bool() == Some(true) {
             continue;
         }
-        let (Some(name), Some(version)) = (p["name"].as_str(), p["version"].as_str()) else { continue };
+        let (Some(name), Some(version)) = (p["name"].as_str(), p["version"].as_str()) else {
+            continue;
+        };
         // Build-time dependencies are not in the binary.
         if p["kind"].as_str() == Some("build") {
             continue;
         }
-        out.push(Embedded { ecosystem: "cargo", name: name.into(), version: version.into(), checksum: None, found_in: "binary" });
+        out.push(Embedded {
+            ecosystem: "cargo",
+            name: name.into(),
+            version: version.into(),
+            checksum: None,
+            found_in: "binary",
+        });
     }
     Some(out)
 }
 
 fn is_rust(data: &[u8]) -> bool {
-    section(data, ".rustc").is_some() || find(data, b"rust_begin_unwind").is_some() || find(data, b"/rustc/").is_some()
+    section(data, ".rustc").is_some()
+        || find(data, b"rust_begin_unwind").is_some()
+        || find(data, b"/rustc/").is_some()
 }
 
 /// Reads the binary at `path`; `None` for files that are not ELF or Mach-O.
@@ -244,9 +295,14 @@ pub fn inspect(path: &Path) -> Option<BinaryInfo> {
     }
     let executable = {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
     };
-    info.unlisted = executable && (go || is_rust(&data) || (data.starts_with(b"\x7fELF") && elf_is_static_executable(&data)));
+    info.unlisted = executable
+        && (go
+            || is_rust(&data)
+            || (data.starts_with(b"\x7fELF") && elf_is_static_executable(&data)));
     Some(info)
 }
 
@@ -264,7 +320,10 @@ mod tests {
         assert_eq!(main.as_deref(), Some("example.com/app"));
         assert_eq!(mods.len(), 2);
         assert_eq!(mods[0].purl(), "pkg:golang/golang.org/x/sys@v0.1.0");
-        assert_eq!((mods[1].name.as_str(), mods[1].version.as_str()), ("github.com/fork/b", "v1.0.1"));
+        assert_eq!(
+            (mods[1].name.as_str(), mods[1].version.as_str()),
+            ("github.com/fork/b", "v1.0.1")
+        );
     }
 
     /// A minimal 64-bit little-endian ELF file with one named section.

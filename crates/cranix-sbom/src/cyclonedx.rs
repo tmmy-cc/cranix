@@ -13,7 +13,11 @@ fn prop(name: &str, value: &str) -> Value {
 /// The purl scanners should use: the ecosystem one when there is one,
 /// else `pkg:nix`; the others become properties.
 fn main_purl(c: &Component) -> Option<&str> {
-    c.purls.iter().find(|p| !p.starts_with("pkg:nix/")).or(c.purls.first()).map(String::as_str)
+    c.purls
+        .iter()
+        .find(|p| !p.starts_with("pkg:nix/"))
+        .or(c.purls.first())
+        .map(String::as_str)
 }
 
 fn licenses(ls: &[License]) -> Value {
@@ -38,7 +42,10 @@ fn embedded(parent: &str, e: &Embedded) -> Value {
     let mut props = vec![prop("cranix:found-in", e.found_in)];
     match &e.checksum {
         Some(c) if c.len() == 64 && c.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            m.insert("hashes".into(), json!([{ "alg": "SHA-256", "content": c.to_lowercase() }]));
+            m.insert(
+                "hashes".into(),
+                json!([{ "alg": "SHA-256", "content": c.to_lowercase() }]),
+            );
         }
         Some(c) => props.push(prop("cranix:checksum", c)),
         None => {}
@@ -88,20 +95,37 @@ fn component(c: &Component, kind: &str) -> Value {
         m.insert("externalReferences".into(), refs.into());
     }
     let mut props: Vec<Value> = c.paths.iter().map(|p| prop("nix:store_path", p)).collect();
-    props.extend(c.purls.iter().filter(|p| Some(p.as_str()) != main).map(|p| prop("cranix:purl", p)));
+    props.extend(
+        c.purls
+            .iter()
+            .filter(|p| Some(p.as_str()) != main)
+            .map(|p| prop("cranix:purl", p)),
+    );
     props.extend(c.unlisted.iter().map(|u| prop("cranix:unlisted-binary", u)));
     if !props.is_empty() {
         m.insert("properties".into(), props.into());
     }
     if !c.embedded.is_empty() {
-        m.insert("components".into(), c.embedded.iter().map(|e| embedded(&c.key, e)).collect::<Vec<_>>().into());
+        m.insert(
+            "components".into(),
+            c.embedded
+                .iter()
+                .map(|e| embedded(&c.key, e))
+                .collect::<Vec<_>>()
+                .into(),
+        );
     }
     Value::Object(m)
 }
 
 /// The document for `sbom`.
 pub fn document(sbom: &Sbom) -> Value {
-    let mut comps: Vec<Value> = sbom.components.values().filter(|c| c.key != sbom.root.key).map(|c| component(c, "library")).collect();
+    let mut comps: Vec<Value> = sbom
+        .components
+        .values()
+        .filter(|c| c.key != sbom.root.key)
+        .map(|c| component(c, "library"))
+        .collect();
     comps.extend(sbom.merged.iter().map(|c| component(c, "library")));
     let mut deps: Vec<Value> = Vec::new();
     let mut keys: Vec<&String> = sbom.components.keys().collect();
@@ -132,7 +156,9 @@ pub fn document(sbom: &Sbom) -> Value {
         "dependencies": deps,
     });
     let serial = format!("urn:uuid:{}", content_uuid(doc.to_string().as_bytes()));
-    doc.as_object_mut().unwrap().insert("serialNumber".into(), serial.into());
+    doc.as_object_mut()
+        .unwrap()
+        .insert("serialNumber".into(), serial.into());
     doc
 }
 
@@ -144,21 +170,47 @@ pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Vec<(String, Vec<Stri
     }
     let to_comp = |v: &Value| -> Option<Component> {
         Some(Component {
-            key: v["bom-ref"].as_str().or(v["purl"].as_str()).or(v["name"].as_str())?.to_string(),
+            key: v["bom-ref"]
+                .as_str()
+                .or(v["purl"].as_str())
+                .or(v["name"].as_str())?
+                .to_string(),
             name: v["name"].as_str()?.to_string(),
             version: v["version"].as_str().unwrap_or("").to_string(),
-            purls: v["purl"].as_str().map(|p| vec![p.to_string()]).unwrap_or_default(),
+            purls: v["purl"]
+                .as_str()
+                .map(|p| vec![p.to_string()])
+                .unwrap_or_default(),
             cpe: v["cpe"].as_str().unwrap_or("").to_string(),
             ..Default::default()
         })
     };
-    let mut out: Vec<Component> = doc["metadata"]["component"].as_object().and_then(|_| to_comp(&doc["metadata"]["component"])).into_iter().collect();
-    out.extend(doc["components"].as_array().into_iter().flatten().filter_map(to_comp));
+    let mut out: Vec<Component> = doc["metadata"]["component"]
+        .as_object()
+        .and_then(|_| to_comp(&doc["metadata"]["component"]))
+        .into_iter()
+        .collect();
+    out.extend(
+        doc["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(to_comp),
+    );
     let deps = doc["dependencies"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|d| Some((d["ref"].as_str()?.to_string(), d["dependsOn"].as_array()?.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())))
+        .filter_map(|d| {
+            Some((
+                d["ref"].as_str()?.to_string(),
+                d["dependsOn"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
+            ))
+        })
         .collect();
     Ok((out, deps))
 }

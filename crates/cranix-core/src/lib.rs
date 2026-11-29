@@ -7,8 +7,8 @@ pub mod hash;
 pub mod nar;
 pub mod narinfo;
 pub mod signing;
-pub mod wire;
 pub mod store_path;
+pub mod wire;
 
 pub use derivation::{CaMethod, Derivation, DrvHash, Output, OutputKind};
 pub use hash::{Hash, HashAlgo};

@@ -23,18 +23,31 @@ pub fn fingerprint(
     references: &BTreeSet<StorePath>,
 ) -> Result<String, String> {
     if nar_hash.algo != HashAlgo::Sha256 || nar_size == 0 {
-        return Err(format!("cannot calculate fingerprint of path '{}' because its hash or size is not known", dir.print(path)));
+        return Err(format!(
+            "cannot calculate fingerprint of path '{}' because its hash or size is not known",
+            dir.print(path)
+        ));
     }
     let refs: Vec<String> = references.iter().map(|r| dir.print(r)).collect();
-    Ok(format!("1;{};{};{};{}", dir.print(path), nar_hash, nar_size, refs.join(",")))
+    Ok(format!(
+        "1;{};{};{};{}",
+        dir.print(path),
+        nar_hash,
+        nar_size,
+        refs.join(",")
+    ))
 }
 
 fn split_key(s: &str, what: &str) -> Result<(String, Vec<u8>), String> {
-    let (name, data) = s.trim().split_once(':').ok_or_else(|| format!("{what} is corrupt"))?;
+    let (name, data) = s
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| format!("{what} is corrupt"))?;
     if name.is_empty() {
         return Err(format!("{what} is corrupt"));
     }
-    let bytes = base64_decode(data).ok_or_else(|| format!("{what} '{name}' is not valid base64"))?;
+    let bytes =
+        base64_decode(data).ok_or_else(|| format!("{what} '{name}' is not valid base64"))?;
     Ok((name.to_string(), bytes))
 }
 
@@ -47,13 +60,19 @@ pub struct SecretKey {
 impl SecretKey {
     pub fn parse(s: &str) -> Result<SecretKey, String> {
         let (name, bytes) = split_key(s, "secret key")?;
-        let bytes: [u8; 64] = bytes.try_into().map_err(|_| format!("secret key '{name}' has the wrong length"))?;
-        let key = SigningKey::from_keypair_bytes(&bytes).map_err(|_| format!("secret key '{name}' is inconsistent"))?;
+        let bytes: [u8; 64] = bytes
+            .try_into()
+            .map_err(|_| format!("secret key '{name}' has the wrong length"))?;
+        let key = SigningKey::from_keypair_bytes(&bytes)
+            .map_err(|_| format!("secret key '{name}' is inconsistent"))?;
         Ok(SecretKey { name, key })
     }
 
     pub fn from_seed(name: &str, seed: &[u8; 32]) -> SecretKey {
-        SecretKey { name: name.to_string(), key: SigningKey::from_bytes(seed) }
+        SecretKey {
+            name: name.to_string(),
+            key: SigningKey::from_bytes(seed),
+        }
     }
 
     /// Creates a key from 32 bytes of `/dev/urandom`.
@@ -67,18 +86,30 @@ impl SecretKey {
     }
 
     pub fn to_public(&self) -> PublicKey {
-        PublicKey { name: self.name.clone(), key: self.key.verifying_key() }
+        PublicKey {
+            name: self.name.clone(),
+            key: self.key.verifying_key(),
+        }
     }
 
     /// Signs `data`, returning `name:base64(signature)`.
     pub fn sign(&self, data: &[u8]) -> String {
-        format!("{}:{}", self.name, base64_encode(&self.key.sign(data).to_bytes()))
+        format!(
+            "{}:{}",
+            self.name,
+            base64_encode(&self.key.sign(data).to_bytes())
+        )
     }
 }
 
 impl std::fmt::Display for SecretKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.name, base64_encode(&self.key.to_keypair_bytes()))
+        write!(
+            f,
+            "{}:{}",
+            self.name,
+            base64_encode(&self.key.to_keypair_bytes())
+        )
     }
 }
 
@@ -91,27 +122,42 @@ pub struct PublicKey {
 impl PublicKey {
     pub fn parse(s: &str) -> Result<PublicKey, String> {
         let (name, bytes) = split_key(s, "public key")?;
-        let bytes: [u8; 32] = bytes.try_into().map_err(|_| format!("public key '{name}' has the wrong length"))?;
-        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| format!("public key '{name}' is not a valid point"))?;
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| format!("public key '{name}' has the wrong length"))?;
+        let key = VerifyingKey::from_bytes(&bytes)
+            .map_err(|_| format!("public key '{name}' is not a valid point"))?;
         Ok(PublicKey { name, key })
     }
 
     /// A key from its raw 32 bytes, as a token reports `CKA_EC_POINT`.
     pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<PublicKey, String> {
-        let bytes: [u8; 32] = bytes.try_into().map_err(|_| format!("public key '{name}' has the wrong length"))?;
-        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| format!("public key '{name}' is not a valid point"))?;
-        Ok(PublicKey { name: name.to_string(), key })
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| format!("public key '{name}' has the wrong length"))?;
+        let key = VerifyingKey::from_bytes(&bytes)
+            .map_err(|_| format!("public key '{name}' is not a valid point"))?;
+        Ok(PublicKey {
+            name: name.to_string(),
+            key,
+        })
     }
 
     /// Checks `sig` (`name:base64`) over `data`; a signature by a key of
     /// another name does not verify.
     pub fn verify(&self, data: &[u8], sig: &str) -> bool {
-        let Some((name, b64)) = sig.split_once(':') else { return false };
+        let Some((name, b64)) = sig.split_once(':') else {
+            return false;
+        };
         if name != self.name {
             return false;
         }
-        let Some(bytes) = base64_decode(b64).and_then(|b| <[u8; 64]>::try_from(b).ok()) else { return false };
-        self.key.verify_strict(data, &Signature::from_bytes(&bytes)).is_ok()
+        let Some(bytes) = base64_decode(b64).and_then(|b| <[u8; 64]>::try_from(b).ok()) else {
+            return false;
+        };
+        self.key
+            .verify_strict(data, &Signature::from_bytes(&bytes))
+            .is_ok()
     }
 }
 
@@ -144,7 +190,10 @@ pub trait Signer: Send + Sync {
     /// Signs store path fingerprints. A remote signer checks each path
     /// before it signs, with the evidence the caller can offer.
     fn sign_paths(&self, items: &[PathToSign]) -> Result<Vec<String>, String> {
-        items.iter().map(|i| self.sign_bytes(i.fingerprint.as_bytes())).collect()
+        items
+            .iter()
+            .map(|i| self.sign_bytes(i.fingerprint.as_bytes()))
+            .collect()
     }
 
     /// Signs messages that are not store paths: realisations (`kind`
@@ -176,7 +225,10 @@ pub struct PathToSign {
 
 impl PathToSign {
     pub fn new(fingerprint: String) -> PathToSign {
-        PathToSign { fingerprint, ..Default::default() }
+        PathToSign {
+            fingerprint,
+            ..Default::default()
+        }
     }
 }
 
@@ -214,8 +266,13 @@ pub fn sign_path_all(signers: &[SignerRef], item: &PathToSign) -> Result<Vec<Str
 }
 
 /// Whether any of `sigs` is a valid signature of `data` by one of `keys`.
-pub fn verify_any<'a>(keys: &[PublicKey], data: &[u8], sigs: impl IntoIterator<Item = &'a String>) -> bool {
-    sigs.into_iter().any(|s| keys.iter().any(|k| k.verify(data, s)))
+pub fn verify_any<'a>(
+    keys: &[PublicKey],
+    data: &[u8],
+    sigs: impl IntoIterator<Item = &'a String>,
+) -> bool {
+    sigs.into_iter()
+        .any(|s| keys.iter().any(|k| k.verify(data, s)))
 }
 
 #[cfg(test)]
@@ -227,8 +284,14 @@ mod tests {
     fn hello() -> (StoreDir, StorePath, Hash, u64, BTreeSet<StorePath>) {
         let dir = StoreDir::default();
         let p = StorePath::from_base_name("9l3rahv16sipckaksiw988lxyfcihql9-hello-2.12.1").unwrap();
-        let h = Hash::parse("sha256:10y15sjp6ql0a5011sgm6pwfk3shaqiawwq4z2ks63amyphwk59n", None).unwrap();
-        let refs = [StorePath::from_base_name("dka6i6yj8sgws93wc6m0lmqzhk21kq87-libiconv-107").unwrap()].into();
+        let h = Hash::parse(
+            "sha256:10y15sjp6ql0a5011sgm6pwfk3shaqiawwq4z2ks63amyphwk59n",
+            None,
+        )
+        .unwrap();
+        let refs =
+            [StorePath::from_base_name("dka6i6yj8sgws93wc6m0lmqzhk21kq87-libiconv-107").unwrap()]
+                .into();
         (dir, p, h, 121208, refs)
     }
 
@@ -269,7 +332,11 @@ mod tests {
         assert!(sig.starts_with("test-1:"));
         assert!(pk.verify(b"data", &sig));
         assert!(!pk.verify(b"datb", &sig));
-        assert!(verify_any(&[PublicKey::parse(CACHE_KEY).unwrap(), pk], b"data", &[String::from("x:y"), sig]));
+        assert!(verify_any(
+            &[PublicKey::parse(CACHE_KEY).unwrap(), pk],
+            b"data",
+            &[String::from("x:y"), sig]
+        ));
         assert!(SecretKey::parse("test-1:AAAA").is_err());
         assert!(PublicKey::parse("nocolon").is_err());
     }

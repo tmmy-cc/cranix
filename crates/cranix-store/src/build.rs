@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,8 +15,8 @@ use cranix_core::derivation::{hash_placeholder, rewrite_strings};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{nar, Derivation, FileIngestion, StorePath};
 
-use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::nar_import::PathLock;
+use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::upload::Uploads;
 use crate::{canonicalise, fsutil, refs, PathInfo, Result, Store};
 
@@ -73,7 +73,14 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     fn message(&self, text: &str);
     /// Starts an activity other than a build (see [`crate::activity`]).
     /// Loggers that only show text print the text.
-    fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[crate::activity::Field], parent: u64) {
+    fn start_activity(
+        &self,
+        id: u64,
+        ty: u64,
+        text: &str,
+        fields: &[crate::activity::Field],
+        parent: u64,
+    ) {
         let _ = (id, ty, fields, parent);
         if !text.is_empty() {
             self.message(text);
@@ -114,7 +121,12 @@ impl BuildLog {
             Some(l) => l.start(id, drv_path, text),
             None => eprintln!("{text}"),
         }
-        BuildLog { logger: opts.logger.clone(), id, name: name.to_string(), print: opts.print_logs }
+        BuildLog {
+            logger: opts.logger.clone(),
+            id,
+            name: name.to_string(),
+            print: opts.print_logs,
+        }
     }
 
     /// One line of build output.
@@ -156,7 +168,14 @@ impl Drop for Activity<'_> {
 pub trait BuildHook: Send + Sync + std::fmt::Debug {
     /// Either builds `drv` and registers its outputs in `store`, or asks for
     /// a local build, which runs while the returned slot is held.
-    fn build(&self, store: &Store, drv_path: &StorePath, drv: &Derivation, opts: &BuildOptions, log: &BuildLog) -> Result<HookOutcome>;
+    fn build(
+        &self,
+        store: &Store,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        opts: &BuildOptions,
+        log: &BuildLog,
+    ) -> Result<HookOutcome>;
 }
 
 pub enum HookOutcome {
@@ -166,7 +185,9 @@ pub enum HookOutcome {
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let n = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
         BuildOptions {
             jobs: n,
             cores: n,
@@ -175,12 +196,16 @@ impl Default for BuildOptions {
             system: host_system(),
             system_features: default_system_features(),
             sandbox: SandboxMode::host_default(),
-            sandbox_paths: option_env!("CRANIX_SANDBOX_SHELL").map(|sh| vec![format!("/bin/sh={sh}")]).unwrap_or_default(),
+            sandbox_paths: option_env!("CRANIX_SANDBOX_SHELL")
+                .map(|sh| vec![format!("/bin/sh={sh}")])
+                .unwrap_or_default(),
             sandbox_fallback: true,
             sandbox_build_dir: "/build".into(),
             sandbox_dev_shm_size: "50%".into(),
             allowed_impure_host_deps: if cfg!(target_os = "macos") {
-                ["/System/Library", "/usr/lib", "/dev", "/bin/sh"].map(String::from).to_vec()
+                ["/System/Library", "/usr/lib", "/dev", "/bin/sh"]
+                    .map(String::from)
+                    .to_vec()
             } else {
                 Vec::new()
             },
@@ -200,7 +225,8 @@ impl Default for BuildOptions {
 use crate::settings::parse_bool;
 
 fn parse_num<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
-    v.parse().map_err(|_| format!("option '{name}' has invalid value '{v}'; expected an integer"))
+    v.parse()
+        .map_err(|_| format!("option '{name}' has invalid value '{v}'; expected an integer"))
 }
 
 impl BuildOptions {
@@ -225,11 +251,15 @@ impl BuildOptions {
             l.extend(words());
         };
         match base {
-            "sandbox-paths" | "build-chroot-dirs" | "build-sandbox-paths" => set_list(&mut self.sandbox_paths),
+            "sandbox-paths" | "build-chroot-dirs" | "build-sandbox-paths" => {
+                set_list(&mut self.sandbox_paths)
+            }
             "allowed-impure-host-deps" => set_list(&mut self.allowed_impure_host_deps),
             "system-features" => set_list(&mut self.system_features),
             _ if append => return Ok(false),
-            "sandbox" | "build-use-sandbox" | "build-use-chroot" => self.sandbox = SandboxMode::parse(value)?,
+            "sandbox" | "build-use-sandbox" | "build-use-chroot" => {
+                self.sandbox = SandboxMode::parse(value)?
+            }
             "sandbox-fallback" => self.sandbox_fallback = parse_bool(name, value)?,
             "sandbox-build-dir" => {
                 if !value.starts_with('/') || value == "/" {
@@ -238,20 +268,32 @@ impl BuildOptions {
                 self.sandbox_build_dir = value.trim_end_matches('/').to_string();
             }
             "sandbox-dev-shm-size" => self.sandbox_dev_shm_size = value.to_string(),
-            "darwin-log-sandbox-violations" => self.darwin_log_sandbox_violations = parse_bool(name, value)?,
+            "darwin-log-sandbox-violations" => {
+                self.darwin_log_sandbox_violations = parse_bool(name, value)?
+            }
             "timeout" | "build-timeout" => self.timeout = parse_num(name, value)?,
-            "max-silent-time" | "build-max-silent-time" => self.max_silent_time = parse_num(name, value)?,
+            "max-silent-time" | "build-max-silent-time" => {
+                self.max_silent_time = parse_num(name, value)?
+            }
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
             "max-jobs" | "build-max-jobs" => {
                 self.jobs = if value == "auto" {
-                    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1)
                 } else {
                     parse_num(name, value)?
                 }
             }
             "cores" | "build-cores" => {
                 let n: usize = parse_num(name, value)?;
-                self.cores = if n == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) } else { n };
+                self.cores = if n == 0 {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1)
+                } else {
+                    n
+                };
             }
             _ => return Ok(false),
         }
@@ -261,7 +303,9 @@ impl BuildOptions {
 
 /// Nix's default `system-features`.
 fn default_system_features() -> Vec<String> {
-    let mut v: Vec<String> = ["benchmark", "big-parallel", "nixos-test"].map(String::from).to_vec();
+    let mut v: Vec<String> = ["benchmark", "big-parallel", "nixos-test"]
+        .map(String::from)
+        .to_vec();
     if cfg!(target_os = "linux") && Path::new("/dev/kvm").exists() {
         v.push("kvm".into());
     }
@@ -288,8 +332,12 @@ pub fn host_system() -> String {
 impl Store {
     pub fn read_derivation(&self, drv: &StorePath) -> Result<Derivation> {
         let real = self.resolve(&self.dir.print(drv));
-        let text = fs::read_to_string(&real).map_err(|e| format!("reading derivation '{drv}': {e}"))?;
-        let name = drv.name().strip_suffix(".drv").ok_or_else(|| format!("'{drv}' is not a derivation"))?;
+        let text =
+            fs::read_to_string(&real).map_err(|e| format!("reading derivation '{drv}': {e}"))?;
+        let name = drv
+            .name()
+            .strip_suffix(".drv")
+            .ok_or_else(|| format!("'{drv}' is not a derivation"))?;
         Derivation::parse(&self.dir, name, &text)
     }
 
@@ -341,7 +389,8 @@ impl Store {
         crate::upload::with_uploads(self, opts, |up| {
             let out = self.realise_with(drvs, opts, up, &builds)?;
             if let Some(up) = up {
-                let outputs: Vec<StorePath> = out.values().flat_map(|m| m.values()).cloned().collect();
+                let outputs: Vec<StorePath> =
+                    out.values().flat_map(|m| m.values()).cloned().collect();
                 up.submit_final(drvs, &outputs);
             }
             Ok(out)
@@ -390,15 +439,25 @@ impl Store {
                         continue;
                     }
                     let floating = opts.ca_derivations && d.has_unknown_outputs() && !d.is_impure();
-                    if floating && opts.substitute && !no_subst.contains(&p) && self.substitute_realisations(d, opts.logger.as_ref())? {
+                    if floating
+                        && opts.substitute
+                        && !no_subst.contains(&p)
+                        && self.substitute_realisations(d, opts.logger.as_ref())?
+                    {
                         continue;
                     }
                     match self.missing_output_paths(d) {
-                        Some(outs) if opts.substitute && !no_subst.contains(&p) && self.substitutable(&outs) => {
+                        Some(outs)
+                            if opts.substitute
+                                && !no_subst.contains(&p)
+                                && self.substitutable(&outs) =>
+                        {
                             fetch.insert(p, outs);
                         }
                         _ => {
-                            next.extend(d.input_drvs.keys().filter(|i| !seen.contains(*i)).cloned());
+                            next.extend(
+                                d.input_drvs.keys().filter(|i| !seen.contains(*i)).cloned(),
+                            );
                             needed.insert(p);
                         }
                     }
@@ -422,8 +481,12 @@ impl Store {
 
         if !needed.is_empty() {
             // Sources the builds need may be in a cache too.
-            let srcs: Vec<StorePath> =
-                needed.iter().flat_map(|p| loaded[p].input_srcs.iter()).filter(|s| !self.is_valid(s)).cloned().collect();
+            let srcs: Vec<StorePath> = needed
+                .iter()
+                .flat_map(|p| loaded[p].input_srcs.iter())
+                .filter(|s| !self.is_valid(s))
+                .cloned()
+                .collect();
             if !srcs.is_empty() && opts.substitute {
                 self.substitute_paths_logged(&srcs, opts.logger.as_ref())?;
             }
@@ -460,7 +523,12 @@ impl Store {
     /// file in this store (the daemon's `BuildDerivation`). Its inputs must
     /// all be listed in `input_srcs` and be valid.
     /// Returns the output paths.
-    pub fn build_basic(&self, drv_path: &StorePath, drv: &Derivation, opts: &BuildOptions) -> Result<BTreeMap<String, StorePath>> {
+    pub fn build_basic(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        opts: &BuildOptions,
+    ) -> Result<BTreeMap<String, StorePath>> {
         crate::upload::with_uploads(self, opts, |up| {
             let out = if !self.missing_outputs(drv)? {
                 self.output_paths(drv_path, drv)?
@@ -470,7 +538,11 @@ impl Store {
                 }
                 let built = Mutex::new(HashMap::new());
                 self.build_one(drv_path, drv, &HashMap::new(), opts, "", &built, up)?;
-                built.into_inner().unwrap().remove(drv_path).unwrap_or_default()
+                built
+                    .into_inner()
+                    .unwrap()
+                    .remove(drv_path)
+                    .unwrap_or_default()
             };
             if let Some(up) = up {
                 up.submit_built(out.values());
@@ -503,7 +575,12 @@ impl Store {
             failures: Vec::new(),
         };
         for p in needed {
-            let deps: Vec<_> = drvs[p].input_drvs.keys().filter(|d| needed.contains(*d)).cloned().collect();
+            let deps: Vec<_> = drvs[p]
+                .input_drvs
+                .keys()
+                .filter(|d| needed.contains(*d))
+                .cloned()
+                .collect();
             for d in &deps {
                 s.dependents.entry(d.clone()).or_default().push(p.clone());
             }
@@ -552,7 +629,15 @@ impl Store {
                     };
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                     report(0, 1, 0);
-                    let r = self.build_one(&p, &drvs[&p], drvs, opts, &format!(" ({n}/{total})"), built, up);
+                    let r = self.build_one(
+                        &p,
+                        &drvs[&p],
+                        drvs,
+                        opts,
+                        &format!(" ({n}/{total})"),
+                        built,
+                        up,
+                    );
                     match &r {
                         Ok(()) => report(1, -1, 0),
                         Err(_) => report(0, -1, 1),
@@ -629,14 +714,22 @@ impl Store {
         }
         // Concurrent requests for the same derivation build it once: the
         // later ones wait here and then find the outputs present.
-        let mut keys: Vec<String> = outputs.iter().map(|(_, p)| format!("build:{}", self.real_path(p).display())).collect();
+        let mut keys: Vec<String> = outputs
+            .iter()
+            .map(|(_, p)| format!("build:{}", self.real_path(p).display()))
+            .collect();
         keys.sort();
         let _locks: Vec<PathLock> = keys.into_iter().map(PathLock::take).collect();
         if !self.missing_outputs(drv)? {
             return self.output_paths(drv_path, drv);
         }
         let drv_s = self.dir.print(drv_path);
-        let log = BuildLog::start(opts, &drv_s, &drv.name, &format!("building '{drv_s}'{progress}"));
+        let log = BuildLog::start(
+            opts,
+            &drv_s,
+            &drv.name,
+            &format!("building '{drv_s}'{progress}"),
+        );
         let _activity = Activity(&log);
         let r = (|| -> Result<BTreeMap<String, StorePath>> {
             for (_, p) in &outputs {
@@ -645,10 +738,12 @@ impl Store {
             }
 
             let _slot = match &opts.hook {
-                Some(h) if !drv.builder.starts_with("builtin:") => match h.build(self, drv_path, drv, opts, &log)? {
-                    HookOutcome::Built => return self.output_paths(drv_path, drv),
-                    HookOutcome::Local(slot) => slot,
-                },
+                Some(h) if !drv.builder.starts_with("builtin:") => {
+                    match h.build(self, drv_path, drv, opts, &log)? {
+                        HookOutcome::Built => return self.output_paths(drv_path, drv),
+                        HookOutcome::Local(slot) => slot,
+                    }
+                }
                 _ => None,
             };
             if !self.can_build() {
@@ -656,8 +751,10 @@ impl Store {
             }
 
             let inputs = self.input_closure(drv, all)?;
-            let rewrites: BTreeMap<String, String> =
-                outputs.iter().map(|(n, p)| (hash_placeholder(n), self.dir.print(p))).collect();
+            let rewrites: BTreeMap<String, String> = outputs
+                .iter()
+                .map(|(n, p)| (hash_placeholder(n), self.dir.print(p)))
+                .collect();
 
             if let Some(b) = drv.builder.strip_prefix("builtin:") {
                 match b {
@@ -689,8 +786,14 @@ impl Store {
             if opts.ca_derivations && !drv.is_impure() {
                 let h = self.static_output_hash(drv)?;
                 for (name, p) in &result {
-                    let id = crate::realisation::DrvOutput { drv_hash: h.clone(), output: name.clone() };
-                    self.register_realisation(&crate::realisation::Realisation::new(id, p.clone()))?;
+                    let id = crate::realisation::DrvOutput {
+                        drv_hash: h.clone(),
+                        output: name.clone(),
+                    };
+                    self.register_realisation(&crate::realisation::Realisation::new(
+                        id,
+                        p.clone(),
+                    ))?;
                 }
             }
             Ok(result)
@@ -703,7 +806,11 @@ impl Store {
 
     /// The closure of a derivation's inputs: what a sandboxed builder can
     /// see, and what outputs may refer to besides each other.
-    pub(crate) fn input_closure(&self, drv: &Derivation, all: &HashMap<StorePath, Derivation>) -> Result<BTreeSet<StorePath>> {
+    pub(crate) fn input_closure(
+        &self,
+        drv: &Derivation,
+        all: &HashMap<StorePath, Derivation>,
+    ) -> Result<BTreeSet<StorePath>> {
         let mut inputs: BTreeSet<StorePath> = drv.input_srcs.clone();
         for (d, outs) in &drv.input_drvs {
             let dd = match all.get(d) {
@@ -729,23 +836,32 @@ impl Store {
         for (name, p) in outputs {
             let real = self.real_path(p);
             if real.symlink_metadata().is_err() {
-                return Err(format!("builder for '{}' failed to produce output '{name}' at '{}'", self.dir.print(drv_path), self.dir.print(p)));
+                return Err(format!(
+                    "builder for '{}' failed to produce output '{name}' at '{}'",
+                    self.dir.print(drv_path),
+                    self.dir.print(p)
+                ));
             }
             canonicalise(&real)?;
             let (nar_hash, nar_size) = Store::nar_hash(&real)?;
             let mut ca = None;
             if let Some((method, want)) = drv.outputs[*name].fixed() {
                 let got = match method.ingestion() {
-                    FileIngestion::Flat => {
-                        Hash::digest(want.algo, &fs::read(&real).map_err(|e| format!("reading output: {e}"))?)
-                    }
+                    FileIngestion::Flat => Hash::digest(
+                        want.algo,
+                        &fs::read(&real).map_err(|e| format!("reading output: {e}"))?,
+                    ),
                     FileIngestion::Recursive if want.algo == HashAlgo::Sha256 => nar_hash.clone(),
                     FileIngestion::Recursive => {
                         let mut sink = HashSink::new(want.algo);
                         nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
                         sink.finish().0
                     }
-                    FileIngestion::Git => cranix_core::git::dump_hash(&real, want.algo).map_err(|e| format!("hashing output: {e}"))?.1,
+                    FileIngestion::Git => {
+                        cranix_core::git::dump_hash(&real, want.algo)
+                            .map_err(|e| format!("hashing output: {e}"))?
+                            .1
+                    }
                 };
                 if got != want {
                     fsutil::remove_all(&real)?;
@@ -761,11 +877,22 @@ impl Store {
             let references = if ca.is_some() {
                 BTreeSet::new()
             } else {
-                refs::scan_path(&real, candidates).map_err(|e| format!("scanning references: {e}"))?
+                refs::scan_path(&real, candidates)
+                    .map_err(|e| format!("scanning references: {e}"))?
             };
-            self.register(&PathInfo { path: p.clone(), nar_hash, nar_size, references, deriver: Some(drv_path.clone()), ca })?;
+            self.register(&PathInfo {
+                path: p.clone(),
+                nar_hash,
+                nar_size,
+                references,
+                deriver: Some(drv_path.clone()),
+                ca,
+            })?;
         }
-        Ok(outputs.iter().map(|(n, p)| ((*n).clone(), p.clone())).collect())
+        Ok(outputs
+            .iter()
+            .map(|(n, p)| ((*n).clone(), p.clone()))
+            .collect())
     }
 
     pub(crate) fn run_builder(
@@ -790,7 +917,9 @@ impl Store {
         fsutil::remove_all(&top)?;
         fs::create_dir_all(&top).map_err(|e| format!("creating build directory: {e}"))?;
         // The macOS sandbox matches paths after resolving symlinks.
-        let top = top.canonicalize().map_err(|e| format!("resolving build directory: {e}"))?;
+        let top = top
+            .canonicalize()
+            .map_err(|e| format!("resolving build directory: {e}"))?;
         let top_s = top.to_string_lossy().into_owned();
 
         let sb = match Sandbox::prepare(self, drv_path, spec, outputs, &top, opts) {
@@ -800,7 +929,9 @@ impl Store {
                 return Err(e);
             }
         };
-        let r = self.run_in(drv_path, drv, &sb, &top, &top_s, outputs, opts, build_log, rewrites);
+        let r = self.run_in(
+            drv_path, drv, &sb, &top, &top_s, outputs, opts, build_log, rewrites,
+        );
         let failed = r.is_err();
         let cleaned = sb.cleanup();
         if !failed || !opts.keep_failed {
@@ -831,8 +962,11 @@ impl Store {
         env.insert("NIX_STORE".into(), self.dir.as_str().into());
         env.insert("NIX_BUILD_CORES".into(), opts.cores.to_string());
 
-        let pass_as_file: BTreeSet<&str> =
-            drv.env.get("passAsFile").map(|s| s.split_whitespace().collect()).unwrap_or_default();
+        let pass_as_file: BTreeSet<&str> = drv
+            .env
+            .get("passAsFile")
+            .map(|s| s.split_whitespace().collect())
+            .unwrap_or_default();
         for (k, v) in &drv.env {
             let v = &rewrite_strings(v, rewrites);
             if pass_as_file.contains(k.as_str()) {
@@ -846,11 +980,18 @@ impl Store {
         if let Some(json) = drv.env.get("__json") {
             let json = rewrite_strings(json, rewrites);
             env.remove("__json");
-            fs::write(top.join(".attrs.json"), json).map_err(|e| format!("writing .attrs.json: {e}"))?;
+            fs::write(top.join(".attrs.json"), json)
+                .map_err(|e| format!("writing .attrs.json: {e}"))?;
             env.insert("NIX_ATTRS_JSON_FILE".into(), format!("{tmp}/.attrs.json"));
         }
         if drv.is_fixed_output() || drv.is_impure() {
-            for v in drv.env.get("impureEnvVars").map(|s| s.split_whitespace()).into_iter().flatten() {
+            for v in drv
+                .env
+                .get("impureEnvVars")
+                .map(|s| s.split_whitespace())
+                .into_iter()
+                .flatten()
+            {
                 if let Ok(val) = std::env::var(v) {
                     env.insert(v.to_string(), val);
                 }
@@ -862,19 +1003,30 @@ impl Store {
         env.insert("NIX_LOG_FD".into(), "2".into());
         env.insert("TERM".into(), "xterm-256color".into());
 
-        let args: Vec<String> = drv.args.iter().map(|a| rewrite_strings(a, rewrites)).collect();
+        let args: Vec<String> = drv
+            .args
+            .iter()
+            .map(|a| rewrite_strings(a, rewrites))
+            .collect();
         let log_path = self.log_path(drv_path);
-        let log = Mutex::new(fs::File::create(&log_path).map_err(|e| format!("creating log: {e}"))?);
+        let log =
+            Mutex::new(fs::File::create(&log_path).map_err(|e| format!("creating log: {e}"))?);
         let failure = |what: String| {
             let tail = tail_lines(&log_path, 25);
-            let kept = if opts.keep_failed { format!("\nbuild directory kept at '{top_s}'") } else { String::new() };
+            let kept = if opts.keep_failed {
+                format!("\nbuild directory kept at '{top_s}'")
+            } else {
+                String::new()
+            };
             format!("{what}; last log lines:\n{tail}{kept}")
         };
         // One pipe carries stdout and stderr, so their lines interleave in
         // order, and messages from setting up the sandbox reach the log
         // even when the builder never starts.
         let (out_r, out_w) = log_pipe().map_err(|e| format!("creating log pipe: {e}"))?;
-        let out_w2 = out_w.try_clone().map_err(|e| format!("creating log pipe: {e}"))?;
+        let out_w2 = out_w
+            .try_clone()
+            .map_err(|e| format!("creating log pipe: {e}"))?;
         let spawned = sb
             .command(&drv.builder, &args, top, &drv.platform)
             .env_clear()
@@ -891,7 +1043,11 @@ impl Store {
                 let mut msg = Vec::new();
                 let _ = (&out_r).read_to_end(&mut msg);
                 let _ = log.lock().unwrap().write_all(&msg);
-                let what = format!("executing builder '{}' of '{}': {e}", drv.builder, self.dir.print(drv_path));
+                let what = format!(
+                    "executing builder '{}' of '{}': {e}",
+                    drv.builder,
+                    self.dir.print(drv_path)
+                );
                 return Err(failure(what));
             }
         };
@@ -936,9 +1092,13 @@ impl Store {
                     deadline = Some(d);
                 }
                 if opts.max_silent_time > 0 {
-                    let d = Duration::from_millis(last_output.load(Ordering::Relaxed)) + Duration::from_secs(opts.max_silent_time);
+                    let d = Duration::from_millis(last_output.load(Ordering::Relaxed))
+                        + Duration::from_secs(opts.max_silent_time);
                     if now >= d {
-                        fire = Some(format!("timed out after {} seconds of silence", opts.max_silent_time));
+                        fire = Some(format!(
+                            "timed out after {} seconds of silence",
+                            opts.max_silent_time
+                        ));
                     }
                     deadline = Some(deadline.map_or(d, |x| x.min(d)));
                 }
@@ -969,24 +1129,48 @@ impl Store {
         .map_err(|e| format!("waiting for builder: {e}"))?;
 
         if let Some(why) = timed_out.into_inner().unwrap() {
-            return Err(failure(format!("building of '{}' {why}", self.dir.print(drv_path))));
+            return Err(failure(format!(
+                "building of '{}' {why}",
+                self.dir.print(drv_path)
+            )));
         }
         if !status.success() {
-            return Err(failure(format!("builder for '{}' failed with {status}", self.dir.print(drv_path))));
+            return Err(failure(format!(
+                "builder for '{}' failed with {status}",
+                self.dir.print(drv_path)
+            )));
         }
         sb.collect_outputs(self, outputs)
     }
 
-    pub(crate) fn builtin_fetchurl(&self, drv: &Derivation, out: &StorePath, log: &BuildLog) -> Result<()> {
-        let url = drv.env.get("url").ok_or("builtin:fetchurl requires 'url'")?;
+    pub(crate) fn builtin_fetchurl(
+        &self,
+        drv: &Derivation,
+        out: &StorePath,
+        log: &BuildLog,
+    ) -> Result<()> {
+        let url = drv
+            .env
+            .get("url")
+            .ok_or("builtin:fetchurl requires 'url'")?;
         let real = self.real_path(out);
         // With `unpack`, the download is a (possibly compressed) NAR that is
         // restored as the output.
         let unpack = drv.env.get("unpack").is_some_and(|v| v == "1");
-        let dest = if unpack { real.with_extension("download") } else { real.clone() };
+        let dest = if unpack {
+            real.with_extension("download")
+        } else {
+            real.clone()
+        };
         log.info(&format!("downloading '{url}'"));
         let st = Command::new("curl")
-            .args(["--fail", "--location", "--silent", "--show-error", "--output"])
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--output",
+            ])
             .arg(&dest)
             .arg(url)
             .status()
@@ -1001,7 +1185,8 @@ impl Store {
         }
         if drv.env.get("executable").is_some_and(|v| v == "1") {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            fs::set_permissions(&real, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -1010,10 +1195,16 @@ impl Store {
 /// Restores the NAR in `file` to `dest`, decompressing by the URL's
 /// extension like Nix's builtin fetcher.
 fn unpack_nar(url: &str, file: &Path, dest: &Path) -> Result<()> {
-    let tool = [(".xz", "xz"), (".bz2", "bzip2"), (".zst", "zstd"), (".gz", "gzip"), (".br", "brotli")]
-        .iter()
-        .find(|(ext, _)| url.ends_with(ext))
-        .map(|(_, t)| *t);
+    let tool = [
+        (".xz", "xz"),
+        (".bz2", "bzip2"),
+        (".zst", "zstd"),
+        (".gz", "gzip"),
+        (".br", "brotli"),
+    ]
+    .iter()
+    .find(|(ext, _)| url.ends_with(ext))
+    .map(|(_, t)| *t);
     let err = |e: std::io::Error| format!("unpacking '{url}': {e}");
     match tool {
         None => nar::restore(fs::File::open(file).map_err(err)?, dest).map_err(err),
@@ -1057,7 +1248,15 @@ fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
     loop {
         // SAFETY: `info` is a valid out-pointer for waitid.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0 {
+        if unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        } == 0
+        {
             return Ok(());
         }
         let e = std::io::Error::last_os_error();
@@ -1096,13 +1295,19 @@ fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
 }
 
 pub fn platform_compatible(want: &str, have: &str) -> bool {
-    want == have || (have == "aarch64-darwin" && want == "x86_64-darwin") || (have == "x86_64-linux" && want == "i686-linux")
+    want == have
+        || (have == "aarch64-darwin" && want == "x86_64-darwin")
+        || (have == "x86_64-linux" && want == "i686-linux")
 }
 
 fn tail_lines(p: &Path, n: usize) -> String {
     let text = fs::read_to_string(p).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(n)..].iter().map(|l| format!("  > {l}")).collect::<Vec<_>>().join("\n")
+    lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| format!("  > {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Location for a default per-user store root.

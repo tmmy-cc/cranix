@@ -11,7 +11,9 @@ fn main() {
         eprintln!("usage: cache-server ROOT [PORT]");
         std::process::exit(1);
     };
-    let port = args.get(1).map_or(0, |p| p.parse().expect("PORT must be a number"));
+    let port = args
+        .get(1)
+        .map_or(0, |p| p.parse().expect("PORT must be a number"));
     let server = cache_server::CacheServer::start_on(std::path::Path::new(root), port);
     println!("{}", server.url);
     loop {

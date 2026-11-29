@@ -79,7 +79,9 @@ fn parse() -> Result<Args, String> {
             "--package" => a.package = Some(val()?),
             "--closure" => a.closure = Some(val()?),
             "--cranix" => a.cranix = Some(PathBuf::from(val()?)),
-            "--build-users" => a.build_users = val()?.parse().map_err(|_| "--build-users needs a number")?,
+            "--build-users" => {
+                a.build_users = val()?.parse().map_err(|_| "--build-users needs a number")?
+            }
             "--systemd-unit-dir" => a.unit_dir = val()?,
             "--apfs-container" => a.apfs_container = Some(val()?),
             "-h" | "--help" => {
@@ -98,7 +100,8 @@ fn parse() -> Result<Args, String> {
         return Err(USAGE.into());
     }
     if a.root != Path::new("/") {
-        a.root = std::fs::canonicalize(&a.root).map_err(|e| format!("--root {}: {e}", a.root.display()))?;
+        a.root = std::fs::canonicalize(&a.root)
+            .map_err(|e| format!("--root {}: {e}", a.root.display()))?;
     }
     Ok(a)
 }
@@ -113,8 +116,12 @@ fn own_package() -> Option<PathBuf> {
 fn apfs_container(sys: &System) -> String {
     sys.query(&["diskutil", "info", "/"])
         .and_then(|out| {
-            out.lines()
-                .find_map(|l| l.trim().strip_prefix("APFS Container:").or_else(|| l.trim().strip_prefix("Part of Whole:")).map(|v| v.trim().to_string()))
+            out.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix("APFS Container:")
+                    .or_else(|| l.trim().strip_prefix("Part of Whole:"))
+                    .map(|v| v.trim().to_string())
+            })
         })
         .unwrap_or_else(|| "disk1".into())
 }
@@ -129,7 +136,10 @@ fn confirm(a: &Args, sys: &System) -> Result<(), String> {
     eprint!("Proceed? [y/N] ");
     std::io::stderr().flush().ok();
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
     if matches!(line.trim(), "y" | "Y" | "yes") {
         Ok(())
     } else {
@@ -141,19 +151,33 @@ fn run() -> Result<(), String> {
     let a = parse()?;
     if a.root == Path::new("/") {
         if a.platform != Platform::host() {
-            return Err(format!("--platform {} needs --root: this host is not {0}", a.platform.name()));
+            return Err(format!(
+                "--platform {} needs --root: this host is not {0}",
+                a.platform.name()
+            ));
         }
         // SAFETY: geteuid has no preconditions.
         if !a.dry_run && unsafe { libc::geteuid() } != 0 {
-            return Err(format!("'{}' changes the system and must run as root (or try --dry-run)", a.cmd));
+            return Err(format!(
+                "'{}' changes the system and must run as root (or try --dry-run)",
+                a.cmd
+            ));
         }
     }
     let cranix = a
         .cranix
         .clone()
-        .or_else(|| std::env::current_exe().ok().map(|e| e.with_file_name("cranix")))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|e| e.with_file_name("cranix"))
+        })
         .unwrap_or_else(|| PathBuf::from("cranix"));
-    let sys = System { root: a.root.clone(), platform: a.platform, cranix };
+    let sys = System {
+        root: a.root.clone(),
+        platform: a.platform,
+        cranix,
+    };
     let mut log = |s: &str| eprintln!("{s}");
     match a.cmd.as_str() {
         "install" | "upgrade" => {
@@ -179,18 +203,32 @@ fn run() -> Result<(), String> {
                 },
             };
             let existing = plan::existing(&sys);
-            let steps = match (a.cmd.as_str(), &existing) {
-                (_, Existing::Cranix) => {
-                    return Err(format!("cranix is installed already (receipt {}); uninstall it first", plan::RECEIPT))
-                }
-                ("install", Existing::Nothing) => plan::install(&sys, &o),
-                ("install", Existing::Nix(what)) => {
-                    return Err(format!("found {what} at /nix; switch it to cranix with 'cranix-installer upgrade'"))
-                }
-                ("upgrade", Existing::Nix(_)) => plan::upgrade(&sys, &o),
-                _ => return Err("no Nix install found at /nix to upgrade; use 'cranix-installer install'".into()),
-            };
-            println!("cranix-installer {} on {} ({}):", a.cmd, sys.root.display(), sys.platform.name());
+            let steps =
+                match (a.cmd.as_str(), &existing) {
+                    (_, Existing::Cranix) => {
+                        return Err(format!(
+                            "cranix is installed already (receipt {}); uninstall it first",
+                            plan::RECEIPT
+                        ))
+                    }
+                    ("install", Existing::Nothing) => plan::install(&sys, &o),
+                    ("install", Existing::Nix(what)) => {
+                        return Err(format!(
+                        "found {what} at /nix; switch it to cranix with 'cranix-installer upgrade'"
+                    ))
+                    }
+                    ("upgrade", Existing::Nix(_)) => plan::upgrade(&sys, &o),
+                    _ => return Err(
+                        "no Nix install found at /nix to upgrade; use 'cranix-installer install'"
+                            .into(),
+                    ),
+                };
+            println!(
+                "cranix-installer {} on {} ({}):",
+                a.cmd,
+                sys.root.display(),
+                sys.platform.name()
+            );
             for (i, s) in steps.iter().enumerate() {
                 println!("  {:>2}. {}", i + 1, s.describe());
             }
@@ -200,14 +238,24 @@ fn run() -> Result<(), String> {
             }
             confirm(&a, &sys)?;
             apply(&a.cmd, &sys, steps, &mut log)?;
-            eprintln!("done; the receipt is {}. Open a new shell to use cranix as nix.", plan::RECEIPT);
+            eprintln!(
+                "done; the receipt is {}. Open a new shell to use cranix as nix.",
+                plan::RECEIPT
+            );
             Ok(())
         }
         "uninstall" => {
             let (kind, applied) = read_receipt(&sys)?;
-            println!("cranix-installer uninstall on {} reverts the {kind}:", sys.root.display());
+            println!(
+                "cranix-installer uninstall on {} reverts the {kind}:",
+                sys.root.display()
+            );
             for (i, e) in applied.iter().rev().enumerate() {
-                println!("  {:>2}. undo: {}", i + 1, e.step.describe().lines().next().unwrap_or_default());
+                println!(
+                    "  {:>2}. undo: {}",
+                    i + 1,
+                    e.step.describe().lines().next().unwrap_or_default()
+                );
             }
             if a.dry_run {
                 println!("dry run: nothing was changed");

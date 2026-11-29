@@ -58,10 +58,15 @@ impl Store {
     /// stream is read to its end even when the path is already valid.
     pub fn import_nar(&self, info: &PathInfo, nar: impl Read) -> Result<()> {
         let _lock = PathLock::take(self.real_path(&info.path).to_string_lossy().into_owned());
-        let mut src = Hashing { inner: nar, hasher: Hasher::new(HashAlgo::Sha256), size: 0 };
+        let mut src = Hashing {
+            inner: nar,
+            hasher: Hasher::new(HashAlgo::Sha256),
+            size: 0,
+        };
         self.add_temp_root(&info.path)?;
         if self.is_valid(&info.path) {
-            io::copy(&mut src, &mut io::sink()).map_err(|e| format!("receiving '{}': {e}", info.path))?;
+            io::copy(&mut src, &mut io::sink())
+                .map_err(|e| format!("receiving '{}': {e}", info.path))?;
             return Ok(());
         }
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -73,10 +78,14 @@ impl Store {
             info.path.hash_part()
         ));
         fsutil::remove_all(&tmp)?;
-        let unpacked = nar::restore(&mut src, &tmp).and_then(|()| io::copy(&mut src, &mut io::sink()).map(|_| ()));
+        let unpacked = nar::restore(&mut src, &tmp)
+            .and_then(|()| io::copy(&mut src, &mut io::sink()).map(|_| ()));
         if let Err(e) = unpacked {
             let _ = fsutil::remove_all(&tmp);
-            return Err(format!("unpacking NAR of '{}': {e}", self.dir.print(&info.path)));
+            return Err(format!(
+                "unpacking NAR of '{}': {e}",
+                self.dir.print(&info.path)
+            ));
         }
         let got = src.hasher.finish();
         if got != info.nar_hash || src.size != info.nar_size {
@@ -99,16 +108,26 @@ impl Store {
     /// Checks that a content-addressed path's name follows from its `CA`
     /// field and contents; paths without one are reported as unverifiable.
     pub fn check_content_address(&self, info: &PathInfo) -> Result<()> {
-        let ca = info.ca.as_deref().ok_or_else(|| format!("path '{}' is not content-addressed", self.dir.print(&info.path)))?;
+        let ca = info.ca.as_deref().ok_or_else(|| {
+            format!(
+                "path '{}' is not content-addressed",
+                self.dir.print(&info.path)
+            )
+        })?;
         let real = self.real_path(&info.path);
         let parse = |s: &str| Hash::parse(s, None);
         let expected = if let Some(h) = ca.strip_prefix("text:") {
             let h = parse(h)?;
-            let data = std::fs::read(&real).map_err(|e| format!("reading '{}': {e}", real.display()))?;
+            let data =
+                std::fs::read(&real).map_err(|e| format!("reading '{}': {e}", real.display()))?;
             if Hash::digest(h.algo, &data) != h {
-                return Err(format!("content of '{}' does not match its content address", self.dir.print(&info.path)));
+                return Err(format!(
+                    "content of '{}' does not match its content address",
+                    self.dir.print(&info.path)
+                ));
             }
-            self.dir.make_text_path(info.path.name(), &h, &info.references)?
+            self.dir
+                .make_text_path(info.path.name(), &h, &info.references)?
         } else if let Some(rest) = ca.strip_prefix("fixed:") {
             let (method, h) = if let Some(h) = rest.strip_prefix("r:") {
                 (FileIngestion::Recursive, parse(h)?)
@@ -118,20 +137,32 @@ impl Store {
                 (FileIngestion::Flat, parse(rest)?)
             };
             let got = match method {
-                FileIngestion::Flat => Hash::digest(h.algo, &std::fs::read(&real).map_err(|e| format!("reading '{}': {e}", real.display()))?),
+                FileIngestion::Flat => Hash::digest(
+                    h.algo,
+                    &std::fs::read(&real)
+                        .map_err(|e| format!("reading '{}': {e}", real.display()))?,
+                ),
                 FileIngestion::Recursive => {
                     let mut sink = cranix_core::hash::HashSink::new(h.algo);
                     nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
                     sink.finish().0
                 }
-                FileIngestion::Git => cranix_core::git::dump_hash(&real, h.algo).map_err(|e| e.to_string())?.1,
+                FileIngestion::Git => {
+                    cranix_core::git::dump_hash(&real, h.algo)
+                        .map_err(|e| e.to_string())?
+                        .1
+                }
             };
             if got != h {
-                return Err(format!("content of '{}' does not match its content address", self.dir.print(&info.path)));
+                return Err(format!(
+                    "content of '{}' does not match its content address",
+                    self.dir.print(&info.path)
+                ));
             }
             let mut refs = info.references.clone();
             let self_ref = refs.remove(&info.path);
-            self.dir.make_fixed_output_path(method, &h, info.path.name(), &refs, self_ref)?
+            self.dir
+                .make_fixed_output_path(method, &h, info.path.name(), &refs, self_ref)?
         } else {
             return Err(format!("unsupported content address '{ca}'"));
         };
@@ -148,7 +179,13 @@ impl Store {
     /// The paths of `closure` in an order where every path comes after the
     /// paths it references.
     pub fn topo_sort(&self, closure: &BTreeSet<StorePath>) -> Result<Vec<StorePath>> {
-        fn visit(s: &Store, p: &StorePath, set: &BTreeSet<StorePath>, done: &mut BTreeSet<StorePath>, out: &mut Vec<StorePath>) -> Result<()> {
+        fn visit(
+            s: &Store,
+            p: &StorePath,
+            set: &BTreeSet<StorePath>,
+            done: &mut BTreeSet<StorePath>,
+            out: &mut Vec<StorePath>,
+        ) -> Result<()> {
             if !done.insert(p.clone()) {
                 return Ok(());
             }
@@ -183,7 +220,10 @@ mod tests {
         let mut nar_bytes = Vec::new();
         nar::dump_bytes(b"hi\n", false, &mut nar_bytes).unwrap();
         let h = Hash::sha256(b"hi\n");
-        let path = store.dir.make_fixed_output_path(FileIngestion::Flat, &h, "hi", &BTreeSet::new(), false).unwrap();
+        let path = store
+            .dir
+            .make_fixed_output_path(FileIngestion::Flat, &h, "hi", &BTreeSet::new(), false)
+            .unwrap();
         let mut info = PathInfo {
             path,
             nar_hash: Hash::sha256(b"wrong"),

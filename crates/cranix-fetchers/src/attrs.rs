@@ -61,7 +61,11 @@ pub fn from_json(j: &Json) -> Result<Attrs> {
         let x = match v {
             Json::String(s) => Attr::Str(s.clone()),
             Json::Bool(b) => Attr::Bool(*b),
-            Json::Number(n) => Attr::Int(n.as_u64().or_else(|| n.as_f64().map(|f| f as u64)).unwrap_or(0)),
+            Json::Number(n) => Attr::Int(
+                n.as_u64()
+                    .or_else(|| n.as_f64().map(|f| f as u64))
+                    .unwrap_or(0),
+            ),
             _ => return Err("unsupported input attribute type in lock file".into()),
         };
         a.insert(k.clone(), x);
@@ -73,7 +77,10 @@ pub fn get_str(a: &Attrs, k: &str) -> Result<Option<String>> {
     match a.get(k) {
         None => Ok(None),
         Some(Attr::Str(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(format!("input attribute '{k}' is not a string {}", to_json_string(a))),
+        Some(_) => Err(format!(
+            "input attribute '{k}' is not a string {}",
+            to_json_string(a)
+        )),
     }
 }
 
