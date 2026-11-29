@@ -47,6 +47,13 @@ GIT_ENV = dict(
     GIT_COMMITTER_EMAIL="t@example.org",
     GIT_AUTHOR_DATE="2024-01-02T03:04:05Z",
     GIT_COMMITTER_DATE="2024-01-02T03:04:05Z",
+    # No background maintenance, whose lock files come and go while the
+    # tests copy a repository.
+    GIT_CONFIG_COUNT="2",
+    GIT_CONFIG_KEY_0="maintenance.auto",
+    GIT_CONFIG_VALUE_0="false",
+    GIT_CONFIG_KEY_1="gc.auto",
+    GIT_CONFIG_VALUE_1="0",
 )
 
 
