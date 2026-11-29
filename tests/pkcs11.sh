@@ -21,7 +21,7 @@ nixx() { nix --extra-experimental-features nix-command "$@"; }
 wait_for() { while [ ! -s "$1" ]; do sleep 0.1; done; }
 fail() { echo "pkcs11: $*" >&2; exit 1; }
 
-hsm=$(nix build --no-link --print-out-paths nixpkgs#softhsm)
+hsm=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#softhsm)
 mkdir -p "$tmp/tokens"
 printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$tmp/tokens" > "$tmp/softhsm2.conf"
 export SOFTHSM2_CONF=$tmp/softhsm2.conf

@@ -15,7 +15,7 @@ trap 'kill $pids 2>/dev/null || true; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config HOME=$tmp/home
 nixx() { nix --extra-experimental-features nix-command "$@"; }
 
-set -- $(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths nixpkgs#minio nixpkgs#minio-client)
+set -- $(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --inputs-from . nixpkgs#minio nixpkgs#minio-client)
 minio=$1/bin/minio mc=$2/bin/mc
 
 export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE

@@ -25,7 +25,7 @@ nixx() { nix --extra-experimental-features nix-command "$@"; }
 wait_for_socket() { i=0; while [ ! -S "$1" ]; do i=$((i + 1)); [ $i -lt 100 ] || { cat "$2"; exit 1; }; sleep 0.1; done; }
 fail() { echo "remote signer: $*" >&2; exit 1; }
 
-hsm=$(nix build --no-link --print-out-paths nixpkgs#softhsm)
+hsm=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#softhsm)
 mkdir -p "$tmp/tokens"
 printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$tmp/tokens" > "$tmp/softhsm2.conf"
 export SOFTHSM2_CONF=$tmp/softhsm2.conf

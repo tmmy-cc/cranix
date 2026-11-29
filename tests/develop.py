@@ -197,7 +197,7 @@ def find_shells():
     for sh, attr in [("bash", "bashInteractive"), ("zsh", "zsh"), ("fish", "fish")]:
         path = shutil.which(sh)
         if path is None:
-            out = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", f"nixpkgs#{attr}"],
+            out = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", os.path.join(here, ".."), f"nixpkgs#{attr}"],
                                  capture_output=True, text=True)
             if out.returncode != 0:
                 sys.exit(f"cannot find or build {sh}")
