@@ -57,6 +57,10 @@ pkgs.testers.runNixOSTest {
     with subtest("builds run as a nixbld user and outputs belong to root"):
         out = machine.succeed("su - alice -c 'nix-build ${whoami} --no-out-link'").strip().splitlines()[-1]
         uid = machine.succeed(f"cat {out}").strip()
+        if uid == "0":
+            print(machine.execute("nix show-config 2>&1 | grep -E 'build-users-group|sandbox|auto-allocate'; getent group nixbld; ls -la /nix/var/nix/userpool")[1])
+            print(machine.execute("for p in $(pgrep -f nix-daemon); do grep -E 'Name|Uid|CapEff' /proc/$p/status; done")[1])
+            print(machine.execute("journalctl -u nix-daemon.service --no-pager | tail -40")[1])
         assert uid != "0", "the build ran as root"
         user = machine.succeed(f"getent passwd {uid} | cut -d: -f1").strip()
         assert user.startswith("nixbld"), f"the build ran as {user}"
