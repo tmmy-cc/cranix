@@ -154,6 +154,11 @@ impl BuildLog {
 
     /// One line of build output.
     pub fn line(&self, line: &str) {
+        // Structured messages from the builder (stdenv's setPhase), which
+        // Nix does not show as output.
+        if line.starts_with("@nix ") {
+            return;
+        }
         match &self.logger {
             Some(l) => l.line(self.id, line),
             None if self.print => eprintln!("{}> {line}", self.name),
