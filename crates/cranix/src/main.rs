@@ -1364,17 +1364,30 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         Some("gc") => {
             let dry = args.iter().any(|a| a == "--dry-run");
-            let (dead, freed) = match store.collect_garbage(dry) {
-                Ok((dead, freed)) => (dead.iter().map(|p| store.dir.print(p)).collect(), freed),
-                // A daemon serving this store keeps it open: it collects
-                // instead, counting its clients' temporary roots as live.
-                Err(e) => match daemon_of(cli, &store) {
-                    Some(uri) => {
-                        drop(store);
-                        let mut c = cranix_daemon::client::Connection::open(&uri)?;
-                        c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
-                    }
-                    None => return Err(e),
+            // With a daemon's `--store`, `store` is only the local
+            // evaluation store; the daemon's store is the one to collect.
+            let local = match &cli.remote {
+                Some(uri) => Err(uri.clone()),
+                None => Ok(store.collect_garbage(dry)),
+            };
+            let (dead, freed) = match local {
+                Err(uri) => {
+                    drop(store);
+                    let mut c = cranix_daemon::client::Connection::open(&uri)?;
+                    c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
+                }
+                Ok(r) => match r {
+                    Ok((dead, freed)) => (dead.iter().map(|p| store.dir.print(p)).collect(), freed),
+                    // A daemon serving this store keeps it open: it collects
+                    // instead, counting its clients' temporary roots as live.
+                    Err(e) => match daemon_of(cli, &store) {
+                        Some(uri) => {
+                            drop(store);
+                            let mut c = cranix_daemon::client::Connection::open(&uri)?;
+                            c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
+                        }
+                        None => return Err(e),
+                    },
                 },
             };
             for p in &dead {
