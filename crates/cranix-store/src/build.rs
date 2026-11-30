@@ -757,6 +757,12 @@ impl Store {
             .collect();
         keys.sort();
         let _locks: Vec<PathLock> = keys.into_iter().map(PathLock::take).collect();
+        // Other processes, and builders a killed process left behind,
+        // hold `<out>.lock` as Nix does.
+        let mut _out_locks = Vec::new();
+        for (_, p) in &outputs {
+            _out_locks.push(OutputLock::take(&self.real_path(p))?);
+        }
         if !self.missing_outputs(drv)? {
             return self.output_paths(drv_path, drv);
         }
@@ -1121,6 +1127,20 @@ impl Store {
             opts.filter_syscalls,
             join.as_ref().map(|f| f.as_raw_fd()),
         );
+        let inherited = INHERITED.with(|v| v.borrow().clone());
+        // SAFETY: the closure makes only async-signal-safe calls.
+        unsafe {
+            cmd.pre_exec(move || {
+                for &fd in &inherited {
+                    libc::fcntl(fd, libc::F_SETFD, 0);
+                }
+                // A builder outside the Linux sandbox (which arranges this
+                // itself) dies with the thread that started it.
+                #[cfg(target_os = "linux")]
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
         if let Some(u) = user {
             // The build directory, with the files written above, belongs
             // to the build user. `Command` drops the supplementary groups
@@ -1378,6 +1398,59 @@ fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
         if e.kind() != std::io::ErrorKind::Interrupted {
             return Err(e);
         }
+    }
+}
+
+/// Nix's lock on an output path, `<out>.lock`, held while the output is
+/// built. The builder inherits it where it can, so that a builder whose
+/// parent was killed keeps the output locked until it exits; the next build
+/// of the output waits for it instead of building into the same directory.
+pub(crate) struct OutputLock {
+    file: fs::File,
+    path: PathBuf,
+}
+
+thread_local! {
+    /// Descriptors of the output locks this thread holds, which its builder
+    /// inherits.
+    static INHERITED: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl OutputLock {
+    pub(crate) fn take(out: &Path) -> Result<OutputLock> {
+        use std::os::unix::fs::MetadataExt;
+        let mut path = out.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        loop {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| format!("opening '{}': {e}", path.display()))?;
+            crate::flock(&file, libc::LOCK_EX)
+                .map_err(|e| format!("locking '{}': {e}", path.display()))?;
+            // The holder removes the file before it unlocks; a lock on a
+            // removed file guards nothing.
+            let same = match (file.metadata(), fs::metadata(&path)) {
+                (Ok(a), Ok(b)) => a.ino() == b.ino() && a.dev() == b.dev(),
+                _ => false,
+            };
+            if same {
+                INHERITED.with(|v| v.borrow_mut().push(file.as_raw_fd()));
+                return Ok(OutputLock { file, path });
+            }
+        }
+    }
+}
+
+impl Drop for OutputLock {
+    fn drop(&mut self) {
+        let fd = self.file.as_raw_fd();
+        INHERITED.with(|v| v.borrow_mut().retain(|&f| f != fd));
+        let _ = fs::remove_file(&self.path);
     }
 }
 
