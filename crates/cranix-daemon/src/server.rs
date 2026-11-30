@@ -666,6 +666,9 @@ impl Conn<'_> {
             }
             Op::AddTempRoot => {
                 let p = self.path()?;
+                // A collection running here took the clients' roots when it
+                // started: wait for it, or it may delete the path anyway.
+                let _g = self.d.gc.read().unwrap();
                 self.add_temp_root(&p);
                 reply_u64(1)
             }
