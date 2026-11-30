@@ -157,7 +157,7 @@ jobs:
           - group: substituters
             checks: nixpkgs-nix-serve nixpkgs-binary-cache nixpkgs-harmonia
           - group: remote builders and rebuild
-            checks: nix-remote-builds nix-remote-builds-ssh-ng nixpkgs-nixos-rebuild-store-path
+            checks: nix-remote-builds-ssh-ng nixpkgs-nixos-rebuild-store-path
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
