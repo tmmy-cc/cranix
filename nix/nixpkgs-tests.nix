@@ -7,8 +7,9 @@
 # by nix-upgrade (nix-collect-garbage of the old Nix against cranix's
 # daemon) and by our own VM test (./vm-test.nix).
 #
-# They are all legacyPackages.x86_64-linux.nixosTests; checks.nix makes
-# the ones `nix flake check` can evaluate checks too.
+# They are legacyPackages.x86_64-linux.nixosTests, not checks: several
+# test scripts refer to derivations or builtins.toFile paths, which
+# `nix flake check --no-build` cannot evaluate before they are built.
 { pkgs }:
 
 let

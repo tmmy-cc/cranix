@@ -121,17 +121,8 @@ jobs:
         if: matrix.system == 'x86_64-linux'
         run: nix build -L .#checks.x86_64-linux.nixos-vm
       - name: nix flake check
-        if: matrix.system == 'aarch64-darwin'
+        if: matrix.system != 'aarch64-linux'
         run: nix flake check -L
-      # The nixpkgs and Nix NixOS tests run in the nixos-tests job and
-      # nightly (nixos-tests.yml).
-      - name: nix flake check (without the nixpkgs NixOS tests)
-        if: matrix.system == 'x86_64-linux'
-        run: |
-          nix flake check --no-build
-          nix eval --json .#checks.x86_64-linux --apply builtins.attrNames \
-            | jq -r '.[] | select(test("^nix(pkgs)?-") | not) | ".#checks.x86_64-linux." + .' \
-            | xargs nix build -L --no-link
       # The arm runners have no KVM: every check but the VM test, which
       # would take hours under emulation.
       - name: nix flake check (without the VM test)

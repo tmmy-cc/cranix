@@ -185,17 +185,3 @@ in
       ];
     }).config.environment.etc."nix/nix.conf".source;
 }
-# The NixOS tests of nixpkgs and Nix that exercise Nix, with cranix as
-# nix.package; several are x86_64-only in nixpkgs. CI runs them in jobs
-# of their own, not through `nix flake check`.
-// lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
-  removeAttrs (import ./nixpkgs-tests.nix { inherit pkgs; }) [
-    # Their test scripts import builtins.toFile paths or derivations,
-    # which `nix flake check --no-build` cannot evaluate.
-    "nixpkgs-nix-upgrade"
-    "nixpkgs-nixos-rebuild-specialisations"
-    "nixpkgs-nixos-rebuild-store-path"
-    "nixpkgs-nixos-rebuild-target-host"
-    "nix-copy-closure"
-  ]
-)
