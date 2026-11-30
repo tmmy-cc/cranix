@@ -731,19 +731,23 @@ impl NixDb {
             }
             // A collector is running: tell it about the root.
             let (sock, _link) = short_socket_path(&self.state.join("gc-socket"))?;
-            match UnixStream::connect(&sock) {
-                Ok(mut s) => {
-                    s.write_all(format!("{printed}\n").as_bytes())
-                        .map_err(|e| format!("talking to the garbage collector: {e}"))?;
-                    let mut ack = [0u8; 1];
-                    s.read_exact(&mut ack)
-                        .map_err(|e| format!("talking to the garbage collector: {e}"))?;
+            if let Ok(mut s) = UnixStream::connect(&sock) {
+                // A collection that ends as we connect may leave the
+                // connection unanswered (on macOS it is never reset), so the
+                // wait for the answer is bounded; then it starts over, with
+                // the next collector or with `gc.lock` free.
+                let told = s
+                    .set_read_timeout(Some(GC_ANSWER_TIMEOUT))
+                    .and_then(|()| s.set_write_timeout(Some(GC_ANSWER_TIMEOUT)))
+                    .and_then(|()| s.write_all(format!("{printed}\n").as_bytes()))
+                    .and_then(|()| s.read_exact(&mut [0u8; 1]));
+                if told.is_ok() {
                     break;
                 }
-                // The collector has not opened its socket yet or has
-                // just finished.
-                Err(_) => std::thread::sleep(Duration::from_millis(10)),
             }
+            // The collector has not opened its socket yet, has just
+            // finished, or did not answer.
+            std::thread::sleep(Duration::from_millis(10));
         }
         let (f, done) = guard.as_mut().expect("temporary roots file is open");
         f.write_all(format!("{printed}\0").as_bytes())
@@ -926,6 +930,10 @@ fn serve_gc_socket(
         }
     }
 }
+
+/// How long a process waits for the collector to confirm a temporary
+/// root before it tries again.
+const GC_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A running collection on a Nix store: holds `gc.lock` exclusively and
 /// collects the temporary roots of other processes until dropped.
