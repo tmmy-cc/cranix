@@ -43,7 +43,7 @@ pkgs.testers.runNixOSTest {
         timeout=${toString seconds} + 1800,
     )
     print(out[-6000:])
-    machine.copy_from_vm("/tmp/soak", "soak")
+    machine.copy_from_machine("/tmp/soak", "soak")
     assert status == 0, "the soak test failed"
   '';
 }
