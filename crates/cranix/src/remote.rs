@@ -106,6 +106,9 @@ impl Session {
                 outputs: None,
             })
             .collect();
+        let m = c.query_missing(&targets)?;
+        let order = eval.build_order(&m.build);
+        crate::print_missing(c.store_dir(), &m, &order);
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         for (t, res) in c.build_paths(&targets)? {

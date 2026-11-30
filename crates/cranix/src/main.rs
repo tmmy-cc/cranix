@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo, HashSink};
-use cranix_core::{FileIngestion, OutputKind, StorePath, nar};
+use cranix_core::{FileIngestion, OutputKind, StoreDir, StorePath, nar};
 use cranix_eval::value::{Attrs, Sym};
 use cranix_eval::{Eval, Options, RenderOptions, Value, print};
 use cranix_store::Store;
@@ -568,6 +568,13 @@ fn build_options(cli: &Cli) -> BuildOptions {
     opts
 }
 
+/// Prints Nix's summary of what a build will do.
+pub(crate) fn print_missing(sd: &StoreDir, m: &cranix_store::Missing, build_order: &[StorePath]) {
+    for line in m.summary(sd, build_order) {
+        progress::info(&line);
+    }
+}
+
 /// Gives the progress display the derivation graph of `drvs`.
 fn show_graph(store: &Store, drvs: &[StorePath]) {
     let mut inputs = BTreeMap::new();
@@ -937,6 +944,8 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
             }
             None => {
                 remote::configure_builders(&mut opts, &cli.settings.builders)?;
+                let m = ev.store.query_missing(&paths, &[], opts.substitute);
+                print_missing(&ev.store.dir, &m, &ev.store.build_order(&m.build));
                 (ev.store.realise(&paths, &opts)?, None)
             }
         },

@@ -295,6 +295,21 @@ pub fn set_graph(
     }
 }
 
+/// Prints an informational line on stderr in the chosen format.
+pub fn info(text: &str) {
+    match ACTIVE.get().and_then(Option::as_ref) {
+        None => eprintln!("{text}"),
+        Some(Active::Json(l)) => l.0.event(Event::Msg {
+            level: lvl::INFO,
+            text: text.to_string(),
+        }),
+        Some(Active::Tree(l)) => l.0.event(Event::Msg {
+            level: lvl::INFO,
+            text: text.to_string(),
+        }),
+    }
+}
+
 /// Ends a live display, so that what follows on the terminal stays.
 pub fn close() {
     if let Some(Some(Active::Tree(l))) = ACTIVE.get() {
