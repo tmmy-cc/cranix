@@ -151,6 +151,48 @@ When a step of `install` or `upgrade` fails, the steps before it are
 reverted at once. A step that fails to revert stays in the receipt, so
 `uninstall` can try it again.
 
+## Switching from Nix and back
+
+cranix uses Nix 2.24's store, SQLite database and profile layout as they
+are, so a switch in either direction converts nothing:
+
+* the database `/nix/var/nix/db/db.sqlite` keeps Nix's schema, the same
+  `schema` file (version 10) and the same `ValidPaths`, `Refs` and
+  `DerivationOutputs` tables. Like Nix without the `ca-derivations`
+  feature, cranix creates the `Realisations` tables and `ca-schema`
+  (version 4) only with the first realisation;
+* profiles and their generations are `NAME-N-link` symlinks in the same
+  places, and `nix-env --rollback`, `--switch-generation` and
+  `--delete-generations` of either tool see those of the other;
+* GC roots are Nix's: links in `/nix/var/nix/gcroots`, indirect roots in
+  `gcroots/auto`, and temporary roots in `/nix/var/nix/temproots`. Each
+  collector keeps what the other's roots keep.
+
+On NixOS, switch with `nixos-rebuild` ([nixos.md](nixos.md#switching-a-system-over)):
+
+```bash
+sudo nixos-rebuild switch --flake .#host
+```
+
+after enabling `services.cranix` (which sets `nix.package`). To go back,
+disable it and switch again, or roll back to the generation before:
+
+```bash
+sudo nixos-rebuild switch --rollback
+```
+
+On another Linux or on macOS with a multi-user Nix, use
+`cranix-installer upgrade` and `cranix-installer uninstall` as described
+above. The default profile's generation for cranix stays after uninstall
+and its paths stay until a garbage collection.
+
+The switch is tested both ways by the `nixos-upgrade` and `installer-vm`
+checks: on Nix 2.24 they create user and system generations, a direct and
+an indirect GC root, switch to cranix, check that generations, roots,
+schema and valid paths are unchanged, build, collect garbage (keeping every
+root and deleting an unrooted path), roll a profile back, verify the store
+with `--check-contents`, and do the same again after switching back to Nix.
+
 ## Testing without changing the machine
 
 `--root DIR` runs against a fake root: every path is below `DIR`, the

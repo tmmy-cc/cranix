@@ -156,8 +156,13 @@ the switch to cranix is also a way back.
   derivation for an unprivileged user through the daemon and copies a path
   from a `file://` cache, and `installer-vm`: `cranix-installer` installs
   from the release bundle on a NixOS VM without Nix, a user builds through
-  the daemon, and `uninstall` leaves no users, files or units behind. Both
-  need a builder with the `kvm` and `nixos-test` features.
+  the daemon, and `uninstall` leaves no users, files or units behind; it
+  also upgrades a Nix 2.24 multi-user install and uninstalls back to it
+  ([install.md](install.md#switching-from-nix-and-back));
+  `nixos-upgrade`: a NixOS machine on Nix 2.24 switches to cranix and back
+  with generations, roots and database intact; `nixos-soak`: the soak test
+  (`tests/soak.sh`) for three minutes against the system daemon. They need
+  a builder with the `kvm` and `nixos-test` features.
 
 ## Garbage collection
 

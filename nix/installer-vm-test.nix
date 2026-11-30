@@ -1,23 +1,63 @@
 # Installs cranix with cranix-installer from its release bundle on a NixOS
 # machine without Nix, builds through the daemon as an unprivileged user,
-# and uninstalls it again, checking that nothing is left.
+# and uninstalls it again, checking that nothing is left. A second machine
+# has a multi-user install of Nix 2.24, which `cranix-installer upgrade`
+# switches to cranix and `uninstall` back, keeping its profiles,
+# generations, GC roots and database.
 {
   pkgs,
   bundle,
+  referenceNix,
 }:
 
 let
   drv = pkgs.writeText "build.nix" ''
+    { tag ? "after-install" }:
     derivation {
-      name = "built-after-install";
+      name = "built-''${tag}";
       system = builtins.currentSystem;
       builder = "/bin/sh";
       args = [ "-c" "echo built > $out" ];
     }
   '';
+  nixClosure = pkgs.closureInfo { rootPaths = [ referenceNix ]; };
+
+  # What Nix's multi-user installer leaves on a Linux host: the store and
+  # its database loaded from the closure, the default profile, nix.conf,
+  # build users, the daemon's units linked from the profile and the shell
+  # hook sourcing the profile's nix-daemon.sh.
+  installNix = pkgs.writeShellScript "install-nix" ''
+    set -eux
+    ${referenceNix}/bin/nix-store --load-db < ${nixClosure}/registration
+    ${referenceNix}/bin/nix-env -p /nix/var/nix/profiles/default --set ${referenceNix}
+    mkdir -p /etc/nix /nix/var/nix/daemon-socket
+    printf 'build-users-group = nixbld\nexperimental-features = nix-command\n' > /etc/nix/nix.conf
+    for i in 1 2 3 4; do useradd -r -g nixbld -G nixbld -d /var/empty -s /run/current-system/sw/bin/nologin nixbld$i; done
+    for u in nix-daemon.socket nix-daemon.service; do
+      ln -s /nix/var/nix/profiles/default/lib/systemd/system/$u /run/systemd/system/$u
+    done
+    systemctl daemon-reload
+    systemctl start nix-daemon.socket
+    echo '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' > /etc/profile.d/nix-daemon.sh
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "cranix-installer";
+
+  nodes.nixhost = {
+    nix.enable = false;
+    boot.nixStoreMountOpts = [
+      "nodev"
+      "nosuid"
+    ];
+    users.users.alice.isNormalUser = true;
+    virtualisation.writableStore = true;
+    virtualisation.additionalPaths = [ referenceNix ];
+    environment.systemPackages = [
+      pkgs.shadow
+      pkgs.sqlite
+    ];
+  };
 
   nodes.machine = {
     # The machine has no Nix: /nix/store holds the system, and nothing
@@ -36,6 +76,8 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import shlex
+
+    start_all()
 
     bundle = machine.succeed("ls -d ${bundle}/cranix-*/ | head -1").strip()
     # On NixOS /etc/systemd/system is read-only: the units go to /run.
@@ -86,5 +128,88 @@ pkgs.testers.runNixOSTest {
         machine.fail("test -e /run/systemd/system/nix-daemon.socket")
         after = machine.succeed(state)
         assert before == after, f"{before}\n---\n{after}"
+
+    # Nix 2.24 to cranix and back on the machine with a Nix install.
+    h = nixhost
+    h.wait_for_unit("multi-user.target")
+    h.succeed("${installNix}")
+    env = ". /etc/profile.d/nix-daemon.sh"
+    db = "/nix/var/nix/db"
+
+    def alice(cmd):
+        return h.succeed(f"su - alice -c {shlex.quote(env + ' && ' + cmd)}")
+
+    def build(tag, link=None):
+        out = f"-o {link}" if link else "--no-out-link"
+        return alice(f"nix-build ${drv} --argstr tag {tag} {out}").strip().splitlines()[-1]
+
+    profile = "/nix/var/nix/profiles/per-user/alice/profile"
+
+    def nixstate():
+        return (
+            h.succeed(f"for l in {profile}-*-link /nix/var/nix/profiles/default-*-link; do echo $l $(readlink $l); done"),
+            h.succeed("find /nix/var/nix/gcroots -printf '%p %l\\n' | sort"),
+            h.succeed(f"cat {db}/schema; sqlite3 {db}/db.sqlite .schema"),
+            set(h.succeed(f"sqlite3 {db}/db.sqlite 'select path from ValidPaths'").split()),
+        )
+
+    def same(a, b, what):
+        assert a[:3] == b[:3], f"{what}: changed\n{a[:3]}\n---\n{b[:3]}"
+        assert not (a[3] - b[3]), f"{what}: valid paths lost"
+
+    with subtest("a Nix 2.24 multi-user install"):
+        alice("nix --version | grep -v cranix | grep -q 2.24")
+        h.succeed("mkdir -p /nix/var/nix/profiles/per-user/alice && chown alice /nix/var/nix/profiles/per-user/alice")
+        g1 = build("gen-1")
+        g2 = build("gen-2")
+        alice(f"nix-env -p {profile} --set {g1} && nix-env -p {profile} --set {g2}")
+        kept = build("direct-root")
+        h.succeed(f"ln -s {kept} /nix/var/nix/gcroots/kept")
+        indirect = build("indirect-root", "/home/alice/result")
+        on_nix = nixstate()
+
+    with subtest("cranix-installer upgrade"):
+        h.succeed(f"{bundle}install upgrade --yes --build-users 4 --systemd-unit-dir /run/systemd/system")
+        h.wait_for_unit("nix-daemon.socket")
+        alice("nix --version | grep -q cranix")
+        up = nixstate()
+        # The default profile has one generation more: cranix.
+        # Every generation is kept; the default profile has one more, cranix.
+        missing = set(on_nix[0].splitlines()) - set(up[0].splitlines())
+        assert not missing, f"upgrade lost generations: {missing}"
+        assert "default-2-link" in up[0], up[0]
+        same((up[0], *on_nix[1:]), up, "upgrade")
+        garbage = build("garbage-cranix")
+        fresh = build("fresh-cranix", "/home/alice/result-cranix")
+        exe = h.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe")
+        assert "cranix" in exe, exe
+        h.succeed(f"{env} && nix-collect-garbage")
+        h.fail(f"test -e {garbage}")
+        for p in (g1, g2, kept, indirect, fresh):
+            h.succeed(f"test -e {p}")
+        alice(f"nix-env -p {profile} --rollback")
+        assert h.succeed(f"readlink -f {profile}").strip() == g1
+        alice(f"nix-env -p {profile} --switch-generation 2")
+        h.succeed(f"{env} && cranix store verify --check-contents")
+        on_cranix = nixstate()
+
+    with subtest("uninstall goes back to Nix"):
+        h.succeed(f"{bundle}install uninstall --yes")
+        h.wait_for_unit("nix-daemon.socket")
+        alice("nix --version | grep -v cranix | grep -q 2.24")
+        back = nixstate()
+        assert not (on_cranix[3] - back[3]), "uninstall lost valid paths"
+        assert back[1] == on_cranix[1] and back[2] == on_cranix[2], "uninstall changed roots or schema"
+        assert h.succeed("readlink -f /nix/var/nix/profiles/default").strip() == "${referenceNix}"
+        h.succeed(f"{env} && nix-store -q --hash {fresh}")
+        garbage = build("garbage-nix")
+        alice("nix-build ${drv} --argstr tag fresh-nix -o /home/alice/result-nix")
+        exe = h.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe")
+        assert "cranix" not in exe, exe
+        h.succeed(f"{env} && nix-collect-garbage")
+        h.fail(f"test -e {garbage}")
+        for p in (g1, g2, kept, indirect, fresh):
+            h.succeed(f"test -e {p}")
+        h.succeed(f"{env} && nix-store --verify --check-contents")
   '';
 }
