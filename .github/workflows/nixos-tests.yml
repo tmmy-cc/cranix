@@ -30,5 +30,5 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           cache-key: nixos-tests
-      - name: nix build .#checks.x86_64-linux.${{ matrix.check }}
-        run: nix build -L --no-link ".#checks.x86_64-linux.${{ matrix.check }}"
+      - name: nix build .#legacyPackages.x86_64-linux.nixosTests.${{ matrix.check }}
+        run: nix build -L --no-link ".#legacyPackages.x86_64-linux.nixosTests.${{ matrix.check }}"

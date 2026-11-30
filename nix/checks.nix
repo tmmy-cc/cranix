@@ -9,8 +9,7 @@
 let
   inherit (pkgs) lib cranix;
 
-  # Nix's source at the revision tests/langtest.py pins: its language
-  # tests and its NixOS tests.
+  # Nix's language tests, at the revision tests/langtest.py pins.
   nixLangTests = pkgs.fetchFromGitHub {
     owner = "NixOS";
     repo = "nix";
@@ -190,8 +189,12 @@ in
 # nix.package; several are x86_64-only in nixpkgs. CI runs them in jobs
 # of their own, not through `nix flake check`.
 // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
-  import ./nixpkgs-tests.nix {
-    inherit pkgs;
-    nixSrc = nixLangTests;
-  }
+  removeAttrs (import ./nixpkgs-tests.nix { inherit pkgs; }) [
+    # Their test scripts import builtins.toFile paths or derivations,
+    # which `nix flake check --no-build` cannot evaluate.
+    "nixpkgs-nix-upgrade"
+    "nixpkgs-nixos-rebuild-specialisations"
+    "nixpkgs-nixos-rebuild-store-path"
+    "nixpkgs-nixos-rebuild-target-host"
+  ]
 )
