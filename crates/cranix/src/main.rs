@@ -1287,6 +1287,9 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     {
         return cmd_cache_path_info(cli, &u, &args[1..]);
     }
+    if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
+        return cmd_store_info(cli);
+    }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
     let mut out = std::io::stdout().lock();
@@ -1635,6 +1638,23 @@ fn cache_closure(
 }
 
 /// `store path-info --store URL`: reads narinfos from a binary cache.
+/// `store info` (`store ping`): checks that the store can be reached and
+/// prints its URL, as Nix does.
+fn cmd_store_info(cli: &Cli) -> Result<(), String> {
+    let url = if let Some(u) = store_url(cli) {
+        open_cache(&u, &cli.settings)?.info()?;
+        redact_url(&u)
+    } else if let Some(u) = &cli.remote {
+        remote::eval_store(u)?;
+        u.to_string()
+    } else {
+        open_local_store(cli)?;
+        "local".to_string()
+    };
+    println!("Store URL: {url}");
+    Ok(())
+}
+
 fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), String> {
     let a = parse_path_info_args(args)?;
     let cache = open_cache(url, &cli.settings)?;
