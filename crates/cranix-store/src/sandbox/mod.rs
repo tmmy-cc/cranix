@@ -259,15 +259,19 @@ pub(crate) fn plan(
     }
 
     if !sandboxed && cfg!(target_os = "linux") {
-        // Fixed-output derivations resolve names like the host does.
+        // Fixed-output derivations resolve names like the host does. Nix
+        // follows symlinks here: with systemd-resolved /etc/resolv.conf
+        // links to /run, which the chroot does not have.
         for f in ["/etc/resolv.conf", "/etc/services", "/etc/hosts"] {
-            paths.insert(
-                f.into(),
-                ChrootPath {
-                    source: f.into(),
-                    optional: true,
-                },
-            );
+            if let Ok(source) = std::fs::canonicalize(f) {
+                paths.insert(
+                    f.into(),
+                    ChrootPath {
+                        source: source.to_string_lossy().into_owned(),
+                        optional: true,
+                    },
+                );
+            }
         }
     }
 
