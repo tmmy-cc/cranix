@@ -10,7 +10,9 @@ The suite `release` is pkgs/top-level/release.nix. The suite `nixos` is
 the toplevel of every configuration in tests/parity/*.nix, the closures
 and installer ISOs of nixos/release.nix.
 
-The top-level job names come from Nix. They are evaluated in chunks, each
+The top-level job names come from Nix; a job that is a set of more than
+`--split` attributes (haskellPackages has ~20000) is replaced by its
+attributes, so that no evaluation holds all of it. They are evaluated in chunks, each
 by one `cranix eval --json` and one `nix-instantiate --eval --strict
 --json`; a chunk that fails as a whole (an uncatchable error, or running
 out of memory) is split until the failing job stands alone. Jobs whose
@@ -114,19 +116,45 @@ def flatten(prefix, v, out):
 def evaluate(tool, args, names, out, failed):
     """Evaluates the jobs `names` with `tool` into `out`; a job whose chunk
     cannot be evaluated even alone goes into `failed` with its message."""
-    body = "builtins.listToAttrs (map (n: { name = n; value = walk 3 jobs.${n}; }) %s)" % (
-        "[ " + " ".join(json.dumps(n) for n in names) + " ]"
+    # A job is an attribute path; the walk goes 3 levels below the top.
+    body = (
+        "builtins.listToAttrs (map (p: { name = builtins.concatStringsSep \".\" p; "
+        "value = walk (4 - builtins.length p) (builtins.foldl' (v: n: v.${n}) jobs p); }) %s)"
+        % ("[ " + " ".join("[ " + " ".join(json.dumps(n) for n in p) + " ]" for p in names) + " ]")
     )
     v, err = tool(expr(args, body))
     if v is not None:
         for n, x in v.items():
             flatten(n, x, out)
     elif len(names) == 1:
-        failed[names[0]] = err
+        failed[".".join(names[0])] = err
     else:
         half = len(names) // 2
         evaluate(tool, args, names[:half], out, failed)
         evaluate(tool, args, names[half:], out, failed)
+
+
+def split_large(args, names):
+    """The jobs as attribute paths, a large set of jobs replaced by its
+    attributes. Nix lists the large sets, a chunk of jobs at a time; a
+    chunk it cannot list is not split."""
+    check = (
+        "builtins.listToAttrs (map (n: { name = n; value = let t = builtins.tryEval jobs.${n}; in "
+        "if t.success && builtins.isAttrs t.value && (t.value.type or null) != \"derivation\" "
+        "&& builtins.length (builtins.attrNames t.value) > %d "
+        "then builtins.attrNames t.value else null; }) [ %s ])"
+    )
+    paths = []
+    for i in range(0, len(names), args.chunk):
+        chunk = names[i : i + args.chunk]
+        sizes, _ = nix(expr(args, check % (args.split, " ".join(json.dumps(n) for n in chunk))))
+        for n in chunk:
+            if sizes and sizes.get(n):
+                print(f"splitting {n} into {len(sizes[n])} jobs", flush=True)
+                paths += [[n, c] for c in sizes[n]]
+            else:
+                paths.append([n])
+    return paths
 
 
 def main():
@@ -136,6 +164,7 @@ def main():
     ap.add_argument("--system", default="x86_64-linux")
     ap.add_argument("--summary", help="append a Markdown summary to this file")
     ap.add_argument("--chunk", type=int, default=100, help="top-level jobs per evaluation")
+    ap.add_argument("--split", type=int, default=1000, help="split jobs with more attributes")
     ap.add_argument("-k", help="only the top-level jobs whose name contains this")
     ap.add_argument("--report", default="release-parity.json")
     args = ap.parse_args()
@@ -145,6 +174,7 @@ def main():
         sys.exit(f"nix cannot list the jobs: {err}")
     if args.k:
         names = [n for n in names if args.k in n]
+    names = split_large(args, names)
 
     results = {}
 
@@ -152,7 +182,7 @@ def main():
         out, failed = {}, {}
         for i in range(0, len(names), args.chunk):
             evaluate(tool, args, names[i : i + args.chunk], out, failed)
-            print(f"{label}: {min(i + args.chunk, len(names))}/{len(names)} top-level jobs", flush=True)
+            print(f"{label}: {min(i + args.chunk, len(names))}/{len(names)} jobs", flush=True)
         results[label] = (out, failed)
 
     threads = [threading.Thread(target=side, args=t) for t in (("nix", nix), ("cranix", cran))]
