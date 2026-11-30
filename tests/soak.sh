@@ -47,7 +47,8 @@ mkdir -p "$report" "$tmp/bin" "$tmp/roots" "$tmp/fail"
 report=$(cd "$report" && pwd -P)
 # Socket paths must be short.
 short=/tmp
-[ "${#TMPDIR}" -gt 0 ] && [ "${#TMPDIR}" -lt 40 ] && short=$TMPDIR
+t=${TMPDIR:-}
+[ -n "$t" ] && [ "${#t}" -lt 40 ] && short=$t
 sock_dir=$(mktemp -d "$short/soak.XXXXXX")
 daemon=
 monitor=
