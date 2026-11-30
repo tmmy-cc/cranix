@@ -206,10 +206,17 @@ fn build_on(
     conn.set_store_dir(sd.clone());
     // The remote build's output becomes this build's output.
     let sink_log = log.clone();
+    // The remote build's log is kept here too, as Nix does.
+    let log_file = std::sync::Mutex::new(std::fs::File::create(store.log_path(drv_path)).ok());
     conn.set_log(LogOptions {
         build_logs: true,
         prefix: String::new(),
-        sink: Some(std::sync::Arc::new(move |l: &str| sink_log.line(l))),
+        sink: Some(std::sync::Arc::new(move |l: &str| {
+            if let Some(f) = log_file.lock().unwrap().as_mut() {
+                let _ = writeln!(f, "{l}");
+            }
+            sink_log.line(l)
+        })),
         activities: None,
     });
     let copts = ClientOptions {
