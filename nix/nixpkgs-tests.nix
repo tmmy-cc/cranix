@@ -67,6 +67,9 @@ in
   nixpkgs-nix-serve = run (tests + "/nix-serve.nix");
   nixpkgs-nix-serve-ssh = run (tests + "/nix-serve-ssh.nix");
   nixpkgs-harmonia = run (tests + "/harmonia.nix");
+  # Documented gap: both fail on nix-build's output, which lacks Nix's
+  # "this path will be fetched" summary of what the build will substitute.
+  # They run nightly until cranix prints it.
   nixpkgs-binary-cache = run {
     imports = [ (tests + "/binary-cache.nix") ];
     _module.args.compression = "zstd";
