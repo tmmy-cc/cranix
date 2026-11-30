@@ -86,11 +86,25 @@ impl Env {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/nix/var/nix/daemon-socket/socket"));
         Env {
-            cranix_store: std::env::var("CRANIX_STORE").ok().filter(|s| !s.is_empty()),
+            cranix_store: std::env::var("CRANIX_STORE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .or_else(|| nix_remote_store(&std::env::var("NIX_REMOTE").ok()?)),
             // SAFETY: geteuid has no preconditions.
             is_root: unsafe { libc::geteuid() == 0 },
             daemon_socket: is_socket(&socket),
         }
+    }
+}
+
+/// The store `$NIX_REMOTE` names, as Nix reads it: `daemon` or a store
+/// URL as given, `local` for the system store, and nothing for `auto` or
+/// an empty value, which pick the store as without it.
+fn nix_remote_store(v: &str) -> Option<String> {
+    match v {
+        "" | "auto" => None,
+        "local" => Some("/nix".into()),
+        v => Some(v.into()),
     }
 }
 
@@ -127,8 +141,8 @@ fn unsupported(cmd: &str, hint: &str) -> String {
 }
 
 /// The store options a command runs with: an explicit `--store` wins, then
-/// `$CRANIX_STORE`, the system store for root, and the daemon for other
-/// users when one listens. Returns them and the arguments without them.
+/// `$CRANIX_STORE`, then `$NIX_REMOTE`, the system store for root, and the
+/// daemon for other users when one listens. Returns them and the arguments without them.
 fn store_args(args: &[String], env: &Env) -> (Vec<String>, Vec<String>) {
     let mut store = Vec::new();
     let mut rest = Vec::new();
@@ -841,6 +855,15 @@ fn channels_profile() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nix_remote_names_the_store() {
+        assert_eq!(nix_remote_store("daemon").as_deref(), Some("daemon"));
+        assert_eq!(nix_remote_store("unix:///s").as_deref(), Some("unix:///s"));
+        assert_eq!(nix_remote_store("local").as_deref(), Some("/nix"));
+        assert_eq!(nix_remote_store("auto"), None);
+        assert_eq!(nix_remote_store(""), None);
+    }
 
     fn env() -> Env {
         Env {
