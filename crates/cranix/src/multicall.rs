@@ -151,7 +151,13 @@ fn store_args(args: &[String], env: &Env) -> (Vec<String>, Vec<String>) {
         if a == "--store" {
             store.push(a.clone());
             if let Some(v) = it.next() {
-                store.push(v.clone());
+                // To Nix a path is a chroot store: its `/nix/store` paths
+                // live below it.
+                store.push(if v.starts_with('/') || v.starts_with('.') {
+                    format!("local?root={v}")
+                } else {
+                    v.clone()
+                });
             }
         } else {
             rest.push(a.clone());
@@ -467,6 +473,7 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                 root,
             }))
         }
+        "-qR" => c(&["store", "closure"], rest),
         "-q" | "--query" => match rest.first().map(String::as_str) {
             Some("-R" | "--requisites") => c(&["store", "closure"], rest[1..].to_vec()),
             o => Err(unsupported(
@@ -953,7 +960,7 @@ mod tests {
         );
         assert_eq!(
             plan("nix", &s(&["eval", "--store", "/t"]), &e),
-            cranix(&["--store", "/t", "eval"])
+            cranix(&["--store", "local?root=/t", "eval"])
         );
     }
 
@@ -1041,6 +1048,10 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-store", &["-q", "-R", "/p"]),
+            cranix(&["store", "closure", "/p"])
+        );
+        assert_eq!(
+            plan_of("nix-store", &["-qR", "/p"]),
             cranix(&["store", "closure", "/p"])
         );
         assert!(matches!(
