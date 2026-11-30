@@ -1,0 +1,34 @@
+name: NixOS tests (nightly)
+
+# Nightly: the slower NixOS tests of nixpkgs and Nix 2.24 with cranix as
+# nix.package (nix/nixpkgs-tests.nix); ci.yml runs the others on every PR.
+on:
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nixos-tests:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - nixpkgs-nix-daemon-unprivileged
+          - nixpkgs-nix-upgrade
+          - nixpkgs-nix-serve-ssh
+          - nixpkgs-binary-cache-xz
+          - nixpkgs-nixos-rebuild-specialisations
+          - nixpkgs-nixos-rebuild-target-host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: nixos-tests
+      - name: nix build .#checks.x86_64-linux.${{ matrix.check }}
+        run: nix build -L --no-link ".#checks.x86_64-linux.${{ matrix.check }}"
