@@ -151,6 +151,12 @@ def flatten(prefix, v, out):
         out[prefix] = v
 
 
+# Jobs too big for --max-rss that cannot be split (a single derivation such
+# as the `unstable` aggregate); evaluated at the end, one at a time and
+# without the limit.
+big = []
+
+
 def evaluate(tool, args, names, out, failed):
     """Evaluates the jobs `names` with `tool` into `out`; a job whose chunk
     cannot be evaluated even alone goes into `failed` with its message."""
@@ -171,6 +177,10 @@ def evaluate(tool, args, names, out, failed):
             evaluate(tool, args, [names[0] + [k] for k in kids], out, failed)
         else:
             failed[".".join(names[0])] = err
+            big.append(names[0])
+    elif len(names) == 1 and err.startswith(OOM):
+        failed[".".join(names[0])] = err
+        big.append(names[0])
     elif len(names) == 1:
         failed[".".join(names[0])] = err
     else:
@@ -250,6 +260,14 @@ def main():
         t.start()
     for t in threads:
         t.join()
+
+    max_rss = 0
+    for p in sorted(set(map(tuple, big))):
+        print(f"evaluating {'.'.join(p)} alone, without a memory limit", flush=True)
+        for label, tool in (("nix", nix), ("cranix", cran)):
+            out, failed = results[label]
+            failed.pop(".".join(p), None)
+            evaluate(tool, args, [list(p)], out, failed)
 
     (want, want_failed), (got, got_failed) = results["nix"], results["cranix"]
     differ = {
