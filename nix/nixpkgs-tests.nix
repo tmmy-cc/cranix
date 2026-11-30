@@ -84,6 +84,8 @@ in
 
   # Remote builders, from Nix 2.24: the legacy ssh:// and the ssh-ng://
   # protocols, and nix-copy-closure.
+  # Documented gap: fails in PR CI (issue #37, PR #60) and the cause is not
+  # yet found; it runs nightly until it passes.
   nix-remote-builds = run (nixSrc + "/tests/nixos/remote-builds.nix");
   nix-remote-builds-ssh-ng = run (nixSrc + "/tests/nixos/remote-builds-ssh-ng.nix");
   nix-copy-closure = run (nixSrc + "/tests/nixos/nix-copy-closure.nix");
