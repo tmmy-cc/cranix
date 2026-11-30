@@ -108,6 +108,24 @@ rustPlatform.buildRustPackage (finalAttrs: {
       for name in ${lib.concatStringsSep " " compatNames}; do
         ln -s cranix $out/bin/$name
       done
+      # The hooks a Nix install's /etc/bashrc, /etc/zshrc or
+      # /etc/profile.d source from the default profile: after
+      # `cranix-installer upgrade` that profile is cranix, and they must
+      # still put the profiles on PATH.
+      mkdir -p $out/etc/profile.d
+      cat > $out/etc/profile.d/nix-daemon.sh <<'EOF'
+      # cranix: put the Nix profiles on PATH (as Nix's nix-daemon.sh).
+      if [ -n "''${__ETC_PROFILE_NIX_SOURCED:-}" ]; then return; fi
+      export __ETC_PROFILE_NIX_SOURCED=1
+      export NIX_PROFILES="/nix/var/nix/profiles/default $HOME/.nix-profile"
+      export PATH="$HOME/.nix-profile/bin:/nix/var/nix/profiles/default/bin:$PATH"
+      if [ -z "''${NIX_SSL_CERT_FILE:-}" ]; then
+        for f in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+          if [ -e "$f" ]; then export NIX_SSL_CERT_FILE="$f"; break; fi
+        done
+      fi
+      EOF
+      cp $out/etc/profile.d/nix-daemon.sh $out/etc/profile.d/nix.sh
     ''
     + lib.optionalString stdenv.hostPlatform.isLinux ''
       mkdir -p $out/lib/systemd/system $out/lib/tmpfiles.d
