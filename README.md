@@ -4,6 +4,8 @@
 
 <h1 align="center">cranix</h1>
 
+<p align="center"><i>pronounced like German</i> Kranich <i>(crane)</i>: /ˈkʁaːnɪç/</p>
+
 <p align="center">
   <strong>The Nix package manager, rebuilt in Rust with the EU&nbsp;CRA in mind.</strong>
 </p>
