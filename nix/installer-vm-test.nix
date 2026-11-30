@@ -28,9 +28,15 @@ let
   # hook sourcing the profile's nix-daemon.sh.
   installNix = pkgs.writeShellScript "install-nix" ''
     set -eux
-    ${referenceNix}/bin/nix-store --load-db < ${nixClosure}/registration
+    # Everything in the store is registered, as on a real install: Nix's
+    # collector deletes unregistered paths, here the VM's own system,
+    # whose registration NixOS without Nix does not load at boot.
+    reginfo=$(sed -n 's/.*regInfo=\([^ ]*\).*/\1/p' /proc/cmdline)
+    cat ${nixClosure}/registration ''${reginfo:+"$reginfo"} | ${referenceNix}/bin/nix-store --load-db
     ${referenceNix}/bin/nix-env -p /nix/var/nix/profiles/default --set ${referenceNix}
-    mkdir -p /etc/nix /nix/var/nix/daemon-socket
+    mkdir -p /etc/nix /nix/var/nix/daemon-socket /nix/var/nix/gcroots
+    # And rooted, as NixOS roots it.
+    ln -s /run/current-system /nix/var/nix/gcroots/current-system
     printf 'build-users-group = nixbld\nexperimental-features = nix-command\nsubstituters =\n' > /etc/nix/nix.conf
     for i in 1 2 3 4; do useradd -r -g nixbld -G nixbld -d /var/empty -s /run/current-system/sw/bin/nologin nixbld$i; done
     for u in nix-daemon.socket nix-daemon.service; do
