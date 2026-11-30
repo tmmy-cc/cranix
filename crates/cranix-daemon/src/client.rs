@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::PathInfo;
+use cranix_store::{Missing, PathInfo};
 
 use crate::proto::{self, BuildResult, DerivedPath, Field, Op, minor};
 use crate::wire::{FramedWriter, ReadExt, WriteExt};
@@ -60,16 +60,6 @@ fn percent_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-
-/// What `query_missing` reports: `(will build, will substitute, unknown,
-/// download size, NAR size)`.
-pub type Missing = (
-    BTreeSet<StorePath>,
-    BTreeSet<StorePath>,
-    BTreeSet<StorePath>,
-    u64,
-    u64,
-);
 
 impl StoreUri {
     /// Recognises the URIs served by this module; `None` for anything else
@@ -478,20 +468,20 @@ impl Connection {
         Ok(m)
     }
 
-    /// `(will build, will substitute, unknown, download size, NAR size)`.
+    /// What realising `targets` would build, substitute and not obtain.
     pub fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<Missing> {
         let sd = self.sd.clone();
         let r = self.simple(Op::QueryMissing, |w, sd| {
             proto::write_derived_paths(w, sd, targets)
         })?;
         let e = ioe("reading reply");
-        Ok((
-            proto::read_paths(r, &sd).map_err(&e)?,
-            proto::read_paths(r, &sd).map_err(&e)?,
-            proto::read_paths(r, &sd).map_err(&e)?,
-            r.read_u64().map_err(&e)?,
-            r.read_u64().map_err(&e)?,
-        ))
+        Ok(Missing {
+            build: proto::read_paths(r, &sd).map_err(&e)?,
+            substitute: proto::read_paths(r, &sd).map_err(&e)?,
+            unknown: proto::read_paths(r, &sd).map_err(&e)?,
+            download_size: r.read_u64().map_err(&e)?,
+            nar_size: r.read_u64().map_err(&e)?,
+        })
     }
 
     pub fn add_temp_root(&mut self, p: &StorePath) -> Result<()> {

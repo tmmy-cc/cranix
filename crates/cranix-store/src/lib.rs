@@ -17,6 +17,7 @@ pub mod check;
 mod fsutil;
 pub mod gc_roots;
 pub mod http;
+mod missing;
 mod nar_import;
 pub mod narinfo_cache;
 pub mod nix_roots;
@@ -42,6 +43,7 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::canonicalise;
+pub use missing::Missing;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathInfo {
