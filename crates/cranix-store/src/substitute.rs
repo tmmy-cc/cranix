@@ -22,6 +22,10 @@ use crate::realisation::DrvOutput;
 use crate::settings::Settings;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil};
 
+/// The most lookups remembered in memory: more than one operation's
+/// prefetch needs, so that its lookups are still served from memory.
+const MAX_LOOKUPS: usize = 8192;
+
 /// The caches a store substitutes from, and how much it trusts them.
 #[derive(Debug, Default)]
 pub struct Substituters {
@@ -257,11 +261,14 @@ impl Store {
                 Err(e) => eprintln!("warning: {e}"),
             }
         }
-        self.subst
-            .lookups
-            .lock()
-            .unwrap()
-            .insert(p.clone(), found.clone());
+        let mut lookups = self.subst.lookups.lock().unwrap();
+        // A memo for one operation's closure, not a cache for the life of a
+        // daemon, which looks up new paths for ever (the narinfo cache on
+        // disk remembers across operations).
+        if lookups.len() >= MAX_LOOKUPS {
+            lookups.clear();
+        }
+        lookups.insert(p.clone(), found.clone());
         found
     }
 
