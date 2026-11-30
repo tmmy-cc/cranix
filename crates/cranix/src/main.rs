@@ -1296,6 +1296,26 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     let parse = |s: &String| parse_store_path(&store.dir, s);
     let mut out = std::io::stdout().lock();
     match args.first().map(String::as_str) {
+        Some("read-log") => {
+            // The log of the derivation, or of the path's deriver.
+            for a in &args[1..] {
+                let p = parse(a)?;
+                let drv = if p.name().ends_with(".drv") {
+                    p
+                } else {
+                    store
+                        .query_info(&p)?
+                        .and_then(|i| i.deriver)
+                        .ok_or_else(|| format!("path '{a}' has no deriver"))?
+                };
+                let log = store.log_path(&drv);
+                let text = std::fs::read(&log).map_err(|_| {
+                    format!("build log of '{}' is not available", store.dir.print(&drv))
+                })?;
+                out.write_all(&text).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         Some("add") => {
             let mut mode = FileIngestion::Recursive;
             let mut algo = HashAlgo::Sha256;

@@ -441,6 +441,7 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
             &["store", "gc"],
             rest.into_iter().filter(|a| a != "--print-dead").collect(),
         ),
+        "-l" | "--read-log" => c(&["store", "read-log"], rest),
         "--dump" => c(&["nar", "dump"], rest),
         "--restore" => c(&["nar", "restore"], rest),
         "--serve" => c(&["--serve"], rest),
