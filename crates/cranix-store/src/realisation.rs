@@ -176,7 +176,12 @@ impl Store {
         }
         let d = self.read_derivation(p)?;
         let h = d.hash_modulo(&self.dir, false, &mut |q| self.drv_hash(q))?;
-        self.drv_hashes.lock().unwrap().insert(p.clone(), h.clone());
+        let mut cache = self.drv_hashes.lock().unwrap();
+        // Bounded: a long-running daemon sees new derivations forever.
+        if cache.len() >= DRV_HASH_CACHE {
+            cache.clear();
+        }
+        cache.insert(p.clone(), h.clone());
         Ok(h)
     }
 
@@ -224,6 +229,10 @@ impl Store {
         Ok(seen)
     }
 }
+
+/// The most `.drv` hashes a store keeps cached; enough for the closure of
+/// a large build.
+const DRV_HASH_CACHE: usize = 8192;
 
 #[cfg(test)]
 mod tests {
