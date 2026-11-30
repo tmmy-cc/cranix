@@ -760,8 +760,8 @@ pub fn run_native(n: Native) -> Result<(), String> {
                         capture(&[store.clone(), s(&["build", "--no-link"]), vec![spec]].concat())?;
                     out.extend(built.lines().map(str::to_string));
                 } else {
-                    capture(&[store.clone(), s(&["store", "path-info"]), vec![p.clone()]].concat())
-                        .map_err(|_| format!("path '{p}' is not valid"))?;
+                    capture(&[store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat())
+                        .map_err(|e| format!("path '{p}' is not valid: {e}"))?;
                     out.push(p.clone());
                 }
             }

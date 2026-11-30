@@ -1296,6 +1296,14 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     let parse = |s: &String| parse_store_path(&store.dir, s);
     let mut out = std::io::stdout().lock();
     match args.first().map(String::as_str) {
+        Some("ensure") => {
+            // Substitutes the paths that are not valid yet, as
+            // `nix-store --realise` does for paths that are no derivations.
+            for a in &args[1..] {
+                store.ensure_path(&parse(a)?)?;
+            }
+            return Ok(());
+        }
         Some("read-log") => {
             // The log of the derivation, or of the path's deriver.
             for a in &args[1..] {
