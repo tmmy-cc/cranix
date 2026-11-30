@@ -29,22 +29,50 @@ const SCHEMA_VERSION: &str = "10";
 /// The `db/ca-schema` version of Nix 2.24.
 const CA_SCHEMA_VERSION: &str = "4";
 
-/// Nix 2.24's `schema.sql`, as a fresh `nix-store --init` writes it.
+/// Nix 2.24's `schema.sql` verbatim, so `sqlite_master` holds the same
+/// text a fresh `nix-store --init` leaves.
 const SCHEMA: &str = "
 create table if not exists ValidPaths (
-    id integer primary key autoincrement not null, path text unique not null, hash text not null,
-    registrationTime integer not null, deriver text, narSize integer, ultimate integer, sigs text, ca text);
+    id               integer primary key autoincrement not null,
+    path             text unique not null,
+    hash             text not null, -- base16 representation
+    registrationTime integer not null,
+    deriver          text,
+    narSize          integer,
+    ultimate         integer, -- null implies \"false\"
+    sigs             text, -- space-separated
+    ca               text -- if not null, an assertion that the path is content-addressed; see ValidPathInfo
+);
+
 create table if not exists Refs (
-    referrer integer not null, reference integer not null, primary key (referrer, reference),
+    referrer  integer not null,
+    reference integer not null,
+    primary key (referrer, reference),
     foreign key (referrer) references ValidPaths(id) on delete cascade,
-    foreign key (reference) references ValidPaths(id) on delete restrict);
+    foreign key (reference) references ValidPaths(id) on delete restrict
+);
+
 create index if not exists IndexReferrer on Refs(referrer);
 create index if not exists IndexReference on Refs(reference);
+
+-- Paths can refer to themselves, causing a tuple (N, N) in the Refs
+-- table.  This causes a deletion of the corresponding row in
+-- ValidPaths to cause a foreign key constraint violation (due to `on
+-- delete restrict' on the `reference' column).  Therefore, explicitly
+-- get rid of self-references.
 create trigger if not exists DeleteSelfRefs before delete on ValidPaths
-  begin delete from Refs where referrer = old.id and reference = old.id; end;
+  begin
+    delete from Refs where referrer = old.id and reference = old.id;
+  end;
+
 create table if not exists DerivationOutputs (
-    drv integer not null, id text not null, path text not null, primary key (drv, id),
-    foreign key (drv) references ValidPaths(id) on delete cascade);
+    drv  integer not null,
+    id   text not null, -- symbolic output id, usually \"out\"
+    path text not null,
+    primary key (drv, id),
+    foreign key (drv) references ValidPaths(id) on delete cascade
+);
+
 create index if not exists IndexDerivationOutputs on DerivationOutputs(path);
 ";
 
@@ -147,10 +175,10 @@ fn init(db_dir: &Path) -> Result<()> {
     conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
         .map_err(db_err("configuring the Nix database"))?;
     persist_wal(&conn);
-    conn.execute_batch(&format!("begin immediate; {SCHEMA} {CA_SCHEMA} commit;"))
+    // As Nix without `ca-derivations`: the CA tables and `ca-schema`
+    // come with the first realisation.
+    conn.execute_batch(&format!("begin immediate; {SCHEMA} commit;"))
         .map_err(db_err(format!("creating '{}'", db_file.display())))?;
-    fs::write(db_dir.join("ca-schema"), CA_SCHEMA_VERSION)
-        .map_err(|e| format!("writing ca-schema: {e}"))?;
     crate::fsutil::write_atomic(&schema, SCHEMA_VERSION.as_bytes())
 }
 

@@ -141,4 +141,16 @@ valid_in_nix $(cat "$tmp/c.paths")
 # shellcheck disable=SC2046
 valid_in_cranix $(cat "$tmp/n.paths")
 nix-store --store "$url" --verify --check-contents
+
+# A database cranix creates is the one `nix-store --init` of Nix 2.24
+# creates: the same schema text, the same files, and no CA tables until a
+# realisation. (Later Nix adds a SchemaMigrations table.)
+case $(nix --version) in *" 2.24."*) ;; *) echo "nix database: ok (schema not compared: not Nix 2.24)"; exit 0 ;; esac
+echo f > "$tmp/f"
+"$cranix" --store "local?root=$tmp/cr" store add "$tmp/f" > /dev/null
+nix-store --store "local?root=$tmp/nr" --init
+for r in cr nr; do sqlite3 "$tmp/$r/nix/var/nix/db/db.sqlite" .schema > "$tmp/$r.schema"; done
+diff "$tmp/nr.schema" "$tmp/cr.schema"
+[ "$(cat "$tmp/cr/nix/var/nix/db/schema")" = 10 ]
+[ ! -e "$tmp/cr/nix/var/nix/db/ca-schema" ]
 echo "nix database: ok"
