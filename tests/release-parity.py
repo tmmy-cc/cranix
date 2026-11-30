@@ -157,9 +157,10 @@ def flatten(prefix, v, out):
 big = []
 
 
-def evaluate(tool, args, names, out, failed):
+def evaluate(tool, args, names, out, failed, splits):
     """Evaluates the jobs `names` with `tool` into `out`; a job whose chunk
-    cannot be evaluated even alone goes into `failed` with its message."""
+    cannot be evaluated even alone goes into `failed` with its message, and
+    one too big alone into `splits` with the attributes evaluated instead."""
     # A job is an attribute path; the walk goes 3 levels below the top.
     body = (
         "builtins.listToAttrs (map (p: { name = builtins.concatStringsSep \".\" p; "
@@ -174,7 +175,8 @@ def evaluate(tool, args, names, out, failed):
         # Too big alone: evaluate its attributes instead, if it has any.
         kids, _ = nix(expr(args, attrs_of(names[0])))
         if kids:
-            evaluate(tool, args, [names[0] + [k] for k in kids], out, failed)
+            splits[".".join(names[0])] = [names[0] + [k] for k in kids]
+            evaluate(tool, args, splits[".".join(names[0])], out, failed, splits)
         else:
             failed[".".join(names[0])] = err
             big.append(names[0])
@@ -185,8 +187,8 @@ def evaluate(tool, args, names, out, failed):
         failed[".".join(names[0])] = err
     else:
         half = len(names) // 2
-        evaluate(tool, args, names[:half], out, failed)
-        evaluate(tool, args, names[half:], out, failed)
+        evaluate(tool, args, names[:half], out, failed, splits)
+        evaluate(tool, args, names[half:], out, failed, splits)
 
 
 def attrs_of(path):
@@ -249,11 +251,11 @@ def main():
     results = {}
 
     def side(label, tool):
-        out, failed = {}, {}
+        out, failed, splits = {}, {}, {}
         for i in range(0, len(names), args.chunk):
-            evaluate(tool, args, names[i : i + args.chunk], out, failed)
+            evaluate(tool, args, names[i : i + args.chunk], out, failed, splits)
             print(f"{label}: {min(i + args.chunk, len(names))}/{len(names)} jobs", flush=True)
-        results[label] = (out, failed)
+        results[label] = (out, failed, splits)
 
     threads = [threading.Thread(target=side, args=t) for t in (("nix", nix), ("cranix", cran))]
     for t in threads:
@@ -265,11 +267,26 @@ def main():
     for p in sorted(set(map(tuple, big))):
         print(f"evaluating {'.'.join(p)} alone, without a memory limit", flush=True)
         for label, tool in (("nix", nix), ("cranix", cran)):
-            out, failed = results[label]
+            out, failed, splits = results[label]
             failed.pop(".".join(p), None)
-            evaluate(tool, args, [list(p)], out, failed)
+            evaluate(tool, args, [list(p)], out, failed, splits)
 
-    (want, want_failed), (got, got_failed) = results["nix"], results["cranix"]
+    # A job one tool split for memory and the other failed on as a whole
+    # (an abort in one attribute fails the whole set) is evaluated by the
+    # other in the same parts, so that both compare the same jobs.
+    tools = {"nix": nix, "cranix": cran}
+    changed = True
+    while changed:
+        changed = False
+        for a, b in (("nix", "cranix"), ("cranix", "nix")):
+            _, _, a_splits = results[a]
+            b_out, b_failed, b_splits = results[b]
+            for job in sorted(set(a_splits) & set(b_failed)):
+                del b_failed[job]
+                evaluate(tools[b], args, a_splits[job], b_out, b_failed, b_splits)
+                changed = True
+
+    (want, want_failed, _), (got, got_failed, _) = results["nix"], results["cranix"]
     differ = {
         job: {"nix": want.get(job), "cranix": got.get(job)}
         for job in sorted(set(want) | set(got))
