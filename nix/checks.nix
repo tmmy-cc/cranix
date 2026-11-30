@@ -158,7 +158,20 @@ in
 // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   installer-vm = import ./installer-vm-test.nix {
     inherit pkgs;
+    inherit referenceNix;
     bundle = self.packages.${pkgs.stdenv.hostPlatform.system}.installer-bundle;
+  };
+
+  # The soak test, for a few minutes.
+  nixos-soak = import ./soak-vm-test.nix {
+    inherit pkgs;
+    nixosModule = self.nixosModules.default;
+  };
+
+  # Nix 2.24 to cranix and back with `nixos-rebuild switch`.
+  nixos-upgrade = import ./upgrade-vm-test.nix {
+    inherit pkgs referenceNix;
+    nixosModule = self.nixosModules.default;
   };
 
   nixos-vm = import ./vm-test.nix {
