@@ -1073,9 +1073,23 @@ impl Store {
         if let Some(json) = drv.env.get("__json") {
             let json = rewrite_strings(json, rewrites);
             env.remove("__json");
-            fs::write(top.join(".attrs.json"), json)
+            let mut v: serde_json::Value =
+                serde_json::from_str(&json).map_err(|e| format!("parsing __json: {e}"))?;
+            // As Nix does, `outputs` maps each output to its path.
+            if let Some(o) = v.as_object_mut() {
+                let outs: serde_json::Map<String, serde_json::Value> = drv
+                    .outputs
+                    .keys()
+                    .filter_map(|n| Some((n.clone(), env.get(n)?.clone().into())))
+                    .collect();
+                o.insert("outputs".into(), outs.into());
+            }
+            fs::write(top.join(".attrs.json"), v.to_string())
                 .map_err(|e| format!("writing .attrs.json: {e}"))?;
+            fs::write(top.join(".attrs.sh"), attrs_sh(&v))
+                .map_err(|e| format!("writing .attrs.sh: {e}"))?;
             env.insert("NIX_ATTRS_JSON_FILE".into(), format!("{tmp}/.attrs.json"));
+            env.insert("NIX_ATTRS_SH_FILE".into(), format!("{tmp}/.attrs.sh"));
         }
         if drv.is_fixed_output() || drv.is_impure() {
             for v in drv
@@ -1534,6 +1548,56 @@ pub fn platform_compatible(want: &str, have: &str) -> bool {
         || (have == "x86_64-linux" && want == "i686-linux")
 }
 
+/// Nix's `.attrs.sh`: the structured attributes that bash can hold, as
+/// `declare` statements. Strings, numbers, Booleans and null become
+/// variables, lists of them indexed arrays and objects of them associative
+/// arrays; anything else is left out.
+fn attrs_sh(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    fn quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+    fn simple(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => Some(quote(s)),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(true) => Some("1".into()),
+            Value::Bool(false) | Value::Null => Some("''".into()),
+            _ => None,
+        }
+    }
+    let valid = |k: &str| {
+        !k.is_empty()
+            && !k.starts_with(|c: char| c.is_ascii_digit())
+            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut out = String::new();
+    let Some(o) = v.as_object() else { return out };
+    for (k, v) in o {
+        if !valid(k) {
+            continue;
+        }
+        let line = match v {
+            Value::Array(a) => a
+                .iter()
+                .map(simple)
+                .collect::<Option<Vec<_>>>()
+                .map(|xs| format!("declare -a {k}=({})", xs.join(" "))),
+            Value::Object(m) => m
+                .iter()
+                .map(|(mk, mv)| Some(format!("[{}]={}", quote(mk), simple(mv)?)))
+                .collect::<Option<Vec<_>>>()
+                .map(|xs| format!("declare -A {k}=({})", xs.join(" "))),
+            _ => simple(v).map(|x| format!("declare {k}={x}")),
+        };
+        if let Some(l) = line {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn tail_lines(p: &Path, n: usize) -> String {
     let text = fs::read_to_string(p).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
@@ -1551,4 +1615,32 @@ pub fn default_root() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".local/share/cranix")
+}
+
+#[cfg(test)]
+mod attrs_sh_tests {
+    #[test]
+    fn declares_what_bash_can_hold() {
+        let v = serde_json::json!({
+            "stdenv": "/nix/store/x-stdenv",
+            "n": 3,
+            "yes": true,
+            "no": false,
+            "q": "it's",
+            "list": ["a", 1],
+            "outputs": { "out": "/nix/store/y-out" },
+            "nested": [["no"]],
+            "bad-name": "x",
+        });
+        assert_eq!(
+            super::attrs_sh(&v),
+            "declare list=('a' 1)\n".replace("declare list", "declare -a list")
+                + "declare n=3\n"
+                + "declare no=''\n"
+                + "declare -A outputs=(['out']='/nix/store/y-out')\n"
+                + "declare q='it'\\''s'\n"
+                + "declare stdenv='/nix/store/x-stdenv'\n"
+                + "declare yes=1\n"
+        );
+    }
 }
