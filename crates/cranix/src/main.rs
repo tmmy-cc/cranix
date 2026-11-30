@@ -1366,6 +1366,10 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
                         .unwrap_or("source".into())
                 });
                 let sp = store.add_path(path, &name, mode, None)?;
+                // With a daemon store the path belongs in the daemon's.
+                if let Some(u) = &cli.remote {
+                    remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;
+                }
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
             }
         }

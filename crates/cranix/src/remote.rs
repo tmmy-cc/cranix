@@ -78,26 +78,8 @@ impl Session {
         };
         c.set_options(&copts)?;
 
-        let closure: BTreeSet<StorePath> = eval
-            .closure(drvs.iter().cloned())?
-            .into_iter()
-            .filter(|p| eval.is_valid(p))
-            .collect();
-        let present = c.query_valid_paths(&closure)?;
-        let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
-        if !missing.is_empty() {
-            let mut infos = Vec::new();
-            for p in eval.topo_sort(&missing)? {
-                infos.push(
-                    eval.query_info(&p)?
-                        .ok_or_else(|| format!("path '{}' is not valid", eval.dir.print(&p)))?,
-                );
-            }
-            let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
-                cranix_core::nar::dump(&eval.real_path(&info.path), w)
-            };
-            c.add_paths(&infos, &nar_of)?;
-        }
+        self.copy_closure(eval, drvs)?;
+        let c = &mut self.conn;
 
         let targets: Vec<DerivedPath> = drvs
             .iter()
@@ -140,6 +122,39 @@ impl Session {
             return Err(errors.join("\n"));
         }
         Ok(out)
+    }
+
+    /// Copies the closures of `paths` from `eval` to the daemon, as far
+    /// as the daemon lacks them.
+    pub fn copy_closure(&mut self, eval: &Store, paths: &[StorePath]) -> Result<(), String> {
+        let c = &mut self.conn;
+        let closure: BTreeSet<StorePath> = eval
+            .closure(paths.iter().cloned())?
+            .into_iter()
+            .filter(|p| eval.is_valid(p))
+            .collect();
+        // Rooted on the daemon first, as Nix's clients do: a collection
+        // running there must not delete a path between the query below
+        // and its use.
+        for p in &closure {
+            c.add_temp_root(p)?;
+        }
+        let present = c.query_valid_paths(&closure)?;
+        let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
+        if !missing.is_empty() {
+            let mut infos = Vec::new();
+            for p in eval.topo_sort(&missing)? {
+                infos.push(
+                    eval.query_info(&p)?
+                        .ok_or_else(|| format!("path '{}' is not valid", eval.dir.print(&p)))?,
+                );
+            }
+            let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
+                cranix_core::nar::dump(&eval.real_path(&info.path), w)
+            };
+            c.add_paths(&infos, &nar_of)?;
+        }
+        Ok(())
     }
 
     pub fn query_valid_paths(
