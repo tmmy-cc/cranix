@@ -87,6 +87,7 @@ fn env() -> Env {
         trace_verbose: false,
         experimental_features: Default::default(),
         resolve_search: None,
+        deprecations: Default::default(),
     };
     let ev = Eval::new(store, opts);
     let names = ev.eval_string("builtins.attrNames builtins", "/").unwrap();
