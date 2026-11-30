@@ -217,7 +217,12 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             Ok(cranix([vec!["instantiate".to_string()], args].concat()))
         }
         "nix-build" => {
+            // nix-build shows the build output unless -Q is given.
+            let quiet = args.iter().any(|a| a == "-Q" || a == "--no-build-output");
             let mut v = vec!["build".to_string()];
+            if !quiet {
+                v.push("-L".into());
+            }
             for a in args {
                 v.push(match a.as_str() {
                     "--no-out-link" => "--no-link".into(),
@@ -921,6 +926,10 @@ mod tests {
         };
         assert_eq!(
             plan("nix-build", &s(&["x.nix"]), &e),
+            cranix(&["--store", "/nix", "build", "-L", "x.nix"])
+        );
+        assert_eq!(
+            plan("nix-build", &s(&["-Q", "x.nix"]), &e),
             cranix(&["--store", "/nix", "build", "x.nix"])
         );
         let e = Env {
@@ -1017,6 +1026,7 @@ mod tests {
             ),
             cranix(&[
                 "build",
+                "-L",
                 "--expr",
                 "import <nixpkgs/nixos>",
                 "-A",
