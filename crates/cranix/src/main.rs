@@ -261,6 +261,8 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.settings.set(&n, &v)?;
             }
             "--relaxed-sandbox" => cli.settings.set("sandbox", "relaxed")?,
+            // Nix's verbosity flags; cranix has one log level.
+            "--quiet" | "--verbose" => {}
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);

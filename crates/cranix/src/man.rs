@@ -224,6 +224,8 @@ const OPT_HELP: &[(&str, &str)] = &[
     ),
     ("--option", "set a setting; see cranix-conf(5)"),
     ("--relaxed-sandbox", "set sandbox to relaxed"),
+    ("--quiet", "accepted for Nix; cranix has one log level"),
+    ("--verbose", "accepted for Nix; cranix has one log level"),
     ("-h", "print the usage"),
     ("--impure", "evaluate flakes impurely"),
     ("--no-write-lock-file", "do not write the lock file"),

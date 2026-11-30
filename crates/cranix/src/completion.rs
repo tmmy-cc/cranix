@@ -125,6 +125,8 @@ pub const GLOBAL_OPTS: &[Opt] = &[
     o!(&["--log-format"], &[OneOf(LOG_FORMATS)]),
     o!(&["--option"], &[Setting, SettingValue]),
     o!(&["--relaxed-sandbox"], &[]),
+    o!(&["--quiet"], &[]),
+    o!(&["--verbose"], &[]),
     o!(&["-h", "--help"], &[]),
     o!(&["--version"], &[]),
 ];
