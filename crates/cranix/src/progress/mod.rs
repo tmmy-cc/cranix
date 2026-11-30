@@ -189,6 +189,11 @@ impl<S: Sink> BuildLogger for EventLogger<S> {
         );
     }
     fn line(&self, id: u64, line: &str) {
+        // The builder's structured messages (stdenv's setPhase) are logged,
+        // but Nix does not show them as output.
+        if line.starts_with("@nix ") {
+            return;
+        }
         self.result(id, res::BUILD_LOG_LINE, &[line.into()]);
     }
     fn stop(&self, id: u64) {
