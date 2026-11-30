@@ -196,5 +196,6 @@ in
     "nixpkgs-nixos-rebuild-specialisations"
     "nixpkgs-nixos-rebuild-store-path"
     "nixpkgs-nixos-rebuild-target-host"
+    "nix-copy-closure"
   ]
 )
