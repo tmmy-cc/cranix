@@ -1,5 +1,5 @@
 # The flake's checks: the package, the unit tests, the offline differential
-# tests against Nix, the modules and, on Linux, the NixOS VM test.
+# tests against Nix, the modules and, on Linux, the NixOS VM tests.
 {
   pkgs,
   self,
@@ -9,7 +9,8 @@
 let
   inherit (pkgs) lib cranix;
 
-  # Nix's language tests, at the revision tests/langtest.py pins.
+  # Nix's source at the revision tests/langtest.py pins: its language
+  # tests and its NixOS tests.
   nixLangTests = pkgs.fetchFromGitHub {
     owner = "NixOS";
     repo = "nix";
@@ -185,3 +186,12 @@ in
       ];
     }).config.environment.etc."nix/nix.conf".source;
 }
+# The NixOS tests of nixpkgs and Nix that exercise Nix, with cranix as
+# nix.package; several are x86_64-only in nixpkgs. CI runs them in jobs
+# of their own, not through `nix flake check`.
+// lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
+  import ./nixpkgs-tests.nix {
+    inherit pkgs;
+    nixSrc = nixLangTests;
+  }
+)

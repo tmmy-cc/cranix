@@ -1129,7 +1129,18 @@ cached cargo builds and Nix stores: `cargo test`, the language tests with
 both evaluators (`CRANIX_EVAL=vm`), the differential tests, the cache
 scripts with their fake services, `nix build .#default` and
 `nix flake check`, whose NixOS VM test runs on the x86_64 runner with KVM
-(the aarch64 runner has none and builds the other checks). Unformatted code,
+(the aarch64 runner has none and builds the other checks). Its
+`nixos-tests` jobs run, on the same runner, the NixOS tests of nixpkgs and
+Nix 2.24 that exercise Nix itself with cranix as `nix.package`
+(`nix/nixpkgs-tests.nix`, the `nixpkgs-*` and `nix-*` checks): the daemon
+behind a firewall, the store database, `nix-copy-closure`, nix-serve,
+harmonia, a `file://` binary cache, remote builders over `ssh://` and
+`ssh-ng://` and `nixos-rebuild switch` to a store path.
+`.github/workflows/nixos-tests.yml` runs the slower ones nightly: the
+unprivileged daemon, `nix upgrade-nix` from Nix to cranix, nix-serve over
+ssh, an xz cache, `nixos-rebuild` with specialisations and deploying to a
+target host. nixpkgs has no GC or remote-builder tests of its own; GC is
+covered by the nix-upgrade test and `checks.<system>.nixos-vm`. Unformatted code,
 compiler warnings and `clippy` findings fail the workflow; `clippy.toml`
 holds the few lints configured for this code base. `.github/dev CMD`
 runs a command in the dev shell as the workflow does.
