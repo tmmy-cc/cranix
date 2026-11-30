@@ -91,6 +91,8 @@ jobs:
             .github/dev tests/$t.sh
             echo "::endgroup::"
           done
+      - name: soak test (two minutes)
+        run: .github/dev tests/soak.sh 120
       - name: manual tests
         run: |
           echo "tests/remote-builder.sh ran only its fallback: a real remote builder (CRANIX_TEST_BUILDER) is private"
@@ -128,10 +130,10 @@ jobs:
       - name: nix flake check (without the VM test)
         if: matrix.system == 'aarch64-linux'
         run: |
-          echo "skipping checks.aarch64-linux.nixos-vm: the runner has no KVM"
+          echo "skipping the NixOS VM tests of checks.aarch64-linux: the runner has no KVM"
           nix flake check --no-build
           nix eval --json .#checks.aarch64-linux --apply builtins.attrNames \
-            | jq -r '.[] | select(. != "nixos-vm") | ".#checks.aarch64-linux." + .' \
+            | jq -r '.[] | select(. != "nixos-vm" and . != "nixos-upgrade" and . != "nixos-soak") | ".#checks.aarch64-linux." + .' \
             | xargs nix build -L --no-link
 
   # The NixOS tests of nixpkgs and Nix 2.24 that exercise Nix, with cranix

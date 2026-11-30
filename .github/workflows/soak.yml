@@ -1,0 +1,72 @@
+# The soak test (#37 item 5) for longer every night: tests/soak.sh on a
+# scratch store on Linux and macOS, and its NixOS VM variant against the
+# system daemon. The samples and summaries are kept as artifacts.
+name: soak
+
+on:
+  schedule:
+    - cron: "43 1 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to run
+        default: "10800"
+
+permissions:
+  contents: read
+
+env:
+  SECONDS_TO_RUN: ${{ inputs.seconds || '10800' }}
+
+jobs:
+  script:
+    name: tests/soak.sh (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: test
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: soak
+        run: SOAK_REPORT=$PWD/soak-report SOAK_INTERVAL=30 .github/dev tests/soak.sh "$SECONDS_TO_RUN"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak-${{ matrix.runner }}
+          path: soak-report
+
+  vm:
+    name: NixOS VM soak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: nix
+      - name: soak in a VM
+        run: |
+          nix build -L --impure -o soak-vm --expr "
+            let
+              f = builtins.getFlake (toString ./.);
+              pkgs = import f.inputs.nixpkgs {
+                system = \"x86_64-linux\";
+                overlays = [ f.overlays.default ];
+              };
+            in
+            import ./nix/soak-vm-test.nix {
+              inherit pkgs;
+              nixosModule = f.nixosModules.default;
+              seconds = $SECONDS_TO_RUN;
+            }"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak-vm
+          path: soak-vm/soak
