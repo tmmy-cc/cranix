@@ -23,6 +23,7 @@
 #   SOAK_INTERVAL     seconds between samples, default 5
 #   SOAK_REPORT       directory for samples.csv, summary.txt and logs
 #   CRANIX            the cranix binary (default: build target/release)
+#   SOAK_SH           the shell builders run, default /bin/sh
 #
 # By default it runs its own daemon on a scratch store. SOAK_SYSTEM=1 uses
 # the machine's daemon and /nix instead (the NixOS VM variant): then the
@@ -45,7 +46,9 @@ report=${SOAK_REPORT:-$tmp/report}
 mkdir -p "$report" "$tmp/bin" "$tmp/roots" "$tmp/fail"
 report=$(cd "$report" && pwd -P)
 # Socket paths must be short.
-sock_dir=$(mktemp -d /tmp/soak.XXXXXX)
+short=/tmp
+[ "${#TMPDIR}" -gt 0 ] && [ "${#TMPDIR}" -lt 40 ] && short=$TMPDIR
+sock_dir=$(mktemp -d "$short/soak.XXXXXX")
 daemon=
 monitor=
 watchdog=
@@ -116,7 +119,7 @@ let
   sh = name: script: derivation {
     inherit name;
     system = builtins.currentSystem;
-    builder = "/bin/sh";
+    builder = "@sh@";
     args = [ "-c" script ];
   };
   dep = i: sh "soak-${tag}-dep-${toString i}" "echo ${tag} ${toString i} > $out";
@@ -129,17 +132,24 @@ cat > "$tmp/sub.nix" <<'NIX'
 derivation {
   name = "soak-substituted-${i}";
   system = builtins.currentSystem;
-  builder = "/bin/sh";
+  builder = "@sh@";
   args = [ "-c" "echo substituted ${i} > $out" ];
 }
 NIX
+# SOAK_SH: the builders' shell where there is no /bin/sh (a build sandbox).
+sed -i.bak "s|@sh@|${SOAK_SH:-/bin/sh}|" "$tmp/build.nix" "$tmp/sub.nix"
 
 # The cache: outputs built once, copied to file://$cache, then collected,
 # so that building them again substitutes.
 subs=8
 i=0
 while [ $i -lt $subs ]; do
-  out=$(nix-build "$tmp/sub.nix" --argstr i "$i" --no-out-link 2> /dev/null | tail -1)
+  out=$(nix-build "$tmp/sub.nix" --argstr i "$i" --no-out-link 2> "$tmp/prep.err" | tail -1)
+  [ -n "$out" ] || {
+    echo "soak: building the cache failed:" >&2
+    cat "$tmp/prep.err" >&2
+    exit 1
+  }
   direct --option require-sigs false copy --to "file://$cache" "$out" > /dev/null
   i=$((i + 1))
 done
