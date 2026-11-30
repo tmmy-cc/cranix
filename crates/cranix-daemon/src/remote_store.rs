@@ -35,6 +35,12 @@ pub trait RemoteStore: Send {
     fn query_missing(&mut self, _targets: &[DerivedPath]) -> Result<Missing> {
         Ok(Missing::default())
     }
+    /// Keeps `p` alive on the remote side for the rest of the session,
+    /// where the protocol allows.
+    fn add_temp_root(&mut self, p: &StorePath) -> Result<()> {
+        let _ = p;
+        Ok(())
+    }
 }
 
 pub fn open(uri: &StoreUri) -> Result<Box<dyn RemoteStore>> {
@@ -45,6 +51,9 @@ pub fn open(uri: &StoreUri) -> Result<Box<dyn RemoteStore>> {
 }
 
 impl RemoteStore for Connection {
+    fn add_temp_root(&mut self, p: &StorePath) -> Result<()> {
+        Connection::add_temp_root(self, p)
+    }
     fn store_dir(&self) -> &StoreDir {
         &self.sd
     }
