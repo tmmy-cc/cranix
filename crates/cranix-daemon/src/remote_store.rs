@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::PathInfo;
+use cranix_store::{Missing, PathInfo};
 
 use crate::client::{ClientOptions, Connection, LogOptions, StoreUri, UriKind};
 use crate::proto::{BuildResult, DerivedPath};
@@ -31,6 +31,10 @@ pub trait RemoteStore: Send {
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>>;
     /// Registers a GC root on the remote side where the protocol allows.
     fn add_indirect_root(&mut self, link: &str) -> Result<()>;
+    /// What building `targets` would do, where the protocol can say.
+    fn query_missing(&mut self, _targets: &[DerivedPath]) -> Result<Missing> {
+        Ok(Missing::default())
+    }
 }
 
 pub fn open(uri: &StoreUri) -> Result<Box<dyn RemoteStore>> {
@@ -70,6 +74,9 @@ impl RemoteStore for Connection {
     }
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
         self.build_paths_with_results(targets)
+    }
+    fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<Missing> {
+        Connection::query_missing(self, targets)
     }
     fn add_indirect_root(&mut self, link: &str) -> Result<()> {
         Connection::add_indirect_root(self, link)

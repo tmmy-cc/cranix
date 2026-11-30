@@ -721,12 +721,21 @@ fn daemon_substitutes_signed_paths() {
     let mut c = connect(&daemon, true);
     c.set_options(&Default::default()).unwrap();
 
-    let (build, subst, unknown, download, nar) =
-        c.query_missing(&[DerivedPath::Opaque(b.clone())]).unwrap();
+    let cranix_store::Missing {
+        build,
+        substitute: subst,
+        unknown,
+        download_size: download,
+        nar_size: nar,
+    } = c.query_missing(&[DerivedPath::Opaque(b.clone())]).unwrap();
     assert!(build.is_empty() && unknown.is_empty());
     assert_eq!(subst, [a.clone(), b.clone()].into());
     assert!(download > 0 && nar > 0);
-    let (_, subst, unknown, _, _) = c
+    let cranix_store::Missing {
+        substitute: subst,
+        unknown,
+        ..
+    } = c
         .query_missing(&[DerivedPath::Opaque(foreign.clone())])
         .unwrap();
     assert!(subst.is_empty(), "{subst:?}");
@@ -748,7 +757,11 @@ fn daemon_substitutes_signed_paths() {
         drv: drv.clone(),
         outputs: None,
     };
-    let (build, subst, _, _, _) = c.query_missing(std::slice::from_ref(&target)).unwrap();
+    let cranix_store::Missing {
+        build,
+        substitute: subst,
+        ..
+    } = c.query_missing(std::slice::from_ref(&target)).unwrap();
     assert!(build.is_empty());
     assert_eq!(subst, [out.clone()].into());
     let res = c.build_paths_with_results(&[target]).unwrap();
@@ -785,6 +798,7 @@ fn daemon_substitutes_signed_paths() {
         ..Default::default()
     })
     .unwrap();
-    let (_, _, unknown, _, _) = c.query_missing(&[DerivedPath::Opaque(foreign)]).unwrap();
+    let cranix_store::Missing { unknown, .. } =
+        c.query_missing(&[DerivedPath::Opaque(foreign)]).unwrap();
     assert_eq!(unknown.len(), 1);
 }

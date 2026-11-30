@@ -1,0 +1,199 @@
+//! What realising a set of paths would do: which derivations it builds,
+//! which paths it fetches from substituters and which it cannot obtain,
+//! and Nix's summary of that (`printMissing`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cranix_core::{NarInfo, StoreDir, StorePath};
+
+use crate::Store;
+
+/// The answer to a missing-paths query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missing {
+    pub build: BTreeSet<StorePath>,
+    pub substitute: BTreeSet<StorePath>,
+    pub unknown: BTreeSet<StorePath>,
+    pub download_size: u64,
+    pub nar_size: u64,
+}
+
+impl Missing {
+    /// Adds the paths of a substitution plan and their sizes.
+    pub fn add_plan(&mut self, plan: BTreeMap<StorePath, NarInfo>) {
+        for (p, ni) in plan {
+            if self.substitute.insert(p) {
+                self.download_size += ni.file_size.unwrap_or(0);
+                self.nar_size += ni.nar_size;
+            }
+        }
+    }
+
+    /// Nix's summary, one entry per line. `build_order` lists the
+    /// derivations to build with each after the ones it depends on.
+    pub fn summary(&self, sd: &StoreDir, build_order: &[StorePath]) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.build.is_empty() {
+            out.push(match self.build.len() {
+                1 => "this derivation will be built:".to_string(),
+                n => format!("these {n} derivations will be built:"),
+            });
+            out.extend(build_order.iter().map(|p| format!("  {}", sd.print(p))));
+        }
+        if !self.substitute.is_empty() {
+            const MIB: f32 = 1024.0 * 1024.0;
+            let sizes = format!(
+                "({:.2} MiB download, {:.2} MiB unpacked)",
+                self.download_size as f32 / MIB,
+                self.nar_size as f32 / MIB
+            );
+            out.push(match self.substitute.len() {
+                1 => format!("this path will be fetched {sizes}:"),
+                n => format!("these {n} paths will be fetched {sizes}:"),
+            });
+            let mut paths: Vec<String> = self.substitute.iter().map(|p| sd.print(p)).collect();
+            paths.sort();
+            out.extend(paths.into_iter().map(|p| format!("  {p}")));
+        }
+        if !self.unknown.is_empty() {
+            out.push("don't know how to build these paths:".to_string());
+            out.extend(self.unknown.iter().map(|p| format!("  {}", sd.print(p))));
+        }
+        out
+    }
+}
+
+impl Store {
+    /// What realising the outputs of `drvs` and the paths `opaque` would
+    /// do, substituting only when `substitute` is set.
+    pub fn query_missing(
+        &self,
+        drvs: &[StorePath],
+        opaque: &[StorePath],
+        substitute: bool,
+    ) -> Missing {
+        let mut m = Missing::default();
+        let mut todo: Vec<StorePath> = drvs.to_vec();
+        let mut want_subst: Vec<StorePath> = opaque
+            .iter()
+            .filter(|p| !self.is_valid(p))
+            .cloned()
+            .collect();
+        let mut seen = BTreeSet::new();
+        while let Some(p) = todo.pop() {
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            let Ok(d) = self.read_derivation(&p) else {
+                // A missing derivation may itself come from a cache.
+                want_subst.push(p);
+                continue;
+            };
+            if !self.missing_outputs(&d).unwrap_or(true) {
+                continue;
+            }
+            let static_outs: Option<Vec<StorePath>> =
+                d.outputs.values().map(|o| o.path.clone()).collect();
+            if let Some(outs) = static_outs.filter(|_| substitute)
+                && let Some(plan) = self.substitution_plan(&outs)
+            {
+                m.add_plan(plan);
+                continue;
+            }
+            m.build.insert(p);
+            todo.extend(d.input_drvs.keys().cloned());
+            want_subst.extend(d.input_srcs.iter().filter(|q| !self.is_valid(q)).cloned());
+        }
+        for p in want_subst {
+            match self
+                .substitution_plan(std::slice::from_ref(&p))
+                .filter(|_| substitute)
+            {
+                Some(plan) => m.add_plan(plan),
+                None => {
+                    m.unknown.insert(p);
+                }
+            }
+        }
+        m
+    }
+
+    /// `drvs` ordered so that each comes after the derivations among them
+    /// it depends on.
+    pub fn build_order(&self, drvs: &BTreeSet<StorePath>) -> Vec<StorePath> {
+        fn visit(
+            s: &Store,
+            p: &StorePath,
+            set: &BTreeSet<StorePath>,
+            done: &mut BTreeSet<StorePath>,
+            out: &mut Vec<StorePath>,
+        ) {
+            if !done.insert(p.clone()) {
+                return;
+            }
+            if let Ok(d) = s.read_derivation(p) {
+                for i in d.input_drvs.keys().filter(|i| set.contains(*i)) {
+                    visit(s, i, set, done, out);
+                }
+            }
+            out.push(p.clone());
+        }
+        let mut done = BTreeSet::new();
+        let mut out = Vec::new();
+        for p in drvs {
+            visit(self, p, drvs, &mut done, &mut out);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sp(sd: &StoreDir, s: &str) -> StorePath {
+        sd.parse(&format!("/nix/store/{s}")).unwrap()
+    }
+
+    #[test]
+    fn summary_matches_nix() {
+        let sd = StoreDir::new("/nix/store");
+        let a = sp(&sd, "00000000000000000000000000000000-a");
+        let b = sp(&sd, "11111111111111111111111111111111-b.drv");
+        let c = sp(&sd, "22222222222222222222222222222222-c.drv");
+        let mut m = Missing::default();
+        m.substitute.insert(a.clone());
+        m.download_size = 5 * 1024 * 1024 / 2;
+        m.nar_size = 10 * 1024 * 1024;
+        assert_eq!(
+            m.summary(&sd, &[]),
+            [
+                "this path will be fetched (2.50 MiB download, 10.00 MiB unpacked):",
+                "  /nix/store/00000000000000000000000000000000-a",
+            ]
+        );
+        m.build.extend([b.clone(), c.clone()]);
+        m.unknown.insert(a.clone());
+        assert_eq!(
+            m.summary(&sd, &[c.clone(), b.clone()]),
+            [
+                "these 2 derivations will be built:",
+                "  /nix/store/22222222222222222222222222222222-c.drv",
+                "  /nix/store/11111111111111111111111111111111-b.drv",
+                "this path will be fetched (2.50 MiB download, 10.00 MiB unpacked):",
+                "  /nix/store/00000000000000000000000000000000-a",
+                "don't know how to build these paths:",
+                "  /nix/store/00000000000000000000000000000000-a",
+            ]
+        );
+        m.build.remove(&b);
+        m.substitute
+            .insert(sp(&sd, "33333333333333333333333333333333-d"));
+        let s = m.summary(&sd, &[c]);
+        assert_eq!(s[0], "this derivation will be built:");
+        assert_eq!(
+            s[2],
+            "these 2 paths will be fetched (2.50 MiB download, 10.00 MiB unpacked):"
+        );
+    }
+}

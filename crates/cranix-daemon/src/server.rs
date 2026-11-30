@@ -16,7 +16,7 @@ use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePa
 use cranix_store::build::BuildOptions;
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
-use cranix_store::{PathInfo, Store};
+use cranix_store::{Missing, PathInfo, Store};
 
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Op, Realisation, minor};
 use crate::wire::{FramedReader, ReadExt, WriteExt, bad};
@@ -1386,75 +1386,15 @@ impl Conn<'_> {
     /// the paths it would substitute (with their download and unpacked
     /// sizes), and the targets that are neither valid nor obtainable.
     fn query_missing(&self, targets: &[DerivedPath]) -> Result<Missing> {
-        let s = self.store();
-        let mut m = Missing::default();
-        let mut todo: Vec<StorePath> = Vec::new();
-        let mut want_subst: Vec<StorePath> = Vec::new();
+        let mut drvs = Vec::new();
+        let mut opaque = Vec::new();
         for t in targets {
             match t {
-                DerivedPath::Opaque(p) if !s.is_valid(p) => want_subst.push(p.clone()),
-                DerivedPath::Opaque(_) => {}
-                DerivedPath::Built { drv, .. } => todo.push(drv.clone()),
+                DerivedPath::Opaque(p) => opaque.push(p.clone()),
+                DerivedPath::Built { drv, .. } => drvs.push(drv.clone()),
             }
         }
-        let mut seen = BTreeSet::new();
-        while let Some(p) = todo.pop() {
-            if !seen.insert(p.clone()) {
-                continue;
-            }
-            let Ok(d) = s.read_derivation(&p) else {
-                // A missing derivation may itself come from a cache.
-                want_subst.push(p);
-                continue;
-            };
-            if self.present_outputs(&d).len() == d.outputs.len() {
-                continue;
-            }
-            let static_outs: Option<Vec<StorePath>> =
-                d.outputs.values().map(|o| o.path.clone()).collect();
-            if let Some(outs) = static_outs.filter(|_| self.substitute)
-                && let Some(plan) = s.substitution_plan(&outs)
-            {
-                m.add_plan(plan);
-                continue;
-            }
-            m.build.insert(p);
-            todo.extend(d.input_drvs.keys().cloned());
-            want_subst.extend(d.input_srcs.iter().filter(|q| !s.is_valid(q)).cloned());
-        }
-        for p in want_subst {
-            match s
-                .substitution_plan(std::slice::from_ref(&p))
-                .filter(|_| self.substitute)
-            {
-                Some(plan) => m.add_plan(plan),
-                None => {
-                    m.unknown.insert(p);
-                }
-            }
-        }
-        Ok(m)
-    }
-}
-
-/// The answer to `QueryMissing`.
-#[derive(Default)]
-struct Missing {
-    build: BTreeSet<StorePath>,
-    substitute: BTreeSet<StorePath>,
-    unknown: BTreeSet<StorePath>,
-    download_size: u64,
-    nar_size: u64,
-}
-
-impl Missing {
-    fn add_plan(&mut self, plan: BTreeMap<StorePath, NarInfo>) {
-        for (p, ni) in plan {
-            if self.substitute.insert(p) {
-                self.download_size += ni.file_size.unwrap_or(0);
-                self.nar_size += ni.nar_size;
-            }
-        }
+        Ok(self.store().query_missing(&drvs, &opaque, self.substitute))
     }
 }
 
