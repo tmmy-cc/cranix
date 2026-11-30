@@ -86,7 +86,7 @@ impl std::fmt::Debug for SigningKeys {
     }
 }
 
-fn flock(f: &fs::File, op: i32) -> io::Result<()> {
+pub(crate) fn flock(f: &fs::File, op: i32) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: flock only reads the descriptor, which `f` keeps open.
     if unsafe { libc::flock(f.as_raw_fd(), op) } == 0 {
