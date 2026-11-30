@@ -220,7 +220,7 @@ def main():
     ap.add_argument("--summary", help="append a Markdown summary to this file")
     ap.add_argument("--chunk", type=int, default=100, help="top-level jobs per evaluation")
     ap.add_argument(
-        "--max-rss", type=int, default=3000, help="MiB one evaluation may use before its jobs are split (0: no limit)"
+        "--max-rss", type=int, default=2500, help="MiB one evaluation may use before its jobs are split (0: no limit)"
     )
     ap.add_argument("--split", type=int, default=1000, help="split jobs with more attributes")
     ap.add_argument("-k", help="only the top-level jobs whose name contains this")
