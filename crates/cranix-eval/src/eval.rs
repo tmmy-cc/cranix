@@ -423,6 +423,7 @@ impl Eval {
             return Ok(v);
         }
         self.count_step()?;
+        crate::stack::check()?;
         let st = t.take();
         let r = match &st {
             ThunkState::Pending(e, env) => self.eval(e, env),
@@ -986,6 +987,7 @@ impl Eval {
             return err("stack overflow; max-call-depth exceeded");
         }
         self.count_step()?;
+        crate::stack::check()?;
         self.depth.set(d + 1);
         let r = self.call_lambda_inner(c, arg, site);
         self.depth.set(d);

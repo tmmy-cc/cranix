@@ -356,7 +356,11 @@ fn open_store(cli: &Cli) -> Result<Store, String> {
 /// smaller sizes it can, and the main thread's stack as a last resort.
 fn run_with_large_stack() -> std::thread::Result<Result<(), String>> {
     for size in [1 << 30, 256 << 20, 64 << 20] {
-        if let Ok(child) = std::thread::Builder::new().stack_size(size).spawn(run) {
+        let spawned = std::thread::Builder::new().stack_size(size).spawn(move || {
+            cranix_eval::stack::set_size(size);
+            run()
+        });
+        if let Ok(child) = spawned {
             return child.join();
         }
     }

@@ -1,7 +1,7 @@
 //! Runtime values, thunks, environments and interned symbols.
 
 use std::borrow::{Borrow, Cow};
-use std::cell::{OnceCell, RefCell, UnsafeCell};
+use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -451,6 +451,52 @@ pub enum ThunkState {
 /// `UnsafeCell` is enough in this single-threaded evaluator.
 pub struct Thunk(UnsafeCell<ThunkState>);
 
+// Dropping a long chain of values (a thunk whose environment holds a set
+// whose attribute is a thunk whose environment ...) recurses once per link
+// and can overflow the native stack, where Nix's garbage collector has no
+// such limit. Past `DROP_DEPTH` nested drops, thunk states and environment
+// contents are queued instead, and the outermost drop empties the queue.
+const DROP_DEPTH: usize = 1000;
+
+// The fields are only held to be dropped.
+#[allow(dead_code)]
+enum Deferred {
+    Thunk(ThunkState),
+    Env(Option<Rc<Env>>, EnvKind),
+}
+
+thread_local! {
+    static DROPPING: Cell<usize> = const { Cell::new(0) };
+    static DROP_QUEUE: RefCell<Vec<Deferred>> = const { RefCell::new(Vec::new()) };
+}
+
+fn drop_bounded(d: Deferred) {
+    let depth = DROPPING.with(Cell::get);
+    if depth >= DROP_DEPTH {
+        // During thread teardown the queue may be gone; `d` is then
+        // dropped in place with the closure.
+        let _ = DROP_QUEUE.try_with(|q| q.borrow_mut().push(d));
+        return;
+    }
+    DROPPING.with(|c| c.set(depth + 1));
+    drop(d);
+    if depth == 0 {
+        while let Some(d) = DROP_QUEUE.with(|q| q.borrow_mut().pop()) {
+            drop(d);
+        }
+    }
+    DROPPING.with(|c| c.set(depth));
+}
+
+impl Drop for Thunk {
+    fn drop(&mut self) {
+        let st = std::mem::replace(self.0.get_mut(), ThunkState::Blackhole);
+        if !matches!(st, ThunkState::Blackhole) {
+            drop_bounded(Deferred::Thunk(st));
+        }
+    }
+}
+
 impl Thunk {
     pub fn new(st: ThunkState) -> Thunk {
         Thunk(UnsafeCell::new(st))
@@ -569,6 +615,13 @@ pub enum EnvKind {
 pub struct Env {
     pub parent: Option<Rc<Env>>,
     pub kind: EnvKind,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let kind = std::mem::replace(&mut self.kind, EnvKind::Slots(RefCell::new(Vec::new())));
+        drop_bounded(Deferred::Env(self.parent.take(), kind));
+    }
 }
 
 impl Env {
