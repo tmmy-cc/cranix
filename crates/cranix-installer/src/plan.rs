@@ -325,6 +325,9 @@ pub fn upgrade(sys: &System, o: &Options) -> Vec<Step> {
     users(sys, o.build_users, &mut steps);
     store_dirs(sys, &mut steps);
     steps.push(dir("/nix/var/cranix", 0o755));
+    // Before the profile in the receipt, so undone after it: on uninstall
+    // the daemon restarts once the default profile is Nix again.
+    steps.push(restart_on_uninstall(sys.platform));
     closure_and_profile(o, &mut steps);
     if !sys.path("/etc/nix/nix.conf").exists() {
         dirs(sys, "/etc/nix", &mut steps);
@@ -338,6 +341,30 @@ pub fn upgrade(sys: &System, o: &Options) -> Vec<Step> {
     // cranix, on PATH.
     daemon(sys, o, &mut steps, true);
     steps
+}
+
+/// Restarts the daemon when an upgrade is undone, from the units and the
+/// default profile as they are by then.
+fn restart_on_uninstall(platform: Platform) -> Step {
+    let undo = match platform {
+        // systemd refuses to start a socket whose service still runs, so
+        // the service stops first; the socket starts the restored daemon on
+        // the next connection.
+        Platform::Linux => vec![
+            v(&["systemctl", "daemon-reload"]),
+            v(&["-", "systemctl", "stop", "nix-daemon.service"]),
+            v(&["-", "systemctl", "restart", "nix-daemon.socket"]),
+        ],
+        Platform::MacOs => vec![
+            v(&["-", "launchctl", "bootout", &format!("system/{LABEL}")]),
+            v(&["launchctl", "bootstrap", "system", PLIST]),
+        ],
+    };
+    Step::Command {
+        what: "restart the daemon".into(),
+        run: vec![],
+        undo,
+    }
 }
 
 /// The daemon's service. On an upgrade the running daemon is restarted
@@ -385,22 +412,7 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
                     "nix-daemon.service",
                 ]
             };
-            if upgrade {
-                // First in the receipt, so last on uninstall: the old
-                // units are back by then.
-                steps.push(Step::Command {
-                    what: "restart the daemon".into(),
-                    run: vec![],
-                    // systemd refuses to start a socket whose service still
-                    // runs, so the service stops first; the socket starts
-                    // the restored daemon on the next connection.
-                    undo: vec![
-                        reload.clone(),
-                        v(&["-", "systemctl", "stop", "nix-daemon.service"]),
-                        v(&["-", "systemctl", "restart", "nix-daemon.socket"]),
-                    ],
-                });
-            } else {
+            if !upgrade {
                 steps.push(Step::Command {
                     what: "reload systemd".into(),
                     run: vec![],
@@ -439,11 +451,6 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
             let boot = v(&["launchctl", "bootstrap", "system", PLIST]);
             let out = v(&["-", "launchctl", "bootout", &format!("system/{LABEL}")]);
             if upgrade {
-                steps.push(Step::Command {
-                    what: "restart the daemon".into(),
-                    run: vec![],
-                    undo: vec![out.clone(), boot.clone()],
-                });
                 steps.push(Step::Command {
                     what: "stop the running daemon".into(),
                     run: vec![out.clone()],
