@@ -1,7 +1,8 @@
 # Boots NixOS with cranix as its Nix, builds a derivation as an
 # unprivileged user through the daemon, checks that the build ran as a
 # nixbld user and its output belongs to root, substitutes from a local cache and
-# collects garbage without touching what Nix's GC roots keep.
+# collects garbage without touching what Nix's GC roots keep, and rebuilds
+# after the daemon is killed in the middle of a build.
 {
   pkgs,
   nixosModule,
@@ -42,6 +43,17 @@ let
       builder = "/bin/sh";
       PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${pkgs.util-linux}"}/bin";
       args = [ "-c" "setsid sleep 7777 </dev/null >/dev/null 2>&1 & read c < /proc/self/cgroup; echo $c > $out" ];
+    }
+  '';
+
+  # Slow enough to be killed in the middle of writing its output.
+  slow = pkgs.writeText "slow.nix" ''
+    derivation {
+      name = "killed-mid-build";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin";
+      args = [ "-c" "mkdir $out; for i in $(seq 40); do echo $i > $out/f$i; sleep 0.25; done; echo done > $out/end" ];
     }
   '';
 in
@@ -121,5 +133,15 @@ pkgs.testers.runNixOSTest {
         machine.succeed("nix-collect-garbage -d")
         machine.succeed(f"test -x {system}/activate")
         machine.succeed("nix --version")
+
+    with subtest("a build survives the daemon being killed in the middle"):
+        machine.execute("su - alice -c 'nix-build ${slow} --no-out-link' > /tmp/killed.log 2>&1 &")
+        machine.wait_until_succeeds("pgrep -f 'sleep 0.2[5]'", timeout=60)
+        machine.succeed("sleep 2; systemctl kill --kill-whom=main --signal=SIGKILL nix-daemon.service")
+        machine.succeed("systemctl restart nix-daemon.service")
+        out = machine.succeed("su - alice -c 'nix-build ${slow} --no-out-link'").strip().splitlines()[-1]
+        machine.succeed(f"grep -q done {out}/end && test $(ls {out} | wc -l) = 41")
+        machine.succeed("nix-store --verify --check-contents")
+        machine.succeed("! ls /nix/store | grep -e '^\\.tmp' -e '\\.lock$'")
   '';
 }
