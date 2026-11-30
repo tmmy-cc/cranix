@@ -92,7 +92,8 @@ jobs:
             echo "::endgroup::"
           done
       - name: soak test (two minutes)
-        run: .github/dev tests/soak.sh 120
+        timeout-minutes: 20
+        run: SOAK_OP_TIMEOUT=120 .github/dev tests/soak.sh 120
       - name: manual tests
         run: |
           echo "tests/remote-builder.sh ran only its fallback: a real remote builder (CRANIX_TEST_BUILDER) is private"

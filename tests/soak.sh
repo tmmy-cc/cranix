@@ -48,13 +48,34 @@ report=$(cd "$report" && pwd -P)
 sock_dir=$(mktemp -d /tmp/soak.XXXXXX)
 daemon=
 monitor=
+watchdog=
 cleanup() {
+  [ -n "$watchdog" ] && kill "$watchdog" 2> /dev/null || true
   [ -n "$monitor" ] && kill "$monitor" 2> /dev/null || true
   [ -n "$daemon" ] && [ -z "$system" ] && kill "$daemon" 2> /dev/null || true
   chmod -R u+w "$tmp" 2> /dev/null || true
   rm -rf "$tmp" "$sock_dir"
 }
 trap cleanup EXIT INT TERM
+
+# A hang outside one bounded operation (setup, the daemon itself, the end)
+# still ends the run, saying what was running.
+limit=$((duration + 2 * op_timeout + 600))
+main=$$
+(
+  # Its sleep goes with it, so nothing keeps the output open afterwards.
+  sleep "$limit" &
+  trap 'kill $! 2> /dev/null; exit 0' TERM
+  wait $!
+  {
+    echo "soak: still running after ${limit}s; processes:"
+    ps -axo pid,ppid,etime,stat,args 2> /dev/null | grep -e '[c]ranix' -e '[n]ix-' | cut -c1-200
+    echo "daemon log:"
+    tail -30 "$report/daemon.log" 2> /dev/null
+  } >&2
+  kill -TERM "$main"
+) &
+watchdog=$!
 
 # The Nix command names over this cranix, so clients speak Nix's protocol
 # the way nixos-rebuild and nix-build do.

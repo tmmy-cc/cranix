@@ -31,13 +31,14 @@ let
     ${referenceNix}/bin/nix-store --load-db < ${nixClosure}/registration
     ${referenceNix}/bin/nix-env -p /nix/var/nix/profiles/default --set ${referenceNix}
     mkdir -p /etc/nix /nix/var/nix/daemon-socket
-    printf 'build-users-group = nixbld\nexperimental-features = nix-command\n' > /etc/nix/nix.conf
+    printf 'build-users-group = nixbld\nexperimental-features = nix-command\nsubstituters =\n' > /etc/nix/nix.conf
     for i in 1 2 3 4; do useradd -r -g nixbld -G nixbld -d /var/empty -s /run/current-system/sw/bin/nologin nixbld$i; done
     for u in nix-daemon.socket nix-daemon.service; do
       ln -s /nix/var/nix/profiles/default/lib/systemd/system/$u /run/systemd/system/$u
     done
     systemctl daemon-reload
     systemctl start nix-daemon.socket
+    mkdir -p /etc/profile.d
     echo '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' > /etc/profile.d/nix-daemon.sh
   '';
 in

@@ -27,6 +27,8 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ nixosModule ];
     nix.package = pkgs.lib.mkDefault referenceNix;
+    # The VM has no network.
+    nix.settings.substituters = pkgs.lib.mkForce [ ];
     # What `nixos-rebuild switch` activates after `nix.package` (through
     # services.cranix) is changed to cranix.
     specialisation.cranix.configuration.services.cranix.enable = true;
@@ -114,7 +116,7 @@ pkgs.testers.runNixOSTest {
         kept = build("direct-root")
         machine.succeed(f"ln -s {kept} /nix/var/nix/gcroots/kept")
         indirect = build("indirect-root", "/home/alice/result")
-        machine.succeed("test -L /nix/var/nix/gcroots/auto/*")
+        machine.succeed("find /nix/var/nix/gcroots/auto -lname /home/alice/result | grep -q .")
         machine.succeed(f"test ! -e {db}/ca-schema")
         on_nix = state()
 
