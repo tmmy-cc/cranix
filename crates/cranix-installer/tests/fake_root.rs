@@ -333,6 +333,14 @@ fn linux_upgrade_keeps_nix_and_reverts() {
     assert!(!root.join("etc/profile.d/cranix.sh").exists());
     let log = read(&root, "/cranix-installer-commands.log");
     assert!(log.contains("systemctl restart nix-daemon.socket"), "{log}");
+    // The running daemon stops before its socket is replaced.
+    let stop = log
+        .find("systemctl stop nix-daemon.service")
+        .expect("no stop");
+    assert!(
+        stop < log.find("systemctl restart nix-daemon.socket").unwrap(),
+        "{log}"
+    );
 
     let (ok, out) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(ok, "{out}");

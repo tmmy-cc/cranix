@@ -391,15 +391,13 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
                 steps.push(Step::Command {
                     what: "restart the daemon".into(),
                     run: vec![],
+                    // systemd refuses to start a socket whose service still
+                    // runs, so the service stops first; the socket starts
+                    // the restored daemon on the next connection.
                     undo: vec![
                         reload.clone(),
-                        v(&[
-                            "-",
-                            "systemctl",
-                            "restart",
-                            "nix-daemon.socket",
-                            "nix-daemon.service",
-                        ]),
+                        v(&["-", "systemctl", "stop", "nix-daemon.service"]),
+                        v(&["-", "systemctl", "restart", "nix-daemon.socket"]),
                     ],
                 });
             } else {
@@ -419,10 +417,13 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
             if upgrade {
                 steps.push(Step::Command {
                     what: "restart the daemon from the cranix profile".into(),
+                    // The old daemon's service stops first: systemd refuses
+                    // to start a socket whose service still runs. The
+                    // socket starts cranix's on the next connection.
                     run: vec![
                         reload,
+                        v(&["-", "systemctl", "stop", "nix-daemon.service"]),
                         v(&["systemctl", "restart", "nix-daemon.socket"]),
-                        v(&["-", "systemctl", "restart", "nix-daemon.service"]),
                     ],
                     undo: vec![],
                 });
