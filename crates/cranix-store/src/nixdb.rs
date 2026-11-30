@@ -106,6 +106,24 @@ impl std::fmt::Debug for NixDb {
     }
 }
 
+/// Keeps the `-wal` and `-shm` files when the connection closes, as they
+/// stay on a system Nix manages: a reader that may not write the database
+/// directory, such as harmonia, can only open a WAL database read-only
+/// when they exist.
+fn persist_wal(conn: &Connection) {
+    let mut on: std::ffi::c_int = 1;
+    // SAFETY: the handle is the open connection's, and the persistent-WAL
+    // file control takes a pointer to an int it reads and writes.
+    unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            (&raw mut on).cast(),
+        );
+    }
+}
+
 /// Creates the database in `db_dir` with Nix 2.24's schema. The
 /// exclusive `big-lock` keeps two processes from doing it at once; the
 /// `schema` file, written last, marks it done.
@@ -128,6 +146,7 @@ fn init(db_dir: &Path) -> Result<()> {
         Connection::open(&db_file).map_err(db_err(format!("creating '{}'", db_file.display())))?;
     conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
         .map_err(db_err("configuring the Nix database"))?;
+    persist_wal(&conn);
     conn.execute_batch(&format!("begin immediate; {SCHEMA} {CA_SCHEMA} commit;"))
         .map_err(db_err(format!("creating '{}'", db_file.display())))?;
     fs::write(db_dir.join("ca-schema"), CA_SCHEMA_VERSION)
@@ -186,6 +205,7 @@ impl NixDb {
         if !conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(true) {
             conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
                 .map_err(db_err("configuring the Nix database"))?;
+            persist_wal(&conn);
         }
         Ok(NixDb {
             state: state.to_path_buf(),
@@ -911,6 +931,29 @@ mod tests {
     use super::*;
     use crate::Store;
     use crate::gc_roots::GcAction;
+
+    /// A database cranix created keeps its WAL files, so a reader that
+    /// may not write the directory can open it read-only.
+    #[test]
+    fn wal_files_stay_for_read_only_readers() {
+        let tmp = std::env::temp_dir().join(format!("cranix-nixdb-wal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let db = tmp.join("db");
+        init(&db).unwrap();
+        drop(NixDb::open(&tmp, &StoreDir::new("/nix/store")).unwrap());
+        assert!(db.join("db.sqlite-wal").exists());
+        assert!(db.join("db.sqlite-shm").exists());
+        let ro = Connection::open_with_flags(
+            db.join("db.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let n: i64 = ro
+            .query_row("select count(*) from ValidPaths", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     /// A store laid out as `nix-store --init` with `local?store=…&state=…`.
     fn nix_store(tag: &str) -> (PathBuf, Store) {
