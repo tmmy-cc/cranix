@@ -6,13 +6,20 @@
 # remote-builder tests come from Nix 2.24's tests/nixos, and GC is covered
 # by nix-upgrade (nix-collect-garbage of the old Nix against cranix's
 # daemon) and by our own VM test (./vm-test.nix).
-{
-  pkgs,
-  nixSrc,
-}:
+#
+# They are all legacyPackages.x86_64-linux.nixosTests; checks.nix makes
+# the ones `nix flake check` can evaluate checks too.
+{ pkgs }:
 
 let
   inherit (pkgs) lib;
+  # Nix's source at the release cranix follows, for its NixOS tests.
+  nixSrc = pkgs.fetchFromGitHub {
+    owner = "NixOS";
+    repo = "nix";
+    rev = "2.24.10";
+    hash = "sha256-XdeVy1/d6DEIYb3nOA6JIYF4fwMKNxtwJMgT3pHi+ko=";
+  };
   cranixNix = pkgs.cranix.nix;
   tests = pkgs.path + "/nixos/tests";
 

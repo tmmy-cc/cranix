@@ -1132,7 +1132,8 @@ scripts with their fake services, `nix build .#default` and
 (the aarch64 runner has none and builds the other checks). Its
 `nixos-tests` jobs run, on the same runner, the NixOS tests of nixpkgs and
 Nix 2.24 that exercise Nix itself with cranix as `nix.package`
-(`nix/nixpkgs-tests.nix`, the `nixpkgs-*` and `nix-*` checks): the daemon
+(`nix/nixpkgs-tests.nix`, `legacyPackages.x86_64-linux.nixosTests`;
+those `nix flake check` can evaluate are checks too): the daemon
 behind a firewall, the store database, `nix-copy-closure`, nix-serve,
 harmonia, a `file://` binary cache, remote builders over `ssh://` and
 `ssh-ng://` and `nixos-rebuild switch` to a store path.

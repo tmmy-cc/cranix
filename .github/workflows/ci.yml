@@ -169,6 +169,6 @@ jobs:
         run: |
           for c in ${{ matrix.checks }}; do
             echo "::group::$c"
-            nix build -L --no-link ".#checks.x86_64-linux.$c"
+            nix build -L --no-link ".#legacyPackages.x86_64-linux.nixosTests.$c"
             echo "::endgroup::"
           done

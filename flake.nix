@@ -91,6 +91,15 @@
         }
       );
 
+      # The NixOS tests of nixpkgs and Nix that exercise Nix, with cranix
+      # as nix.package; all but nix-upgrade are also checks.
+      legacyPackages.x86_64-linux.nixosTests = import ./nix/nixpkgs-tests.nix {
+        pkgs = import nixpkgs {
+          system = "x86_64-linux";
+          overlays = [ self.overlays.default ];
+        };
+      };
+
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
 }
