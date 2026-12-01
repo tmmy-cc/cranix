@@ -475,9 +475,11 @@ impl Eval {
         let r = match &st {
             ThunkState::Pending(e, env) => self.eval(e, env),
             ThunkState::App(f, x) => self.force(f).and_then(|f| self.call(&f, x.clone())),
-            ThunkState::AttrApp(f, name, x) => self
-                .force(f)
-                .and_then(|f| self.call2(&f, name.as_value(), x.clone())),
+            ThunkState::AttrApp(app) => {
+                let (f, name, x) = &**app;
+                self.force(f)
+                    .and_then(|f| self.call2(&f, name.as_value(), x.clone()))
+            }
             ThunkState::Native(f) => f(self).and_then(|v| self.force(&v)),
             ThunkState::Blackhole => {
                 return err("infinite recursion encountered");

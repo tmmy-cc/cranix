@@ -378,7 +378,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         if n < 0 {
             return err(format!("cannot create list of size {n}"));
         }
-        let f = a[0].clone();
+        let f = Rc::new(a[0].clone());
         Ok(Value::list(
             (0..n)
                 .map(|i| Value::app_thunk(f.clone(), Value::Int(i)))
@@ -551,7 +551,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("map", 2, |ev, a| {
         let l = ev.force_list(&a[1])?;
-        let f = a[0].clone();
+        let f = Rc::new(a[0].clone());
         Ok(Value::list(
             l.iter()
                 .map(|x| Value::app_thunk(f.clone(), x.clone()))
