@@ -715,6 +715,12 @@ pub fn run_native(n: Native) -> Result<(), String> {
                 .ok_or("invalid profile")?
                 .to_string_lossy()
                 .into_owned();
+            // Nix creates the profile's directory, e.g. a fresh
+            // /nix/var/nix/profiles on a machine that never had one.
+            if let Some(dir) = profile.parent() {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+            }
             let next = profiles::generations(&profile)?
                 .iter()
                 .map(|g| g.number)
@@ -916,6 +922,22 @@ mod tests {
         assert_eq!(nix_remote_store("local").as_deref(), Some("/nix"));
         assert_eq!(nix_remote_store("auto"), None);
         assert_eq!(nix_remote_store(""), None);
+    }
+
+    #[test]
+    fn set_profile_creates_the_profile_directory() {
+        let dir = std::env::temp_dir().join(format!("cranix-set-profile-{}", std::process::id()));
+        let profile = dir.join("profiles/system");
+        run_native(Native::SetProfile {
+            profile: profile.clone(),
+            target: "/nix/store/x".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read_link(&profile).unwrap(),
+            PathBuf::from("system-1-link")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn env() -> Env {
