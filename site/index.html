@@ -46,11 +46,11 @@
                 cranix
             </a>
             <nav class="site-nav" aria-label="Main">
-                <a href="why.html">Why cranix</a>
-                <a href="install.html">Install</a>
-                <a href="compatibility.html">Compatibility</a>
-                <a href="security.html">Security</a>
-                <a href="contributing.html">Contribute</a>
+                <a href="#why">Why cranix</a>
+                <a href="#install">Install</a>
+                <a href="#compatibility">Compatibility</a>
+                <a href="#security">Security</a>
+                <a href="#contributing">Contribute</a>
                 <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
             </nav>
         </div>
@@ -185,7 +185,45 @@
             </div>
         </section>
 
-        <section id="design" class="section" aria-labelledby="design-title">
+        <section id="why" class="section" aria-labelledby="why-title">
+            <div class="container">
+                <div class="section-header reveal">
+                    <p class="section-kicker">Why cranix</p>
+                    <h2 id="why-title">A drop-in Nix, compared with Nix, Lix and Snix</h2>
+                    <p>cranix is a drop-in replacement for Nix 2.24 on your machines and your NixOS systems: one binary under the <code>nix</code> and <code>nix-*</code> names that reads your <code>nix.conf</code>, flags and environment, and uses Nix’s store, database, profiles, lock files and binary caches as they are. Switching back is one change.</p>
+                </div>
+                <div class="prose reveal">
+                    <p>Nix, Lix, Snix and cranix implement the same model and agree on the formats you see: store paths, <code>.drv</code> files and NARs. They differ in goals.</p>
+                </div>
+                <div class="table-wrap reveal">
+                    <table class="page-table">
+                        <thead><tr><td></td><th scope="col">Nix 2.24</th><th scope="col">Lix</th><th scope="col">Snix</th><th scope="col">cranix</th></tr></thead>
+                        <tbody>
+                            <tr><th scope="row">Written in</th><td>C++</td><td>C++, gradually Rust</td><td>Rust</td><td>Rust</td></tr>
+                            <tr><th scope="row">Lineage</th><td>original</td><td>fork of Nix 2.18</td><td>fork of Tvix</td><td>from scratch</td></tr>
+                            <tr><th scope="row">Drop-in for <code>nix</code></th><td>—</td><td>yes</td><td>no, a toolkit</td><td>yes, for the commands it has</td></tr>
+                            <tr><th scope="row">Nix’s store and profiles</th><td>yes</td><td>yes</td><td>own store model</td><td>yes</td></tr>
+                            <tr><th scope="row">Daemon protocol</th><td>yes</td><td>yes</td><td>partial</td><td>yes</td></tr>
+                            <tr><th scope="row">Flakes</th><td>experimental</td><td>experimental</td><td>no</td><td>yes, lock files compatible with Nix</td></tr>
+                            <tr><th scope="row">Hardware-backed signing</th><td>no</td><td>no</td><td>no</td><td>PKCS#11 tokens, remote signer</td></tr>
+                            <tr><th scope="row">Installer</th><td>Linux, macOS</td><td>Linux, macOS</td><td>no</td><td>Linux, macOS; upgrades Nix or Lix in place</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="prose reveal">
+                    <p><strong>Nix</strong> is the reference: every feature the ecosystem relies on exists there first. <strong>Lix</strong> keeps Nix’s architecture and compatibility and focuses on code quality, error messages and governance. <strong>Snix</strong> splits Nix into independent services, a good fit for building infrastructure out of Nix concepts. <strong>cranix</strong> keeps Nix’s single-machine shape and its compatibility promise, in Rust, with supply-chain features built in.</p>
+                    <h3>Choosing</h3>
+                    <ul>
+                        <li><strong>Running NixOS or a fleet:</strong> cranix is built for this, with a NixOS module and daemon. Production readiness is tracked in <a href="https://github.com/tmmy-cc/cranix/issues/37">issue #37</a>; until it lands, keep Nix or Lix available as a fallback.</li>
+                        <li><strong>Building infrastructure from Nix concepts</strong> such as remote evaluation or alternative store backends: Snix.</li>
+                        <li><strong>Embedding Nix evaluation in a Rust program:</strong> cranix’s crates.</li>
+                    </ul>
+                    <p>See <a href="#compatibility">what works today</a>, or read the <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/comparison.md">detailed comparison</a> with benchmarks.</p>
+                </div>
+            </div>
+        </section>
+
+        <section id="design" class="section section-alt" aria-labelledby="design-title">
             <div class="container">
                 <div class="section-header reveal">
                     <p class="section-kicker">Design</p>
@@ -209,7 +247,7 @@
             </div>
         </section>
 
-        <section id="features" class="section section-alt" aria-labelledby="features-title">
+        <section id="features" class="section" aria-labelledby="features-title">
             <div class="container">
                 <div class="section-header reveal">
                     <p class="section-kicker">Features</p>
@@ -332,6 +370,40 @@
             </div>
         </section>
 
+        <section id="compatibility" class="section section-alt" aria-labelledby="compatibility-title">
+            <div class="container">
+                <div class="section-header reveal">
+                    <p class="section-kicker">Compatibility</p>
+                    <h2 id="compatibility-title">Targets Nix 2.24, bit for bit</h2>
+                    <p><code>(import &lt;nixpkgs&gt; {}).hello.drvPath</code> evaluates to the same path as with <code>nix-instantiate</code>, and cranix and Nix can work on the same store at once.</p>
+                </div>
+                <div class="prose reveal">
+                    <h3>What works</h3>
+                    <ul>
+                        <li>The Nix language, string contexts, derivations with structured attributes, multiple outputs, fixed-output derivations and import from derivation.</li>
+                        <li>Content-addressed and impure derivations behind the <code>ca-derivations</code> and <code>impure-derivations</code> experimental features, and the <code>git-hashing</code> feature.</li>
+                        <li>Flakes: <code>flake.nix</code>, <code>flake.lock</code> version 7, registries; lock files are interchangeable with Nix’s.</li>
+                        <li>The fetchers (<code>fetchurl</code>, <code>fetchTarball</code>, <code>fetchGit</code>, <code>fetchMercurial</code>, <code>fetchTree</code> for files, tarballs, paths, Git, Mercurial, GitHub, GitLab and SourceHut) with the same store paths as Nix.</li>
+                        <li>The local store in Nix’s database schema, garbage collection, binary caches over <code>file://</code>, <code>http(s)://</code> and <code>s3://</code> with signatures, and the daemon protocol as server and client.</li>
+                        <li>Builds with sandboxes on Linux and macOS, build users, and remote builders over <code>ssh-ng://</code> and <code>ssh://</code>.</li>
+                        <li><code>nix-env</code> and <code>nix profile</code>, sharing profiles with Nix; <code>nix-shell</code>, <code>nix develop</code>, <code>nix repl</code>; shell completion for bash, zsh and fish.</li>
+                        <li>Error messages in Nix 2.24’s format, with source positions, traces and hints.</li>
+                        <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix or Lix in place.</li>
+                    </ul>
+                    <h3>What doesn’t, yet</h3>
+                    <ul>
+                        <li><code>nix repl</code> has no tab completion, history or debugger.</li>
+                        <li><code>auto-allocate-uids</code> and derivations requiring <code>uid-range</code> are refused; use <code>build-users-group</code>.</li>
+                        <li><code>trusted-substituters</code> for untrusted daemon clients and <code>allow-new-privileges</code> are not supported.</li>
+                        <li>System call filtering covers x86_64 and aarch64 only.</li>
+                        <li><code>drvPath</code> parity is tested for selected nixpkgs attributes; nixpkgs-wide parity is part of <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a>.</li>
+                        <li>Commands not listed in the <a href="https://github.com/tmmy-cc/cranix#usage">README</a> are not implemented.</li>
+                    </ul>
+                    <p>Found a difference from Nix 2.24? That’s a bug: please <a href="https://github.com/tmmy-cc/cranix/issues">open an issue</a>.</p>
+                </div>
+            </div>
+        </section>
+
         <section id="performance" class="section" aria-labelledby="performance-title">
             <div class="container">
                 <div class="section-header reveal">
@@ -401,7 +473,7 @@
                             <pre id="code-install"><span class="prompt" aria-hidden="true">$ </span><span data-command>curl -sSfL https://cranix.cc/install.sh | sh -s -- install</span></pre>
                             <button class="copy-button" type="button" data-copy-target="code-install" hidden>Copy</button>
                         </div>
-                        <p>Use <code>upgrade</code> instead of <code>install</code> to switch from Nix or Lix, and add <code>--dry-run</code> to see every change first. It’s good practice to <a href="install.sh">read the script</a> before you run it. The <a href="install.html">installation guide</a> has the details, including how to uninstall.</p>
+                        <p>Use <code>upgrade</code> instead of <code>install</code> to switch from Nix or Lix, and add <code>--dry-run</code> to see every change first. It’s good practice to <a href="install.sh">read the script</a> before you run it. It asks before it changes anything and says when it uses sudo.</p>
                     </li>
                     <li class="step reveal">
                         <h3 class="step-title">Run it with Nix</h3>
@@ -436,19 +508,94 @@
                         </div>
                     </li>
                 </ol>
+                <div class="prose reveal">
+                    <h3 id="install-systems">Supported systems</h3>
+                    <p>The install script downloads the bundle for your machine from the latest GitHub release, checks it against the release’s <code>SHA256SUMS</code> and runs its installer, which sets cranix up the way Nix’s multi-user installer sets up Nix: a store at <code>/nix</code>, a daemon, build users and a shell hook. <code>--yes</code> skips the question, and <code>CRANIX_VERSION=0.1.0</code> picks a specific release. It needs <code>curl</code> or <code>wget</code>, <code>tar</code>, <code>xz</code> on Linux and <code>sha256sum</code> or <code>shasum</code>.</p>
+                </div>
+                <div class="table-wrap reveal">
+                    <table class="page-table">
+                        <thead><tr><th scope="col">System</th><th scope="col">Notes</th></tr></thead>
+                        <tbody>
+                            <tr><td>Linux x86_64, aarch64</td><td>Any distribution with systemd. Without systemd the install stops at the daemon step and reverts itself.</td></tr>
+                            <tr><td>macOS aarch64, x86_64</td><td>The store lives on an APFS volume <code>Nix Store</code> mounted at <code>/nix</code>.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="prose reveal">
+                    <p>Then open a new shell; <code>nix --version</code> prints <code>nix (cranix, compatible with Nix 2.24) 2.24.10</code>.</p>
+                    <h3 id="upgrade">Upgrade from Nix or Lix</h3>
+                    <p><code>upgrade</code> switches an existing install in place. With an existing Nix, <code>sudo nix run github:tmmy-cc/cranix#installer -- upgrade</code> does the same.</p>
+                    <p><strong>What stays:</strong> the store and Nix’s database, which cranix uses in place; every profile and its generations; GC roots; build users; <code>/etc/nix/nix.conf</code>; the shell hooks.</p>
+                    <p><strong>What changes:</strong> the default profile gets a new generation pointing at cranix, and the daemon’s service is replaced (the old one is kept beside it as <code>*.before-cranix</code>) and restarted.</p>
+                    <h3 id="uninstall">Uninstall</h3>
+                    <div class="code-block">
+                        <pre id="code-uninstall"><span class="prompt" aria-hidden="true">$ </span><span data-command>sudo cranix-installer uninstall --dry-run</span>
+<span class="prompt" aria-hidden="true">$ </span><span data-command>sudo cranix-installer uninstall</span></pre>
+                        <button class="copy-button" type="button" data-copy-target="code-uninstall" hidden>Copy</button>
+                    </div>
+                    <p>Every change is recorded in a receipt as it is made, and <code>uninstall</code> reverts it step by step. After an <code>install</code>, <code>/nix</code> goes with everything in it. After an <code>upgrade</code>, the previous Nix runs again with the store and profiles as they are. If a step fails during installation, the steps before it are reverted at once.</p>
+                    <p>The full <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/install.md">installation guide</a> covers every option, installing from the bundle by hand, and testing the installer against a fake root.</p>
+                </div>
                 <p class="commands reveal">Commands: <code>eval</code>, <code>instantiate</code>, <code>build</code>, <code>run</code>, <code>shell</code>, <code>develop</code>, <code>flake metadata|<wbr>show|<wbr>lock|<wbr>update|<wbr>check|<wbr>init|<wbr>new</code>, <code>copy</code>, <code>nix-env</code>, <code>profile install|<wbr>remove|<wbr>upgrade|<wbr>list|<wbr>rollback|<wbr>history|<wbr>diff-closures|<wbr>wipe-history</code>, <code>provenance</code>, <code>source-archive</code>, <code>daemon</code>, <code>show-derivation</code>, <code>realisation info</code>, <code>hash</code>, <code>key</code>, <code>nar dump|<wbr>restore</code> and <code>store add|<wbr>path-info|<wbr>sign|<wbr>closure|<wbr>ls|<wbr>verify|<wbr>gc|<wbr>serve</code>. Global options include <code>--store</code>, <code>--builders</code>, <code>--option</code>, <code>--show-trace</code>, <code>-I</code>, <code>--arg</code>, <code>--argstr</code>, <code>--system</code> and <code>--pure</code>.</p>
             </div>
         </section>
 
-        <section class="section" aria-labelledby="cta-title">
+        <section id="security" class="section" aria-labelledby="security-title">
             <div class="container">
+                <div class="section-header reveal">
+                    <p class="section-kicker">Security</p>
+                    <h2 id="security-title">Report vulnerabilities privately</h2>
+                    <p>cranix runs builds as root-owned daemons on production systems, so vulnerabilities are taken seriously and reports are handled privately.</p>
+                </div>
+                <div class="prose reveal">
+                    <h3 id="security-report">Reporting a vulnerability</h3>
+                    <p><strong>Please don’t open a public issue.</strong> Report it privately through GitHub’s security advisories:</p>
+                    <p><a class="button button-primary" href="https://github.com/tmmy-cc/cranix/security/advisories/new">Report a vulnerability</a></p>
+                    <p>Include the affected version or commit, the platform, and steps to reproduce. We acknowledge reports as soon as we can, fix the issue in a private fork, agree on a disclosure date with you, publish an advisory with a CVE where one applies, and credit you unless you prefer otherwise.</p>
+                    <h3 id="security-supported">Supported versions</h3>
+                    <p>The latest release and <code>main</code> get security fixes. Older releases don’t, so please upgrade.</p>
+                    <h3 id="security-scope">What’s in scope</h3>
+                    <p>Anything that lets a build, a daemon client or a substituter do more than Nix 2.24 would let it: escaping the build sandbox, a build tampering with another build or the store, an untrusted daemon client gaining trusted rights, accepting an unsigned or wrongly signed path from a cache, or the installer weakening a system.</p>
+                    <p>The <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/security-review.md">security review</a> describes how builds are isolated and what the daemon allows, and lists the known remaining differences from Nix.</p>
+                    <h3 id="security-verify">Verifying releases</h3>
+                    <p>Each release has <code>SHA256SUMS</code>, and <code>SHA256SUMS.sig</code> when signed; verify it with <code>ssh-keygen -Y verify -n cranix-release</code>. The install script checks the checksums for you.</p>
+                </div>
+            </div>
+        </section>
+
+        <section id="contributing" class="section section-alt" aria-labelledby="contributing-title">
+            <div class="container">
+                <div class="section-header reveal">
+                    <p class="section-kicker">Contributing</p>
+                    <h2 id="contributing-title">Read the code, run the tests</h2>
+                    <p>The code is small enough to read, and the test suites pin its behaviour to Nix’s output. Contributions are welcome, from bug reports about a difference from Nix to new commands.</p>
+                </div>
+                <div class="prose reveal">
+                    <h3>Report a bug</h3>
+                    <p><a href="https://github.com/tmmy-cc/cranix/issues">Open an issue</a> with the command you ran, what Nix 2.24 does, and what cranix does instead. For security issues, please follow the <a href="#security">security policy</a> instead.</p>
+                    <h3>Find something to work on</h3>
+                    <p>The <a href="https://github.com/tmmy-cc/cranix/issues/13">roadmap</a> and <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a> issues track what is planned. Comment on an issue before starting larger work, so we can agree on the approach.</p>
+                    <h3>Make a change</h3>
+                    <div class="code-block">
+                        <pre id="code-test"><span class="prompt" aria-hidden="true">$ </span><span data-command>git clone https://github.com/tmmy-cc/cranix.git</span>
+<span class="prompt" aria-hidden="true">$ </span><span data-command>cd cranix</span>
+<span class="prompt" aria-hidden="true">$ </span><span data-command>nix develop -c cargo test</span></pre>
+                        <button class="copy-button" type="button" data-copy-target="code-test" hidden>Copy</button>
+                    </div>
+                    <ul>
+                        <li>Use the toolchain from <code>nix develop</code>; keep <code>cargo fmt</code> and <code>cargo clippy -- -D warnings</code> clean.</li>
+                        <li>Behaviour should match Nix 2.24. Add a test, ideally one that compares with Nix’s output.</li>
+                        <li>Write commit messages as <a href="https://www.conventionalcommits.org/">Conventional Commits</a>, such as <code>fix(store): …</code>.</li>
+                        <li>cranix is licensed under LGPL-2.1-or-later; contributions are accepted under the same license.</li>
+                    </ul>
+                    <p>The <a href="https://github.com/tmmy-cc/cranix/blob/main/CONTRIBUTING.md">contributing guide</a> has the details. Everyone taking part follows the <a href="https://github.com/tmmy-cc/cranix/blob/main/CODE_OF_CONDUCT.md">code of conduct</a>, based on the Contributor Covenant 2.1.</p>
+                </div>
                 <div class="cta reveal">
                     <div class="cta-crown" aria-hidden="true"></div>
-                    <h2 id="cta-title">Read the code, run the tests.</h2>
-                    <p>The code is small enough to read, and the test suites pin its behaviour to Nix’s output. Issues and pull requests are welcome.</p>
+                    <h2 id="cta-title">Issues and pull requests are welcome.</h2>
                     <div class="hero-actions">
                         <a class="button button-primary" href="https://github.com/tmmy-cc/cranix">github.com/tmmy-cc/cranix</a>
-                        <a class="button button-secondary" href="why.html">Compare with Nix, Lix and Snix</a>
+                        <a class="button button-secondary" href="https://github.com/tmmy-cc/cranix/issues">Open issues</a>
                     </div>
                 </div>
             </div>
@@ -464,8 +611,8 @@
             <ul class="footer-links">
                 <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
                 <li><a href="https://github.com/tmmy-cc/cranix/releases">Changelog</a></li>
-                <li><a href="security.html">Security</a></li>
-                <li><a href="contributing.html">Contributing</a></li>
+                <li><a href="#security">Security</a></li>
+                <li><a href="#contributing">Contributing</a></li>
                 <li><a href="imprint.html" hreflang="de">Imprint (Impressum)</a></li>
                 <li><a href="privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
             </ul>
