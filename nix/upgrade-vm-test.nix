@@ -33,6 +33,8 @@ pkgs.testers.runNixOSTest {
     # services.cranix) is changed to cranix.
     specialisation.cranix.configuration.services.cranix.enable = true;
     users.users.alice.isNormalUser = true;
+    # Lets `store verify --check-contents` hash the store on two cores.
+    virtualisation.cores = 2;
     virtualisation.writableStore = true;
     # The VM boots its kernel directly; a switch must not install GRUB,
     # which fails on the test disk.

@@ -58,6 +58,8 @@ pkgs.testers.runNixOSTest {
       "nosuid"
     ];
     users.users.alice.isNormalUser = true;
+    # Lets `store verify --check-contents` hash the store on two cores.
+    virtualisation.cores = 2;
     virtualisation.writableStore = true;
     virtualisation.additionalPaths = [ referenceNix ];
     environment.systemPackages = [
@@ -77,6 +79,8 @@ pkgs.testers.runNixOSTest {
       "nosuid"
     ];
     users.users.alice.isNormalUser = true;
+    # Lets `store verify --check-contents` hash the store on two cores.
+    virtualisation.cores = 2;
     virtualisation.writableStore = true;
     environment.systemPackages = [ pkgs.shadow ];
   };
