@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use crate::compile::{Expr, LambdaDef};
@@ -635,6 +636,73 @@ impl Thunk {
     }
 }
 
+/// A shared pointer to a thunk. Millions of thunks exist at once while
+/// evaluating nixpkgs, and none is referred to weakly, so the allocation
+/// holds only a strong count beside the thunk: 32 bytes in all, where an
+/// `Rc` would add a weak count.
+pub struct ThunkRef(NonNull<ThunkBox>);
+
+struct ThunkBox {
+    refs: Cell<usize>,
+    thunk: Thunk,
+}
+
+impl ThunkRef {
+    pub fn new(st: ThunkState) -> ThunkRef {
+        let b = Box::new(ThunkBox {
+            refs: Cell::new(1),
+            thunk: Thunk::new(st),
+        });
+        ThunkRef(NonNull::from(Box::leak(b)))
+    }
+
+    /// The address of the thunk, for telling shared thunks apart.
+    pub fn as_ptr(&self) -> *const Thunk {
+        // SAFETY: the box lives while this reference does.
+        unsafe { &raw const (*self.0.as_ptr()).thunk }
+    }
+
+    pub fn ptr_eq(a: &ThunkRef, b: &ThunkRef) -> bool {
+        a.0 == b.0
+    }
+}
+
+impl Clone for ThunkRef {
+    fn clone(&self) -> ThunkRef {
+        // SAFETY: the box lives while this reference does.
+        let refs = unsafe { &self.0.as_ref().refs };
+        let n = refs
+            .get()
+            .checked_add(1)
+            .unwrap_or_else(|| std::process::abort());
+        refs.set(n);
+        ThunkRef(self.0)
+    }
+}
+
+impl Drop for ThunkRef {
+    fn drop(&mut self) {
+        // SAFETY: the box lives while this reference does, and the last
+        // reference frees it exactly once.
+        unsafe {
+            let refs = &self.0.as_ref().refs;
+            let n = refs.get() - 1;
+            refs.set(n);
+            if n == 0 {
+                drop(Box::from_raw(self.0.as_ptr()));
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for ThunkRef {
+    type Target = Thunk;
+    fn deref(&self) -> &Thunk {
+        // SAFETY: the box lives while this reference does.
+        unsafe { &self.0.as_ref().thunk }
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Null,
@@ -648,7 +716,7 @@ pub enum Value {
     List(Rc<Vec<Value>>),
     Lambda(Rc<Closure>),
     PrimOp(Rc<PrimOpApp>),
-    Thunk(Rc<Thunk>),
+    Thunk(ThunkRef),
 }
 
 impl Value {
@@ -665,17 +733,17 @@ impl Value {
         Value::List(Rc::new(v))
     }
     pub fn thunk(e: &'static Expr, env: Rc<Env>) -> Value {
-        Value::Thunk(Rc::new(Thunk::new(ThunkState::Pending(e, env))))
+        Value::Thunk(ThunkRef::new(ThunkState::Pending(e, env)))
     }
     pub fn app_thunk(f: Rc<Value>, x: Value) -> Value {
-        Value::Thunk(Rc::new(Thunk::new(ThunkState::App(f, x))))
+        Value::Thunk(ThunkRef::new(ThunkState::App(f, x)))
     }
     pub fn attr_app_thunk(f: Rc<Value>, name: Sym, x: Value) -> Value {
         let app = Box::new((f, name, x));
-        Value::Thunk(Rc::new(Thunk::new(ThunkState::AttrApp(app))))
+        Value::Thunk(ThunkRef::new(ThunkState::AttrApp(app)))
     }
     pub fn native(f: impl Fn(&Eval) -> R<Value> + 'static) -> Value {
-        Value::Thunk(Rc::new(Thunk::new(ThunkState::Native(Rc::new(f)))))
+        Value::Thunk(ThunkRef::new(ThunkState::Native(Rc::new(f))))
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -800,6 +868,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Value>(), 16);
         assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
+        assert_eq!(std::mem::size_of::<ThunkBox>(), 32);
         assert_eq!(std::mem::size_of::<Env>(), 32);
         assert_eq!(std::mem::size_of::<Attrs>(), 40);
     }

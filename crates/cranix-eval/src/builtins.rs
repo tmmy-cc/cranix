@@ -1136,7 +1136,7 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
     top.push((Sym::new("__storeDir"), store_dir));
 
     // `builtins.builtins` refers to the set itself.
-    let selfref = Rc::new(Thunk::new(ThunkState::Blackhole));
+    let selfref = ThunkRef::new(ThunkState::Blackhole);
     builtins.push((Sym::new("builtins"), Value::Thunk(selfref.clone())));
     let set = Value::attrs(Attrs::from_unsorted(builtins));
     selfref.put(ThunkState::Done(set.clone()));
