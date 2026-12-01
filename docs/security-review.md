@@ -50,7 +50,7 @@ that group, as Nix does:
 | `/dev` | `full`, `null`, `random`, `tty`, `urandom`, `zero`, `fd` links, tmpfs `/dev/shm` (`sandbox-dev-shm-size`), private devpts, `/dev/kvm` with the `kvm` feature | the same |
 | Network | loopback only; fixed-output builds share the host's and see `resolv.conf`, `services`, `hosts` | the same |
 | `/etc` | generated `passwd`, `group`, `hosts` | the same |
-| seccomp (`filter-syscalls`) | setuid/setgid `chmod` → `EPERM`, `setxattr` family → `ENOTSUP`, `no_new_privs` | the same, for the native ABI and the 32-bit ABI the kernel accepts (i386 on x86_64, ARM on aarch64); x32 system calls fail with `ENOSYS`; added in this review |
+| seccomp (`filter-syscalls`) | setuid/setgid `chmod` → `EPERM`, `setxattr` family → `ENOTSUP`, `no_new_privs` unless `allow-new-privileges` | the same, for the native ABI and the 32-bit ABI the kernel accepts (i386 on x86_64, ARM on aarch64); x32 system calls fail with `ENOSYS`; added in this review |
 | Host name | `localhost`, domain `(none)` | the same |
 | Builder death | `PR_SET_PDEATHSIG`; the PID namespace dies with its init | the same |
 | cgroups (`use-cgroups` with the `cgroups` feature) | cgroup v2 per build below the daemon's, `nix-build-uid-<uid>` with build users; killed through `cgroup.kill` and removed when the build ends; `cpu.stat` user and system time in the `BuildResult` (protocol 1.37) | the same; without build users the cgroup is `nix-build-pid-<pid>-<n>`, one per concurrent build; killing falls back to signalling `cgroup.procs` until it is empty; without cgroup v2 or write access, builds run as before after one warning |
@@ -116,8 +116,6 @@ builder uses come from a trusted client.
       same, or probe as a build user.
 - [ ] Filter system calls on architectures other than x86_64 and aarch64
       (and their 32-bit ABIs), which Nix covers through libseccomp.
-- [ ] Support `allow-new-privileges`; `no_new_privs` is tied to
-      `filter-syscalls`.
 - [ ] Support `auto-allocate-uids` and `uid-range`.
 - [ ] Support `trusted-substituters`, which Nix lets untrusted clients
       choose from.
