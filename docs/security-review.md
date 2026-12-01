@@ -34,6 +34,8 @@ that group, as Nix does:
   relies on that default and leaves the setting out of `nix.conf`.
 * With an empty `build-users-group`, or when not running as root (single-user
   stores, the tests), builds run as the calling user.
+* An unsandboxed build fails while `/homeless-shelter`, the builder's
+  `HOME`, exists, as in Nix.
 * `auto-allocate-uids = true` fails the build with an error saying that
   cranix does not support it. Use `build-users-group` instead.
 
@@ -119,6 +121,5 @@ builder uses come from a trusted client.
 - [ ] Support `auto-allocate-uids` and `uid-range`.
 - [ ] Support `trusted-substituters`, which Nix lets untrusted clients
       choose from.
-- [ ] Fail unsandboxed builds when `/homeless-shelter` exists, as Nix does.
 - [ ] Make a failed build's directory kept with `keep-failed` readable to
       its owner after the build user is released.

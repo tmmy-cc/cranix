@@ -7,6 +7,10 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Fixed
+
+- An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
+
 ## [0.1.0] - 2026-11-29
 
 The first release. cranix 0.1.0 is compatible with Nix 2.24.10: the same
