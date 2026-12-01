@@ -460,6 +460,10 @@ fn conf_page() -> String {
 /// out so that they are the same everywhere.
 const HOST_DEFAULTS: &[&str] = &[
     "system",
+    "system-features",
+    "sandbox",
+    "sandbox-paths",
+    "allowed-impure-host-deps",
     "netrc-file",
     "builders",
     "cores",
@@ -591,6 +595,22 @@ pub fn cmd_man(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_defaults_are_settings() {
+        let names: Vec<_> = Settings::all_names().collect();
+        for n in HOST_DEFAULTS {
+            assert!(names.contains(n), "{n} is not a setting");
+        }
+    }
+
+    #[test]
+    fn conf_page_has_no_host_values() {
+        let page = conf_page();
+        for v in ["apple-virt", "/System/Library", "nixbld"] {
+            assert!(!page.contains(v), "cranix-conf(5) shows {v}");
+        }
+    }
 
     #[test]
     fn every_command_has_a_description() {
