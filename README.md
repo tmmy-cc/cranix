@@ -909,6 +909,7 @@ or reject them with the source position:
 | `cur-pos`           | `__curPos`                      |
 | `rec-set-overrides` | an attribute named `__overrides`|
 | `ancient-let`       | `let { …; body = …; }`          |
+| `rec-shadowing`     | a name of `rec { … }` that a `let` or function inside it shadows, or that wins over a `with` there |
 
 ```bash
 cranix --option deprecation-warnings all eval -f default.nix

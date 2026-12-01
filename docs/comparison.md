@@ -226,7 +226,11 @@ Nix's single-process, single-machine shape:
     `url-literals`, `cur-pos`, `rec-set-overrides`, `ancient-let`). Both
     are empty by default, so cranix accepts these silently, as Nix does;
     Lix rejects some of them by default. With either set, parsed files
-    skip the syntax tree cache so every warning is seen.
+    skip the syntax tree cache so every warning is seen. They also take
+    `rec-shadowing`, which Lix does not have: a `let` binding or function
+    argument inside `rec { … }` that shadows a name of the set, or a
+    `with` there whose body uses a name of the set, which the `with`
+    cannot change. It is off by default too.
   * `nix repl` completes variables, attribute paths and commands with Tab,
     keeps a history in `$XDG_STATE_HOME/cranix/repl-history` and has
     `:doc` for builtins, with Nix 2.24's documentation text, and `:edit`,
