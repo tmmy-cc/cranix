@@ -1,0 +1,67 @@
+# Line coverage of the workspace tests, published to GitHub Pages as an
+# HTML report with a shields.io endpoint for the README badge.
+name: coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/coverage.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  report:
+    name: coverage report
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: coverage
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage
+      - name: cargo llvm-cov
+        run: .github/dev cargo llvm-cov --workspace --locked --no-report
+      - name: HTML report and badge
+        run: |
+          .github/dev cargo llvm-cov report --html --output-dir target/coverage
+          .github/dev cargo llvm-cov report --json --summary-only --output-path target/coverage/summary.json
+          mv target/coverage/html public
+          percent=$(jq '.data[0].totals.lines.percent' target/coverage/summary.json)
+          jq -n --argjson p "$percent" '{
+            schemaVersion: 1,
+            label: "coverage",
+            message: "\($p | floor)%",
+            color: (if $p >= 80 then "brightgreen" elif $p >= 60 then "yellow" else "orange" end)
+          }' > public/badge.json
+          printf 'Line coverage: %.1f%%\n' "$percent" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: public
+
+  deploy:
+    name: deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: report
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
