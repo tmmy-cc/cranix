@@ -198,3 +198,40 @@ in
       ];
     }).config.environment.etc."nix/nix.conf".source;
 }
+// lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+  # The fleet soak runner's unit evaluates, with the labels the workflow
+  # asks for and a daemon that builds VM tests.
+  soak-runner =
+    let
+      config =
+        (evalNixos {
+          system = "x86_64-linux";
+          modules = [
+            self.nixosModules.default
+            self.nixosModules.soak-runner
+            {
+              services.cranix.enable = true;
+              cranix.soakRunner.enable = true;
+              cranix.soakRunner.tokenFile = "/run/secrets/runner-token";
+              networking.hostName = "soak";
+              fileSystems."/" = {
+                device = "/dev/null";
+                fsType = "ext4";
+              };
+              boot.loader.grub.enable = false;
+              system.stateVersion = lib.trivial.release;
+            }
+          ];
+        }).config;
+      runner = config.services.github-runners.cranix-soak;
+      unit = config.systemd.services.github-runner-cranix-soak;
+    in
+    assert lib.elem "kvm" runner.extraLabels;
+    assert lib.all (f: lib.elem f config.nix.settings.system-features) [
+      "kvm"
+      "nixos-test"
+    ];
+    assert lib.elem "kvm" config.users.users.github-runner.extraGroups;
+    assert lib.all (a: a.assertion) config.assertions;
+    pkgs.writeText "cranix-soak-runner" unit.serviceConfig.ExecStart;
+}

@@ -84,6 +84,8 @@
       });
 
       nixosModules.default = ./nix/nixos-module.nix;
+      # The self-hosted KVM runner of the fleet soak; see docs/nixos.md.
+      nixosModules.soak-runner = ./nix/soak-runner.nix;
       darwinModules.default = ./nix/darwin-module.nix;
 
       checks = forAllSystems (
