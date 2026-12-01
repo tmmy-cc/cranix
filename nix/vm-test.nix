@@ -2,7 +2,8 @@
 # unprivileged user through the daemon, checks that the build ran as a
 # nixbld user and its output belongs to root, substitutes from a local cache and
 # collects garbage without touching what Nix's GC roots keep, and rebuilds
-# after the daemon is killed in the middle of a build.
+# after the daemon is killed in the middle of a build. A build user's
+# sandbox lives in a user namespace that root creates.
 {
   pkgs,
   nixosModule,
@@ -65,6 +66,27 @@ let
       PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin";
       args = [ "-c" "mkdir $out; for i in $(seq 40); do echo $i > $out/f$i; sleep 0.25; done; echo done > $out/end" ];
     }
+  '';
+
+  # Sleeps long enough for the test to look at its user namespace.
+  userns = pkgs.writeText "userns.nix" ''
+    derivation {
+      name = "userns-owner";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin";
+      args = [ "-c" "sleep 20.5; echo done > $out" ];
+    }
+  '';
+
+  # Prints the uid owning the user namespace file given as its argument
+  # (the NS_GET_OWNER_UID ioctl).
+  nsOwner = pkgs.writeScript "ns-owner" ''
+    #!${pkgs.python3Minimal}/bin/python3
+    import fcntl, os, struct, sys
+    buf = bytearray(4)
+    fcntl.ioctl(os.open(sys.argv[1], os.O_RDONLY), 0xB704, buf)
+    print(struct.unpack("I", buf)[0])
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -139,6 +161,19 @@ pkgs.testers.runNixOSTest {
         assert cgroup.startswith("0::/system.slice/nix-daemon.service/nix-build-uid-"), why()
         assert machine.execute(f"test -e /sys/fs/cgroup{cgroup[3:]}")[0] != 0, why()
         assert machine.execute("pgrep -f 'sleep 777[7]'")[0] != 0, why()
+
+    # Hosts that restrict unprivileged user namespaces only let root create
+    # them, so the build's namespace must be root's, mapped to the build user.
+    with subtest("root creates the user namespace of a build user's build"):
+        machine.execute("su - alice -c 'nix-build ${userns} --no-out-link' > /tmp/userns.log 2>&1 &")
+        machine.wait_until_succeeds("pgrep -f 'sleep 20[.]5'", timeout=60)
+        pid = machine.succeed("pgrep -nf 'sleep 20[.]5'").strip()
+        owner = machine.succeed(f"${nsOwner} /proc/{pid}/ns/user").strip()
+        assert owner == "0", f"the build's user namespace belongs to uid {owner}"
+        user = machine.succeed(f"ps -o user= -p {pid}").strip()
+        assert user.startswith("nixbld"), f"the build ran as {user}"
+        machine.succeed(f"grep -q '^Groups:\\s*$' /proc/{pid}/status")
+        machine.wait_until_succeeds("grep -q -- '-userns-owner$' /tmp/userns.log", timeout=60)
 
     with subtest("paths are substituted from a local cache"):
         machine.succeed(
