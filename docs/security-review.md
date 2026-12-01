@@ -30,6 +30,10 @@ that group, as Nix does:
   fails the build with `invalid ownership on file`. A builder can only
   create such a file by hard-linking it in, and canonicalising it would
   change the file it links to.
+* A failed build's directory kept with `keep-failed` is given to the
+  daemon's user after the build user's processes are killed, so it stays
+  readable once the build user is released. Entries not owned by the
+  build user, which it can only have hard-linked in, keep their owner.
 * `build-users-group` defaults to `nixbld` for root, as in Nix; NixOS
   relies on that default and leaves the setting out of `nix.conf`.
 * With an empty `build-users-group`, or when not running as root (single-user
@@ -119,5 +123,3 @@ builder uses come from a trusted client.
 - [ ] Support `auto-allocate-uids` and `uid-range`.
 - [ ] Support `trusted-substituters`, which Nix lets untrusted clients
       choose from.
-- [ ] Make a failed build's directory kept with `keep-failed` readable to
-      its owner after the build user is released.
