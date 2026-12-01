@@ -56,6 +56,13 @@ in
     echo "$p" > $out
   '' { system = targetSystem; };
 
+  # Records the builder's `NoNewPrivs` flag.
+  newprivs = sh "sandbox-newprivs" ''
+    while read -r key value; do
+      if [ "$key" = NoNewPrivs: ]; then echo "$value" > $out; fi
+    done < /proc/self/status
+  '' { };
+
   # Runs past any timeout, with a background process that holds the log
   # pipe open.
   slow = sh "sandbox-slow" ''

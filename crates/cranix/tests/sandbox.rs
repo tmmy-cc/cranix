@@ -269,6 +269,25 @@ fn max_silent_time_kills_the_build() {
     );
 }
 
+/// Sandboxed Linux builders run with `no_new_privs` unless
+/// `allow-new-privileges` is set.
+#[test]
+#[cfg(target_os = "linux")]
+fn allow_new_privileges_controls_no_new_privs() {
+    let store = TempStore::new("newprivs");
+    for (allow, tag, expected) in [("false", "", "1"), ("true", "-allowed", "0")] {
+        let mut args = probe_args("/", "1", tag, "newprivs");
+        args.extend(SANDBOX);
+        args.extend(["--option", "allow-new-privileges", allow]);
+        let o = build(&store, &args);
+        if !sandbox_works(&o) {
+            return;
+        }
+        let flag = std::fs::read_to_string(&outputs(&o)[0]).unwrap();
+        assert_eq!(flag.trim(), expected, "allow-new-privileges = {allow}");
+    }
+}
+
 /// The personality a Linux builder of `system` runs with, in either
 /// sandbox mode (the default falls back to no sandbox where needed).
 #[cfg(target_os = "linux")]

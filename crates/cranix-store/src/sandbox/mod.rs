@@ -406,7 +406,8 @@ impl Sandbox {
 
     /// A command running `builder`, built for `platform`, inside the
     /// sandbox. With `filter_syscalls`, the Linux builder runs under a
-    /// seccomp filter, sandboxed or not, as in Nix.
+    /// seccomp filter, sandboxed or not, as in Nix, and with `no_new_privs`
+    /// unless `allow_new_privileges`.
     pub fn command(
         &self,
         builder: &str,
@@ -414,6 +415,7 @@ impl Sandbox {
         top: &Path,
         platform: &str,
         filter_syscalls: bool,
+        allow_new_privileges: bool,
         join: Option<RawFd>,
     ) -> Command {
         #[cfg(target_os = "linux")]
@@ -428,14 +430,14 @@ impl Sandbox {
                 // sandbox is set up, in the process that becomes the
                 // builder.
                 unsafe {
-                    c.pre_exec(move || f.install());
+                    c.pre_exec(move || f.install(!allow_new_privileges));
                 }
             }
             c
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (platform, filter_syscalls);
+            let _ = (platform, filter_syscalls, allow_new_privileges);
             let _ = join;
             self.command_for(builder, args, top)
         }
