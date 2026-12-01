@@ -59,6 +59,8 @@ names the Nix release it is compatible with.
   graph is taller than the terminal, leaves out finished and waiting ones
   first, no longer floods the scrollback on redraws, and marks running
   builds with ⏳.
+- A failed build's directory kept with `keep-failed` belongs to the
+  daemon's user instead of the released build user.
 
 ## [0.1.0] - 2026-11-29
 
