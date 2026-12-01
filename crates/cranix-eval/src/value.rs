@@ -746,6 +746,15 @@ impl Value {
         Value::Thunk(ThunkRef::new(ThunkState::Native(Rc::new(f))))
     }
 
+    /// The value itself for a thunk that has been forced already, so a
+    /// copy stored elsewhere does not keep the thunk alive.
+    pub fn unthunked(self) -> Value {
+        match &self {
+            Value::Thunk(t) => t.peek().unwrap_or(self),
+            _ => self,
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Null => "null",
