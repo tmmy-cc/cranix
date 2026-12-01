@@ -340,6 +340,22 @@ fn write_drv_env(
         .unwrap()
 }
 
+/// Waits until the daemon accepts connections on `sock`. The socket file
+/// appears at bind(), before the daemon listens, so its existence alone
+/// is not enough.
+fn wait_for_socket(sock: &Path) {
+    for _ in 0..500 {
+        if UnixStream::connect(sock).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!(
+        "the daemon does not accept connections on {}",
+        sock.display()
+    );
+}
+
 #[test]
 fn remote_build_through_cranix_daemon() {
     let root = scratch("remote");
@@ -358,12 +374,7 @@ fn remote_build_through_cranix_daemon() {
         let s = sock.clone();
         std::thread::spawn(move || d.serve_socket(&s));
     }
-    for _ in 0..100 {
-        if Path::new(&sock).exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for_socket(&sock);
 
     let dep = write_drv(&local, "dep", "echo dep > $out", &[]);
     let top = write_drv(
@@ -452,12 +463,7 @@ fn daemon_and_remote_builds_upload_their_outputs() {
         let s = sock.clone();
         std::thread::spawn(move || d.serve_socket(&s));
     }
-    for _ in 0..100 {
-        if Path::new(&sock).exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for_socket(&sock);
 
     let dep = write_drv(&local, "dep", "echo dep > $out", &[]);
     let top = write_drv(&local, "top", "echo $dep > $out", &[(dep.clone(), "out")]);
