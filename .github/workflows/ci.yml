@@ -72,6 +72,12 @@ jobs:
         run: .github/dev cargo test --workspace --locked
       - name: cargo build --release
         run: .github/dev cargo build --release --locked --bin cranix
+      - name: site pages generated from this commit
+        if: matrix.system == 'x86_64-linux'
+        run: .github/dev python3 scripts/site-build.py --check "$CRANIX"
+      - name: site links
+        if: matrix.system == 'x86_64-linux'
+        run: python3 tests/site-links.py
       - name: language tests (tree-walking evaluator)
         run: |
           .github/dev python3 tests/langtest.py --fetch

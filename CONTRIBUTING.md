@@ -26,6 +26,12 @@ issues track what is planned. Comment on an issue before larger work.
   for example `fix(store): …`.
 * Changes to the website in `site/` should keep working without
   JavaScript and pass `tests/site-links.py`.
+* The manual pages in `site/man/`, and the manual and release notes
+  sections of `site/index.html`, are generated from `cranix man` and
+  `CHANGELOG.md`: after changing either, run
+  `nix develop -c python3 scripts/site-build.py target/release/cranix`
+  with a fresh release build and commit the result. CI fails when they
+  are out of date.
 
 cranix is licensed under LGPL-2.1-or-later; contributions are accepted
 under the same license.
