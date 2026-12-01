@@ -28,6 +28,8 @@ names the Nix release it is compatible with.
 ### Fixed
 
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
+- `nix-env -p PROFILE --set PATH` creates the profile's directory, as in
+  Nix.
 - A failed build's directory kept with `keep-failed` belongs to the
   daemon's user instead of the released build user.
 
