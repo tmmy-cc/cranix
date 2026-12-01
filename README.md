@@ -145,7 +145,8 @@ To keep that affordable, `a // b` with a small `b` on a large `a` is a layer
 over the shared `a` (overlays and bootstrap stages do not copy the package
 set), `mapAttrs` results share one function and the attribute's interned
 name, and `intersectAttrs` walks its smaller argument. On nixpkgs, peak
-memory is 15–25% below Nix 2.24 and evaluation time is on par.
+memory is 2–12% above Nix 2.24 and evaluation is faster (see
+[Profiling](#profiling)).
 
 **Store.** A store has a *logical* directory (the one baked into hashes) and
 a *physical* one. By default the logical directory is `/nix/store` and
@@ -1202,6 +1203,33 @@ cargo build --release --features dhat-heap --target-dir target/dhat
 
 Running it writes `dhat-heap.json` to the current directory, viewable with
 dhat's `dh_view.html`. Profiling slows evaluation by about 200×.
+
+Memory is compared with Nix by the peak memory footprint that macOS
+`/usr/bin/time -l` reports; the maximum resident set size varies by up to
+0.8 GB between runs there, since macOS compresses memory. cranix runs as
+`nix-instantiate` through a symlink to `target/release/cranix`, and both
+tools evaluate with `--eval --strict --json --readonly-mode`. Two
+workloads on the nixpkgs revision `flake.lock` pins, on an aarch64-darwin
+machine with Nix 2.24.10:
+
+- *release.nix*: every job of `pkgs/top-level/release.nix` with
+  `supportedSystems = [ "x86_64-linux" ]` in one evaluation, walked as
+  `tests/release-parity.py` does (76,229 drvPaths, identical for both).
+- *haskellPackages*: whether each attribute of `haskellPackages` (for
+  aarch64-darwin) has a `drvPath`, counted with `tryEval` (7854).
+
+| Workload        | Tool   | Peak footprint | Wall time |
+|-----------------|--------|---------------:|----------:|
+| release.nix     | cranix |       37.15 GB |     160 s |
+| release.nix     | Nix    |       36.33 GB |     225 s |
+| haskellPackages | cranix |        3.91 GB |      20 s |
+| haskellPackages | Nix    |        3.49 GB |     112 s |
+
+The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
+values with the smallest footprint on both workloads. Single release.nix
+jobs need more than one evaluation of the nightly parity run may use
+(`tests` takes 6.7 GB in cranix and 6.4 GB in Nix), so that run splits its
+jobs for both tools.
 
 See [docs/comparison.md](docs/comparison.md) for how this relates to Nix,
 Lix and Snix.
