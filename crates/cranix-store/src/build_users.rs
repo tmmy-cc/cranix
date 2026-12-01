@@ -193,6 +193,31 @@ impl BuildUser {
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         chown_tree(p, uid, gid, Some(self.uid))
     }
+
+    /// Gives a kept build directory to the daemon's user, so it stays
+    /// readable once this user is released. Entries this user does not
+    /// own, which a builder can only have hard-linked in, keep their owner.
+    pub fn reclaim(&self, p: &Path) -> Result<()> {
+        // SAFETY: geteuid and getegid cannot fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        chown_owned(p, uid, gid, self.uid)
+    }
+}
+
+/// Changes the owner of every entry at or below `p` owned by `from`,
+/// without following symlinks, and leaves the other entries as they are.
+fn chown_owned(p: &Path, uid: u32, gid: u32, from: u32) -> Result<()> {
+    let err = |e: io::Error| format!("changing the owner of '{}': {e}", p.display());
+    let md = fs::symlink_metadata(p).map_err(err)?;
+    if md.uid() != from {
+        return Ok(());
+    }
+    if md.is_dir() {
+        for e in fs::read_dir(p).map_err(err)? {
+            chown_owned(&e.map_err(err)?.path(), uid, gid, from)?;
+        }
+    }
+    std::os::unix::fs::lchown(p, Some(uid), Some(gid)).map_err(err)
 }
 
 /// Changes the owner of `p` and everything below it without following
@@ -280,6 +305,23 @@ mod tests {
         for p in [d.clone(), d.join("sub")] {
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn chown_owned_skips_foreign_entries() {
+        let d = std::env::temp_dir().join(format!("cranix-bu-owned-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("sub/f"), "x").unwrap();
+        // SAFETY: geteuid and getegid cannot fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        // Entries of another uid are left alone without an error.
+        chown_owned(&d, uid, gid, uid.wrapping_add(1)).unwrap();
+        // Entries of `from` are given to `uid`.
+        chown_owned(&d, uid, gid, uid).unwrap();
+        let md = fs::symlink_metadata(d.join("sub/f")).unwrap();
+        assert_eq!((md.uid(), md.gid()), (uid, gid));
         fs::remove_dir_all(&d).unwrap();
     }
 }
