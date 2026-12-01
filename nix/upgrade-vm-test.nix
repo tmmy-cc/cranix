@@ -34,6 +34,9 @@ pkgs.testers.runNixOSTest {
     specialisation.cranix.configuration.services.cranix.enable = true;
     users.users.alice.isNormalUser = true;
     virtualisation.writableStore = true;
+    # The VM boots its kernel directly; a switch must not install GRUB,
+    # which fails on the test disk.
+    boot.loader.grub.enable = false;
     environment.systemPackages = [ pkgs.sqlite ];
   };
 
@@ -79,8 +82,13 @@ pkgs.testers.runNixOSTest {
         }
 
     def same(before, after, what):
-        for k in ("system", "user", "roots", "schema"):
+        for k in ("user", "schema"):
             assert before[k] == after[k], f"{what}: {k} changed\n{before[k]}\n---\n{after[k]}"
+        # A switch adds a system generation and its root; the earlier ones
+        # must stay.
+        for k, lines in (("system", lambda s: set(s.splitlines()[:-1])), ("roots", lambda s: set(s.splitlines()))):
+            lost = lines(before[k]) - lines(after[k])
+            assert not lost, f"{what}: {k} lost: {sorted(lost)}"
         lost = before["paths"] - after["paths"]
         assert not lost, f"{what}: valid paths lost: {sorted(lost)[:10]}"
 
@@ -135,7 +143,6 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("sockets.target")
         machine.succeed("nix --version | grep -v cranix | grep -q 2.24")
         back = state()
-        on_cranix["system"] = back["system"]
         same(on_cranix, back, "cranix to Nix")
         # Nix reads what cranix registered.
         machine.succeed("nix-store -q --hash $(readlink /home/alice/result-cranix)")
