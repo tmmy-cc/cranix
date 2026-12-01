@@ -91,6 +91,8 @@ jobs:
             .github/dev tests/$t.sh
             echo "::endgroup::"
           done
+      - name: drop-in Nix names
+        run: .github/dev tests/dropin.sh
       - name: soak test (two minutes)
         timeout-minutes: 20
         run: SOAK_OP_TIMEOUT=120 .github/dev tests/soak.sh 120
