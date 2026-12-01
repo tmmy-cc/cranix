@@ -1294,3 +1294,69 @@ h3 {
 .footer-links {
     flex-wrap: wrap;
 }
+
+/* Manual pages: the list on the landing page and the pages mandoc renders. */
+.man-list {
+    padding: 0;
+    list-style: none;
+}
+.man-list code {
+    margin-right: 0.4em;
+}
+.man-page {
+    max-width: 52em;
+    padding-top: clamp(32px, 6vw, 64px);
+    padding-bottom: clamp(56px, 8vw, 96px);
+    overflow-wrap: anywhere;
+}
+.man-page .head,
+.man-page .foot {
+    width: 100%;
+    border-collapse: collapse;
+    color: var(--color-muted);
+    font-size: 0.85rem;
+}
+.man-page .head-vol {
+    text-align: center;
+}
+.man-page .head-rtitle,
+.man-page .foot-os {
+    text-align: right;
+}
+.man-page .head-vol,
+.man-page .head-rtitle {
+    display: none;
+}
+.man-page h1.Sh {
+    margin: 1.8em 0 0.5em;
+    font-size: 1.2rem;
+    letter-spacing: 0.04em;
+}
+.man-page .permalink {
+    color: inherit;
+    text-decoration: none;
+}
+.man-page .permalink:hover {
+    text-decoration: underline;
+}
+.man-page .Bl-tag dt {
+    margin-top: 0.9em;
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+}
+.man-page .Bl-tag dd {
+    margin-left: clamp(16px, 4vw, 32px);
+}
+.man-page .foot {
+    margin-top: 48px;
+    border-top: 1px solid var(--color-line);
+}
+.man-page .foot td {
+    padding-top: 12px;
+}
+@media (min-width: 760px) {
+    .man-page .head-vol,
+    .man-page .head-rtitle {
+        display: table-cell;
+    }
+}

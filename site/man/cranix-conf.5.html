@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>cranix-conf(5): cranix and Nix settings</title>
+    <meta name="description" content="cranix-conf(5): cranix and Nix settings">
+    <link rel="canonical" href="https://cranix.cc/man/cranix-conf.5.html">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="../" aria-label="cranix home">
+                <img class="logo" src="../favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="../#manual">Manual</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container man-page">
+        <table class="head">
+          <tr>
+            <td class="head-ltitle">CRANIX-CONF(5)</td>
+            <td class="head-vol">cranix manual</td>
+            <td class="head-rtitle">CRANIX-CONF(5)</td>
+          </tr>
+        </table>
+        <div class="manual-text">
+        <section class="Sh">
+        <h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
+        <p class="Pp">cranix-conf - cranix and Nix settings</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
+        <p class="Pp">Settings are read, later ones winning, from
+            <i>$NIX_CONF_DIR/nix.conf</i> (<i>/etc/nix</i>),
+            <i>~/.config/nix/nix.conf</i>, <i>~/.config/cranix/cranix.conf</i>,
+            <b>$CRANIX_CONFIG</b>, <b>$NIX_CONFIG</b> and then the command line
+            (<b>--option</b> <i>NAME VALUE</i> or <b>--</b><i>NAME</i>). Each line has
+            the form <i>NAME</i> = <i>VALUE</i>; <b>extra-</b><i>NAME</i> appends to a
+            list. Settings that cranix does not use are accepted so that the system's
+            <i>nix.conf</i> loads.</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="SETTINGS"><a class="permalink" href="#SETTINGS">SETTINGS</a></h1>
+        <dl class="Bl-tag">
+          <dt id="accept"><a class="permalink" href="#accept"><b>accept-flake-config</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="access"><a class="permalink" href="#access"><b>access-tokens</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="allow"><a class="permalink" href="#allow"><b>allow-dirty</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="allow~2"><a class="permalink" href="#allow~2"><b>allow-import-from-derivation</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="allow~3"><a class="permalink" href="#allow~3"><b>allow-new-privileges</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="allow~4"><a class="permalink" href="#allow~4"><b>allow-symlinked-store</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="allow~5"><a class="permalink" href="#allow~5"><b>allow-unsafe-native-code-during-evaluation</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="allowed"><a class="permalink" href="#allowed"><b>allowed-impure-host-deps</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: <b>/System/Library /usr/lib /dev /bin/sh</b>.</dd>
+          <dt id="allowed~2"><a class="permalink" href="#allowed~2"><b>allowed-uris</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="allowed~3"><a class="permalink" href="#allowed~3"><b>allowed-users</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="always"><a class="permalink" href="#always"><b>always-allow-substitutes</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="auto"><a class="permalink" href="#auto"><b>auto-allocate-uids</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="auto~2"><a class="permalink" href="#auto~2"><b>auto-optimise-store</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="bash"><a class="permalink" href="#bash"><b>bash-prompt</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="bash~2"><a class="permalink" href="#bash~2"><b>bash-prompt-prefix</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="bash~3"><a class="permalink" href="#bash~3"><b>bash-prompt-suffix</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="binary"><a class="permalink" href="#binary"><b>binary-cache-public-keys</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="binary~2"><a class="permalink" href="#binary~2"><b>binary-caches</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build"><a class="permalink" href="#build"><b>build-chroot-dirs</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~2"><a class="permalink" href="#build~2"><b>build-cores</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~3"><a class="permalink" href="#build~3"><b>build-dir</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="build~4"><a class="permalink" href="#build~4"><b>build-extra-platforms</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~5"><a class="permalink" href="#build~5"><b>build-fallback</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~6"><a class="permalink" href="#build~6"><b>build-hook</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~7"><a class="permalink" href="#build~7"><b>build-max-jobs</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~8"><a class="permalink" href="#build~8"><b>build-max-log-size</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~9"><a class="permalink" href="#build~9"><b>build-max-silent-time</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~10"><a class="permalink" href="#build~10"><b>build-poll-interval</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~11"><a class="permalink" href="#build~11"><b>build-sandbox-paths</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~12"><a class="permalink" href="#build~12"><b>build-timeout</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~13"><a class="permalink" href="#build~13"><b>build-use-chroot</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~14"><a class="permalink" href="#build~14"><b>build-use-sandbox</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~15"><a class="permalink" href="#build~15"><b>build-use-substitutes</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="build~16"><a class="permalink" href="#build~16"><b>build-users-group</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="builders"><a class="permalink" href="#builders"><b>builders</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="builders~2"><a class="permalink" href="#builders~2"><b>builders-use-substitutes</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="commit"><a class="permalink" href="#commit"><b>commit-lock-file-summary</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="compress"><a class="permalink" href="#compress"><b>compress-build-log</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="connect"><a class="permalink" href="#connect"><b>connect-timeout</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="cores"><a class="permalink" href="#cores"><b>cores</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="darwin"><a class="permalink" href="#darwin"><b>darwin-log-sandbox-violations</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="debugger"><a class="permalink" href="#debugger"><b>debugger-on-trace</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="diff"><a class="permalink" href="#diff"><b>diff-hook</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="download"><a class="permalink" href="#download"><b>download-attempts</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>5</b>.</dd>
+          <dt id="download~2"><a class="permalink" href="#download~2"><b>download-buffer-size</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="download~3"><a class="permalink" href="#download~3"><b>download-speed</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="env"><a class="permalink" href="#env"><b>env-keep-derivations</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="eval"><a class="permalink" href="#eval"><b>eval-cache</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="eval~2"><a class="permalink" href="#eval~2"><b>eval-system</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="deprecation"><a class="permalink" href="#deprecation"><b>deprecation-errors</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="deprecation~2"><a class="permalink" href="#deprecation~2"><b>deprecation-warnings</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="experimental"><a class="permalink" href="#experimental"><b>experimental-features</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="extra"><a class="permalink" href="#extra"><b>extra-platforms</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="fallback"><a class="permalink" href="#fallback"><b>fallback</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="filter"><a class="permalink" href="#filter"><b>filter-syscalls</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="flake"><a class="permalink" href="#flake"><b>flake-registry</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>https://channels.nixos.org/flake-registry.json</b>.</dd>
+          <dt id="fsync"><a class="permalink" href="#fsync"><b>fsync-metadata</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="gc"><a class="permalink" href="#gc"><b>gc-keep-derivations</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="gc~2"><a class="permalink" href="#gc~2"><b>gc-keep-outputs</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="gc~3"><a class="permalink" href="#gc~3"><b>gc-reserved-space</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="hashed"><a class="permalink" href="#hashed"><b>hashed-mirrors</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="http"><a class="permalink" href="#http"><b>http-connections</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="http2"><a class="permalink" href="#http2"><b>http2</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="id"><a class="permalink" href="#id"><b>id-count</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="ignore"><a class="permalink" href="#ignore"><b>ignore-try</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="ignored"><a class="permalink" href="#ignored"><b>ignored-acls</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="impersonate"><a class="permalink" href="#impersonate"><b>impersonate-linux-26</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="impure"><a class="permalink" href="#impure"><b>impure-env</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="keep"><a class="permalink" href="#keep"><b>keep-build-log</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="keep~2"><a class="permalink" href="#keep~2"><b>keep-derivations</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="keep~3"><a class="permalink" href="#keep~3"><b>keep-env-derivations</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="keep~4"><a class="permalink" href="#keep~4"><b>keep-failed</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="keep~5"><a class="permalink" href="#keep~5"><b>keep-going</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="keep~6"><a class="permalink" href="#keep~6"><b>keep-outputs</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="log"><a class="permalink" href="#log"><b>log-lines</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="max"><a class="permalink" href="#max"><b>max-build-log-size</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="max~2"><a class="permalink" href="#max~2"><b>max-call-depth</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="max~3"><a class="permalink" href="#max~3"><b>max-free</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="max~4"><a class="permalink" href="#max~4"><b>max-jobs</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="max~5"><a class="permalink" href="#max~5"><b>max-silent-time</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>0</b>.</dd>
+          <dt id="max~6"><a class="permalink" href="#max~6"><b>max-substitution-jobs</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>16</b>.</dd>
+          <dt id="min"><a class="permalink" href="#min"><b>min-free</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="min~2"><a class="permalink" href="#min~2"><b>min-free-check-interval</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="nar"><a class="permalink" href="#nar"><b>nar-buffer-size</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="narinfo"><a class="permalink" href="#narinfo"><b>narinfo-cache-negative-ttl</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>3600</b>.</dd>
+          <dt id="narinfo~2"><a class="permalink" href="#narinfo~2"><b>narinfo-cache-positive-ttl</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>2592000</b>.</dd>
+          <dt id="netrc"><a class="permalink" href="#netrc"><b>netrc-file</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="nix"><a class="permalink" href="#nix"><b>nix-path</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="pkcs11"><a class="permalink" href="#pkcs11"><b>pkcs11-module</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="pkcs11~2"><a class="permalink" href="#pkcs11~2"><b>pkcs11-pin-file</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="plugin"><a class="permalink" href="#plugin"><b>plugin-files</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="post"><a class="permalink" href="#post"><b>post-build-hook</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="pre"><a class="permalink" href="#pre"><b>pre-build-hook</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="preallocate"><a class="permalink" href="#preallocate"><b>preallocate-contents</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="print"><a class="permalink" href="#print"><b>print-missing</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="pure"><a class="permalink" href="#pure"><b>pure-eval</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="require"><a class="permalink" href="#require"><b>require-drop-supplementary-groups</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="require~2"><a class="permalink" href="#require~2"><b>require-sigs</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="restrict"><a class="permalink" href="#restrict"><b>restrict-eval</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="run"><a class="permalink" href="#run"><b>run-diff-hook</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="sandbox"><a class="permalink" href="#sandbox"><b>sandbox</b></a></dt>
+          <dd>Values: true, false or relaxed.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="sandbox~2"><a class="permalink" href="#sandbox~2"><b>sandbox-build-dir</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="sandbox~3"><a class="permalink" href="#sandbox~3"><b>sandbox-dev-shm-size</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>50%</b>.</dd>
+          <dt id="sandbox~4"><a class="permalink" href="#sandbox~4"><b>sandbox-fallback</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="sandbox~5"><a class="permalink" href="#sandbox~5"><b>sandbox-paths</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="secret"><a class="permalink" href="#secret"><b>secret-key-files</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="signer"><a class="permalink" href="#signer"><b>signer</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="signer~2"><a class="permalink" href="#signer~2"><b>signer-allow</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="signer~3"><a class="permalink" href="#signer~3"><b>signer-audit-log</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="signer~4"><a class="permalink" href="#signer~4"><b>signer-rate-limit</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>600</b>.</dd>
+          <dt id="signer~5"><a class="permalink" href="#signer~5"><b>signer-trusted-builders</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="signer~6"><a class="permalink" href="#signer~6"><b>signer-verify-from</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="show"><a class="permalink" href="#show"><b>show-trace</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="ssl"><a class="permalink" href="#ssl"><b>ssl-cert-file</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="stalled"><a class="permalink" href="#stalled"><b>stalled-download-timeout</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="start"><a class="permalink" href="#start"><b>start-id</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="store"><a class="permalink" href="#store"><b>store</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="substitute"><a class="permalink" href="#substitute"><b>substitute</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="substituters"><a class="permalink" href="#substituters"><b>substituters</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: <b>https://cache.nixos.org</b>.</dd>
+          <dt id="sync"><a class="permalink" href="#sync"><b>sync-before-registering</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="system"><a class="permalink" href="#system"><b>system</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="system~2"><a class="permalink" href="#system~2"><b>system-features</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: <b>apple-virt benchmark big-parallel nixos-test</b>.</dd>
+          <dt id="tarball"><a class="permalink" href="#tarball"><b>tarball-ttl</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>3600</b>.</dd>
+          <dt id="timeout"><a class="permalink" href="#timeout"><b>timeout</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>0</b>.</dd>
+          <dt id="trace"><a class="permalink" href="#trace"><b>trace-function-calls</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="trace~2"><a class="permalink" href="#trace~2"><b>trace-verbose</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="trusted"><a class="permalink" href="#trusted"><b>trusted-binary-caches</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="trusted~2"><a class="permalink" href="#trusted~2"><b>trusted-public-keys</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default:
+              <b>cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=</b>.</dd>
+          <dt id="trusted~3"><a class="permalink" href="#trusted~3"><b>trusted-substituters</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="trusted~4"><a class="permalink" href="#trusted~4"><b>trusted-users</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: depends on the machine.</dd>
+          <dt id="upgrade"><a class="permalink" href="#upgrade"><b>upgrade-nix-store-path-url</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="upload"><a class="permalink" href="#upload"><b>upload-jobs</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: <b>4</b>.</dd>
+          <dt id="upload~2"><a class="permalink" href="#upload~2"><b>upload-exclude-classes</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="upload~3"><a class="permalink" href="#upload~3"><b>upload-exclude-hosts</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="upload~4"><a class="permalink" href="#upload~4"><b>upload-exclude-local</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="upload~5"><a class="permalink" href="#upload~5"><b>upload-exclude-names</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="upload~6"><a class="permalink" href="#upload~6"><b>upload-required</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="upload~7"><a class="permalink" href="#upload~7"><b>upload-to</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Default: empty.</dd>
+          <dt id="upload~8"><a class="permalink" href="#upload~8"><b>upload-types</b></a></dt>
+          <dd>Values: a list separated by white space.
+            <br/>
+            Default: empty.</dd>
+          <dt id="use"><a class="permalink" href="#use"><b>use-case-hack</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="use~2"><a class="permalink" href="#use~2"><b>use-cgroups</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="use~3"><a class="permalink" href="#use~3"><b>use-registries</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+          <dt id="use~4"><a class="permalink" href="#use~4"><b>use-sqlite-wal</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="use~5"><a class="permalink" href="#use~5"><b>use-xdg-base-directories</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>false</b>.</dd>
+          <dt id="user"><a class="permalink" href="#user"><b>user-agent-suffix</b></a></dt>
+          <dd>Values: a string.
+            <br/>
+            Accepted and not used by cranix.</dd>
+          <dt id="warn"><a class="permalink" href="#warn"><b>warn-dirty</b></a></dt>
+          <dd>Values: true or false.
+            <br/>
+            Default: <b>true</b>.</dd>
+        </dl>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+          ALSO</a></h1>
+        <p class="Pp"><a href="cranix.1.html"><b>cranix</b>(1)</a></p>
+        </section>
+        </div>
+        <table class="foot">
+          <tr>
+            <td class="foot-date">2026-11-28</td>
+            <td class="foot-os">cranix 0.1.0</td>
+          </tr>
+        </table>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix · LGPL-2.1-or-later</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="../#manual">Manual</a></li>
+                <li><a href="../imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="../privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>

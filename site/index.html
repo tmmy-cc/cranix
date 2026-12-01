@@ -49,6 +49,7 @@
                 <a href="#why">Why cranix</a>
                 <a href="#install">Install</a>
                 <a href="#compatibility">Compatibility</a>
+                <a href="#manual">Manual</a>
                 <a href="#security">Security</a>
                 <a href="#contributing">Contribute</a>
                 <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
@@ -537,6 +538,99 @@
                     <p>The full <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/install.md">installation guide</a> covers every option, installing from the bundle by hand, and testing the installer against a fake root.</p>
                 </div>
                 <p class="commands reveal">Commands: <code>eval</code>, <code>instantiate</code>, <code>build</code>, <code>run</code>, <code>shell</code>, <code>develop</code>, <code>flake metadata|<wbr>show|<wbr>lock|<wbr>update|<wbr>check|<wbr>init|<wbr>new</code>, <code>copy</code>, <code>nix-env</code>, <code>profile install|<wbr>remove|<wbr>upgrade|<wbr>list|<wbr>rollback|<wbr>history|<wbr>diff-closures|<wbr>wipe-history</code>, <code>provenance</code>, <code>source-archive</code>, <code>daemon</code>, <code>show-derivation</code>, <code>realisation info</code>, <code>hash</code>, <code>key</code>, <code>nar dump|<wbr>restore</code> and <code>store add|<wbr>path-info|<wbr>sign|<wbr>closure|<wbr>ls|<wbr>verify|<wbr>gc|<wbr>serve</code>. Global options include <code>--store</code>, <code>--builders</code>, <code>--option</code>, <code>--show-trace</code>, <code>-I</code>, <code>--arg</code>, <code>--argstr</code>, <code>--system</code> and <code>--pure</code>.</p>
+            </div>
+        </section>
+
+        <section id="manual" class="section" aria-labelledby="manual-title">
+            <div class="container">
+                <div class="section-header reveal">
+                    <p class="section-kicker">Manual</p>
+                    <h2 id="manual-title">The manual pages</h2>
+                    <p><code>cranix man</code> writes these pages for <code>man</code>; <code>cranix(1)</code> lists the commands and global options, <code>cranix-conf(5)</code> the settings.</p>
+                </div>
+                <div class="prose reveal">
+                    <!-- begin manual -->
+                    <ul class="man-list">
+                        <li><a href="man/cranix.1.html"><code>cranix(1)</code></a> build and evaluate Nix packages</li>
+                        <li><a href="man/cranix-build.1.html"><code>cranix-build(1)</code></a> build the derivations of an expression or a flake installable</li>
+                        <li><a href="man/cranix-cache.1.html"><code>cranix-cache(1)</code></a> work with binary caches</li>
+                        <li><a href="man/cranix-cache-serve.1.html"><code>cranix-cache-serve(1)</code></a> serve a binary cache over HTTP, optionally adding signatures</li>
+                        <li><a href="man/cranix-completion.1.html"><code>cranix-completion(1)</code></a> print a shell completion script</li>
+                        <li><a href="man/cranix-config.1.html"><code>cranix-config(1)</code></a> inspect the settings</li>
+                        <li><a href="man/cranix-config-show.1.html"><code>cranix-config-show(1)</code></a> print the settings in effect</li>
+                        <li><a href="man/cranix-copy.1.html"><code>cranix-copy(1)</code></a> copy closures to or from a binary cache</li>
+                        <li><a href="man/cranix-daemon.1.html"><code>cranix-daemon(1)</code></a> serve the store to Nix clients</li>
+                        <li><a href="man/cranix-develop.1.html"><code>cranix-develop(1)</code></a> start a shell with the build environment of a derivation</li>
+                        <li><a href="man/cranix-eval.1.html"><code>cranix-eval(1)</code></a> evaluate an expression, a file or a flake installable and print the value</li>
+                        <li><a href="man/cranix-flake.1.html"><code>cranix-flake(1)</code></a> inspect, lock and create flakes</li>
+                        <li><a href="man/cranix-flake-archive.1.html"><code>cranix-flake-archive(1)</code></a> fetch a flake&#x27;s inputs into the store; --json prints the paths</li>
+                        <li><a href="man/cranix-flake-check.1.html"><code>cranix-flake-check(1)</code></a> evaluate and build the checks of a flake</li>
+                        <li><a href="man/cranix-flake-info.1.html"><code>cranix-flake-info(1)</code></a> print the metadata of a flake (an alias of flake metadata)</li>
+                        <li><a href="man/cranix-flake-init.1.html"><code>cranix-flake-init(1)</code></a> create a flake in the current directory from a template</li>
+                        <li><a href="man/cranix-flake-lock.1.html"><code>cranix-flake-lock(1)</code></a> create or complete the lock file of a flake</li>
+                        <li><a href="man/cranix-flake-metadata.1.html"><code>cranix-flake-metadata(1)</code></a> print the metadata of a flake</li>
+                        <li><a href="man/cranix-flake-new.1.html"><code>cranix-flake-new(1)</code></a> create a flake in a new directory from a template</li>
+                        <li><a href="man/cranix-flake-show.1.html"><code>cranix-flake-show(1)</code></a> print the outputs of a flake</li>
+                        <li><a href="man/cranix-flake-update.1.html"><code>cranix-flake-update(1)</code></a> update the inputs of a flake&#x27;s lock file</li>
+                        <li><a href="man/cranix-hash.1.html"><code>cranix-hash(1)</code></a> compute and convert hashes</li>
+                        <li><a href="man/cranix-hash-convert.1.html"><code>cranix-hash-convert(1)</code></a> convert a hash to another encoding</li>
+                        <li><a href="man/cranix-hash-file.1.html"><code>cranix-hash-file(1)</code></a> print the hash of a file&#x27;s contents</li>
+                        <li><a href="man/cranix-hash-path.1.html"><code>cranix-hash-path(1)</code></a> print the hash of the NAR serialisation of a path</li>
+                        <li><a href="man/cranix-installer.1.html"><code>cranix-installer(1)</code></a> install, upgrade to or uninstall cranix as the system&#x27;s Nix</li>
+                        <li><a href="man/cranix-instantiate.1.html"><code>cranix-instantiate(1)</code></a> write the derivations of an expression to the store and print their paths</li>
+                        <li><a href="man/cranix-key.1.html"><code>cranix-key(1)</code></a> create signing keys</li>
+                        <li><a href="man/cranix-key-convert-public-to-pem.1.html"><code>cranix-key-convert-public-to-pem(1)</code></a> print a public key as PEM, for cosign verify --key</li>
+                        <li><a href="man/cranix-key-convert-secret-to-public.1.html"><code>cranix-key-convert-secret-to-public(1)</code></a> print the public key of a secret key read from standard input, or of a key on a PKCS#11 token</li>
+                        <li><a href="man/cranix-key-generate-secret.1.html"><code>cranix-key-generate-secret(1)</code></a> generate a secret signing key, in a file or on a PKCS#11 token</li>
+                        <li><a href="man/cranix-man.1.html"><code>cranix-man(1)</code></a> write the manual pages</li>
+                        <li><a href="man/cranix-nar.1.html"><code>cranix-nar(1)</code></a> write and unpack NAR archives</li>
+                        <li><a href="man/cranix-nar-dump.1.html"><code>cranix-nar-dump(1)</code></a> write the NAR serialisation of a path to standard output</li>
+                        <li><a href="man/cranix-nar-restore.1.html"><code>cranix-nar-restore(1)</code></a> unpack a NAR archive from standard input</li>
+                        <li><a href="man/cranix-nix-env.1.html"><code>cranix-nix-env(1)</code></a> manage a profile with manifest.nix, as nix-env does (also: cranix env)</li>
+                        <li><a href="man/cranix-print-dev-env.1.html"><code>cranix-print-dev-env(1)</code></a> print the build environment of a derivation as shell code, as direnv&#x27;s use flake reads it</li>
+                        <li><a href="man/cranix-profile.1.html"><code>cranix-profile(1)</code></a> manage a profile with manifest.json, as nix profile does</li>
+                        <li><a href="man/cranix-profile-add.1.html"><code>cranix-profile-add(1)</code></a> add packages to a profile (an alias of profile install)</li>
+                        <li><a href="man/cranix-profile-diff-closures.1.html"><code>cranix-profile-diff-closures(1)</code></a> show how the closures of successive generations of a profile differ</li>
+                        <li><a href="man/cranix-profile-history.1.html"><code>cranix-profile-history(1)</code></a> list the generations of a profile and what changed</li>
+                        <li><a href="man/cranix-profile-install.1.html"><code>cranix-profile-install(1)</code></a> add packages to a profile</li>
+                        <li><a href="man/cranix-profile-list.1.html"><code>cranix-profile-list(1)</code></a> list the packages of a profile</li>
+                        <li><a href="man/cranix-profile-remove.1.html"><code>cranix-profile-remove(1)</code></a> remove packages from a profile</li>
+                        <li><a href="man/cranix-profile-rollback.1.html"><code>cranix-profile-rollback(1)</code></a> switch a profile to an earlier generation</li>
+                        <li><a href="man/cranix-profile-upgrade.1.html"><code>cranix-profile-upgrade(1)</code></a> upgrade the flake packages of a profile</li>
+                        <li><a href="man/cranix-profile-wipe-history.1.html"><code>cranix-profile-wipe-history(1)</code></a> delete the old generations of a profile</li>
+                        <li><a href="man/cranix-provenance.1.html"><code>cranix-provenance(1)</code></a> write SLSA provenance of the outputs, optionally signed</li>
+                        <li><a href="man/cranix-provenance-verify.1.html"><code>cranix-provenance-verify(1)</code></a> check signed provenance</li>
+                        <li><a href="man/cranix-realisation.1.html"><code>cranix-realisation(1)</code></a> work with the realisations of content-addressed outputs</li>
+                        <li><a href="man/cranix-realisation-info.1.html"><code>cranix-realisation-info(1)</code></a> print the realisations of derivation outputs</li>
+                        <li><a href="man/cranix-repl.1.html"><code>cranix-repl(1)</code></a> read expressions and print their values</li>
+                        <li><a href="man/cranix-run.1.html"><code>cranix-run(1)</code></a> build and run a flake app or package</li>
+                        <li><a href="man/cranix-sbom.1.html"><code>cranix-sbom(1)</code></a> write the SBOM of a package or NixOS system</li>
+                        <li><a href="man/cranix-sbom-lock.1.html"><code>cranix-sbom-lock(1)</code></a> write the SBOM of a lock file</li>
+                        <li><a href="man/cranix-shell.1.html"><code>cranix-shell(1)</code></a> start a shell with the given packages on PATH</li>
+                        <li><a href="man/cranix-show-config.1.html"><code>cranix-show-config(1)</code></a> print the settings in effect (config show, as Nix before 2.20 spells it)</li>
+                        <li><a href="man/cranix-show-derivation.1.html"><code>cranix-show-derivation(1)</code></a> print a derivation as JSON</li>
+                        <li><a href="man/cranix-signer.1.html"><code>cranix-signer(1)</code></a> sign store paths for other machines</li>
+                        <li><a href="man/cranix-signer-serve.1.html"><code>cranix-signer-serve(1)</code></a> run a remote signer over SSH or a Unix socket</li>
+                        <li><a href="man/cranix-source-archive.1.html"><code>cranix-source-archive(1)</code></a> bundle every source of a release with an index</li>
+                        <li><a href="man/cranix-store.1.html"><code>cranix-store(1)</code></a> work with the store</li>
+                        <li><a href="man/cranix-store-add.1.html"><code>cranix-store-add(1)</code></a> add a file or directory to the store</li>
+                        <li><a href="man/cranix-store-closure.1.html"><code>cranix-store-closure(1)</code></a> print the closure of store paths</li>
+                        <li><a href="man/cranix-store-dump-db.1.html"><code>cranix-store-dump-db(1)</code></a> write the registrations of store paths in Nix&#x27;s format</li>
+                        <li><a href="man/cranix-store-gc.1.html"><code>cranix-store-gc(1)</code></a> delete unreachable store paths</li>
+                        <li><a href="man/cranix-store-load-db.1.html"><code>cranix-store-load-db(1)</code></a> register paths from Nix&#x27;s registration format on standard input</li>
+                        <li><a href="man/cranix-store-ls.1.html"><code>cranix-store-ls(1)</code></a> list the paths in the store</li>
+                        <li><a href="man/cranix-store-path-info.1.html"><code>cranix-store-path-info(1)</code></a> print information about store paths, locally or in a binary cache</li>
+                        <li><a href="man/cranix-store-serve.1.html"><code>cranix-store-serve(1)</code></a> serve the store to ssh:// clients</li>
+                        <li><a href="man/cranix-store-sign.1.html"><code>cranix-store-sign(1)</code></a> add signatures to local store paths with key files, PKCS#11 keys or a remote signer</li>
+                        <li><a href="man/cranix-store-verify.1.html"><code>cranix-store-verify(1)</code></a> check the contents of the store against its metadata</li>
+                        <li><a href="man/cranix-vuln-db.1.html"><code>cranix-vuln-db(1)</code></a> maintain the vulnerability database</li>
+                        <li><a href="man/cranix-vuln-db-import.1.html"><code>cranix-vuln-db-import(1)</code></a> import OSV or NVD data into the vulnerability database</li>
+                        <li><a href="man/cranix-vuln-db-update.1.html"><code>cranix-vuln-db-update(1)</code></a> download the vulnerability database</li>
+                        <li><a href="man/cranix-vuln-scan.1.html"><code>cranix-vuln-scan(1)</code></a> check an SBOM against the vulnerability database</li>
+                        <li><a href="man/cranix-conf.5.html"><code>cranix-conf(5)</code></a> cranix and Nix settings</li>
+                    </ul>
+                    <!-- end manual -->
+                </div>
             </div>
         </section>
 
