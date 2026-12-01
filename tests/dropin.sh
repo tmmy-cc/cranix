@@ -153,6 +153,8 @@ drv=$(nix-instantiate "$tmp/shell.nix")
 p=$(nix-store --realise "$drv" --add-root "$tmp/shell-root")
 [ -e "$p" ] || nix-store -q -R "$p" > /dev/null || fail "nix-store --realise DRV"
 [ "$(readlink "$tmp/shell-root")" = "$p" ] || fail "nix-store --realise --add-root"
+nix-store --realise "$p" --add-root "$tmp/gcroots/new/root" > /dev/null || fail "nix-store --realise --add-root DIR/ROOT"
+[ "$(readlink "$tmp/gcroots/new/root")" = "$p" ] || fail "nix-store --add-root in a new directory"
 r=$(printf 'x = 20\nx + 22\n:t x\n' | nix repl)
 [ "$r" = "$(printf '42\nan integer')" ] || fail "nix repl: $r"
 h=$(echo hi > "$tmp/f" && nix-hash --flat --type sha256 --base32 "$tmp/f")
