@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://github.com/tmmy-cc/cranix/actions/workflows/ci.yml"><img src="https://github.com/tmmy-cc/cranix/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/tmmy-cc/cranix/actions/workflows/parity.yml"><img src="https://github.com/tmmy-cc/cranix/actions/workflows/parity.yml/badge.svg?branch=main" alt="nixpkgs parity status"></a>
+  <a href="https://tmmy-cc.github.io/cranix/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftmmy-cc.github.io%2Fcranix%2Fbadge.json" alt="test coverage"></a>
 </p>
 
 A Rust implementation of the Nix package manager: the Nix language, store
