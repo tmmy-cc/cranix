@@ -40,6 +40,11 @@ impl Store {
         out
     }
 
+    /// The directory of indirect roots, `auto` in Nix's GC roots.
+    fn auto_roots(&self) -> Option<PathBuf> {
+        self.nix_gcroots.as_ref().map(|d| d.join("auto"))
+    }
+
     fn find_nix_roots(
         &self,
         path: &Path,
@@ -68,10 +73,18 @@ impl Store {
                 Some(parent) if target.is_relative() => parent.join(target),
                 _ => target,
             };
+            // An indirect root in `auto` is a link to a symlink, which
+            // clients name (any of them, through the daemon); as in Nix, a
+            // directory there is not read, or a root to `/` would make
+            // every collection walk the file system.
+            let readable = || {
+                path.parent() != self.auto_roots().as_deref()
+                    || fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink())
+            };
             match self.dir.to_store_path(&target.to_string_lossy()) {
                 Some((p, _)) if self.is_valid(&p) => out.push((path.to_path_buf(), p)),
                 Some(_) => {}
-                None if follow => self.find_nix_roots(&target, false, depth + 1, out),
+                None if follow && readable() => self.find_nix_roots(&target, false, depth + 1, out),
                 None => {}
             }
         }
@@ -130,6 +143,32 @@ mod tests {
         }
         // Nix's tree is left as it was, stale link included.
         assert!(fs::symlink_metadata(roots.join("auto/stale")).is_ok());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// An indirect root naming a directory roots nothing in it, so a
+    /// client's root to `/` does not make collections walk the file system
+    /// (fuzz target `daemon_server` timed out on that).
+    #[test]
+    fn indirect_roots_to_directories_are_not_read() {
+        let tmp = std::env::temp_dir().join(format!("cranix-nix-roots-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = Store::open_at(&tmp.join("s")).unwrap();
+        let none = BTreeSet::new();
+        let p = store.add_text("in-dir", b"in-dir", &none).unwrap();
+        let q = store.add_text("linked", b"linked", &none).unwrap();
+        let dir = tmp.join("dir");
+        fs::create_dir_all(&dir).unwrap();
+        symlink(store.dir.print(&p), dir.join("link")).unwrap();
+        symlink(store.dir.print(&q), tmp.join("result")).unwrap();
+        store.add_indirect_root(&dir).unwrap();
+        store.add_indirect_root(&tmp.join("result")).unwrap();
+        let found: BTreeSet<StorePath> = store.nix_roots().into_iter().map(|(_, p)| p).collect();
+        assert_eq!(found, [q].into());
+        store.add_indirect_root(Path::new("/")).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(store.nix_roots().len(), 1);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
         let _ = fs::remove_dir_all(&tmp);
     }
 
