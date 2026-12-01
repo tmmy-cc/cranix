@@ -1474,10 +1474,12 @@ fn dev_env(
         };
         rc.push_str(&format!("export {k}={}\n", shell_quote(&v)));
     }
-    rc.push_str(&format!(
-        "export NIX_BUILD_TOP={t} TMPDIR={t} TEMPDIR={t} TMP={t} TEMP={t}\nexport IN_NIX_SHELL=impure\nunset NIX_ENFORCE_PURITY\n",
-        t = shell_quote(&tmp.to_string_lossy())
-    ));
+    // A build directory made when the code runs, as Nix does: direnv
+    // caches the code of print-dev-env and sources it long after this
+    // process and its directories are gone.
+    rc.push_str(
+        "export NIX_BUILD_TOP=\"$(mktemp -d -t nix-shell.XXXXXX)\"\nexport TMPDIR=\"$NIX_BUILD_TOP\" TEMPDIR=\"$NIX_BUILD_TOP\" TMP=\"$NIX_BUILD_TOP\" TEMP=\"$NIX_BUILD_TOP\"\nexport IN_NIX_SHELL=impure\nunset NIX_ENFORCE_PURITY\n",
+    );
     rc.push_str(
         "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n",
     );
