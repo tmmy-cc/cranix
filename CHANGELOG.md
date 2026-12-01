@@ -11,6 +11,8 @@ names the Nix release it is compatible with.
 
 - `allow-new-privileges` lets Linux builders under the seccomp filter gain
   privileges through setuid binaries, as in Nix.
+- `nix repl` prints nested sets and lists over several indented lines and
+  elides deep or long values; `:p` prints everything.
 
 ### Fixed
 

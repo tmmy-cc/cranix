@@ -234,6 +234,12 @@ Nix's single-process, single-machine shape:
     then reads every file again, as Nix 2.24 does. Nix 2.24 has
     these through editline; Lix adds `:doc` for lambdas with doc comments,
     which cranix does not.
+  * `nix repl` prints a set or list that holds another non-empty set or
+    list over several lines, indented, as Lix does, and elides what lies
+    deeper than three levels (`{ «…» }`) or past the first 50 items of a set
+    or list (`«10 items elided»`); `:p` prints everything. Nix 2.24 prints
+    every value on one line. `nix eval` and `nix-instantiate --eval` print
+    as Nix 2.24 does.
   * `NO_COLOR` turns off the bold labels of `nix flake metadata` and the
     colours of `nix flake show`, which Nix 2.24 writes regardless.
   * Errors show the source lines and suggest close names ("Did you mean
