@@ -248,7 +248,7 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
             "t" | "type" => Ok(describe(ev.force(&v)?.type_name()).to_string()),
             "p" | "print" => {
                 ev.deep_force(&v)?;
-                print::print_value(&ev, &v, true)
+                print::print_pretty(&ev, &v, true, print::Limits::NONE)
             }
             "b" | "build" => {
                 let a = ev.force_attrs(&v)?;
@@ -260,7 +260,7 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             _ => {
                 ev.force(&v)?;
-                print::print_value(&ev, &v, false)
+                print::print_pretty(&ev, &v, false, print::Limits::REPL)
             }
         });
         match out {
@@ -560,9 +560,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn edit_finds_paths_and_package_positions() {
-        let root = std::env::temp_dir().join(format!("cranix-repl-edit-{}", std::process::id()));
+    fn test_eval(name: &str) -> std::rc::Rc<cranix_eval::Eval> {
+        let root = std::env::temp_dir().join(format!("cranix-repl-{name}-{}", std::process::id()));
         let store = cranix_store::Store::open_at(&root).expect("opening a temporary store");
         let opts = cranix_eval::Options {
             search_path: Vec::new(),
@@ -573,7 +572,12 @@ mod tests {
             resolve_search: None,
             deprecations: Default::default(),
         };
-        let ev = cranix_eval::Eval::new(store, opts);
+        cranix_eval::Eval::new(store, opts)
+    }
+
+    #[test]
+    fn edit_finds_paths_and_package_positions() {
+        let ev = test_eval("edit");
         let scope = Scope::default();
         assert_eq!(
             edit_target(&ev, &scope, "/a/b.nix"),
@@ -594,6 +598,79 @@ mod tests {
         assert_eq!(
             s.wrap("x + y"),
             "with ({ y = 2; }); let x = (1); in (\nx + y\n)"
+        );
+    }
+
+    fn pretty(ev: &cranix_eval::Eval, src: &str, strict: bool, limits: print::Limits) -> String {
+        let v = ev.eval_string(src, "/").expect("evaluating");
+        if strict {
+            ev.deep_force(&v).expect("forcing");
+        } else {
+            ev.force(&v).expect("forcing");
+        }
+        print::print_pretty(ev, &v, strict, limits).expect("printing")
+    }
+
+    #[test]
+    fn flat_values_stay_on_one_line() {
+        let ev = test_eval("flat");
+        let p = |s| pretty(&ev, s, true, print::Limits::NONE);
+        assert_eq!(
+            p("{ a = 1; b = [ 2 3 ]; }"),
+            "{\n  a = 1;\n  b = [ 2 3 ];\n}"
+        );
+        assert_eq!(p("{ a = 1; b = \"x\"; }"), "{ a = 1; b = \"x\"; }");
+        assert_eq!(p("[ 1 [ ] { } ]"), "[ 1 [ ] { } ]");
+    }
+
+    #[test]
+    fn nested_values_are_indented() {
+        let ev = test_eval("nested");
+        assert_eq!(
+            pretty(
+                &ev,
+                "{ a.b = [ 1 { c = 2; } ]; d = 3; }",
+                true,
+                print::Limits::NONE
+            ),
+            "{\n  a = {\n    b = [\n      1\n      { c = 2; }\n    ];\n  };\n  d = 3;\n}"
+        );
+    }
+
+    #[test]
+    fn repl_limits_elide_deep_and_long_values() {
+        let ev = test_eval("limits");
+        assert_eq!(
+            pretty(&ev, "{ a.b.c.d = 1; }", true, print::Limits::REPL),
+            "{\n  a = {\n    b = {\n      c = { «…» };\n    };\n  };\n}"
+        );
+        assert_eq!(
+            pretty(&ev, "builtins.genList (x: x) 60", true, print::Limits::REPL),
+            format!(
+                "[ {} «10 items elided» ]",
+                (0..50).map(|i| i.to_string()).collect::<Vec<_>>().join(" ")
+            )
+        );
+        assert_eq!(
+            pretty(
+                &ev,
+                "{ a = 1; b = 2; c = 3; }",
+                true,
+                print::Limits {
+                    max_depth: 3,
+                    max_items: 2
+                }
+            ),
+            "{ a = 1; b = 2; «1 attributes elided» }"
+        );
+        assert_eq!(
+            pretty(
+                &ev,
+                "builtins.genList (x: { inherit x; }) 3",
+                false,
+                print::Limits::REPL
+            ),
+            "[ «thunk» «thunk» «thunk» ]"
         );
     }
 }
