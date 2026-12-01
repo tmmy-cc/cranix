@@ -30,6 +30,9 @@ names the Nix release it is compatible with.
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
 - A failed build's directory kept with `keep-failed` belongs to the
   daemon's user instead of the released build user.
+- Sandboxed builds as a build user work on hosts that restrict unprivileged
+  user namespaces: root creates the namespace and maps it to the build user,
+  as in Nix.
 
 ## [0.1.0] - 2026-11-29
 
