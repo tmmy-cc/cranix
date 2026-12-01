@@ -241,4 +241,32 @@ mod tests {
         drop(store);
         fsutil::remove_all(&root).unwrap();
     }
+
+    #[test]
+    fn verify_all_names_modified_paths() {
+        let root = std::env::temp_dir().join(format!("cranix-verify-test-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let store = Store::open_at(&root).unwrap();
+        let mut paths = Vec::new();
+        for i in 0..8 {
+            let p = store
+                .add_text(
+                    &format!("f{i}"),
+                    format!("{i}\n").as_bytes(),
+                    &BTreeSet::new(),
+                )
+                .unwrap();
+            paths.push(p);
+        }
+        assert!(store.verify_all().unwrap().is_empty());
+        let real = store.real_path(&paths[3]);
+        let mut perm = std::fs::metadata(&real).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&real, perm).unwrap();
+        std::fs::write(&real, "changed\n").unwrap();
+        assert_eq!(store.verify_all().unwrap(), vec![paths[3].clone()]);
+        drop(store);
+        fsutil::remove_all(&root).unwrap();
+    }
 }

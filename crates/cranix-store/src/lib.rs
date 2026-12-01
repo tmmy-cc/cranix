@@ -591,6 +591,28 @@ impl Store {
         Ok(h == info.nar_hash && size == info.nar_size)
     }
 
+    /// The valid paths whose contents no longer match their recorded NAR
+    /// hash. Paths are hashed on all cores, since reading the store is
+    /// slow on network and virtual file systems.
+    pub fn verify_all(&self) -> Result<Vec<StorePath>> {
+        let mut expected = Vec::new();
+        for p in self.valid_paths()? {
+            if let Some(info) = self.query_info(&p)? {
+                expected.push((self.real_path(&p), p, info.nar_hash, info.nar_size));
+            }
+        }
+        let bad = std::sync::Mutex::new(Vec::new());
+        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
+        substitute::parallel(&expected, jobs * 2, |(real, p, hash, size)| {
+            if !Store::nar_hash(real).is_ok_and(|(h, n)| h == *hash && n == *size) {
+                bad.lock().unwrap().push(p.clone());
+            }
+        });
+        let mut bad = bad.into_inner().unwrap();
+        bad.sort();
+        Ok(bad)
+    }
+
     pub fn log_path(&self, drv: &StorePath) -> PathBuf {
         self.state.join("log").join(drv.base_name())
     }
