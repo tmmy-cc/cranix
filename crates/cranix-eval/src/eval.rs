@@ -221,15 +221,15 @@ impl Eval {
         for (k, x) in ov.iter() {
             match def.statics.binary_search_by(|(s, _)| s.cmp(k)) {
                 Ok(j) => {
-                    env.set(j, x.clone());
+                    env.set(j, x.get());
                     if let Some(e) = entries.iter_mut().find(|(s, _)| s == k) {
-                        e.1 = x.clone();
+                        e.1 = x.get();
                     }
                 }
                 Err(_) => match entries.iter_mut().find(|(s, _)| s == k) {
-                    Some(e) => e.1 = x.clone(),
+                    Some(e) => e.1 = x.get(),
                     None => {
-                        entries.push((k.clone(), x.clone()));
+                        entries.push((k.clone(), x.get()));
                         added = true;
                     }
                 },
@@ -400,7 +400,7 @@ impl Eval {
         let e = self.parse_scoped(&src, &path, &dir, &names)?;
         let env = Env::new(
             Some(self.base_env().clone()),
-            scope.iter().map(|(_, v)| v.clone()).collect(),
+            scope.iter().map(|(_, v)| v.get()).collect(),
         );
         self.eval(e, &env)
     }
@@ -459,6 +459,18 @@ impl Eval {
         if let Value::Thunk(_) = v {
             let r = self.force(&v)?;
             en.set(i, r.clone());
+            return Ok(r);
+        }
+        Ok(v)
+    }
+
+    /// Forces a set entry or list item and stores the result in it, so it
+    /// no longer keeps the thunk's allocation alive.
+    pub(crate) fn force_item(&self, it: &Item) -> R<Value> {
+        let v = it.get();
+        if let Value::Thunk(_) = v {
+            let r = self.force(&v)?;
+            it.set_forced(r.clone());
             return Ok(r);
         }
         Ok(v)
@@ -535,8 +547,8 @@ impl Eval {
                 while let Some(en) = cur {
                     if let Some(attrs) = en.with_attrs() {
                         let a = self.force_attrs(&attrs)?;
-                        if let Some(v) = a.get(name) {
-                            return self.force(v);
+                        if let Some(v) = a.item(name) {
+                            return self.force_item(v);
                         }
                     }
                     cur = en.parent.as_ref();
@@ -644,33 +656,37 @@ impl Eval {
     ) -> R<Value> {
         for (i, k) in path.iter().enumerate() {
             let k = self.key(k, env)?;
-            let found = match (&v, hints) {
-                (Value::Attrs(a), Some(h)) => a.get_hinted(&k, &h[i]),
-                (Value::Attrs(a), None) => a.get(&k),
-                _ => None,
-            };
             match &v {
-                Value::Attrs(a) => match found {
-                    Some(x) => {
-                        let x = x.clone();
-                        // A black hole reached here means the attribute
-                        // depends on itself, so point at the selection.
-                        let r = self.locate(self.force(&x), pos);
-                        v = self.with_frame(r, || {
-                            Frame::new(format!("while evaluating the attribute '{k}'"), Some(pos))
-                        })?;
-                    }
-                    None => {
-                        if let Some(d) = default {
-                            return self.eval(d, env);
+                Value::Attrs(a) => {
+                    let a = a.clone();
+                    let found = match hints {
+                        Some(h) => a.get_hinted(&k, &h[i]),
+                        None => a.item(&k),
+                    };
+                    match found {
+                        Some(x) => {
+                            // A black hole reached here means the attribute
+                            // depends on itself, so point at the selection.
+                            let r = self.locate(self.force_item(x), pos);
+                            v = self.with_frame(r, || {
+                                Frame::new(
+                                    format!("while evaluating the attribute '{k}'"),
+                                    Some(pos),
+                                )
+                            })?;
                         }
-                        let hint = crate::error::did_you_mean(
-                            k.as_str(),
-                            a.iter().map(|(s, _)| s.as_str()),
-                        );
-                        return err_hint(Some(pos), format!("attribute '{k}' missing"), hint);
+                        None => {
+                            if let Some(d) = default {
+                                return self.eval(d, env);
+                            }
+                            let hint = crate::error::did_you_mean(
+                                k.as_str(),
+                                a.iter().map(|(s, _)| s.as_str()),
+                            );
+                            return err_hint(Some(pos), format!("attribute '{k}' missing"), hint);
+                        }
                     }
-                },
+                }
                 _ => {
                     if let Some(d) = default {
                         return self.eval(d, env);
@@ -1019,7 +1035,7 @@ impl Eval {
             }
             Value::Attrs(a) => match a.get(&self.syms.functor) {
                 Some(fun) => {
-                    let fun = self.force(fun)?;
+                    let fun = self.force(&fun)?;
                     let g = self.call_at(&fun, f.clone(), site)?;
                     self.call_at(&g, arg, site)
                 }
@@ -1241,7 +1257,7 @@ impl Eval {
                     return Ok(());
                 }
                 for (k, x) in a.iter() {
-                    let x = self.with_frame(self.force(x), || {
+                    let x = self.with_frame(self.force(&x.get()), || {
                         Frame::new(format!("while evaluating the attribute '{k}'"), None)
                     })?;
                     self.deep_force_inner(&x, seen)?;
@@ -1265,7 +1281,7 @@ impl Eval {
 
     pub fn is_derivation(&self, a: &Attrs) -> R<bool> {
         match a.get(&self.syms.ty) {
-            Some(t) => match self.force(t)? {
+            Some(t) => match self.force(&t)? {
                 Value::Str(s) => Ok(s.s == "derivation"),
                 _ => Ok(false),
             },
@@ -1294,12 +1310,12 @@ impl Eval {
             }
             Value::Attrs(a) => {
                 if let Some(f) = a.get(&self.syms.to_string) {
-                    let f = self.force(f)?;
+                    let f = self.force(&f)?;
                     let r = self.call(&f, v.clone())?;
                     return self.coerce_to_string(&r, o, ctx);
                 }
                 if let Some(p) = a.get(&self.syms.out_path) {
-                    return self.coerce_to_string(p, o, ctx);
+                    return self.coerce_to_string(&p, o, ctx);
                 }
                 err(format!(
                     "cannot coerce a set to a string: {}",
@@ -1575,7 +1591,7 @@ impl Eval {
                     && let (Some(p), Some(q)) =
                         (x.get(&self.syms.out_path), y.get(&self.syms.out_path))
                 {
-                    return self.eq(p, q);
+                    return self.eq(&p, &q);
                 }
                 if x.len() != y.len() {
                     return Ok(false);
@@ -1584,7 +1600,7 @@ impl Eval {
                 // sets are compared without caching a merged copy.
                 for (k, v1) in x.entries_uncached().iter() {
                     match y.get(k) {
-                        Some(v2) if self.eq_member(v1, v2)? => {}
+                        Some(v2) if self.eq_member(&v1.get(), &v2)? => {}
                         _ => return Ok(false),
                     }
                 }

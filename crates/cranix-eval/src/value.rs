@@ -286,7 +286,48 @@ impl NixStr {
     }
 }
 
-pub type Entry = (Sym, Value);
+pub type Entry = (Sym, Item);
+
+/// A set entry's value. Selecting a thunk stores the forced value back
+/// with [`Item::set_forced`], so the set no longer keeps the thunk's
+/// allocation alive.
+///
+/// Sets are shared and read while other values are being forced, which
+/// may write to the same item. Every read therefore copies the value out
+/// with [`Item::get`], and no reference into an item's value outlives a
+/// call that runs no evaluator code, as for environment slots.
+#[repr(transparent)]
+pub struct Item(UnsafeCell<Value>);
+
+impl Item {
+    pub fn new(v: Value) -> Item {
+        Item(UnsafeCell::new(v))
+    }
+
+    #[inline]
+    pub fn get(&self) -> Value {
+        // SAFETY: no `&mut` to the value outlives `set_forced`, which runs
+        // no evaluator code while it holds one, and cloning a value only
+        // touches reference counts.
+        unsafe { (*self.0.get()).clone() }
+    }
+
+    /// Replaces the item's thunk with the value it was forced to, so every
+    /// reader sees the same value before and after.
+    pub fn set_forced(&self, v: Value) {
+        // SAFETY: as in `get`. The old value is dropped after the write,
+        // so its destructor cannot observe a half-written item.
+        let old = unsafe { std::ptr::replace(self.0.get(), v) };
+        drop(old);
+    }
+}
+
+impl Clone for Item {
+    /// Copies the value, or the value of a thunk forced already.
+    fn clone(&self) -> Item {
+        Item::new(self.get().unthunked())
+    }
+}
 
 /// Attribute set. Entries iterate sorted by key.
 ///
@@ -331,7 +372,7 @@ impl Default for Attrs {
     }
 }
 
-fn find<'a>(v: &'a [Entry], k: &Sym) -> Option<&'a Value> {
+fn find<'a>(v: &'a [Entry], k: &Sym) -> Option<&'a Item> {
     // Symbols are interned, so small sets are scanned by pointer identity;
     // string comparisons are only needed for binary search.
     if v.len() <= 24 {
@@ -340,7 +381,7 @@ fn find<'a>(v: &'a [Entry], k: &Sym) -> Option<&'a Value> {
     v.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| &v[i].1)
 }
 
-fn find_str<'a>(v: &'a [Entry], k: &str) -> Option<&'a Value> {
+fn find_str<'a>(v: &'a [Entry], k: &str) -> Option<&'a Item> {
     v.binary_search_by(|(s, _)| s.as_str().cmp(k))
         .ok()
         .map(|i| &v[i].1)
@@ -374,7 +415,13 @@ fn merge(a: &[Entry], b: &[Entry]) -> Vec<Entry> {
 
 impl Attrs {
     /// Wraps entries that are already sorted by key without duplicates.
-    pub fn from_sorted(v: Vec<Entry>) -> Attrs {
+    pub fn from_sorted(v: Vec<(Sym, Value)>) -> Attrs {
+        // Collecting into the same layout reuses the allocation.
+        Attrs::from_entries(v.into_iter().map(|(k, v)| (k, Item::new(v))).collect())
+    }
+
+    /// Wraps entries that are already sorted by key without duplicates.
+    pub fn from_entries(v: Vec<Entry>) -> Attrs {
         Attrs {
             entries: v.into_boxed_slice(),
             layer: None,
@@ -413,12 +460,21 @@ impl Attrs {
         }
     }
 
-    pub fn get(&self, k: &Sym) -> Option<&Value> {
+    /// The entry for `k`, to read or to store its forced value into.
+    pub fn item(&self, k: &Sym) -> Option<&Item> {
         let v = find(&self.entries, k);
         match &self.layer {
-            Some(l) if v.is_none() => l.base.get(k),
+            Some(l) if v.is_none() => l.base.item(k),
             _ => v,
         }
+    }
+
+    pub fn get(&self, k: &Sym) -> Option<Value> {
+        self.item(k).map(Item::get)
+    }
+
+    pub fn contains(&self, k: &Sym) -> bool {
+        self.item(k).is_some()
     }
 
     /// [`Attrs::get`] with an inline cache: `hint` is the index at which a
@@ -426,7 +482,7 @@ impl Attrs {
     /// the same expression share their layout, so the guess usually hits
     /// and skips the search.
     #[inline]
-    pub fn get_hinted(&self, k: &Sym, hint: &std::cell::Cell<u32>) -> Option<&Value> {
+    pub fn get_hinted(&self, k: &Sym, hint: &std::cell::Cell<u32>) -> Option<&Item> {
         let v = &self.entries;
         if let Some((s, x)) = v.get(hint.get() as usize)
             && s == k
@@ -443,15 +499,19 @@ impl Attrs {
                 hint.set(i as u32);
                 Some(&v[i].1)
             }
-            (None, Some(l)) => l.base.get(k),
+            (None, Some(l)) => l.base.item(k),
             (None, None) => None,
         }
     }
 
-    pub fn get_str(&self, k: &str) -> Option<&Value> {
+    pub fn get_str(&self, k: &str) -> Option<Value> {
+        self.item_str(k).map(Item::get)
+    }
+
+    fn item_str(&self, k: &str) -> Option<&Item> {
         let v = find_str(&self.entries, k);
         match &self.layer {
-            Some(l) if v.is_none() => l.base.get_str(k),
+            Some(l) if v.is_none() => l.base.item_str(k),
             _ => v,
         }
     }
@@ -508,7 +568,7 @@ impl Attrs {
         }
         if a.len() >= LAYER_MIN && b.len() * 2 <= a.len() && a.depth() < LAYER_MAX_DEPTH {
             let top: Box<[Entry]> = b.entries().into();
-            let shadowed = top.iter().filter(|(k, _)| a.get(k).is_some()).count();
+            let shadowed = top.iter().filter(|(k, _)| a.contains(k)).count();
             return Rc::new(Attrs {
                 layer: Some(Box::new(Layer {
                     base: a.clone(),
@@ -520,13 +580,13 @@ impl Attrs {
                 pos: Attrs::merged_positions(a, b),
             });
         }
-        let mut out = Attrs::from_sorted(merge(&a.entries_uncached(), &b.entries_uncached()));
+        let mut out = Attrs::from_entries(merge(&a.entries_uncached(), &b.entries_uncached()));
         out.pos = Attrs::merged_positions(a, b);
         Rc::new(out)
     }
 
     /// Builds a set from unsorted entries; later duplicates win.
-    pub fn from_unsorted(mut v: Vec<Entry>) -> Attrs {
+    pub fn from_unsorted(mut v: Vec<(Sym, Value)>) -> Attrs {
         v.reverse();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v.dedup_by(|a, b| a.0 == b.0);
@@ -534,7 +594,7 @@ impl Attrs {
     }
 
     /// Builds a set from unsorted entries; earlier duplicates win.
-    pub fn from_unsorted_first(mut v: Vec<Entry>) -> Attrs {
+    pub fn from_unsorted_first(mut v: Vec<(Sym, Value)>) -> Attrs {
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v.dedup_by(|a, b| a.0 == b.0);
         Attrs::from_sorted(v)
@@ -905,6 +965,7 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(std::mem::size_of::<Value>(), 16);
+        assert_eq!(std::mem::size_of::<Item>(), 16);
         assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
         assert_eq!(std::mem::size_of::<ThunkBox>(), 32);
@@ -934,8 +995,8 @@ mod tests {
 
     fn dump(a: &Attrs) -> Vec<(String, i64)> {
         a.iter()
-            .map(|(k, v)| match v {
-                Value::Int(n) => (k.as_str().to_string(), *n),
+            .map(|(k, v)| match v.get() {
+                Value::Int(n) => (k.as_str().to_string(), n),
                 _ => unreachable!(),
             })
             .collect()
@@ -954,7 +1015,7 @@ mod tests {
                 (format!("new{round:02}"), 3000 + round),
             ]);
             layered = Attrs::update(&layered, &b);
-            flat = Rc::new(Attrs::from_sorted(merge(flat.entries(), b.entries())));
+            flat = Rc::new(Attrs::from_entries(merge(flat.entries(), b.entries())));
             assert_eq!(layered.len(), flat.len());
             for (k, _) in flat.iter() {
                 assert!(layered.get(k).is_some());

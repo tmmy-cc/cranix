@@ -65,7 +65,7 @@ fn parse_outputs(names: Vec<String>) -> R<Vec<String>> {
 pub fn derivation_strict(ev: &Eval, arg: &Value) -> R<Value> {
     let attrs = ev.force_attrs(arg)?;
     let name = match attrs.get(&ev.syms.name) {
-        Some(n) => ev.force_plain_str(n)?,
+        Some(n) => ev.force_plain_str(&n)?,
         None => return err("required attribute 'name' missing"),
     };
     let r = derivation_inner(ev, &attrs, &name);
@@ -79,7 +79,7 @@ pub fn derivation_strict(ev: &Eval, arg: &Value) -> R<Value> {
 fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
     let get_bool = |k: &str| -> R<bool> {
         match attrs.get_str(k) {
-            Some(v) => ev.force_bool(v),
+            Some(v) => ev.force_bool(&v),
             None => Ok(false),
         }
     };
@@ -116,17 +116,17 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             ));
             e
         };
-        if ignore_nulls && matches!(ev.force(v).map_err(ctxmsg)?, Value::Null) {
+        if ignore_nulls && matches!(ev.force(&v.get()).map_err(ctxmsg)?, Value::Null) {
             continue;
         }
         // Enabled `__contentAddressed` and `__impure` are not passed to the
         // builder.
-        if key == "__contentAddressed" && ev.force_bool(v).map_err(ctxmsg)? {
+        if key == "__contentAddressed" && ev.force_bool(&v.get()).map_err(ctxmsg)? {
             ev.opts.require_feature("ca-derivations").map_err(ctxmsg)?;
             content_addressed = true;
             continue;
         }
-        if key == "__impure" && ev.force_bool(v).map_err(ctxmsg)? {
+        if key == "__impure" && ev.force_bool(&v.get()).map_err(ctxmsg)? {
             ev.opts
                 .require_feature("impure-derivations")
                 .map_err(ctxmsg)?;
@@ -134,7 +134,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             continue;
         }
         if key == "args" {
-            for a in ev.force_list(v).map_err(ctxmsg)?.iter() {
+            for a in ev.force_list(&v.get()).map_err(ctxmsg)?.iter() {
                 drv.args
                     .push(ev.coerce_to_string(a, &coerce, &mut ctx).map_err(ctxmsg)?);
             }
@@ -150,22 +150,24 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             json_first = false;
             crate::print::json_string(key, &mut json);
             json.push(':');
-            crate::print::to_json(ev, v, &mut json, &mut ctx).map_err(ctxmsg)?;
+            crate::print::to_json(ev, &v.get(), &mut json, &mut ctx).map_err(ctxmsg)?;
             match key {
-                "builder" => drv.builder = ev.force_str(v)?.s.clone(),
-                "system" => drv.platform = ev.force_plain_str(v)?,
-                "outputHash" => output_hash = Some(ev.force_plain_str(v)?),
-                "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(v)?),
-                "outputHashMode" => hash_mode = Some(ev.force_plain_str(v)?),
+                "builder" => drv.builder = ev.force_str(&v.get())?.s.clone(),
+                "system" => drv.platform = ev.force_plain_str(&v.get())?,
+                "outputHash" => output_hash = Some(ev.force_plain_str(&v.get())?),
+                "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(&v.get())?),
+                "outputHashMode" => hash_mode = Some(ev.force_plain_str(&v.get())?),
                 "outputs" => {
-                    let l = ev.force_list(v)?;
+                    let l = ev.force_list(&v.get())?;
                     outputs =
                         parse_outputs(l.iter().map(|o| ev.force_plain_str(o)).collect::<R<_>>()?)?;
                 }
                 _ => {}
             }
         } else {
-            let s = ev.coerce_to_string(v, &coerce, &mut ctx).map_err(ctxmsg)?;
+            let s = ev
+                .coerce_to_string(&v.get(), &coerce, &mut ctx)
+                .map_err(ctxmsg)?;
             match key {
                 "builder" => drv.builder = s.clone(),
                 "system" => drv.platform = s.clone(),

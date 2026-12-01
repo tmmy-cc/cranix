@@ -642,7 +642,7 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
                     }
                 },
                 (v, _) => match ev.force_attrs(&v)?.get(&Sym::new(k)) {
-                    Some(x) => ev.force(x)?,
+                    Some(x) => ev.force(&x)?,
                     None => {
                         return cranix_eval::eval::err(format!(
                             "attribute '{k}' in selection path '{path}' not found"
@@ -727,12 +727,12 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
     match &v {
         Value::Attrs(a) if ev.is_derivation(a)? => {
             let drv = ev.force_str(
-                a.get_str("drvPath")
+                &(a.get_str("drvPath")
                     .ok_or(())
-                    .or_else(|_| cranix_eval::eval::err("derivation without drvPath"))?,
+                    .or_else(|_| cranix_eval::eval::err("derivation without drvPath"))?),
             )?;
             let out_name = match a.get_str("outputName") {
-                Some(o) => ev.force_plain_str(o)?,
+                Some(o) => ev.force_plain_str(&o)?,
                 None => "out".into(),
             };
             out.push((
@@ -742,7 +742,7 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
         }
         Value::Attrs(a) => {
             for (_, x) in a.iter() {
-                let x = ev.force(x)?;
+                let x = ev.force(&x.get())?;
                 if let Value::Attrs(b) = &x
                     && ev.is_derivation(b)?
                 {

@@ -122,9 +122,10 @@ fn parse_inputs(ev: &Eval, v: &Value, base_dir: &str, lock_root: &InputPath) -> 
     };
     let mut out = FlakeInputs::new();
     for (k, v) in a.iter() {
-        let i = trace(parse_input(ev, k.as_str(), v, base_dir, lock_root), || {
-            format!("while evaluating flake input '{}'", k.as_str())
-        })?;
+        let i = trace(
+            parse_input(ev, k.as_str(), &v.get(), base_dir, lock_root),
+            || format!("while evaluating flake input '{}'", k.as_str()),
+        )?;
         out.insert(k.as_str().to_string(), i);
     }
     Ok(out)
@@ -151,20 +152,20 @@ fn parse_input(
         let r: R<()> = (|| {
             match k.as_str() {
                 "url" => {
-                    let s = expect_str(ev, v, "url")?;
+                    let s = expect_str(ev, &v.get(), "url")?;
                     attrs.insert("url".into(), Attr::Str(s.clone()));
                     url = Some(s);
                 }
-                "flake" => input.is_flake = ev.force_bool(v)?,
-                "inputs" => input.overrides = parse_inputs(ev, v, base_dir, lock_root)?,
+                "flake" => input.is_flake = ev.force_bool(&v.get())?,
+                "inputs" => input.overrides = parse_inputs(ev, &v.get(), base_dir, lock_root)?,
                 "follows" => {
-                    let s = expect_str(ev, v, "follows")?;
+                    let s = expect_str(ev, &v.get(), "follows")?;
                     let mut p = lock_root.clone();
                     p.extend(lift(lockfile::parse_input_path(&s))?);
                     input.follows = Some(p);
                 }
                 n => {
-                    let x = match ev.force(v)? {
+                    let x = match ev.force(&v.get())? {
                         Value::Str(s) => Attr::Str(s.s.clone()),
                         Value::Bool(b) => Attr::Bool(b),
                         Value::Int(i) => Attr::Int(i as u64),
@@ -257,13 +258,13 @@ fn read_flake(
         force_dirty: false,
     };
     if let Some(d) = a.get_str("description") {
-        flake.description = Some(expect_str(ev, d, "description")?);
+        flake.description = Some(expect_str(ev, &d, "description")?);
     }
     if let Some(i) = a.get_str("inputs") {
-        flake.inputs = parse_inputs(ev, i, &dir, lock_root)?;
+        flake.inputs = parse_inputs(ev, &i, &dir, lock_root)?;
     }
     match a.get_str("outputs") {
-        Some(o) => match ev.force(o)? {
+        Some(o) => match ev.force(&o)? {
             Value::Lambda(c) => {
                 if let Some(f) = &c.def.formals {
                     for (s, _) in f.entries.iter() {
@@ -287,8 +288,8 @@ fn read_flake(
         None => return err(format!("flake '{}' lacks attribute 'outputs'", resolved)),
     }
     if let Some(c) = a.get_str("nixConfig") {
-        for (k, v) in ev.force_attrs(c)?.iter() {
-            let cv = match ev.force(v)? {
+        for (k, v) in ev.force_attrs(&c)?.iter() {
+            let cv = match ev.force(&v.get())? {
                 Value::Str(s) => ConfigValue::Str(s.s.clone()),
                 Value::Path(p) => ConfigValue::Str(p.to_string()),
                 Value::Int(n) => ConfigValue::Int(n),

@@ -589,7 +589,7 @@ impl Show<'_> {
     fn get_str(&self, v: &Value, path: &[String], k: &str) -> R<String> {
         let a = self.attrs(v, path)?;
         match a.get_str(k) {
-            Some(x) => self.ev.force_plain_str(x),
+            Some(x) => self.ev.force_plain_str(&x),
             None => {
                 let mut p = path.to_vec();
                 p.push(k.to_string());
@@ -614,7 +614,7 @@ impl Show<'_> {
                 for (k, x) in self.attrs(v, path)?.iter() {
                     let mut p2 = path.to_vec();
                     p2.push(k.as_str().to_string());
-                    if self.has_content(x, &p2) {
+                    if self.has_content(&x.get(), &p2) {
                         return Ok(true);
                     }
                 }
@@ -637,10 +637,10 @@ impl Show<'_> {
             let a = self.attrs(v, path)?;
             let mut desc = None;
             if let Some(m) = a.get_str("meta")
-                && let Value::Attrs(m) = self.ev.force(m)?
+                && let Value::Attrs(m) = self.ev.force(&m)?
                 && let Some(d) = m.get_str("description")
             {
-                desc = Some(self.ev.force_plain_str(d)?);
+                desc = Some(self.ev.force_plain_str(&d)?);
             }
             j.insert("type".into(), "derivation".into());
             j.insert("name".into(), name.into());
@@ -679,9 +679,9 @@ impl Show<'_> {
             .filter(|(k, x)| {
                 let mut p2 = path.to_vec();
                 p2.push(k.as_str().to_string());
-                self.has_content(x, &p2)
+                self.has_content(&x.get(), &p2)
             })
-            .map(|(k, x)| (k.as_str().to_string(), x.clone()))
+            .map(|(k, x)| (k.as_str().to_string(), x.get()))
             .collect();
         let n = kids.len();
         for (i, (k, x)) in kids.into_iter().enumerate() {
@@ -786,7 +786,7 @@ impl Show<'_> {
         } else if (len == 2 && p0 == "defaultApp") || (len == 3 && p0 == "apps") {
             let a = self.attrs(v, path)?;
             let is_app = match a.get_str("type") {
-                Some(t) => self.ev.force_plain_str(t)? == "app",
+                Some(t) => self.ev.force_plain_str(&t)? == "app",
                 None => false,
             };
             if !is_app {
@@ -871,7 +871,7 @@ fn show(
 fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
     let top = ev.force_attrs(outputs)?;
     let outs = match top.get_str("outputs") {
-        Some(o) => ev.force_attrs(o)?,
+        Some(o) => ev.force_attrs(&o)?,
         None => top,
     };
     let mut to_build = Vec::new();
@@ -879,21 +879,21 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
         let name = k.as_str();
         let per_system_drvs = matches!(name, "packages" | "checks" | "devShells");
         if per_system_drvs || matches!(name, "apps" | "formatter" | "legacyPackages") {
-            for (sys, sv) in ev.force_attrs(v)?.iter() {
+            for (sys, sv) in ev.force_attrs(&v.get())?.iter() {
                 if sys.as_str() != cli.system() || name == "legacyPackages" {
                     continue;
                 }
                 if name == "formatter" {
-                    let d = ev.force(sv)?;
+                    let d = ev.force(&sv.get())?;
                     drvs_of(ev, &d)?;
                     continue;
                 }
-                for (an, av) in ev.force_attrs(sv)?.iter() {
+                for (an, av) in ev.force_attrs(&sv.get())?.iter() {
                     let what = format!("{name}.{}.{}", sys.as_str(), an.as_str());
-                    let av = ev.force(av)?;
+                    let av = ev.force(&av.get())?;
                     if name == "apps" {
                         let a = ev.force_attrs(&av)?;
-                        if !matches!(a.get_str("type").map(|t| ev.force(t)), Some(Ok(Value::Str(ref s))) if s.s == "app")
+                        if !matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == "app")
                         {
                             return err(format!("app '{what}' is not an app definition"));
                         }
@@ -914,9 +914,9 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
         } else if name == "nixosConfigurations" {
             // Like Nix, each configuration's `config.system.build.toplevel`
             // must be a derivation.
-            for (cn, cv) in ev.force_attrs(v)?.iter() {
+            for (cn, cv) in ev.force_attrs(&v.get())?.iter() {
                 let path = parse_attr_path("config.system.build.toplevel");
-                let top = match select(ev, cv, &path)? {
+                let top = match select(ev, &cv.get(), &path)? {
                     Some(t) => ev.force(&t)?,
                     None => {
                         return err(format!(
@@ -948,7 +948,7 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
                 | "devShell"
                 | "defaultApp"
         ) {
-            ev.force(v)?;
+            ev.force(&v.get())?;
         } else {
             cranix_fetchers::warn(format!("unknown flake output '{name}'"));
         }
@@ -1170,7 +1170,7 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                     .get_str("path")
                     .ok_or(())
                     .or_else(|_| err("template has no 'path' attribute"))?;
-                let src = ev.coerce_to_path(p, &mut Default::default())?;
+                let src = ev.coerce_to_path(&p, &mut Default::default())?;
                 std::fs::create_dir_all(&dest).or_else(|e| err(e.to_string()))?;
                 let mut created = Vec::new();
                 copy_template(&ev.store.resolve(&src), Path::new(&dest), &mut created)
@@ -1179,7 +1179,7 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                     eprintln!("wrote: {c}");
                 }
                 if let Some(m) = ta.get_str("welcomeText") {
-                    eprintln!("{}", ev.force_plain_str(m)?);
+                    eprintln!("{}", ev.force_plain_str(&m)?);
                 }
                 if std::path::Path::new(&dest).join(".git").exists() && !created.is_empty() {
                     let _ = std::process::Command::new("git")
@@ -1267,21 +1267,21 @@ fn eval_value(ev: &Eval, cli: &Cli, inst: &Installable, json: bool, raw: bool) -
 fn main_program(ev: &Eval, v: &Value) -> R<String> {
     let a = ev.force_attrs(v)?;
     if let Some(m) = a.get_str("meta")
-        && let Value::Attrs(m) = ev.force(m)?
+        && let Value::Attrs(m) = ev.force(&m)?
         && let Some(p) = m.get_str("mainProgram")
     {
-        return ev.force_plain_str(p);
+        return ev.force_plain_str(&p);
     }
     if let Some(p) = a.get_str("pname") {
-        return ev.force_plain_str(p);
+        return ev.force_plain_str(&p);
     }
     let name = ev.force_plain_str(
-        a.get_str("name")
+        &(a.get_str("name")
             .ok_or(())
-            .or_else(|_| err("derivation has no name"))?,
+            .or_else(|_| err("derivation has no name"))?),
     )?;
     let parsed = ev.call(&ev.global("__parseDrvName").unwrap(), Value::str(name))?;
-    ev.force_plain_str(ev.force_attrs(&parsed)?.get_str("name").unwrap())
+    ev.force_plain_str(&(ev.force_attrs(&parsed)?.get_str("name").unwrap()))
 }
 
 fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
@@ -1343,7 +1343,7 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                 let sel = eval_installable(&ev, cli, &flags, &specs[0], kind)
                     .map_err(|e| e.to_string())?;
                 let a = ev.force_attrs(&sel.value).map_err(|e| e.to_string())?;
-                let is_app = matches!(a.get_str("type").map(|t| ev.force(t)), Some(Ok(Value::Str(ref s))) if s.s == "app");
+                let is_app = matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == "app");
                 let prog = if is_app {
                     let p = a
                         .get_str("program")
@@ -1351,7 +1351,7 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                     let mut ctx = Default::default();
                     let s = ev
                         .coerce_to_string(
-                            p,
+                            &p,
                             &cranix_eval::eval::CoerceOpts {
                                 more: false,
                                 copy: true,
