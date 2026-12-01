@@ -92,5 +92,13 @@ in
   # yet found; it runs nightly until it passes.
   nix-remote-builds = run (nixSrc + "/tests/nixos/remote-builds.nix");
   nix-remote-builds-ssh-ng = run (nixSrc + "/tests/nixos/remote-builds-ssh-ng.nix");
-  nix-copy-closure = run (nixSrc + "/tests/nixos/nix-copy-closure.nix");
+  # With nixpkgs 26.05's systemd /root/.ssh exists at boot, which Nix
+  # 2.24's test predates: its `mkdir -m 700 /root/.ssh` fails with Nix too.
+  nix-copy-closure = run (
+    builtins.toFile "nix-copy-closure.nix" (
+      builtins.replaceStrings [ "mkdir -m 700 /root/.ssh" ] [ "mkdir -p -m 700 /root/.ssh" ] (
+        builtins.readFile (nixSrc + "/tests/nixos/nix-copy-closure.nix")
+      )
+    )
+  );
 }
