@@ -1341,9 +1341,19 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
     let re = regex::Regex::new(&src)
         .or_else(|e| err(format!("invalid regular expression '{pat}': {e}")))?;
     let re = Rc::new(re);
-    ev.regex_cache.borrow_mut().insert(key, re.clone());
+    let mut cache = ev.regex_cache.borrow_mut();
+    // A compiled pattern can take a hundred kilobytes or more, and an
+    // evaluation that builds patterns from data never repeats most of them,
+    // so the cache starts over once it is full.
+    if cache.len() >= REGEX_CACHE_SIZE {
+        cache.clear();
+    }
+    cache.insert(key, re.clone());
     Ok(re)
 }
+
+/// The most compiled patterns [`regex`] keeps.
+pub const REGEX_CACHE_SIZE: usize = 512;
 
 fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
     let from: Vec<Rc<NixStr>> = ev

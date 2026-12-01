@@ -61,3 +61,20 @@ fn stop_hook_stops_evaluation() {
         .and_then(|v| ev.deep_force(&v).map(|_| v));
     assert!(v.is_ok());
 }
+
+/// The compiled patterns of `builtins.match` stay bounded when an
+/// evaluation builds a new pattern each time.
+#[test]
+fn regex_cache_stays_bounded() {
+    let ev = eval("regex");
+    let n = 3 * cranix_eval::builtins::REGEX_CACHE_SIZE;
+    let src = format!(
+        "builtins.length (builtins.filter (i: builtins.match \"a{{${{toString i}}}}\" \"a\" != null) (builtins.genList (i: i) {n}))"
+    );
+    let v = ev
+        .eval_string(&src, "/")
+        .and_then(|v| ev.force(&v))
+        .unwrap();
+    assert!(matches!(v, cranix_eval::Value::Int(1)));
+    assert!(ev.regex_cache.borrow().len() <= cranix_eval::builtins::REGEX_CACHE_SIZE);
+}
