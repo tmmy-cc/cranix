@@ -96,7 +96,7 @@ impl Writer<'_> {
             Value::List(l) => {
                 self.open("list", &[]);
                 for x in l.iter() {
-                    self.value(x)?;
+                    self.value(&x.get())?;
                 }
                 self.close("list");
             }

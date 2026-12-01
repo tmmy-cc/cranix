@@ -288,11 +288,11 @@ impl NixStr {
 
 pub type Entry = (Sym, Item);
 
-/// A set entry's value. Selecting a thunk stores the forced value back
-/// with [`Item::set_forced`], so the set no longer keeps the thunk's
-/// allocation alive.
+/// A set entry's value or a list item. Forcing an item stores the forced
+/// value back with [`Item::set_forced`], so the set or list no longer
+/// keeps the thunk's allocation alive.
 ///
-/// Sets are shared and read while other values are being forced, which
+/// Items are shared and read while other values are being forced, which
 /// may write to the same item. Every read therefore copies the value out
 /// with [`Item::get`], and no reference into an item's value outlives a
 /// call that runs no evaluator code, as for environment slots.
@@ -508,7 +508,7 @@ impl Attrs {
         self.item_str(k).map(Item::get)
     }
 
-    fn item_str(&self, k: &str) -> Option<&Item> {
+    pub fn item_str(&self, k: &str) -> Option<&Item> {
         let v = find_str(&self.entries, k);
         match &self.layer {
             Some(l) if v.is_none() => l.base.item_str(k),
@@ -803,7 +803,7 @@ pub enum Value {
     // `Rc<String>` keeps the pointer thin, so `Value` stays 16 bytes.
     Path(Rc<String>),
     Attrs(Rc<Attrs>),
-    List(Rc<Vec<Value>>),
+    List(Rc<Vec<Item>>),
     Lambda(Rc<Closure>),
     PrimOp(Rc<PrimOpApp>),
     Thunk(ThunkRef),
@@ -820,6 +820,10 @@ impl Value {
         Value::Attrs(Rc::new(a))
     }
     pub fn list(v: Vec<Value>) -> Value {
+        // Collecting into the same layout reuses the allocation.
+        Value::items(v.into_iter().map(Item::new).collect())
+    }
+    pub fn items(v: Vec<Item>) -> Value {
         Value::List(Rc::new(v))
     }
     pub fn thunk(e: &'static Expr, env: Rc<Env>) -> Value {

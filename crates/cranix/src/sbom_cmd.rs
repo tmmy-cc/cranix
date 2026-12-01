@@ -243,7 +243,7 @@ impl Walker<'_> {
         match &v {
             Value::List(l) => {
                 for x in l.iter() {
-                    self.walk(x, depth + 1);
+                    self.walk(&x.get(), depth + 1);
                 }
             }
             Value::Attrs(a) => {
@@ -306,7 +306,7 @@ impl Walker<'_> {
         if let Some(l) = m.get_str("license") {
             match self.ev.force(&l) {
                 Ok(Value::List(ls)) => {
-                    out.licenses = ls.iter().filter_map(|x| self.license(x)).collect()
+                    out.licenses = ls.iter().filter_map(|x| self.license(&x.get())).collect()
                 }
                 Ok(_) => out.licenses = self.license(&l).into_iter().collect(),
                 Err(_) => {}
@@ -318,7 +318,7 @@ impl Walker<'_> {
         out.homepage = m
             .get_str("homepage")
             .and_then(|x| match self.ev.force(&x).ok()? {
-                Value::List(l) => l.first().and_then(|y| self.str_of(y)),
+                Value::List(l) => l.first().and_then(|y| self.str_of(&y.get())),
                 _ => self.str_of(&x),
             });
         out.cpe = m

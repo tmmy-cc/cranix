@@ -90,7 +90,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("all", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
         for x in ev.force_list(&a[1])?.iter() {
-            if !ev.force_bool(&ev.call(&f, x.clone())?)? {
+            if !ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
                 return Ok(Value::Bool(false));
             }
         }
@@ -99,7 +99,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("any", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
         for x in ev.force_list(&a[1])?.iter() {
-            if ev.force_bool(&ev.call(&f, x.clone())?)? {
+            if ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
                 return Ok(Value::Bool(true));
             }
         }
@@ -110,7 +110,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let mut ctx = s.ctx.clone();
         for (k, v) in ev.force_attrs(&a[1])?.iter() {
             let path: Rc<str> = k.as_str().into();
-            let info = ev.force_attrs(&v.get())?;
+            let info = ev.force_attrs(v)?;
             if let Some(p) = info.get_str("path")
                 && ev.force_bool(&p)?
             {
@@ -201,15 +201,19 @@ pub static PRIMOPS: &[PrimOp] = &[
         for l in ev.force_list(&a[0])?.iter() {
             out.extend(ev.force_list(l)?.iter().cloned());
         }
-        Ok(Value::list(out))
+        Ok(Value::items(out))
     }),
     prim!("concatMap", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
         let mut out = Vec::new();
         for x in ev.force_list(&a[1])?.iter() {
-            out.extend(ev.force_list(&ev.call(&f, x.clone())?)?.iter().cloned());
+            out.extend(
+                ev.force_list(&ev.call(&f, (x.clone()).get())?)?
+                    .iter()
+                    .cloned(),
+            );
         }
-        Ok(Value::list(out))
+        Ok(Value::items(out))
     }),
     prim!("concatStringsSep", 2, |ev, a| {
         let mut ctx = Context::new();
@@ -287,7 +291,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("elem", 2, |ev, a| {
         for x in ev.force_list(&a[1])?.iter() {
-            if ev.eq_member(&a[0], x)? {
+            if ev.eq_member(&a[0], &x.get())? {
                 return Ok(Value::Bool(true));
             }
         }
@@ -316,14 +320,14 @@ pub static PRIMOPS: &[PrimOp] = &[
         let l = ev.force_list(&a[1])?;
         let mut out = Vec::new();
         for x in l.iter() {
-            if ev.force_bool(&ev.call(&f, x.clone())?)? {
+            if ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
                 out.push(x.clone());
             }
         }
         if out.len() == l.len() {
             return Ok(Value::List(l));
         }
-        Ok(Value::list(out))
+        Ok(Value::items(out))
     }),
     prim!("filterSource", 2, |ev, a| {
         let mut ctx = Context::new();
@@ -343,7 +347,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let list = ev.force_list(&a[2])?;
         let mut acc = a[1].clone();
         for x in list.iter() {
-            acc = ev.force(&ev.call2(&f, acc, x.clone())?)?;
+            acc = ev.force(&ev.call2(&f, acc, (x.clone()).get())?)?;
         }
         ev.force(&acc)
     }),
@@ -389,8 +393,8 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("getFlake", 1, crate::flake::prim_get_flake),
     prim!("getAttr", 2, |ev, a| {
         let k = ev.force_plain_str(&a[0])?;
-        match ev.force_attrs(&a[1])?.get_str(&k) {
-            Some(v) => ev.force(&v),
+        match ev.force_attrs(&a[1])?.item_str(&k) {
+            Some(v) => ev.force(v),
             None => err(format!("attribute '{k}' missing")),
         }
     }),
@@ -440,8 +444,8 @@ pub static PRIMOPS: &[PrimOp] = &[
         let f = ev.force_fn(&a[0])?;
         let mut m: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for x in ev.force_list(&a[1])?.iter() {
-            let k = ev.force_plain_str(&ev.call(&f, x.clone())?)?;
-            m.entry(k).or_default().push(x.clone());
+            let k = ev.force_plain_str(&ev.call(&f, (x.clone()).get())?)?;
+            m.entry(k).or_default().push((x.clone()).get());
         }
         Ok(Value::attrs(Attrs::from_unsorted(
             m.into_iter()
@@ -553,7 +557,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let f = Rc::new(a[0].clone());
         Ok(Value::list(
             l.iter()
-                .map(|x| Value::app_thunk(f.clone(), x.clone()))
+                .map(|x| Value::app_thunk(f.clone(), x.get()))
                 .collect(),
         ))
     }),
@@ -602,15 +606,15 @@ pub static PRIMOPS: &[PrimOp] = &[
         let f = ev.force_fn(&a[0])?;
         let (mut right, mut wrong) = (Vec::new(), Vec::new());
         for x in ev.force_list(&a[1])?.iter() {
-            if ev.force_bool(&ev.call(&f, x.clone())?)? {
+            if ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
                 right.push(x.clone());
             } else {
                 wrong.push(x.clone());
             }
         }
         Ok(Value::attrs(Attrs::from_unsorted(vec![
-            (Sym::new("right"), Value::list(right)),
-            (Sym::new("wrong"), Value::list(wrong)),
+            (Sym::new("right"), Value::items(right)),
+            (Sym::new("wrong"), Value::items(wrong)),
         ])))
     }),
     prim!("path", 1, |ev, a| {
@@ -726,7 +730,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("sort", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
         let l = ev.force_list(&a[1])?;
-        let mut v: Vec<Value> = l.iter().cloned().collect();
+        let mut v: Vec<Value> = l.iter().map(Item::get).collect();
         merge_sort(&mut v, &mut |x, y| {
             ev.force_bool(&ev.call2(&f, x.clone(), y.clone())?)
         })?;
@@ -841,7 +845,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         if l.is_empty() {
             return err("'builtins.tail' called on an empty list");
         }
-        Ok(Value::list(l[1..].to_vec()))
+        Ok(Value::items(l[1..].to_vec()))
     }),
     prim!("throw", 1, |ev, a| {
         let s = ev.coerce_to_string(
@@ -1366,7 +1370,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
             if b[p..].starts_with(fb) {
                 found = true;
                 if to[i].is_none() {
-                    to[i] = Some(ev.force_str(&to_l[i])?);
+                    to[i] = Some(ev.force_str(&to_l[i].get())?);
                 }
                 let t = to[i].as_ref().unwrap();
                 out.extend_from_slice(t.s.as_bytes());
@@ -1408,7 +1412,7 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
             .or_else(|_| err("attribute 'operator' required"))?),
     )?;
     let mut todo: std::collections::VecDeque<Value> =
-        ev.force_list(&start)?.iter().cloned().collect();
+        ev.force_list(&start)?.iter().map(Item::get).collect();
     let mut seen_keys: Vec<Value> = Vec::new();
     let mut seen_fast: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
@@ -1446,7 +1450,7 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
             continue;
         }
         out.push(x.clone());
-        todo.extend(ev.force_list(&ev.call(&op, x)?)?.iter().cloned());
+        todo.extend(ev.force_list(&ev.call(&op, x)?)?.iter().map(Item::get));
     }
     Ok(Value::list(out))
 }

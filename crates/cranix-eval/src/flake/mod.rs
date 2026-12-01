@@ -156,7 +156,7 @@ fn parse_input(
                     attrs.insert("url".into(), Attr::Str(s.clone()));
                     url = Some(s);
                 }
-                "flake" => input.is_flake = ev.force_bool(&v.get())?,
+                "flake" => input.is_flake = ev.force_bool(v)?,
                 "inputs" => input.overrides = parse_inputs(ev, &v.get(), base_dir, lock_root)?,
                 "follows" => {
                     let s = expect_str(ev, &v.get(), "follows")?;
@@ -165,7 +165,7 @@ fn parse_input(
                     input.follows = Some(p);
                 }
                 n => {
-                    let x = match ev.force(&v.get())? {
+                    let x = match ev.force(v)? {
                         Value::Str(s) => Attr::Str(s.s.clone()),
                         Value::Bool(b) => Attr::Bool(b),
                         Value::Int(i) => Attr::Int(i as u64),
@@ -289,7 +289,7 @@ fn read_flake(
     }
     if let Some(c) = a.get_str("nixConfig") {
         for (k, v) in ev.force_attrs(&c)?.iter() {
-            let cv = match ev.force(&v.get())? {
+            let cv = match ev.force(v)? {
                 Value::Str(s) => ConfigValue::Str(s.s.clone()),
                 Value::Path(p) => ConfigValue::Str(p.to_string()),
                 Value::Int(n) => ConfigValue::Int(n),

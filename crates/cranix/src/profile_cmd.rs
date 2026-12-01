@@ -245,7 +245,7 @@ fn install_paths(
     let r = (|| -> cranix_eval::R<()> {
         let v = ev.force(v)?;
         let items: Vec<cranix_eval::Value> = match &v {
-            cranix_eval::Value::List(l) => l.iter().cloned().collect(),
+            cranix_eval::Value::List(l) => l.iter().map(|x| x.get()).collect(),
             _ => vec![v.clone()],
         };
         for item in items {

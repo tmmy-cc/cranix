@@ -469,14 +469,21 @@ impl Eval {
     pub(crate) fn force_item(&self, it: &Item) -> R<Value> {
         let v = it.get();
         if let Value::Thunk(_) = v {
-            let r = self.force(&v)?;
+            let r = self.force_value(&v)?;
             it.set_forced(r.clone());
             return Ok(r);
         }
         Ok(v)
     }
 
-    pub fn force(&self, v: &Value) -> R<Value> {
+    /// Forces a value, or a set entry or list item, which then keeps the
+    /// result.
+    #[inline]
+    pub fn force<V: Force + ?Sized>(&self, v: &V) -> R<Value> {
+        v.force_in(self)
+    }
+
+    fn force_value(&self, v: &Value) -> R<Value> {
         match v {
             Value::Thunk(t) => self.force_thunk(t),
             v => Ok(v.clone()),
@@ -514,10 +521,10 @@ impl Eval {
         let st = t.take();
         let r = match &st {
             ThunkState::Pending(e, env) => self.eval(e, env),
-            ThunkState::App(f, x) => self.force(f).and_then(|f| self.call(&f, x.clone())),
+            ThunkState::App(f, x) => self.force(&**f).and_then(|f| self.call(&f, x.clone())),
             ThunkState::AttrApp(app) => {
                 let (f, name, x) = &**app;
-                self.force(f)
+                self.force(&**f)
                     .and_then(|f| self.call2(&f, name.as_value(), x.clone()))
             }
             ThunkState::Native(f) => f(self).and_then(|v| self.force(&v)),
@@ -1193,35 +1200,35 @@ impl Eval {
 
     // ---- typed forcing ----
 
-    pub fn force_attrs(&self, v: &Value) -> R<Rc<Attrs>> {
+    pub fn force_attrs(&self, v: &(impl Force + ?Sized)) -> R<Rc<Attrs>> {
         match self.force(v)? {
             Value::Attrs(a) => Ok(a),
             v => self.type_error("a set", &v),
         }
     }
 
-    pub fn force_list(&self, v: &Value) -> R<Rc<Vec<Value>>> {
+    pub fn force_list(&self, v: &(impl Force + ?Sized)) -> R<Rc<Vec<Item>>> {
         match self.force(v)? {
             Value::List(l) => Ok(l),
             v => self.type_error("a list", &v),
         }
     }
 
-    pub fn force_int(&self, v: &Value) -> R<i64> {
+    pub fn force_int(&self, v: &(impl Force + ?Sized)) -> R<i64> {
         match self.force(v)? {
             Value::Int(n) => Ok(n),
             v => self.type_error("an integer", &v),
         }
     }
 
-    pub fn force_bool(&self, v: &Value) -> R<bool> {
+    pub fn force_bool(&self, v: &(impl Force + ?Sized)) -> R<bool> {
         match self.force(v)? {
             Value::Bool(b) => Ok(b),
             v => self.type_error("a Boolean", &v),
         }
     }
 
-    pub fn force_str(&self, v: &Value) -> R<Rc<NixStr>> {
+    pub fn force_str(&self, v: &(impl Force + ?Sized)) -> R<Rc<NixStr>> {
         match self.force(v)? {
             Value::Str(s) => Ok(s),
             v => self.type_error("a string", &v),
@@ -1229,11 +1236,11 @@ impl Eval {
     }
 
     /// A string without context (attribute names, regexes, …).
-    pub fn force_plain_str(&self, v: &Value) -> R<String> {
+    pub fn force_plain_str(&self, v: &(impl Force + ?Sized)) -> R<String> {
         Ok(self.force_str(v)?.s.clone())
     }
 
-    pub fn force_fn(&self, v: &Value) -> R<Value> {
+    pub fn force_fn(&self, v: &(impl Force + ?Sized)) -> R<Value> {
         let v = self.force(v)?;
         match &v {
             Value::Lambda(_) | Value::PrimOp(_) => Ok(v),
@@ -1242,7 +1249,9 @@ impl Eval {
         }
     }
 
-    /// Forces `v` and everything reachable from it.
+    /// Forces `v` and everything reachable from it. Entries and items keep
+    /// their thunks, which printing uses to tell a shared short list from
+    /// a copy of it, as Nix does by the value's address.
     pub fn deep_force(&self, v: &Value) -> R<Value> {
         let v = self.force(v)?;
         let mut seen = std::collections::HashSet::new();
@@ -1268,7 +1277,7 @@ impl Eval {
                     return Ok(());
                 }
                 for (i, x) in l.iter().enumerate() {
-                    let x = self.with_frame(self.force(x), || {
+                    let x = self.with_frame(self.force(&x.get()), || {
                         Frame::detail(format!("while evaluating list element {i}"), None)
                     })?;
                     self.deep_force_inner(&x, seen)?;
@@ -1280,8 +1289,8 @@ impl Eval {
     }
 
     pub fn is_derivation(&self, a: &Attrs) -> R<bool> {
-        match a.get(&self.syms.ty) {
-            Some(t) => match self.force(&t)? {
+        match a.item(&self.syms.ty) {
+            Some(t) => match self.force(t)? {
                 Value::Str(s) => Ok(s.s == "derivation"),
                 _ => Ok(false),
             },
@@ -1291,7 +1300,12 @@ impl Eval {
 
     // ---- coercion ----
 
-    pub fn coerce_to_string(&self, v: &Value, o: &CoerceOpts, ctx: &mut Context) -> R<String> {
+    pub fn coerce_to_string(
+        &self,
+        v: &(impl Force + ?Sized),
+        o: &CoerceOpts,
+        ctx: &mut Context,
+    ) -> R<String> {
         let v = self.force(v)?;
         match &v {
             Value::Str(s) => {
@@ -1314,8 +1328,8 @@ impl Eval {
                     let r = self.call(&f, v.clone())?;
                     return self.coerce_to_string(&r, o, ctx);
                 }
-                if let Some(p) = a.get(&self.syms.out_path) {
-                    return self.coerce_to_string(&p, o, ctx);
+                if let Some(p) = a.item(&self.syms.out_path) {
+                    return self.coerce_to_string(p, o, ctx);
                 }
                 err(format!(
                     "cannot coerce a set to a string: {}",
@@ -1427,7 +1441,7 @@ impl Eval {
                 let mut v = Vec::with_capacity(x.len() + y.len());
                 v.extend(x.iter().cloned());
                 v.extend(y.iter().cloned());
-                Ok(Value::list(v))
+                Ok(Value::items(v))
             }
             BinOp::Add => self.add(&a, &b),
             BinOp::Sub | BinOp::Mul | BinOp::Div => self.arith(op, &a, &b),
@@ -1447,7 +1461,7 @@ impl Eval {
         }
     }
 
-    fn operand_list(&self, v: &Value, side: &str) -> R<Rc<Vec<Value>>> {
+    fn operand_list(&self, v: &Value, side: &str) -> R<Rc<Vec<Item>>> {
         match v {
             Value::List(l) => Ok(l.clone()),
             v => err(format!(
@@ -1579,7 +1593,7 @@ impl Eval {
                     return Ok(false);
                 }
                 for (p, q) in x.iter().zip(y.iter()) {
-                    if !self.eq_member(p, q)? {
+                    if !self.eq_member(&p.get(), &q.get())? {
                         return Ok(false);
                     }
                 }
@@ -1622,10 +1636,10 @@ impl Eval {
             (Value::Path(x), Value::Path(y)) => Ok(x.as_bytes().cmp(y.as_bytes())),
             (Value::List(x), Value::List(y)) => {
                 for (p, q) in x.iter().zip(y.iter()) {
-                    if self.eq_member(p, q)? {
+                    if self.eq_member(&p.get(), &q.get())? {
                         continue;
                     }
-                    return self.compare(p, q);
+                    return self.compare(&p.get(), &q.get());
                 }
                 Ok(x.len().cmp(&y.len()))
             }
@@ -1635,6 +1649,26 @@ impl Eval {
                 b.describe()
             )),
         }
+    }
+}
+
+/// Something [`Eval::force`] takes: a value, or a set entry or list item,
+/// which stores the forced value in place of its thunk.
+pub trait Force {
+    fn force_in(&self, ev: &Eval) -> R<Value>;
+}
+
+impl Force for Value {
+    #[inline]
+    fn force_in(&self, ev: &Eval) -> R<Value> {
+        ev.force_value(self)
+    }
+}
+
+impl Force for Item {
+    #[inline]
+    fn force_in(&self, ev: &Eval) -> R<Value> {
+        ev.force_item(self)
     }
 }
 

@@ -428,7 +428,7 @@ impl Eval {
                 out.push('[');
                 for x in l.iter().take(MAX_ITEMS) {
                     out.push(' ');
-                    self.preview_inner(x, depth + 1, out);
+                    self.preview_inner(&x.get(), depth + 1, out);
                 }
                 if l.len() > MAX_ITEMS {
                     write!(out, " «{} items elided»", l.len() - MAX_ITEMS).unwrap();
