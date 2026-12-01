@@ -2,7 +2,9 @@
 """Differential test: compares `cranix eval --json` with
 `nix-instantiate --eval --strict --json` for each expression in exprs.nix.
 
-Expressions are separated by lines consisting of `#---`.
+Expressions are separated by lines consisting of `#---`. An expression
+whose first line is `# features: X Y` is evaluated with those
+experimental features enabled in both tools.
 """
 
 import os
@@ -23,8 +25,11 @@ def main():
         exprs = [e.strip("\n") for e in f.read().split("\n#---\n") if e.strip()]
     passed = failed = 0
     for e in exprs:
-        want, wp = run(["nix-instantiate", "--eval", "--strict", "--json", "-E", e])
-        got, gp = run([cranix, "eval", "--json", "--expr", e])
+        flags = []
+        if e.startswith("# features:"):
+            flags = ["--extra-experimental-features", e.split("\n", 1)[0].split(":", 1)[1].strip()]
+        want, wp = run(["nix-instantiate", *flags, "--eval", "--strict", "--json", "-E", e])
+        got, gp = run([cranix, *flags, "eval", "--json", "--expr", e])
         if want == got:
             passed += 1
         else:

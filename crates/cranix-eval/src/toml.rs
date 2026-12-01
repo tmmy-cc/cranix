@@ -424,12 +424,50 @@ impl Parser<'_> {
                 c => c,
             })
             .collect();
+        let text = normalize_datetime(&text);
         Value::attrs(crate::value::Attrs::from_unsorted(vec![
             (crate::value::Sym::new("_type"), Value::str("timestamp")),
             (crate::value::Sym::new("value"), Value::str(text)),
         ]))
     }
+}
 
+/// Rewrites a date-time the way Nix's toml11 prints it: fractional seconds
+/// cut to nanoseconds, then shown as 3, 6 or 9 digits (milli, micro or
+/// nanoseconds) or dropped when zero, and a zero offset written as `Z`.
+fn normalize_datetime(text: &str) -> String {
+    let Some(dot) = text.find('.') else {
+        return zero_offset(text.to_owned());
+    };
+    let (head, rest) = text.split_at(dot);
+    let rest = &rest[1..];
+    let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (frac, tail) = rest.split_at(n);
+    let mut digits: String = frac.chars().take(9).collect();
+    while digits.len() < 9 {
+        digits.push('0');
+    }
+    while !digits.is_empty() && digits.ends_with("000") {
+        digits.truncate(digits.len() - 3);
+    }
+    let mut out = head.to_owned();
+    if !digits.is_empty() {
+        out.push('.');
+        out.push_str(&digits);
+    }
+    out.push_str(tail);
+    zero_offset(out)
+}
+
+fn zero_offset(mut text: String) -> String {
+    if text.ends_with("+00:00") || text.ends_with("-00:00") {
+        text.truncate(text.len() - 6);
+        text.push('Z');
+    }
+    text
+}
+
+impl Parser<'_> {
     fn is_datetime(&self) -> bool {
         let rest = &self.s[self.i..];
         let digits = |n: usize| rest.len() > n && rest[..n].iter().all(u8::is_ascii_digit);
@@ -751,5 +789,46 @@ mod tests {
         // The fuzzer's crash: unclosed arrays far deeper than the bound.
         let deeper = format!("1={}", "[".repeat(13145));
         assert!(from_toml(&deeper).is_err());
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::normalize_datetime;
+
+    // Issue #67: Nix prints fractional seconds as 3, 6 or 9 digits.
+    #[test]
+    fn fractional_seconds_follow_nix() {
+        for (input, want) in [
+            ("07:32:00.5", "07:32:00.500"),
+            ("07:32:00.1234", "07:32:00.123400"),
+            ("07:32:00.1234567", "07:32:00.123456700"),
+            ("07:32:00.1234567891", "07:32:00.123456789"),
+            ("07:32:00.000", "07:32:00"),
+            ("1979-05-27T07:32:00.123456Z", "1979-05-27T07:32:00.123456Z"),
+            (
+                "1979-05-27T07:32:00.0001-07:30",
+                "1979-05-27T07:32:00.000100-07:30",
+            ),
+        ] {
+            assert_eq!(normalize_datetime(input), want, "{input}");
+        }
+    }
+
+    // Issue #67: Nix prints a zero offset as `Z`.
+    #[test]
+    fn zero_offset_is_z() {
+        assert_eq!(
+            normalize_datetime("1979-05-27T07:32:00+00:00"),
+            "1979-05-27T07:32:00Z"
+        );
+        assert_eq!(
+            normalize_datetime("1979-05-27T07:32:00.5-00:00"),
+            "1979-05-27T07:32:00.500Z"
+        );
+        assert_eq!(
+            normalize_datetime("1979-05-27T07:32:00+01:00"),
+            "1979-05-27T07:32:00+01:00"
+        );
     }
 }

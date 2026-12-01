@@ -279,3 +279,9 @@ builtins.toXML [ (throw "x") ]
 let d = derivation { name = "d"; system = "x"; builder = "/b"; }; in [ (builtins.unsafeDiscardStringContext d) (builtins.hasContext (builtins.unsafeDiscardOutputDependency d)) (builtins.unsafeDiscardStringContext { __toString = _: "s"; }) ]
 #---
 [ (builtins.unsafeGetAttrPos "a" { a = 1; }) __curPos ]
+#---
+# features: parse-toml-timestamps
+builtins.fromTOML "a = 07:32:00.5\nb = 07:32:00.1234\nc = 1979-05-27T07:32:00.1234567891Z\nd = 07:32:00.000\ne = 1979-05-27T07:32:00.123456Z\nf = 1979-05-27T07:32:00.0001-07:30"
+#---
+# features: parse-toml-timestamps
+builtins.fromTOML "a = 1979-05-27T07:32:00+00:00\nb = 1979-05-27 07:32:00.5-00:00\nc = 1979-05-27T07:32:00+01:00"
