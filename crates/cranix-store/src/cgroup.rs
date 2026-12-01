@@ -98,6 +98,17 @@ impl Cgroup {
             .open(self.path.join("cgroup.procs"))
     }
 
+    /// Gives the cgroup to `uid` and `gid` with the files a delegated
+    /// cgroup's owner writes, as Nix does for `uid-range` builds, so the
+    /// build can create cgroups below it and move its processes there.
+    pub fn delegate(&self, uid: u32, gid: u32) -> io::Result<()> {
+        std::os::unix::fs::chown(&self.path, Some(uid), Some(gid))?;
+        for f in ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control"] {
+            std::os::unix::fs::chown(self.path.join(f), Some(uid), Some(gid))?;
+        }
+        Ok(())
+    }
+
     /// The processes in the cgroup.
     fn procs(&self) -> io::Result<Vec<libc::pid_t>> {
         let s = fs::read_to_string(self.path.join("cgroup.procs"))?;
@@ -145,7 +156,7 @@ impl Cgroup {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let times = self.cpu_times();
-            match fs::remove_dir(&self.path) {
+            match remove_tree(&self.path) {
                 Ok(()) => {
                     self.removed = true;
                     return Ok(times);
@@ -162,6 +173,19 @@ impl Cgroup {
             }
         }
     }
+}
+
+/// Removes the cgroup at `path` after the cgroups a build created below it,
+/// deepest first. Only directories can be removed from a cgroup hierarchy;
+/// the files in them go with them.
+fn remove_tree(path: &Path) -> io::Result<()> {
+    for e in fs::read_dir(path)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            remove_tree(&e.path())?;
+        }
+    }
+    fs::remove_dir(path)
 }
 
 impl Drop for Cgroup {
@@ -268,6 +292,16 @@ mod tests {
             build_path(root, "/a", None, 1),
             build_path(root, "/a", None, 2)
         );
+    }
+
+    #[test]
+    fn removes_nested_cgroups() {
+        let d = std::env::temp_dir().join(format!("cranix-cg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("a/b")).unwrap();
+        fs::create_dir_all(d.join("c")).unwrap();
+        remove_tree(&d).unwrap();
+        assert!(!d.exists());
     }
 
     #[test]

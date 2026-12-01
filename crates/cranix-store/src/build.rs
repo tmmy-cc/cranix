@@ -377,8 +377,11 @@ fn default_system_features() -> Vec<String> {
     let mut v: Vec<String> = ["benchmark", "big-parallel", "nixos-test"]
         .map(String::from)
         .to_vec();
-    if cfg!(target_os = "linux") && Path::new("/dev/kvm").exists() {
-        v.push("kvm".into());
+    if cfg!(target_os = "linux") {
+        v.push("uid-range".into());
+        if Path::new("/dev/kvm").exists() {
+            v.push("kvm".into());
+        }
     }
     if cfg!(target_os = "macos") {
         v.push("apple-virt".into());
@@ -1075,8 +1078,30 @@ impl Store {
             .nix_state_dir()
             .unwrap_or(self.state_dir())
             .to_path_buf();
+        // As in Nix, a `uid-range` build gets 65536 auto-allocated uids,
+        // which only a user namespace can map.
+        let uid_range = required_features(drv).contains("uid-range");
         let user_namespace = cfg!(target_os = "linux") && spec.is_some();
-        let user = build_users::acquire(opts, 1, user_namespace, &state)?;
+        if uid_range && !user_namespace {
+            return Err(format!(
+                "'{}' requires the system feature 'uid-range', which is only supported in sandboxed builds on Linux",
+                drv.name
+            ));
+        }
+        let ids = if uid_range {
+            build_users::MAX_IDS_PER_BUILD
+        } else {
+            1
+        };
+        let uid_range_error =
+            "feature 'uid-range' requires the setting 'auto-allocate-uids' to be enabled";
+        if uid_range && !opts.auto_allocate_uids {
+            return Err(uid_range_error.into());
+        }
+        let user = build_users::acquire(opts, ids, user_namespace, &state)?;
+        if uid_range && user.as_ref().is_none_or(|u| u.count < ids) {
+            return Err(uid_range_error.into());
+        }
         if let Some(u) = &user {
             u.kill_processes();
         }
@@ -1104,20 +1129,30 @@ impl Store {
             }
         };
         let cg = cgroup::for_build(opts, user.as_ref().map(|u| u.uid));
-        let mut r = self.run_in(
-            drv_path,
-            drv,
-            &sb,
-            &top,
-            &top_s,
-            inputs,
-            outputs,
-            opts,
-            build_log,
-            rewrites,
-            user.as_ref(),
-            cg.as_ref(),
-        );
+        // A `uid-range` build manages its own cgroup, as in Nix.
+        let delegated = match (&cg, &user) {
+            _ if !uid_range => Ok(()),
+            (Some(cg), Some(u)) => cg
+                .delegate(u.uid, u.gid)
+                .map_err(|e| format!("handing cgroup '{}' to the build: {e}", cg.path().display())),
+            _ => Err("feature 'uid-range' requires the setting 'use-cgroups' to be enabled".into()),
+        };
+        let mut r = delegated.and_then(|()| {
+            self.run_in(
+                drv_path,
+                drv,
+                &sb,
+                &top,
+                &top_s,
+                inputs,
+                outputs,
+                opts,
+                build_log,
+                rewrites,
+                user.as_ref(),
+                cg.as_ref(),
+            )
+        });
         // No process of the build survives it, whatever the outcome.
         if let Some(cg) = cg {
             let path = cg.path().display().to_string();
@@ -1685,14 +1720,6 @@ pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
 }
 
 fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
-    // Nix runs these builds with a range of uids from `auto-allocate-uids`
-    // and lets them manage their cgroup.
-    if required_features(drv).contains("uid-range") {
-        return Err(format!(
-            "'{}' requires the system feature 'uid-range', which cranix does not support",
-            drv.name
-        ));
-    }
     let missing = if drv.is_impure() && !opts.impure_derivations {
         Some("impure-derivations")
     } else if drv.has_unknown_outputs() && !drv.is_impure() && !opts.ca_derivations {
