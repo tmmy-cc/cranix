@@ -161,7 +161,13 @@ the switch to cranix is also a way back.
   ([install.md](install.md#switching-from-nix-and-back));
   `nixos-upgrade`: a NixOS machine on Nix 2.24 switches to cranix and back
   with generations, roots and database intact; `nixos-soak`: the soak test
-  (`tests/soak.sh`) for three minutes against the system daemon. They need
+  (`tests/soak.sh`) for three minutes against the system daemon;
+  `nixos-soak-fleet`: for five minutes, NixOS clients sharing an HTTP
+  binary cache and an `ssh-ng://` remote builder build, substitute, switch
+  their system and collect garbage at once, with a report per period of
+  each daemon's RSS, open fds, GC and database lock waits and `store verify
+  --check-contents`; the `soak-fleet` workflow runs it for days on a
+  self-hosted KVM runner. They need
   a builder with the `kvm` and `nixos-test` features.
 
 On x86_64 Linux, `soak-runner` checks that `nixosModules.soak-runner`

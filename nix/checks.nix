@@ -168,6 +168,12 @@ in
     nixosModule = self.nixosModules.default;
   };
 
+  # The fleet soak, for a few minutes.
+  nixos-soak-fleet = import ./soak-fleet-vm-test.nix {
+    inherit pkgs;
+    nixosModule = self.nixosModules.default;
+  };
+
   # Nix 2.24 to cranix and back with `nixos-rebuild switch`.
   nixos-upgrade = import ./upgrade-vm-test.nix {
     inherit pkgs referenceNix;

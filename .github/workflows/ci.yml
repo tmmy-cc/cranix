@@ -136,7 +136,7 @@ jobs:
           echo "skipping the NixOS VM tests of checks.aarch64-linux: the runner has no KVM"
           nix flake check --no-build
           nix eval --json .#checks.aarch64-linux --apply builtins.attrNames \
-            | jq -r '.[] | select(. != "nixos-vm" and . != "nixos-upgrade" and . != "nixos-soak") | ".#checks.aarch64-linux." + .' \
+            | jq -r '.[] | select(. != "nixos-vm" and . != "nixos-upgrade" and . != "nixos-soak" and . != "nixos-soak-fleet") | ".#checks.aarch64-linux." + .' \
             | xargs nix build -L --no-link
 
   # The NixOS tests of nixpkgs and Nix 2.24 that exercise Nix, with cranix
