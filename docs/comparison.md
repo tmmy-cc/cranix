@@ -182,8 +182,7 @@ Nix's single-process, single-machine shape:
   with Nix 2.24) 2.24.10`, as Lix names itself, so version checks see the
   Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d`,
   `nix-shell` with packages or a file, `nix-store --realise` of a
-  derivation and a basic `nix repl` work; the repl has no tab completion,
-  history or debugger.
+  derivation and `nix repl` work; the repl has no debugger.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or
   launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in
@@ -230,7 +229,9 @@ Nix's single-process, single-machine shape:
     skip the syntax tree cache so every warning is seen.
   * `nix repl` completes variables, attribute paths and commands with Tab,
     keeps a history in `$XDG_STATE_HOME/cranix/repl-history` and has
-    `:doc` for builtins, with Nix 2.24's documentation text. Nix 2.24 has
+    `:doc` for builtins, with Nix 2.24's documentation text, and `:edit`,
+    which opens a path or a package's `meta.position` in `$EDITOR` and
+    then reads every file again, as Nix 2.24 does. Nix 2.24 has
     these through editline; Lix adds `:doc` for lambdas with doc comments,
     which cranix does not.
   * `NO_COLOR` turns off the bold labels of `nix flake metadata` and the
