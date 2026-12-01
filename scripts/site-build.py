@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate the parts of the static site in site/ that come from the code:
-the manual pages of `cranix man`, rendered to HTML with mandoc, and the
-list of them in the manual section of site/index.html.
+the manual pages of `cranix man`, rendered to HTML with mandoc, the list
+of them in the manual section of site/index.html, and the release notes
+section of site/index.html from the released versions in CHANGELOG.md.
 
 Usage: python3 scripts/site-build.py [--check] CRANIX
 
@@ -41,6 +42,7 @@ PAGE = """<!doctype html>
             </a>
             <nav class="site-nav" aria-label="Main">
                 <a href="../#manual">Manual</a>
+                <a href="../#releases">Releases</a>
                 <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
             </nav>
         </div>
@@ -58,6 +60,7 @@ PAGE = """<!doctype html>
             <ul class="footer-links">
                 <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
                 <li><a href="../#manual">Manual</a></li>
+                <li><a href="../#releases">Releases</a></li>
                 <li><a href="../imprint.html" hreflang="de">Imprint (Impressum)</a></li>
                 <li><a href="../privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
             </ul>
@@ -125,6 +128,66 @@ def manual_list(pages):
     return "\n".join(lines)
 
 
+ISSUES = "https://github.com/tmmy-cc/cranix/issues/"
+
+
+def inline(text):
+    """Markdown code spans, bold, links and issue references in HTML."""
+    out = []
+    for i, part in enumerate(re.split(r"`([^`]*)`", text)):
+        if i % 2:
+            out.append(f"<code>{html.escape(part)}</code>")
+            continue
+        part = html.escape(part, quote=False)
+        part = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", part)
+        part = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', part)
+        part = re.sub(r"(?<![\w&/])#(\d+)\b", rf'<a href="{ISSUES}\1">#\1</a>', part)
+        out.append(part)
+    return "".join(out)
+
+
+def release_notes(changelog):
+    """The released versions of CHANGELOG.md in HTML: one heading per
+    version, its paragraphs, its change kinds and their bullets."""
+    blocks, block = [], []
+    for line in changelog.split("\n") + [""]:
+        if line.startswith(("#", "- ")) or not line.strip():
+            if block:
+                blocks.append(" ".join(block))
+            block = [line.strip()] if line.strip() else []
+            if line.startswith("#"):
+                blocks.append(block.pop())
+        else:
+            block.append(line.strip())
+    indent = " " * 20
+    out, released, in_list = [], False, False
+    for b in blocks:
+        if in_list and not b.startswith("- "):
+            out.append(f"{indent}</ul>")
+            in_list = False
+        if b.startswith("## "):
+            m = re.match(r"## \[([^\]]+)\](?: - (\S+))?", b)
+            released = m[1] != "Unreleased"
+            if released:
+                version, date = m[1], m[2]
+                out.append(
+                    f'{indent}<h3 id="release-{version}">cranix {version} '
+                    f'<span class="release-date"><time datetime="{date}">{date}</time></span></h3>'
+                )
+        elif not released or b.startswith("# ") or re.match(r"\[[^\]]+\]: ", b):
+            continue
+        elif b.startswith("### "):
+            out.append(f'{indent}<h4>{inline(b[4:])}</h4>')
+        elif b.startswith("- "):
+            if not in_list:
+                out.append(f"{indent}<ul>")
+                in_list = True
+            out.append(f"{indent}    <li>{inline(b[2:])}</li>")
+        else:
+            out.append(f"{indent}<p>{inline(b)}</p>")
+    return "\n".join(out)
+
+
 def replace_block(text, marker, content):
     """Replace what lies between <!-- begin MARKER --> and <!-- end MARKER -->."""
     begin, end = f"<!-- begin {marker} -->", f"<!-- end {marker} -->"
@@ -139,7 +202,9 @@ def build(cranix):
     names = {(n, s) for n, s, _ in pages}
     files = {f"man/{n}.{s}.html": render(n, s, src, names) for n, s, src in pages}
     index = (site / "index.html").read_text()
-    files["index.html"] = replace_block(index, "manual", manual_list(pages))
+    index = replace_block(index, "manual", manual_list(pages))
+    notes = release_notes((root / "CHANGELOG.md").read_text())
+    files["index.html"] = replace_block(index, "releases", notes)
     return files
 
 
