@@ -1,0 +1,55 @@
+# The fleet soak (#88) for days: nix/soak-fleet-vm-test.nix on a
+# self-hosted Linux runner with KVM and Nix (labels self-hosted, linux, x64,
+# kvm), since hosted runners stop a job after six hours. One report per
+# period, a day by default, kept as an artifact.
+name: soak-fleet
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Days to run (a job may run at most five)
+        default: "3"
+      period:
+        description: Seconds per report
+        default: "86400"
+      clients:
+        description: Client machines
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  fleet:
+    name: NixOS fleet soak
+    runs-on: [self-hosted, linux, x64, kvm]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: soak the fleet
+        env:
+          DAYS: ${{ inputs.days }}
+          PERIOD: ${{ inputs.period }}
+          CLIENTS: ${{ inputs.clients }}
+        run: |
+          nix build -L --impure -o soak-fleet --expr "
+            let
+              f = builtins.getFlake (toString ./.);
+              pkgs = import f.inputs.nixpkgs {
+                system = \"x86_64-linux\";
+                overlays = [ f.overlays.default ];
+              };
+            in
+            import ./nix/soak-fleet-vm-test.nix {
+              inherit pkgs;
+              nixosModule = f.nixosModules.default;
+              seconds = $DAYS * 86400;
+              period = $PERIOD;
+              clients = $CLIENTS;
+            }"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak-fleet
+          path: soak-fleet/fleet
