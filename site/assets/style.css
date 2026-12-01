@@ -1360,3 +1360,21 @@ h3 {
         display: table-cell;
     }
 }
+
+/* Release notes from the changelog. */
+.release-notes h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.6em;
+}
+.release-date {
+    color: var(--color-muted);
+    font-size: 0.85rem;
+    font-weight: 400;
+}
+.release-notes h4 {
+    margin: 1.4em 0 0.4em;
+    color: var(--color-ink);
+    font-size: 1rem;
+}

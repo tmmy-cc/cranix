@@ -50,6 +50,7 @@
                 <a href="#install">Install</a>
                 <a href="#compatibility">Compatibility</a>
                 <a href="#manual">Manual</a>
+                <a href="#releases">Releases</a>
                 <a href="#security">Security</a>
                 <a href="#contributing">Contribute</a>
                 <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
@@ -634,6 +635,42 @@
             </div>
         </section>
 
+        <section id="releases" class="section section-alt" aria-labelledby="releases-title">
+            <div class="container">
+                <div class="section-header reveal">
+                    <p class="section-kicker">Releases</p>
+                    <h2 id="releases-title">Release notes</h2>
+                    <p>What each version of cranix changes, from the <a href="https://github.com/tmmy-cc/cranix/blob/main/CHANGELOG.md">changelog</a>. The downloads are on <a href="https://github.com/tmmy-cc/cranix/releases">GitHub</a>.</p>
+                </div>
+                <div class="prose release-notes reveal">
+                    <!-- begin releases -->
+                    <h3 id="release-0.1.0">cranix 0.1.0 <span class="release-date"><time datetime="2026-11-29">2026-11-29</time></span></h3>
+                    <p>The first release. cranix 0.1.0 is compatible with Nix 2.24.10: the same expressions give the same <code>.drv</code> paths, it speaks the worker protocol up to 1.37, and it reads and writes Nix's store database.</p>
+                    <h4>Added</h4>
+                    <ul>
+                        <li><strong>Language and evaluation:</strong> a parser and lazy evaluator for the Nix language with a bytecode VM beside the tree walker, inline caches for attribute selection, about 120 builtins (including <code>fromTOML</code> with timestamps, <code>toXML</code>, <code>unsafeGetAttrPos</code>, <code>fetchMercurial</code> and <code>addDrvOutputDependencies</code>), content-addressed and impure derivations, <code>outputHashMode = &quot;git&quot;</code>, an evaluation step limit and error messages with source snippets and traces. It passes the language tests of Nix and Snix (<a href="https://github.com/tmmy-cc/cranix/issues/18">#18</a>).</li>
+                        <li><strong>Evaluation speed:</strong> an evaluation profiler, an on-disk cache of parsed files and a cache of flake evaluation results (<a href="https://github.com/tmmy-cc/cranix/issues/8">#8</a>).</li>
+                        <li><strong>Flakes and fetchers:</strong> flakes with lock files compatible with Nix, the flake commands and installables; fetchers for files, tarballs, paths, Git, Mercurial and GitHub, GitLab and SourceHut, with the fetcher cache.</li>
+                        <li><strong>Store:</strong> a local store that keeps all path metadata in Nix's SQLite database and shares it when Nix's exists (<a href="https://github.com/tmmy-cc/cranix/issues/27">#27</a>), chroot stores (<code>--store local?root=DIR</code>), reference scanning, Nix's GC roots and garbage collection, verification, build users, content-addressed derivations with signed realisations, text-hashed outputs and the git file ingestion method.</li>
+                        <li><strong>Builds:</strong> a parallel builder with Linux namespaces, a chroot, Nix's system call filter and personality, the macOS sandbox, process-group kills, time limits, cgroups for Linux builds (<a href="https://github.com/tmmy-cc/cranix/issues/53">#53</a>), build hooks, <code>build --check</code> and substitution of outputs before building.</li>
+                        <li><strong>Binary caches:</strong> file, HTTP, S3 (<a href="https://github.com/tmmy-cc/cranix/issues/9">#9</a>) and GitLab and GitHub package registry caches (<a href="https://github.com/tmmy-cc/cranix/issues/1">#1</a>) with retries, a narinfo cache and signed narinfos; uploads while building (<a href="https://github.com/tmmy-cc/cranix/issues/2">#2</a>), filters for copy and upload (<a href="https://github.com/tmmy-cc/cranix/issues/3">#3</a>) and <code>cache serve</code>.</li>
+                        <li><strong>Daemon and remote builds:</strong> <code>cranix daemon</code> serves Nix clients over the worker protocol and systemd socket activation, clients for <code>unix://</code>, <code>ssh-ng://</code> and <code>ssh://</code> stores, remote builders from a machines file tested against a real builder (<a href="https://github.com/tmmy-cc/cranix/issues/12">#12</a>), a daemon that can refuse chosen operations.</li>
+                        <li><strong>Signing:</strong> keys in files, PKCS#11 tokens and a remote signer with a policy and audit log (<a href="https://github.com/tmmy-cc/cranix/issues/33">#33</a>); cosign signatures on pushed OCI manifests.</li>
+                        <li><strong>EU Cyber Resilience Act tooling:</strong> CycloneDX and SPDX SBOMs of closures and lock files (<a href="https://github.com/tmmy-cc/cranix/issues/4">#4</a>), vulnerability scans against OSV and NVD with OpenVEX assessments (<a href="https://github.com/tmmy-cc/cranix/issues/5">#5</a>), SLSA build provenance in DSSE envelopes and a reproducibility check (<a href="https://github.com/tmmy-cc/cranix/issues/6">#6</a>), and source bundles of a release (<a href="https://github.com/tmmy-cc/cranix/issues/7">#7</a>).</li>
+                        <li><strong>Command line:</strong> the <code>nix</code> and <code>nix-*</code> names in one binary, answering the commands NixOS, home-manager, nix-direnv and nixos-rebuild run; profiles and <code>nix-env</code> with Nix's defaults (<a href="https://github.com/tmmy-cc/cranix/issues/10">#10</a>, <a href="https://github.com/tmmy-cc/cranix/issues/26">#26</a>), <code>print-dev-env</code>, <code>nix repl</code>, <code>nix-shell</code> with a file, <code>config show</code>, shell completion for bash, zsh and fish (<a href="https://github.com/tmmy-cc/cranix/issues/14">#14</a>), manual pages, and an optional live build tree in the layout of nix-output-monitor (<a href="https://github.com/tmmy-cc/cranix/issues/15">#15</a>).</li>
+                        <li><strong>Packaging:</strong> a flake with an overlay, apps, a dev shell and checks; a nixpkgs-style package; NixOS and nix-darwin modules (<a href="https://github.com/tmmy-cc/cranix/issues/16">#16</a>); <code>cranix-installer</code> to install, upgrade from Nix or Lix and uninstall, shipped as a self-contained bundle; a one-line <code>install.sh</code> (<a href="https://github.com/tmmy-cc/cranix/issues/54">#54</a>).</li>
+                        <li><strong>Release engineering:</strong> signed release bundles with SHA-256 sums, SBOMs and provenance, a changelog, a support and security policy.</li>
+                        <li><strong>Testing:</strong> differential tests against Nix, nixpkgs <code>release.nix</code> drvPath parity, fuzzing of the protocol, NAR, narinfo, derivation and expression parsers (<a href="https://github.com/tmmy-cc/cranix/issues/45">#45</a>), and CI on Linux and macOS with NixOS VM tests (<a href="https://github.com/tmmy-cc/cranix/issues/44">#44</a>).</li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li>Profile environments built by a Nix daemon now get a <code>manifest.json</code> (<a href="https://github.com/tmmy-cc/cranix/issues/25">#25</a>).</li>
+                    </ul>
+                    <!-- end releases -->
+                </div>
+            </div>
+        </section>
+
         <section id="security" class="section" aria-labelledby="security-title">
             <div class="container">
                 <div class="section-header reveal">
@@ -703,7 +740,7 @@
             </div>
             <ul class="footer-links">
                 <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
-                <li><a href="https://github.com/tmmy-cc/cranix/releases">Changelog</a></li>
+                <li><a href="#releases">Release notes</a></li>
                 <li><a href="#security">Security</a></li>
                 <li><a href="#contributing">Contributing</a></li>
                 <li><a href="imprint.html" hreflang="de">Imprint (Impressum)</a></li>
