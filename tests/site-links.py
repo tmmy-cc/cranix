@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the static site in site/: internal links and anchors resolve,
+"""Check the static site in site/ and its subdirectories: internal links
+and anchors resolve,
 pages load no third-party resources and have no inline scripts outside the
 hashes allowed by site/_headers.
 
@@ -9,6 +10,7 @@ import base64
 import hashlib
 import html.parser
 import pathlib
+import posixpath
 import re
 import sys
 import urllib.parse
@@ -51,10 +53,10 @@ class Page(html.parser.HTMLParser):
 headers = (site / "_headers").read_text()
 allowed = set(re.findall(r"'sha256-([^']+)'", headers))
 pages = {}
-for f in sorted(site.glob("*.html")):
+for f in sorted(site.rglob("*.html")):
     p = Page()
     p.feed(f.read_text())
-    pages[f.name] = p
+    pages[f.relative_to(site).as_posix()] = p
 
 errors = []
 for name, p in pages.items():
@@ -71,10 +73,15 @@ for name, p in pages.items():
         u = urllib.parse.urlparse(link)
         if u.scheme or link.startswith("//"):
             continue
-        target = u.path or name
-        if target in ("", "./", "/"):
-            target = "index.html"
-        target = target.lstrip("/")
+        if not u.path:
+            target = name
+        elif u.path.startswith("/"):
+            target = u.path.lstrip("/")
+        else:
+            target = posixpath.join(posixpath.dirname(name), u.path)
+        if target == "" or target.endswith("/"):
+            target += "index.html"
+        target = posixpath.normpath(target)
         path = site / target
         if not path.is_file():
             errors.append(f"{name}: broken link {link}")
