@@ -68,6 +68,8 @@ pkgs.testers.runNixOSTest {
       extra-experimental-features = [ "cgroups" ];
     };
     users.users.alice.isNormalUser = true;
+    # Lets `nix-store --verify --check-contents` hash the store on two cores.
+    virtualisation.cores = 2;
     virtualisation.writableStore = true;
     virtualisation.additionalPaths = [
       pkgs.coreutils
