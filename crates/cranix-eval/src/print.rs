@@ -45,6 +45,8 @@ fn trim_zeros(s: &str) -> &str {
     }
 }
 
+/// Whether `s` prints as an attribute name without quotes. `or` is one,
+/// as in Nix: it is a keyword only after a selection.
 pub fn is_ident(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
@@ -53,7 +55,7 @@ pub fn is_ident(s: &str) -> bool {
             .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\'' || c == b'-')
         && !matches!(
             s,
-            "if" | "then" | "else" | "assert" | "with" | "let" | "in" | "rec" | "inherit" | "or"
+            "if" | "then" | "else" | "assert" | "with" | "let" | "in" | "rec" | "inherit"
         )
 }
 
@@ -354,7 +356,17 @@ fn convert(j: serde_json::Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_float;
+    use super::{fmt_float, is_ident};
+
+    #[test]
+    fn identifiers_like_nix() {
+        for s in ["or", "x'", "_'12", "foldl'", "true", "a-b"] {
+            assert!(is_ident(s), "{s}");
+        }
+        for s in ["if", "rec", "inherit", "2x", "a.b", "-a", ""] {
+            assert!(!is_ident(s), "{s}");
+        }
+    }
 
     #[test]
     fn floats_like_printf_g() {
