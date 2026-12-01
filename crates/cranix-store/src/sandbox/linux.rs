@@ -6,7 +6,9 @@
 //! users. With a build user, root creates the namespaces and a helper left
 //! in the host's user namespace maps them, as in Nix, so hosts that restrict
 //! unprivileged user namespaces still sandbox builds. Without one, entering
-//! the sandbox needs no privileges.
+//! the sandbox needs no privileges. A `uid-range` build is root inside,
+//! mapped to its 65536 auto-allocated uids and gids, in a cgroup namespace
+//! of its own with its cgroup mounted at `/sys/fs/cgroup`.
 //!
 //! The parent prepares the chroot's directory tree and every string the
 //! child needs; the forked child then only makes system calls, since
@@ -59,6 +61,14 @@ struct Plan {
     /// Whether root enters the sandbox and takes the identity inside once
     /// a helper outside has written the maps.
     as_root: bool,
+    /// The builder's uid and gid inside.
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    /// Whether `setgroups` is denied inside, as for every build but those
+    /// with a range of uids.
+    deny_setgroups: bool,
+    /// Where the build's cgroup is mounted, for `uid-range` builds.
+    cgroup_dir: Option<CString>,
     root: CString,
     binds: Vec<Bind>,
     proc_dir: CString,
@@ -181,6 +191,13 @@ impl Chroot {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o750))
             .map_err(io_err("setting permissions of", &root))?;
         let inside = |p: &str| root.join(p.trim_start_matches('/'));
+        // A build with a range of uids is root inside, as in Nix.
+        let ids = user.map_or(1, |u| u.count);
+        let (sandbox_uid, sandbox_gid) = if ids > 1 {
+            (0, 0)
+        } else {
+            (SANDBOX_UID, SANDBOX_GID)
+        };
 
         // A world-writable /tmp, since many builders ignore $TMPDIR.
         let tmp = inside("/tmp");
@@ -193,12 +210,12 @@ impl Chroot {
         write(
             &etc.join("passwd"),
             &format!(
-                "root:x:0:0:Nix build user:{build_dir}:/noshell\nnixbld:x:{SANDBOX_UID}:{SANDBOX_GID}:Nix build user:{build_dir}:/noshell\nnobody:x:65534:65534:Nobody:/:/noshell\n"
+                "root:x:0:0:Nix build user:{build_dir}:/noshell\nnixbld:x:{sandbox_uid}:{sandbox_gid}:Nix build user:{build_dir}:/noshell\nnobody:x:65534:65534:Nobody:/:/noshell\n"
             ),
         )?;
         write(
             &etc.join("group"),
-            &format!("root:x:0:\nnixbld:!:{SANDBOX_GID}:\nnogroup:x:65534:\n"),
+            &format!("root:x:0:\nnixbld:!:{sandbox_gid}:\nnogroup:x:65534:\n"),
         )?;
         if !spec.network {
             write(&etc.join("hosts"), "127.0.0.1 localhost\n::1 localhost\n")?;
@@ -268,6 +285,13 @@ impl Chroot {
         }
         let proc_dir = inside("/proc");
         fs::create_dir(&proc_dir).map_err(io_err("creating", &proc_dir))?;
+        let cgroup_dir = if ids > 1 {
+            let d = inside("/sys/fs/cgroup");
+            fs::create_dir_all(&d).map_err(io_err("creating", &d))?;
+            Some(cstr(&d)?)
+        } else {
+            None
+        };
 
         // Sorted by target, so a directory is mounted before paths below it.
         for (target, p) in &spec.paths {
@@ -306,11 +330,18 @@ impl Chroot {
         if !spec.network {
             unshare_flags |= libc::CLONE_NEWNET;
         }
+        if cgroup_dir.is_some() {
+            unshare_flags |= libc::CLONE_NEWCGROUP;
+        }
         let plan = Plan {
             unshare_flags,
-            uid_map: format!("{SANDBOX_UID} {uid} 1").into_bytes(),
-            gid_map: format!("{SANDBOX_GID} {gid} 1").into_bytes(),
+            uid_map: format!("{sandbox_uid} {uid} {ids}").into_bytes(),
+            gid_map: format!("{sandbox_gid} {gid} {ids}").into_bytes(),
             as_root: user.is_some(),
+            uid: sandbox_uid,
+            gid: sandbox_gid,
+            deny_setgroups: ids == 1,
+            cgroup_dir,
             root: cstr(&root)?,
             binds,
             proc_dir: cstr(&proc_dir)?,
@@ -493,7 +524,8 @@ unsafe fn map_from_outside(plan: &Plan, pid: libc::pid_t, ready: libc::c_int) ->
         let mut byte = 0u8;
         let mut buf = [0u8; 64];
         let ok = libc::read(ready, (&raw mut byte).cast(), 1) == 1
-            && write_proc(proc_path(&mut buf, pid, b"setgroups"), b"deny")
+            && (!plan.deny_setgroups
+                || write_proc(proc_path(&mut buf, pid, b"setgroups"), b"deny"))
             && write_proc(proc_path(&mut buf, pid, b"uid_map"), &plan.uid_map)
             && write_proc(proc_path(&mut buf, pid, b"gid_map"), &plan.gid_map);
         let errno = *libc::__errno_location();
@@ -513,7 +545,7 @@ unsafe fn unshare_as_root(plan: &Plan) -> io::Result<()> {
     // SAFETY: called only in the forked child before exec, where these
     // async-signal-safe libc calls act on the child alone.
     unsafe {
-        // Setgroups is denied inside, so root's groups go first.
+        // Setgroups may be denied inside, so root's groups go first.
         check(
             libc::setgroups(0, std::ptr::null()),
             b"dropping supplementary groups",
@@ -565,12 +597,12 @@ unsafe fn unshare_as_root(plan: &Plan) -> io::Result<()> {
             return Err(fail(b"writing the ID maps", None));
         }
         check(
-            libc::setresgid(SANDBOX_GID, SANDBOX_GID, SANDBOX_GID),
+            libc::setresgid(plan.gid, plan.gid, plan.gid),
             b"setting the group ID",
             None,
         )?;
         check(
-            libc::setresuid(SANDBOX_UID, SANDBOX_UID, SANDBOX_UID),
+            libc::setresuid(plan.uid, plan.uid, plan.uid),
             b"setting the user ID",
             None,
         )?;
@@ -712,6 +744,19 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
             b"mounting /proc",
             None,
         )?;
+        if let Some(d) = &plan.cgroup_dir {
+            check(
+                libc::mount(
+                    c"none".as_ptr(),
+                    d.as_ptr(),
+                    c"cgroup2".as_ptr(),
+                    libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                    std::ptr::null(),
+                ),
+                b"mounting /sys/fs/cgroup",
+                None,
+            )?;
+        }
         if let Some(d) = &plan.shm_dir {
             check(
                 libc::mount(
