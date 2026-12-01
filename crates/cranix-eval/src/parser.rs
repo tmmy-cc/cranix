@@ -59,7 +59,8 @@ pub struct Parser<'a> {
     pub deprecated: Vec<(Deprecation, usize)>,
 }
 
-/// Constructs that still work as in Nix 2.24 but that Lix warns about.
+/// Constructs that still work as in Nix 2.24 but that Lix, or cranix's own
+/// lints, warn about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Deprecation {
     /// `http://example.org` without quotes.
@@ -70,14 +71,19 @@ pub enum Deprecation {
     RecSetOverrides,
     /// `let { …; body = …; }`.
     AncientLet,
+    /// A binding of a `rec` set shadowed by an inner `let`, function
+    /// argument or `rec` set, or a name inside a `with` that resolves to a
+    /// binding of a `rec` set around the `with`.
+    RecShadowing,
 }
 
 impl Deprecation {
-    pub const ALL: [Deprecation; 4] = [
+    pub const ALL: [Deprecation; 5] = [
         Deprecation::UrlLiterals,
         Deprecation::CurPos,
         Deprecation::RecSetOverrides,
         Deprecation::AncientLet,
+        Deprecation::RecShadowing,
     ];
 
     /// The name used in the settings, as in Lix.
@@ -87,6 +93,7 @@ impl Deprecation {
             Deprecation::CurPos => "cur-pos",
             Deprecation::RecSetOverrides => "rec-set-overrides",
             Deprecation::AncientLet => "ancient-let",
+            Deprecation::RecShadowing => "rec-shadowing",
         }
     }
 
@@ -105,6 +112,9 @@ impl Deprecation {
             }
             Deprecation::AncientLet => {
                 "'let { … }' is deprecated; write 'let … in { … }' or 'rec { … }.body' instead"
+            }
+            Deprecation::RecShadowing => {
+                "this name hides, or is resolved past a 'with' to, a binding of an enclosing 'rec' set; rename one of them or bind the set with 'let'"
             }
         }
     }
