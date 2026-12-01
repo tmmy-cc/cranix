@@ -831,14 +831,12 @@ impl Conn<'_> {
                 let _repair = self.r.read_bool()?;
                 let mut errors = false;
                 if check {
-                    for p in self.store().valid_paths().unwrap_or_default() {
-                        if !self.store().verify(&p).unwrap_or(false) {
-                            self.log(&format!(
-                                "path '{}' was modified! expected hash differs",
-                                sd.print(&p)
-                            ))?;
-                            errors = true;
-                        }
+                    for p in self.store().verify_all().unwrap_or_default() {
+                        self.log(&format!(
+                            "path '{}' was modified! expected hash differs",
+                            sd.print(&p)
+                        ))?;
+                        errors = true;
                     }
                 }
                 reply_u64(errors as u64)

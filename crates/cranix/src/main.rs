@@ -1429,18 +1429,15 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
         }
         Some("verify") => {
-            let mut bad = 0;
-            for p in store.valid_paths()? {
-                if !store.verify(&p)? {
-                    eprintln!(
-                        "path '{}' was modified! expected hash differs",
-                        store.dir.print(&p)
-                    );
-                    bad += 1;
-                }
+            let bad = store.verify_all()?;
+            for p in &bad {
+                eprintln!(
+                    "path '{}' was modified! expected hash differs",
+                    store.dir.print(p)
+                );
             }
-            if bad > 0 {
-                return Err(format!("{bad} paths failed verification"));
+            if !bad.is_empty() {
+                return Err(format!("{} paths failed verification", bad.len()));
             }
         }
         Some("gc") => {

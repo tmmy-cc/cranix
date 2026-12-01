@@ -155,7 +155,7 @@ pub fn trusted_keys(keys: &[String]) -> Vec<PublicKey> {
 }
 
 /// Runs `f` on each item with up to `jobs` threads.
-fn parallel<T: Sync>(items: &[T], jobs: usize, f: impl Fn(&T) + Sync) {
+pub(crate) fn parallel<T: Sync>(items: &[T], jobs: usize, f: impl Fn(&T) + Sync) {
     let next = Mutex::new(0usize);
     std::thread::scope(|s| {
         for _ in 0..jobs.max(1).min(items.len()) {
