@@ -1237,7 +1237,7 @@ h3 {
     }
 }
 
-/* Content pages: install, why, compatibility, security, contributing. */
+/* Prose sections: why, compatibility, install, security, contributing. */
 .site-header-inner {
     flex-wrap: wrap;
     padding-block: 8px;
@@ -1246,12 +1246,23 @@ h3 {
     flex-wrap: wrap;
     row-gap: 6px;
 }
-.site-nav a[aria-current="page"] {
-    color: var(--color-ink);
-    font-weight: 600;
-}
 .prose {
-    max-width: 52em;
+    max-width: 44em;
+}
+.prose > :first-child {
+    margin-top: 0;
+}
+.prose > :last-child {
+    margin-bottom: 0;
+}
+.prose li + li {
+    margin-top: 0.4em;
+}
+.prose + .table-wrap,
+.table-wrap + .prose,
+.prose + .prose,
+.steps + .prose {
+    margin-top: 32px;
 }
 .prose h3 {
     margin: 1.8em 0 0.5em;
