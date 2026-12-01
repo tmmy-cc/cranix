@@ -17,6 +17,7 @@ The following commands are available:
   <x> = <expr>  Bind expression to variable
   :b <expr>     Build a derivation
   :doc <expr>   Show documentation of a builtin function
+  :e <expr>     Open package or function in $EDITOR
   :l <path>     Load Nix expression and add it to scope
   :lf <ref>     Load Nix flake and add it to scope
   :p <expr>     Evaluate and print expression recursively
@@ -124,7 +125,7 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
             _ => scope.load_flake(a),
         }
     }
-    let ev = crate::new_eval(cli)?;
+    let mut ev = crate::new_eval(cli)?;
     let interactive = std::io::stdin().is_terminal();
     if interactive {
         eprintln!("cranix repl, compatible with Nix 2.24\nType :? for help.");
@@ -193,6 +194,15 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
             "doc" => {
                 match doc(&ev, &scope, &arg) {
                     Ok(s) => println!("{s}"),
+                    Err(e) => eprintln!("error: {e}"),
+                }
+                pending.clear();
+                continue;
+            }
+            "e" | "edit" => {
+                match edit_target(&ev, &scope, &arg).and_then(|(f, l)| edit(&f, l)) {
+                    // As Nix: files read before the edit are read again.
+                    Ok(()) => ev = crate::new_eval(cli)?,
                     Err(e) => eprintln!("error: {e}"),
                 }
                 pending.clear();
@@ -358,6 +368,8 @@ const COMMANDS: &[&str] = &[
     ":b",
     ":build",
     ":doc",
+    ":e",
+    ":edit",
     ":help",
     ":l",
     ":lf",
@@ -381,6 +393,62 @@ fn attr_names(ev: &cranix_eval::Eval, scope: &Scope, expr: &str) -> Vec<String> 
         .and_then(|v| ev.force_str(&v).map(|s| s.s.to_string()))
         .map(|s| s.lines().map(str::to_string).collect())
         .unwrap_or_default()
+}
+
+/// `:edit expr`: the file to edit and the line to start at, from a path,
+/// or from the `meta.position` of a package, as Nix 2.24 finds them.
+fn edit_target(
+    ev: &cranix_eval::Eval,
+    scope: &Scope,
+    expr: &str,
+) -> Result<(String, Option<u32>), String> {
+    let src = scope.wrap(&format!(
+        "let v = ({expr}); in \
+         if builtins.isPath v then toString v \
+         else if builtins.isAttrs v && v ? meta.position then v.meta.position \
+         else \"\""
+    ));
+    let pos = ev
+        .eval_string(&src, &crate::cwd())
+        .and_then(|v| ev.force_str(&v).map(|s| s.s.to_string()))
+        .map_err(|e| e.msg.clone())?;
+    if pos.is_empty() {
+        return Err(format!("cannot find position information for '{expr}'"));
+    }
+    Ok(match pos.rsplit_once(':') {
+        Some((file, line)) if line.parse::<u32>().is_ok() => (file.to_string(), line.parse().ok()),
+        _ => (pos, None),
+    })
+}
+
+/// The command line that opens `file` at `line` in `editor` (`$EDITOR`,
+/// split at spaces): `+LINE` only for the editors that take it, as Nix.
+fn editor_command(editor: &str, file: &str, line: Option<u32>) -> Vec<String> {
+    let mut args: Vec<String> = editor.split_whitespace().map(str::to_string).collect();
+    if let Some(l) = line.filter(|l| *l > 0)
+        && ["emacs", "nano", "vim", "kak"]
+            .iter()
+            .any(|e| editor.contains(e))
+    {
+        args.push(format!("+{l}"));
+    }
+    args.push(file.to_string());
+    args
+}
+
+/// Runs `$EDITOR` (`cat` when unset, as Nix) on `file` and waits for it.
+fn edit(file: &str, line: Option<u32>) -> Result<(), String> {
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "cat".into());
+    let args = editor_command(&editor, file, line);
+    let (prog, rest) = args.split_first().ok_or("EDITOR is empty")?;
+    let status = std::process::Command::new(prog)
+        .args(rest)
+        .status()
+        .map_err(|e| format!("cannot run editor '{prog}': {e}"))?;
+    if !status.success() {
+        return Err(format!("editor '{prog}' failed: {status}"));
+    }
+    Ok(())
 }
 
 /// Tab completion for the text `before` the cursor: where the word being
@@ -474,6 +542,48 @@ mod tests {
         assert_eq!(binding("x == 1"), None);
         assert_eq!(binding("{ a = 1; }"), None);
         assert_eq!(binding("f { a = 1; }"), None);
+    }
+
+    #[test]
+    fn editor_gets_the_line_when_it_takes_one() {
+        assert_eq!(
+            editor_command("vim", "/a/b.nix", Some(12)),
+            ["vim", "+12", "/a/b.nix"]
+        );
+        assert_eq!(
+            editor_command("code --wait", "/a/b.nix", Some(12)),
+            ["code", "--wait", "/a/b.nix"]
+        );
+        assert_eq!(
+            editor_command("nano", "/a/b.nix", None),
+            ["nano", "/a/b.nix"]
+        );
+    }
+
+    #[test]
+    fn edit_finds_paths_and_package_positions() {
+        let root = std::env::temp_dir().join(format!("cranix-repl-edit-{}", std::process::id()));
+        let store = cranix_store::Store::open_at(&root).expect("opening a temporary store");
+        let opts = cranix_eval::Options {
+            search_path: Vec::new(),
+            system: "x86_64-linux".into(),
+            pure: true,
+            trace_verbose: false,
+            experimental_features: Default::default(),
+            resolve_search: None,
+            deprecations: Default::default(),
+        };
+        let ev = cranix_eval::Eval::new(store, opts);
+        let scope = Scope::default();
+        assert_eq!(
+            edit_target(&ev, &scope, "/a/b.nix"),
+            Ok(("/a/b.nix".into(), None))
+        );
+        assert_eq!(
+            edit_target(&ev, &scope, "{ meta.position = \"/p/default.nix:7\"; }"),
+            Ok(("/p/default.nix".into(), Some(7)))
+        );
+        assert!(edit_target(&ev, &scope, "1").is_err());
     }
 
     #[test]
