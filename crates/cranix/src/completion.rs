@@ -460,7 +460,7 @@ pub const COMMANDS: &[Cmd] = &[
             o!(&["--vex"], &[File]),
             o!(
                 &["--fail-on"],
-                &[OneOf(&["low", "medium", "high", "critical"])]
+                &[OneOf(&["any", "low", "medium", "high", "critical"])]
             ),
             o!(&["--max-db-age"], &[Any]),
             o!(&["--report", "-o"], &[File]),
@@ -1163,6 +1163,7 @@ mod tests {
         assert_eq!(cands("--option substituters "), Vec::<String>::new());
         assert_eq!(cands("hash convert --to n"), ["nix32"]);
         assert_eq!(cands("completion z"), ["zsh"]);
+        assert_eq!(cands("vuln-scan --fail-on a"), ["any"]);
     }
 
     #[test]
