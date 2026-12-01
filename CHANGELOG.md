@@ -39,6 +39,10 @@ names the Nix release it is compatible with.
 - Sandboxed builds as a build user work on hosts that restrict unprivileged
   user namespaces: root creates the namespace and maps it to the build user,
   as in Nix.
+- `--log-format tree` keeps running and failed builds on screen when the
+  graph is taller than the terminal, leaves out finished and waiting ones
+  first, no longer floods the scrollback on redraws, and marks running
+  builds with ⏳.
 
 ## [0.1.0] - 2026-11-29
 
