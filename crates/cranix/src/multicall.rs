@@ -16,6 +16,7 @@ pub const NAMES: &[&str] = &[
     "nix-build",
     "nix-channel",
     "nix-collect-garbage",
+    "nix-copy-closure",
     "nix-daemon",
     "nix-env",
     "nix-hash",
@@ -239,6 +240,33 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             Ok(cranix(v))
         }
         "nix-store" => nix_store(&store, args),
+        "nix-copy-closure" => {
+            // `--to HOST`/`--from HOST` copy over ssh://; compression and
+            // substitution on the far side are Nix's own options.
+            let mut v = vec!["copy".to_string()];
+            let mut paths = Vec::new();
+            let mut it = args.into_iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--to" | "--from" => {
+                        let host = it.next().ok_or_else(|| format!("{a} requires a host"))?;
+                        v.push(a);
+                        v.push(format!("ssh://{host}"));
+                    }
+                    "--gzip" | "--bzip2" | "--xz" | "--zstd" | "-s" | "--use-substitutes"
+                    | "-v" | "--verbose" => {}
+                    _ if a.starts_with('-') => {
+                        return Err(unsupported(&format!("nix-copy-closure {a}"), ""));
+                    }
+                    _ => paths.push(a),
+                }
+            }
+            if !v.iter().any(|a| a == "--to" || a == "--from") {
+                return Err("nix-copy-closure: give --to HOST or --from HOST".into());
+            }
+            v.extend(paths);
+            Ok(Plan::Cranix([store, v].concat()))
+        }
         "nix-collect-garbage" => {
             let mut older_than = None;
             let mut gc = Vec::new();
@@ -448,6 +476,8 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
             rest.into_iter().filter(|a| a != "--print-dead").collect(),
         ),
         "-l" | "--read-log" => c(&["store", "read-log"], rest),
+        // Fails for a path that is not valid, as path-info does.
+        "--check-validity" => c(&["store", "path-info"], rest),
         "--dump" => c(&["nar", "dump"], rest),
         "--restore" => c(&["nar", "restore"], rest),
         "--serve" => c(&["--serve"], rest),
@@ -1049,6 +1079,14 @@ mod tests {
         assert_eq!(
             plan_of("nix-store", &["-q", "-R", "/p"]),
             cranix(&["store", "closure", "/p"])
+        );
+        assert_eq!(
+            plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
+            cranix(&["copy", "--to", "ssh://root@h", "/p"])
+        );
+        assert_eq!(
+            plan_of("nix-store", &["--check-validity", "/p"]),
+            cranix(&["store", "path-info", "/p"])
         );
         assert_eq!(
             plan_of("nix-store", &["-qR", "/p"]),

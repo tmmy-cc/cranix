@@ -40,6 +40,7 @@ let
     "nix-build"
     "nix-channel"
     "nix-collect-garbage"
+    "nix-copy-closure"
     "nix-daemon"
     "nix-env"
     "nix-hash"
