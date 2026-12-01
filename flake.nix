@@ -77,7 +77,11 @@
             mandoc
             nix
             cargo-llvm-cov
+            # For the direnv branch of tests/dropin.sh.
+            direnv
+            nix-direnv
           ];
+          NIX_DIRENV_RC = "${pkgs.nix-direnv}/share/nix-direnv/direnvrc";
           # cargo-llvm-cov needs the LLVM tools of the LLVM rustc was built with.
           LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
           LLVM_PROFDATA = "${pkgs.rustc.llvm}/bin/llvm-profdata";

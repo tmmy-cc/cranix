@@ -68,7 +68,7 @@ Every command that is not implemented exits with an error that says so.
 The mapping is in `crates/cranix/src/multicall.rs`, the names in
 `compatNames` in `nix/package.nix`. `tests/dropin.sh` runs them as
 home-manager, direnv's `use flake` (with nix-direnv when installed) and
-`nixos-rebuild` call them.
+`nixos-rebuild` call them; the dev shell has direnv and nix-direnv for it.
 
 ## The modules
 
