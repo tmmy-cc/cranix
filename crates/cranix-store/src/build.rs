@@ -58,6 +58,9 @@ pub struct BuildOptions {
     /// `filter-syscalls`: Linux builders run under a seccomp filter that
     /// refuses setuid/setgid files and extended attributes.
     pub filter_syscalls: bool,
+    /// `allow-new-privileges`: a filtered Linux builder may gain
+    /// privileges through setuid binaries, as without `no_new_privs`.
+    pub allow_new_privileges: bool,
     /// `use-cgroups`: Linux builds run in a cgroup of their own, which is
     /// killed and removed when they end. Needs `cgroups_feature`.
     pub use_cgroups: bool,
@@ -247,6 +250,7 @@ impl Default for BuildOptions {
             },
             auto_allocate_uids: false,
             filter_syscalls: true,
+            allow_new_privileges: false,
             use_cgroups: false,
             cgroups_feature: false,
             cpu_times: Arc::default(),
@@ -324,6 +328,7 @@ impl BuildOptions {
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
             "filter-syscalls" => self.filter_syscalls = parse_bool(name, value)?,
+            "allow-new-privileges" => self.allow_new_privileges = parse_bool(name, value)?,
             "use-cgroups" => self.use_cgroups = parse_bool(name, value)?,
             "max-jobs" | "build-max-jobs" => {
                 self.jobs = if value == "auto" {
@@ -1152,6 +1157,7 @@ impl Store {
             top,
             &drv.platform,
             opts.filter_syscalls,
+            opts.allow_new_privileges,
             join.as_ref().map(|f| f.as_raw_fd()),
         );
         let inherited = INHERITED.with(|v| v.borrow().clone());

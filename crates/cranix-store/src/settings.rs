@@ -587,6 +587,7 @@ impl Settings {
             "build-users-group" => b.build_users_group.clone(),
             "auto-allocate-uids" => b.auto_allocate_uids.to_string(),
             "filter-syscalls" => b.filter_syscalls.to_string(),
+            "allow-new-privileges" => b.allow_new_privileges.to_string(),
             "use-cgroups" => b.use_cgroups.to_string(),
             "max-jobs" => b.jobs.to_string(),
             "cores" => b.cores.to_string(),

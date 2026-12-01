@@ -850,20 +850,24 @@ impl SyscallFilter {
         SyscallFilter(assemble(&p))
     }
 
-    /// Sets `no_new_privs` and installs the filter. Runs in the forked
-    /// child just before `exec`, on memory the parent prepared.
-    pub fn install(&self) -> io::Result<()> {
+    /// Sets `no_new_privs` if asked to and installs the filter. Runs in
+    /// the forked child just before `exec`, on memory the parent prepared.
+    /// Without `no_new_privs`, the kernel installs the filter only for a
+    /// process with `CAP_SYS_ADMIN` in its user namespace.
+    pub fn install(&self, no_new_privs: bool) -> io::Result<()> {
         let prog = libc::sock_fprog {
             len: self.0.len() as u16,
             filter: self.0.as_ptr() as *mut libc::sock_filter,
         };
         // SAFETY: prctl with a filter program that outlives the call.
         unsafe {
-            check(
-                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-                b"setting no_new_privs",
-                None,
-            )?;
+            if no_new_privs {
+                check(
+                    libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
+                    b"setting no_new_privs",
+                    None,
+                )?;
+            }
             check(
                 libc::prctl(
                     libc::PR_SET_SECCOMP,
