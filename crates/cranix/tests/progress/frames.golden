@@ -1,7 +1,7 @@
 --- t=0.5
 ┏━ Dependency Graph:
 ┃ ┌─ ⏸ libbar-0.3 waiting for 1 ⏵
-┃ │  ┌─ ↓ ⏵ libbaz-5 0 B / 4.0 MiB 0 B/s ⏱ 0.4s
+┃ │  ┌─ ↓ ⏵ libbaz-5 0 B / 4.0 MiB 0 B/s ⏳ 0.4s
 ┃ ├─ ⏸ libfoo-1.0 waiting for 1 ⏵
 ┃ ⏸ hello-2.12 waiting for 2 ⏵
 ┣━━━ Builds             ┃ Downloads ┃ Host
@@ -10,11 +10,11 @@
 --- t=2
 ┏━ Dependency Graph:
 ┃       unpacking sources
-┃ ┌─ ⏵ libbar-0.3 ⠋ ⏱ 0.3s
+┃ ┌─ ⏵ libbar-0.3 ⠋ ⏳ 0.3s
 ┃ │  ┌─ ↓ ✔ libbaz-5 4.0 MiB
 ┃ │     Running phase: configurePhase
 ┃ │     checking for cc... cc
-┃ ├─ ⏵ libfoo-1.0 (configurePhase) ⠋ ⏱ 0.3s
+┃ ├─ ⏵ libfoo-1.0 (configurePhase) ⠋ ⏳ 0.3s
 ┃ ⏸ hello-2.12 waiting for 2 ⏵
 ┣━━━ Builds             ┃ Downloads ┃ Host
 ┃    ⏵ 0  ✔ 0  ⚠ 0      ┃ ⏵ 0  ↓ 1  ┃ https://cache.example.org
