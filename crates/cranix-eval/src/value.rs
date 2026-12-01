@@ -158,8 +158,9 @@ pub type Entry = (Sym, Value);
 /// `a // b` with a small `b` and a large `a` is stored as a layer over a
 /// shared `a`, so overlays on the package set share its entries.
 pub struct Attrs {
-    repr: Repr,
-    len: usize,
+    /// The entries of a flat set, or the top layer of a layered one.
+    entries: Box<[Entry]>,
+    layer: Option<Box<Layer>>,
     /// Where the attributes were defined: tables of the set expressions
     /// the set came from, the ones of `//`'s right side first.
     pos: Option<Rc<[PosTable]>>,
@@ -172,15 +173,13 @@ pub type PosTable = &'static [(Sym, crate::ast::Pos)];
 /// Position tables kept for a set made by `//`.
 const POS_TABLES_MAX: usize = 8;
 
-enum Repr {
-    Flat(Vec<Entry>),
-    Layered {
-        base: Rc<Attrs>,
-        top: Vec<Entry>,
-        depth: u8,
-        /// Sorted entries, materialised on first iteration.
-        flat: OnceCell<Vec<Entry>>,
-    },
+/// What a layered set adds to its top layer of entries.
+struct Layer {
+    base: Rc<Attrs>,
+    len: usize,
+    depth: u8,
+    /// Sorted entries, materialised on first iteration.
+    flat: OnceCell<Box<[Entry]>>,
 }
 
 /// Layering applies when the left side has at least this many entries and
@@ -240,8 +239,8 @@ impl Attrs {
     /// Wraps entries that are already sorted by key without duplicates.
     pub fn from_sorted(v: Vec<Entry>) -> Attrs {
         Attrs {
-            len: v.len(),
-            repr: Repr::Flat(v),
+            entries: v.into_boxed_slice(),
+            layer: None,
             pos: None,
         }
     }
@@ -278,9 +277,10 @@ impl Attrs {
     }
 
     pub fn get(&self, k: &Sym) -> Option<&Value> {
-        match &self.repr {
-            Repr::Flat(v) => find(v, k),
-            Repr::Layered { base, top, .. } => find(top, k).or_else(|| base.get(k)),
+        let v = find(&self.entries, k);
+        match &self.layer {
+            Some(l) if v.is_none() => l.base.get(k),
+            _ => v,
         }
     }
 
@@ -290,10 +290,7 @@ impl Attrs {
     /// and skips the search.
     #[inline]
     pub fn get_hinted(&self, k: &Sym, hint: &std::cell::Cell<u32>) -> Option<&Value> {
-        let v = match &self.repr {
-            Repr::Flat(v) => v,
-            Repr::Layered { top, .. } => top,
-        };
+        let v = &self.entries;
         if let Some((s, x)) = v.get(hint.get() as usize)
             && s == k
         {
@@ -304,52 +301,54 @@ impl Attrs {
         } else {
             v.binary_search_by(|(s, _)| s.cmp(k)).ok()
         };
-        match (i, &self.repr) {
+        match (i, &self.layer) {
             (Some(i), _) => {
                 hint.set(i as u32);
                 Some(&v[i].1)
             }
-            (None, Repr::Layered { base, .. }) => base.get(k),
-            (None, Repr::Flat(_)) => None,
+            (None, Some(l)) => l.base.get(k),
+            (None, None) => None,
         }
     }
 
     pub fn get_str(&self, k: &str) -> Option<&Value> {
-        match &self.repr {
-            Repr::Flat(v) => find_str(v, k),
-            Repr::Layered { base, top, .. } => find_str(top, k).or_else(|| base.get_str(k)),
+        let v = find_str(&self.entries, k);
+        match &self.layer {
+            Some(l) if v.is_none() => l.base.get_str(k),
+            _ => v,
         }
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        match &self.layer {
+            Some(l) => l.len,
+            None => self.entries.len(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     /// All entries, sorted by key. A layered set keeps the merged list it
     /// builds here; its base layers keep only their own entries.
     pub fn entries(&self) -> &[Entry] {
-        match &self.repr {
-            Repr::Flat(v) => v,
-            Repr::Layered {
-                base, top, flat, ..
-            } => flat.get_or_init(|| merge(&base.entries_uncached(), top)),
+        match &self.layer {
+            None => &self.entries,
+            Some(l) => l
+                .flat
+                .get_or_init(|| merge(&l.base.entries_uncached(), &self.entries).into()),
         }
     }
 
     /// All entries, sorted by key, merging layers into a temporary list when
     /// no merged list is cached yet.
     pub fn entries_uncached(&self) -> Cow<'_, [Entry]> {
-        match &self.repr {
-            Repr::Flat(v) => Cow::Borrowed(v),
-            Repr::Layered {
-                base, top, flat, ..
-            } => match flat.get() {
+        match &self.layer {
+            None => Cow::Borrowed(&self.entries),
+            Some(l) => match l.flat.get() {
                 Some(v) => Cow::Borrowed(v),
-                None => Cow::Owned(merge(&base.entries_uncached(), top)),
+                None => Cow::Owned(merge(&l.base.entries_uncached(), &self.entries)),
             },
         }
     }
@@ -359,10 +358,7 @@ impl Attrs {
     }
 
     fn depth(&self) -> u8 {
-        match &self.repr {
-            Repr::Flat(_) => 0,
-            Repr::Layered { depth, .. } => *depth,
-        }
+        self.layer.as_ref().map_or(0, |l| l.depth)
     }
 
     /// `a // b`.
@@ -373,17 +369,17 @@ impl Attrs {
         if b.is_empty() {
             return a.clone();
         }
-        if a.len >= LAYER_MIN && b.len * 8 <= a.len && a.depth() < LAYER_MAX_DEPTH {
-            let top = b.entries().to_vec();
+        if a.len() >= LAYER_MIN && b.len() * 8 <= a.len() && a.depth() < LAYER_MAX_DEPTH {
+            let top: Box<[Entry]> = b.entries().into();
             let shadowed = top.iter().filter(|(k, _)| a.get(k).is_some()).count();
             return Rc::new(Attrs {
-                len: a.len + top.len() - shadowed,
-                repr: Repr::Layered {
+                layer: Some(Box::new(Layer {
                     base: a.clone(),
-                    top,
+                    len: a.len() + top.len() - shadowed,
                     depth: a.depth() + 1,
                     flat: OnceCell::new(),
-                },
+                })),
+                entries: top,
                 pos: Attrs::merged_positions(a, b),
             });
         }
@@ -695,6 +691,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
         assert_eq!(std::mem::size_of::<Env>(), 32);
+        assert_eq!(std::mem::size_of::<Attrs>(), 40);
     }
 
     fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {
