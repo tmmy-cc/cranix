@@ -959,6 +959,9 @@ impl Store {
         rewrites: &BTreeMap<String, String>,
     ) -> Result<()> {
         let spec = sandbox::plan(self, drv_path, drv, inputs, opts)?;
+        if spec.is_none() {
+            check_home_dir(Path::new(HOME_DIR))?;
+        }
         let state = self
             .nix_state_dir()
             .unwrap_or(self.state_dir())
@@ -1051,7 +1054,7 @@ impl Store {
 
         let mut env: BTreeMap<String, String> = BTreeMap::new();
         env.insert("PATH".into(), "/path-not-set".into());
-        env.insert("HOME".into(), "/homeless-shelter".into());
+        env.insert("HOME".into(), HOME_DIR.into());
         env.insert("NIX_STORE".into(), self.dir.as_str().into());
         env.insert("NIX_BUILD_CORES".into(), opts.cores.to_string());
 
@@ -1615,6 +1618,35 @@ pub fn default_root() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".local/share/cranix")
+}
+
+/// The `HOME` of every builder, which must not exist.
+const HOME_DIR: &str = "/homeless-shelter";
+
+/// Refuses an unsandboxed build while `home` exists: the builder would
+/// see what an earlier build left in its home directory, as in Nix.
+fn check_home_dir(home: &Path) -> Result<()> {
+    if home.symlink_metadata().is_ok() {
+        return Err(format!(
+            "home directory '{}' exists; please remove it to assure purity of builds without sandboxing",
+            home.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod home_dir_tests {
+    #[test]
+    fn refuses_an_existing_home_directory() {
+        let home = std::env::temp_dir().join(format!("homeless-shelter-{}", std::process::id()));
+        let _ = std::fs::remove_dir(&home);
+        assert!(super::check_home_dir(&home).is_ok());
+        std::fs::create_dir(&home).unwrap();
+        let err = super::check_home_dir(&home).unwrap_err();
+        std::fs::remove_dir(&home).unwrap();
+        assert!(err.contains("please remove it to assure purity"), "{err}");
+    }
 }
 
 #[cfg(test)]
