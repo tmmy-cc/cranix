@@ -464,7 +464,7 @@ const DROP_DEPTH: usize = 1000;
 #[allow(dead_code)]
 enum Deferred {
     Thunk(ThunkState),
-    Env(Option<Rc<Env>>, EnvKind),
+    Env(Option<Rc<Env>>, Slots),
 }
 
 thread_local! {
@@ -609,43 +609,77 @@ impl Value {
     }
 }
 
-pub enum EnvKind {
-    Slots(RefCell<Vec<Value>>),
+/// The variables of one scope.
+enum Slots {
+    /// A lambda without formals, the most common scope, kept in the
+    /// environment itself.
+    One(Value),
+    Many(Box<[Value]>),
     /// Scope introduced by `with`; holds the (lazy) attribute set.
     With(Value),
 }
 
 pub struct Env {
     pub parent: Option<Rc<Env>>,
-    pub kind: EnvKind,
+    /// Only touched by `slot`, `set` and `with_attrs`, none of which hold a
+    /// reference across evaluation, as for `Thunk`.
+    slots: UnsafeCell<Slots>,
 }
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let kind = std::mem::replace(&mut self.kind, EnvKind::Slots(RefCell::new(Vec::new())));
-        drop_bounded(Deferred::Env(self.parent.take(), kind));
+        let slots = std::mem::replace(self.slots.get_mut(), Slots::Many(Box::default()));
+        drop_bounded(Deferred::Env(self.parent.take(), slots));
     }
 }
 
 impl Env {
-    pub fn new(parent: Option<Rc<Env>>, slots: Vec<Value>) -> Rc<Env> {
+    pub fn new(parent: Option<Rc<Env>>, mut slots: Vec<Value>) -> Rc<Env> {
+        let slots = match slots.len() {
+            1 => Slots::One(slots.pop().unwrap()),
+            _ => Slots::Many(slots.into_boxed_slice()),
+        };
         Rc::new(Env {
             parent,
-            kind: EnvKind::Slots(RefCell::new(slots)),
+            slots: UnsafeCell::new(slots),
         })
     }
 
+    /// The scope of `with attrs; ...`.
+    pub fn with(parent: Rc<Env>, attrs: Value) -> Rc<Env> {
+        Rc::new(Env {
+            parent: Some(parent),
+            slots: UnsafeCell::new(Slots::With(attrs)),
+        })
+    }
+
+    /// The attribute set of a `with` scope.
+    pub fn with_attrs(&self) -> Option<Value> {
+        // SAFETY: as in `slot`.
+        match unsafe { &*self.slots.get() } {
+            Slots::With(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
     pub fn slot(&self, i: usize) -> Value {
-        match &self.kind {
-            EnvKind::Slots(s) => s.borrow()[i].clone(),
-            EnvKind::With(v) => v.clone(),
+        // SAFETY: shared read; no reference into the slots outlives `slot`
+        // or `set`, and cloning a value runs no evaluator code.
+        match unsafe { &*self.slots.get() } {
+            Slots::One(v) | Slots::With(v) => v.clone(),
+            Slots::Many(s) => s[i].clone(),
         }
     }
 
     pub fn set(&self, i: usize, v: Value) {
-        if let EnvKind::Slots(s) = &self.kind {
-            s.borrow_mut()[i] = v;
-        }
+        // SAFETY: as in `slot`. The old value is dropped after the write,
+        // so its destructor cannot observe a half-written slot.
+        let old = match unsafe { &mut *self.slots.get() } {
+            Slots::One(x) => std::mem::replace(x, v),
+            Slots::Many(s) => std::mem::replace(&mut s[i], v),
+            Slots::With(_) => return,
+        };
+        drop(old);
     }
 }
 
@@ -660,6 +694,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Value>(), 16);
         assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
+        assert_eq!(std::mem::size_of::<Env>(), 32);
     }
 
     fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {

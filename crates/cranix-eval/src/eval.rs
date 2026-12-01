@@ -508,8 +508,8 @@ impl Eval {
             Expr::WithVar { name, pos } => {
                 let mut cur = Some(env);
                 while let Some(en) = cur {
-                    if let EnvKind::With(attrs) = &en.kind {
-                        let a = self.force_attrs(attrs)?;
+                    if let Some(attrs) = en.with_attrs() {
+                        let a = self.force_attrs(&attrs)?;
                         if let Some(v) = a.get(name) {
                             return self.force(v);
                         }
@@ -738,10 +738,7 @@ impl Eval {
     }
 
     pub(crate) fn with_env(&self, attrs: &'static Expr, env: &Rc<Env>) -> Rc<Env> {
-        Rc::new(Env {
-            parent: Some(env.clone()),
-            kind: EnvKind::With(self.lazy(attrs, env, true)),
-        })
+        Env::with(env.clone(), self.lazy(attrs, env, true))
     }
 
     pub(crate) fn make_list(&self, items: &'static [&'static Expr], env: &Rc<Env>) -> Value {
@@ -947,8 +944,8 @@ impl Eval {
         let mut names: Vec<Sym> = Vec::new();
         let mut cur = Some(env);
         while let Some(en) = cur {
-            if let EnvKind::With(attrs) = &en.kind
-                && let Ok(a) = self.force_attrs(attrs)
+            if let Some(attrs) = en.with_attrs()
+                && let Ok(a) = self.force_attrs(&attrs)
             {
                 names.extend(a.iter().map(|(k, _)| k.clone()));
             }
