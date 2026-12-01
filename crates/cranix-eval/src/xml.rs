@@ -160,7 +160,7 @@ impl Writer<'_> {
     /// string. Its context is collected when the attribute itself is written.
     fn string_attr(&mut self, a: &Attrs, k: &Sym) -> R<Option<String>> {
         let Some(v) = a.get(k) else { return Ok(None) };
-        Ok(match self.ev.force(v)? {
+        Ok(match self.ev.force(&v)? {
             Value::Str(s) => Some(s.s.clone()),
             _ => None,
         })
@@ -169,7 +169,7 @@ impl Writer<'_> {
     fn attrs(&mut self, a: &Attrs) -> R<()> {
         for (k, x) in a.iter() {
             self.open("attr", &[("name", k.as_str())]);
-            self.value(x)?;
+            self.value(&x.get())?;
             self.close("attr");
         }
         Ok(())

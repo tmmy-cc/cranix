@@ -112,7 +112,7 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
             }
             let mut m = Map::new();
             for (k, x) in a.iter() {
-                let Some(j) = meta_json(ev, x, depth + 1)? else {
+                let Some(j) = meta_json(ev, &x.get(), depth + 1)? else {
                     return Ok(None);
                 };
                 m.insert(k.as_str().to_string(), j);
@@ -125,7 +125,7 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
 
 fn get_str(ev: &Eval, a: &cranix_eval::value::Attrs, k: &str) -> cranix_eval::R<Option<String>> {
     match a.get_str(k) {
-        Some(v) => Ok(Some(ev.force_str(v)?.s.clone())),
+        Some(v) => Ok(Some(ev.force_str(&v)?.s.clone())),
         None => Ok(None),
     }
 }
@@ -137,19 +137,19 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
     let out_path = get_str(ev, &a, "outPath")?.unwrap_or_default();
     let mut meta = Map::new();
     if let Some(m) = a.get_str("meta")
-        && let Ok(m) = ev.force_attrs(m)
+        && let Ok(m) = ev.force_attrs(&m)
     {
         for (k, x) in m.iter() {
             // Meta attributes that fail to evaluate or that Nix does
             // not consider valid are left out.
-            if let Ok(Some(j)) = meta_json(ev, x, 0) {
+            if let Ok(Some(j)) = meta_json(ev, &x.get(), 0) {
                 meta.insert(k.as_str().to_string(), j);
             }
         }
     }
     let mut names: Vec<String> = match a.get_str("outputs") {
         Some(o) => ev
-            .force_list(o)?
+            .force_list(&o)?
             .iter()
             .map(|x| ev.force_plain_str(x))
             .collect::<Result<_, _>>()?,
@@ -162,7 +162,7 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
     let mut outputs = Vec::new();
     for n in names {
         let p = match a.get(&Sym::new(&n)) {
-            Some(o) => match get_str(ev, &*ev.force_attrs(o)?, "outPath")? {
+            Some(o) => match get_str(ev, &*ev.force_attrs(&o)?, "outPath")? {
                 Some(p) => p,
                 None => continue,
             },
@@ -589,7 +589,7 @@ fn derivations(
         Value::Attrs(a) => {
             let recurse = top
                 || matches!(
-                    a.get_str("recurseForDerivations").map(|r| ev.force(r)),
+                    a.get_str("recurseForDerivations").map(|r| ev.force(&r)),
                     Some(Ok(Value::Bool(true)))
                 );
             if !recurse {
@@ -602,7 +602,7 @@ fn derivations(
             entries.sort_by(|x, y| x.0.cmp(&y.0));
             for (k, x) in entries {
                 // Attributes that fail to evaluate are not derivations.
-                let Ok(x) = ev.force(&x) else { continue };
+                let Ok(x) = ev.force(&x.get()) else { continue };
                 if let Value::Attrs(b) = &x {
                     if ev.is_derivation(b)? {
                         if let Ok(e) = elem_of(ev, &x, &join(&k)) {
@@ -642,7 +642,7 @@ fn available(cli: &Cli, ev: &Eval, o: &Opts) -> Result<Vec<Elem>, String> {
                     .collect();
                 entries.sort_by(|x, y| x.0.cmp(&y.0));
                 for (k, x) in entries {
-                    derivations(ev, &auto_call(ev, cli, x)?, &k, true, &mut out)?;
+                    derivations(ev, &auto_call(ev, cli, x.get())?, &k, true, &mut out)?;
                 }
             }
             None => derivations(ev, &v, "", true, &mut out)?,

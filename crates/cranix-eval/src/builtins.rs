@@ -110,19 +110,19 @@ pub static PRIMOPS: &[PrimOp] = &[
         let mut ctx = s.ctx.clone();
         for (k, v) in ev.force_attrs(&a[1])?.iter() {
             let path: Rc<str> = k.as_str().into();
-            let info = ev.force_attrs(v)?;
+            let info = ev.force_attrs(&v.get())?;
             if let Some(p) = info.get_str("path")
-                && ev.force_bool(p)?
+                && ev.force_bool(&p)?
             {
                 ctx.insert(CtxElem::Opaque(path.clone()));
             }
             if let Some(p) = info.get_str("allOutputs")
-                && ev.force_bool(p)?
+                && ev.force_bool(&p)?
             {
                 ctx.insert(CtxElem::DrvDeep(path.clone()));
             }
             if let Some(o) = info.get_str("outputs") {
-                for o in ev.force_list(o)?.iter() {
+                for o in ev.force_list(&o)?.iter() {
                     ctx.insert(CtxElem::Built {
                         drv: path.clone(),
                         output: ev.force_plain_str(o)?.into(),
@@ -138,7 +138,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("attrValues", 1, |ev, a| {
         let s = ev.force_attrs(&a[0])?;
-        Ok(Value::list(s.iter().map(|(_, v)| v.clone()).collect()))
+        Ok(Value::list(s.iter().map(|(_, v)| v.get()).collect()))
     }),
     prim!("baseNameOf", 1, |ev, a| {
         let mut ctx = Context::new();
@@ -232,7 +232,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let args = ev.force_attrs(&a[0])?;
         let get = |k: &str| -> R<Option<String>> {
             match args.get_str(k) {
-                Some(v) => Ok(Some(ev.force_plain_str(v)?)),
+                Some(v) => Ok(Some(ev.force_plain_str(&v)?)),
                 None => Ok(None),
             }
         };
@@ -390,7 +390,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("getAttr", 2, |ev, a| {
         let k = ev.force_plain_str(&a[0])?;
         match ev.force_attrs(&a[1])?.get_str(&k) {
-            Some(v) => ev.force(v),
+            Some(v) => ev.force(&v),
             None => err(format!("attribute '{k}' missing")),
         }
     }),
@@ -482,15 +482,12 @@ pub static PRIMOPS: &[PrimOp] = &[
         // walk the smaller side so the large one is only probed.
         let v = if x.len() < y.len() {
             x.iter()
-                .filter_map(|(k, _)| Some((k.clone(), y.get(k)?.clone())))
+                .filter_map(|(k, _)| Some((k.clone(), y.item(k)?.clone())))
                 .collect()
         } else {
-            y.iter()
-                .filter(|(k, _)| x.get(k).is_some())
-                .cloned()
-                .collect()
+            y.iter().filter(|(k, _)| x.contains(k)).cloned().collect()
         };
-        Ok(Value::attrs(Attrs::from_sorted(v)))
+        Ok(Value::attrs(Attrs::from_entries(v)))
     }),
     prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(
         ev.force(&a[0])?,
@@ -547,7 +544,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 .get(&ev.syms.value)
                 .ok_or(())
                 .or_else(|_| err("attribute 'value' missing in listToAttrs element"))?;
-            v.push((Sym::new(&ev.force_plain_str(name)?), value.clone()));
+            v.push((Sym::new(&ev.force_plain_str(&name)?), value.clone()));
         }
         Ok(Value::attrs(Attrs::from_unsorted_first(v)))
     }),
@@ -568,7 +565,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        Value::attr_app_thunk(f.clone(), k.clone(), v.clone()),
+                        Value::attr_app_thunk(f.clone(), k.clone(), v.get()),
                     )
                 })
                 .collect(),
@@ -620,16 +617,16 @@ pub static PRIMOPS: &[PrimOp] = &[
         let args = ev.force_attrs(&a[0])?;
         let mut ctx = Context::new();
         let p = match args.get_str("path") {
-            Some(p) => ev.coerce_to_path(p, &mut ctx)?,
+            Some(p) => ev.coerce_to_path(&p, &mut ctx)?,
             None => return err("'path' required in builtins.path"),
         };
         let name = match args.get_str("name") {
-            Some(n) => ev.force_plain_str(n)?,
+            Some(n) => ev.force_plain_str(&n)?,
             None => p.rsplit('/').next().unwrap_or("source").to_string(),
         };
-        let filter = args.get_str("filter").cloned();
+        let filter = args.get_str("filter");
         let recursive = match args.get_str("recursive") {
-            Some(r) => ev.force_bool(r)?,
+            Some(r) => ev.force_bool(&r)?,
             None => true,
         };
         let method = if recursive {
@@ -639,7 +636,8 @@ pub static PRIMOPS: &[PrimOp] = &[
         };
         let r = add_path_filtered(ev, &p, &name, filter, method)?;
         if let Some(h) = args.get_str("sha256") {
-            let want = Hash::parse(&ev.force_plain_str(h)?, Some(HashAlgo::Sha256)).or_else(err)?;
+            let want =
+                Hash::parse(&ev.force_plain_str(&h)?, Some(HashAlgo::Sha256)).or_else(err)?;
             let s = ev.force_str(&r)?;
             let sp = ev.store.dir.parse(&s.s).or_else(err)?;
             let info = ev.store.query_info(&sp).or_else(err)?.unwrap();
@@ -708,7 +706,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         if names.is_empty() {
             return Ok(Value::Attrs(s));
         }
-        Ok(Value::attrs(Attrs::from_sorted(
+        Ok(Value::attrs(Attrs::from_entries(
             s.iter()
                 .filter(|(k, _)| !names.contains(k.as_str()))
                 .cloned()
@@ -988,7 +986,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let mut m: BTreeMap<Sym, Vec<Value>> = BTreeMap::new();
         for s in ev.force_list(&a[1])?.iter() {
             for (k, v) in ev.force_attrs(s)?.iter() {
-                m.entry(k.clone()).or_default().push(v.clone());
+                m.entry(k.clone()).or_default().push(v.get());
             }
         }
         let f = Rc::new(a[0].clone());
@@ -1240,13 +1238,13 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
     for e in ev.force_list(path)?.iter() {
         let e = ev.force_attrs(e)?;
         let prefix = match e.get_str("prefix") {
-            Some(p) => ev.force_plain_str(p)?,
+            Some(p) => ev.force_plain_str(&p)?,
             None => String::new(),
         };
         let Some(p) = e.get_str("path") else { continue };
-        let entry = match ev.force(p)? {
+        let entry = match ev.force(&p)? {
             Value::Path(p) => p.to_string(),
-            _ => ev.force_plain_str(p)?,
+            _ => ev.force_plain_str(&p)?,
         };
         let rest = if prefix.is_empty() {
             Some(format!("/{name}"))
@@ -1404,12 +1402,13 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
         .ok_or(())
         .or_else(|_| err("attribute 'startSet' required"))?;
     let op = ev.force_fn(
-        args.get_str("operator")
+        &(args
+            .get_str("operator")
             .ok_or(())
-            .or_else(|_| err("attribute 'operator' required"))?,
+            .or_else(|_| err("attribute 'operator' required"))?),
     )?;
     let mut todo: std::collections::VecDeque<Value> =
-        ev.force_list(start)?.iter().cloned().collect();
+        ev.force_list(&start)?.iter().cloned().collect();
     let mut seen_keys: Vec<Value> = Vec::new();
     let mut seen_fast: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
@@ -1417,9 +1416,9 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     while let Some(x) = todo.pop_front() {
         let e = ev.force_attrs(&x)?;
         let k = ev.force(
-            e.get(&key_sym)
+            &(e.get(&key_sym)
                 .ok_or(())
-                .or_else(|_| err("attribute 'key' required in genericClosure element"))?,
+                .or_else(|_| err("attribute 'key' required in genericClosure element"))?),
         )?;
         let fast = match &k {
             Value::Int(n) => Some(format!("i{n}")),

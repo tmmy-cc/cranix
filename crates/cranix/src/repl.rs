@@ -256,7 +256,7 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
                     .get_str("drvPath")
                     .ok_or(())
                     .or_else(|_| cranix_eval::eval::err("expression is not a derivation"))?;
-                Ok(ev.force_str(drv)?.s.clone())
+                Ok(ev.force_str(&drv)?.s.clone())
             }
             _ => {
                 ev.force(&v)?;

@@ -1042,7 +1042,7 @@ fn attr_names(ev: &cranix_eval::Eval, v: &Value, path: &str) -> cranix_eval::R<V
         let Some(x) = a.get(&Sym::new(&k)) else {
             return Ok(Vec::new());
         };
-        v = ev.force(x)?;
+        v = ev.force(&x)?;
     }
     match &v {
         Value::Attrs(a) => Ok(a.iter().map(|(k, _)| k.as_str().to_string()).collect()),

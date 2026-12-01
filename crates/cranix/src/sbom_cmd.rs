@@ -250,7 +250,10 @@ impl Walker<'_> {
                 if !matches!(self.ev.is_derivation(a), Ok(true)) {
                     return;
                 }
-                let Some(drv) = a.get_str("drvPath").and_then(|d| self.ev.force_str(d).ok()) else {
+                let Some(drv) = a
+                    .get_str("drvPath")
+                    .and_then(|d| self.ev.force_str(&d).ok())
+                else {
                     return;
                 };
                 let Ok(drv) = self.ev.store.dir.parse(&drv.s) else {
@@ -260,12 +263,12 @@ impl Walker<'_> {
                     return;
                 }
                 if let Some(m) = a.get_str("meta") {
-                    let m = self.meta_of(m);
+                    let m = self.meta_of(&m);
                     self.meta.insert(drv, m);
                 }
                 for k in INPUT_ATTRS {
                     if let Some(x) = a.get_str(k) {
-                        self.walk(x, depth + 1);
+                        self.walk(&x, depth + 1);
                     }
                 }
             }
@@ -283,12 +286,12 @@ impl Walker<'_> {
     fn license(&self, v: &Value) -> Option<License> {
         match self.ev.force(v).ok()? {
             Value::Str(s) => Some(License::Name(s.s.clone())),
-            Value::Attrs(a) => match a.get_str("spdxId").and_then(|x| self.str_of(x)) {
+            Value::Attrs(a) => match a.get_str("spdxId").and_then(|x| self.str_of(&x)) {
                 Some(id) => Some(License::Id(id)),
                 None => a
                     .get_str("fullName")
                     .or(a.get_str("shortName"))
-                    .and_then(|x| self.str_of(x))
+                    .and_then(|x| self.str_of(&x))
                     .map(License::Name),
             },
             _ => None,
@@ -301,27 +304,27 @@ impl Walker<'_> {
             return out;
         };
         if let Some(l) = m.get_str("license") {
-            match self.ev.force(l) {
+            match self.ev.force(&l) {
                 Ok(Value::List(ls)) => {
                     out.licenses = ls.iter().filter_map(|x| self.license(x)).collect()
                 }
-                Ok(_) => out.licenses = self.license(l).into_iter().collect(),
+                Ok(_) => out.licenses = self.license(&l).into_iter().collect(),
                 Err(_) => {}
             }
         }
         out.licenses.sort();
         out.licenses.dedup();
-        out.description = m.get_str("description").and_then(|x| self.str_of(x));
+        out.description = m.get_str("description").and_then(|x| self.str_of(&x));
         out.homepage = m
             .get_str("homepage")
-            .and_then(|x| match self.ev.force(x).ok()? {
+            .and_then(|x| match self.ev.force(&x).ok()? {
                 Value::List(l) => l.first().and_then(|y| self.str_of(y)),
-                _ => self.str_of(x),
+                _ => self.str_of(&x),
             });
         out.cpe = m
             .get_str("identifiers")
-            .and_then(|i| match self.ev.force(i).ok()? {
-                Value::Attrs(a) => a.get_str("cpe").and_then(|x| self.str_of(x)),
+            .and_then(|i| match self.ev.force(&i).ok()? {
+                Value::Attrs(a) => a.get_str("cpe").and_then(|x| self.str_of(&x)),
                 _ => None,
             });
         out

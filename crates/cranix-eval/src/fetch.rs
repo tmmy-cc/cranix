@@ -80,7 +80,7 @@ pub fn value_to_input_attrs(
 ) -> R<fattrs::Attrs> {
     let mut out = fattrs::Attrs::new();
     for (k, v) in a.iter() {
-        let v = ev.force(v)?;
+        let v = ev.force(&v.get())?;
         let x = match &v {
             Value::Str(_) | Value::Path(_) => {
                 let s = ev.coerce_to_string(
@@ -206,9 +206,9 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
     if let Value::Attrs(a) = &arg {
         for (k, v) in a.iter() {
             match k.as_str() {
-                "url" => url = Some(ev.force_plain_str(v)?),
+                "url" => url = Some(ev.force_plain_str(&v.get())?),
                 "sha256" => {
-                    let s = ev.force_plain_str(v)?;
+                    let s = ev.force_plain_str(&v.get())?;
                     expected = Some(if s.is_empty() {
                         Hash::from_bytes(HashAlgo::Sha256, &[0; 32])
                     } else {
@@ -217,7 +217,7 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
                 }
                 "name" => {
                     name_passed = true;
-                    name = ev.force_plain_str(v)?;
+                    name = ev.force_plain_str(&v.get())?;
                 }
                 n => return err(format!("unsupported argument '{n}' to '{who}'")),
             }
@@ -356,16 +356,18 @@ pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
     if let Value::Attrs(at) = &arg {
         for (k, v) in at.iter() {
             match k.as_str() {
-                "url" => url = ev.coerce_to_string(&ev.force(v)?, &plain, &mut Context::new())?,
+                "url" => {
+                    url = ev.coerce_to_string(&ev.force(&v.get())?, &plain, &mut Context::new())?
+                }
                 "rev" => {
-                    let s = ev.force_plain_str(v)?;
+                    let s = ev.force_plain_str(&v.get())?;
                     if cranix_fetchers::url::rev_regex().is_match(&s) {
                         rev = Some(lift(cranix_fetchers::input::parse_rev(&s))?);
                     } else {
                         r#ref = Some(s);
                     }
                 }
-                "name" => name = ev.force_plain_str(v)?,
+                "name" => name = ev.force_plain_str(&v.get())?,
                 n => return err(format!("unsupported argument '{n}' to 'fetchMercurial'")),
             }
         }

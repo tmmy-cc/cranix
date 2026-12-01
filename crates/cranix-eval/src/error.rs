@@ -461,7 +461,7 @@ impl Eval {
                         nix_string(k.as_str(), out);
                     }
                     out.push_str(" = ");
-                    self.preview_inner(x, depth + 1, out);
+                    self.preview_inner(&x.get(), depth + 1, out);
                     out.push(';');
                 }
                 if a.len() > MAX_ITEMS {

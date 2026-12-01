@@ -153,12 +153,12 @@ impl<'a> Printer<'a> {
 
     /// Whether the items go on lines of their own: when pretty printing
     /// and one of them prints as a non-empty set or list.
-    fn spread<'v>(&self, items: impl Iterator<Item = &'v Value>) -> R<bool> {
+    fn spread(&self, items: impl Iterator<Item = Value>) -> R<bool> {
         if self.pretty.is_none() {
             return Ok(false);
         }
         for x in items {
-            let nested = match self.resolve(x)? {
+            let nested = match self.resolve(&x)? {
                 Some(Value::List(l)) => !l.is_empty(),
                 Some(Value::Attrs(a)) => !a.is_empty() && !self.ev.is_derivation(&a)?,
                 _ => false,
@@ -218,7 +218,7 @@ impl<'a> Printer<'a> {
                     return Ok(());
                 }
                 let shown = l.len().min(limits.max_items);
-                let spread = self.spread(l.iter().take(shown))?;
+                let spread = self.spread(l.iter().take(shown).cloned())?;
                 self.out.push('[');
                 for x in l.iter().take(shown) {
                     self.sep(spread, depth + 1);
@@ -235,7 +235,7 @@ impl<'a> Printer<'a> {
                 if self.ev.is_derivation(a)?
                     && let Some(p) = a.get(&self.ev.syms.drv_path)
                 {
-                    let p = self.ev.force_str(p)?;
+                    let p = self.ev.force_str(&p)?;
                     write!(self.out, "«derivation {}»", p.s).unwrap();
                     return Ok(());
                 }
@@ -250,7 +250,7 @@ impl<'a> Printer<'a> {
                 }
                 let len = a.iter().count();
                 let shown = len.min(limits.max_items);
-                let spread = self.spread(a.iter().take(shown).map(|(_, x)| x))?;
+                let spread = self.spread(a.iter().take(shown).map(|(_, x)| x.get()))?;
                 self.out.push('{');
                 for (k, x) in a.iter().take(shown) {
                     self.sep(spread, depth + 1);
@@ -260,7 +260,7 @@ impl<'a> Printer<'a> {
                         nix_string(k.as_str(), &mut self.out);
                     }
                     self.out.push_str(" = ");
-                    self.value(x, false, depth + 1)?;
+                    self.value(&x.get(), false, depth + 1)?;
                     self.out.push(';');
                 }
                 if shown < len {
@@ -372,7 +372,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 return Ok(());
             }
             if let Some(p) = a.get(&ev.syms.out_path) {
-                return to_json(ev, p, out, ctx);
+                return to_json(ev, &p, out, ctx);
             }
             out.push('{');
             for (i, (k, x)) in a.iter().enumerate() {
@@ -381,7 +381,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 }
                 json_string(k.as_str(), out);
                 out.push(':');
-                to_json(ev, x, out, ctx).map_err(|mut e| {
+                to_json(ev, &x.get(), out, ctx).map_err(|mut e| {
                     e.trace.push(format!("while evaluating attribute '{k}'"));
                     e
                 })?;
