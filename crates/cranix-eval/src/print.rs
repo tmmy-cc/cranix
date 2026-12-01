@@ -186,7 +186,7 @@ impl<'a> Printer<'a> {
         // A value is repeated when the same slot, a thunk here, comes again,
         // as Nix compares the addresses of its values.
         let slot = match v {
-            Value::Thunk(t) => Some(Rc::as_ptr(t) as usize),
+            Value::Thunk(t) => Some(t.as_ptr() as usize),
             _ => None,
         };
         let Some(v) = self.resolve(v)? else {

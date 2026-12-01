@@ -479,7 +479,7 @@ impl Eval {
         Ok(())
     }
 
-    fn force_thunk(&self, t: &Rc<Thunk>) -> R<Value> {
+    fn force_thunk(&self, t: &ThunkRef) -> R<Value> {
         if let Some(v) = t.peek() {
             return Ok(v);
         }
@@ -1615,7 +1615,7 @@ impl Eval {
 /// thunks forced already to the same function, primop, set or list.
 fn same_value(a: &Value, b: &Value) -> bool {
     if let (Value::Thunk(x), Value::Thunk(y)) = (a, b)
-        && Rc::ptr_eq(x, y)
+        && ThunkRef::ptr_eq(x, y)
     {
         return true;
     }
