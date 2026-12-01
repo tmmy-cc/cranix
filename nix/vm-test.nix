@@ -34,6 +34,16 @@ let
     }
   '';
 
+  # Fails after writing a file into its build directory.
+  failing = pkgs.writeText "failing.nix" ''
+    derivation {
+      name = "keep-failed-check";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      args = [ "-c" "echo partial > note; exit 1" ];
+    }
+  '';
+
   # Leaves a process behind in a session of its own and records the
   # builder's cgroup.
   leftover = pkgs.writeText "leftover.nix" ''
@@ -102,6 +112,14 @@ pkgs.testers.runNixOSTest {
         owner = machine.succeed(f"stat -c %u:%g:%a {out}").strip()
         assert owner == "0:0:444", f"output is {owner}"
         machine.succeed("test -z \"$(pgrep -u nixbld1,nixbld2,nixbld3,nixbld4 || true)\"")
+
+    with subtest("a kept failed build directory belongs to the daemon's user"):
+        failure = machine.fail("nix-build ${failing} --no-out-link --keep-failed 2>&1")
+        kept = failure.split("build directory kept at '")[1].split("'")[0]
+        owners = machine.succeed(f"find {kept} -printf '%u:%g\\n' | sort -u").split()
+        assert owners == ["root:root"], f"{kept} is owned by {owners}"
+        machine.succeed(f"grep -q partial {kept}/note")
+        machine.succeed(f"rm -rf {kept}")
 
     with subtest("builds run in a cgroup that is removed with their processes"):
         out = machine.succeed("su - alice -c 'nix-build ${leftover} --no-out-link'").strip().splitlines()[-1]

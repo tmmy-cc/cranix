@@ -1033,10 +1033,16 @@ impl Store {
         }
         let failed = r.is_err();
         let cleaned = sb.cleanup();
+        let mut kept = Ok(());
         if !failed || !opts.keep_failed {
             fsutil::remove_all(&top)?;
+        } else if let Some(u) = &user {
+            // The kept directory stays readable once the build user is
+            // released, and no leftover process of it writes there again.
+            u.kill_processes();
+            kept = u.reclaim(&top);
         }
-        r.and(cleaned)
+        r.and(cleaned).and(kept)
     }
 
     #[allow(clippy::too_many_arguments)]
