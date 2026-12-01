@@ -290,14 +290,17 @@ nfail=$(find "$tmp/fail" -type f | wc -l | tr -d ' ')
 }
 
 # Trends: the warm-up is the first fifth of the run; the end is the last
-# sample, taken with no client connected.
+# sample, taken with no client connected. The RSS to compare with is the
+# highest of the first half: a single sample may come before the daemon
+# has filled its caches, while a leak keeps growing in the second half.
 awk -F, -v out="$report/trend.txt" '
   NR == 1 { next }
   { n++; t[n] = $1; r[n] = $2; f[n] = $3; th[n] = $4; if ($2 > maxr) maxr = $2; if ($3 > maxf) maxf = $3 }
   END {
     b = int(n / 5); if (b < 1) b = 1
+    for (i = 1; i <= int((n + 1) / 2); i++) if (r[i] > wr) wr = r[i]
     printf "samples %d, duration %ds\n", n, t[n] > out
-    printf "rss_kib warmup %d end %d max %d\n", r[b], r[n], maxr > out
+    printf "rss_kib warmup %d end %d max %d\n", wr, r[n], maxr > out
     printf "fds warmup %d end %d max %d\n", f[b], f[n], maxf > out
     printf "threads warmup %d end %d\n", th[b], th[n] > out
     # Least-squares slope of RSS over the run after the warm-up, KiB/hour.
