@@ -198,6 +198,23 @@ fn untrusted_clients_cannot_create_perm_roots() {
     );
 }
 
+/// An untrusted client's indirect root to `/` or to the working directory
+/// leaves later collections and root listings fast; they walked the whole
+/// tree below it (fuzz target `daemon_server` timed out).
+#[test]
+fn indirect_roots_to_directories_do_not_slow_collections() {
+    let root = scratch("indirect-dir");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let mut c = connect(&daemon, false);
+    c.add_indirect_root("/").unwrap();
+    c.add_indirect_root(".").unwrap();
+    let start = std::time::Instant::now();
+    c.find_roots().unwrap();
+    c.collect_garbage(2, &BTreeSet::new(), 0).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}
+
 /// A connection whose daemon messages are collected in the returned list.
 fn connect_logged(
     d: &Arc<Daemon>,
