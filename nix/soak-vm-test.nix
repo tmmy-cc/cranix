@@ -14,6 +14,11 @@
 pkgs.testers.runNixOSTest {
   name = "cranix-soak";
 
+  # The driver's one-hour default would cut a nightly soak short; leave
+  # room for the boot, the final verify and the script's own timeout.
+  globalTimeout = seconds + 3600;
+  meta.timeout = seconds + 3600;
+
   nodes.machine = {
     imports = [ nixosModule ];
     services.cranix.enable = true;
