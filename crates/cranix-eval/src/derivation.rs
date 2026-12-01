@@ -195,7 +195,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 drv.input_drvs
                     .entry(sd.parse(d).or_else(err)?)
                     .or_default()
-                    .insert(output.clone());
+                    .insert(output.to_string());
             }
             CtxElem::DrvDeep(d) => {
                 let p = sd.parse(d).or_else(err)?;
@@ -324,10 +324,11 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         .add_text(&format!("{name}.drv"), text.as_bytes(), &drv.references())
         .or_else(err)?;
     let drv_s = sd.print(&drv_path);
+    let drv_rc: std::rc::Rc<str> = drv_s.as_str().into();
 
     let mut out = vec![(
         ev.syms.drv_path.clone(),
-        Value::str_ctx(drv_s.clone(), [CtxElem::DrvDeep(drv_s.clone())].into()),
+        Value::str_ctx(drv_s.clone(), [CtxElem::DrvDeep(drv_rc.clone())].into()),
     )];
     for (o, info) in &drv.outputs {
         // Outputs whose paths are only known after building are referred
@@ -341,8 +342,8 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             Value::str_ctx(
                 p,
                 [CtxElem::Built {
-                    drv: drv_s.clone(),
-                    output: o.clone(),
+                    drv: drv_rc.clone(),
+                    output: o.as_str().into(),
                 }]
                 .into(),
             ),
