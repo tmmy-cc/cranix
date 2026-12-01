@@ -334,7 +334,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
         Value::Int(n) => write!(out, "{n}").unwrap(),
         Value::Float(f) => out.push_str(&json_float(*f)),
         Value::Str(s) => {
-            ctx.extend(s.ctx.iter().cloned());
+            ctx.union(&s.ctx);
             json_string(&s.s, out);
         }
         Value::Path(_) => {

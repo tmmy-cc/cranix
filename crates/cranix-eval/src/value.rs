@@ -114,27 +114,131 @@ impl fmt::Display for Sym {
 }
 
 /// One element of a string's context: the store objects it refers to.
+/// The paths are shared by every string whose context mentions them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CtxElem {
     /// A plain store path.
-    Opaque(String),
+    Opaque(Rc<str>),
     /// A derivation and its whole closure (`drvPath` references).
-    DrvDeep(String),
+    DrvDeep(Rc<str>),
     /// One output of a derivation.
-    Built { drv: String, output: String },
+    Built { drv: Rc<str>, output: Rc<str> },
 }
 
 impl CtxElem {
     pub fn encode(&self) -> String {
         match self {
-            CtxElem::Opaque(p) => p.clone(),
+            CtxElem::Opaque(p) => p.to_string(),
             CtxElem::DrvDeep(p) => format!("={p}"),
             CtxElem::Built { drv, output } => format!("!{output}!{drv}"),
         }
     }
 }
 
-pub type Context = BTreeSet<CtxElem>;
+/// A string's context. The set is shared: interpolating a string with a
+/// context into one without copies a pointer, and only joining two
+/// non-empty contexts builds a new set.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Context(Option<Rc<BTreeSet<CtxElem>>>);
+
+impl Context {
+    pub const fn new() -> Context {
+        Context(None)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |s| s.len())
+    }
+
+    pub fn iter(&self) -> CtxIter<'_> {
+        CtxIter(self.0.as_ref().map(|s| s.iter()))
+    }
+
+    pub fn contains(&self, e: &CtxElem) -> bool {
+        self.0.as_ref().is_some_and(|s| s.contains(e))
+    }
+
+    fn set_mut(&mut self) -> &mut BTreeSet<CtxElem> {
+        Rc::make_mut(self.0.get_or_insert_with(Default::default))
+    }
+
+    pub fn insert(&mut self, e: CtxElem) {
+        if !self.contains(&e) {
+            self.set_mut().insert(e);
+        }
+    }
+
+    /// Adds the elements of `other`, sharing its set when this one is
+    /// empty or the two are the same set.
+    pub fn union(&mut self, other: &Context) {
+        let Some(o) = &other.0 else { return };
+        match &self.0 {
+            None => self.0 = Some(o.clone()),
+            Some(s) if Rc::ptr_eq(s, o) => {}
+            Some(s) if o.iter().all(|e| s.contains(e)) => {}
+            Some(s) if s.len() < o.len() && s.iter().all(|e| o.contains(e)) => {
+                self.0 = Some(o.clone())
+            }
+            Some(_) => {
+                let set = self.set_mut();
+                set.extend(o.iter().cloned());
+            }
+        }
+    }
+}
+
+impl Extend<CtxElem> for Context {
+    fn extend<I: IntoIterator<Item = CtxElem>>(&mut self, it: I) {
+        for e in it {
+            self.insert(e);
+        }
+    }
+}
+
+impl FromIterator<CtxElem> for Context {
+    fn from_iter<I: IntoIterator<Item = CtxElem>>(it: I) -> Context {
+        let set: BTreeSet<CtxElem> = it.into_iter().collect();
+        if set.is_empty() {
+            Context::new()
+        } else {
+            Context(Some(Rc::new(set)))
+        }
+    }
+}
+
+impl<const N: usize> From<[CtxElem; N]> for Context {
+    fn from(a: [CtxElem; N]) -> Context {
+        a.into_iter().collect()
+    }
+}
+
+/// The elements of a [`Context`], in order.
+pub struct CtxIter<'a>(Option<std::collections::btree_set::Iter<'a, CtxElem>>);
+
+impl<'a> Iterator for CtxIter<'a> {
+    type Item = &'a CtxElem;
+    fn next(&mut self) -> Option<&'a CtxElem> {
+        self.0.as_mut()?.next()
+    }
+}
+
+impl<'a> IntoIterator for &'a Context {
+    type Item = &'a CtxElem;
+    type IntoIter = CtxIter<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct NixStr {
