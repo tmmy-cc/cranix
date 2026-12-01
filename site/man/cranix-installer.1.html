@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>cranix-installer(1): install, upgrade to or uninstall cranix as the system&#x27;s Nix</title>
+    <meta name="description" content="cranix-installer(1): install, upgrade to or uninstall cranix as the system&#x27;s Nix">
+    <link rel="canonical" href="https://cranix.cc/man/cranix-installer.1.html">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="../" aria-label="cranix home">
+                <img class="logo" src="../favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="../#manual">Manual</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container man-page">
+        <table class="head">
+          <tr>
+            <td class="head-ltitle">CRANIX-INSTALLER(1)</td>
+            <td class="head-vol">cranix manual</td>
+            <td class="head-rtitle">CRANIX-INSTALLER(1)</td>
+          </tr>
+        </table>
+        <div class="manual-text">
+        <section class="Sh">
+        <h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
+        <p class="Pp">cranix-installer - install, upgrade to or uninstall cranix as the
+            system's Nix</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="SYNOPSIS"><a class="permalink" href="#SYNOPSIS">SYNOPSIS</a></h1>
+        <p class="Pp"><b>cranix-installer</b> install<b>|</b>upgrade<b>|</b>uninstall
+            [<i>options</i>]</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
+        <p class="Pp"><b>install</b> sets up cranix as the system's Nix on a machine
+            without Nix: the build group nixbld and its users, /nix (on macOS an APFS
+            volume named Nix Store), /etc/nix/nix.conf, the nix-daemon service under
+            systemd or launchd and a shell hook that puts the default profile on
+          PATH.</p>
+        <p class="Pp"><b>upgrade</b> switches a multi-user Nix or Lix install to cranix
+            in place. The store, its database, the profiles, GC roots, build users and
+            nix.conf stay; the default profile gets a generation with cranix and the
+            daemon is restarted from it.</p>
+        <p class="Pp"><b>uninstall</b> reverts every change recorded in the receipt,
+            <i>/nix/var/cranix/receipt.json</i>, in reverse order. After an upgrade,
+            that puts the previous Nix back.</p>
+        <p class="Pp">Every step of an install is recorded with what reverting it needs;
+            a step that fails reverts the ones before it.</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
+        <dl class="Bl-tag">
+          <dt id="dry"><a class="permalink" href="#dry"><b>--dry-run</b></a></dt>
+          <dd>Print the plan and change nothing.</dd>
+          <dt id="yes"><a class="permalink" href="#yes"><b>--yes</b></a></dt>
+          <dd>Do not ask before changing the system.</dd>
+          <dt id="root"><a class="permalink" href="#root"><b>--root</b><i>
+            DIR</i></a></dt>
+          <dd>Act on a fake root: every path is below DIR, and the commands that change
+              the host are written to DIR/cranix-installer-commands.log instead of
+            run.</dd>
+          <dt id="platform"><a class="permalink" href="#platform"><b>--platform</b><i>
+            linux|macos</i></a></dt>
+          <dd>The platform of the target; other than the host's only with --root.</dd>
+          <dt id="package"><a class="permalink" href="#package"><b>--package</b><i>
+            PATH</i></a></dt>
+          <dd>The cranix package to install, a store path; by default the package the
+              installer belongs to.</dd>
+          <dt id="closure"><a class="permalink" href="#closure"><b>--closure</b><i>
+            DIR</i></a></dt>
+          <dd>Copy the paths in DIR/store into /nix/store and register them from Nix's
+              registration file DIR/registration or DIR/.reginfo.</dd>
+          <dt id="cranix"><a class="permalink" href="#cranix"><b>--cranix</b><i>
+            PATH</i></a></dt>
+          <dd>The cranix binary that registers the closure.</dd>
+          <dt id="build"><a class="permalink" href="#build"><b>--build-users</b><i>
+            N</i></a></dt>
+          <dd>How many build users to create (default 32).</dd>
+          <dt id="systemd"><a class="permalink" href="#systemd"><b>--systemd-unit-dir</b><i>
+            DIR</i></a></dt>
+          <dd>Where the daemon's units are linked (default /etc/systemd/system); units
+              in /run are enabled until the next boot.</dd>
+          <dt id="apfs"><a class="permalink" href="#apfs"><b>--apfs-container</b><i>
+            DISK</i></a></dt>
+          <dd>The APFS container of the store volume (default: the container of /).</dd>
+        </dl>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="FILES"><a class="permalink" href="#FILES">FILES</a></h1>
+        <dl class="Bl-tag">
+          <dt><i>/nix/var/cranix/receipt.json</i></dt>
+          <dd>The changes made, as JSON.</dd>
+        </dl>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+          ALSO</a></h1>
+        <p class="Pp"><a href="cranix.1.html"><b>cranix</b>(1)</a>, <a href="cranix-conf.5.html"><b>cranix-conf</b>(5)</a></p>
+        </section>
+        </div>
+        <table class="foot">
+          <tr>
+            <td class="foot-date">2026-11-28</td>
+            <td class="foot-os">cranix 0.1.0</td>
+          </tr>
+        </table>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix · LGPL-2.1-or-later</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="../#manual">Manual</a></li>
+                <li><a href="../imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="../privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>
