@@ -318,12 +318,13 @@ struct Layer {
 }
 
 /// Layering applies when the left side has at least this many entries and
-/// the right side is at most half of it. nixpkgs builds most package
+/// the right side is at most as large. nixpkgs builds most package
 /// attribute sets as a small `//` over a larger one, and sharing the larger
-/// one saves copying its entries for each.
-const LAYER_MIN: usize = 16;
+/// one saves copying its entries for each. These values give the smallest
+/// peak memory on all of release.nix and on haskellPackages.
+const LAYER_MIN: usize = 32;
 /// Deeper chains are flattened so lookups stay cheap.
-const LAYER_MAX_DEPTH: u8 = 8;
+const LAYER_MAX_DEPTH: u8 = 16;
 
 impl Default for Attrs {
     fn default() -> Self {
@@ -506,7 +507,7 @@ impl Attrs {
         if b.is_empty() {
             return a.clone();
         }
-        if a.len() >= LAYER_MIN && b.len() * 2 <= a.len() && a.depth() < LAYER_MAX_DEPTH {
+        if a.len() >= LAYER_MIN && b.len() <= a.len() && a.depth() < LAYER_MAX_DEPTH {
             let top: Box<[Entry]> = b.entries().into();
             let shadowed = top.iter().filter(|(k, _)| a.get(k).is_some()).count();
             return Rc::new(Attrs {
