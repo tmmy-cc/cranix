@@ -51,6 +51,14 @@ SUITES = {
     },
 }
 
+# eval-okay tests whose expected output Nix 2.24 does not produce, with
+# Nix's own output, which cranix matches. Snix forces every replacement of
+# replaceStrings; Nix forces only the ones it uses, so in
+# `replaceStrings [ "a" "b" ] [ "c" (throw "d") ] "a"` nothing throws.
+NIX_OUTPUT = {
+    "snix/eval-okay-builtins-replace-strings-propagate-catchable": "[ false false true false false false false false false ]",
+}
+
 # First error lines that mean the file did not parse.
 PARSE_ERRORS = re.compile(
     r"^error: (syntax error|attribute '.*' already defined|undefined variable|invalid |duplicate |dynamic attributes not allowed|.*not allowed in |.*is not allowed|unexpected|path '.*' has a trailing slash|URL literals are disabled)"
@@ -166,7 +174,7 @@ def case(cranix, suite, sdir, name, env):
         expr = f"builtins.toXML (import ./{rel})"
         code, out, err = run([cranix, *glob, "eval", "--raw", "--expr", expr], cwd, env)
         return (code == 0 and out.strip() == xml.strip(), None, norm(innermost_error(err)) or "output differs")
-    want = read("exp")
+    want = NIX_OUTPUT.get(f"{suite}/{name}", read("exp"))
     if want is None:
         return None
     code, out, err = run([cranix, *glob, "eval", *args, rel], cwd, env)
