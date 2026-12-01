@@ -394,7 +394,7 @@
                     <ul>
                         <li><code>nix repl</code> has no tab completion, history or debugger.</li>
                         <li><code>auto-allocate-uids</code> and derivations requiring <code>uid-range</code> are refused; use <code>build-users-group</code>.</li>
-                        <li><code>trusted-substituters</code> for untrusted daemon clients and <code>allow-new-privileges</code> are not supported.</li>
+                        <li><code>trusted-substituters</code> for untrusted daemon clients is not supported.</li>
                         <li>System call filtering covers x86_64 and aarch64 only.</li>
                         <li><code>drvPath</code> parity is tested for selected nixpkgs attributes; nixpkgs-wide parity is part of <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a>.</li>
                         <li>Commands not listed in the <a href="https://github.com/tmmy-cc/cranix#usage">README</a> are not implemented.</li>
@@ -483,7 +483,7 @@
                         </div>
                         <p>The flake also has NixOS and nix-darwin modules: <code>services.cranix.enable = true</code> makes cranix the system’s Nix.</p>
                     </li>
-                    <li class="step reveal">
+                    <li id="build" class="step reveal">
                         <h3 class="step-title">Or build from source</h3>
                         <div class="code-block">
                             <pre id="code-build"><span class="prompt" aria-hidden="true">$ </span><span data-command>git clone https://github.com/tmmy-cc/cranix.git</span>
@@ -509,8 +509,8 @@
                     </li>
                 </ol>
                 <div class="prose reveal">
-                    <h3 id="install-systems">Supported systems</h3>
-                    <p>The install script downloads the bundle for your machine from the latest GitHub release, checks it against the release’s <code>SHA256SUMS</code> and runs its installer, which sets cranix up the way Nix’s multi-user installer sets up Nix: a store at <code>/nix</code>, a daemon, build users and a shell hook. <code>--yes</code> skips the question, and <code>CRANIX_VERSION=0.1.0</code> picks a specific release. It needs <code>curl</code> or <code>wget</code>, <code>tar</code>, <code>xz</code> on Linux and <code>sha256sum</code> or <code>shasum</code>.</p>
+                    <h3 id="install-systems">What the script does</h3>
+                    <p>The install script downloads the bundle for your machine from the latest GitHub release, checks the signature of the release’s <code>SHA256SUMS</code> when cosign or minisign is installed, checks the bundle against it and runs its installer, which sets cranix up the way Nix’s multi-user installer sets up Nix: a store at <code>/nix</code>, a daemon, build users and a shell hook. <code>--yes</code> skips the question, and <code>CRANIX_VERSION=0.1.0</code> picks a specific release. It needs <code>curl</code> or <code>wget</code>, <code>tar</code>, <code>xz</code> on Linux and <code>sha256sum</code> or <code>shasum</code>.</p>
                 </div>
                 <div class="table-wrap reveal">
                     <table class="page-table">
@@ -524,7 +524,7 @@
                 <div class="prose reveal">
                     <p>Then open a new shell; <code>nix --version</code> prints <code>nix (cranix, compatible with Nix 2.24) 2.24.10</code>.</p>
                     <h3 id="upgrade">Upgrade from Nix or Lix</h3>
-                    <p><code>upgrade</code> switches an existing install in place. With an existing Nix, <code>sudo nix run github:tmmy-cc/cranix#installer -- upgrade</code> does the same.</p>
+                    <p>With an existing Nix, <code>sudo nix run github:tmmy-cc/cranix#installer -- upgrade</code> does the same as the script’s <code>upgrade</code>.</p>
                     <p><strong>What stays:</strong> the store and Nix’s database, which cranix uses in place; every profile and its generations; GC roots; build users; <code>/etc/nix/nix.conf</code>; the shell hooks.</p>
                     <p><strong>What changes:</strong> the default profile gets a new generation pointing at cranix, and the daemon’s service is replaced (the old one is kept beside it as <code>*.before-cranix</code>) and restarted.</p>
                     <h3 id="uninstall">Uninstall</h3>
@@ -558,7 +558,7 @@
                     <p>Anything that lets a build, a daemon client or a substituter do more than Nix 2.24 would let it: escaping the build sandbox, a build tampering with another build or the store, an untrusted daemon client gaining trusted rights, accepting an unsigned or wrongly signed path from a cache, or the installer weakening a system.</p>
                     <p>The <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/security-review.md">security review</a> describes how builds are isolated and what the daemon allows, and lists the known remaining differences from Nix.</p>
                     <h3 id="security-verify">Verifying releases</h3>
-                    <p>Each release has <code>SHA256SUMS</code>, and <code>SHA256SUMS.sig</code> when signed; verify it with <code>ssh-keygen -Y verify -n cranix-release</code>. The install script checks the checksums for you.</p>
+                    <p>Each release’s <code>SHA256SUMS</code> is signed with Sigstore cosign, and the <a href="#install">install script</a> checks it for you. The <a href="https://github.com/tmmy-cc/cranix/blob/main/SECURITY.md#verifying-a-release">security policy</a> shows how to verify a download by hand.</p>
                 </div>
             </div>
         </section>
@@ -576,10 +576,9 @@
                     <h3>Find something to work on</h3>
                     <p>The <a href="https://github.com/tmmy-cc/cranix/issues/13">roadmap</a> and <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a> issues track what is planned. Comment on an issue before starting larger work, so we can agree on the approach.</p>
                     <h3>Make a change</h3>
+                    <p>In a <a href="#build">checkout of the repository</a>, run the tests with the pinned toolchain:</p>
                     <div class="code-block">
-                        <pre id="code-test"><span class="prompt" aria-hidden="true">$ </span><span data-command>git clone https://github.com/tmmy-cc/cranix.git</span>
-<span class="prompt" aria-hidden="true">$ </span><span data-command>cd cranix</span>
-<span class="prompt" aria-hidden="true">$ </span><span data-command>nix develop -c cargo test</span></pre>
+                        <pre id="code-test"><span class="prompt" aria-hidden="true">$ </span><span data-command>nix develop -c cargo test</span></pre>
                         <button class="copy-button" type="button" data-copy-target="code-test" hidden>Copy</button>
                     </div>
                     <ul>
