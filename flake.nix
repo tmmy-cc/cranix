@@ -75,7 +75,11 @@
             rust-analyzer
             python3
             nix
+            cargo-llvm-cov
           ];
+          # cargo-llvm-cov needs the LLVM tools of the LLVM rustc was built with.
+          LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
+          LLVM_PROFDATA = "${pkgs.rustc.llvm}/bin/llvm-profdata";
         };
       });
 
