@@ -6,8 +6,9 @@
 #
 #   tests/dropin.sh
 #
-# direnv itself is used when it is on PATH; its stdlib's commands are run
-# directly otherwise.
+# direnv itself is used when it is on PATH, as in the dev shell, with
+# nix-direnv when NIX_DIRENV_RC names its direnvrc; its stdlib's commands
+# are run directly otherwise.
 set -eu
 
 cargo build --release --quiet --bin cranix
@@ -105,9 +106,28 @@ nix profile list > /dev/null || fail "nix profile list"
 echo "== direnv use flake"
 mkdir -p .direnv
 if command -v direnv > /dev/null; then
+  # nix-direnv's use flake when the dev shell names its direnvrc.
+  if [ -n "${NIX_DIRENV_RC:-}" ]; then
+    mkdir -p "$XDG_CONFIG_HOME/direnv"
+    echo "source $NIX_DIRENV_RC" > "$XDG_CONFIG_HOME/direnv/direnvrc"
+  fi
   echo 'use flake' > .envrc
-  direnv allow .
-  out=$(direnv exec . sh -c 'echo "$GREETING"')
+  # A clean environment: direnv exec keeps what it does not set, so the
+  # variables of an outer `nix develop` would hide the flake's.
+  clean() {
+    env -i PATH="$tmp/bin:$(dirname "$(command -v direnv)"):$(dirname "$(command -v bash)"):/usr/bin:/bin" \
+      HOME="$HOME" CRANIX_STORE="$CRANIX_STORE" NIX_CONF_DIR="$NIX_CONF_DIR" \
+      NIX_USER_CONF_FILES="$NIX_USER_CONF_FILES" XDG_DATA_HOME="$XDG_DATA_HOME" \
+      XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_STATE_HOME="$XDG_STATE_HOME" "$@"
+  }
+  clean direnv allow .
+  out=$(clean direnv exec . sh -c 'echo "$GREETING"')
+  # A second time from the cache: a TMPDIR it sets must exist then.
+  out2=$(clean direnv exec . sh -c '[ -z "${TMPDIR:-}" ] || [ -d "$TMPDIR" ] && echo "$GREETING"')
+  echo "$out2" | grep -q 'hello from the dev shell' || fail "use flake from the cache: $out2"
+  if [ -n "${NIX_DIRENV_RC:-}" ]; then
+    [ -L .direnv/flake-profile ] || ls .direnv/flake-profile-* > /dev/null 2>&1 || fail "nix-direnv profile"
+  fi
 else
   env=$(nix --extra-experimental-features 'nix-command flakes' print-dev-env --profile "$PWD/.direnv/flake-profile")
   out=$(bash -c "$env"'
