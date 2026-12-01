@@ -436,11 +436,13 @@ pub struct Closure {
 
 pub enum ThunkState {
     Pending(&'static Expr, Rc<Env>),
-    /// Lazy `f x`, used by builtins such as `map`.
-    App(Value, Value),
+    /// Lazy `f x`, used by builtins such as `map`; the function is shared
+    /// by all elements of one call.
+    App(Rc<Value>, Value),
     /// Lazy `f name x` for one attribute of `mapAttrs` or `zipAttrsWith`;
-    /// the function is shared by all attributes of one call.
-    AttrApp(Rc<Value>, Sym, Value),
+    /// the function is shared by all attributes of one call. Boxed so the
+    /// other states set the size of every thunk.
+    AttrApp(Box<(Rc<Value>, Sym, Value)>),
     Native(NativeThunk),
     Blackhole,
     Done(Value),
@@ -563,11 +565,12 @@ impl Value {
     pub fn thunk(e: &'static Expr, env: Rc<Env>) -> Value {
         Value::Thunk(Rc::new(Thunk::new(ThunkState::Pending(e, env))))
     }
-    pub fn app_thunk(f: Value, x: Value) -> Value {
+    pub fn app_thunk(f: Rc<Value>, x: Value) -> Value {
         Value::Thunk(Rc::new(Thunk::new(ThunkState::App(f, x))))
     }
     pub fn attr_app_thunk(f: Rc<Value>, name: Sym, x: Value) -> Value {
-        Value::Thunk(Rc::new(Thunk::new(ThunkState::AttrApp(f, name, x))))
+        let app = Box::new((f, name, x));
+        Value::Thunk(Rc::new(Thunk::new(ThunkState::AttrApp(app))))
     }
     pub fn native(f: impl Fn(&Eval) -> R<Value> + 'static) -> Value {
         Value::Thunk(Rc::new(Thunk::new(ThunkState::Native(Rc::new(f)))))
@@ -656,7 +659,7 @@ mod tests {
     fn sizes() {
         assert_eq!(std::mem::size_of::<Value>(), 16);
         assert_eq!(std::mem::size_of::<Entry>(), 24);
-        assert_eq!(std::mem::size_of::<Thunk>(), 40);
+        assert_eq!(std::mem::size_of::<Thunk>(), 24);
     }
 
     fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {
