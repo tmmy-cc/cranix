@@ -445,9 +445,23 @@ impl Eval {
                 def,
                 env: env.clone(),
             })),
-            Expr::Local { up, idx } if *up > 0 || filled => lookup(env, *up).slot(*idx as usize),
+            Expr::Local { up, idx } if *up > 0 || filled => {
+                lookup(env, *up).slot(*idx as usize).unthunked()
+            }
             _ => Value::thunk(e, env.clone()),
         }
+    }
+
+    /// Forces slot `i` of `en` and stores the result in the slot, so the
+    /// slot no longer keeps the thunk's allocation alive.
+    pub(crate) fn force_slot(&self, en: &Env, i: usize) -> R<Value> {
+        let v = en.slot(i);
+        if let Value::Thunk(_) = v {
+            let r = self.force(&v)?;
+            en.set(i, r.clone());
+            return Ok(r);
+        }
+        Ok(v)
     }
 
     pub fn force(&self, v: &Value) -> R<Value> {
@@ -515,10 +529,7 @@ impl Eval {
     pub fn eval(&self, e: &'static Expr, env: &Rc<Env>) -> R<Value> {
         match e {
             Expr::Const(v) => Ok(v.clone()),
-            Expr::Local { up, idx } => {
-                let v = lookup(env, *up).slot(*idx as usize);
-                self.force(&v)
-            }
+            Expr::Local { up, idx } => self.force_slot(lookup(env, *up), *idx as usize),
             Expr::WithVar { name, pos } => {
                 let mut cur = Some(env);
                 while let Some(en) = cur {
@@ -1111,7 +1122,7 @@ impl Eval {
             match attrs.get(fname) {
                 Some(v) => {
                     matched += 1;
-                    en.set(i, v.clone());
+                    en.set(i, v.clone().unthunked());
                 }
                 None => match default {
                     Some(d) => en.set(i, self.lazy(d, &en, false)),

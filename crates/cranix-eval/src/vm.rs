@@ -425,8 +425,7 @@ impl Eval {
         match op {
             Op::Const(v) => stack.push(v.clone()),
             Op::Local { up, idx } => {
-                let v = lookup(env, *up).slot(*idx as usize);
-                stack.push(self.force(&v)?);
+                stack.push(self.force_slot(lookup(env, *up), *idx as usize)?);
             }
             Op::Tree(e) => stack.push(self.eval(e, env)?),
             Op::Select {

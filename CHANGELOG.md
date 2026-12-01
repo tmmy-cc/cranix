@@ -17,6 +17,14 @@ names the Nix release it is compatible with.
   `rec { }` set that an inner `let`, function argument or `rec` set hides,
   or that a name inside a `with` within the set resolves to (#96).
 
+### Changed
+
+- Evaluating every `haskellPackages` attribute's `drvPath` needs 4.07 GB
+  instead of 5.84 GB at peak (Nix 2.24: 3.49 GB): string contexts are
+  shared, thunks, environments and attribute sets are smaller, forced
+  variables drop their thunks, and `//` shares the left set more often
+  (#66, #104).
+
 ### Fixed
 
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
