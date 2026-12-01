@@ -126,7 +126,37 @@ pub enum CtxElem {
     Built { drv: Rc<str>, output: Rc<str> },
 }
 
+thread_local! {
+    /// The store paths and output names of context elements, so that equal
+    /// ones read from different strings share one allocation.
+    static CTX_STRS: RefCell<HashSet<Rc<str>>> = RefCell::new(HashSet::new());
+}
+
+/// The shared copy of a store path or output name of a context element.
+fn intern_ctx_str(s: &Rc<str>) -> Rc<str> {
+    CTX_STRS.with(|i| {
+        let mut i = i.borrow_mut();
+        if let Some(r) = i.get(s) {
+            return r.clone();
+        }
+        i.insert(s.clone());
+        s.clone()
+    })
+}
+
 impl CtxElem {
+    /// This element with its strings replaced by their shared copies.
+    fn interned(self) -> CtxElem {
+        match self {
+            CtxElem::Opaque(p) => CtxElem::Opaque(intern_ctx_str(&p)),
+            CtxElem::DrvDeep(p) => CtxElem::DrvDeep(intern_ctx_str(&p)),
+            CtxElem::Built { drv, output } => CtxElem::Built {
+                drv: intern_ctx_str(&drv),
+                output: intern_ctx_str(&output),
+            },
+        }
+    }
+
     pub fn encode(&self) -> String {
         match self {
             CtxElem::Opaque(p) => p.to_string(),
@@ -169,7 +199,7 @@ impl Context {
 
     pub fn insert(&mut self, e: CtxElem) {
         if !self.contains(&e) {
-            self.set_mut().insert(e);
+            self.set_mut().insert(e.interned());
         }
     }
 
@@ -202,7 +232,7 @@ impl Extend<CtxElem> for Context {
 
 impl FromIterator<CtxElem> for Context {
     fn from_iter<I: IntoIterator<Item = CtxElem>>(it: I) -> Context {
-        let set: BTreeSet<CtxElem> = it.into_iter().collect();
+        let set: BTreeSet<CtxElem> = it.into_iter().map(CtxElem::interned).collect();
         if set.is_empty() {
             Context::new()
         } else {
@@ -880,6 +910,18 @@ mod tests {
         assert_eq!(std::mem::size_of::<ThunkBox>(), 32);
         assert_eq!(std::mem::size_of::<Env>(), 32);
         assert_eq!(std::mem::size_of::<Attrs>(), 40);
+    }
+
+    #[test]
+    fn equal_context_paths_share_one_allocation() {
+        let p = "/nix/store/00000000000000000000000000000000-a";
+        let a: Context = [CtxElem::Opaque(p.into())].into();
+        let mut b = Context::new();
+        b.insert(CtxElem::Opaque(p.into()));
+        match (a.iter().next(), b.iter().next()) {
+            (Some(CtxElem::Opaque(x)), Some(CtxElem::Opaque(y))) => assert!(Rc::ptr_eq(x, y)),
+            _ => panic!("expected one opaque element in each context"),
+        }
     }
 
     fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {
