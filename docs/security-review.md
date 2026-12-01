@@ -21,9 +21,14 @@ that group, as Nix does:
   previous build left behind can tamper with the next one.
 * The build directory (mode 0700) and, on Linux, the chroot belong to
   the build user. The builder runs with the user's uid and the group's
-  gid. `std::process::Command` clears the supplementary groups when it
-  drops root, before `exec` and before the Linux sandbox's namespaces are
-  entered.
+  gid, and without supplementary groups. In the Linux sandbox, root
+  creates the namespaces, a helper left in the host's user namespace maps
+  uid 1000 and gid 100 inside to the build user and the group, and the
+  builder then takes that identity, as in Nix. Hosts that restrict
+  unprivileged user namespaces (`kernel.unprivileged_userns_clone = 0`,
+  Ubuntu's AppArmor `restrict_unprivileged_userns`) therefore sandbox
+  builds as a build user. Unsandboxed, `std::process::Command` drops root
+  before `exec`.
 * Outputs are given back to root before they are canonicalised (mode
   0444/0555, mtime 1). As in Nix, an output containing a file owned
   neither by the build user nor by root with read-only permissions
@@ -111,13 +116,6 @@ builder uses come from a trusted client.
       a non-NixOS Linux system set up by the installer.
 - [ ] Check build users on a macOS multi-user install (`_nixbld*` users,
       store owned by `root:nixbld` with mode 1775).
-- [ ] The builder drops to the build user before it creates its user
-      namespace, so hosts that restrict unprivileged user namespaces
-      (`kernel.unprivileged_userns_clone = 0`, Ubuntu's AppArmor
-      `restrict_unprivileged_userns`) fail sandboxed builds as a build user,
-      while the availability probe, running as root, succeeds. Nix creates
-      the namespace as root and maps it to the build user. Either do the
-      same, or probe as a build user.
 - [ ] Filter system calls on architectures other than x86_64 and aarch64
       (and their 32-bit ABIs), which Nix covers through libseccomp.
 - [ ] Support `auto-allocate-uids` and `uid-range`.
