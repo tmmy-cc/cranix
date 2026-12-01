@@ -57,8 +57,9 @@ release workflow (`SHA256SUMS.cosign.bundle`), and with minisign
 (`SHA256SUMS.minisig`) or an SSH key (`SHA256SUMS.sig`,
 `ssh-keygen -Y verify -n cranix-release`) when those keys are set up, a
 CycloneDX and an SPDX SBOM and SLSA provenance of each system's cranix
-package. With cosign installed, the script stops if the signature does
-not verify; without cosign or minisign it prints the command to check it
+package. The cosign signature needs cosign 2.6.5 or newer; older
+releases may not read the bundle format. With cosign installed, the
+script stops if the signature does not verify; without cosign or minisign it prints the command to check it
 by hand. `CRANIX_REQUIRE_SIGNATURE=1` makes it stop unless it checked a
 signature. [RELEASING.md](../RELEASING.md) lists every asset.
 
