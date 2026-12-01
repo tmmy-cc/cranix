@@ -10,6 +10,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use cranix_eval::value::{Env as Scope, Sym};
 use cranix_eval::{Eval, Options, print};
 use cranix_store::Store;
 use libfuzzer_sys::fuzz_target;
@@ -74,7 +75,9 @@ fn forbidden(name: &str) -> bool {
 
 struct Env {
     ev: Rc<Eval>,
-    prelude: String,
+    /// The variables in front of the globals and the scope holding them.
+    names: Vec<Sym>,
+    scope: Rc<Scope>,
 }
 
 fn env() -> Env {
@@ -99,18 +102,29 @@ fn env() -> Env {
         .collect();
     let bad: Vec<&String> = names.iter().filter(|n| forbidden(n)).collect();
     let mut shadow = String::new();
-    for n in &bad {
+    // genList is bound once below, to the bounded one: a second binding
+    // made every input fail with "attribute 'genList' already defined".
+    for n in bad.iter().filter(|n| **n != "genList") {
         shadow.push_str(&format!("{n} = null; __{n} = null; "));
     }
     let list: Vec<String> = bad.iter().map(|n| format!("\"{n}\"")).collect();
     // `builtins` (and the `__` aliases) are replaced in the expression's
     // scope by a copy without the forbidden builtins and a bounded genList.
-    let prelude = format!(
-        "(builtins: let {shadow} genList = builtins.genList; __genList = builtins.genList; in (\n{{SRC}}\n)) \
+    // The scope is evaluated once, not parsed in front of every input: the
+    // evaluator keeps each source it parses and the code compiled from it
+    // for the life of the process, so a prelude with every input grew the
+    // heap by over a kilobyte per run.
+    let scope = format!(
+        "(builtins: {{ inherit builtins; {shadow} genList = builtins.genList; __genList = builtins.genList; }}) \
          ((removeAttrs builtins [{}]) // {{ genList = f: n: if n > 10000 then throw \"fuzz: list too long\" else builtins.genList f n; }})",
         list.join(" ")
     );
-    Env { ev, prelude }
+    let scope = ev.eval_string(&scope, "/").unwrap();
+    let scope = ev.force_attrs(&scope).unwrap();
+    let names = scope.iter().map(|(k, _)| k.clone()).collect();
+    let values = scope.iter().map(|(_, v)| v.clone()).collect();
+    let scope = Scope::new(Some(ev.base_env().clone()), values);
+    Env { ev, names, scope }
 }
 
 thread_local! {
@@ -130,10 +144,12 @@ fuzz_target!(|data: &[u8]| {
         ENV.with(|e| {
             let mut e = e.borrow_mut();
             let e = e.get_or_insert_with(env);
-            let full = e.prelude.replace("{SRC}", &src);
             BASE.store(LIVE.load(Relaxed), Relaxed);
             e.ev.limit(STEP_LIMIT, Some(over_memory));
-            if let Ok(v) = e.ev.eval_string(&full, "/fuzz-base") {
+            let v =
+                e.ev.parse_scoped(&src, "«string»", "/fuzz-base", &e.names)
+                    .and_then(|x| e.ev.eval(x, &e.scope));
+            if let Ok(v) = v {
                 let _ = print::print_value(&e.ev, &v, true);
             }
             e.ev.limit(u64::MAX, None);

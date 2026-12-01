@@ -38,7 +38,9 @@ The targets never touch the real store, daemon socket or network:
   that build, fetch, import or read files (`derivation`, `fetch*`,
   `import`, `read*`, `path`, …), bounds `genList`, and skips sources
   containing `/`, which every path literal needs. It sets a step limit
-  and a heap budget with `Eval::limit`.
+  and a heap budget with `Eval::limit`. The evaluator keeps the code and
+  thunk cycles of every run, so `fuzz/run.sh` runs this target in fork
+  mode (`-fork=1`), where each job is a new process.
 
 ## Running
 
