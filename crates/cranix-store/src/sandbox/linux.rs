@@ -850,7 +850,8 @@ pub(crate) fn supported() -> bool {
 /// setgid files fails with `EPERM`, and setting extended attributes, which
 /// could carry ACLs or file capabilities, with `ENOTSUP`. Covers the native
 /// system call ABI and the 32-bit ones the kernel also accepts (i386 and
-/// x32 on x86_64, ARM on aarch64); other architectures pass unfiltered.
+/// x32 on x86_64, ARM on aarch64, RV32 on riscv64, 32-bit PowerPC on
+/// powerpc64le); other architectures pass unfiltered.
 pub(crate) struct SyscallFilter(Vec<libc::sock_filter>);
 
 /// One system call ABI: its audit architecture, the `chmod`-like calls with
@@ -865,6 +866,13 @@ const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
 const AUDIT_ARCH_I386: u32 = 0x4000_0003;
 const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
 const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
+// EM_RISCV, EM_PPC64 and EM_PPC with the 64-bit and little-endian flags of
+// include/uapi/linux/audit.h. A 32-bit task on a powerpc64le kernel reports
+// AUDIT_ARCH_PPC (arch/powerpc/include/asm/syscall.h).
+const AUDIT_ARCH_RISCV64: u32 = 0xC000_00F3;
+const AUDIT_ARCH_RISCV32: u32 = 0x4000_00F3;
+const AUDIT_ARCH_PPC64LE: u32 = 0xC000_0015;
+const AUDIT_ARCH_PPC: u32 = 0x0000_0014;
 /// Set in the numbers of x32 system calls, which share x86_64's arch.
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
@@ -890,6 +898,34 @@ const AARCH64: Abi = Abi {
     chmods: &[(52, 1), (53, 2), (452, 2)],
     xattrs: &[5, 6, 7],
 };
+/// RISC-V uses the numbers of include/uapi/asm-generic/unistd.h, as aarch64
+/// does, for both of its ABIs.
+const RISCV: [Abi; 2] = [
+    Abi {
+        arch: AUDIT_ARCH_RISCV64,
+        chmods: &[(52, 1), (53, 2), (452, 2)],
+        xattrs: &[5, 6, 7],
+    },
+    Abi {
+        arch: AUDIT_ARCH_RISCV32,
+        chmods: &[(52, 1), (53, 2), (452, 2)],
+        xattrs: &[5, 6, 7],
+    },
+];
+/// The numbers of arch/powerpc/kernel/syscalls/syscall.tbl, which the
+/// 64-bit and 32-bit ABIs share.
+const POWERPC: [Abi; 2] = [
+    Abi {
+        arch: AUDIT_ARCH_PPC64LE,
+        chmods: &[(15, 1), (94, 1), (297, 2), (452, 2)],
+        xattrs: &[209, 210, 211],
+    },
+    Abi {
+        arch: AUDIT_ARCH_PPC,
+        chmods: &[(15, 1), (94, 1), (297, 2), (452, 2)],
+        xattrs: &[209, 210, 211],
+    },
+];
 
 const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
 const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
@@ -909,17 +945,18 @@ enum Ins {
 
 impl SyscallFilter {
     pub fn new() -> SyscallFilter {
-        SyscallFilter::for_arch(std::env::consts::ARCH)
+        SyscallFilter::for_arch(host_arch())
     }
 
-    /// The filter for the ABIs of `arch`, named as in
-    /// `std::env::consts::ARCH`.
+    /// The filter for the ABIs of `arch`, named as by `host_arch`.
     fn for_arch(arch: &str) -> SyscallFilter {
         let abis: Vec<&Abi> = match arch {
             "x86_64" => vec![&X86_64, &I386_OR_ARM[0]],
             "aarch64" => vec![&AARCH64, &I386_OR_ARM[1]],
             "x86" => vec![&I386_OR_ARM[0]],
             "arm" => vec![&I386_OR_ARM[1]],
+            "riscv64" => vec![&RISCV[0], &RISCV[1]],
+            "powerpc64le" => vec![&POWERPC[0], &POWERPC[1]],
             _ => Vec::new(),
         };
         const ALLOW: usize = 0;
@@ -1021,6 +1058,16 @@ impl SyscallFilter {
                 None,
             )
         }
+    }
+}
+
+/// The architecture of the host as in `std::env::consts::ARCH`, with
+/// `powerpc64le` for little-endian `powerpc64`, whose system call ABI
+/// differs from the big-endian one in its audit architecture.
+fn host_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "powerpc64" if cfg!(target_endian = "little") => "powerpc64le",
+        arch => arch,
     }
 }
 
@@ -1152,12 +1199,39 @@ mod tests {
         other: 3,
     };
 
+    const RISCV64_CASE: Case = Case {
+        arch: AUDIT_ARCH_RISCV64,
+        fchmodat: 53,
+        setxattr: 5,
+        other: 63,
+    };
+    const RISCV32_CASE: Case = Case {
+        arch: AUDIT_ARCH_RISCV32,
+        fchmodat: 53,
+        setxattr: 5,
+        other: 63,
+    };
+    const PPC64LE_CASE: Case = Case {
+        arch: AUDIT_ARCH_PPC64LE,
+        fchmodat: 297,
+        setxattr: 209,
+        other: 3,
+    };
+    const PPC_CASE: Case = Case {
+        arch: AUDIT_ARCH_PPC,
+        fchmodat: 297,
+        setxattr: 209,
+        other: 3,
+    };
+
     /// Every architecture the filter supports, with the ABIs it covers.
     const ARCHES: &[(&str, &[Case])] = &[
         ("x86_64", &[X86_64_CASE, I386_CASE]),
         ("x86", &[I386_CASE]),
         ("aarch64", &[AARCH64_CASE, ARM_CASE]),
         ("arm", &[ARM_CASE]),
+        ("riscv64", &[RISCV64_CASE, RISCV32_CASE]),
+        ("powerpc64le", &[PPC64LE_CASE, PPC_CASE]),
     ];
 
     /// `fchmodat(AT_FDCWD, path, mode)`: the mode is the third argument.
@@ -1201,10 +1275,7 @@ mod tests {
 
     #[test]
     fn filter_of_the_host_covers_its_arch() {
-        let Some((_, cases)) = ARCHES
-            .iter()
-            .find(|(name, _)| *name == std::env::consts::ARCH)
-        else {
+        let Some((_, cases)) = ARCHES.iter().find(|(name, _)| *name == host_arch()) else {
             return;
         };
         let f = SyscallFilter::new();
