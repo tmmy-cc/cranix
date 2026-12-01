@@ -20,6 +20,8 @@ names the Nix release it is compatible with.
   daemon clients may choose `substituters` from it and from the daemon's
   `substituters`, as in Nix. Other entries are ignored with Nix's
   warning, and `extra-substituters` is refused as a restricted setting.
+- The seccomp filter (`filter-syscalls`) covers riscv64 and powerpc64le
+  builds, with their 32-bit ABIs.
 
 ### Changed
 
