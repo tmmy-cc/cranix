@@ -4,8 +4,8 @@
 #   curl -sSfL https://cranix.cc/install.sh | sh -s -- install
 #
 # Downloads the installer bundle for this system, checks the signature of
-# the release's SHA256SUMS when cosign or minisign is installed (and says
-# how to check it by hand when neither is), checks the bundle against
+# the release's SHA256SUMS when cosign (2.6.5 or newer) or minisign is
+# installed (and says how to check it by hand when neither is), checks the bundle against
 # SHA256SUMS, unpacks it into a temporary directory and runs its
 # `install` with this script's arguments (`install`, `upgrade`,
 # `uninstall`, `--dry-run`, `--yes`, ...; see docs/install.md). The
@@ -101,7 +101,7 @@ verify() {
         cosign verify-blob --bundle "$1/SHA256SUMS.cosign.bundle" \
             --certificate-identity-regexp "$identity" \
             --certificate-oidc-issuer "$COSIGN_ISSUER" "$1/SHA256SUMS" > /dev/null 2>&1 ||
-            die "the cosign signature of SHA256SUMS does not verify: the release was not signed by cranix's release workflow"
+            die "the cosign signature of SHA256SUMS does not verify: the release was not signed by cranix's release workflow, or cosign is older than 2.6.5"
         say "checked the cosign signature of SHA256SUMS"
         return
     fi
