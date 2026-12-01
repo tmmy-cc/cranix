@@ -7,6 +7,11 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Added
+
+- `allow-new-privileges` lets Linux builders under the seccomp filter gain
+  privileges through setuid binaries, as in Nix.
+
 ### Fixed
 
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
