@@ -15,6 +15,8 @@ names the Nix release it is compatible with.
 ### Fixed
 
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
+- A failed build's directory kept with `keep-failed` belongs to the
+  daemon's user instead of the released build user.
 
 ## [0.1.0] - 2026-11-29
 
