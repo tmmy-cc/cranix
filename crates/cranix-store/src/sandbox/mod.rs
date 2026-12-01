@@ -395,6 +395,16 @@ impl Sandbox {
         }
     }
 
+    /// Whether the builder enters the sandbox as root and switches to the
+    /// build user itself.
+    pub fn enters_as_root(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Sandbox::Linux(c) => c.enters_as_root(),
+            _ => false,
+        }
+    }
+
     /// The build directory as the builder sees it.
     pub fn build_dir(&self, top: &str) -> String {
         match self {
