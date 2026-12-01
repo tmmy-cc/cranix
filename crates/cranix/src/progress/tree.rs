@@ -355,7 +355,7 @@ impl State {
                     .unwrap_or_default();
                 (
                     format!(
-                        "⏵ {name}{phase} {} ⏱ {}",
+                        "⏵ {name}{phase} {} ⏳ {}",
                         self.spinner(now),
                         duration(now - a.start)
                     ),
@@ -372,7 +372,7 @@ impl State {
                 let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
                 (
                     format!(
-                        "↓ ⏵ {name} {} / {} {rate}/s ⏱ {}",
+                        "↓ ⏵ {name} {} / {} {rate}/s ⏳ {}",
                         size(a.done),
                         size(a.expected),
                         duration(now - a.start)
@@ -443,7 +443,7 @@ impl State {
             let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
             let arrow = if down { "↓" } else { "↑" };
             let text = format!(
-                "┃ {arrow} ⏵ {} {} / {} {rate}/s ⏱ {}",
+                "┃ {arrow} ⏵ {} {} / {} {rate}/s ⏳ {}",
                 name_of(a.str_field(0)),
                 size(a.done),
                 size(a.expected),
