@@ -287,8 +287,10 @@ struct Layer {
 }
 
 /// Layering applies when the left side has at least this many entries and
-/// the right side is at most an eighth of it.
-const LAYER_MIN: usize = 64;
+/// the right side is at most half of it. nixpkgs builds most package
+/// attribute sets as a small `//` over a larger one, and sharing the larger
+/// one saves copying its entries for each.
+const LAYER_MIN: usize = 16;
 /// Deeper chains are flattened so lookups stay cheap.
 const LAYER_MAX_DEPTH: u8 = 8;
 
@@ -473,7 +475,7 @@ impl Attrs {
         if b.is_empty() {
             return a.clone();
         }
-        if a.len() >= LAYER_MIN && b.len() * 8 <= a.len() && a.depth() < LAYER_MAX_DEPTH {
+        if a.len() >= LAYER_MIN && b.len() * 2 <= a.len() && a.depth() < LAYER_MAX_DEPTH {
             let top: Box<[Entry]> = b.entries().into();
             let shadowed = top.iter().filter(|(k, _)| a.get(k).is_some()).count();
             return Rc::new(Attrs {
@@ -719,6 +721,10 @@ enum Slots {
     With(Value),
 }
 
+/// A scope's variables. Slots are written only while the scope is built
+/// (and by `__overrides`), and every access copies the value out without
+/// running evaluator code, so plain `UnsafeCell`s are enough in this
+/// single-threaded evaluator.
 pub struct Env {
     pub parent: Option<Rc<Env>>,
     /// Only touched by `slot`, `set` and `with_attrs`, none of which hold a
