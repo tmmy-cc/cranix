@@ -82,94 +82,197 @@ pub fn nix_string(s: &str, out: &mut String) {
 /// value itself is a copy for Nix, so its own first nested occurrence still
 /// prints.
 pub fn print_value(ev: &Eval, v: &Value, strict: bool) -> R<String> {
-    let mut out = String::new();
-    let mut seen = HashSet::new();
-    print_inner(ev, v, strict, &mut out, &mut seen, true)?;
-    Ok(out)
+    Printer::new(ev, strict, None).print(v)
 }
 
-fn print_inner(
-    ev: &Eval,
-    v: &Value,
+/// Limits of [`print_pretty`]: a non-empty set or list nested `max_depth`
+/// levels deep prints as `{ «…» }` or `[ «…» ]`, and the items of one set
+/// or list after the first `max_items` are counted in an `«N … elided»`
+/// note.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub max_depth: usize,
+    pub max_items: usize,
+}
+
+impl Limits {
+    /// The limits of a value printed by `nix repl`.
+    pub const REPL: Limits = Limits {
+        max_depth: 3,
+        max_items: 50,
+    };
+    pub const NONE: Limits = Limits {
+        max_depth: usize::MAX,
+        max_items: usize::MAX,
+    };
+}
+
+/// Prints a value as [`print_value`] does, cut at `limits`, with a set or
+/// list that holds a non-empty set or list spread over several lines,
+/// indented by two spaces per level, as the Lix repl does.
+pub fn print_pretty(ev: &Eval, v: &Value, strict: bool, limits: Limits) -> R<String> {
+    Printer::new(ev, strict, Some(limits)).print(v)
+}
+
+struct Printer<'a> {
+    ev: &'a Eval,
     strict: bool,
-    out: &mut String,
-    seen: &mut HashSet<usize>,
-    top: bool,
-) -> R<()> {
-    // A value is repeated when the same slot, a thunk here, comes again,
-    // as Nix compares the addresses of its values.
-    let slot = match v {
-        Value::Thunk(t) => Some(Rc::as_ptr(t) as usize),
-        _ => None,
-    };
-    let v = if strict {
-        ev.force(v)?
-    } else {
-        match v {
-            Value::Thunk(t) => match t.peek() {
-                Some(v) => v,
-                _ => {
-                    out.push_str("«thunk»");
-                    return Ok(());
-                }
-            },
-            v => v.clone(),
-        }
-    };
-    match &v {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Int(n) => write!(out, "{n}").unwrap(),
-        Value::Float(f) => out.push_str(&fmt_float(*f)),
-        Value::Str(s) => nix_string(&s.s, out),
-        Value::Path(p) => out.push_str(p),
-        Value::Lambda(_) => out.push_str("<LAMBDA>"),
-        Value::PrimOp(p) if p.args.is_empty() => out.push_str("<PRIMOP>"),
-        Value::PrimOp(_) => out.push_str("<PRIMOP-APP>"),
-        Value::Thunk(_) => out.push_str("«thunk»"),
-        Value::List(l) => {
-            let id = slot.unwrap_or(Rc::as_ptr(l) as usize);
-            // Empty lists and sets print as themselves every time.
-            if !top && !l.is_empty() && !seen.insert(id) {
-                out.push_str("«repeated»");
-                return Ok(());
-            }
-            out.push('[');
-            for x in l.iter() {
-                out.push(' ');
-                print_inner(ev, x, strict, out, seen, false)?;
-            }
-            out.push_str(" ]");
-        }
-        Value::Attrs(a) => {
-            if ev.is_derivation(a)?
-                && let Some(p) = a.get(&ev.syms.drv_path)
-            {
-                let p = ev.force_str(p)?;
-                write!(out, "«derivation {}»", p.s).unwrap();
-                return Ok(());
-            }
-            let id = slot.unwrap_or(Rc::as_ptr(a) as usize);
-            if !top && !a.is_empty() && !seen.insert(id) {
-                out.push_str("«repeated»");
-                return Ok(());
-            }
-            out.push('{');
-            for (k, x) in a.iter() {
-                out.push(' ');
-                if is_ident(k.as_str()) {
-                    out.push_str(k.as_str());
-                } else {
-                    nix_string(k.as_str(), out);
-                }
-                out.push_str(" = ");
-                print_inner(ev, x, strict, out, seen, false)?;
-                out.push(';');
-            }
-            out.push_str(" }");
+    /// The limits when printing over several lines.
+    pretty: Option<Limits>,
+    out: String,
+    seen: HashSet<usize>,
+}
+
+impl<'a> Printer<'a> {
+    fn new(ev: &'a Eval, strict: bool, pretty: Option<Limits>) -> Self {
+        Printer {
+            ev,
+            strict,
+            pretty,
+            out: String::new(),
+            seen: HashSet::new(),
         }
     }
-    Ok(())
+
+    fn print(mut self, v: &Value) -> R<String> {
+        self.value(v, true, 0)?;
+        Ok(self.out)
+    }
+
+    /// `v` forced when strict, otherwise its value if already evaluated;
+    /// `None` for a thunk left alone.
+    fn resolve(&self, v: &Value) -> R<Option<Value>> {
+        if self.strict {
+            return self.ev.force(v).map(Some);
+        }
+        Ok(match v {
+            Value::Thunk(t) => t.peek(),
+            v => Some(v.clone()),
+        })
+    }
+
+    /// Whether the items go on lines of their own: when pretty printing
+    /// and one of them prints as a non-empty set or list.
+    fn spread<'v>(&self, items: impl Iterator<Item = &'v Value>) -> R<bool> {
+        if self.pretty.is_none() {
+            return Ok(false);
+        }
+        for x in items {
+            let nested = match self.resolve(x)? {
+                Some(Value::List(l)) => !l.is_empty(),
+                Some(Value::Attrs(a)) => !a.is_empty() && !self.ev.is_derivation(&a)?,
+                _ => false,
+            };
+            if nested {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Writes the space before an item, or a new line at `depth` when spread.
+    fn sep(&mut self, spread: bool, depth: usize) {
+        if spread {
+            self.out.push('\n');
+            for _ in 0..depth {
+                self.out.push_str("  ");
+            }
+        } else {
+            self.out.push(' ');
+        }
+    }
+
+    fn value(&mut self, v: &Value, top: bool, depth: usize) -> R<()> {
+        // A value is repeated when the same slot, a thunk here, comes again,
+        // as Nix compares the addresses of its values.
+        let slot = match v {
+            Value::Thunk(t) => Some(Rc::as_ptr(t) as usize),
+            _ => None,
+        };
+        let Some(v) = self.resolve(v)? else {
+            self.out.push_str("«thunk»");
+            return Ok(());
+        };
+        let limits = self.pretty.unwrap_or(Limits::NONE);
+        let out = &mut self.out;
+        match &v {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Int(n) => write!(out, "{n}").unwrap(),
+            Value::Float(f) => out.push_str(&fmt_float(*f)),
+            Value::Str(s) => nix_string(&s.s, out),
+            Value::Path(p) => out.push_str(p),
+            Value::Lambda(_) => out.push_str("<LAMBDA>"),
+            Value::PrimOp(p) if p.args.is_empty() => out.push_str("<PRIMOP>"),
+            Value::PrimOp(_) => out.push_str("<PRIMOP-APP>"),
+            Value::Thunk(_) => out.push_str("«thunk»"),
+            Value::List(l) => {
+                let id = slot.unwrap_or(Rc::as_ptr(l) as usize);
+                // Empty lists and sets print as themselves every time.
+                if !top && !l.is_empty() && !self.seen.insert(id) {
+                    out.push_str("«repeated»");
+                    return Ok(());
+                }
+                if !l.is_empty() && depth >= limits.max_depth {
+                    out.push_str("[ «…» ]");
+                    return Ok(());
+                }
+                let shown = l.len().min(limits.max_items);
+                let spread = self.spread(l.iter().take(shown))?;
+                self.out.push('[');
+                for x in l.iter().take(shown) {
+                    self.sep(spread, depth + 1);
+                    self.value(x, false, depth + 1)?;
+                }
+                if shown < l.len() {
+                    self.sep(spread, depth + 1);
+                    write!(self.out, "«{} items elided»", l.len() - shown).unwrap();
+                }
+                self.sep(spread, depth);
+                self.out.push(']');
+            }
+            Value::Attrs(a) => {
+                if self.ev.is_derivation(a)?
+                    && let Some(p) = a.get(&self.ev.syms.drv_path)
+                {
+                    let p = self.ev.force_str(p)?;
+                    write!(self.out, "«derivation {}»", p.s).unwrap();
+                    return Ok(());
+                }
+                let id = slot.unwrap_or(Rc::as_ptr(a) as usize);
+                if !top && !a.is_empty() && !self.seen.insert(id) {
+                    self.out.push_str("«repeated»");
+                    return Ok(());
+                }
+                if !a.is_empty() && depth >= limits.max_depth {
+                    self.out.push_str("{ «…» }");
+                    return Ok(());
+                }
+                let len = a.iter().count();
+                let shown = len.min(limits.max_items);
+                let spread = self.spread(a.iter().take(shown).map(|(_, x)| x))?;
+                self.out.push('{');
+                for (k, x) in a.iter().take(shown) {
+                    self.sep(spread, depth + 1);
+                    if is_ident(k.as_str()) {
+                        self.out.push_str(k.as_str());
+                    } else {
+                        nix_string(k.as_str(), &mut self.out);
+                    }
+                    self.out.push_str(" = ");
+                    self.value(x, false, depth + 1)?;
+                    self.out.push(';');
+                }
+                if shown < len {
+                    self.sep(spread, depth + 1);
+                    write!(self.out, "«{} attributes elided»", len - shown).unwrap();
+                }
+                self.sep(spread, depth);
+                self.out.push('}');
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn json_string(s: &str, out: &mut String) {
