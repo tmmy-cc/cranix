@@ -145,6 +145,53 @@ jobs:
             | jq -r '.[] | select(. != "nixos-vm" and . != "nixos-upgrade" and . != "nixos-soak" and . != "nixos-soak-fleet" and . != "nixos-home-manager") | ".#checks.aarch64-linux." + .' \
             | xargs nix build -L --no-link
 
+  # The release bundle for the macOS installer jobs, which run on a runner
+  # without Nix.
+  installer-bundle-darwin:
+    name: installer bundle (aarch64-darwin)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: installer-bundle
+      - name: nix build .#installer-bundle
+        run: |
+          nix build -L .#installer-bundle -o bundle
+          mkdir dist
+          cp bundle/cranix-*.tar.xz dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-bundle-darwin
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  # cranix-installer on a real macOS system (tests/macos-install.sh): an
+  # install with the APFS volume, build users, launchd daemon and shell
+  # hooks, and an upgrade of a Nix 2.24 install, each uninstalled again.
+  macos-installer:
+    name: macOS installer (${{ matrix.mode }})
+    needs: installer-bundle-darwin
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [install, upgrade]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-bundle-darwin
+          path: dist
+      - name: tests/macos-install.sh
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          tar -xJf dist/cranix-*.tar.xz -C "$RUNNER_TEMP"
+          tests/macos-install.sh "$MODE" "$RUNNER_TEMP"/cranix-*/
+
   # The NixOS tests of nixpkgs and Nix 2.24 that exercise Nix, with cranix
   # as nix.package (nix/nixpkgs-tests.nix), on the KVM runner. The slower
   # ones run nightly in nixos-tests.yml.
