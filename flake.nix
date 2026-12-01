@@ -7,6 +7,12 @@
     # Only for the checks: the last nixpkgs with Nix 2.24, the release
     # cranix follows, which the differential tests compare against.
     nixpkgs-nix-2-24.url = "github:NixOS/nixpkgs/nixos-24.11";
+    # Only for the checks: the home-manager modules of the home-manager
+    # VM test, as source so that evaluating them builds nothing.
+    home-manager = {
+      url = "github:nix-community/home-manager/release-26.05";
+      flake = false;
+    };
   };
 
   outputs =
@@ -14,6 +20,7 @@
       self,
       nixpkgs,
       nixpkgs-nix-2-24,
+      home-manager,
     }:
     let
       inherit (nixpkgs) lib;
@@ -96,7 +103,7 @@
       checks = forAllSystems (
         pkgs:
         import ./nix/checks.nix {
-          inherit pkgs self;
+          inherit pkgs self home-manager;
           referenceNix =
             nixpkgs-nix-2-24.legacyPackages.${pkgs.stdenv.hostPlatform.system}.nixVersions.nix_2_24;
         }

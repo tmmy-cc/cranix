@@ -167,7 +167,10 @@ the switch to cranix is also a way back.
   their system and collect garbage at once, with a report per period of
   each daemon's RSS, open fds, GC and database lock waits and `store verify
   --check-contents`; the `soak-fleet` workflow runs it for days on a
-  self-hosted KVM runner. They need
+  self-hosted KVM runner;
+  `nixos-home-manager`: a user switches a real home-manager configuration
+  with home-manager's activation script, to a second generation and back,
+  with the Nix names of cranix. They need
   a builder with the `kvm` and `nixos-test` features.
 
 On x86_64 Linux, `soak-runner` checks that `nixosModules.soak-runner`

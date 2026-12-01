@@ -4,6 +4,8 @@
   pkgs,
   self,
   referenceNix,
+  # The home-manager source, for its VM test.
+  home-manager,
 }:
 
 let
@@ -160,6 +162,12 @@ in
     inherit pkgs;
     inherit referenceNix;
     bundle = self.packages.${pkgs.stdenv.hostPlatform.system}.installer-bundle;
+  };
+
+  # A real home-manager configuration switched with cranix as Nix.
+  nixos-home-manager = import ./home-manager-vm-test.nix {
+    inherit pkgs home-manager;
+    nixosModule = self.nixosModules.default;
   };
 
   # The soak test, for a few minutes.
