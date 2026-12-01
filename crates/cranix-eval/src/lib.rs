@@ -11,6 +11,7 @@ pub mod fetch;
 pub mod flake;
 pub mod parser;
 pub mod print;
+pub mod shadow;
 pub mod stack;
 pub mod toml;
 pub mod value;

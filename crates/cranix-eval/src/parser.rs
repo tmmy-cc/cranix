@@ -70,23 +70,29 @@ pub enum Deprecation {
     RecSetOverrides,
     /// `let { …; body = …; }`.
     AncientLet,
+    /// A `let` binding or function argument inside `rec { … }` that
+    /// shadows a name of the set, or a `with` there that the set's names
+    /// win over. Lix has no such lint.
+    RecShadowing,
 }
 
 impl Deprecation {
-    pub const ALL: [Deprecation; 4] = [
+    pub const ALL: [Deprecation; 5] = [
         Deprecation::UrlLiterals,
         Deprecation::CurPos,
         Deprecation::RecSetOverrides,
         Deprecation::AncientLet,
+        Deprecation::RecShadowing,
     ];
 
-    /// The name used in the settings, as in Lix.
+    /// The name used in the settings, as in Lix where Lix has one.
     pub fn name(self) -> &'static str {
         match self {
             Deprecation::UrlLiterals => "url-literals",
             Deprecation::CurPos => "cur-pos",
             Deprecation::RecSetOverrides => "rec-set-overrides",
             Deprecation::AncientLet => "ancient-let",
+            Deprecation::RecShadowing => "rec-shadowing",
         }
     }
 
@@ -105,6 +111,9 @@ impl Deprecation {
             }
             Deprecation::AncientLet => {
                 "'let { … }' is deprecated; write 'let … in { … }' or 'rec { … }.body' instead"
+            }
+            Deprecation::RecShadowing => {
+                "this shadows a name of the enclosing 'rec { … }', or is a 'with' that its names win over; rename one of them"
             }
         }
     }

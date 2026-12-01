@@ -302,6 +302,17 @@ impl Eval {
                     });
                     Box::new(err)
                 })?;
+                if self
+                    .opts
+                    .deprecations
+                    .contains_key(&Deprecation::RecShadowing)
+                {
+                    let found = crate::shadow::rec_shadowing(&ast);
+                    parser
+                        .deprecated
+                        .extend(found.into_iter().map(|o| (Deprecation::RecShadowing, o)));
+                    parser.deprecated.sort_by_key(|&(_, offset)| offset);
+                }
                 self.report_deprecated(file, &parser.deprecated)?;
                 if let Some((c, k)) = cache.zip(key.as_deref()) {
                     c.store(k, &ast);
