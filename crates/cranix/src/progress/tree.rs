@@ -152,6 +152,13 @@ impl Style {
     }
 }
 
+/// The lines of one part of a frame and whether they stay on screen when
+/// the frame is short of rows; running and failed nodes do.
+struct Block {
+    lines: Vec<Line>,
+    keep: bool,
+}
+
 /// One line of a frame: its text and how to paint it.
 struct Line {
     text: String,
@@ -311,7 +318,7 @@ impl State {
         last: bool,
         depth: usize,
         now: f64,
-        out: &mut Vec<Vec<Line>>,
+        out: &mut Vec<Block>,
         seen: &mut BTreeSet<String>,
         memo: &mut BTreeMap<String, bool>,
     ) {
@@ -338,6 +345,10 @@ impl State {
             .flatten()
             .filter(|i| self.shown(i, memo))
             .collect();
+        let keep = matches!(
+            self.node(drv),
+            Some(Node::Build(a) | Node::Download(a)) if a.running() || a.failed
+        );
         let (head, code, tail): (String, &'static str, Option<&Activity>) = match self.node(drv) {
             Some(Node::Build(a)) if a.failed => (
                 format!(
@@ -416,7 +427,7 @@ impl State {
                 code,
             },
         );
-        out.push(block);
+        out.push(Block { lines: block, keep });
         for (i, k) in kids.iter().enumerate() {
             self.build_blocks(
                 k,
@@ -604,13 +615,20 @@ impl State {
         for r in &roots {
             self.build_blocks(r, "", true, 0, now, &mut blocks, &mut seen, &mut memo);
         }
-        let mut lines = Vec::new();
+        // The frame top-down, in blocks that are left out as a whole.
+        let mut frame = Vec::new();
         if !blocks.is_empty() {
-            lines.push(Line {
-                text: "┏━ Dependency Graph:".into(),
-                code: "1",
+            frame.push(Block {
+                lines: vec![Line {
+                    text: "┏━ Dependency Graph:".into(),
+                    code: "1",
+                }],
+                keep: true,
             });
-            lines.extend(blocks.into_iter().rev().flat_map(|b| b.into_iter().rev()));
+            frame.extend(blocks.into_iter().rev().map(|mut b| {
+                b.lines.reverse();
+                b
+            }));
         }
         let graph: BTreeSet<&str> = reach
             .iter()
@@ -620,30 +638,28 @@ impl State {
         let mut t = Vec::new();
         self.transfer_lines(now, &graph, &mut t);
         if !t.is_empty() {
-            lines.push(Line {
-                text: if lines.is_empty() {
-                    "┏━ Transfers:"
-                } else {
-                    "┣━ Transfers:"
-                }
-                .into(),
-                code: "1",
-            });
-            lines.extend(t);
-        }
-        let table = self.table(now);
-        let room = height.saturating_sub(table.len());
-        if lines.len() > room {
-            let cut = lines.len() - room + 1;
-            lines.drain(..cut);
-            lines.insert(
+            t.insert(
                 0,
                 Line {
-                    text: format!("┃ … {cut} more lines"),
-                    code: "2",
+                    text: if frame.is_empty() {
+                        "┏━ Transfers:"
+                    } else {
+                        "┣━ Transfers:"
+                    }
+                    .into(),
+                    code: "1",
                 },
             );
+            frame.push(Block {
+                lines: t,
+                keep: true,
+            });
         }
+        let table = self.table(now);
+        // The last row stays free: a frame as tall as the terminal pushes
+        // its first line into the scrollback on every redraw.
+        let room = height.saturating_sub(1).saturating_sub(table.len());
+        let mut lines = fit_rows(frame, room);
         lines.extend(table);
         let st = Style { color };
         lines
@@ -651,6 +667,44 @@ impl State {
             .map(|l| st.paint(l.code, &fit(&l.text, width)))
             .collect()
     }
+}
+
+/// The lines of `frame` in at most `room` rows. Blocks of finished and
+/// waiting nodes go first, from the top, so that running and failed ones
+/// stay in view; after them the top lines go. A line at the top counts
+/// what was left out.
+fn fit_rows(frame: Vec<Block>, room: usize) -> Vec<Line> {
+    let total: usize = frame.iter().map(|b| b.lines.len()).sum();
+    if total <= room {
+        return frame.into_iter().flat_map(|b| b.lines).collect();
+    }
+    let budget = room.saturating_sub(1);
+    let mut over = total - budget;
+    let mut hidden = 0;
+    let mut lines = Vec::new();
+    for b in frame {
+        if over > 0 && !b.keep {
+            over = over.saturating_sub(b.lines.len());
+            hidden += b.lines.len();
+        } else {
+            lines.extend(b.lines);
+        }
+    }
+    let cut = lines.len().saturating_sub(budget);
+    lines.drain(..cut);
+    hidden += cut;
+    if room > 0 {
+        // Below the heading, while it is on screen.
+        let at = usize::from(cut == 0 && !lines.is_empty());
+        lines.insert(
+            at,
+            Line {
+                text: format!("┃ … {hidden} more lines"),
+                code: "2",
+            },
+        );
+    }
+    lines
 }
 
 struct Shared {
@@ -862,11 +916,49 @@ mod tests {
             );
         }
         let f = st.render(MIN_WIDTH, MIN_HEIGHT, 1.0, false);
-        assert_eq!(f.len(), MIN_HEIGHT);
+        assert_eq!(f.len(), MIN_HEIGHT - 1);
         assert!(
             f.iter()
                 .all(|l| l.chars().map(columns).sum::<usize>() < MIN_WIDTH)
         );
         assert!(f[0].starts_with("┃ … "));
+    }
+
+    fn build(id: u64, name: &str) -> Event {
+        Event::Start {
+            id,
+            ty: act::BUILD,
+            text: String::new(),
+            fields: vec![format!("/nix/store/h-{name}.drv").as_str().into()],
+            parent: 0,
+        }
+    }
+
+    #[test]
+    fn running_builds_stay_in_view() {
+        let mut st = State::new(0.0);
+        let mut inputs = BTreeMap::new();
+        let mut kids = Vec::new();
+        for i in 0..40 {
+            kids.push(format!("/nix/store/h-dep{i}.drv"));
+        }
+        inputs.insert("/nix/store/h-top.drv".to_string(), kids);
+        st.set_graph(vec!["/nix/store/h-top.drv".into()], inputs, BTreeMap::new());
+        // dep0 and dep39 run, the rest has finished.
+        for i in 0..40 {
+            st.apply(build(i, &format!("dep{i}")), 0.0);
+            if i != 0 && i != 39 {
+                st.apply(Event::Stop { id: i }, 0.5);
+            }
+        }
+        let f = st.render(60, 16, 1.0, false);
+        assert_eq!(f.len(), 15);
+        let shown = |n: &str| f.iter().any(|l| l.contains(&format!("⏵ {n} ")));
+        assert!(shown("dep0"), "{f:#?}");
+        assert!(shown("dep39"), "{f:#?}");
+        assert!(f[0].starts_with("┏━ Dependency Graph:"), "{f:#?}");
+        assert!(f[1].starts_with("┃ … "), "{f:#?}");
+        let running: Vec<_> = f.iter().filter(|l| l.contains("⏵ dep")).collect();
+        assert!(running.iter().all(|l| l.contains('⏳') && !l.contains('⏱')));
     }
 }
