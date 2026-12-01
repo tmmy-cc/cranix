@@ -21,8 +21,6 @@ jobs:
           - nix-remote-builds
           - nixpkgs-nix-upgrade
           - nixpkgs-nix-serve-ssh
-          - nixpkgs-binary-cache
-          - nixpkgs-binary-cache-xz
           - nixpkgs-nixos-rebuild-specialisations
           - nixpkgs-nixos-rebuild-target-host
     runs-on: ubuntu-24.04
