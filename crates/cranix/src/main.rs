@@ -742,7 +742,7 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
         }
         Value::Attrs(a) => {
             for (_, x) in a.iter() {
-                let x = ev.force(&x.get())?;
+                let x = ev.force(x)?;
                 if let Value::Attrs(b) = &x
                     && ev.is_derivation(b)?
                 {
@@ -752,7 +752,7 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
         }
         Value::List(l) => {
             for x in l.iter() {
-                collect_drvs(ev, x, out)?;
+                collect_drvs(ev, &x.get(), out)?;
             }
         }
         v => {

@@ -19,11 +19,11 @@ names the Nix release it is compatible with.
 
 ### Changed
 
-- Evaluating every `haskellPackages` attribute's `drvPath` needs 4.07 GB
+- Evaluating every `haskellPackages` attribute's `drvPath` needs 4.00 GB
   instead of 5.84 GB at peak (Nix 2.24: 3.49 GB): string contexts are
   shared, thunks, environments and attribute sets are smaller, forced
-  variables drop their thunks, and `//` shares the left set more often
-  (#66, #104).
+  variables, set entries and list items drop their thunks, and `//` shares
+  the left set more often (#66, #104, #128).
 
 ### Fixed
 

@@ -218,11 +218,11 @@ impl<'a> Printer<'a> {
                     return Ok(());
                 }
                 let shown = l.len().min(limits.max_items);
-                let spread = self.spread(l.iter().take(shown).cloned())?;
+                let spread = self.spread(l.iter().take(shown).map(Item::get))?;
                 self.out.push('[');
                 for x in l.iter().take(shown) {
                     self.sep(spread, depth + 1);
-                    self.value(x, false, depth + 1)?;
+                    self.value(&x.get(), false, depth + 1)?;
                 }
                 if shown < l.len() {
                     self.sep(spread, depth + 1);
@@ -354,7 +354,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 if i > 0 {
                     out.push(',');
                 }
-                to_json(ev, x, out, ctx)?;
+                to_json(ev, &x.get(), out, ctx)?;
             }
             out.push(']');
         }

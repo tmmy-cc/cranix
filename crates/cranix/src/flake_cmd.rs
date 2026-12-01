@@ -879,18 +879,18 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
         let name = k.as_str();
         let per_system_drvs = matches!(name, "packages" | "checks" | "devShells");
         if per_system_drvs || matches!(name, "apps" | "formatter" | "legacyPackages") {
-            for (sys, sv) in ev.force_attrs(&v.get())?.iter() {
+            for (sys, sv) in ev.force_attrs(v)?.iter() {
                 if sys.as_str() != cli.system() || name == "legacyPackages" {
                     continue;
                 }
                 if name == "formatter" {
-                    let d = ev.force(&sv.get())?;
+                    let d = ev.force(sv)?;
                     drvs_of(ev, &d)?;
                     continue;
                 }
-                for (an, av) in ev.force_attrs(&sv.get())?.iter() {
+                for (an, av) in ev.force_attrs(sv)?.iter() {
                     let what = format!("{name}.{}.{}", sys.as_str(), an.as_str());
-                    let av = ev.force(&av.get())?;
+                    let av = ev.force(av)?;
                     if name == "apps" {
                         let a = ev.force_attrs(&av)?;
                         if !matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == "app")
@@ -914,7 +914,7 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
         } else if name == "nixosConfigurations" {
             // Like Nix, each configuration's `config.system.build.toplevel`
             // must be a derivation.
-            for (cn, cv) in ev.force_attrs(&v.get())?.iter() {
+            for (cn, cv) in ev.force_attrs(v)?.iter() {
                 let path = parse_attr_path("config.system.build.toplevel");
                 let top = match select(ev, &cv.get(), &path)? {
                     Some(t) => ev.force(&t)?,
@@ -948,7 +948,7 @@ fn check(ev: &Eval, cli: &Cli, outputs: &Value) -> R<Vec<(StorePath, String)>> {
                 | "devShell"
                 | "defaultApp"
         ) {
-            ev.force(&v.get())?;
+            ev.force(v)?;
         } else {
             cranix_fetchers::warn(format!("unknown flake output '{name}'"));
         }

@@ -99,7 +99,7 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
         Value::List(l) => {
             let mut out = Vec::new();
             for x in l.iter() {
-                let Some(j) = meta_json(ev, x, depth + 1)? else {
+                let Some(j) = meta_json(ev, &x.get(), depth + 1)? else {
                     return Ok(None);
                 };
                 out.push(j);
@@ -205,7 +205,7 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
         let v = ev.import(&target.to_string_lossy())?;
         let mut out = Vec::new();
         for (i, x) in ev.force_list(&v)?.iter().enumerate() {
-            out.push(elem_of(ev, x, &i.to_string())?);
+            out.push(elem_of(ev, &x.get(), &i.to_string())?);
         }
         Ok(out)
     })();
@@ -597,12 +597,12 @@ fn derivations(
             }
             let mut entries: Vec<_> = a
                 .iter()
-                .map(|(k, x)| (k.as_str().to_string(), x.clone()))
+                .map(|(k, x)| (k.as_str().to_string(), x.get()))
                 .collect();
             entries.sort_by(|x, y| x.0.cmp(&y.0));
             for (k, x) in entries {
                 // Attributes that fail to evaluate are not derivations.
-                let Ok(x) = ev.force(&x.get()) else { continue };
+                let Ok(x) = ev.force(&x) else { continue };
                 if let Value::Attrs(b) = &x {
                     if ev.is_derivation(b)? {
                         if let Ok(e) = elem_of(ev, &x, &join(&k)) {
@@ -616,7 +616,7 @@ fn derivations(
         }
         Value::List(l) if top => {
             for (i, x) in l.iter().enumerate() {
-                derivations(ev, x, &join(&i.to_string()), false, out)?;
+                derivations(ev, &x.get(), &join(&i.to_string()), false, out)?;
             }
         }
         _ => {}
