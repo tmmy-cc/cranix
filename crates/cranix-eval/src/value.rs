@@ -113,28 +113,150 @@ impl fmt::Display for Sym {
     }
 }
 
+/// A store path or output name in a string context. Interned, so every
+/// string that refers to a path shares one copy of it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CtxStr(Rc<str>);
+
+thread_local! {
+    static CTX_STRS: RefCell<HashSet<Rc<str>>> = RefCell::new(HashSet::new());
+}
+
+impl CtxStr {
+    pub fn new(s: &str) -> CtxStr {
+        CTX_STRS.with(|i| {
+            let mut i = i.borrow_mut();
+            if let Some(r) = i.get(s) {
+                return CtxStr(r.clone());
+            }
+            let r: Rc<str> = s.into();
+            i.insert(r.clone());
+            CtxStr(r)
+        })
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for CtxStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl From<&str> for CtxStr {
+    fn from(s: &str) -> CtxStr {
+        CtxStr::new(s)
+    }
+}
+impl From<String> for CtxStr {
+    fn from(s: String) -> CtxStr {
+        CtxStr::new(&s)
+    }
+}
+impl From<&String> for CtxStr {
+    fn from(s: &String) -> CtxStr {
+        CtxStr::new(s)
+    }
+}
+impl fmt::Debug for CtxStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+impl fmt::Display for CtxStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// One element of a string's context: the store objects it refers to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CtxElem {
     /// A plain store path.
-    Opaque(String),
+    Opaque(CtxStr),
     /// A derivation and its whole closure (`drvPath` references).
-    DrvDeep(String),
+    DrvDeep(CtxStr),
     /// One output of a derivation.
-    Built { drv: String, output: String },
+    Built { drv: CtxStr, output: CtxStr },
 }
 
 impl CtxElem {
     pub fn encode(&self) -> String {
         match self {
-            CtxElem::Opaque(p) => p.clone(),
+            CtxElem::Opaque(p) => p.to_string(),
             CtxElem::DrvDeep(p) => format!("={p}"),
             CtxElem::Built { drv, output } => format!("!{output}!{drv}"),
         }
     }
 }
 
-pub type Context = BTreeSet<CtxElem>;
+/// The context of a string, shared by the strings built from it: copying
+/// it into a string without context of its own increments a count.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Context(Option<Rc<BTreeSet<CtxElem>>>);
+
+type CtxIter<'a> = std::iter::Flatten<std::option::IntoIter<&'a BTreeSet<CtxElem>>>;
+
+impl Context {
+    pub const fn new() -> Context {
+        Context(None)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |s| s.len())
+    }
+    pub fn iter(&self) -> CtxIter<'_> {
+        self.0.as_deref().into_iter().flatten()
+    }
+    pub fn insert(&mut self, e: CtxElem) {
+        Rc::make_mut(self.0.get_or_insert_with(Rc::default)).insert(e);
+    }
+    /// Adds the elements of `o`, sharing its set when this one is empty.
+    pub fn union(&mut self, o: &Context) {
+        match (&mut self.0, &o.0) {
+            (_, None) => {}
+            (None, Some(_)) => self.0.clone_from(&o.0),
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) || b.is_subset(a) => {}
+            (Some(a), Some(b)) => Rc::make_mut(a).extend(b.iter().cloned()),
+        }
+    }
+}
+
+impl Extend<CtxElem> for Context {
+    fn extend<I: IntoIterator<Item = CtxElem>>(&mut self, it: I) {
+        for e in it {
+            self.insert(e);
+        }
+    }
+}
+impl FromIterator<CtxElem> for Context {
+    fn from_iter<I: IntoIterator<Item = CtxElem>>(it: I) -> Context {
+        let mut c = Context::new();
+        c.extend(it);
+        c
+    }
+}
+impl<const N: usize> From<[CtxElem; N]> for Context {
+    fn from(a: [CtxElem; N]) -> Context {
+        a.into_iter().collect()
+    }
+}
+impl<'a> IntoIterator for &'a Context {
+    type Item = &'a CtxElem;
+    type IntoIter = CtxIter<'a>;
+    fn into_iter(self) -> CtxIter<'a> {
+        self.iter()
+    }
+}
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct NixStr {
@@ -692,6 +814,25 @@ mod tests {
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
         assert_eq!(std::mem::size_of::<Env>(), 32);
         assert_eq!(std::mem::size_of::<Attrs>(), 40);
+        assert_eq!(std::mem::size_of::<Context>(), 8);
+    }
+
+    /// Interpolating a string into one without context shares its set.
+    #[test]
+    fn context_union_shares() {
+        let a: Context = [CtxElem::Opaque("/nix/store/a".into())].into();
+        let mut b = Context::new();
+        b.union(&a);
+        assert!(Rc::ptr_eq(a.0.as_ref().unwrap(), b.0.as_ref().unwrap()));
+        b.union(&a);
+        assert_eq!(b.len(), 1);
+        b.insert(CtxElem::DrvDeep("/nix/store/b.drv".into()));
+        assert_eq!((a.len(), b.len()), (1, 2));
+        let p = |c: &Context| match c.iter().next() {
+            Some(CtxElem::Opaque(p)) => p.clone(),
+            _ => unreachable!(),
+        };
+        assert!(Rc::ptr_eq(&p(&a).0, &p(&b).0));
     }
 
     fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {

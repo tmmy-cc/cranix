@@ -114,18 +114,18 @@ pub static PRIMOPS: &[PrimOp] = &[
             if let Some(p) = info.get_str("path")
                 && ev.force_bool(p)?
             {
-                ctx.insert(CtxElem::Opaque(path.clone()));
+                ctx.insert(CtxElem::Opaque((&path).into()));
             }
             if let Some(p) = info.get_str("allOutputs")
                 && ev.force_bool(p)?
             {
-                ctx.insert(CtxElem::DrvDeep(path.clone()));
+                ctx.insert(CtxElem::DrvDeep((&path).into()));
             }
             if let Some(o) = info.get_str("outputs") {
                 for o in ev.force_list(o)?.iter() {
                     ctx.insert(CtxElem::Built {
-                        drv: path.clone(),
-                        output: ev.force_plain_str(o)?,
+                        drv: (&path).into(),
+                        output: ev.force_plain_str(o)?.into(),
                     });
                 }
             }
@@ -214,7 +214,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("concatStringsSep", 2, |ev, a| {
         let mut ctx = Context::new();
         let sep = ev.force_str(&a[0])?;
-        ctx.extend(sep.ctx.iter().cloned());
+        ctx.union(&sep.ctx);
         let mut out = String::new();
         let o = CoerceOpts {
             more: false,
@@ -399,11 +399,13 @@ pub static PRIMOPS: &[PrimOp] = &[
         let mut m: BTreeMap<String, (bool, bool, Vec<String>)> = BTreeMap::new();
         for c in &s.ctx {
             match c {
-                CtxElem::Opaque(p) => m.entry(p.clone()).or_default().0 = true,
-                CtxElem::DrvDeep(p) => m.entry(p.clone()).or_default().1 = true,
-                CtxElem::Built { drv, output } => {
-                    m.entry(drv.clone()).or_default().2.push(output.clone())
-                }
+                CtxElem::Opaque(p) => m.entry(p.to_string()).or_default().0 = true,
+                CtxElem::DrvDeep(p) => m.entry(p.to_string()).or_default().1 = true,
+                CtxElem::Built { drv, output } => m
+                    .entry(drv.to_string())
+                    .or_default()
+                    .2
+                    .push(output.to_string()),
             }
         }
         let entries = m
@@ -795,7 +797,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         if !ev.store.is_valid(&sp) && !ev.store.resolve(&s).exists() {
             ev.store.ensure_path(&sp).or_else(err)?;
         }
-        ctx.insert(CtxElem::Opaque(s.clone()));
+        ctx.insert(CtxElem::Opaque((&s).into()));
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("stringLength", 1, |ev, a| {
@@ -875,7 +877,10 @@ pub static PRIMOPS: &[PrimOp] = &[
             .add_text(&name, c.s.as_bytes(), &refs)
             .or_else(err)?;
         let s = ev.store.dir.print(&p);
-        Ok(Value::str_ctx(s.clone(), [CtxElem::Opaque(s)].into()))
+        Ok(Value::str_ctx(
+            s.clone(),
+            [CtxElem::Opaque(s.into())].into(),
+        ))
     }),
     prim!("toJSON", 1, |ev, a| {
         let mut ctx = Context::new();
@@ -1315,7 +1320,10 @@ fn add_path_filtered(
     }
     let sp = r.or_else(|e| err(format!("adding '{p}' to the store: {e}")))?;
     let s = ev.store.dir.print(&sp);
-    Ok(Value::str_ctx(s.clone(), [CtxElem::Opaque(s)].into()))
+    Ok(Value::str_ctx(
+        s.clone(),
+        [CtxElem::Opaque(s.into())].into(),
+    ))
 }
 
 fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
@@ -1364,7 +1372,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
                 }
                 let t = to[i].as_ref().unwrap();
                 out.extend_from_slice(t.s.as_bytes());
-                ctx.extend(t.ctx.iter().cloned());
+                ctx.union(&t.ctx);
                 if fb.is_empty() {
                     if p < b.len() {
                         out.push(b[p]);

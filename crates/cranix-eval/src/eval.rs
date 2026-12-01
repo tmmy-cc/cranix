@@ -1254,14 +1254,14 @@ impl Eval {
         let v = self.force(v)?;
         match &v {
             Value::Str(s) => {
-                ctx.extend(s.ctx.iter().cloned());
+                ctx.union(&s.ctx);
                 Ok(s.s.clone())
             }
             Value::Path(p) => {
                 if o.copy {
                     let sp = self.copy_path_to_store(p)?;
                     let s = self.store.dir.print(&sp);
-                    ctx.insert(CtxElem::Opaque(s.clone()));
+                    ctx.insert(CtxElem::Opaque((&s).into()));
                     Ok(s)
                 } else {
                     Ok(p.to_string())

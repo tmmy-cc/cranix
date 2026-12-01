@@ -14,7 +14,7 @@ fn lift<T>(r: cranix_fetchers::Result<T>) -> R<T> {
 
 pub fn store_path_value(ev: &Eval, sp: &StorePath) -> Value {
     let s = ev.store.dir.print(sp);
-    Value::str_ctx(s.clone(), [CtxElem::Opaque(s)].into())
+    Value::str_ctx(s.clone(), [CtxElem::Opaque(s.into())].into())
 }
 
 /// The attribute set `fetchTree` and friends return for a fetched input.

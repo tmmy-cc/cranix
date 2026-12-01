@@ -1363,7 +1363,7 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
                         .iter()
                         .filter_map(|c| match c {
                             cranix_eval::value::CtxElem::Built { drv, output } => {
-                                Some((ev.store.dir.parse(drv).ok()?, output.clone()))
+                                Some((ev.store.dir.parse(drv).ok()?, output.to_string()))
                             }
                             _ => None,
                         })

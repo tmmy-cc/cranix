@@ -87,7 +87,7 @@ impl Writer<'_> {
             Value::Int(n) => self.empty("int", &[("value", &n.to_string())]),
             Value::Bool(b) => self.empty("bool", &[("value", if *b { "true" } else { "false" })]),
             Value::Str(s) => {
-                self.ctx.extend(s.ctx.iter().cloned());
+                self.ctx.union(&s.ctx);
                 self.empty("string", &[("value", &s.s)]);
             }
             Value::Path(p) => self.empty("path", &[("value", p)]),
