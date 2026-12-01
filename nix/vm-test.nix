@@ -64,6 +64,8 @@ pkgs.testers.runNixOSTest {
     imports = [ nixosModule ];
     services.cranix.enable = true;
     nix.settings = {
+      # The VM has no network.
+      substituters = pkgs.lib.mkForce [ ];
       use-cgroups = true;
       extra-experimental-features = [ "cgroups" ];
     };
