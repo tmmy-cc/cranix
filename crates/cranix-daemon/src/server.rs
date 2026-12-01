@@ -1321,6 +1321,7 @@ impl Conn<'_> {
                 self.opts.ca_derivations |= f.contains("ca-derivations");
                 self.opts.impure_derivations |= f.contains("impure-derivations");
                 self.opts.cgroups_feature |= f.contains("cgroups");
+                self.opts.auto_allocate_uids_feature |= f.contains("auto-allocate-uids");
             }
             // Nix lets untrusted clients turn off remote builders.
             "builders" if value.is_empty() => {}

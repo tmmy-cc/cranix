@@ -517,6 +517,8 @@ impl Settings {
         self.build.ca_derivations = self.experimental_features.contains("ca-derivations");
         self.build.impure_derivations = self.experimental_features.contains("impure-derivations");
         self.build.cgroups_feature = self.experimental_features.contains("cgroups");
+        self.build.auto_allocate_uids_feature =
+            self.experimental_features.contains("auto-allocate-uids");
     }
 
     /// The value of a setting cranix uses, as `nix.conf` would spell it.
@@ -594,6 +596,8 @@ impl Settings {
             "keep-failed" => b.keep_failed.to_string(),
             "build-users-group" => b.build_users_group.clone(),
             "auto-allocate-uids" => b.auto_allocate_uids.to_string(),
+            "start-id" => b.start_id.to_string(),
+            "id-count" => b.id_count.to_string(),
             "filter-syscalls" => b.filter_syscalls.to_string(),
             "allow-new-privileges" => b.allow_new_privileges.to_string(),
             "use-cgroups" => b.use_cgroups.to_string(),

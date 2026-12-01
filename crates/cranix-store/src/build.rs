@@ -53,8 +53,16 @@ pub struct BuildOptions {
     /// `build-users-group`: when running as root, each build runs as one
     /// member of this group. Empty to build as the calling user.
     pub build_users_group: String,
-    /// `auto-allocate-uids`, which cranix refuses to build with.
+    /// `auto-allocate-uids`: when running as root, each build runs with
+    /// uids allocated from `start_id` and `id_count`. Needs
+    /// `auto_allocate_uids_feature`.
     pub auto_allocate_uids: bool,
+    /// The `auto-allocate-uids` experimental feature.
+    pub auto_allocate_uids_feature: bool,
+    /// `start-id`: the first uid and gid auto-allocated to builds.
+    pub start_id: u32,
+    /// `id-count`: the number of uids and gids auto-allocated to builds.
+    pub id_count: u32,
     /// `filter-syscalls`: Linux builders run under a seccomp filter that
     /// refuses setuid/setgid files and extended attributes.
     pub filter_syscalls: bool,
@@ -249,6 +257,13 @@ impl Default for BuildOptions {
                 String::new()
             },
             auto_allocate_uids: false,
+            auto_allocate_uids_feature: false,
+            start_id: if cfg!(target_os = "linux") {
+                0x3400_0000
+            } else {
+                56930
+            },
+            id_count: 128 * build_users::MAX_IDS_PER_BUILD,
             filter_syscalls: true,
             allow_new_privileges: false,
             use_cgroups: false,
@@ -327,6 +342,8 @@ impl BuildOptions {
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
+            "start-id" => self.start_id = parse_num(name, value)?,
+            "id-count" => self.id_count = parse_num(name, value)?,
             "filter-syscalls" => self.filter_syscalls = parse_bool(name, value)?,
             "allow-new-privileges" => self.allow_new_privileges = parse_bool(name, value)?,
             "use-cgroups" => self.use_cgroups = parse_bool(name, value)?,
@@ -1058,7 +1075,8 @@ impl Store {
             .nix_state_dir()
             .unwrap_or(self.state_dir())
             .to_path_buf();
-        let user = build_users::acquire(&opts.build_users_group, opts.auto_allocate_uids, &state)?;
+        let user_namespace = cfg!(target_os = "linux") && spec.is_some();
+        let user = build_users::acquire(opts, 1, user_namespace, &state)?;
         if let Some(u) = &user {
             u.kill_processes();
         }
@@ -1671,7 +1689,7 @@ fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
     // and lets them manage their cgroup.
     if required_features(drv).contains("uid-range") {
         return Err(format!(
-            "'{}' requires the system feature 'uid-range', which cranix does not support: it needs 'auto-allocate-uids'",
+            "'{}' requires the system feature 'uid-range', which cranix does not support",
             drv.name
         ));
     }

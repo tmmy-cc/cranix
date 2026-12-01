@@ -3,6 +3,10 @@
 //! `<state>/userpool`, so builds cannot touch the store, the daemon or each
 //! other. Without the group, or when not running as root, builds run as
 //! the calling user.
+//!
+//! With `auto-allocate-uids`, a build instead takes a slot of uids from
+//! `start-id` and `id-count`, locked under `<state>/userpool2`: one uid, or
+//! 65536 for derivations that need the `uid-range` system feature.
 
 use std::ffi::{CStr, CString};
 use std::fs;
@@ -13,14 +17,27 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::Result;
+use crate::build::BuildOptions;
+
+/// The uids of one auto-allocated slot, as in Nix: room for a `uid-range`
+/// build on Linux, one uid elsewhere.
+pub const MAX_IDS_PER_BUILD: u32 = if cfg!(target_os = "linux") {
+    1 << 16
+} else {
+    1
+};
 
 /// A build user locked for one build. The lock is released on drop.
 #[derive(Debug)]
 pub struct BuildUser {
     pub name: String,
+    /// The first uid of the build; the only one unless `count` is larger.
     pub uid: u32,
-    /// The gid of `build-users-group`, which builds run with.
+    /// The gid of `build-users-group`, which builds run with, or the first
+    /// gid of an auto-allocated range used in a user namespace.
     pub gid: u32,
+    /// The number of uids and gids from `uid` and `gid` the build owns.
+    pub count: u32,
     _lock: fs::File,
 }
 
@@ -90,6 +107,7 @@ fn try_lock(pool: &Path, gid: u32, members: &[(String, u32)]) -> Result<Option<B
                 name: name.clone(),
                 uid: *uid,
                 gid,
+                count: 1,
                 _lock: f,
             }));
         }
@@ -102,19 +120,122 @@ pub fn pool_dir(state: &Path) -> PathBuf {
     state.join("userpool")
 }
 
-/// Locks a free build user of `group`, waiting while all are busy.
-/// Returns `None` when builds run as the calling user: no group is set,
-/// or the process is not root.
-pub fn acquire(group: &str, auto_allocate_uids: bool, state: &Path) -> Result<Option<BuildUser>> {
-    if auto_allocate_uids {
-        return Err(
-            "'auto-allocate-uids' is not supported by cranix; set it to false and use 'build-users-group'"
-                .into(),
-        );
+/// The account name of `uid`, if it has one.
+fn uid_user(uid: u32) -> Option<String> {
+    let mut buf = vec![0 as libc::c_char; 1 << 14];
+    // SAFETY: all-zero is a valid `passwd`, filled in by getpwuid_r.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut res = std::ptr::null_mut();
+    // SAFETY: all pointers refer to live buffers of the stated sizes.
+    let r = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut res) };
+    // SAFETY: on success pw_name points to a C string inside buf.
+    (r == 0 && !res.is_null()).then(|| {
+        unsafe { CStr::from_ptr(pw.pw_name) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// The first uid of each slot of `id-count` uids from `start-id`.
+fn slots(start: u32, id_count: u32) -> Result<impl Iterator<Item = u32>> {
+    if start == 0 {
+        return Err("'start-id' must be greater than 0".into());
     }
+    if id_count == 0 || !id_count.is_multiple_of(MAX_IDS_PER_BUILD) {
+        return Err(format!(
+            "'id-count' must be a positive multiple of {MAX_IDS_PER_BUILD}"
+        ));
+    }
+    if start.checked_add(id_count).is_none() {
+        return Err("'start-id' plus 'id-count' must fit in a uid".into());
+    }
+    Ok((0..id_count / MAX_IDS_PER_BUILD).map(move |i| start + i * MAX_IDS_PER_BUILD))
+}
+
+/// Tries to lock one slot of uids with a lock file `slot-<n>` in `pool`.
+/// The build gets `ids` of them, and as many gids from the same number in
+/// a user namespace, or the gid of `build-users-group` without one.
+fn try_lock_slot(
+    pool: &Path,
+    opts: &BuildOptions,
+    ids: u32,
+    user_namespace: bool,
+) -> Result<Option<BuildUser>> {
+    for (n, first) in slots(opts.start_id, opts.id_count)?.enumerate() {
+        let path = pool.join(format!("slot-{n}"));
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("opening '{}': {e}", path.display()))?;
+        // SAFETY: flock on a descriptor owned by `f`.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            continue;
+        }
+        if let Some(name) = uid_user(first) {
+            return Err(format!(
+                "the auto-allocated uid {first} clashes with the existing user account '{name}'"
+            ));
+        }
+        let gid = if user_namespace {
+            first
+        } else {
+            group_members(&opts.build_users_group)?.0
+        };
+        return Ok(Some(BuildUser {
+            name: format!("auto-allocated uid {first}"),
+            uid: first,
+            gid,
+            count: ids,
+            _lock: f,
+        }));
+    }
+    Ok(None)
+}
+
+/// Locks a free build user of `build-users-group`, or with
+/// `auto-allocate-uids` a slot of `ids` uids, waiting while all are busy.
+/// `user_namespace` tells whether the build runs in a user namespace.
+/// Returns `None` when builds run as the calling user: no group is set
+/// and uids are not auto-allocated, or the process is not root.
+pub fn acquire(
+    opts: &BuildOptions,
+    ids: u32,
+    user_namespace: bool,
+    state: &Path,
+) -> Result<Option<BuildUser>> {
+    let group = opts.build_users_group.as_str();
     // SAFETY: geteuid cannot fail.
-    if group.is_empty() || unsafe { libc::geteuid() } != 0 {
+    if unsafe { libc::geteuid() } != 0 || (group.is_empty() && !opts.auto_allocate_uids) {
         return Ok(None);
+    }
+    if opts.auto_allocate_uids {
+        if !opts.auto_allocate_uids_feature {
+            return Err("experimental Nix feature 'auto-allocate-uids' is disabled; add '--extra-experimental-features auto-allocate-uids' to enable it".into());
+        }
+        if ids > MAX_IDS_PER_BUILD {
+            return Err(format!(
+                "a build cannot have more than {MAX_IDS_PER_BUILD} uids here"
+            ));
+        }
+        let pool = state.join("userpool2");
+        fs::create_dir_all(&pool).map_err(|e| format!("creating '{}': {e}", pool.display()))?;
+        let _ = fs::set_permissions(&pool, fs::Permissions::from_mode(0o755));
+        let mut warned = false;
+        loop {
+            if let Some(u) = try_lock_slot(&pool, opts, ids, user_namespace)? {
+                return Ok(Some(u));
+            }
+            if !warned {
+                warned = true;
+                eprintln!("waiting for a free range of uids to build with");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    if ids != 1 {
+        return Err("only one uid is available to builds without 'auto-allocate-uids'".into());
     }
     let (gid, members) = group_members(group)?;
     if members.is_empty() {
@@ -186,12 +307,12 @@ impl BuildUser {
     }
 
     /// Takes an output back from this user, giving it to the daemon's
-    /// user. Fails like Nix on files neither this user nor the daemon's
-    /// user owns, which a builder can only have hard-linked in.
+    /// user. Fails like Nix on files neither one of this user's uids nor
+    /// the daemon's user owns, which a builder can only have hard-linked in.
     pub fn take_back(&self, p: &Path) -> Result<()> {
         // SAFETY: geteuid and getegid cannot fail.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        chown_tree(p, uid, gid, Some(self.uid))
+        chown_tree(p, uid, gid, Some(self.uid..self.uid + self.count))
     }
 
     /// Gives a kept build directory to the daemon's user, so it stays
@@ -221,13 +342,13 @@ fn chown_owned(p: &Path, uid: u32, gid: u32, from: u32) -> Result<()> {
 }
 
 /// Changes the owner of `p` and everything below it without following
-/// symlinks. With `from`, every entry must be owned by that uid or already
-/// by `uid` with no write or setuid/setgid bits set.
-fn chown_tree(p: &Path, uid: u32, gid: u32, from: Option<u32>) -> Result<()> {
+/// symlinks. With `from`, every entry must be owned by a uid in that range
+/// or already by `uid` with no write or setuid/setgid bits set.
+fn chown_tree(p: &Path, uid: u32, gid: u32, from: Option<std::ops::Range<u32>>) -> Result<()> {
     let err = |e: io::Error| format!("changing the owner of '{}': {e}", p.display());
     let md = fs::symlink_metadata(p).map_err(err)?;
-    if let Some(from) = from {
-        let foreign = md.uid() != from
+    if let Some(from) = &from {
+        let foreign = !from.contains(&md.uid())
             && !(md.uid() == uid && (md.file_type().is_symlink() || md.mode() & 0o6222 == 0));
         if foreign {
             return Err(format!("invalid ownership on file '{}'", p.display()));
@@ -235,7 +356,7 @@ fn chown_tree(p: &Path, uid: u32, gid: u32, from: Option<u32>) -> Result<()> {
     }
     if md.is_dir() {
         for e in fs::read_dir(p).map_err(err)? {
-            chown_tree(&e.map_err(err)?.path(), uid, gid, from)?;
+            chown_tree(&e.map_err(err)?.path(), uid, gid, from.clone())?;
         }
     }
     if md.uid() != uid || md.gid() != gid {
@@ -253,22 +374,51 @@ mod tests {
         // SAFETY: geteuid cannot fail.
         let root = unsafe { libc::geteuid() } == 0;
         let want = if root { "nixbld" } else { "" };
-        assert_eq!(
-            crate::build::BuildOptions::default().build_users_group,
-            want
+        assert_eq!(BuildOptions::default().build_users_group, want);
+    }
+
+    fn opts(group: &str, auto: bool) -> BuildOptions {
+        BuildOptions {
+            build_users_group: group.into(),
+            auto_allocate_uids: auto,
+            ..BuildOptions::default()
+        }
+    }
+
+    #[test]
+    fn auto_allocate_uids_needs_the_feature_for_root() {
+        // SAFETY: geteuid cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let e = acquire(&opts("nixbld", true), 1, true, Path::new("/nonexistent")).unwrap_err();
+        assert!(
+            e.contains("experimental Nix feature 'auto-allocate-uids'"),
+            "{e}"
         );
     }
 
     #[test]
-    fn auto_allocate_uids_is_refused() {
-        let e = acquire("nixbld", true, Path::new("/nonexistent")).unwrap_err();
-        assert!(e.contains("auto-allocate-uids"), "{e}");
+    fn non_root_builds_as_the_caller() {
+        // SAFETY: geteuid cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let o = BuildOptions {
+            auto_allocate_uids_feature: true,
+            ..opts("nixbld", true)
+        };
+        assert!(
+            acquire(&o, 1, true, Path::new("/nonexistent"))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn no_group_builds_as_the_caller() {
         assert!(
-            acquire("", false, Path::new("/nonexistent"))
+            acquire(&opts("", false), 1, true, Path::new("/nonexistent"))
                 .unwrap()
                 .is_none()
         );
@@ -280,8 +430,33 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             return;
         }
-        let e = acquire("cranix-no-such-group", false, Path::new("/nonexistent")).unwrap_err();
+        let e = acquire(
+            &opts("cranix-no-such-group", false),
+            1,
+            true,
+            Path::new("/nonexistent"),
+        )
+        .unwrap_err();
         assert!(e.contains("does not exist"), "{e}");
+    }
+
+    #[test]
+    fn slots_follow_start_id_and_id_count() {
+        let m = MAX_IDS_PER_BUILD;
+        let firsts: Vec<u32> = slots(872415232, 3 * m).unwrap().collect();
+        assert_eq!(firsts, [872415232, 872415232 + m, 872415232 + 2 * m]);
+        assert!(slots(0, m).is_err());
+        assert!(slots(1, 0).is_err());
+        assert!(slots(u32::MAX, m).is_err());
+        if m > 1 {
+            assert!(slots(1, m + 1).is_err());
+        }
+    }
+
+    #[test]
+    fn default_id_range_fits() {
+        let o = BuildOptions::default();
+        assert!(slots(o.start_id, o.id_count).unwrap().count() > 0);
     }
 
     #[test]
@@ -292,16 +467,18 @@ mod tests {
         fs::write(d.join("sub/f"), "x").unwrap();
         // SAFETY: geteuid and getegid cannot fail.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        // Owned by the "build user": accepted.
-        chown_tree(&d, uid, gid, Some(uid)).unwrap();
+        // Owned by the "build user", alone or in a range: accepted.
+        chown_tree(&d, uid, gid, Some(uid..uid + 1)).unwrap();
+        chown_tree(&d, uid, gid, Some(uid.saturating_sub(5)..uid + 1)).unwrap();
         // Owned by the daemon's user but writable: refused.
-        let e = chown_tree(&d, uid, gid, Some(uid.wrapping_add(1))).unwrap_err();
+        let other = uid.wrapping_add(1)..uid.wrapping_add(2);
+        let e = chown_tree(&d, uid, gid, Some(other.clone())).unwrap_err();
         assert!(e.contains("invalid ownership"), "{e}");
         // Read-only files of the daemon's user are fine.
         for p in [d.join("sub/f"), d.join("sub"), d.clone()] {
             fs::set_permissions(&p, fs::Permissions::from_mode(0o555)).unwrap();
         }
-        chown_tree(&d, uid, gid, Some(uid.wrapping_add(1))).unwrap();
+        chown_tree(&d, uid, gid, Some(other)).unwrap();
         for p in [d.clone(), d.join("sub")] {
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }

@@ -515,6 +515,8 @@ const HOST_DEFAULTS: &[&str] = &[
     "build-dir",
     "sandbox-build-dir",
     "build-users-group",
+    "start-id",
+    "id-count",
     "trusted-users",
     "allowed-users",
 ];
