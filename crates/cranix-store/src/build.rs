@@ -1183,12 +1183,14 @@ impl Store {
         if let Some(u) = user {
             // The build directory, with the files written above, belongs
             // to the build user. `Command` drops the supplementary groups
-            // along with root's uid and gid before `exec`, and before the
-            // Linux sandbox's namespaces are entered.
+            // along with root's uid and gid before `exec`; the Linux
+            // sandbox does both itself, inside the namespaces root creates.
             u.give(top)?;
             fs::set_permissions(top, fs::Permissions::from_mode(0o700))
                 .map_err(|e| format!("setting permissions of build directory: {e}"))?;
-            cmd.uid(u.uid).gid(u.gid);
+            if !sb.enters_as_root() {
+                cmd.uid(u.uid).gid(u.gid);
+            }
         }
         let spawned = cmd
             .env_clear()

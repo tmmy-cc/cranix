@@ -3,7 +3,10 @@
 //! inside a chroot assembled from bind mounts of its input closure, like
 //! Nix's. Inside, it is `nixbld` (uid 1000, gid 100), which the user
 //! namespace maps to the build user, or to the invoking user without build
-//! users, so entering it needs no privileges.
+//! users. With a build user, root creates the namespaces and a helper left
+//! in the host's user namespace maps them, as in Nix, so hosts that restrict
+//! unprivileged user namespaces still sandbox builds. Without one, entering
+//! the sandbox needs no privileges.
 //!
 //! The parent prepares the chroot's directory tree and every string the
 //! child needs; the forked child then only makes system calls, since
@@ -53,6 +56,9 @@ struct Plan {
     unshare_flags: libc::c_int,
     uid_map: Vec<u8>,
     gid_map: Vec<u8>,
+    /// Whether root enters the sandbox and takes the identity inside once
+    /// a helper outside has written the maps.
+    as_root: bool,
     root: CString,
     binds: Vec<Bind>,
     proc_dir: CString,
@@ -281,9 +287,9 @@ impl Chroot {
             }
         }
 
-        // The builder enters its namespaces as the build user, if any,
-        // which then owns the chroot, so it can create mount points there
-        // and write its outputs to the chroot's store.
+        // The chroot belongs to the build user, if any, which the builder
+        // is inside its namespaces, so it can create mount points there and
+        // write its outputs to the chroot's store.
         let (uid, gid) = match user {
             Some(u) => {
                 u.give(&root)?;
@@ -304,6 +310,7 @@ impl Chroot {
             unshare_flags,
             uid_map: format!("{SANDBOX_UID} {uid} 1").into_bytes(),
             gid_map: format!("{SANDBOX_GID} {gid} 1").into_bytes(),
+            as_root: user.is_some(),
             root: cstr(&root)?,
             binds,
             proc_dir: cstr(&proc_dir)?,
@@ -319,6 +326,12 @@ impl Chroot {
             build_dir,
             plan: std::sync::Arc::new(plan),
         })
+    }
+
+    /// Whether the builder enters the sandbox as root and takes the build
+    /// user's identity inside, so its command keeps root until then.
+    pub fn enters_as_root(&self) -> bool {
+        self.plan.as_root
     }
 
     /// A command that enters the sandbox between `fork` and `exec`.
@@ -447,28 +460,156 @@ fn write_map(path: &[u8], data: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Writes the NUL-terminated path `/proc/<pid>/<file>` into `buf` without
+/// allocating and returns it.
+fn proc_path<'a>(buf: &'a mut [u8; 64], pid: libc::pid_t, file: &[u8]) -> &'a [u8] {
+    let mut digits = [0u8; 12];
+    let mut n = pid.unsigned_abs();
+    let mut i = digits.len();
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let mut len = 0;
+    for part in [b"/proc/".as_slice(), &digits[i..], b"/", file, b"\0"] {
+        buf[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    &buf[..len]
+}
+
+/// Writes the ID maps of the user namespace of `pid` from the parent
+/// namespace, once one byte arrives on `ready`. Runs in a helper forked as
+/// root before `pid` unshares, and exits with 0 or the `errno` of the
+/// failure.
+unsafe fn map_from_outside(plan: &Plan, pid: libc::pid_t, ready: libc::c_int) -> ! {
+    // SAFETY: called only in a forked child before exec, where these
+    // async-signal-safe libc calls act on the child alone.
+    unsafe {
+        let mut byte = 0u8;
+        let mut buf = [0u8; 64];
+        let ok = libc::read(ready, (&raw mut byte).cast(), 1) == 1
+            && write_proc(proc_path(&mut buf, pid, b"setgroups"), b"deny")
+            && write_proc(proc_path(&mut buf, pid, b"uid_map"), &plan.uid_map)
+            && write_proc(proc_path(&mut buf, pid, b"gid_map"), &plan.gid_map);
+        let errno = *libc::__errno_location();
+        libc::_exit(match (ok, errno) {
+            (true, _) => 0,
+            (false, 1..=255) => errno,
+            (false, _) => libc::EPERM,
+        })
+    }
+}
+
+/// Creates the namespaces as root and takes the sandbox's identity once a
+/// helper in the parent namespace has mapped it to the build user, as Nix
+/// does: only a process with `CAP_SETUID` there may map a uid other than
+/// its own.
+unsafe fn unshare_as_root(plan: &Plan) -> io::Result<()> {
+    // SAFETY: called only in the forked child before exec, where these
+    // async-signal-safe libc calls act on the child alone.
+    unsafe {
+        // Setgroups is denied inside, so root's groups go first.
+        check(
+            libc::setgroups(0, std::ptr::null()),
+            b"dropping supplementary groups",
+            None,
+        )?;
+        let mut fds = [0; 2];
+        check(
+            libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC),
+            b"creating a pipe",
+            None,
+        )?;
+        let me = libc::getpid();
+        let helper = libc::fork();
+        if helper == 0 {
+            libc::close(fds[1]);
+            map_from_outside(plan, me, fds[0]);
+        }
+        let fork_errno = *libc::__errno_location();
+        libc::close(fds[0]);
+        if helper == -1 {
+            libc::close(fds[1]);
+            *libc::__errno_location() = fork_errno;
+            return Err(fail(b"forking the ID map helper", None));
+        }
+        // When unsharing fails, closing the pipe without a byte makes the
+        // helper exit without writing.
+        let r = libc::unshare(plan.unshare_flags);
+        let unshare_errno = *libc::__errno_location();
+        if r == 0 {
+            libc::write(fds[1], b"x".as_ptr().cast(), 1);
+        }
+        libc::close(fds[1]);
+        let mut status = 0;
+        while libc::waitpid(helper, &mut status, 0) == -1 {
+            if *libc::__errno_location() != libc::EINTR {
+                return Err(fail(b"waiting for the ID map helper", None));
+            }
+        }
+        if r != 0 {
+            *libc::__errno_location() = unshare_errno;
+            return Err(fail(b"creating namespaces", None));
+        }
+        if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+            *libc::__errno_location() = if libc::WIFEXITED(status) {
+                libc::WEXITSTATUS(status)
+            } else {
+                libc::EINTR
+            };
+            return Err(fail(b"writing the ID maps", None));
+        }
+        check(
+            libc::setresgid(SANDBOX_GID, SANDBOX_GID, SANDBOX_GID),
+            b"setting the group ID",
+            None,
+        )?;
+        check(
+            libc::setresuid(SANDBOX_UID, SANDBOX_UID, SANDBOX_UID),
+            b"setting the user ID",
+            None,
+        )?;
+        // Changing the uid made the process non-dumpable, which leaves its
+        // /proc files to a user the namespace does not map.
+        check(
+            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
+            b"making the builder dumpable",
+            None,
+        )
+    }
+}
+
 /// Enters the namespaces and the chroot. Runs in the forked child; the
 /// builder is exec'd in a grandchild that is PID 1 of the new PID
 /// namespace, while the child waits for it and passes on its status.
 fn enter(plan: &Plan) -> io::Result<()> {
     // SAFETY: plain system calls on buffers owned by `plan`.
     unsafe {
-        // Dropping root for a build user makes the process non-dumpable,
-        // which leaves its /proc/self files to root, so the build user
-        // could not write the maps below.
-        check(
-            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
-            b"making the builder dumpable",
-            None,
-        )?;
-        check(
-            libc::unshare(plan.unshare_flags),
-            b"creating namespaces",
-            None,
-        )?;
-        write_map(b"/proc/self/setgroups\0", b"deny")?;
-        write_map(b"/proc/self/uid_map\0", &plan.uid_map)?;
-        write_map(b"/proc/self/gid_map\0", &plan.gid_map)?;
+        if plan.as_root {
+            unshare_as_root(plan)?;
+        } else {
+            // A process that dropped root is non-dumpable, which leaves
+            // its /proc/self files to root, so it could not write the maps
+            // below.
+            check(
+                libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
+                b"making the builder dumpable",
+                None,
+            )?;
+            check(
+                libc::unshare(plan.unshare_flags),
+                b"creating namespaces",
+                None,
+            )?;
+            write_map(b"/proc/self/setgroups\0", b"deny")?;
+            write_map(b"/proc/self/uid_map\0", &plan.uid_map)?;
+            write_map(b"/proc/self/gid_map\0", &plan.gid_map)?;
+        }
 
         let pid = libc::fork();
         check(pid, b"forking", None)?;
@@ -933,6 +1074,16 @@ fn assemble(p: &[Ins]) -> Vec<libc::sock_filter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_paths() {
+        let mut buf = [0u8; 64];
+        assert_eq!(proc_path(&mut buf, 1, b"uid_map"), b"/proc/1/uid_map\0");
+        assert_eq!(
+            proc_path(&mut buf, 4194304, b"setgroups"),
+            b"/proc/4194304/setgroups\0"
+        );
+    }
 
     /// Runs the filter on one system call, as the kernel would.
     fn run(f: &SyscallFilter, arch: u32, nr: u32, args: [u64; 6]) -> u32 {
