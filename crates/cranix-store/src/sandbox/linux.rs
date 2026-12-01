@@ -909,16 +909,18 @@ enum Ins {
 
 impl SyscallFilter {
     pub fn new() -> SyscallFilter {
-        let abis: Vec<&Abi> = if cfg!(target_arch = "x86_64") {
-            vec![&X86_64, &I386_OR_ARM[0]]
-        } else if cfg!(target_arch = "aarch64") {
-            vec![&AARCH64, &I386_OR_ARM[1]]
-        } else if cfg!(target_arch = "x86") {
-            vec![&I386_OR_ARM[0]]
-        } else if cfg!(target_arch = "arm") {
-            vec![&I386_OR_ARM[1]]
-        } else {
-            Vec::new()
+        SyscallFilter::for_arch(std::env::consts::ARCH)
+    }
+
+    /// The filter for the ABIs of `arch`, named as in
+    /// `std::env::consts::ARCH`.
+    fn for_arch(arch: &str) -> SyscallFilter {
+        let abis: Vec<&Abi> = match arch {
+            "x86_64" => vec![&X86_64, &I386_OR_ARM[0]],
+            "aarch64" => vec![&AARCH64, &I386_OR_ARM[1]],
+            "x86" => vec![&I386_OR_ARM[0]],
+            "arm" => vec![&I386_OR_ARM[1]],
+            _ => Vec::new(),
         };
         const ALLOW: usize = 0;
         const EPERM: usize = 1;
@@ -1116,44 +1118,100 @@ mod tests {
         }
     }
 
+    /// One ABI a filter covers: its audit architecture, its `fchmodat`
+    /// system call, its `setxattr` and a system call that passes.
+    struct Case {
+        arch: u32,
+        fchmodat: u32,
+        setxattr: u32,
+        other: u32,
+    }
+
+    const X86_64_CASE: Case = Case {
+        arch: AUDIT_ARCH_X86_64,
+        fchmodat: 268,
+        setxattr: 188,
+        other: 0,
+    };
+    const I386_CASE: Case = Case {
+        arch: AUDIT_ARCH_I386,
+        fchmodat: 306,
+        setxattr: 226,
+        other: 3,
+    };
+    const AARCH64_CASE: Case = Case {
+        arch: AUDIT_ARCH_AARCH64,
+        fchmodat: 53,
+        setxattr: 5,
+        other: 63,
+    };
+    const ARM_CASE: Case = Case {
+        arch: AUDIT_ARCH_ARM,
+        fchmodat: 333,
+        setxattr: 226,
+        other: 3,
+    };
+
+    /// Every architecture the filter supports, with the ABIs it covers.
+    const ARCHES: &[(&str, &[Case])] = &[
+        ("x86_64", &[X86_64_CASE, I386_CASE]),
+        ("x86", &[I386_CASE]),
+        ("aarch64", &[AARCH64_CASE, ARM_CASE]),
+        ("arm", &[ARM_CASE]),
+    ];
+
+    /// `fchmodat(AT_FDCWD, path, mode)`: the mode is the third argument.
+    fn fchmodat(mode: u64) -> [u64; 6] {
+        [0, 0, mode, 0, 0, 0]
+    }
+
     #[test]
     fn filter_refuses_setuid_and_xattrs() {
-        let f = SyscallFilter::new();
-        let (arch, fchmodat, setxattr, other) = if cfg!(target_arch = "x86_64") {
-            (AUDIT_ARCH_X86_64, 268, 188, 0)
-        } else if cfg!(target_arch = "aarch64") {
-            (AUDIT_ARCH_AARCH64, 53, 5, 63)
-        } else {
+        let eperm = SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let enotsup = SECCOMP_RET_ERRNO | libc::ENOTSUP as u32;
+        for (name, cases) in ARCHES {
+            let f = SyscallFilter::for_arch(name);
+            for c in *cases {
+                let what = format!("{name}, audit arch {:#x}", c.arch);
+                for mode in [0o4755, 0o2755, 0o6755] {
+                    assert_eq!(run(&f, c.arch, c.fchmodat, fchmodat(mode)), eperm, "{what}");
+                }
+                let got = run(&f, c.arch, c.fchmodat, fchmodat(0o755));
+                assert_eq!(got, SECCOMP_RET_ALLOW, "{what}");
+                assert_eq!(run(&f, c.arch, c.setxattr, [0; 6]), enotsup, "{what}");
+                assert_eq!(
+                    run(&f, c.arch, c.other, [0; 6]),
+                    SECCOMP_RET_ALLOW,
+                    "{what}"
+                );
+            }
+            let got = run(&f, 0x1234, 15, [0, 0o6755, 0, 0, 0, 0]);
+            assert_eq!(got, SECCOMP_RET_ALLOW, "{name}");
+        }
+    }
+
+    #[test]
+    fn filter_refuses_x32() {
+        let f = SyscallFilter::for_arch("x86_64");
+        assert_eq!(
+            run(&f, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | 90, [0; 6]),
+            SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+        );
+    }
+
+    #[test]
+    fn filter_of_the_host_covers_its_arch() {
+        let Some((_, cases)) = ARCHES
+            .iter()
+            .find(|(name, _)| *name == std::env::consts::ARCH)
+        else {
             return;
         };
-        let eperm = SECCOMP_RET_ERRNO | libc::EPERM as u32;
-        assert_eq!(run(&f, arch, fchmodat, [0, 0, 0o4755, 0, 0, 0]), eperm);
-        assert_eq!(run(&f, arch, fchmodat, [0, 0, 0o2755, 0, 0, 0]), eperm);
+        let f = SyscallFilter::new();
+        let c = &cases[0];
         assert_eq!(
-            run(&f, arch, fchmodat, [0, 0, 0o755, 0, 0, 0]),
-            SECCOMP_RET_ALLOW
+            run(&f, c.arch, c.fchmodat, fchmodat(0o4755)),
+            SECCOMP_RET_ERRNO | libc::EPERM as u32
         );
-        assert_eq!(
-            run(&f, arch, setxattr, [0; 6]),
-            SECCOMP_RET_ERRNO | libc::ENOTSUP as u32
-        );
-        assert_eq!(run(&f, arch, other, [0; 6]), SECCOMP_RET_ALLOW);
-        // The 32-bit ABI is filtered too: i386 or ARM `chmod`.
-        let compat = if arch == AUDIT_ARCH_X86_64 {
-            AUDIT_ARCH_I386
-        } else {
-            AUDIT_ARCH_ARM
-        };
-        assert_eq!(run(&f, compat, 15, [0, 0o6755, 0, 0, 0, 0]), eperm);
-        assert_eq!(
-            run(&f, 0x1234, 15, [0, 0o6755, 0, 0, 0, 0]),
-            SECCOMP_RET_ALLOW
-        );
-        if arch == AUDIT_ARCH_X86_64 {
-            assert_eq!(
-                run(&f, arch, X32_SYSCALL_BIT | 90, [0; 6]),
-                SECCOMP_RET_ERRNO | libc::ENOSYS as u32
-            );
-        }
     }
 }
