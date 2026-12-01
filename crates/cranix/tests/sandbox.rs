@@ -6,6 +6,7 @@
 
 use std::io::Write;
 use std::net::TcpListener;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -323,13 +324,28 @@ impl DaemonProcess {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        let mut daemon = DaemonProcess { child, socket };
+        daemon.wait_until_listening();
+        daemon
+    }
+
+    /// Waits until the daemon accepts connections. The socket file appears
+    /// at bind(), before the daemon listens, so its existence alone is not
+    /// enough.
+    fn wait_until_listening(&mut self) {
         for _ in 0..500 {
-            if socket.exists() {
-                break;
+            if UnixStream::connect(&self.socket).is_ok() {
+                return;
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!("the daemon exited with {status} before it listened");
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        DaemonProcess { child, socket }
+        panic!(
+            "the daemon does not accept connections on {}",
+            self.socket.display()
+        );
     }
 
     /// Builds through the daemon, with a client of its own configuration.
