@@ -164,6 +164,43 @@ the switch to cranix is also a way back.
   (`tests/soak.sh`) for three minutes against the system daemon. They need
   a builder with the `kvm` and `nixos-test` features.
 
+On x86_64 Linux, `soak-runner` checks that `nixosModules.soak-runner`
+evaluates with the labels and features below.
+
+### The fleet soak runner
+
+The fleet soak (`.github/workflows/soak-fleet.yml`) runs for days on a
+self-hosted runner labelled `self-hosted`, `linux`, `x64` and `kvm`.
+`nixosModules.soak-runner` makes an x86_64 NixOS machine with KVM such a
+runner: it registers a repository runner with the `kvm` label, gives its
+user `/dev/kvm` and trusts it in the daemon, and adds the `kvm` and
+`nixos-test` system features.
+
+1. On GitHub, create a registration token under Settings, Actions,
+   Runners, New self-hosted runner (it lasts an hour), or a fine-grained
+   personal access token with the Administration (write) permission on the
+   repository, which keeps working when the runner registers again.
+2. Put it in a file on the machine readable only by root, for instance
+   `/run/secrets/cranix-runner-token`.
+3. Add the module to the machine's flake and switch:
+
+   ```nix
+   {
+     imports = [
+       cranix.nixosModules.default
+       cranix.nixosModules.soak-runner
+     ];
+     services.cranix.enable = true;
+     cranix.soakRunner = {
+       enable = true;
+       tokenFile = "/run/secrets/cranix-runner-token";
+     };
+   }
+   ```
+
+4. Check that the runner shows as idle under Settings, Actions, Runners,
+   then dispatch the soak with `gh workflow run soak-fleet`.
+
 ## Garbage collection
 
 On the store at `/nix/store`, cranix's collector honours its own roots in
