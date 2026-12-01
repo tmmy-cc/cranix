@@ -302,14 +302,31 @@ impl Eval {
                     });
                     Box::new(err)
                 })?;
-                self.report_deprecated(file, &parser.deprecated)?;
+                let found: Vec<_> = parser
+                    .deprecated
+                    .iter()
+                    .map(|&(d, offset)| {
+                        (
+                            d,
+                            Pos {
+                                file,
+                                offset: offset as u32,
+                            },
+                        )
+                    })
+                    .collect();
+                self.report_deprecated(&found)?;
                 if let Some((c, k)) = cache.zip(key.as_deref()) {
                     c.store(k, &ast);
                 }
                 ast
             }
         };
-        let mut compiler = Compiler::new(&self.globals);
+        let mut compiler = Compiler::new(&self.globals).lint_rec_shadowing(
+            self.opts
+                .deprecations
+                .contains_key(&Deprecation::RecShadowing),
+        );
         if !scope.is_empty() {
             compiler = compiler.with_scope(scope.iter().cloned());
         }
@@ -323,17 +340,14 @@ impl Eval {
             err.hint = e.hint;
             Box::new(err)
         })?;
+        self.report_deprecated(&compiler.deprecated.take())?;
         Ok(if self.vm { crate::vm::lower(e) } else { e })
     }
 
-    /// Warns about, or fails on, the deprecated constructs `found` in
-    /// `file`, as `deprecation-warnings` and `deprecation-errors` say.
-    fn report_deprecated(&self, file: u32, found: &[(Deprecation, usize)]) -> R<()> {
-        for &(d, offset) in found {
-            let pos = Pos {
-                file,
-                offset: offset as u32,
-            };
+    /// Warns about, or fails on, the deprecated constructs `found`, as
+    /// `deprecation-warnings` and `deprecation-errors` say.
+    fn report_deprecated(&self, found: &[(Deprecation, Pos)]) -> R<()> {
+        for &(d, pos) in found {
             match self.opts.deprecations.get(&d) {
                 None => {}
                 Some(Lint::Warn) => eprintln!(

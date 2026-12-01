@@ -5,9 +5,11 @@
 //! Compiled expressions are leaked: they live as long as the evaluator,
 //! which lets thunks refer to them with a plain `&'static` pointer.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
+use crate::parser::Deprecation;
 use crate::value::{Sym, Value};
 
 pub enum Key {
@@ -117,10 +119,16 @@ fn leak<T>(t: T) -> &'static T {
 struct Scope {
     names: HashMap<Sym, u32>,
     with: bool,
+    /// The bindings of a `rec` set.
+    rec: bool,
 }
 
 pub struct Compiler {
     scopes: Vec<Scope>,
+    /// Whether to look for the `rec-shadowing` deprecation.
+    lint_rec: bool,
+    /// The deprecated constructs found, with their positions.
+    pub deprecated: RefCell<Vec<(Deprecation, Pos)>>,
 }
 
 pub struct CompileError {
@@ -333,7 +341,37 @@ impl Compiler {
             .map(|(i, s)| (s.clone(), i as u32))
             .collect();
         Compiler {
-            scopes: vec![Scope { names, with: false }],
+            scopes: vec![Scope {
+                names,
+                with: false,
+                rec: false,
+            }],
+            lint_rec: false,
+            deprecated: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Reports the `rec-shadowing` deprecation in [`Compiler::deprecated`].
+    pub fn lint_rec_shadowing(mut self, on: bool) -> Compiler {
+        self.lint_rec = on;
+        self
+    }
+
+    /// Notes a new binding of `name` at `pos` that hides a binding of an
+    /// enclosing `rec` set.
+    fn check_shadow(&self, name: &Sym, pos: Pos) {
+        if !self.lint_rec {
+            return;
+        }
+        let outer = self
+            .scopes
+            .iter()
+            .rev()
+            .find(|s| !s.with && s.names.contains_key(name));
+        if outer.is_some_and(|s| s.rec) {
+            self.deprecated
+                .borrow_mut()
+                .push((Deprecation::RecShadowing, pos));
         }
     }
 
@@ -356,6 +394,11 @@ impl Compiler {
                 continue;
             }
             if let Some(&idx) = s.names.get(name) {
+                if self.lint_rec && has_with && s.rec {
+                    self.deprecated
+                        .borrow_mut()
+                        .push((Deprecation::RecShadowing, pos));
+                }
                 return Ok(Expr::Local {
                     up: depth as u32,
                     idx,
@@ -386,7 +429,11 @@ impl Compiler {
             .enumerate()
             .map(|(i, s)| (s, i as u32))
             .collect();
-        self.scopes.push(Scope { names, with: false });
+        self.scopes.push(Scope {
+            names,
+            with: false,
+            rec: false,
+        });
     }
 
     fn pop(&mut self) {
@@ -492,8 +539,12 @@ impl Compiler {
                 let mut names: Vec<Sym> = Vec::new();
                 if let Some(f) = &formals {
                     names.extend(f.entries.iter().map(|(s, _)| s.clone()));
+                    for ((s, _), p) in f.entries.iter().zip(&f.positions) {
+                        self.check_shadow(s, *p);
+                    }
                 }
                 if let Some(a) = &arg {
+                    self.check_shadow(a, pos);
                     names.push(a.clone());
                 }
                 let n_slots = names.len();
@@ -551,7 +602,7 @@ impl Compiler {
                         "dynamic attributes not allowed in let",
                     ));
                 }
-                let (slots, _statics) = self.rec_scope(tree)?;
+                let (slots, _statics) = self.rec_scope(tree, false)?;
                 let body = self.expr(*body, None);
                 self.pop();
                 leak(Expr::Let { slots, body: body? })
@@ -572,6 +623,7 @@ impl Compiler {
                 self.scopes.push(Scope {
                     names: HashMap::new(),
                     with: true,
+                    rec: false,
                 });
                 let body = self.expr(*body, None);
                 self.pop();
@@ -671,10 +723,16 @@ impl Compiler {
 
     /// Pushes a recursive scope holding the tree's bindings followed by its
     /// inherit sources and compiles them. The caller pops the scope.
-    fn rec_scope(&mut self, tree: Tree) -> R<(Box<[&'static Expr]>, Vec<Sym>)> {
+    fn rec_scope(&mut self, tree: Tree, rec: bool) -> R<(Box<[&'static Expr]>, Vec<Sym>)> {
+        for (k, v) in &tree.statics {
+            self.check_shadow(k, v.pos());
+        }
         let names: Vec<Sym> = tree.statics.keys().cloned().collect();
         let n = names.len() as u32;
         self.push(names.clone());
+        if let Some(s) = self.scopes.last_mut() {
+            s.rec = rec;
+        }
         let mut slots = Vec::new();
         for (k, v) in tree.statics {
             slots.push(self.node(&k, v, Some(n))?);
@@ -693,13 +751,16 @@ impl Compiler {
             ..
         } = tree;
         let positions = pos_table(statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
-        let (slots, names) = self.rec_scope(Tree {
-            statics,
-            dynamics: Vec::new(),
-            sources,
-            rec: true,
-            from_path: false,
-        })?;
+        let (slots, names) = self.rec_scope(
+            Tree {
+                statics,
+                dynamics: Vec::new(),
+                sources,
+                rec: true,
+                from_path: false,
+            },
+            true,
+        )?;
         let result = (|| {
             let statics = names
                 .into_iter()

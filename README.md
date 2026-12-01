@@ -898,8 +898,8 @@ its history in `$XDG_STATE_HOME/cranix/repl-history` (default
 `~/.local/state`), and shows Nix 2.24's documentation of builtins with
 `:doc map`. Piped input is read as before. It has no debugger.
 
-Deprecated constructs that Lix warns about are accepted silently, as in
-Nix. The settings `deprecation-warnings` and `deprecation-errors` (in
+Deprecated constructs that Lix warns about, and the `rec { }` shadowing
+that cranix lints, are accepted silently, as in Nix. The settings `deprecation-warnings` and `deprecation-errors` (in
 `nix.conf` or with `--option`) take their names, or `all`, and warn about
 or reject them with the source position:
 
@@ -909,6 +909,7 @@ or reject them with the source position:
 | `cur-pos`           | `__curPos`                      |
 | `rec-set-overrides` | an attribute named `__overrides`|
 | `ancient-let`       | `let { …; body = …; }`          |
+| `rec-shadowing`     | a `rec` set binding hidden by an inner `let`, argument or `rec` set, or used past a `with` inside the set |
 
 ```bash
 cranix --option deprecation-warnings all eval -f default.nix

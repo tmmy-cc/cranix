@@ -13,6 +13,9 @@ names the Nix release it is compatible with.
   privileges through setuid binaries, as in Nix.
 - `nix repl` prints nested sets and lists over several indented lines and
   elides deep or long values; `:p` prints everything.
+- The `rec-shadowing` deprecation warns about or rejects a binding of a
+  `rec { }` set that an inner `let`, function argument or `rec` set hides,
+  or that a name inside a `with` within the set resolves to (#96).
 
 ### Fixed
 

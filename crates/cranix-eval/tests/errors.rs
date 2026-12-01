@@ -328,8 +328,7 @@ fn colour_marks_the_error_and_caret() {
 #[test]
 fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
     use cranix_eval::eval::{Deprecation, Lint};
-    let src =
-        "[ http://example.org (let { body = 1; }) __curPos.line { __overrides = 1; }.__overrides ]";
+    let src = "[ http://example.org (let { body = 1; }) __curPos.line { __overrides = 1; }.__overrides (rec { a = 1; b = let a = 2; in a; }).b ]";
     let ev = eval();
     assert!(ev.eval_string(src, "/").is_ok());
     for d in Deprecation::ALL {
@@ -347,5 +346,60 @@ fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
         let e = ev.eval_string(src, "/").err().expect("should be rejected");
         assert_eq!(e.msg, d.message(), "{}", d.name());
         assert_eq!(Deprecation::from_name(d.name()), Some(d));
+    }
+}
+
+/// An evaluator that treats the `rec-shadowing` deprecation as `lint`.
+fn rec_shadowing(lint: cranix_eval::eval::Lint) -> Rc<Eval> {
+    use cranix_eval::eval::Deprecation;
+    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
+    let opts = Options {
+        search_path: Vec::new(),
+        system: "x86_64-linux".into(),
+        pure: true,
+        trace_verbose: false,
+        experimental_features: Default::default(),
+        resolve_search: None,
+        deprecations: [(Deprecation::RecShadowing, lint)].into(),
+    };
+    Eval::new(Store::open_at(&root).unwrap(), opts)
+}
+
+#[test]
+fn rec_shadowing_is_reported_for_each_kind_of_inner_binding() {
+    use cranix_eval::eval::Lint;
+    let flagged = [
+        ("rec { x = 1; y = let x = 2; in x; }", 21),
+        ("rec { x = 1; f = x: x; }", 17),
+        ("rec { x = 1; f = { x ? 0 }: x; }", 19),
+        ("rec { x = 1; y = rec { x = 2; }; }", 23),
+        ("rec { x = 1; y = with { x = 2; }; x; }", 34),
+        ("let { x = 1; body = with { x = 2; }; x; }", 37),
+    ];
+    for (src, offset) in flagged {
+        assert!(eval().eval_string(src, "/").is_ok(), "{src}");
+        assert!(
+            rec_shadowing(Lint::Warn).eval_string(src, "/").is_ok(),
+            "{src}"
+        );
+        let e = rec_shadowing(Lint::Error)
+            .eval_string(src, "/")
+            .err()
+            .unwrap_or_else(|| panic!("{src} should be rejected"));
+        assert_eq!(e.pos.map(|p| p.offset), Some(offset), "{src}");
+    }
+    let clean = [
+        "rec { x = 1; y = x; }",
+        "let x = 1; in rec { x = 2; y = x; }",
+        "let x = 1; in rec { y = let x = 3; in x; }",
+        "let x = 1; in { y = with { x = 2; }; x; }",
+        "rec { x = 1; y = with { z = 2; }; z; }",
+        "rec { x = 1; y = let z = 2; in x + z; }",
+    ];
+    for src in clean {
+        assert!(
+            rec_shadowing(Lint::Error).eval_string(src, "/").is_ok(),
+            "{src}"
+        );
     }
 }

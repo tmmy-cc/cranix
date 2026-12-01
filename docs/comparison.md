@@ -223,7 +223,10 @@ Nix's single-process, single-machine shape:
   changes an evaluation result or a store path:
   * `deprecation-warnings` and `deprecation-errors` warn about or reject
     URL literals, `__curPos`, `__overrides` and `let { … }` (Lix's names
-    `url-literals`, `cur-pos`, `rec-set-overrides`, `ancient-let`). Both
+    `url-literals`, `cur-pos`, `rec-set-overrides`, `ancient-let`), and
+    `rec-shadowing`, which neither Nix nor Lix has, about a binding of a
+    `rec { }` set that an inner `let`, function argument or `rec` set
+    hides, or that a name inside a `with` within the set resolves to. Both
     are empty by default, so cranix accepts these silently, as Nix does;
     Lix rejects some of them by default. With either set, parsed files
     skip the syntax tree cache so every warning is seen.
