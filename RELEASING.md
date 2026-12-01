@@ -42,6 +42,9 @@ are the version's section of [CHANGELOG.md](CHANGELOG.md).
    - if the Nix release cranix is compatible with changed, update
      `NIX_VERSION` in `crates/cranix-daemon/src/proto.rs` and the support
      policy in `README.md`;
+   - regenerate the site's manual pages and release notes:
+     `nix develop -c cargo build --release --bin cranix`, then
+     `nix develop -c python3 scripts/site-build.py target/release/cranix`;
    - check: `scripts/check-version.sh vX.Y.Z` prints the version.
 3. Commit as `chore(release): X.Y.Z`, open a pull request and merge it
    when CI is green.
