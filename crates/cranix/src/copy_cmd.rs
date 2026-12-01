@@ -2,13 +2,16 @@
 //! the filters of `cranix_store::select`, and substitutes closures from a
 //! cache.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
 use cranix_core::StorePath;
 use cranix_core::nar;
+use cranix_daemon::client::StoreUri;
+use cranix_daemon::remote_store;
+use cranix_store::PathInfo;
 use cranix_store::Store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::select::{Filter, Reason, Selection, Selector};
@@ -55,6 +58,19 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         .iter()
         .map(|p| parse_store_path(&store.dir, p))
         .collect::<Result<_, _>>()?;
+    // A store reached over ssh:// or ssh-ng://, as nix-copy-closure uses.
+    let ssh = |u: &Option<String>| {
+        u.as_deref()
+            .filter(|u| u.starts_with("ssh://") || u.starts_with("ssh-ng://"))
+            .and_then(StoreUri::parse)
+    };
+    if filter.is_empty() && !dry_run && to_nars.is_none() {
+        match (ssh(&to), ssh(&from)) {
+            (Some(uri), None) if from.is_none() => return copy_to_ssh(&store, &roots, &uri),
+            (None, Some(uri)) if to.is_none() => return copy_from_ssh(&store, &roots, &uri),
+            _ => {}
+        }
+    }
     match (to, to_nars, from) {
         (Some(_), Some(_), _) => Err(format!(
             "copy: --to and --to-nars exclude each other\n{USAGE}"
@@ -94,6 +110,74 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         )),
         _ => Err(USAGE.into()),
     }
+}
+
+/// Copies the closure of `roots` to the store at `uri`, references
+/// first, leaving out what it has.
+fn copy_to_ssh(store: &Store, roots: &[StorePath], uri: &StoreUri) -> Result<(), String> {
+    let mut remote = remote_store::open(uri)?;
+    remote.set_store_dir(store.dir.clone());
+    let closure = store.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
+    let present = remote.query_valid_paths(&closure)?;
+    let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
+    let mut infos = Vec::new();
+    for p in store.topo_sort(&missing)? {
+        infos.push(
+            store
+                .query_info(&p)?
+                .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?,
+        );
+    }
+    for i in &infos {
+        eprintln!("copying path '{}' to '{uri}'...", store.dir.print(&i.path));
+    }
+    let nar_of = |info: &PathInfo, w: &mut dyn Write| nar::dump(&store.real_path(&info.path), w);
+    remote.add_paths(&infos, &nar_of)
+}
+
+/// Copies the closure of `roots` from the store at `uri` into `store`,
+/// references first, leaving out what it has.
+fn copy_from_ssh(store: &Store, roots: &[StorePath], uri: &StoreUri) -> Result<(), String> {
+    let mut remote = remote_store::open(uri)?;
+    remote.set_store_dir(store.dir.clone());
+    let mut infos: BTreeMap<StorePath, PathInfo> = BTreeMap::new();
+    let mut todo: Vec<StorePath> = roots.to_vec();
+    while let Some(p) = todo.pop() {
+        if infos.contains_key(&p) || store.is_valid(&p) {
+            continue;
+        }
+        let info = remote
+            .query_path_info(&p)?
+            .ok_or_else(|| format!("path '{}' is not valid on '{uri}'", store.dir.print(&p)))?;
+        todo.extend(info.references.iter().filter(|r| **r != p).cloned());
+        infos.insert(p, info);
+    }
+    // References before the paths that refer to them.
+    let mut done = BTreeSet::new();
+    while done.len() < infos.len() {
+        let before = done.len();
+        for (p, info) in &infos {
+            if done.contains(p)
+                || info
+                    .references
+                    .iter()
+                    .any(|r| r != p && infos.contains_key(r) && !done.contains(r))
+            {
+                continue;
+            }
+            eprintln!("copying path '{}' from '{uri}'...", store.dir.print(p));
+            let mut nar = Vec::new();
+            remote.nar_from_path(p, &mut nar)?;
+            store.import_nar(info, &nar[..])?;
+            done.insert(p.clone());
+        }
+        if done.len() == before {
+            return Err(format!(
+                "the paths from '{uri}' refer to each other in a cycle"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Prints what a selection left out, and with `dry_run` what it takes,
