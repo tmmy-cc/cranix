@@ -818,6 +818,13 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     } else {
                         format!("{r}-{}", i + 1)
                     };
+                    // Like Nix, creates the missing directories of the
+                    // root: home-manager roots its generations in a
+                    // gcroots directory it does not create itself.
+                    if let Some(dir) = std::path::Path::new(&link).parent() {
+                        std::fs::create_dir_all(dir)
+                            .map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+                    }
                     let _ = std::fs::remove_file(&link);
                     std::os::unix::fs::symlink(p, &link)
                         .map_err(|e| format!("creating '{link}': {e}"))?;
