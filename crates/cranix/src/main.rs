@@ -1301,6 +1301,26 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
         return cmd_store_info(cli);
     }
+    if args.first().map(String::as_str) == Some("add-root") {
+        // Registers existing links as GC roots of the store, as Nix's
+        // `--add-root` does for the links it creates.
+        let links = args[1..].iter().map(Path::new);
+        match &cli.remote {
+            Some(u) => {
+                let mut sess = remote::Session::open(u)?;
+                for l in links {
+                    sess.add_indirect_root(l)?;
+                }
+            }
+            None => {
+                let store = open_local_store(cli)?;
+                for l in links {
+                    store.add_indirect_root(l)?;
+                }
+            }
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("ensure")
         && let Some(u) = &cli.remote
     {

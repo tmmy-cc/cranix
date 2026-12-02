@@ -47,6 +47,9 @@ names the Nix release it is compatible with.
 - `exportReferencesGraph` hands builds the closure of its paths: as path
   infos in `.attrs.json` under `__structuredAttrs`, which `closureInfo`
   and NixOS VM tests need, and as registration files otherwise (#155).
+- The generations of `nix-env --set` and the links of `nix-store --realise
+  --add-root` are GC roots of the store, so the daemon's collector keeps a
+  profile outside its profiles directory, such as home-manager's.
 - `nix-store --realise` of a path that is no derivation makes it valid on
   the daemon instead of the local evaluation store.
 - `nix-env --set` accepts `--verbose` and `--quiet`, which home-manager's

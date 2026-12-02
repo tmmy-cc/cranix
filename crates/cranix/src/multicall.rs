@@ -40,7 +40,11 @@ pub enum Plan {
 #[derive(Debug, PartialEq)]
 pub enum Native {
     /// `nix-env -p PROFILE --set PATH`: a new generation pointing at PATH.
-    SetProfile { profile: PathBuf, target: String },
+    SetProfile {
+        store: Vec<String>,
+        profile: PathBuf,
+        target: String,
+    },
     /// `nix-collect-garbage -d | --delete-older-than D`, then the GC.
     CollectGarbage {
         store: Vec<String>,
@@ -367,6 +371,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             }
             match (profile, target) {
                 (Some(p), Some(t)) if t.starts_with('/') => Ok(Plan::Native(Native::SetProfile {
+                    store: store.clone(),
                     profile: PathBuf::from(p),
                     target: t,
                 })),
@@ -708,35 +713,64 @@ fn gc_profiles() -> Vec<PathBuf> {
     out
 }
 
+/// Creates the next generation link of `profile`, pointing at `target`,
+/// and the profile's directory if it is missing, as Nix does.
+fn new_generation(profile: &Path, target: &str) -> Result<PathBuf, String> {
+    let base = profile
+        .file_name()
+        .ok_or("invalid profile")?
+        .to_string_lossy()
+        .into_owned();
+    // Nix creates the profile's directory, e.g. a fresh
+    // /nix/var/nix/profiles on a machine that never had one.
+    if let Some(dir) = profile.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    }
+    let next = profiles::generations(profile)?
+        .iter()
+        .map(|g| g.number)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let link = profile.with_file_name(format!("{base}-{next}-link"));
+    std::os::unix::fs::symlink(target, &link)
+        .map_err(|e| format!("creating '{}': {e}", link.display()))?;
+    Ok(link)
+}
+
+/// Points `profile` at its generation `link` atomically.
+fn switch_profile(profile: &Path, link: &Path) -> Result<(), String> {
+    let base = profile
+        .file_name()
+        .ok_or("invalid profile")?
+        .to_string_lossy();
+    let name = link.file_name().ok_or("invalid generation link")?;
+    let tmp = profile.with_file_name(format!(".{base}.tmp-{}", std::process::id()));
+    std::os::unix::fs::symlink(name, &tmp).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, profile).map_err(|e| format!("switching '{}': {e}", profile.display()))
+}
+
 /// Carries out a [`Native`] plan.
 pub fn run_native(n: Native) -> Result<(), String> {
     match n {
-        Native::SetProfile { profile, target } => {
-            let base = profile
-                .file_name()
-                .ok_or("invalid profile")?
-                .to_string_lossy()
-                .into_owned();
-            // Nix creates the profile's directory, e.g. a fresh
-            // /nix/var/nix/profiles on a machine that never had one.
-            if let Some(dir) = profile.parent() {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("creating '{}': {e}", dir.display()))?;
-            }
-            let next = profiles::generations(&profile)?
-                .iter()
-                .map(|g| g.number)
-                .max()
-                .unwrap_or(0)
-                + 1;
-            let link = profile.with_file_name(format!("{base}-{next}-link"));
-            std::os::unix::fs::symlink(&target, &link)
-                .map_err(|e| format!("creating '{}': {e}", link.display()))?;
-            let tmp = profile.with_file_name(format!(".{base}.tmp-{}", std::process::id()));
-            std::os::unix::fs::symlink(format!("{base}-{next}-link"), &tmp)
-                .map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &profile)
-                .map_err(|e| format!("switching '{}': {e}", profile.display()))
+        Native::SetProfile {
+            store,
+            profile,
+            target,
+        } => {
+            let link = new_generation(&profile, &target)?;
+            // Like Nix, roots the generation in the store's GC roots: a
+            // profile outside the store's profiles directory (home-manager's)
+            // is found through them only.
+            capture(
+                &[
+                    store,
+                    s(&["store", "add-root"]),
+                    vec![link.to_string_lossy().into_owned()],
+                ]
+                .concat(),
+            )?;
+            switch_profile(&profile, &link)
         }
         Native::CollectGarbage {
             store,
@@ -813,6 +847,7 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     out.push(p.clone());
                 }
             }
+            let mut links = Vec::new();
             for (i, p) in out.iter().enumerate() {
                 if let Some(r) = &root {
                     let link = if i == 0 {
@@ -830,8 +865,12 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     let _ = std::fs::remove_file(&link);
                     std::os::unix::fs::symlink(p, &link)
                         .map_err(|e| format!("creating '{link}': {e}"))?;
+                    links.push(link);
                 }
                 println!("{p}");
+            }
+            if !links.is_empty() {
+                capture(&[store, s(&["store", "add-root"]), links].concat())?;
             }
             Ok(())
         }
@@ -937,11 +976,8 @@ mod tests {
     fn set_profile_creates_the_profile_directory() {
         let dir = std::env::temp_dir().join(format!("cranix-set-profile-{}", std::process::id()));
         let profile = dir.join("profiles/system");
-        run_native(Native::SetProfile {
-            profile: profile.clone(),
-            target: "/nix/store/x".into(),
-        })
-        .unwrap();
+        let link = new_generation(&profile, "/nix/store/x").unwrap();
+        switch_profile(&profile, &link).unwrap();
         assert_eq!(
             std::fs::read_link(&profile).unwrap(),
             PathBuf::from("system-1-link")
@@ -1190,6 +1226,7 @@ mod tests {
                 ]
             ),
             Ok(Plan::Native(Native::SetProfile {
+                store: vec![],
                 profile: "/nix/var/nix/profiles/system".into(),
                 target: "/nix/store/x".into()
             }))
@@ -1201,6 +1238,7 @@ mod tests {
                 &["--profile", "/p/hm", "--set", "/nix/store/x", "--verbose"]
             ),
             Ok(Plan::Native(Native::SetProfile {
+                store: vec![],
                 profile: "/p/hm".into(),
                 target: "/nix/store/x".into()
             }))
