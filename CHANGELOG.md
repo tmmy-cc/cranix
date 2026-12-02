@@ -22,6 +22,9 @@ names the Nix release it is compatible with.
   warning, and `extra-substituters` is refused as a restricted setting.
 - The seccomp filter (`filter-syscalls`) covers riscv64 and powerpc64le
   builds, with their 32-bit ABIs.
+- The seccomp filter covers big-endian powerpc64, s390x, mips64 (n64, n32
+  and o32, in both byte orders) and loongarch64 builds, and 32-bit PowerPC
+  and MIPS hosts.
 
 ### Changed
 
