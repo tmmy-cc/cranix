@@ -59,6 +59,9 @@ names the Nix release it is compatible with.
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
 - `nix-env -p PROFILE --set PATH` creates the profile's directory, as in
   Nix.
+- Builds of the macOS daemon started by launchd run in `/tmp` when
+  `$TMPDIR` is unset, as in Nix, so the build users can enter their build
+  directories.
 - A failed build's directory kept with `keep-failed` belongs to the
   daemon's user instead of the released build user.
 - Sandboxed builds as a build user work on hosts that restrict unprivileged
