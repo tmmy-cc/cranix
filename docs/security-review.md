@@ -45,8 +45,14 @@ that group, as Nix does:
   stores, the tests), builds run as the calling user.
 * An unsandboxed build fails while `/homeless-shelter`, the builder's
   `HOME`, exists, as in Nix.
-* `auto-allocate-uids = true` fails the build with an error saying that
-  cranix does not support it. Use `build-users-group` instead.
+* With `auto-allocate-uids = true` and the `auto-allocate-uids`
+  experimental feature, a build takes a free slot of uids from `start-id`
+  and `id-count` instead, locked with `flock` on
+  `<state>/userpool2/slot-<n>`, as in Nix: 65536 uids per slot on Linux,
+  one on macOS. The build runs as the slot's first uid, with the same gid
+  in the Linux sandbox and the gid of `build-users-group` without it. A
+  first uid that belongs to an existing account is an error. The processes,
+  the build directory and the outputs are handled as for a build user.
 
 ## Linux sandbox
 
@@ -63,7 +69,7 @@ that group, as Nix does:
 | Host name | `localhost`, domain `(none)` | the same |
 | Builder death | `PR_SET_PDEATHSIG`; the PID namespace dies with its init | the same |
 | cgroups (`use-cgroups` with the `cgroups` feature) | cgroup v2 per build below the daemon's, `nix-build-uid-<uid>` with build users; killed through `cgroup.kill` and removed when the build ends; `cpu.stat` user and system time in the `BuildResult` (protocol 1.37) | the same; without build users the cgroup is `nix-build-pid-<pid>-<n>`, one per concurrent build; killing falls back to signalling `cgroup.procs` until it is empty; without cgroup v2 or write access, builds run as before after one warning |
-| `uid-range` | a range of 65536 uids from `auto-allocate-uids`, and the builder manages its own cgroup | refused: a derivation requiring `uid-range` fails with an error, since `auto-allocate-uids` is not supported |
+| `uid-range` | a range of 65536 uids from `auto-allocate-uids`, root inside mapped to them, setgroups allowed, and the builder manages its own cgroup; needs the sandbox, `auto-allocate-uids` and `use-cgroups` | the same: the cgroup and its `cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control` belong to the first uid, the builder has a cgroup namespace with it mounted at `/sys/fs/cgroup`, and the cgroups it creates are removed with it; outputs may contain files of any uid of the range |
 
 The seccomp filter also applies to unsandboxed Linux builds, as in Nix.
 
@@ -123,4 +129,3 @@ settings in the same order.
       a non-NixOS Linux system set up by the installer.
 - [ ] Check build users on a macOS multi-user install (`_nixbld*` users,
       store owned by `root:nixbld` with mode 1775).
-- [ ] Support `auto-allocate-uids` and `uid-range`.

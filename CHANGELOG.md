@@ -27,6 +27,12 @@ names the Nix release it is compatible with.
   and MIPS hosts.
 - Trusted daemon clients set `substituters` and `extra-substituters` to
   any caches, as in Nix.
+- `auto-allocate-uids` (with the experimental feature of that name),
+  `start-id` and `id-count`: builds run with uids allocated per build, as
+  in Nix.
+- Derivations requiring the `uid-range` system feature build with 65536
+  auto-allocated uids and a cgroup they manage, as in Nix. `uid-range` is
+  in the default `system-features` on Linux.
 
 ### Changed
 
