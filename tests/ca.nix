@@ -1,15 +1,26 @@
 # Content-addressed and impure derivations for tests/catest.py.
-{ system, salt ? "", log ? "/dev/null" }:
+{
+  system,
+  salt ? "",
+  log ? "/dev/null",
+}:
 let
-  ca = name: script: extra:
-    derivation ({
-      inherit name system;
-      builder = "/bin/sh";
-      args = [ "-c" script ];
-      __contentAddressed = true;
-      outputHashMode = "recursive";
-      outputHashAlgo = "sha256";
-    } // extra);
+  ca =
+    name: script: extra:
+    derivation (
+      {
+        inherit name system;
+        builder = "/bin/sh";
+        args = [
+          "-c"
+          script
+        ];
+        __contentAddressed = true;
+        outputHashMode = "recursive";
+        outputHashAlgo = "sha256";
+      }
+      // extra
+    );
 
   # `salt` changes the derivation but leaves its output unchanged.
   a = ca "a" "echo hello > $out" { inherit salt; };
@@ -27,15 +38,26 @@ let
     name = "c";
     inherit system;
     builder = "/bin/sh";
-    args = [ "-c" "echo ${b} > $out" ];
+    args = [
+      "-c"
+      "echo ${b} > $out"
+    ];
   };
 
   # `out` refers to `dev`, so `dev` gets its final path first.
-  multi = ca "multi" ''
-    /bin/mkdir $out $dev
-    echo $dev > $out/dev
-    echo header > $dev/h
-  '' { outputs = [ "out" "dev" ]; };
+  multi =
+    ca "multi"
+      ''
+        /bin/mkdir $out $dev
+        echo $dev > $out/dev
+        echo header > $dev/h
+      ''
+      {
+        outputs = [
+          "out"
+          "dev"
+        ];
+      };
 
   # Text-hashed like `builtins.toFile`, with a reference to `a`.
   text = ca "text" "echo ${a} > $out" { outputHashMode = "text"; };
@@ -44,7 +66,10 @@ let
     name = "text-fixed";
     inherit system;
     builder = "/bin/sh";
-    args = [ "-c" "printf hello > $out" ];
+    args = [
+      "-c"
+      "printf hello > $out"
+    ];
     outputHashMode = "text";
     outputHash = "sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
   };
@@ -53,8 +78,21 @@ let
     name = "i";
     inherit system;
     builder = "/bin/sh";
-    args = [ "-c" "/bin/date +%s%N > $out" ];
+    args = [
+      "-c"
+      "/bin/date +%s%N > $out"
+    ];
     __impure = true;
   };
 in
-{ inherit a b c multi text textFixed i; }
+{
+  inherit
+    a
+    b
+    c
+    multi
+    text
+    textFixed
+    i
+    ;
+}
