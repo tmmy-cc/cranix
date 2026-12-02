@@ -47,6 +47,8 @@ names the Nix release it is compatible with.
 - `exportReferencesGraph` hands builds the closure of its paths: as path
   infos in `.attrs.json` under `__structuredAttrs`, which `closureInfo`
   and NixOS VM tests need, and as registration files otherwise (#155).
+- `nix-store --realise` of a path that is no derivation makes it valid on
+  the daemon instead of the local evaluation store.
 - `nix-store --realise --add-root` creates the missing directories of the
   root, as Nix does, so home-manager's activation can root its generation.
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.

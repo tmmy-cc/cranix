@@ -1301,6 +1301,16 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
         return cmd_store_info(cli);
     }
+    if args.first().map(String::as_str) == Some("ensure")
+        && let Some(u) = &cli.remote
+    {
+        // On the daemon's store: the local one is only for evaluation.
+        let mut sess = remote::Session::open(u)?;
+        for a in &args[1..] {
+            sess.ensure(&parse_store_path(&u.store_dir(), a)?)?;
+        }
+        return Ok(());
+    }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
     let mut out = std::io::stdout().lock();
