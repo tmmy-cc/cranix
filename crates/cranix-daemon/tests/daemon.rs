@@ -367,6 +367,67 @@ fn untrusted_clients_choose_from_trusted_substituters() {
 }
 
 #[test]
+fn trusted_clients_set_any_substituters() {
+    let root = scratch("trusted-client-subst");
+    let src = Store::open_at(&root.join("src")).unwrap();
+    let sd = src.dir.clone();
+    let key = SecretKey::from_seed("test-1", &[7; 32]);
+    let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
+    let server = cache_server::CacheServer::start(&root.join("cache"));
+    let cache = BinaryCache::open(&server.url).unwrap();
+    cache.init_for_writing(&sd).unwrap();
+    cache
+        .add_path(
+            &sd,
+            &src.real_path(&a),
+            &src.query_info(&a).unwrap().unwrap(),
+            &[],
+            &[key.clone().signer()],
+        )
+        .unwrap();
+
+    let dst = Store::open(sd.clone(), root.join("dst/store"), root.join("dst/var")).unwrap();
+    let mut settings = Settings::default();
+    settings.set("substituters", "").unwrap();
+    settings
+        .set("trusted-public-keys", &key.to_public().to_string())
+        .unwrap();
+    settings.set("narinfo-cache-negative-ttl", "0").unwrap();
+    let config = DaemonConfig {
+        settings,
+        ..DaemonConfig::default()
+    };
+    let daemon = Arc::new(Daemon::new(dst, config));
+
+    let opts = |overrides: &[(&str, &str)]| ClientOptions {
+        overrides: overrides
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Default::default()
+    };
+    // Nix applies `extra-substituters` before `substituters`, which
+    // replaces the list.
+    let (mut c, msgs) = connect_logged(&daemon, true);
+    c.set_options(&opts(&[
+        ("extra-substituters", &server.url),
+        ("substituters", ""),
+    ]))
+    .unwrap();
+    assert!(msgs.lock().unwrap().is_empty());
+    let e = c.ensure_path(&a).unwrap_err();
+    assert!(e.contains("does not exist and cannot be created"), "{e}");
+
+    // A cache outside `substituters` and `trusted-substituters`.
+    let (mut c, msgs) = connect_logged(&daemon, true);
+    c.set_options(&opts(&[("extra-substituters", &server.url)]))
+        .unwrap();
+    assert!(msgs.lock().unwrap().is_empty());
+    c.ensure_path(&a).unwrap();
+    assert!(daemon.store.is_valid(&a));
+}
+
+#[test]
 fn untrusted_clients_cannot_add_signatures() {
     let root = scratch("addsigs");
     let store = Store::open_at(&root.join("s")).unwrap();
