@@ -226,6 +226,9 @@ impl Default for FetchSettings {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub substituters: Vec<String>,
+    /// `trusted-substituters`: caches daemon clients may choose with
+    /// `substituters` in addition to the daemon's own.
+    pub trusted_substituters: Vec<String>,
     pub trusted_public_keys: Vec<String>,
     pub require_sigs: bool,
     /// Whether `realise` and `storePath` may use substituters at all.
@@ -305,6 +308,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             substituters: vec![DEFAULT_CACHE.into()],
+            trusted_substituters: Vec::new(),
             trusted_public_keys: vec![DEFAULT_CACHE_KEY.into()],
             require_sigs: true,
             substitute: true,
@@ -429,6 +433,9 @@ impl Settings {
                 set_list(&mut self.substituters, extra, value);
                 dedup_urls(&mut self.substituters);
             }
+            "trusted-substituters" | "trusted-binary-caches" => {
+                set_list(&mut self.trusted_substituters, extra, value)
+            }
             "trusted-public-keys" | "binary-cache-public-keys" => {
                 set_list(&mut self.trusted_public_keys, extra, value)
             }
@@ -518,6 +525,7 @@ impl Settings {
         let b = &self.build;
         Some(match name {
             "substituters" => list(&self.substituters),
+            "trusted-substituters" => list(&self.trusted_substituters),
             "trusted-public-keys" => list(&self.trusted_public_keys),
             "secret-key-files" => list(&self.secret_key_files),
             "trusted-users" => list(&self.trusted_users),
@@ -601,6 +609,13 @@ impl Settings {
         match name {
             "substituters" => Some(
                 self.substituters
+                    .iter()
+                    .map(|u| redact_url(u))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            "trusted-substituters" => Some(
+                self.trusted_substituters
                     .iter()
                     .map(|u| redact_url(u))
                     .collect::<Vec<_>>()
@@ -965,5 +980,23 @@ mod tests {
         assert!(!s.build.keep_failed);
         assert_eq!(s.substituters, ["file:///sys", "file:///user"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trusted_substituters_have_an_alias() {
+        let mut s = Settings::default();
+        s.apply_text(
+            "trusted-binary-caches = https://a.example\nextra-trusted-substituters = https://b.example\n",
+            Path::new("/"),
+        )
+        .unwrap();
+        assert_eq!(
+            s.trusted_substituters,
+            ["https://a.example", "https://b.example"]
+        );
+        assert_eq!(
+            s.get("trusted-substituters").unwrap(),
+            "https://a.example https://b.example"
+        );
     }
 }
