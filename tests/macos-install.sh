@@ -2,8 +2,9 @@
 # Installs cranix with cranix-installer from its release bundle on a macOS
 # host, builds through the daemon as the calling user and uninstalls it
 # again, comparing users, groups, volumes, launchd jobs and /etc with the
-# state before. `upgrade` installs Nix 2.24 with its official installer
-# first, switches it to cranix and uninstalls back to Nix.
+# state before, and checks that cranix builds as a _nixbld build user.
+# `upgrade` installs Nix 2.24 with its official installer first, switches
+# it to cranix and uninstalls back to Nix.
 #
 #   tests/macos-install.sh install|upgrade BUNDLE_DIR
 #
@@ -36,6 +37,16 @@ derivation {
   system = builtins.currentSystem;
   builder = "/bin/sh";
   args = [ "-c" "echo built > $out" ];
+}
+NIX
+
+cat > "$tmp/whoami.nix" <<'NIX'
+{ tag }:
+derivation {
+  name = "whoami-${tag}";
+  system = builtins.currentSystem;
+  builder = "/bin/sh";
+  args = [ "-c" "/usr/bin/id -un > $out" ];
 }
 NIX
 
@@ -104,6 +115,23 @@ installer() {
     sudo "$bundle/install" "$@"
 }
 
+# The daemon started by launchd builds for an untrusted user as one of the
+# _nixbld users, and the output belongs to root in a store owned by
+# root:nixbld with mode 1775.
+check_build_users() {
+    sudo launchctl print "system/$daemon_label" | grep -q 'state = running' || fail "launchd does not run the daemon"
+    store=$(stat -f '%Su:%Sg %Mp%Lp' /nix/store)
+    [ "$store" = "root:nixbld 1775" ] || fail "/nix/store: $store"
+    out=$(user_sh "NIX_REMOTE=daemon nix-build $tmp/whoami.nix --argstr tag $1 --no-out-link" | tail -1)
+    builder=$(cat "$out")
+    case $builder in
+        _nixbld[0-9]*) ;;
+        *) fail "the build ran as '$builder'" ;;
+    esac
+    [ "$(stat -f %Su "$out")" = root ] || fail "$out belongs to $(stat -f %Su "$out")"
+    echo "built $out as $builder"
+}
+
 test_install() {
     snapshot > "$tmp/before"
 
@@ -123,6 +151,9 @@ test_install() {
     [ "$(user_sh 'command -v nix')" = /nix/var/nix/profiles/default/bin/nix ] || fail "the shell hook does not put nix on PATH"
     user_sh 'nix --version' | grep -q 'compatible with Nix 2.24' || fail "nix is not cranix"
     build after-install > /dev/null
+
+    echo "== build users"
+    check_build_users after-install
 
     echo "== a second install refuses"
     if installer install --yes 2> /dev/null; then
@@ -152,6 +183,7 @@ test_upgrade() {
     wait_for_daemon
     user_sh 'nix --version' | grep -q 'compatible with Nix 2.24' || fail "nix is not cranix"
     build on-cranix > /dev/null
+    check_build_users on-cranix
     [ -e "$on_nix" ] || fail "the upgrade lost $on_nix"
 
     echo "== uninstall"
