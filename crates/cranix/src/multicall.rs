@@ -360,6 +360,8 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                 match a.as_str() {
                     "-p" | "--profile" => profile = it.next(),
                     "--set" => target = it.next(),
+                    // home-manager passes its verbosity on.
+                    "-v" | "--verbose" | "-Q" | "--no-build-output" | "--quiet" => {}
                     _ => return Err(unsupported(&format!("nix-env --set with {a}"), "")),
                 }
             }
@@ -1189,6 +1191,17 @@ mod tests {
             ),
             Ok(Plan::Native(Native::SetProfile {
                 profile: "/nix/var/nix/profiles/system".into(),
+                target: "/nix/store/x".into()
+            }))
+        );
+        // home-manager's activation, run with VERBOSE.
+        assert_eq!(
+            plan_of(
+                "nix-env",
+                &["--profile", "/p/hm", "--set", "/nix/store/x", "--verbose"]
+            ),
+            Ok(Plan::Native(Native::SetProfile {
+                profile: "/p/hm".into(),
                 target: "/nix/store/x".into()
             }))
         );
