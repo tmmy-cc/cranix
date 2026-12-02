@@ -122,7 +122,7 @@ fn env() -> Env {
     let scope = ev.eval_string(&scope, "/").unwrap();
     let scope = ev.force_attrs(&scope).unwrap();
     let names = scope.iter().map(|(k, _)| k.clone()).collect();
-    let values = scope.iter().map(|(_, v)| v.clone()).collect();
+    let values = scope.iter().map(|(_, v)| v.get()).collect();
     let scope = Scope::new(Some(ev.base_env().clone()), values);
     Env { ev, names, scope }
 }
