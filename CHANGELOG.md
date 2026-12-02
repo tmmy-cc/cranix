@@ -49,6 +49,8 @@ names the Nix release it is compatible with.
   and NixOS VM tests need, and as registration files otherwise (#155).
 - `nix-store --realise` of a path that is no derivation makes it valid on
   the daemon instead of the local evaluation store.
+- `nix-env --set` accepts `--verbose` and `--quiet`, which home-manager's
+  activation passes.
 - `nix-store --realise --add-root` creates the missing directories of the
   root, as Nix does, so home-manager's activation can root its generation.
 - An unsandboxed build fails while `/homeless-shelter` exists, as in Nix.
