@@ -182,6 +182,24 @@ impl Session {
         self.conn.add_paths(std::slice::from_ref(info), &nar_of)
     }
 
+    /// Makes `p` valid on the daemon, substituting it where it is not
+    /// valid yet, as Nix's `ensurePath`.
+    pub fn ensure(&mut self, p: &StorePath) -> Result<(), String> {
+        if self
+            .conn
+            .query_valid_paths(&BTreeSet::from([p.clone()]))?
+            .contains(p)
+        {
+            return Ok(());
+        }
+        for (_, res) in self.conn.build_paths(&[DerivedPath::Opaque(p.clone())])? {
+            if !res.status.success() {
+                return Err(res.error_msg);
+            }
+        }
+        Ok(())
+    }
+
     pub fn add_indirect_root(&mut self, link: &std::path::Path) -> Result<(), String> {
         let abs = std::path::absolute(link)
             .map_err(|e| format!("resolving '{}': {e}", link.display()))?;
