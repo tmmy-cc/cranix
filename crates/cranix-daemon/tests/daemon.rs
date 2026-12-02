@@ -906,3 +906,95 @@ fn daemon_substitutes_signed_paths() {
         c.query_missing(&[DerivedPath::Opaque(foreign)]).unwrap();
     assert_eq!(unknown.len(), 1);
 }
+
+/// `exportReferencesGraph` hands the builder the closure of the given paths:
+/// as path infos in `.attrs.json` under structured attributes, which
+/// `closureInfo` reads, and as a registration file otherwise.
+#[test]
+fn reference_graphs_reach_the_builder() {
+    let root = scratch("refgraph");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let sd = store.dir.clone();
+    let leaf = write_drv(&store, "leaf", "echo leaf > $out", &[]);
+    let mid = write_drv(&store, "mid", "echo $dep > $out", &[(leaf.clone(), "out")]);
+    let out_of = |d: &StorePath| {
+        let p = store.read_derivation(d).unwrap().outputs["out"]
+            .path
+            .clone();
+        sd.print(&p.unwrap())
+    };
+    let (leaf_out, mid_out) = (out_of(&leaf), out_of(&mid));
+    // Copies the file $F to $out with the shell alone, ending in a newline.
+    let copy = "exec < \"$F\"; IFS= read -r l; while IFS= read -r m; do l=\"$l\n$m\"; done; \
+                printf '%s\\n' \"$l\" > $out";
+    let json = serde_json::json!({
+        "exportReferencesGraph": { "graph": [mid_out] },
+        "name": "structured",
+    })
+    .to_string();
+    let structured = write_drv_env(
+        &store,
+        "structured",
+        &copy.replace("$F", "$NIX_ATTRS_JSON_FILE"),
+        &[(mid.clone(), "out")],
+        &[("__json", &json)],
+    );
+    let plain = write_drv_env(
+        &store,
+        "plain",
+        &copy.replace("$F", "graph"),
+        &[(mid.clone(), "out")],
+        &[("exportReferencesGraph", &format!("graph {mid_out}"))],
+    );
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let mut c = connect(&daemon, true);
+    let targets = [&structured, &plain].map(|d| DerivedPath::Built {
+        drv: d.clone(),
+        outputs: None,
+    });
+    for (t, r) in c.build_paths_with_results(&targets).unwrap() {
+        assert!(r.status.success(), "{t:?}: {}", r.error_msg);
+    }
+    let read = |d: &StorePath| {
+        let out = daemon.store.read_derivation(d).unwrap().outputs["out"]
+            .path
+            .clone()
+            .unwrap();
+        std::fs::read_to_string(daemon.store.real_path(&out)).unwrap()
+    };
+    let info = |p: &str| {
+        let p = sd.parse(p).unwrap();
+        daemon.store.query_info(&p).unwrap().unwrap()
+    };
+    let (leaf_info, mid_info) = (info(&leaf_out), info(&mid_out));
+
+    // The keys and values Nix writes, sorted by path.
+    let attrs: serde_json::Value = serde_json::from_str(&read(&structured)).unwrap();
+    let mut want = vec![
+        serde_json::json!({
+            "closureSize": leaf_info.nar_size,
+            "narHash": format!("sha256:{}", leaf_info.nar_hash.to_nix32()),
+            "narSize": leaf_info.nar_size,
+            "path": leaf_out,
+            "references": [],
+            "valid": true,
+        }),
+        serde_json::json!({
+            "closureSize": leaf_info.nar_size + mid_info.nar_size,
+            "narHash": format!("sha256:{}", mid_info.nar_hash.to_nix32()),
+            "narSize": mid_info.nar_size,
+            "path": mid_out,
+            "references": [leaf_out],
+            "valid": true,
+        }),
+    ];
+    want.sort_by_key(|v| v["path"].as_str().unwrap().to_string());
+    assert_eq!(attrs["graph"], serde_json::Value::from(want), "{attrs}");
+
+    let mut want = [
+        format!("{leaf_out}\n\n0\n"),
+        format!("{mid_out}\n\n1\n{leaf_out}\n"),
+    ];
+    want.sort();
+    assert_eq!(read(&plain), want.concat());
+}
