@@ -44,6 +44,9 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- `cranix-installer upgrade` on macOS waits for launchd to remove the
+  stopped daemon before starting the new one, instead of failing with
+  `Bootstrap failed: 5: Input/output error`.
 - `exportReferencesGraph` hands builds the closure of its paths: as path
   infos in `.attrs.json` under `__structuredAttrs`, which `closureInfo`
   and NixOS VM tests need, and as registration files otherwise (#155).

@@ -82,10 +82,23 @@ impl System {
             writeln!(f, "{}", argv.join(" ")).map_err(|e| e.to_string())?;
             return Ok(());
         }
-        let st = Command::new(prog)
+        let mut st = Command::new(prog)
             .args(args)
             .status()
             .map_err(|e| format!("running {prog}: {e}"))?;
+        // `launchctl bootout` returns before launchd has removed the
+        // service, and a `bootstrap` of it until then fails with EIO (5).
+        let bootstrap = prog == "launchctl" && args.first().is_some_and(|a| a == "bootstrap");
+        for _ in 0..20 {
+            if !bootstrap || st.code() != Some(5) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            st = Command::new(prog)
+                .args(args)
+                .status()
+                .map_err(|e| format!("running {prog}: {e}"))?;
+        }
         if st.success() || may_fail {
             Ok(())
         } else {
