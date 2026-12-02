@@ -16,6 +16,10 @@ names the Nix release it is compatible with.
 - The `rec-shadowing` deprecation warns about or rejects a binding of a
   `rec { }` set that an inner `let`, function argument or `rec` set hides,
   or that a name inside a `with` within the set resolves to (#96).
+- `trusted-substituters` (alias `trusted-binary-caches`): untrusted
+  daemon clients may choose `substituters` from it and from the daemon's
+  `substituters`, as in Nix. Other entries are ignored with Nix's
+  warning, and `extra-substituters` is refused as a restricted setting.
 
 ### Changed
 

@@ -96,7 +96,9 @@ root checks have tests in `crates/cranix-daemon/tests/daemon.rs`:
 
 | Request from an untrusted client | Nix 2.24 | cranix |
 |---|---|---|
-| Settings other than `timeout`, `max-silent-time`, the build limits and empty `builders` (for example `sandbox`, `substituters`, `trusted-public-keys`, `require-sigs`, `build-users-group`) | ignored with a warning | ignored with Nix's warning (the warning is new) |
+| Settings other than `timeout`, `max-silent-time`, the build limits and empty `builders` (for example `sandbox`, `trusted-public-keys`, `require-sigs`, `build-users-group`) | ignored with a warning | ignored with Nix's warning (the warning is new) |
+| `substituters` | entries in the daemon's `substituters` or `trusted-substituters` are used, the others ignored with a warning | the same, with Nix's warning |
+| `extra-substituters` | ignored with a warning | ignored with Nix's warning |
 | Adding an input-addressed path without a signature by a trusted key | refused | refused; a false content address is caught too |
 | Registering a realisation without a trusted signature | refused | refused |
 | `BuildDerivation` of an input-addressed derivation | refused | refused, whatever `sandbox` the client asked for |
@@ -106,9 +108,10 @@ root checks have tests in `crates/cranix-daemon/tests/daemon.rs`:
 | Collecting garbage while ignoring liveness | refused for everyone | refused for everyone |
 
 cranix is stricter than Nix for trusted clients: the daemon's own
-`sandbox`, `substituters`, signature and build-user settings apply to
-everyone, and only the build limits and experimental features the
-builder uses come from a trusted client.
+`sandbox`, signature and build-user settings apply to everyone, trusted
+clients choose substituters from the same list as untrusted ones, and
+only the build limits and experimental features the builder uses come
+from a trusted client.
 
 ## Remaining work
 
@@ -119,5 +122,3 @@ builder uses come from a trusted client.
 - [ ] Filter system calls on architectures other than x86_64 and aarch64
       (and their 32-bit ABIs), which Nix covers through libseccomp.
 - [ ] Support `auto-allocate-uids` and `uid-range`.
-- [ ] Support `trusted-substituters`, which Nix lets untrusted clients
-      choose from.
