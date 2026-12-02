@@ -46,6 +46,8 @@ pub enum Arg {
 pub struct Opt {
     pub names: &'static [&'static str],
     pub args: &'static [Arg],
+    /// One line on what the option does, for the manual pages.
+    pub help: &'static str,
 }
 
 pub struct Cmd {
@@ -59,10 +61,11 @@ pub struct Cmd {
 }
 
 macro_rules! o {
-    ($n:expr_2021, $a:expr_2021 $(,)?) => {
+    ($n:expr_2021, $a:expr_2021, $h:expr_2021 $(,)?) => {
         Opt {
             names: $n,
             args: $a,
+            help: $h,
         }
     };
 }
@@ -114,47 +117,163 @@ const SYSTEMS: &[&str] = &[
 ];
 
 pub const GLOBAL_OPTS: &[Opt] = &[
-    o!(&["--store"], &[File]),
-    o!(&["--builders"], &[Any]),
-    o!(&["-I"], &[File]),
-    o!(&["--arg"], &[Any, Any]),
-    o!(&["--argstr"], &[Any, Any]),
-    o!(&["--system"], &[OneOf(SYSTEMS)]),
-    o!(&["--pure"], &[]),
-    o!(&["--show-trace"], &[]),
-    o!(&["--log-format"], &[OneOf(LOG_FORMATS)]),
-    o!(&["--option"], &[Setting, SettingValue]),
-    o!(&["--relaxed-sandbox"], &[]),
-    o!(&["--quiet"], &[]),
-    o!(&["--verbose"], &[]),
-    o!(&["-h", "--help"], &[]),
-    o!(&["--version"], &[]),
+    o!(
+        &["--store"],
+        &[File],
+        "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info a binary cache URL"
+    ),
+    o!(
+        &["--builders"],
+        &[Any],
+        "remote builders in Nix's machines format, or @FILE"
+    ),
+    o!(&["-I"], &[File], "add [PREFIX=]PATH to the search path"),
+    o!(
+        &["--arg"],
+        &[Any, Any],
+        "pass the expression VALUE as argument NAME to auto-called functions"
+    ),
+    o!(
+        &["--argstr"],
+        &[Any, Any],
+        "pass the string VALUE as argument NAME to auto-called functions"
+    ),
+    o!(
+        &["--system"],
+        &[OneOf(SYSTEMS)],
+        "the value of builtins.currentSystem"
+    ),
+    o!(&["--pure"], &[], "restrict impure builtins"),
+    o!(
+        &["--show-trace"],
+        &[],
+        "show the full trace of evaluation errors"
+    ),
+    o!(
+        &["--log-format"],
+        &[OneOf(LOG_FORMATS)],
+        "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages"
+    ),
+    o!(
+        &["--option"],
+        &[Setting, SettingValue],
+        "set a setting; see cranix-conf(5)"
+    ),
+    o!(&["--relaxed-sandbox"], &[], "set sandbox to relaxed"),
+    o!(
+        &["--quiet"],
+        &[],
+        "accepted for Nix; cranix has one log level"
+    ),
+    o!(
+        &["--verbose"],
+        &[],
+        "accepted for Nix; cranix has one log level"
+    ),
+    o!(&["-h", "--help"], &[], "print the usage"),
+    o!(&["--version"], &[], "print the version"),
 ];
 
 pub const FLAKE_OPTS: &[Opt] = &[
-    o!(&["--impure"], &[]),
-    o!(&["--no-write-lock-file"], &[]),
-    o!(&["--no-update-lock-file"], &[]),
-    o!(&["--recreate-lock-file"], &[]),
-    o!(&["--commit-lock-file"], &[]),
-    o!(&["--no-registries"], &[]),
-    o!(&["--refresh"], &[]),
-    o!(&["--reference-lock-file"], &[File]),
-    o!(&["--output-lock-file"], &[File]),
-    o!(&["--update-input"], &[Any]),
-    o!(&["--override-input"], &[Any, Installable]),
-    o!(&["--override-flake"], &[Any, Installable]),
+    o!(
+        &["--impure"],
+        &[],
+        "allow access to mutable paths and repositories"
+    ),
+    o!(
+        &["--no-write-lock-file"],
+        &[],
+        "do not write the lock file of the flake"
+    ),
+    o!(
+        &["--no-update-lock-file"],
+        &[],
+        "fail if the lock file of the flake would change"
+    ),
+    o!(
+        &["--recreate-lock-file"],
+        &[],
+        "lock every input anew, ignoring the lock file"
+    ),
+    o!(
+        &["--commit-lock-file"],
+        &[],
+        "commit the changed lock file to the flake's Git repository"
+    ),
+    o!(&["--no-registries"], &[], "do not use flake registries"),
+    o!(
+        &["--refresh"],
+        &[],
+        "fetch flakes again regardless of the tarball TTL"
+    ),
+    o!(
+        &["--reference-lock-file"],
+        &[File],
+        "read the lock file from PATH"
+    ),
+    o!(
+        &["--output-lock-file"],
+        &[File],
+        "write the lock file to PATH"
+    ),
+    o!(
+        &["--update-input"],
+        &[Any],
+        "update the input at the path VALUE of the lock file"
+    ),
+    o!(
+        &["--override-input"],
+        &[Any, Installable],
+        "use the flake INSTALLABLE for the input at the path VALUE, such as nixpkgs or a/b"
+    ),
+    o!(
+        &["--override-flake"],
+        &[Any, Installable],
+        "resolve the flake reference VALUE to INSTALLABLE for this command"
+    ),
 ];
 
-const EXPR: Opt = o!(&["-E", "--expr"], &[Any]);
-const ATTR: Opt = o!(&["-A", "--attr"], &[Any]);
-const PROFILE: Opt = o!(&["--profile"], &[File]);
-const PRIORITY: Opt = o!(&["--priority"], &[Any]);
-const EXPR_ONLY: Opt = o!(&["--expr"], &[Any]);
-const EX_HOST: Opt = o!(&["--exclude-host"], &[Any]);
-const EX_NAME: Opt = o!(&["--exclude-name"], &[Any]);
-const EX_CLASS: Opt = o!(&["--exclude-class"], &[OneOf(&["system", "test"])]);
-const EX_LOCAL: Opt = o!(&["--exclude-local"], &[]);
+const EXPR: Opt = o!(
+    &["-E", "--expr"],
+    &[Any],
+    "interpret the argument as a Nix expression"
+);
+const ATTR: Opt = o!(
+    &["-A", "--attr"],
+    &[Any],
+    "select the attribute at this path of the value"
+);
+const PROFILE: Opt = o!(&["--profile"], &[File], "the profile to act on");
+const PRIORITY: Opt = o!(
+    &["--priority"],
+    &[Any],
+    "the priority of the packages; lower numbers win when files clash"
+);
+const EXPR_ONLY: Opt = o!(
+    &["--expr"],
+    &[Any],
+    "take packages from the expression VALUE; the arguments are attribute paths"
+);
+const EX_HOST: Opt = o!(
+    &["--exclude-host"],
+    &[Any],
+    "leave out the fixed-output downloads from hosts matching the glob VALUE"
+);
+const EX_NAME: Opt = o!(
+    &["--exclude-name"],
+    &[Any],
+    "leave out the derivations whose name matches the glob VALUE, with their dependents"
+);
+const EX_CLASS: Opt = o!(
+    &["--exclude-class"],
+    &[OneOf(&["system", "test"])],
+    "leave out the derivations of NixOS systems or tests"
+);
+const EX_LOCAL: Opt = o!(
+    &["--exclude-local"],
+    &[],
+    "leave out the derivations meant to be built locally"
+);
 
 pub const COMMANDS: &[Cmd] = &[
     fc!(
@@ -162,15 +281,31 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             EXPR,
             ATTR,
-            o!(&["--json"], &[]),
-            o!(&["--raw"], &[]),
-            o!(&["--lazy"], &[])
+            o!(&["--json"], &[], "print the value as JSON"),
+            o!(
+                &["--raw"],
+                &[],
+                "print a string value as it is, without quotes or escapes"
+            ),
+            o!(
+                &["--lazy"],
+                &[],
+                "print the value without forcing it deeply"
+            )
         ],
         Some(Installable)
     ),
     c!(
         "instantiate",
-        &[EXPR, ATTR, o!(&["--parse"], &[])],
+        &[
+            EXPR,
+            ATTR,
+            o!(
+                &["--parse"],
+                &[],
+                "check the syntax of the expression and print nothing"
+            )
+        ],
         Some(File)
     ),
     fc!(
@@ -178,63 +313,161 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             EXPR,
             ATTR,
-            o!(&["-o", "--out-link"], &[File]),
-            o!(&["--no-link"], &[]),
-            o!(&["-j", "--max-jobs"], &[Any]),
-            o!(&["--cores"], &[Any]),
-            o!(&["-L", "--print-build-logs"], &[]),
-            o!(&["-K", "--keep-failed"], &[]),
-            o!(&["--check"], &[]),
-            o!(&["--rebuild"], &[]),
-            o!(&["--upload-to"], &[Any]),
-            o!(&["--upload-jobs"], &[Any]),
-            o!(&["--upload-required"], &[]),
+            o!(
+                &["-o", "--out-link"],
+                &[File],
+                "the symlink to the output, default ./result"
+            ),
+            o!(&["--no-link"], &[], "do not create symlinks to the outputs"),
+            o!(
+                &["-j", "--max-jobs"],
+                &[Any],
+                "the number of builds that run at once"
+            ),
+            o!(
+                &["--cores"],
+                &[Any],
+                "the number of CPU cores each build may use"
+            ),
+            o!(
+                &["-L", "--print-build-logs"],
+                &[],
+                "print the full build log on standard error"
+            ),
+            o!(
+                &["-K", "--keep-failed"],
+                &[],
+                "keep the build directory of a failed build"
+            ),
+            o!(
+                &["--check"],
+                &[],
+                "build the derivations again and fail if an output differs"
+            ),
+            o!(
+                &["--rebuild"],
+                &[],
+                "build the derivations again and fail if an output differs (an alias of --check)"
+            ),
+            o!(
+                &["--upload-to"],
+                &[Any],
+                "upload each output to the binary cache VALUE as soon as it is built"
+            ),
+            o!(
+                &["--upload-jobs"],
+                &[Any],
+                "the number of uploads that run at once"
+            ),
+            o!(
+                &["--upload-required"],
+                &[],
+                "fail the build when an upload fails"
+            ),
         ],
         Some(Installable),
     ),
     fc!("run", &[], Some(Installable)),
     fc!(
         "shell",
-        &[o!(&["-c", "--command"], &[Any])],
+        &[o!(
+            &["-c", "--command"],
+            &[Any],
+            "run the command and its arguments in the shell"
+        )],
         Some(Installable)
     ),
     fc!(
         "develop",
-        &[o!(&["-c", "--command"], &[Any])],
+        &[o!(
+            &["-c", "--command"],
+            &[Any],
+            "run the command and its arguments in the shell"
+        )],
         Some(Installable)
     ),
     fc!("print-dev-env", &[PROFILE], Some(Installable)),
     fc!(
         "repl",
-        &[o!(&["-f", "--file"], &[Any]), o!(&["--expr"], &[Any])],
+        &[
+            o!(&["-f", "--file"], &[Any], "load the file into the scope"),
+            o!(
+                &["--expr"],
+                &[Any],
+                "load the attributes of the expression into the scope"
+            )
+        ],
         Some(Installable)
     ),
     Cmd {
         name: "flake",
         subs: &[
-            fc!("metadata", &[o!(&["--json"], &[])], Some(Installable)),
-            fc!("archive", &[o!(&["--json"], &[])], Some(Installable)),
-            fc!("info", &[o!(&["--json"], &[])], Some(Installable)),
+            fc!(
+                "metadata",
+                &[o!(&["--json"], &[], "print the metadata as JSON")],
+                Some(Installable)
+            ),
+            fc!(
+                "archive",
+                &[o!(
+                    &["--json"],
+                    &[],
+                    "print the store paths of the flake and its inputs as JSON"
+                )],
+                Some(Installable)
+            ),
+            fc!(
+                "info",
+                &[o!(&["--json"], &[], "print the metadata as JSON")],
+                Some(Installable)
+            ),
             fc!(
                 "show",
                 &[
-                    o!(&["--json"], &[]),
-                    o!(&["--all-systems"], &[]),
-                    o!(&["--legacy"], &[])
+                    o!(&["--json"], &[], "print the outputs as JSON"),
+                    o!(&["--all-systems"], &[], "show the outputs of every system"),
+                    o!(&["--legacy"], &[], "show the contents of legacyPackages")
                 ],
                 Some(Installable)
             ),
             fc!("lock", &[], Some(Installable)),
-            fc!("update", &[o!(&["--flake"], &[Installable])], Some(Any)),
+            fc!(
+                "update",
+                &[o!(
+                    &["--flake"],
+                    &[Installable],
+                    "the flake whose inputs to update"
+                )],
+                Some(Any)
+            ),
             fc!(
                 "check",
-                &[o!(&["--no-build"], &[]), o!(&["--all-systems"], &[])],
+                &[
+                    o!(
+                        &["--no-build"],
+                        &[],
+                        "only evaluate the checks; do not build them"
+                    ),
+                    o!(&["--all-systems"], &[], "check the outputs of every system")
+                ],
                 Some(Installable)
             ),
-            c!("init", &[o!(&["-t", "--template"], &[Installable])], None),
+            c!(
+                "init",
+                &[o!(
+                    &["-t", "--template"],
+                    &[Installable],
+                    "the template to use, by default templates#default"
+                )],
+                None
+            ),
             c!(
                 "new",
-                &[o!(&["-t", "--template"], &[Installable])],
+                &[o!(
+                    &["-t", "--template"],
+                    &[Installable],
+                    "the template to use, by default templates#default"
+                )],
                 Some(File)
             ),
         ],
@@ -245,14 +478,29 @@ pub const COMMANDS: &[Cmd] = &[
     c!("show-derivation", &[], Some(StorePath)),
     c!(
         "show-config",
-        &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])],
+        &[
+            o!(
+                &["--show-secrets"],
+                &[],
+                "show the values of secret settings"
+            ),
+            o!(
+                &["--no-net"],
+                &[],
+                "accepted for Nix; showing the settings never uses the network"
+            )
+        ],
         Some(Any)
     ),
     group!(
         "realisation",
         &[fc!(
             "info",
-            &[EXPR, ATTR, o!(&["--json"], &[])],
+            &[
+                EXPR,
+                ATTR,
+                o!(&["--json"], &[], "print the realisations as JSON")
+            ],
             Some(Installable)
         )]
     ),
@@ -264,24 +512,41 @@ pub const COMMANDS: &[Cmd] = &[
                 &[
                     o!(
                         &["--type", "--algo"],
-                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])]
+                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])],
+                        "the hash algorithm, default sha256"
                     ),
-                    o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]),
-                    o!(&["--base16"], &[]),
-                    o!(&["--base32", "--nix32"], &[]),
-                    o!(&["--base64"], &[]),
-                    o!(&["--sri"], &[])
+                    o!(
+                        &["--mode"],
+                        &[OneOf(&["nar", "flat", "git"])],
+                        "how the path is serialised: nar, flat (a file's contents) or git (a Git object)"
+                    ),
+                    o!(&["--base16"], &[], "print the hash in base16"),
+                    o!(
+                        &["--base32", "--nix32"],
+                        &[],
+                        "print the hash in Nix's base32"
+                    ),
+                    o!(&["--base64"], &[], "print the hash in base64"),
+                    o!(&["--sri"], &[], "print the hash in SRI format")
                 ],
                 Some(File),
             ),
             c!(
                 "file",
                 &[
-                    o!(&["--type"], &[OneOf(&["md5", "sha1", "sha256", "sha512"])]),
-                    o!(&["--base16"], &[]),
-                    o!(&["--base32", "--nix32"], &[]),
-                    o!(&["--base64"], &[]),
-                    o!(&["--sri"], &[])
+                    o!(
+                        &["--type"],
+                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])],
+                        "the hash algorithm, default sha256"
+                    ),
+                    o!(&["--base16"], &[], "print the hash in base16"),
+                    o!(
+                        &["--base32", "--nix32"],
+                        &[],
+                        "print the hash in Nix's base32"
+                    ),
+                    o!(&["--base64"], &[], "print the hash in base64"),
+                    o!(&["--sri"], &[], "print the hash in SRI format")
                 ],
                 Some(File),
             ),
@@ -289,7 +554,8 @@ pub const COMMANDS: &[Cmd] = &[
                 "convert",
                 &[o!(
                     &["--to"],
-                    &[OneOf(&["base16", "nix32", "base64", "sri"])]
+                    &[OneOf(&["base16", "nix32", "base64", "sri"])],
+                    "the encoding to convert to"
                 )],
                 Some(Any)
             ),
@@ -305,38 +571,79 @@ pub const COMMANDS: &[Cmd] = &[
             c!(
                 "add",
                 &[
-                    o!(&["--mode"], &[OneOf(&["nar", "flat", "git"])]),
+                    o!(
+                        &["--mode"],
+                        &[OneOf(&["nar", "flat", "git"])],
+                        "how the path is serialised: nar, flat (a file's contents) or git (a Git object)"
+                    ),
                     o!(
                         &["--hash-algo"],
-                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])]
+                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])],
+                        "the hash algorithm of the content address, default sha256"
                     ),
-                    o!(&["-n", "--name"], &[Any]),
+                    o!(
+                        &["-n", "--name"],
+                        &[Any],
+                        "the name of the store path, default the file name"
+                    ),
                 ],
                 Some(File)
             ),
             c!(
                 "path-info",
                 &[
-                    o!(&["--json"], &[]),
-                    o!(&["-r", "--recursive"], &[]),
-                    o!(&["-S", "--closure-size"], &[])
+                    o!(&["--json"], &[], "print the information as JSON"),
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "act on the closures of the paths"
+                    ),
+                    o!(
+                        &["-S", "--closure-size"],
+                        &[],
+                        "print the size of the closures of the paths"
+                    )
                 ],
                 Some(StorePath)
             ),
             c!(
                 "sign",
                 &[
-                    o!(&["-k", "--key-file", "--key"], &[File]),
-                    o!(&["--signer"], &[Any]),
-                    o!(&["-r", "--recursive"], &[])
+                    o!(
+                        &["-k", "--key-file", "--key"],
+                        &[File],
+                        "the secret key file or PKCS#11 URI to sign with"
+                    ),
+                    o!(
+                        &["--signer"],
+                        &[Any],
+                        "the remote signer to sign with, a URL"
+                    ),
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "sign the closures of the paths"
+                    )
                 ],
                 Some(StorePath)
             ),
             c!("closure", &[], Some(StorePath)),
             c!("ls", &[], None),
             c!("verify", &[], None),
-            c!("gc", &[o!(&["--dry-run"], &[])], None),
-            c!("serve", &[o!(&["--write"], &[])], None),
+            c!(
+                "gc",
+                &[o!(
+                    &["--dry-run"],
+                    &[],
+                    "print the paths that would be deleted and delete nothing"
+                )],
+                None
+            ),
+            c!(
+                "serve",
+                &[o!(&["--write"], &[], "let clients add paths to the store")],
+                None
+            ),
             c!("load-db", &[], None),
             c!("dump-db", &[], Some(StorePath)),
         ],
@@ -344,12 +651,28 @@ pub const COMMANDS: &[Cmd] = &[
     c!(
         "copy",
         &[
-            o!(&["--to"], &[Any]),
-            o!(&["--from"], &[Any]),
-            o!(&["--to-nars"], &[File]),
-            o!(&["--dry-run"], &[]),
-            o!(&["--type"], &[Any]),
-            o!(&["--no-check-sigs"], &[]),
+            o!(&["--to"], &[Any], "the binary cache to copy to"),
+            o!(&["--from"], &[Any], "the binary cache to copy from"),
+            o!(
+                &["--to-nars"],
+                &[File],
+                "write the NAR files and their metadata to the directory PATH"
+            ),
+            o!(
+                &["--dry-run"],
+                &[],
+                "print what would be copied and copy nothing"
+            ),
+            o!(
+                &["--type"],
+                &[Any],
+                "take these kinds of paths from the derivation graph of the paths, separated by commas"
+            ),
+            o!(
+                &["--no-check-sigs"],
+                &[],
+                "copy paths without valid signatures from trusted keys"
+            ),
             EX_HOST,
             EX_NAME,
             EX_CLASS,
@@ -361,7 +684,14 @@ pub const COMMANDS: &[Cmd] = &[
         "cache",
         &[c!(
             "serve",
-            &[o!(&["--listen"], &[Any]), o!(&["--sign"], &[])],
+            &[
+                o!(&["--listen"], &[Any], "the address and port to listen on"),
+                o!(
+                    &["--sign"],
+                    &[],
+                    "add signatures by the keys of secret-key-files and the signer"
+                )
+            ],
             Some(Any)
         )]
     ),
@@ -370,26 +700,62 @@ pub const COMMANDS: &[Cmd] = &[
         &[c!(
             "serve",
             &[
-                o!(&["--stdio"], &[]),
-                o!(&["--socket"], &[File]),
-                o!(&["-k", "--key"], &[File])
+                o!(
+                    &["--stdio"],
+                    &[],
+                    "serve one client on standard input and output"
+                ),
+                o!(&["--socket"], &[File], "serve on the Unix socket at PATH"),
+                o!(
+                    &["-k", "--key"],
+                    &[File],
+                    "the secret key file or PKCS#11 URI to sign with"
+                )
             ],
             None
         )]
     ),
     Cmd {
         name: "sbom",
-        subs: &[c!("lock", &[o!(&["-o", "--output"], &[File])], Some(File))],
+        subs: &[c!(
+            "lock",
+            &[o!(&["-o", "--output"], &[File], "write the SBOM to PATH")],
+            Some(File)
+        )],
         opts: &[
             EXPR,
             ATTR,
-            o!(&["--format"], &[OneOf(&["cyclonedx", "spdx"])]),
-            o!(&["-o", "--output"], &[File]),
-            o!(&["--build-time"], &[]),
-            o!(&["--scan-binaries"], &[]),
-            o!(&["--scan-sources"], &[]),
-            o!(&["--no-fetch-deps"], &[]),
-            o!(&["--merge"], &[File]),
+            o!(
+                &["--format"],
+                &[OneOf(&["cyclonedx", "spdx"])],
+                "the SBOM format, default cyclonedx"
+            ),
+            o!(&["-o", "--output"], &[File], "write the SBOM to PATH"),
+            o!(
+                &["--build-time"],
+                &[],
+                "list the build-time dependencies as well"
+            ),
+            o!(
+                &["--scan-binaries"],
+                &[],
+                "find dependencies by scanning the output files"
+            ),
+            o!(
+                &["--scan-sources"],
+                &[],
+                "find vendored dependencies by scanning the sources"
+            ),
+            o!(
+                &["--no-fetch-deps"],
+                &[],
+                "do not fetch the vendored dependencies of fixed-output derivations"
+            ),
+            o!(
+                &["--merge"],
+                &[File],
+                "merge the components of another SBOM document"
+            ),
         ],
         args: Some(Installable),
         flake: true,
@@ -398,15 +764,34 @@ pub const COMMANDS: &[Cmd] = &[
         name: "provenance",
         subs: &[c!(
             "verify",
-            &[o!(&["--from"], &[Any]), o!(&["--public-key"], &[File])],
+            &[
+                o!(
+                    &["--from"],
+                    &[Any],
+                    "the binary cache to read the provenance of the paths from"
+                ),
+                o!(
+                    &["--public-key"],
+                    &[File],
+                    "the public key to check signatures against"
+                )
+            ],
             Some(File)
         )],
         opts: &[
             EXPR,
             ATTR,
-            o!(&["-o", "--output"], &[File]),
-            o!(&["--sign"], &[]),
-            o!(&["--to"], &[Any]),
+            o!(&["-o", "--output"], &[File], "write the provenance to PATH"),
+            o!(
+                &["--sign"],
+                &[],
+                "sign the provenance with the keys of secret-key-files"
+            ),
+            o!(
+                &["--to"],
+                &[Any],
+                "upload the provenance to the binary cache VALUE"
+            ),
         ],
         args: Some(Installable),
         flake: true,
@@ -416,11 +801,27 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             EXPR,
             ATTR,
-            o!(&["-o", "--output"], &[File]),
-            o!(&["--tarball"], &[File]),
-            o!(&["--to"], &[Any]),
-            o!(&["--drvs"], &[]),
-            o!(&["--no-fetch"], &[]),
+            o!(
+                &["-o", "--output"],
+                &[File],
+                "write the sources and the index to the directory PATH"
+            ),
+            o!(
+                &["--tarball"],
+                &[File],
+                "write the sources and the index to the tarball PATH"
+            ),
+            o!(
+                &["--to"],
+                &[Any],
+                "upload the sources to the binary cache VALUE"
+            ),
+            o!(&["--drvs"], &[], "include the derivations as well"),
+            o!(
+                &["--no-fetch"],
+                &[],
+                "use only sources already in the store"
+            ),
             EX_HOST,
             EX_NAME,
             EX_CLASS,
@@ -434,19 +835,43 @@ pub const COMMANDS: &[Cmd] = &[
             c!(
                 "update",
                 &[
-                    o!(&["-d", "--db"], &[File]),
-                    o!(&["--no-nvd"], &[]),
-                    o!(&["--nvd-years"], &[Any]),
-                    o!(&["--ecosystems"], &[Any]),
+                    o!(
+                        &["-d", "--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--no-nvd"], &[], "do not download the NVD feeds"),
+                    o!(
+                        &["--nvd-years"],
+                        &[Any],
+                        "the years of the NVD feeds to download, as FIRST-LAST"
+                    ),
+                    o!(
+                        &["--ecosystems"],
+                        &[Any],
+                        "the OSV ecosystems to download, separated by commas"
+                    ),
                 ],
                 None
             ),
             c!(
                 "import",
                 &[
-                    o!(&["-d", "--db"], &[File]),
-                    o!(&["--osv"], &[File]),
-                    o!(&["--nvd"], &[File])
+                    o!(
+                        &["-d", "--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(
+                        &["--osv"],
+                        &[File],
+                        "import OSV records from a file, a directory or a ZIP archive"
+                    ),
+                    o!(
+                        &["--nvd"],
+                        &[File],
+                        "import an NVD JSON feed, optionally gzip-compressed"
+                    )
                 ],
                 None
             ),
@@ -455,14 +880,27 @@ pub const COMMANDS: &[Cmd] = &[
     c!(
         "vuln-scan",
         &[
-            o!(&["-d", "--db"], &[File]),
-            o!(&["--vex"], &[File]),
+            o!(
+                &["-d", "--db"],
+                &[File],
+                "the database directory, default ~/.cache/cranix/vulndb"
+            ),
+            o!(
+                &["--vex"],
+                &[File],
+                "a VEX document whose statements suppress findings"
+            ),
             o!(
                 &["--fail-on"],
-                &[OneOf(&["any", "low", "medium", "high", "critical"])]
+                &[OneOf(&["any", "low", "medium", "high", "critical"])],
+                "exit with status 2 on a finding of this severity or higher"
             ),
-            o!(&["--max-db-age"], &[Any]),
-            o!(&["--report", "-o"], &[File]),
+            o!(
+                &["--max-db-age"],
+                &[Any],
+                "exit with status 3 if the database is older than this, such as 7d"
+            ),
+            o!(&["--report", "-o"], &[File], "write the report to PATH"),
         ],
         Some(File),
     ),
@@ -471,12 +909,23 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             c!(
                 "generate-secret",
-                &[o!(&["--key-name"], &[Any]), o!(&["--pkcs11"], &[Any])],
+                &[
+                    o!(
+                        &["--key-name"],
+                        &[Any],
+                        "the name of the key, such as cache.example.org-1"
+                    ),
+                    o!(&["--pkcs11"], &[Any], "the PKCS#11 URI of a key on a token")
+                ],
                 None
             ),
             c!(
                 "convert-secret-to-public",
-                &[o!(&["--pkcs11"], &[Any])],
+                &[o!(
+                    &["--pkcs11"],
+                    &[Any],
+                    "the PKCS#11 URI of a key on a token"
+                )],
                 None
             ),
             c!("convert-public-to-pem", &[], None),
@@ -486,47 +935,134 @@ pub const COMMANDS: &[Cmd] = &[
         "config",
         &[c!(
             "show",
-            &[o!(&["--show-secrets"], &[]), o!(&["--no-net"], &[])],
+            &[
+                o!(
+                    &["--show-secrets"],
+                    &[],
+                    "show the values of secret settings"
+                ),
+                o!(
+                    &["--no-net"],
+                    &[],
+                    "accepted for Nix; showing the settings never uses the network"
+                )
+            ],
             Some(Setting)
         )]
     ),
     c!(
         "daemon",
         &[
-            o!(&["--daemon"], &[]),
-            o!(&["--stdio"], &[]),
-            o!(&["--socket"], &[File]),
-            o!(&["--force-trusted"], &[]),
-            o!(&["--force-untrusted"], &[])
+            o!(
+                &["--daemon"],
+                &[],
+                "accepted for Nix; serving the socket is the default"
+            ),
+            o!(
+                &["--stdio"],
+                &[],
+                "serve one client on standard input and output"
+            ),
+            o!(&["--socket"], &[File], "serve on the Unix socket at PATH"),
+            o!(&["--force-trusted"], &[], "trust every client"),
+            o!(&["--force-untrusted"], &[], "trust no client")
         ],
         None
     ),
     c!(
         "nix-env",
         &[
-            o!(&["-p", "--profile"], &[File]),
-            o!(&["-f", "--file"], &[File]),
-            o!(&["-A", "--attr"], &[]),
-            o!(&["-a", "--available"], &[]),
-            o!(&["--installed"], &[]),
-            o!(&["-P", "--attr-path"], &[]),
-            o!(&["--out-path"], &[]),
-            o!(&["-r", "--remove-all"], &[]),
-            o!(&["--preserve-installed"], &[]),
-            o!(&["--dry-run"], &[]),
-            o!(&["-i", "--install"], &[]),
-            o!(&["-e", "--uninstall"], &[]),
-            o!(&["-u", "--upgrade"], &[]),
-            o!(&["-q", "--query"], &[]),
-            o!(&["--set-flag"], &[]),
-            o!(&["--set"], &[]),
-            o!(&["--json"], &[]),
-            o!(&["--meta"], &[]),
-            o!(&["-s", "--status"], &[]),
-            o!(&["--rollback"], &[]),
-            o!(&["--list-generations"], &[]),
-            o!(&["--delete-generations"], &[]),
-            o!(&["-G", "--switch-generation"], &[Any]),
+            o!(
+                &["-p", "--profile"],
+                &[File],
+                "the profile to act on, default ~/.nix-profile"
+            ),
+            o!(
+                &["-f", "--file"],
+                &[File],
+                "the Nix expression to take packages from"
+            ),
+            o!(
+                &["-A", "--attr"],
+                &[],
+                "take the arguments as attribute paths"
+            ),
+            o!(
+                &["-a", "--available"],
+                &[],
+                "query the packages available in the expression"
+            ),
+            o!(
+                &["--installed"],
+                &[],
+                "query the packages installed in the profile"
+            ),
+            o!(
+                &["-P", "--attr-path"],
+                &[],
+                "show the attribute path of each package"
+            ),
+            o!(&["--out-path"], &[], "show the output path of each package"),
+            o!(
+                &["-r", "--remove-all"],
+                &[],
+                "remove all other packages from the profile"
+            ),
+            o!(
+                &["--preserve-installed"],
+                &[],
+                "keep installed packages with the same name"
+            ),
+            o!(
+                &["--dry-run"],
+                &[],
+                "print what would change and change nothing"
+            ),
+            o!(
+                &["-i", "--install"],
+                &[],
+                "install packages into the profile"
+            ),
+            o!(
+                &["-e", "--uninstall"],
+                &[],
+                "remove packages from the profile"
+            ),
+            o!(&["-u", "--upgrade"], &[], "upgrade packages of the profile"),
+            o!(&["-q", "--query"], &[], "list packages"),
+            o!(&["--set-flag"], &[], "set a meta attribute of packages"),
+            o!(&["--set"], &[], "make the profile contain only the package"),
+            o!(&["--json"], &[], "print the query as JSON"),
+            o!(
+                &["--meta"],
+                &[],
+                "include the meta attributes in the JSON output"
+            ),
+            o!(
+                &["-s", "--status"],
+                &[],
+                "show whether each package is installed, available or present"
+            ),
+            o!(
+                &["--rollback"],
+                &[],
+                "switch the profile to the previous generation"
+            ),
+            o!(
+                &["--list-generations"],
+                &[],
+                "list the generations of the profile"
+            ),
+            o!(
+                &["--delete-generations"],
+                &[],
+                "delete generations: old, Nd, +N or numbers"
+            ),
+            o!(
+                &["-G", "--switch-generation"],
+                &[Any],
+                "switch the profile to generation VALUE"
+            ),
         ],
         Some(Any),
     ),
@@ -535,28 +1071,78 @@ pub const COMMANDS: &[Cmd] = &[
         subs: &[
             fc!(
                 "install",
-                &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY],
+                &[
+                    PROFILE,
+                    PRIORITY,
+                    o!(
+                        &["-f", "--file"],
+                        &[File],
+                        "the Nix file to take packages from"
+                    ),
+                    EXPR_ONLY
+                ],
                 Some(Installable)
             ),
             fc!(
                 "add",
-                &[PROFILE, PRIORITY, o!(&["-f", "--file"], &[File]), EXPR_ONLY],
+                &[
+                    PROFILE,
+                    PRIORITY,
+                    o!(
+                        &["-f", "--file"],
+                        &[File],
+                        "the Nix file to take packages from"
+                    ),
+                    EXPR_ONLY
+                ],
                 Some(Installable)
             ),
             c!(
                 "remove",
-                &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])],
+                &[
+                    PROFILE,
+                    o!(&["--all"], &[], "act on every package of the profile"),
+                    o!(
+                        &["--regex"],
+                        &[Any],
+                        "act on the packages whose name matches the regular expression"
+                    )
+                ],
                 Some(Any)
             ),
             fc!(
                 "upgrade",
-                &[PROFILE, o!(&["--all"], &[]), o!(&["--regex"], &[Any])],
+                &[
+                    PROFILE,
+                    o!(&["--all"], &[], "act on every package of the profile"),
+                    o!(
+                        &["--regex"],
+                        &[Any],
+                        "act on the packages whose name matches the regular expression"
+                    )
+                ],
                 Some(Any)
             ),
-            c!("list", &[PROFILE, o!(&["--json"], &[])], None),
+            c!(
+                "list",
+                &[PROFILE, o!(&["--json"], &[], "print the packages as JSON")],
+                None
+            ),
             c!(
                 "rollback",
-                &[PROFILE, o!(&["--to"], &[Any]), o!(&["--dry-run"], &[])],
+                &[
+                    PROFILE,
+                    o!(
+                        &["--to"],
+                        &[Any],
+                        "the generation to switch to, default the previous one"
+                    ),
+                    o!(
+                        &["--dry-run"],
+                        &[],
+                        "print what would change and change nothing"
+                    )
+                ],
                 None
             ),
             c!("history", &[PROFILE], None),
@@ -565,8 +1151,16 @@ pub const COMMANDS: &[Cmd] = &[
                 "wipe-history",
                 &[
                     PROFILE,
-                    o!(&["--older-than"], &[Any]),
-                    o!(&["--dry-run"], &[])
+                    o!(
+                        &["--older-than"],
+                        &[Any],
+                        "delete the generations older than this, such as 30d"
+                    ),
+                    o!(
+                        &["--dry-run"],
+                        &[],
+                        "print what would be deleted and delete nothing"
+                    )
                 ],
                 None
             ),
@@ -576,7 +1170,15 @@ pub const COMMANDS: &[Cmd] = &[
         flake: false,
     },
     c!("completion", &[], Some(OneOf(&["bash", "zsh", "fish"]))),
-    c!("man", &[o!(&["-o", "--out"], &[File])], None),
+    c!(
+        "man",
+        &[o!(
+            &["-o", "--out"],
+            &[File],
+            "the directory to write the pages to, default ./man"
+        )],
+        None
+    ),
 ];
 
 /// `cranix completion SHELL`.

@@ -196,60 +196,6 @@ const ABOUT: &[(&str, &str)] = &[
     ("man", "write the manual pages"),
 ];
 
-/// What the global and flake options do.
-const OPT_HELP: &[(&str, &str)] = &[
-    (
-        "--store",
-        "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info a binary cache URL",
-    ),
-    (
-        "--builders",
-        "remote builders in Nix's machines format, or @FILE",
-    ),
-    ("-I", "add [PREFIX=]PATH to the search path"),
-    (
-        "--arg",
-        "pass the expression VALUE as argument NAME to auto-called functions",
-    ),
-    (
-        "--argstr",
-        "pass the string VALUE as argument NAME to auto-called functions",
-    ),
-    ("--system", "the value of builtins.currentSystem"),
-    ("--pure", "restrict impure builtins"),
-    ("--show-trace", "show the full trace of evaluation errors"),
-    (
-        "--log-format",
-        "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages",
-    ),
-    ("--option", "set a setting; see cranix-conf(5)"),
-    ("--relaxed-sandbox", "set sandbox to relaxed"),
-    ("--quiet", "accepted for Nix; cranix has one log level"),
-    ("--verbose", "accepted for Nix; cranix has one log level"),
-    ("-h", "print the usage"),
-    ("--impure", "evaluate flakes impurely"),
-    ("--no-write-lock-file", "do not write the lock file"),
-    (
-        "--no-update-lock-file",
-        "fail if the lock file would change",
-    ),
-    ("--recreate-lock-file", "lock every input anew"),
-    ("--commit-lock-file", "commit the changed lock file"),
-    ("--no-registries", "do not use flake registries"),
-    (
-        "--refresh",
-        "fetch flakes again regardless of the tarball TTL",
-    ),
-    ("--reference-lock-file", "read the lock file from PATH"),
-    ("--output-lock-file", "write the lock file to PATH"),
-    ("--update-input", "update the input at the given path"),
-    (
-        "--override-input",
-        "use another flake reference for an input",
-    ),
-    ("--override-flake", "add a registry entry for this command"),
-];
-
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Escapes text for groff.
@@ -287,14 +233,7 @@ fn opt_items(out: &mut String, opts: &[Opt]) {
             s
         });
         out.push_str(&format!(".TP\n{names}{args}\n"));
-        let help = OPT_HELP
-            .iter()
-            .find(|(n, _)| o.names.contains(n))
-            .map(|(_, h)| *h);
-        out.push_str(&format!(
-            "{}\n",
-            esc(help.unwrap_or("See the description of the command."))
-        ));
+        out.push_str(&format!("{}.\n", esc(&capitalise(o.help))));
     }
 }
 
@@ -620,6 +559,33 @@ mod tests {
                 walk(&format!("{path} {}", s.name), s);
             }
         }
+        for c in COMMANDS {
+            walk(c.name, c);
+        }
+    }
+
+    /// Each option has a description of one line, which the page ends
+    /// with a full stop.
+    #[test]
+    fn every_option_has_a_description() {
+        fn check(path: &str, opts: &[Opt]) {
+            for o in opts {
+                let h = o.help;
+                assert!(
+                    !h.is_empty() && !h.ends_with('.') && !h.contains('\n'),
+                    "bad description for {:?} of '{path}': {h:?}",
+                    o.names
+                );
+            }
+        }
+        fn walk(path: &str, c: &Cmd) {
+            check(path, c.opts);
+            for s in c.subs {
+                walk(&format!("{path} {}", s.name), s);
+            }
+        }
+        check("global", GLOBAL_OPTS);
+        check("flake", FLAKE_OPTS);
         for c in COMMANDS {
             walk(c.name, c);
         }
