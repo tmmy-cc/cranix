@@ -25,6 +25,8 @@ names the Nix release it is compatible with.
 - The seccomp filter covers big-endian powerpc64, s390x, mips64 (n64, n32
   and o32, in both byte orders) and loongarch64 builds, and 32-bit PowerPC
   and MIPS hosts.
+- Trusted daemon clients set `substituters` and `extra-substituters` to
+  any caches, as in Nix.
 
 ### Changed
 
