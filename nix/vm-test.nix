@@ -95,6 +95,19 @@ let
     }
   '';
 
+  # A failing `uid-range` build that leaves a file of another uid of its
+  # range in its build directory.
+  uidRangeFailing = pkgs.writeText "uid-range-failing.nix" ''
+    derivation {
+      name = "uid-range-keep-failed-check";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      requiredSystemFeatures = [ "uid-range" ];
+      PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin";
+      args = [ "-c" "echo partial > note; chown 1000:1000 note; exit 1" ];
+    }
+  '';
+
   # Prints the uid owning the user namespace file given as its argument
   # (the NS_GET_OWNER_UID ioctl).
   nsOwner = pkgs.writeScript "ns-owner" ''
@@ -258,6 +271,12 @@ pkgs.testers.runNixOSTest {
         owners = auto.succeed(f"find {out} -printf '%u:%g\\n' | sort -u").split()
         assert owners == ["root:root"], f"{out} is owned by {owners}"
         auto.succeed("! ls /sys/fs/cgroup/system.slice/nix-daemon.service | grep nix-build-")
+        failure = auto.fail("nix-build ${uidRangeFailing} --no-out-link --keep-failed 2>&1")
+        kept = failure.split("build directory kept at '")[1].split("'")[0]
+        owners = auto.succeed(f"find {kept} -printf '%u:%g\\n' | sort -u").split()
+        assert owners == ["root:root"], f"{kept} is owned by {owners}"
+        auto.succeed(f"grep -q partial {kept}/note")
+        auto.succeed(f"rm -rf {kept}")
 
     with subtest("uid-range builds need auto-allocate-uids"):
         failure = machine.fail("su - alice -c 'nix-build ${uidRange} --no-out-link' 2>&1")
