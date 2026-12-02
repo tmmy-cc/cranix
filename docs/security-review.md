@@ -37,8 +37,9 @@ that group, as Nix does:
   change the file it links to.
 * A failed build's directory kept with `keep-failed` is given to the
   daemon's user after the build user's processes are killed, so it stays
-  readable once the build user is released. Entries not owned by the
-  build user, which it can only have hard-linked in, keep their owner.
+  readable once the build user is released, including entries of any uid
+  of a `uid-range` build. Entries owned by none of the build user's uids,
+  which it can only have hard-linked in, keep their owner.
 * `build-users-group` defaults to `nixbld` for root, as in Nix; NixOS
   relies on that default and leaves the setting out of `nix.conf`.
 * With an empty `build-users-group`, or when not running as root (single-user
