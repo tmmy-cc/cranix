@@ -3,7 +3,9 @@
 # nixbld user and its output belongs to root, substitutes from a local cache and
 # collects garbage without touching what Nix's GC roots keep, and rebuilds
 # after the daemon is killed in the middle of a build. A build user's
-# sandbox lives in a user namespace that root creates.
+# sandbox lives in a user namespace that root creates. A second machine
+# builds with auto-allocated uids, and gives `uid-range` builds 65536 of
+# them and a cgroup of their own.
 {
   pkgs,
   nixosModule,
@@ -79,6 +81,20 @@ let
     }
   '';
 
+  # Records the identity, uid map and cgroup of a `uid-range` build after
+  # moving into a cgroup of its own, and leaves a file of another uid of
+  # its range in its output.
+  uidRange = pkgs.writeText "uid-range.nix" ''
+    derivation {
+      name = "uid-range-check";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      requiredSystemFeatures = [ "uid-range" ];
+      PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin";
+      args = [ "-c" "mkdir $out; id -u > $out/uid; cat /proc/self/uid_map > $out/uid_map; mkdir /sys/fs/cgroup/child; echo $$ > /sys/fs/cgroup/child/cgroup.procs; cat /proc/self/cgroup > $out/cgroup; touch $out/other; chown 1000:1000 $out/other" ];
+    }
+  '';
+
   # Prints the uid owning the user namespace file given as its argument
   # (the NS_GET_OWNER_UID ioctl).
   nsOwner = pkgs.writeScript "ns-owner" ''
@@ -109,6 +125,23 @@ pkgs.testers.runNixOSTest {
       pkgs.coreutils
       pkgs.util-linux
     ];
+  };
+
+  # Builds with auto-allocated uids, which `uid-range` builds need.
+  nodes.auto = {
+    imports = [ nixosModule ];
+    services.cranix.enable = true;
+    nix.settings = {
+      auto-allocate-uids = true;
+      use-cgroups = true;
+      extra-experimental-features = [
+        "auto-allocate-uids"
+        "cgroups"
+      ];
+    };
+    users.users.alice.isNormalUser = true;
+    virtualisation.writableStore = true;
+    virtualisation.additionalPaths = [ pkgs.coreutils ];
   };
 
   testScript = ''
@@ -200,5 +233,34 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"grep -q done {out}/end && test $(ls {out} | wc -l) = 41")
         machine.succeed("nix-store --verify --check-contents")
         machine.succeed("! ls /nix/store | grep -e '^\\.tmp' -e '\\.lock$'")
+
+    auto.wait_for_unit("sockets.target")
+    start = int(auto.succeed("nix show-config | sed -n 's/^start-id = //p'").strip())
+    count = int(auto.succeed("nix show-config | sed -n 's/^id-count = //p'").strip())
+
+    with subtest("builds run with auto-allocated uids"):
+        out = auto.succeed("su - alice -c 'nix-build ${whoami} --no-out-link'").strip().splitlines()[-1]
+        uid = int(auto.succeed(f"cat {out}").strip())
+        assert start <= uid < start + count, f"the build ran as uid {uid}"
+        auto.fail(f"getent passwd {uid}")
+        owner = auto.succeed(f"stat -c %u:%g:%a {out}").strip()
+        assert owner == "0:0:444", f"output is {owner}"
+        auto.succeed("test -f /nix/var/nix/userpool2/slot-0")
+
+    with subtest("uid-range builds get 65536 uids and their own cgroup"):
+        out = auto.succeed("su - alice -c 'nix-build ${uidRange} --no-out-link'").strip().splitlines()[-1]
+        assert auto.succeed(f"cat {out}/uid").strip() == "0"
+        inside, host, ids = auto.succeed(f"cat {out}/uid_map").split()
+        assert inside == "0" and ids == "65536", f"uid map {inside} {host} {ids}"
+        assert start <= int(host) < start + count, f"the range starts at {host}"
+        cgroup = auto.succeed(f"cat {out}/cgroup").strip()
+        assert cgroup == "0::/child", f"the build's cgroup is {cgroup}"
+        owners = auto.succeed(f"find {out} -printf '%u:%g\\n' | sort -u").split()
+        assert owners == ["root:root"], f"{out} is owned by {owners}"
+        auto.succeed("! ls /sys/fs/cgroup/system.slice/nix-daemon.service | grep nix-build-")
+
+    with subtest("uid-range builds need auto-allocate-uids"):
+        failure = machine.fail("su - alice -c 'nix-build ${uidRange} --no-out-link' 2>&1")
+        assert "requires the setting 'auto-allocate-uids'" in failure, failure
   '';
 }
