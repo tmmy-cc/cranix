@@ -30,6 +30,10 @@ jobs:
           key: lint
       - name: cargo fmt
         run: .github/dev cargo fmt --all --check
+      # tests/exprs.nix holds expressions separated by #--- markers, so it
+      # is no single Nix file the formatter can parse.
+      - name: nix fmt
+        run: git ls-files -z '*.nix' ':!tests/exprs.nix' | xargs -0 nix fmt -- --check
       - name: cargo check without warnings
         run: RUSTFLAGS="-D warnings" .github/dev cargo check --workspace --all-targets --locked
 
