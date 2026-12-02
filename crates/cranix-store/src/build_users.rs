@@ -316,21 +316,23 @@ impl BuildUser {
     }
 
     /// Gives a kept build directory to the daemon's user, so it stays
-    /// readable once this user is released. Entries this user does not
-    /// own, which a builder can only have hard-linked in, keep their owner.
+    /// readable once this user is released. Entries owned by a uid outside
+    /// this user's uids, which a builder can only have hard-linked in, keep
+    /// their owner.
     pub fn reclaim(&self, p: &Path) -> Result<()> {
         // SAFETY: geteuid and getegid cannot fail.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        chown_owned(p, uid, gid, self.uid)
+        chown_owned(p, uid, gid, &(self.uid..self.uid + self.count))
     }
 }
 
-/// Changes the owner of every entry at or below `p` owned by `from`,
-/// without following symlinks, and leaves the other entries as they are.
-fn chown_owned(p: &Path, uid: u32, gid: u32, from: u32) -> Result<()> {
+/// Changes the owner of every entry at or below `p` owned by a uid in
+/// `from`, without following symlinks, and leaves the other entries as they
+/// are.
+fn chown_owned(p: &Path, uid: u32, gid: u32, from: &std::ops::Range<u32>) -> Result<()> {
     let err = |e: io::Error| format!("changing the owner of '{}': {e}", p.display());
     let md = fs::symlink_metadata(p).map_err(err)?;
-    if md.uid() != from {
+    if !from.contains(&md.uid()) {
         return Ok(());
     }
     if md.is_dir() {
@@ -494,11 +496,35 @@ mod tests {
         // SAFETY: geteuid and getegid cannot fail.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         // Entries of another uid are left alone without an error.
-        chown_owned(&d, uid, gid, uid.wrapping_add(1)).unwrap();
+        chown_owned(&d, uid, gid, &(uid.wrapping_add(1)..uid.wrapping_add(2))).unwrap();
         // Entries of `from` are given to `uid`.
-        chown_owned(&d, uid, gid, uid).unwrap();
+        chown_owned(&d, uid, gid, &(uid..uid + 1)).unwrap();
         let md = fs::symlink_metadata(d.join("sub/f")).unwrap();
         assert_eq!((md.uid(), md.gid()), (uid, gid));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn chown_owned_takes_any_uid_of_the_range() {
+        let d = std::env::temp_dir().join(format!("cranix-bu-range-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        // SAFETY: geteuid and getegid cannot fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        // An unreadable directory shows whether the walk descends into it:
+        // it does for an owner anywhere in the range, and fails there.
+        fs::set_permissions(d.join("sub"), fs::Permissions::from_mode(0o000)).unwrap();
+        let first = uid.saturating_sub(1000);
+        let inside = chown_owned(&d, uid, gid, &(first..uid + 1));
+        let below = chown_owned(&d, uid, gid, &(first..uid));
+        let above = chown_owned(&d, uid, gid, &(uid + 1..uid + 1001));
+        fs::set_permissions(d.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        if uid != 0 {
+            let e = inside.unwrap_err();
+            assert!(e.contains("sub"), "{e}");
+        }
+        below.unwrap();
+        above.unwrap();
     }
 }
