@@ -16,6 +16,8 @@ use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePa
 use cranix_store::build::BuildOptions;
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
+use cranix_store::settings::Settings;
+use cranix_store::substitute::Substituters;
 use cranix_store::{Missing, PathInfo, Store};
 
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Op, Realisation, minor};
@@ -38,6 +40,10 @@ pub struct DaemonConfig {
     /// the ones that build or reach the network when the daemon serves
     /// untrusted test input.
     pub refused_ops: Vec<Op>,
+    /// The daemon's settings. Clients choose their substituters from its
+    /// `substituters` and `trusted-substituters`, and the caches they
+    /// choose are opened with it.
+    pub settings: Settings,
 }
 
 impl Default for DaemonConfig {
@@ -48,6 +54,7 @@ impl Default for DaemonConfig {
             trust_own_user: true,
             build: BuildOptions::default(),
             refused_ops: Vec::new(),
+            settings: Settings::default(),
         }
     }
 }
@@ -164,6 +171,32 @@ struct Conn<'d> {
     /// The client's `useSubstitutes`: whether its requests may download
     /// from the daemon's substituters.
     substitute: bool,
+    /// The store with the substituters the client chose, when they differ
+    /// from the daemon's.
+    chosen: Option<Store>,
+}
+
+/// The substituters a client sends with `SetOptions`, restricted to the
+/// ones the daemon allows.
+#[derive(Default)]
+struct ChosenSubstituters {
+    /// `substituters`, which replaces the daemon's list.
+    base: Option<Vec<String>>,
+    /// `extra-substituters`, appended to the list.
+    extra: Vec<String>,
+}
+
+impl ChosenSubstituters {
+    /// The list the client setting `name` fills, if it names substituters
+    /// the client may set. As in Nix, `extra-substituters` is a restricted
+    /// setting for untrusted clients.
+    fn slot(&mut self, name: &str, trusted: bool) -> Option<&mut Vec<String>> {
+        match name {
+            "substituters" | "binary-caches" => Some(self.base.insert(Vec::new())),
+            "extra-substituters" | "extra-binary-caches" if trusted => Some(&mut self.extra),
+            _ => None,
+        }
+    }
 }
 
 /// Outcome of an operation: an error goes to the client as `STDERR_ERROR`,
@@ -299,6 +332,7 @@ impl Daemon {
                 ..self.config.build.clone()
             },
             substitute: true,
+            chosen: None,
         };
         // An entry per connection, so the daemon knows when none is left.
         self.temp_roots.lock().unwrap().entry(id).or_default();
@@ -347,7 +381,7 @@ impl Conn<'_> {
     }
 
     fn store(&self) -> &Store {
-        &self.d.store
+        self.chosen.as_ref().unwrap_or(&self.d.store)
     }
 
     fn add_temp_root(&self, p: &StorePath) {
@@ -739,16 +773,22 @@ impl Conn<'_> {
                 self.opts.max_silent_time = max_silent;
                 if minor(self.version) >= 12 {
                     let n = self.r.read_u64()?;
-                    let mut ignored = Vec::new();
+                    let mut warnings = Vec::new();
+                    let mut subs = ChosenSubstituters::default();
                     for _ in 0..n {
                         let k = self.r.read_string()?;
                         let v = self.r.read_string()?;
-                        if !self.client_setting(&k, &v) {
-                            ignored.push(k);
+                        if let Some(list) = subs.slot(&k, self.trusted) {
+                            warnings.extend(self.allowed_substituters(&v, list));
+                        } else if !self.client_setting(&k, &v) {
+                            warnings.push(format!("ignoring the client-specified setting '{k}', because it is a restricted setting and you are not a trusted user"));
                         }
                     }
-                    for k in ignored {
-                        self.log(&format!("warning: ignoring the client-specified setting '{k}', because it is a restricted setting and you are not a trusted user"))?;
+                    if let Err(e) = self.choose_substituters(subs) {
+                        warnings.push(e);
+                    }
+                    for w in warnings {
+                        self.log(&format!("warning: {w}"))?;
                     }
                 }
                 if jobs > 0 {
@@ -1156,13 +1196,55 @@ impl Conn<'_> {
         }
     }
 
+    /// The entries of the client's substituter list `value` that are among
+    /// the daemon's `substituters` or `trusted-substituters`, appended to
+    /// `list`, as Nix accepts them from untrusted clients: a URL matches
+    /// itself or the same URL with a trailing slash. Returns a warning for
+    /// each other entry, which untrusted clients get to see.
+    fn allowed_substituters(&self, value: &str, list: &mut Vec<String>) -> Vec<String> {
+        let s = &self.d.config.settings;
+        let allowed = |u: &str| {
+            s.substituters
+                .iter()
+                .chain(&s.trusted_substituters)
+                .any(|a| a == u)
+        };
+        let mut warnings = Vec::new();
+        for u in value.split_whitespace() {
+            if allowed(u) {
+                list.push(u.to_string());
+            } else if !u.ends_with('/') && allowed(&format!("{u}/")) {
+                list.push(format!("{u}/"));
+            } else if !self.trusted {
+                warnings.push(format!("ignoring untrusted substituter '{u}', you are not a trusted user.\nRun `man nix.conf` for more information on the `substituters` configuration option."));
+            }
+        }
+        warnings
+    }
+
+    /// Makes the connection substitute from the client's choice, or from
+    /// the daemon's substituters when the client chose none or the same.
+    fn choose_substituters(&mut self, subs: ChosenSubstituters) -> Result<()> {
+        let s = &self.d.config.settings;
+        let mut urls = subs.base.unwrap_or_else(|| s.substituters.clone());
+        urls.extend(subs.extra);
+        if urls == s.substituters {
+            self.chosen = None;
+            return Ok(());
+        }
+        let mut settings = s.clone();
+        settings.set("substituters", &urls.join(" "))?;
+        let caches = Substituters::from_settings(&settings)?;
+        self.chosen = Some(self.d.store.with_substituters(caches));
+        Ok(())
+    }
+
     /// Applies one setting a client sends with `SetOptions`. The build
     /// limits apply to every client; trusted clients may also enable the
     /// experimental features the builder uses. The daemon's own settings
-    /// decide everything else, such as the sandbox, the substituters and
-    /// the keys signatures are checked against. Returns `false` for a
-    /// setting ignored because the client is untrusted, which Nix would
-    /// apply for a trusted one.
+    /// decide everything else, such as the sandbox and the keys signatures
+    /// are checked against. Returns `false` for a setting ignored because
+    /// the client is untrusted, which Nix would apply for a trusted one.
     fn client_setting(&mut self, name: &str, value: &str) -> bool {
         let num = || value.parse::<u64>().ok();
         match name {

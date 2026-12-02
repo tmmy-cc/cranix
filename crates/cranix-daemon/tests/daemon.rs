@@ -254,7 +254,6 @@ fn untrusted_clients_cannot_override_privileged_settings() {
     let msgs = msgs.lock().unwrap().join("\n");
     for k in [
         "sandbox",
-        "substituters",
         "extra-substituters",
         "trusted-public-keys",
         "require-sigs",
@@ -267,6 +266,10 @@ fn untrusted_clients_cannot_override_privileged_settings() {
             "{k}: {msgs}"
         );
     }
+    assert!(
+        msgs.contains("ignoring untrusted substituter 'https://cache.example.org', you are not a trusted user.\nRun `man nix.conf` for more information on the `substituters` configuration option."),
+        "{msgs}"
+    );
     assert!(
         !msgs.contains("'timeout'") && !msgs.contains("'builders'"),
         "{msgs}"
@@ -283,6 +286,84 @@ fn untrusted_clients_cannot_override_privileged_settings() {
     let (mut c, msgs) = connect_logged(&daemon, true);
     c.set_options(&opts).unwrap();
     assert!(msgs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn untrusted_clients_choose_from_trusted_substituters() {
+    let root = scratch("trusted-subst");
+    let src = Store::open_at(&root.join("src")).unwrap();
+    let sd = src.dir.clone();
+    let key = SecretKey::from_seed("test-1", &[7; 32]);
+    let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
+    let server = cache_server::CacheServer::start(&root.join("cache"));
+    let cache = BinaryCache::open(&server.url).unwrap();
+    cache.init_for_writing(&sd).unwrap();
+    cache
+        .add_path(
+            &sd,
+            &src.real_path(&a),
+            &src.query_info(&a).unwrap().unwrap(),
+            &[],
+            &[key.clone().signer()],
+        )
+        .unwrap();
+
+    let dst = Store::open(sd.clone(), root.join("dst/store"), root.join("dst/var")).unwrap();
+    let mut settings = Settings::default();
+    settings.set("substituters", "").unwrap();
+    // Listed with a trailing slash, which a client may leave out.
+    settings
+        .set("trusted-substituters", &format!("{}/", server.url))
+        .unwrap();
+    settings
+        .set("trusted-public-keys", &key.to_public().to_string())
+        .unwrap();
+    settings.set("narinfo-cache-negative-ttl", "0").unwrap();
+    let config = DaemonConfig {
+        settings,
+        ..DaemonConfig::default()
+    };
+    let daemon = Arc::new(Daemon::new(dst, config));
+
+    // The trusted substituters are not used unless a client asks.
+    let mut c = connect(&daemon, false);
+    c.set_options(&Default::default()).unwrap();
+    let e = c.ensure_path(&a).unwrap_err();
+    assert!(e.contains("does not exist and cannot be created"), "{e}");
+
+    let opts = |k: &str, v: String| ClientOptions {
+        overrides: vec![(k.to_string(), v)],
+        ..Default::default()
+    };
+    // As in Nix, `extra-substituters` is a restricted setting for
+    // untrusted clients, whatever caches it names.
+    let (mut c, msgs) = connect_logged(&daemon, false);
+    c.set_options(&opts("extra-substituters", server.url.clone()))
+        .unwrap();
+    let msgs = msgs.lock().unwrap().join("\n");
+    assert!(
+        msgs.contains("ignoring the client-specified setting 'extra-substituters', because it is a restricted setting and you are not a trusted user"),
+        "{msgs}"
+    );
+    let e = c.ensure_path(&a).unwrap_err();
+    assert!(e.contains("does not exist and cannot be created"), "{e}");
+
+    let (mut c, msgs) = connect_logged(&daemon, false);
+    c.set_options(&opts(
+        "substituters",
+        format!("https://evil.example {}", server.url),
+    ))
+    .unwrap();
+    let msgs = msgs.lock().unwrap().join("\n");
+    assert!(
+        msgs.contains(
+            "ignoring untrusted substituter 'https://evil.example', you are not a trusted user."
+        ),
+        "{msgs}"
+    );
+    assert!(!msgs.contains(&server.url), "{msgs}");
+    c.ensure_path(&a).unwrap();
+    assert!(daemon.store.is_valid(&a));
 }
 
 #[test]

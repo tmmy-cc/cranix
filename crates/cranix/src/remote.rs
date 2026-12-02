@@ -211,13 +211,14 @@ pub fn cmd_serve(store: Store, args: &[String], settings: &Settings) -> Result<(
 }
 
 /// `cranix daemon [--stdio] [--socket PATH] [--force-trusted|--force-untrusted]`;
-/// `trusted-users`, `allowed-users` and the build settings come from
-/// `settings`.
+/// `trusted-users`, `allowed-users`, the substituters clients may choose
+/// and the build settings come from `settings`.
 pub fn cmd_daemon(store: Store, args: &[String], settings: &Settings) -> Result<(), String> {
     let mut config = DaemonConfig {
         trusted_users: settings.trusted_users.clone(),
         allowed_users: settings.allowed_users.clone(),
         build: settings.build_options(),
+        settings: settings.clone(),
         ..Default::default()
     };
     let mut stdio = false;
