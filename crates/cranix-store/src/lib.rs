@@ -37,7 +37,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{DrvHash, FileIngestion, StoreDir, StorePath, nar};
@@ -62,22 +62,22 @@ pub struct Store {
     state: PathBuf,
     /// Shared `flock` on `state/gc.lock`, held for the handle's lifetime so
     /// garbage collection can tell the store is in use.
-    lock: fs::File,
+    lock: Arc<fs::File>,
     /// Binary caches consulted for missing paths; none by default.
     subst: substitute::Substituters,
     /// `hashDerivationModulo` of `.drv` files, which content-addressed
     /// builds need to name realisations.
-    drv_hashes: Mutex<HashMap<StorePath, DrvHash>>,
+    drv_hashes: Arc<Mutex<HashMap<StorePath, DrvHash>>>,
     /// `secret-key-files`: keys that sign the realisations registered here.
     signing_keys: SigningKeys,
     /// Nix's GC roots, honoured as well for the system store.
     nix_gcroots: Option<PathBuf>,
     /// Nix's database, `var/nix/db` beside the store directory.
-    nix: nixdb::NixDb,
+    nix: Arc<nixdb::NixDb>,
 }
 
 /// Secret keys, printed by their names only.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SigningKeys(pub(crate) Vec<cranix_core::signing::SignerRef>);
 
 impl std::fmt::Debug for SigningKeys {
@@ -179,12 +179,12 @@ impl Store {
             dir,
             real,
             state,
-            lock,
+            lock: Arc::new(lock),
             subst: Default::default(),
-            drv_hashes: Mutex::new(HashMap::new()),
+            drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),
             nix_gcroots,
-            nix,
+            nix: Arc::new(nix),
         };
         Ok(store)
     }
