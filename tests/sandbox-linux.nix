@@ -18,12 +18,20 @@ let
     version = "0.1.0";
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../crates ];
+      fileset = lib.fileset.unions [
+        ../Cargo.toml
+        ../Cargo.lock
+        ../crates
+      ];
     };
     cargoLock.lockFile = ../Cargo.lock;
     # nixpkgs may ship a rustc older than the workspace's rust-version;
     # the code does not depend on the difference.
-    cargoBuildFlags = [ "-p" "cranix" "--ignore-rust-version" ];
+    cargoBuildFlags = [
+      "-p"
+      "cranix"
+      "--ignore-rust-version"
+    ];
     doCheck = false;
   };
 in

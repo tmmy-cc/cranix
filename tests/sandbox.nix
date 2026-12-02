@@ -16,13 +16,20 @@
   tag ? "",
 }:
 let
-  sh = name: script: extra:
-    derivation ({
-      name = "${name}${tag}";
-      system = builtins.currentSystem;
-      builder = bash;
-      args = [ "-c" script ];
-    } // extra);
+  sh =
+    name: script: extra:
+    derivation (
+      {
+        name = "${name}${tag}";
+        system = builtins.currentSystem;
+        builder = bash;
+        args = [
+          "-c"
+          script
+        ];
+      }
+      // extra
+    );
 in
 {
   probe = sh "sandbox-probe" ''
@@ -40,15 +47,18 @@ in
     if read -r _ < ${secret}; then echo "read: allowed"; else echo "read: denied"; fi > $out
   '' { __noChroot = true; };
 
-  fetch = sh "sandbox-fetch" ''
-    exec 3<>/dev/tcp/127.0.0.1/${port}
-    read -r line <&3
-    echo "$line" > $out
-  '' {
-    outputHashMode = "flat";
-    outputHashAlgo = "sha256";
-    outputHash = builtins.hashString "sha256" "hello from the network\n";
-  };
+  fetch =
+    sh "sandbox-fetch"
+      ''
+        exec 3<>/dev/tcp/127.0.0.1/${port}
+        read -r line <&3
+        echo "$line" > $out
+      ''
+      {
+        outputHashMode = "flat";
+        outputHashAlgo = "sha256";
+        outputHash = builtins.hashString "sha256" "hello from the network\n";
+      };
 
   # Records the Linux process personality the builder runs with.
   personality = sh "sandbox-personality" ''

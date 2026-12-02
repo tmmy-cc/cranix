@@ -8,14 +8,21 @@ let
     /bin/chmod +x $out/d/x
     /bin/ln -s f $out/l
   '';
-  drv = name: extra:
-    derivation ({
-      inherit name system;
-      builder = "/bin/sh";
-      args = [ "-c" script ];
-      outputHashMode = "git";
-      outputHashAlgo = "sha1";
-    } // extra);
+  drv =
+    name: extra:
+    derivation (
+      {
+        inherit name system;
+        builder = "/bin/sh";
+        args = [
+          "-c"
+          script
+        ];
+        outputHashMode = "git";
+        outputHashAlgo = "sha1";
+      }
+      // extra
+    );
 in
 {
   # Fixed-output, with the tree's Git SHA-1.
@@ -29,7 +36,10 @@ in
     name = "blob";
     inherit system;
     builder = "/bin/sh";
-    args = [ "-c" "echo hi > $out" ];
+    args = [
+      "-c"
+      "echo hi > $out"
+    ];
     outputHashMode = "git";
     outputHashAlgo = "sha1";
     __contentAddressed = true;
@@ -40,6 +50,9 @@ in
     name = "user";
     inherit system;
     builder = "/bin/sh";
-    args = [ "-c" "echo ${(drv "floating" { __contentAddressed = true; })} > $out" ];
+    args = [
+      "-c"
+      "echo ${(drv "floating" { __contentAddressed = true; })} > $out"
+    ];
   };
 }
