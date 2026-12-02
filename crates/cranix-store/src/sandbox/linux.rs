@@ -1134,14 +1134,29 @@ mod tests {
         );
     }
 
-    /// Runs the filter on one system call, as the kernel would.
-    fn run(f: &SyscallFilter, arch: u32, nr: u32, args: [u64; 6]) -> u32 {
+    /// Runs the filter on one system call, as a kernel of the given byte
+    /// order would: `struct seccomp_data` is in the kernel's byte order.
+    fn run(f: &SyscallFilter, big_endian: bool, arch: u32, nr: u32, args: [u64; 6]) -> u32 {
+        let u32_bytes = |v: u32| {
+            if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            }
+        };
+        let u64_bytes = |v: u64| {
+            if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            }
+        };
         let mut data = Vec::new();
-        data.extend(nr.to_le_bytes());
-        data.extend(arch.to_le_bytes());
-        data.extend(0u64.to_le_bytes());
+        data.extend(u32_bytes(nr));
+        data.extend(u32_bytes(arch));
+        data.extend(u64_bytes(0));
         for a in args {
-            data.extend(a.to_le_bytes());
+            data.extend(u64_bytes(a));
         }
         let (mut pc, mut acc) = (0usize, 0u32);
         loop {
@@ -1150,7 +1165,12 @@ mod tests {
             pc += 1;
             if code == libc::BPF_LD | libc::BPF_W | libc::BPF_ABS {
                 let o = i.k as usize;
-                acc = u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+                let word = data[o..o + 4].try_into().unwrap();
+                acc = if big_endian {
+                    u32::from_be_bytes(word)
+                } else {
+                    u32::from_le_bytes(word)
+                };
             } else if code == libc::BPF_RET | libc::BPF_K {
                 return i.k;
             } else {
@@ -1224,14 +1244,15 @@ mod tests {
         other: 3,
     };
 
-    /// Every architecture the filter supports, with the ABIs it covers.
-    const ARCHES: &[(&str, &[Case])] = &[
-        ("x86_64", &[X86_64_CASE, I386_CASE]),
-        ("x86", &[I386_CASE]),
-        ("aarch64", &[AARCH64_CASE, ARM_CASE]),
-        ("arm", &[ARM_CASE]),
-        ("riscv64", &[RISCV64_CASE, RISCV32_CASE]),
-        ("powerpc64le", &[PPC64LE_CASE, PPC_CASE]),
+    /// Every architecture the filter supports, whether its kernel is
+    /// big-endian, and the ABIs it covers.
+    const ARCHES: &[(&str, bool, &[Case])] = &[
+        ("x86_64", false, &[X86_64_CASE, I386_CASE]),
+        ("x86", false, &[I386_CASE]),
+        ("aarch64", false, &[AARCH64_CASE, ARM_CASE]),
+        ("arm", false, &[ARM_CASE]),
+        ("riscv64", false, &[RISCV64_CASE, RISCV32_CASE]),
+        ("powerpc64le", false, &[PPC64LE_CASE, PPC_CASE]),
     ];
 
     /// `fchmodat(AT_FDCWD, path, mode)`: the mode is the third argument.
@@ -1243,23 +1264,23 @@ mod tests {
     fn filter_refuses_setuid_and_xattrs() {
         let eperm = SECCOMP_RET_ERRNO | libc::EPERM as u32;
         let enotsup = SECCOMP_RET_ERRNO | libc::ENOTSUP as u32;
-        for (name, cases) in ARCHES {
+        for (name, be, cases) in ARCHES {
             let f = SyscallFilter::for_arch(name);
+            let run = |arch, nr, args| run(&f, *be, arch, nr, args);
             for c in *cases {
                 let what = format!("{name}, audit arch {:#x}", c.arch);
                 for mode in [0o4755, 0o2755, 0o6755] {
-                    assert_eq!(run(&f, c.arch, c.fchmodat, fchmodat(mode)), eperm, "{what}");
+                    assert_eq!(run(c.arch, c.fchmodat, fchmodat(mode)), eperm, "{what}");
                 }
-                let got = run(&f, c.arch, c.fchmodat, fchmodat(0o755));
+                let got = run(c.arch, c.fchmodat, fchmodat(0o755));
                 assert_eq!(got, SECCOMP_RET_ALLOW, "{what}");
-                assert_eq!(run(&f, c.arch, c.setxattr, [0; 6]), enotsup, "{what}");
-                assert_eq!(
-                    run(&f, c.arch, c.other, [0; 6]),
-                    SECCOMP_RET_ALLOW,
-                    "{what}"
-                );
+                // The mode is a 32-bit `mode_t`; only the low half counts.
+                let got = run(c.arch, c.fchmodat, fchmodat(0o6755 << 32));
+                assert_eq!(got, SECCOMP_RET_ALLOW, "{what}");
+                assert_eq!(run(c.arch, c.setxattr, [0; 6]), enotsup, "{what}");
+                assert_eq!(run(c.arch, c.other, [0; 6]), SECCOMP_RET_ALLOW, "{what}");
             }
-            let got = run(&f, 0x1234, 15, [0, 0o6755, 0, 0, 0, 0]);
+            let got = run(0x1234, 15, [0, 0o6755, 0, 0, 0, 0]);
             assert_eq!(got, SECCOMP_RET_ALLOW, "{name}");
         }
     }
@@ -1268,20 +1289,21 @@ mod tests {
     fn filter_refuses_x32() {
         let f = SyscallFilter::for_arch("x86_64");
         assert_eq!(
-            run(&f, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | 90, [0; 6]),
+            run(&f, false, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | 90, [0; 6]),
             SECCOMP_RET_ERRNO | libc::ENOSYS as u32
         );
     }
 
     #[test]
     fn filter_of_the_host_covers_its_arch() {
-        let Some((_, cases)) = ARCHES.iter().find(|(name, _)| *name == host_arch()) else {
+        let Some((_, be, cases)) = ARCHES.iter().find(|(name, ..)| *name == host_arch()) else {
             return;
         };
+        assert_eq!(*be, cfg!(target_endian = "big"));
         let f = SyscallFilter::new();
         let c = &cases[0];
         assert_eq!(
-            run(&f, c.arch, c.fchmodat, fchmodat(0o4755)),
+            run(&f, *be, c.arch, c.fchmodat, fchmodat(0o4755)),
             SECCOMP_RET_ERRNO | libc::EPERM as u32
         );
     }
