@@ -182,6 +182,9 @@ struct Conn<'d> {
 struct ChosenSubstituters {
     /// `substituters`, which replaces the daemon's list.
     base: Option<Vec<String>>,
+    /// A trusted client's `trusted-public-keys`, `extra-trusted-public-keys`
+    /// and `require-sigs`, in the order Nix applies them.
+    sigs: BTreeMap<String, String>,
 }
 
 impl ChosenSubstituters {
@@ -208,7 +211,23 @@ impl ChosenSubstituters {
                 list = urls.collect();
             }
         }
-        Self { base: Some(list) }
+        Self {
+            base: Some(list),
+            sigs: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the client setting `name` decides which signatures
+    /// substitutes need.
+    fn names_signatures(name: &str) -> bool {
+        matches!(
+            name,
+            "trusted-public-keys"
+                | "binary-cache-public-keys"
+                | "extra-trusted-public-keys"
+                | "extra-binary-cache-public-keys"
+                | "require-sigs"
+        )
     }
 
     /// The list an untrusted client's setting `name` fills, if it names
@@ -799,11 +818,14 @@ impl Conn<'_> {
                     let mut warnings = Vec::new();
                     let mut subs = ChosenSubstituters::default();
                     let mut trusted_subs = BTreeMap::new();
+                    let mut trusted_sigs = BTreeMap::new();
                     for _ in 0..n {
                         let k = self.r.read_string()?;
                         let v = self.r.read_string()?;
                         if self.trusted && ChosenSubstituters::names(&k) {
                             trusted_subs.entry(k).or_insert(v);
+                        } else if self.trusted && ChosenSubstituters::names_signatures(&k) {
+                            trusted_sigs.entry(k).or_insert(v);
                         } else if let Some(list) = subs.slot(&k) {
                             warnings.extend(self.allowed_substituters(&v, list));
                         } else if !self.client_setting(&k, &v) {
@@ -815,6 +837,7 @@ impl Conn<'_> {
                             &self.d.config.settings.substituters,
                             &trusted_subs,
                         );
+                        subs.sigs = trusted_sigs;
                     }
                     if let Err(e) = self.choose_substituters(subs) {
                         warnings.push(e);
@@ -1259,11 +1282,17 @@ impl Conn<'_> {
     fn choose_substituters(&mut self, subs: ChosenSubstituters) -> Result<()> {
         let s = &self.d.config.settings;
         let urls = subs.base.unwrap_or_else(|| s.substituters.clone());
-        if urls == s.substituters {
+        let mut settings = s.clone();
+        for (name, value) in &subs.sigs {
+            settings.set(name, value)?;
+        }
+        if urls == s.substituters
+            && settings.trusted_public_keys == s.trusted_public_keys
+            && settings.require_sigs == s.require_sigs
+        {
             self.chosen = None;
             return Ok(());
         }
-        let mut settings = s.clone();
         settings.set("substituters", &urls.join(" "))?;
         let caches = Substituters::from_settings(&settings)?;
         self.chosen = Some(self.d.store.with_substituters(caches));
@@ -1273,8 +1302,7 @@ impl Conn<'_> {
     /// Applies one setting a client sends with `SetOptions`. The build
     /// limits apply to every client; trusted clients may also enable the
     /// experimental features the builder uses. The daemon's own settings
-    /// decide everything else, such as the sandbox and the keys signatures
-    /// are checked against. Returns `false` for a setting ignored because
+    /// decide everything else, such as the sandbox and the build users. Returns `false` for a setting ignored because
     /// the client is untrusted, which Nix would apply for a trusted one.
     fn client_setting(&mut self, name: &str, value: &str) -> bool {
         let num = || value.parse::<u64>().ok();

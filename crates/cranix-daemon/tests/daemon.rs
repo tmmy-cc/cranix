@@ -366,13 +366,24 @@ fn untrusted_clients_choose_from_trusted_substituters() {
     assert!(daemon.store.is_valid(&a));
 }
 
+/// The info of `p` without its content address, so that substituting it
+/// needs a signature.
+fn unaddressed(store: &Store, p: &StorePath) -> PathInfo {
+    PathInfo {
+        ca: None,
+        ..store.query_info(p).unwrap().unwrap()
+    }
+}
+
 #[test]
 fn trusted_clients_set_any_substituters() {
     let root = scratch("trusted-client-subst");
     let src = Store::open_at(&root.join("src")).unwrap();
     let sd = src.dir.clone();
     let key = SecretKey::from_seed("test-1", &[7; 32]);
+    let other = SecretKey::from_seed("test-2", &[9; 32]);
     let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
+    let b = src.add_text("b", b"beta", &BTreeSet::new()).unwrap();
     let server = cache_server::CacheServer::start(&root.join("cache"));
     let cache = BinaryCache::open(&server.url).unwrap();
     cache.init_for_writing(&sd).unwrap();
@@ -383,6 +394,15 @@ fn trusted_clients_set_any_substituters() {
             &src.query_info(&a).unwrap().unwrap(),
             &[],
             &[key.clone().signer()],
+        )
+        .unwrap();
+    cache
+        .add_path(
+            &sd,
+            &src.real_path(&b),
+            &unaddressed(&src, &b),
+            &[],
+            &[other.clone().signer()],
         )
         .unwrap();
 
@@ -425,6 +445,39 @@ fn trusted_clients_set_any_substituters() {
     assert!(msgs.lock().unwrap().is_empty());
     c.ensure_path(&a).unwrap();
     assert!(daemon.store.is_valid(&a));
+
+    // A path signed by a key only the client trusts.
+    let e = c.ensure_path(&b).unwrap_err();
+    assert!(e.contains("does not exist and cannot be created"), "{e}");
+    let other_pub = other.to_public().to_string();
+    let (mut c, msgs) = connect_logged(&daemon, true);
+    c.set_options(&opts(&[
+        ("extra-substituters", &server.url),
+        ("extra-trusted-public-keys", &other_pub),
+    ]))
+    .unwrap();
+    assert!(msgs.lock().unwrap().is_empty());
+    c.ensure_path(&b).unwrap();
+    assert!(daemon.store.is_valid(&b));
+
+    // `require-sigs = false` accepts unsigned paths as well.
+    let u = src.add_text("u", b"unsigned", &BTreeSet::new()).unwrap();
+    cache
+        .add_path(&sd, &src.real_path(&u), &unaddressed(&src, &u), &[], &[])
+        .unwrap();
+    let (mut c, _) = connect_logged(&daemon, true);
+    c.set_options(&opts(&[("extra-substituters", &server.url)]))
+        .unwrap();
+    assert!(c.ensure_path(&u).is_err());
+    let (mut c, msgs) = connect_logged(&daemon, true);
+    c.set_options(&opts(&[
+        ("extra-substituters", &server.url),
+        ("require-sigs", "false"),
+    ]))
+    .unwrap();
+    assert!(msgs.lock().unwrap().is_empty());
+    c.ensure_path(&u).unwrap();
+    assert!(daemon.store.is_valid(&u));
 }
 
 #[test]
