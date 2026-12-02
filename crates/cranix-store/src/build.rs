@@ -862,6 +862,93 @@ impl Store {
         r
     }
 
+    /// Nix's `exportReferences`: the closure of `paths`, which must be in the
+    /// input closure, together with the closures of the outputs of the
+    /// derivations in it.
+    fn export_references<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+        inputs: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>> {
+        let mut roots = BTreeSet::new();
+        for s in paths {
+            let p = self
+                .dir
+                .to_store_path(s)
+                .map(|(p, _)| p)
+                .ok_or_else(|| format!("path '{s}' is not in the Nix store"))?;
+            if !inputs.contains(&p) {
+                return Err(format!(
+                    "cannot export references of path '{s}' because it is not in the input closure of the derivation"
+                ));
+            }
+            roots.insert(p);
+        }
+        let closure = self.closure(roots)?;
+        let mut outs = BTreeSet::new();
+        for d in closure.iter().filter(|p| p.is_derivation()) {
+            for o in self.read_derivation(d)?.outputs.into_values() {
+                outs.extend(o.path.filter(|p| self.is_valid(p)));
+            }
+        }
+        Ok(closure.into_iter().chain(self.closure(outs)?).collect())
+    }
+
+    fn path_info_of(&self, p: &StorePath) -> Result<PathInfo> {
+        self.query_info(p)?
+            .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))
+    }
+
+    /// The path infos of `paths` as Nix writes them into `.attrs.json`.
+    fn path_infos_json(&self, paths: &BTreeSet<StorePath>) -> Result<serde_json::Value> {
+        let mut list = Vec::new();
+        for p in paths {
+            let info = self.path_info_of(p)?;
+            let mut closure_size = 0;
+            for q in self.closure([p.clone()])? {
+                closure_size += self.path_info_of(&q)?.nar_size;
+            }
+            let mut o = serde_json::Map::new();
+            o.insert(
+                "narHash".into(),
+                info.nar_hash
+                    .encode(cranix_core::hash::Encoding::Nix32, true)
+                    .into(),
+            );
+            o.insert("narSize".into(), info.nar_size.into());
+            o.insert(
+                "references".into(),
+                info.references
+                    .iter()
+                    .map(|r| serde_json::Value::from(self.dir.print(r)))
+                    .collect(),
+            );
+            if let Some(ca) = info.ca {
+                o.insert("ca".into(), ca.into());
+            }
+            o.insert("path".into(), self.dir.print(p).into());
+            o.insert("valid".into(), true.into());
+            o.insert("closureSize".into(), closure_size.into());
+            list.push(serde_json::Value::Object(o));
+        }
+        Ok(list.into())
+    }
+
+    /// `paths` in the format of `nix-store --register-validity`, without
+    /// hashes or derivers, as Nix writes it for `exportReferencesGraph`.
+    fn validity_registration(&self, paths: &BTreeSet<StorePath>) -> Result<String> {
+        let mut s = String::new();
+        for p in paths {
+            let info = self.path_info_of(p)?;
+            s += &format!("{}\n\n{}\n", self.dir.print(p), info.references.len());
+            for r in &info.references {
+                s += &self.dir.print(r);
+                s.push('\n');
+            }
+        }
+        Ok(s)
+    }
+
     /// The closure of a derivation's inputs: what a sandboxed builder can
     /// see, and what outputs may refer to besides each other.
     pub(crate) fn input_closure(
@@ -1005,6 +1092,7 @@ impl Store {
             &sb,
             &top,
             &top_s,
+            inputs,
             outputs,
             opts,
             build_log,
@@ -1053,6 +1141,7 @@ impl Store {
         sb: &Sandbox,
         top: &Path,
         top_s: &str,
+        inputs: &BTreeSet<StorePath>,
         outputs: &[&StorePath],
         opts: &BuildOptions,
         build_log: &BuildLog,
@@ -1097,6 +1186,20 @@ impl Store {
                     .filter_map(|n| Some((n.clone(), env.get(n)?.clone().into())))
                     .collect();
                 o.insert("outputs".into(), outs.into());
+                // Each graph lists the path infos of the closure of its paths.
+                let graphs = match o.get("exportReferencesGraph") {
+                    Some(serde_json::Value::Object(g)) => g.clone(),
+                    _ => Default::default(),
+                };
+                for (name, paths) in graphs {
+                    let roots = paths
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| p.as_str().unwrap_or_default());
+                    let closure = self.export_references(roots, inputs)?;
+                    o.insert(name, self.path_infos_json(&closure)?);
+                }
             }
             fs::write(top.join(".attrs.json"), v.to_string())
                 .map_err(|e| format!("writing .attrs.json: {e}"))?;
@@ -1104,6 +1207,42 @@ impl Store {
                 .map_err(|e| format!("writing .attrs.sh: {e}"))?;
             env.insert("NIX_ATTRS_JSON_FILE".into(), format!("{tmp}/.attrs.json"));
             env.insert("NIX_ATTRS_SH_FILE".into(), format!("{tmp}/.attrs.sh"));
+        }
+        if !drv.env.contains_key("__json")
+            && let Some(s) = drv.env.get("exportReferencesGraph")
+        {
+            // Pairs of a file name and a path whose closure goes into it, in
+            // the format of `nix-store --register-validity`.
+            let s = rewrite_strings(s, rewrites);
+            let words: Vec<&str> = s.split_whitespace().collect();
+            if !words.len().is_multiple_of(2) {
+                return Err(format!(
+                    "odd number of tokens in 'exportReferencesGraph': '{s}'"
+                ));
+            }
+            for pair in words.chunks(2) {
+                let (name, path) = (pair[0], pair[1]);
+                let valid_name = name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+                if !valid_name {
+                    return Err(format!(
+                        "invalid file name '{name}' in 'exportReferencesGraph'"
+                    ));
+                }
+                if !self.dir.is_in_store(path) {
+                    return Err(format!(
+                        "'exportReferencesGraph' contains a non-store path '{path}'"
+                    ));
+                }
+                let closure = self.export_references([path], inputs)?;
+                fs::write(top.join(name), self.validity_registration(&closure)?)
+                    .map_err(|e| format!("writing {name}: {e}"))?;
+            }
         }
         if drv.is_fixed_output() || drv.is_impure() {
             for v in drv
