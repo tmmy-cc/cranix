@@ -1107,7 +1107,13 @@ impl Store {
         }
 
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let top = std::env::temp_dir().join(format!(
+        // `$TMPDIR` or /tmp, as Nix picks it. Without `$TMPDIR`, `temp_dir`
+        // on macOS is the caller's per-user directory, which a build user
+        // cannot enter when the daemon runs as root under launchd.
+        let tmp = std::env::var_os("TMPDIR")
+            .filter(|d| !d.is_empty())
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        let top = tmp.join(format!(
             "cranix-build-{}-{}-{}",
             drv.name,
             std::process::id(),
