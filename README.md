@@ -1182,9 +1182,14 @@ as `SHA256SUMS.sig` with `ssh-keygen -Y sign`, namespace
 and creates the GitHub release with them, which `install.sh` downloads
 from. The tag must match the workspace version.
 
-`.github/workflows/parity.yml` runs `tests/release-parity.py` nightly for
-x86_64-linux on the nixpkgs revision `flake.lock` pins, and uploads the
-report as the `release-parity` artifact.
+`.github/workflows/parity.yml` runs `tests/release-parity.py` nightly on
+the nixpkgs revision `flake.lock` pins, as one job per suite and system:
+the `release` suite (every release.nix job) for x86_64-linux,
+aarch64-linux, aarch64-darwin and x86_64-darwin, and the `nixos` suite
+(tests/parity, nixos/release.nix closures and installers) for
+x86_64-linux and aarch64-linux. Each job writes a job summary and uploads
+its JSON report as the `parity-<suite>-<system>` artifact; it fails when a
+drvPath differs or cranix cannot evaluate a job Nix evaluates.
 
 The tests that need private hardware or hosts are run by hand:
 `tests/remote-builder.sh` with `CRANIX_TEST_BUILDER` (CI runs only its
