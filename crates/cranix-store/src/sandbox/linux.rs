@@ -849,9 +849,10 @@ pub(crate) fn supported() -> bool {
 /// A seccomp filter like Nix's (`filter-syscalls`): creating setuid or
 /// setgid files fails with `EPERM`, and setting extended attributes, which
 /// could carry ACLs or file capabilities, with `ENOTSUP`. Covers the native
-/// system call ABI and the 32-bit ones the kernel also accepts (i386 and
-/// x32 on x86_64, ARM on aarch64, RV32 on riscv64, 32-bit PowerPC on
-/// powerpc64le); other architectures pass unfiltered.
+/// system call ABI and the other ones the kernel also accepts (i386 and x32
+/// on x86_64, ARM on aarch64, RV32 on riscv64, 32-bit PowerPC on powerpc64
+/// and powerpc64le, s390 on s390x, n32 and o32 on mips64); other
+/// architectures pass unfiltered.
 pub(crate) struct SyscallFilter(Vec<libc::sock_filter>);
 
 /// One system call ABI: its audit architecture, the `chmod`-like calls with
@@ -873,6 +874,22 @@ const AUDIT_ARCH_RISCV64: u32 = 0xC000_00F3;
 const AUDIT_ARCH_RISCV32: u32 = 0x4000_00F3;
 const AUDIT_ARCH_PPC64LE: u32 = 0xC000_0015;
 const AUDIT_ARCH_PPC: u32 = 0x0000_0014;
+// EM_PPC64, EM_S390, EM_MIPS and EM_LOONGARCH with the flags of
+// include/uapi/linux/audit.h. syscall_get_arch in arch/*/include/asm/syscall.h
+// reports AUDIT_ARCH_PPC for a 32-bit task on a powerpc64 kernel,
+// AUDIT_ARCH_S390 for a 31-bit task on an s390x kernel (up to Linux 6.12),
+// and on mips64 the 64-bit flag for n64 and n32 tasks, the n32 convention
+// flag for n32 tasks and the little-endian flag on a little-endian kernel.
+const AUDIT_ARCH_PPC64: u32 = 0x8000_0015;
+const AUDIT_ARCH_S390X: u32 = 0x8000_0016;
+const AUDIT_ARCH_S390: u32 = 0x0000_0016;
+const AUDIT_ARCH_MIPS64: u32 = 0x8000_0008;
+const AUDIT_ARCH_MIPS64N32: u32 = 0xA000_0008;
+const AUDIT_ARCH_MIPS: u32 = 0x0000_0008;
+const AUDIT_ARCH_MIPSEL64: u32 = 0xC000_0008;
+const AUDIT_ARCH_MIPSEL64N32: u32 = 0xE000_0008;
+const AUDIT_ARCH_MIPSEL: u32 = 0x4000_0008;
+const AUDIT_ARCH_LOONGARCH64: u32 = 0xC000_0102;
 /// Set in the numbers of x32 system calls, which share x86_64's arch.
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
@@ -926,6 +943,73 @@ const POWERPC: [Abi; 2] = [
         xattrs: &[209, 210, 211],
     },
 ];
+/// Big-endian powerpc64 shares the numbers of powerpc64le.
+const POWERPC64: Abi = Abi {
+    arch: AUDIT_ARCH_PPC64,
+    ..POWERPC[0]
+};
+/// The numbers of the s390x and s390 columns of libseccomp's
+/// src/syscalls.csv, which the two ABIs share.
+const S390: [Abi; 2] = [
+    Abi {
+        arch: AUDIT_ARCH_S390X,
+        chmods: &[(15, 1), (94, 1), (299, 2), (452, 2)],
+        xattrs: &[224, 225, 226],
+    },
+    Abi {
+        arch: AUDIT_ARCH_S390,
+        chmods: &[(15, 1), (94, 1), (299, 2), (452, 2)],
+        xattrs: &[224, 225, 226],
+    },
+];
+/// The mips64, mips64n32 and mips columns of libseccomp's src/syscalls.csv
+/// plus the base of each ABI (5000 for n64 in arch-mips64.c, 6000 for n32
+/// in arch-mips64n32.c, 4000 for o32 in arch-mips.c), in the order n64,
+/// n32, o32 for a big-endian kernel and then for a little-endian one.
+const MIPS: [Abi; 6] = [
+    Abi {
+        arch: AUDIT_ARCH_MIPS64,
+        chmods: MIPS_N64_CHMODS,
+        xattrs: MIPS_N64_XATTRS,
+    },
+    Abi {
+        arch: AUDIT_ARCH_MIPS64N32,
+        chmods: MIPS_N32_CHMODS,
+        xattrs: MIPS_N32_XATTRS,
+    },
+    Abi {
+        arch: AUDIT_ARCH_MIPS,
+        chmods: MIPS_O32_CHMODS,
+        xattrs: MIPS_O32_XATTRS,
+    },
+    Abi {
+        arch: AUDIT_ARCH_MIPSEL64,
+        chmods: MIPS_N64_CHMODS,
+        xattrs: MIPS_N64_XATTRS,
+    },
+    Abi {
+        arch: AUDIT_ARCH_MIPSEL64N32,
+        chmods: MIPS_N32_CHMODS,
+        xattrs: MIPS_N32_XATTRS,
+    },
+    Abi {
+        arch: AUDIT_ARCH_MIPSEL,
+        chmods: MIPS_O32_CHMODS,
+        xattrs: MIPS_O32_XATTRS,
+    },
+];
+const MIPS_N64_CHMODS: &[(u32, u32)] = &[(5088, 1), (5089, 1), (5258, 2), (5452, 2)];
+const MIPS_N64_XATTRS: &[u32] = &[5180, 5181, 5182];
+const MIPS_N32_CHMODS: &[(u32, u32)] = &[(6088, 1), (6089, 1), (6262, 2), (6452, 2)];
+const MIPS_N32_XATTRS: &[u32] = &[6180, 6181, 6182];
+const MIPS_O32_CHMODS: &[(u32, u32)] = &[(4015, 1), (4094, 1), (4299, 2), (4452, 2)];
+const MIPS_O32_XATTRS: &[u32] = &[4224, 4225, 4226];
+/// LoongArch uses the numbers of scripts/syscall.tbl of the kernel, as
+/// aarch64 does.
+const LOONGARCH64: Abi = Abi {
+    arch: AUDIT_ARCH_LOONGARCH64,
+    ..AARCH64
+};
 
 const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
 const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
@@ -957,7 +1041,22 @@ impl SyscallFilter {
             "arm" => vec![&I386_OR_ARM[1]],
             "riscv64" => vec![&RISCV[0], &RISCV[1]],
             "powerpc64le" => vec![&POWERPC[0], &POWERPC[1]],
+            "powerpc64" => vec![&POWERPC64, &POWERPC[1]],
+            "powerpc" => vec![&POWERPC[1]],
+            "s390x" => vec![&S390[0], &S390[1]],
+            "mips64" => vec![&MIPS[0], &MIPS[1], &MIPS[2]],
+            "mips64el" => vec![&MIPS[3], &MIPS[4], &MIPS[5]],
+            "mips" => vec![&MIPS[2]],
+            "mipsel" => vec![&MIPS[5]],
+            "loongarch64" => vec![&LOONGARCH64],
             _ => Vec::new(),
+        };
+        // struct seccomp_data holds the arguments as 64-bit values in the
+        // byte order of the kernel, so on a big-endian one the low half of
+        // an argument starts 4 bytes in.
+        let low_half = match arch {
+            "powerpc64" | "powerpc" | "s390x" | "mips64" | "mips" => 4,
+            _ => 0,
         };
         const ALLOW: usize = 0;
         const EPERM: usize = 1;
@@ -1004,8 +1103,7 @@ impl SyscallFilter {
                     Target::Label(next),
                 ));
                 p.push(Ins::Label(check));
-                // The low half of the argument, on these little-endian ABIs.
-                p.push(Ins::Load(16 + 8 * arg));
+                p.push(Ins::Load(16 + 8 * arg + low_half));
                 let bits = libc::S_ISUID | libc::S_ISGID;
                 p.push(Ins::Jump(
                     JSET,
@@ -1062,11 +1160,18 @@ impl SyscallFilter {
 }
 
 /// The architecture of the host as in `std::env::consts::ARCH`, with
-/// `powerpc64le` for little-endian `powerpc64`, whose system call ABI
-/// differs from the big-endian one in its audit architecture.
+/// `powerpc64le`, `mips64el` and `mipsel` for the little-endian variants,
+/// whose system call ABIs differ in byte order and audit architecture. The
+/// MIPS release 6 architectures share the system call ABIs of the earlier
+/// releases and take their names.
 fn host_arch() -> &'static str {
+    let little = cfg!(target_endian = "little");
     match std::env::consts::ARCH {
-        "powerpc64" if cfg!(target_endian = "little") => "powerpc64le",
+        "powerpc64" if little => "powerpc64le",
+        "mips64" | "mips64r6" if little => "mips64el",
+        "mips64r6" => "mips64",
+        "mips" | "mips32r6" if little => "mipsel",
+        "mips32r6" => "mips",
         arch => arch,
     }
 }
@@ -1243,6 +1348,60 @@ mod tests {
         setxattr: 209,
         other: 3,
     };
+    const PPC64_CASE: Case = Case {
+        arch: AUDIT_ARCH_PPC64,
+        fchmodat: 297,
+        setxattr: 209,
+        other: 3,
+    };
+    const S390X_CASE: Case = Case {
+        arch: AUDIT_ARCH_S390X,
+        fchmodat: 299,
+        setxattr: 224,
+        other: 3,
+    };
+    const S390_CASE: Case = Case {
+        arch: AUDIT_ARCH_S390,
+        fchmodat: 299,
+        setxattr: 224,
+        other: 3,
+    };
+    const MIPS64_CASE: Case = Case {
+        arch: AUDIT_ARCH_MIPS64,
+        fchmodat: 5258,
+        setxattr: 5180,
+        other: 5000,
+    };
+    const MIPS64N32_CASE: Case = Case {
+        arch: AUDIT_ARCH_MIPS64N32,
+        fchmodat: 6262,
+        setxattr: 6180,
+        other: 6000,
+    };
+    const MIPS_CASE: Case = Case {
+        arch: AUDIT_ARCH_MIPS,
+        fchmodat: 4299,
+        setxattr: 4224,
+        other: 4003,
+    };
+    const MIPSEL64_CASE: Case = Case {
+        arch: AUDIT_ARCH_MIPSEL64,
+        ..MIPS64_CASE
+    };
+    const MIPSEL64N32_CASE: Case = Case {
+        arch: AUDIT_ARCH_MIPSEL64N32,
+        ..MIPS64N32_CASE
+    };
+    const MIPSEL_CASE: Case = Case {
+        arch: AUDIT_ARCH_MIPSEL,
+        ..MIPS_CASE
+    };
+    const LOONGARCH64_CASE: Case = Case {
+        arch: AUDIT_ARCH_LOONGARCH64,
+        fchmodat: 53,
+        setxattr: 5,
+        other: 63,
+    };
 
     /// Every architecture the filter supports, whether its kernel is
     /// big-endian, and the ABIs it covers.
@@ -1253,6 +1412,18 @@ mod tests {
         ("arm", false, &[ARM_CASE]),
         ("riscv64", false, &[RISCV64_CASE, RISCV32_CASE]),
         ("powerpc64le", false, &[PPC64LE_CASE, PPC_CASE]),
+        ("powerpc64", true, &[PPC64_CASE, PPC_CASE]),
+        ("powerpc", true, &[PPC_CASE]),
+        ("s390x", true, &[S390X_CASE, S390_CASE]),
+        ("mips64", true, &[MIPS64_CASE, MIPS64N32_CASE, MIPS_CASE]),
+        (
+            "mips64el",
+            false,
+            &[MIPSEL64_CASE, MIPSEL64N32_CASE, MIPSEL_CASE],
+        ),
+        ("mips", true, &[MIPS_CASE]),
+        ("mipsel", false, &[MIPSEL_CASE]),
+        ("loongarch64", false, &[LOONGARCH64_CASE]),
     ];
 
     /// `fchmodat(AT_FDCWD, path, mode)`: the mode is the third argument.
