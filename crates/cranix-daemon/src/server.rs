@@ -176,24 +176,47 @@ struct Conn<'d> {
     chosen: Option<Store>,
 }
 
-/// The substituters a client sends with `SetOptions`, restricted to the
-/// ones the daemon allows.
+/// The substituters a client sends with `SetOptions`. An untrusted
+/// client's are restricted to the ones the daemon allows.
 #[derive(Default)]
 struct ChosenSubstituters {
     /// `substituters`, which replaces the daemon's list.
     base: Option<Vec<String>>,
-    /// `extra-substituters`, appended to the list.
-    extra: Vec<String>,
 }
 
 impl ChosenSubstituters {
-    /// The list the client setting `name` fills, if it names substituters
-    /// the client may set. As in Nix, `extra-substituters` is a restricted
-    /// setting for untrusted clients.
-    fn slot(&mut self, name: &str, trusted: bool) -> Option<&mut Vec<String>> {
+    /// Whether the client setting `name` names substituters.
+    fn names(name: &str) -> bool {
+        matches!(
+            name,
+            "substituters" | "binary-caches" | "extra-substituters" | "extra-binary-caches"
+        )
+    }
+
+    /// A trusted client's substituters, applied as Nix applies them: in
+    /// the order of the setting names, starting from the daemon's
+    /// `substituters`, each `substituters` replaces the list and each
+    /// `extra-substituters` appends to it. A setting sent twice keeps its
+    /// first value.
+    fn trusted(daemon: &[String], sent: &BTreeMap<String, String>) -> Self {
+        let mut list = daemon.to_vec();
+        for (name, value) in sent {
+            let urls = value.split_whitespace().map(str::to_string);
+            if name.starts_with("extra-") {
+                list.extend(urls);
+            } else {
+                list = urls.collect();
+            }
+        }
+        Self { base: Some(list) }
+    }
+
+    /// The list an untrusted client's setting `name` fills, if it names
+    /// substituters the client may set. As in Nix, `extra-substituters`
+    /// is a restricted setting for untrusted clients.
+    fn slot(&mut self, name: &str) -> Option<&mut Vec<String>> {
         match name {
             "substituters" | "binary-caches" => Some(self.base.insert(Vec::new())),
-            "extra-substituters" | "extra-binary-caches" if trusted => Some(&mut self.extra),
             _ => None,
         }
     }
@@ -775,14 +798,23 @@ impl Conn<'_> {
                     let n = self.r.read_u64()?;
                     let mut warnings = Vec::new();
                     let mut subs = ChosenSubstituters::default();
+                    let mut trusted_subs = BTreeMap::new();
                     for _ in 0..n {
                         let k = self.r.read_string()?;
                         let v = self.r.read_string()?;
-                        if let Some(list) = subs.slot(&k, self.trusted) {
+                        if self.trusted && ChosenSubstituters::names(&k) {
+                            trusted_subs.entry(k).or_insert(v);
+                        } else if let Some(list) = subs.slot(&k) {
                             warnings.extend(self.allowed_substituters(&v, list));
                         } else if !self.client_setting(&k, &v) {
                             warnings.push(format!("ignoring the client-specified setting '{k}', because it is a restricted setting and you are not a trusted user"));
                         }
+                    }
+                    if self.trusted {
+                        subs = ChosenSubstituters::trusted(
+                            &self.d.config.settings.substituters,
+                            &trusted_subs,
+                        );
                     }
                     if let Err(e) = self.choose_substituters(subs) {
                         warnings.push(e);
@@ -1200,7 +1232,7 @@ impl Conn<'_> {
     /// the daemon's `substituters` or `trusted-substituters`, appended to
     /// `list`, as Nix accepts them from untrusted clients: a URL matches
     /// itself or the same URL with a trailing slash. Returns a warning for
-    /// each other entry, which untrusted clients get to see.
+    /// each other entry.
     fn allowed_substituters(&self, value: &str, list: &mut Vec<String>) -> Vec<String> {
         let s = &self.d.config.settings;
         let allowed = |u: &str| {
@@ -1215,7 +1247,7 @@ impl Conn<'_> {
                 list.push(u.to_string());
             } else if !u.ends_with('/') && allowed(&format!("{u}/")) {
                 list.push(format!("{u}/"));
-            } else if !self.trusted {
+            } else {
                 warnings.push(format!("ignoring untrusted substituter '{u}', you are not a trusted user.\nRun `man nix.conf` for more information on the `substituters` configuration option."));
             }
         }
@@ -1226,8 +1258,7 @@ impl Conn<'_> {
     /// the daemon's substituters when the client chose none or the same.
     fn choose_substituters(&mut self, subs: ChosenSubstituters) -> Result<()> {
         let s = &self.d.config.settings;
-        let mut urls = subs.base.unwrap_or_else(|| s.substituters.clone());
-        urls.extend(subs.extra);
+        let urls = subs.base.unwrap_or_else(|| s.substituters.clone());
         if urls == s.substituters {
             self.chosen = None;
             return Ok(());
