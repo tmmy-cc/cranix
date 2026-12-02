@@ -48,6 +48,9 @@
         <section class="Sh">
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Check an SBOM against the vulnerability database.</p>
+        <p class="Pp">The SBOM is checked against the database that vuln-db update
+            downloads. The exit status is 2 when a finding reaches the --fail-on
+            severity and 3 when the database is older than --max-db-age.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>

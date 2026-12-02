@@ -47,6 +47,10 @@
         <section class="Sh">
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Serve the store to Nix clients.</p>
+        <p class="Pp">The daemon speaks the worker protocol of nix-daemon on its socket,
+            or with --stdio on standard input and output, so that Nix clients build and
+            query through it. Clients are trusted as trusted-users says, unless
+            --force-trusted or --force-untrusted is given.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>

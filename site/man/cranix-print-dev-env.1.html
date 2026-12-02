@@ -49,6 +49,9 @@
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Print the build environment of a derivation as shell code, as
             direnv's use flake reads it.</p>
+        <p class="Pp">With --profile, the shell code is also added to the store and
+            becomes a new generation of the profile, which nix-direnv keeps as a garbage
+            collector root.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>

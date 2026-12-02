@@ -196,6 +196,103 @@ const ABOUT: &[(&str, &str)] = &[
     ("man", "write the manual pages"),
 ];
 
+/// Paragraphs that follow the one line of [`ABOUT`] in the DESCRIPTION of
+/// the main commands.
+const DETAILS: &[(&str, &[&str])] = &[
+    (
+        "eval",
+        &[
+            "The argument is a Nix file or a flake installable; --expr takes an expression instead, and -A selects an attribute of the value. Functions are called with the arguments of --arg and --argstr.",
+            "The value is forced deeply, unless --lazy is given, and printed in Nix syntax, as JSON with --json, or as a plain string with --raw.",
+        ],
+    ),
+    (
+        "instantiate",
+        &[
+            "The argument is a Nix file, by default default.nix in the current directory; --expr takes an expression instead, and -A selects an attribute. Every derivation found in the value is written to the store, and its path printed.",
+        ],
+    ),
+    (
+        "build",
+        &[
+            "The argument is a Nix file, a flake installable or a derivation path (DRV^OUT); --expr takes an expression instead, and -A selects an attribute. Outputs that the substituters have are fetched, the others built, locally or on the builders.",
+            "The store path of each output is printed. Unless --no-link is given, the first output gets the symlink result, the next ones result-2, result-3 and so on, with -OUT appended for outputs other than out; the symlinks are garbage collector roots.",
+        ],
+    ),
+    (
+        "run",
+        &[
+            "An app runs its program; a package runs bin/NAME, where NAME is meta.mainProgram, pname or the name without its version. The arguments after -- are passed to the program.",
+        ],
+    ),
+    (
+        "shell",
+        &[
+            "Each installable is built and its bin directory put in front of PATH. Then the command of --command runs, or else $SHELL.",
+        ],
+    ),
+    (
+        "develop",
+        &[
+            "The derivation is not built: its inputs are, and an interactive bash starts with the environment of the derivation, stdenv/setup sourced and its shellHook run. The command of --command runs in that environment in place of the interactive shell.",
+        ],
+    ),
+    (
+        "print-dev-env",
+        &[
+            "With --profile, the shell code is also added to the store and becomes a new generation of the profile, which nix-direnv keeps as a garbage collector root.",
+        ],
+    ),
+    (
+        "repl",
+        &[
+            "The argument, a file or a directory with default.nix, is loaded into the scope, and anything else as a flake. Lines are read and evaluated, and their values printed; :? lists the commands of the repl.",
+        ],
+    ),
+    (
+        "flake",
+        &[
+            "The flake options apply to every subcommand. Flake references take the forms of Nix, such as path:, git+https:, github: and the names of the flake registries.",
+        ],
+    ),
+    (
+        "copy",
+        &[
+            "With --to, the closures of the paths are uploaded to a binary cache, or written as NAR files with --to-nars; --type and the --exclude options choose the paths. With --from, the paths and their closures are fetched from a binary cache into the store, checked against the trusted public keys unless --no-check-sigs is given.",
+        ],
+    ),
+    (
+        "daemon",
+        &[
+            "The daemon speaks the worker protocol of nix-daemon on its socket, or with --stdio on standard input and output, so that Nix clients build and query through it. Clients are trusted as trusted-users says, unless --force-trusted or --force-untrusted is given.",
+        ],
+    ),
+    (
+        "sbom",
+        &[
+            "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX or SPDX format, on standard output or in the file of --output.",
+        ],
+    ),
+    (
+        "vuln-scan",
+        &[
+            "The SBOM is checked against the database that vuln-db update downloads. The exit status is 2 when a finding reaches the --fail-on severity and 3 when the database is older than --max-db-age.",
+        ],
+    ),
+    (
+        "nix-env",
+        &[
+            "The operation is one of the options --install, --uninstall, --upgrade, --query, --set, --set-flag, --rollback, --list-generations, --delete-generations and --switch-generation; the other options modify it.",
+        ],
+    ),
+    (
+        "profile",
+        &[
+            "The profile is the target of ~/.nix-profile, or of $XDG_STATE_HOME/nix/profile with use-xdg-base-directories, unless --profile names another. Each change adds a generation of the profile.",
+        ],
+    ),
+];
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Escapes text for groff.
@@ -307,6 +404,13 @@ fn command_page(path: &str, cmd: &Cmd, flake: bool) -> String {
         "\n.SH DESCRIPTION\n{}.\n",
         esc(&capitalise(about(path)))
     ));
+    for p in DETAILS
+        .iter()
+        .filter(|(c, _)| *c == path)
+        .flat_map(|(_, ps)| ps.iter())
+    {
+        s.push_str(&format!(".PP\n{}\n", esc(p)));
+    }
     if !cmd.subs.is_empty() {
         s.push_str(".SH SUBCOMMANDS\n");
         for sub in cmd.subs {
@@ -561,6 +665,14 @@ mod tests {
         }
         for c in COMMANDS {
             walk(c.name, c);
+        }
+    }
+
+    /// The details belong to commands that have a description.
+    #[test]
+    fn details_name_commands() {
+        for (path, _) in DETAILS {
+            assert!(!about(path).is_empty(), "details for unknown '{path}'");
         }
     }
 

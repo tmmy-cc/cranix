@@ -48,6 +48,14 @@
         <section class="Sh">
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Build the derivations of an expression or a flake installable.</p>
+        <p class="Pp">The argument is a Nix file, a flake installable or a derivation
+            path (DRV^OUT); --expr takes an expression instead, and -A selects an
+            attribute. Outputs that the substituters have are fetched, the others built,
+            locally or on the builders.</p>
+        <p class="Pp">The store path of each output is printed. Unless --no-link is
+            given, the first output gets the symlink result, the next ones result-2,
+            result-3 and so on, with -OUT appended for outputs other than out; the
+            symlinks are garbage collector roots.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
