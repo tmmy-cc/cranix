@@ -93,7 +93,12 @@ denied. `__sandboxProfile` is accepted only with `sandbox = relaxed`,
 `__impureHostDeps` must lie under `allowed-impure-host-deps`, and
 fixed-output builds get the network profile. No gaps were found in the
 profile itself. Build users on macOS (`_nixbld*`) use the same code as on
-Linux.
+Linux. The CI job `macos-installer` (`tests/macos-install.sh`) sets up a
+multi-user install with `cranix-installer` on a GitHub macOS runner, both
+fresh and as an upgrade of Nix 2.24, and checks that the daemon started
+by launchd builds for an untrusted user as a `_nixbld*` user, that the
+output belongs to root and that the store is owned by `root:nixbld` with
+mode 1775.
 
 ## Daemon privileges
 
@@ -128,5 +133,3 @@ settings in the same order.
 
 - [ ] Run the NixOS VM test's build-user subtest in CI (it needs KVM) and on
       a non-NixOS Linux system set up by the installer.
-- [ ] Check build users on a macOS multi-user install (`_nixbld*` users,
-      store owned by `root:nixbld` with mode 1775).
