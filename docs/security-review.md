@@ -108,12 +108,14 @@ root checks have tests in `crates/cranix-daemon/tests/daemon.rs`:
 | Collecting garbage while ignoring liveness | refused for everyone | refused for everyone |
 
 cranix is stricter than Nix for trusted clients: the daemon's own
-`sandbox`, signature and build-user settings apply to everyone, and only
-the build limits, the experimental features the builder uses and the
-substituters come from a trusted client. A trusted client's
+`sandbox` and build-user settings apply to everyone, and only the build
+limits, the experimental features the builder uses, the substituters and
+the signature settings come from a trusted client. A trusted client's
 `substituters` and `extra-substituters` apply as in Nix, whatever caches
 they name: in the order of the setting names, starting from the daemon's
-`substituters`.
+`substituters`. Its `trusted-public-keys`, `extra-trusted-public-keys` and
+`require-sigs` apply to the paths it substitutes, on top of the daemon's
+settings in the same order.
 
 ## Remaining work
 
