@@ -682,6 +682,7 @@ mod tests {
             "--",
             "--serve",
             "-C",
+            "-q",
             "--intent-to-add",
             "--force",
             "--rcfile",

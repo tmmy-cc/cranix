@@ -438,7 +438,6 @@ pub const COMMANDS: &[Cmd] = &[
                     o!(&["--no-nvd"], &[]),
                     o!(&["--nvd-years"], &[Any]),
                     o!(&["--ecosystems"], &[Any]),
-                    o!(&["-q"], &[])
                 ],
                 None
             ),
