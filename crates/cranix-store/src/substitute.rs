@@ -192,6 +192,24 @@ impl Store {
         self.subst = s;
     }
 
+    /// A handle on the same store that substitutes from `s`. It shares
+    /// the database, locks and signing keys with this one.
+    pub fn with_substituters(&self, s: Substituters) -> Store {
+        let mut store = Store {
+            dir: self.dir.clone(),
+            real: self.real.clone(),
+            state: self.state.clone(),
+            lock: Arc::clone(&self.lock),
+            subst: Substituters::default(),
+            drv_hashes: Arc::clone(&self.drv_hashes),
+            signing_keys: self.signing_keys.clone(),
+            nix_gcroots: self.nix_gcroots.clone(),
+            nix: Arc::clone(&self.nix),
+        };
+        store.set_substituters(s);
+        store
+    }
+
     /// The store's record of lookups in the cache at `url`.
     pub fn narinfo_cache(&self, url: &str, positive_ttl: u64, negative_ttl: u64) -> NarinfoCache {
         NarinfoCache::new(
@@ -701,13 +719,16 @@ mod tests {
         ));
         assert!(!dst.substitutable(std::slice::from_ref(&b)));
 
-        let mut dst = Store::open_chroot(&root.join("dst")).unwrap();
-        dst.set_substituters(Substituters::new(
+        // A second handle substitutes from its own caches into the store
+        // of the first.
+        let plain = Store::open_chroot(&root.join("dst")).unwrap();
+        let dst = plain.with_substituters(Substituters::new(
             vec![BinaryCache::open(&cache_url).unwrap()],
             vec![key.to_public()],
             true,
             4,
         ));
+        assert!(!plain.substitutable(std::slice::from_ref(&b)));
         assert!(dst.substitutable(std::slice::from_ref(&b)));
         assert!(
             dst.substitute_paths(std::slice::from_ref(&b))
@@ -718,6 +739,7 @@ mod tests {
         assert!(dst.verify(&b).unwrap());
         assert_eq!(dst.query_sigs(&b).unwrap().len(), 1);
         assert_eq!(fs::read(dst.real_path(&a)).unwrap(), b"leaf");
+        assert!(plain.is_valid(&a) && plain.is_valid(&b));
         fsutil::remove_all(&root).unwrap();
     }
 
