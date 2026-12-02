@@ -49,6 +49,10 @@
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Write the derivations of an expression to the store and print
             their paths.</p>
+        <p class="Pp">The argument is a Nix file, by default default.nix in the current
+            directory; --expr takes an expression instead, and -A selects an attribute.
+            Every derivation found in the value is written to the store, and its path
+            printed.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>

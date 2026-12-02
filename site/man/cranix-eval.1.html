@@ -49,6 +49,11 @@
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Evaluate an expression, a file or a flake installable and print
             the value.</p>
+        <p class="Pp">The argument is a Nix file or a flake installable; --expr takes an
+            expression instead, and -A selects an attribute of the value. Functions are
+            called with the arguments of --arg and --argstr.</p>
+        <p class="Pp">The value is forced deeply, unless --lazy is given, and printed in
+            Nix syntax, as JSON with --json, or as a plain string with --raw.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>

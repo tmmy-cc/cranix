@@ -47,6 +47,11 @@
         <section class="Sh">
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Copy closures to or from a binary cache.</p>
+        <p class="Pp">With --to, the closures of the paths are uploaded to a binary
+            cache, or written as NAR files with --to-nars; --type and the --exclude
+            options choose the paths. With --from, the paths and their closures are
+            fetched from a binary cache into the store, checked against the trusted
+            public keys unless --no-check-sigs is given.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>

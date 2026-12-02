@@ -48,6 +48,10 @@
         <section class="Sh">
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Start a shell with the build environment of a derivation.</p>
+        <p class="Pp">The derivation is not built: its inputs are, and an interactive
+            bash starts with the environment of the derivation, stdenv/setup sourced and
+            its shellHook run. The command of --command runs in that environment in
+            place of the interactive shell.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
