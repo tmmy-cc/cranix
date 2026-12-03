@@ -225,6 +225,10 @@ stale links there stay for Nix to remove.
 
 * `nix-instantiate --parse` checks the syntax without printing the parsed
   expression.
+* `nix.daemonUser` other than root (nixpkgs' unprivileged daemon) is not
+  supported: cranix ships no `libexec/nix-nswrapper`, no
+  `nix store roots-daemon` and no `use-roots-daemon` store setting, which
+  came after Nix 2.24.
 * The collector does not look for runtime roots: paths that running
   processes use but nothing roots. Temporary roots of daemon clients are
   kept.
