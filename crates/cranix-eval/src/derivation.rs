@@ -49,8 +49,9 @@ impl Eval {
 fn parse_outputs(names: Vec<String>) -> R<Vec<String>> {
     let mut seen = BTreeSet::new();
     for n in &names {
-        if n == "drv" {
-            return err("invalid derivation output name 'drv'");
+        // Nix 2.35 also reserves drvPath, which derivation.nix sets.
+        if n == "drv" || n == "drvPath" {
+            return err(format!("invalid derivation output name '{n}'"));
         }
         if !seen.insert(n.clone()) {
             return err(format!("duplicate derivation output '{n}'"));

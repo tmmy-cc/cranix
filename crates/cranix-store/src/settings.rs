@@ -96,6 +96,9 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("deprecation-errors", List),
         ("deprecation-warnings", List),
         ("experimental-features", List),
+        ("lint-absolute-path-literals", Value),
+        ("lint-short-path-literals", Value),
+        ("lint-url-literals", Value),
         ("extra-platforms", List),
         ("fallback", Bool),
         ("filter-syscalls", Bool),
@@ -269,6 +272,10 @@ pub struct Settings {
     /// reject, by their Lix names (`url-literals`, `cur-pos`, …).
     pub deprecation_warnings: Vec<String>,
     pub deprecation_errors: Vec<String>,
+    /// `lint-url-literals`, `lint-short-path-literals` and
+    /// `lint-absolute-path-literals` of Nix 2.35: `ignore`, `warn` or
+    /// `fatal`, by setting name.
+    pub literal_lints: BTreeMap<String, String>,
     /// `use-xdg-base-directories`: keep the profile link and `nix-env`'s
     /// default expression in `$XDG_STATE_HOME/nix`.
     pub use_xdg_base_directories: bool,
@@ -329,6 +336,7 @@ impl Default for Settings {
             experimental_features: BTreeSet::new(),
             deprecation_warnings: Vec::new(),
             deprecation_errors: Vec::new(),
+            literal_lints: BTreeMap::new(),
             use_xdg_base_directories: false,
             env_keep_derivations: false,
             builders: format!("@{}", nix_conf_dir().join("machines").display()),
@@ -448,6 +456,15 @@ impl Settings {
             "allowed-users" => set_list(&mut self.allowed_users, extra, value),
             "deprecation-warnings" => set_list(&mut self.deprecation_warnings, extra, value),
             "deprecation-errors" => set_list(&mut self.deprecation_errors, extra, value),
+            "lint-url-literals" | "lint-short-path-literals" | "lint-absolute-path-literals" => {
+                let v = value.trim();
+                if !matches!(v, "ignore" | "warn" | "fatal") {
+                    return Err(format!(
+                        "invalid value '{v}' for setting '{base}'; expected 'ignore', 'warn' or 'fatal'"
+                    ));
+                }
+                self.literal_lints.insert(base.to_string(), v.to_string());
+            }
             "experimental-features" => {
                 if !extra {
                     self.experimental_features.clear();
@@ -534,6 +551,12 @@ impl Settings {
             "allowed-users" => list(&self.allowed_users),
             "deprecation-warnings" => list(&self.deprecation_warnings),
             "deprecation-errors" => list(&self.deprecation_errors),
+            "lint-url-literals" | "lint-short-path-literals" | "lint-absolute-path-literals" => {
+                self.literal_lints
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| "ignore".into())
+            }
             "experimental-features" => self
                 .experimental_features
                 .iter()

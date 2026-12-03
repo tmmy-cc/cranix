@@ -1427,6 +1427,7 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     let mut seen_fast: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     let key_sym = Sym::new("key");
+    let mut first_key: Option<Value> = None;
     while let Some(x) = todo.pop_front() {
         let e = ev.force_attrs(&x)?;
         let k = ev.force(
@@ -1434,6 +1435,14 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
                 .ok_or(())
                 .or_else(|_| err("attribute 'key' required in genericClosure element"))?),
         )?;
+        // Nix keeps the keys in an ordered set: keys that cannot be
+        // compared with the others are an error (Nix 2.35).
+        match &first_key {
+            Some(f) => {
+                ev.compare(&k, f)?;
+            }
+            None => first_key = Some(k.clone()),
+        }
         let fast = match &k {
             Value::Int(n) => Some(format!("i{n}")),
             Value::Str(s) => Some(format!("s{}", s.s)),

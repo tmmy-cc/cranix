@@ -436,25 +436,50 @@ pub fn from_json(s: &str) -> R<Value> {
     let j = <serde_json::Value as serde::Deserialize>::deserialize(&mut de)
         .and_then(|j| de.end().map(|()| j))
         .or_else(|e| err(format!("invalid JSON: {e}")))?;
-    Ok(convert(j))
+    convert(j)
 }
 
-fn convert(j: serde_json::Value) -> Value {
-    match j {
+/// Fails, as Nix 2.35 does, for a string holding NUL bytes, which Nix
+/// strings cannot represent.
+pub fn check_no_nul(s: &str) -> R<()> {
+    if s.contains('\0') {
+        return err(format!(
+            "input string '{}' cannot be represented as Nix string because it contains null bytes",
+            s.replace('\0', "\u{2400}")
+        ));
+    }
+    Ok(())
+}
+
+fn convert(j: serde_json::Value) -> R<Value> {
+    Ok(match j {
         serde_json::Value::Null => Value::Null,
         serde_json::Value::Bool(b) => Value::Bool(b),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => Value::Int(i),
-            None => Value::Float(n.as_f64().unwrap_or(0.0)),
+        serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => Value::Int(i),
+            (None, Some(u)) => {
+                return err(format!(
+                    "unsigned json number {u} outside of Nix integer range"
+                ));
+            }
+            _ => Value::Float(n.as_f64().unwrap_or(0.0)),
         },
-        serde_json::Value::String(s) => Value::str(s),
-        serde_json::Value::Array(a) => Value::list(a.into_iter().map(convert).collect()),
-        serde_json::Value::Object(o) => Value::attrs(Attrs::from_unsorted(
-            o.into_iter()
-                .map(|(k, v)| (Sym::new(&k), convert(v)))
-                .collect(),
-        )),
-    }
+        serde_json::Value::String(s) => {
+            check_no_nul(&s)?;
+            Value::str(s)
+        }
+        serde_json::Value::Array(a) => {
+            Value::list(a.into_iter().map(convert).collect::<R<Vec<_>>>()?)
+        }
+        serde_json::Value::Object(o) => {
+            let mut v = Vec::with_capacity(o.len());
+            for (k, x) in o {
+                check_no_nul(&k)?;
+                v.push((Sym::new(&k), convert(x)?));
+            }
+            Value::attrs(Attrs::from_unsorted(v))
+        }
+    })
 }
 
 #[cfg(test)]

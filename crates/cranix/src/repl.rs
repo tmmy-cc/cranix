@@ -571,6 +571,7 @@ mod tests {
             experimental_features: Default::default(),
             resolve_search: None,
             deprecations: Default::default(),
+            literal_lints: Default::default(),
         };
         cranix_eval::Eval::new(store, opts)
     }
