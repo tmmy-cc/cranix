@@ -12,7 +12,7 @@ shift 2
 mkdir -p corpus/"$t" artifacts/"$t"
 # The evaluator keeps compiled code and thunk cycles for the life of the
 # process on purpose, so leaks are not findings in the targets using it.
-case $t in expr_eval | formats | lockfile)
+case $t in expr_eval | formats)
   set -- -detect_leaks=0 "$@"
   export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0" ;;
 esac
