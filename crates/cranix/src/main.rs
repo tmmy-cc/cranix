@@ -103,7 +103,7 @@ commands:
   store load-db < REGINFO | store dump-db [PATH...]   read or write path registrations in
                                                  Nix's format (nix-store --load-db/--dump-db)
   show-config, --version                        as in Nix
-  daemon [--daemon] [--stdio] [--socket PATH] [--force-trusted|--force-untrusted]
+  daemon [--daemon] [--stdio] [--socket|--socket-path PATH] [--force-trusted|--force-untrusted]
                                                  serve the store to Nix clients
 
 global options:
