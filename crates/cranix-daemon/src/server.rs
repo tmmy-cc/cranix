@@ -272,6 +272,18 @@ fn reply_none() -> Reply {
     reply(|_, _, _| Ok(()))
 }
 
+/// The socket systemd passes under socket activation, else `socket`
+/// bound with mode 0666 (creating its directory).
+pub fn listen(socket: &Path) -> Result<UnixListener> {
+    match activated_listener() {
+        Some(l) => {
+            eprintln!("cranix listening on the socket passed by systemd");
+            Ok(l)
+        }
+        None => bind_socket(socket),
+    }
+}
+
 /// The listening socket systemd passes under socket activation (fd 3 with
 /// `LISTEN_PID` naming this process), as for `nix-daemon.socket`.
 fn activated_listener() -> Option<UnixListener> {
@@ -301,7 +313,7 @@ fn bind_socket(socket: &Path) -> Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
         .map_err(|e| format!("setting socket permissions: {e}"))?;
-    eprintln!("cranix daemon listening on '{}'", socket.display());
+    eprintln!("cranix listening on '{}'", socket.display());
     Ok(l)
 }
 
@@ -318,13 +330,7 @@ impl Daemon {
 
     /// Accepts clients on `socket` forever.
     pub fn serve_socket(self: &Arc<Self>, socket: &Path) -> Result<()> {
-        let l = match activated_listener() {
-            Some(l) => {
-                eprintln!("cranix daemon listening on the socket passed by systemd");
-                l
-            }
-            None => bind_socket(socket)?,
-        };
+        let l = listen(socket)?;
         // SAFETY: geteuid has no preconditions.
         let me = unsafe { libc::geteuid() };
         for s in l.incoming() {

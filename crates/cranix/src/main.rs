@@ -1344,6 +1344,9 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
         return cmd_store_info(cli);
     }
+    if args.first().map(String::as_str) == Some("roots-daemon") {
+        return cmd_roots_daemon(cli);
+    }
     if args.first().map(String::as_str) == Some("add-root") {
         // Registers existing links as GC roots of the store, as Nix's
         // `--add-root` does for the links it creates.
@@ -1753,6 +1756,45 @@ fn cache_closure(
 /// `store path-info --store URL`: reads narinfos from a binary cache.
 /// `store info` (`store ping`): checks that the store can be reached and
 /// prints its URL, as Nix does.
+/// `nix store roots-daemon`: serves the runtime roots of the local store
+/// on `gc-roots-socket/socket` in Nix's state directory, or the socket
+/// systemd passes, to a collector with `use-roots-daemon` that cannot read
+/// `/proc` itself. Each client gets the store paths NUL-terminated.
+fn cmd_roots_daemon(cli: &Cli) -> Result<(), String> {
+    if !cli
+        .settings
+        .experimental_features
+        .contains("local-overlay-store")
+    {
+        return Err("experimental Nix feature 'local-overlay-store' is disabled; add '--extra-experimental-features local-overlay-store' to enable it".into());
+    }
+    if let Some(u) = &cli.remote {
+        return Err(format!(
+            "Roots daemon only functions with a local store, not '{u}'"
+        ));
+    }
+    // The store is not kept open: its lock would hold off the collector.
+    let (dir, socket) = {
+        let store = open_local_store(cli)?;
+        (store.dir.clone(), store.roots_socket())
+    };
+    let listener = cranix_daemon::server::listen(&socket)?;
+    for client in listener.incoming() {
+        match client {
+            Ok(c) => {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = cranix_store::runtime_roots::answer(&dir, c) {
+                        eprintln!("answering a roots daemon client: {e}");
+                    }
+                });
+            }
+            Err(e) => eprintln!("accepting connection: {e}"),
+        }
+    }
+    Ok(())
+}
+
 fn cmd_store_info(cli: &Cli) -> Result<(), String> {
     let url = if let Some(u) = store_url(cli) {
         open_cache(&u, &cli.settings)?.info()?;

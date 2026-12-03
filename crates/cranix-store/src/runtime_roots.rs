@@ -7,7 +7,7 @@
 //! unprivileged user cannot read other users' `/proc` entries.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -171,6 +171,17 @@ pub fn request(dir: &StoreDir, socket: &Path) -> Result<Vec<StorePath>> {
     Ok(out)
 }
 
+/// Answers one client of the roots daemon: the runtime roots of `dir`,
+/// each NUL-terminated, then the end of the connection.
+pub fn answer(dir: &StoreDir, mut client: UnixStream) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    for p in scan(dir).keys() {
+        buf.extend_from_slice(dir.print(p).as_bytes());
+        buf.push(0);
+    }
+    client.write_all(&buf)
+}
+
 impl Store {
     /// The socket of `nix store roots-daemon`:
     /// `<state>/gc-roots-socket/socket` in Nix's state directory.
@@ -256,7 +267,6 @@ mod tests {
 
     #[test]
     fn the_daemon_protocol_is_read() {
-        use std::io::Write;
         let tmp = std::env::temp_dir().join(format!("cranix-rr-sock-{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let l = std::os::unix::net::UnixListener::bind(&tmp).unwrap();
@@ -269,5 +279,14 @@ mod tests {
         std::fs::remove_file(&tmp).unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(dir().print(&got[0]), P);
+    }
+
+    #[test]
+    fn the_daemon_answers_with_nul_terminated_paths() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        answer(&dir(), a).unwrap();
+        let mut got = Vec::new();
+        b.read_to_end(&mut got).unwrap();
+        assert!(got.is_empty() || got.ends_with(&[0]));
     }
 }
