@@ -802,12 +802,16 @@ fn from_workdir(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tre
         }
         let rev = head.clone().unwrap_or_else(|| NULL_REV.to_string());
         input.set("rev", rev.clone());
-        let rc = if rev == NULL_REV {
-            0
-        } else {
-            rev_count(store, &dir, &rev)?
-        };
-        input.set("revCount", rc);
+        // As for remote repositories, a shallow fetch (the default of
+        // fetchTree since Nix 2.35) has no revision count.
+        if !flag(&input, "shallow")? {
+            let rc = if rev == NULL_REV {
+                0
+            } else {
+                rev_count(store, &dir, &rev)?
+            };
+            input.set("revCount", rc);
+        }
     } else {
         if !s.allow_dirty {
             return Err(format!("Git tree '{}' is dirty", info.url));
