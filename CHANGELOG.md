@@ -47,6 +47,8 @@ names the Nix release it is compatible with.
 - `builtins.toXML` on a set that contains itself, such as `builtins`,
   fails with a stack overflow error instead of crashing cranix, and stops
   at the evaluation limit (#166).
+- A `flake.lock` whose locked inputs refer to each other in a cycle is
+  freed with the lock file instead of staying in memory (#167).
 - `cranix-installer upgrade` on macOS waits for launchd to remove the
   stopped daemon before starting the new one, instead of failing with
   `Bootstrap failed: 5: Input/output error`.
