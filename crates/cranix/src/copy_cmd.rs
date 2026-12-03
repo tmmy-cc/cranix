@@ -162,7 +162,11 @@ fn copy_to_ssh(store: &Store, roots: &[StorePath], uri: &StoreUri) -> Result<(),
 
 /// Copies the closure of `roots` from the store at `uri` into `store`,
 /// references first, leaving out what it has.
-fn copy_from_ssh(store: &Store, roots: &[StorePath], uri: &StoreUri) -> Result<(), String> {
+pub(crate) fn copy_from_ssh(
+    store: &Store,
+    roots: &[StorePath],
+    uri: &StoreUri,
+) -> Result<(), String> {
     let mut remote = remote_store::open(uri)?;
     remote.set_store_dir(store.dir.clone());
     let mut infos: BTreeMap<StorePath, PathInfo> = BTreeMap::new();

@@ -8,8 +8,6 @@ catest: output paths...  #187
 catest: messages ...  #187
 catest: realisations through the daemon  #187
 catest: realisations  #187
-profiles: cranix profile with a Nix daemon  #183
-profile-defaults: cranix with a Nix daemon  #183
 flaketest: fetch.gitTree  #185
 flaketest: flake metadata --json  #185
 flaketest: flake show show  (stdout)  #189

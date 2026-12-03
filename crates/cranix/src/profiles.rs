@@ -527,6 +527,23 @@ pub fn path_name(p: &str) -> String {
         .unwrap_or(base)
 }
 
+/// Copies the closure of `refs` from the daemon of `--store` into the
+/// evaluation store, so that a manifest referring to packages built there
+/// can be registered next to the derivations that use it.
+pub fn fetch_from_remote(
+    cli: &Cli,
+    store: &cranix_store::Store,
+    refs: &BTreeSet<StorePath>,
+) -> Result<(), String> {
+    match &cli.remote {
+        Some(u) => {
+            let roots: Vec<StorePath> = refs.iter().cloned().collect();
+            crate::copy_cmd::copy_from_ssh(store, &roots, u)
+        }
+        None => Ok(()),
+    }
+}
+
 /// Builds a user environment holding `packages` (store paths with their
 /// priorities) and `manifest`, linked as `manifest.nix`, and makes it the
 /// new generation of `profile`. Returns the environment's path.

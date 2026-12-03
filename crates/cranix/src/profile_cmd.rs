@@ -219,6 +219,7 @@ impl Manifest {
             ));
         }
         let json = self.to_json().to_string();
+        profiles::fetch_from_remote(cli, store, &refs)?;
         let manifest = store.add_text("manifest.json", json.as_bytes(), &refs)?;
         profiles::build_user_env(
             cli,
