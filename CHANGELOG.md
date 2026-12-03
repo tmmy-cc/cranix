@@ -9,6 +9,10 @@ names the Nix release it is compatible with.
 
 ### Added
 
+- `libexec/nix-nswrapper FIRST_ID ID_COUNT COMMAND...` (Linux) runs
+  `nix-daemon` as root of a user namespace with the daemon user's
+  subordinate ids mapped through `newuidmap`/`newgidmap`, as Nix's does,
+  for the nixpkgs module's `nix.daemonUser` other than root (#172).
 - The garbage collector keeps runtime roots, as in Nix: store paths that
   running processes use as executable, working directory, open or mapped
   file or in their environment (from `/proc` on Linux, `lsof` elsewhere).
