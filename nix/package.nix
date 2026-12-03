@@ -164,9 +164,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
   passthru = {
     inherit nixVersion compatNames;
     # cranix under the Nix version it speaks, for `nix.package`: NixOS and
-    # nix-darwin choose nix.conf syntax and commands by that version.
+    # nix-darwin choose nix.conf syntax and commands by that version. It is
+    # named `nix` as Nix's package is, so that `nix upgrade-nix` and
+    # `nix-env -i` replace an installed Nix in a profile instead of adding
+    # a second one whose files conflict.
     nix = symlinkJoin {
-      pname = "cranix-nix";
+      pname = "nix";
       version = nixVersion;
       paths = [ finalAttrs.finalPackage ];
       meta = finalAttrs.meta;
