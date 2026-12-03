@@ -8,7 +8,7 @@ installed packages, store paths, generations, rollbacks, upgrades and
 history agree, and the user environments that either side builds (with
 `builtin:buildenv`) hold the expected programs. A real Nix daemon on a
 second scratch store builds the environments of `cranix profile`.
-Needs Nix 2.24; nothing outside a temporary directory is changed (HOME
+Needs the reference Nix; nothing outside a temporary directory is changed (HOME
 and the XDG directories point into it, and substituters are disabled).
 """
 
@@ -22,6 +22,9 @@ import tempfile
 import time
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, here)
+import known  # noqa: E402
+
 cranix = os.environ.get("CRANIX", os.path.join(here, "..", "target", "debug", "cranix"))
 pkgs = os.path.join(here, "profiles.nix")
 failures = []
@@ -37,7 +40,7 @@ def run(cmd, env):
 def check(what, want, got):
     if want == got:
         print(f"ok: {what}")
-    else:
+    if known.report("profiles", what, want == got):
         failures.append(what)
         print(f"FAIL: {what}\n  want: {want}\n  got:  {got}")
 
@@ -170,7 +173,7 @@ def main():
         bad = subprocess.run(ox + ["nix-env", "-p", p, "-q"], capture_output=True, text=True, env=env)
         check("cranix nix-env refuses a manifest.json profile", True, bad.returncode != 0 and "incompatible" in bad.stderr)
 
-        nix_daemon_profile(tmp, env)
+        known.guard("profiles", "cranix profile with a Nix daemon", lambda: nix_daemon_profile(tmp, env))
     finally:
         daemon.kill()
         daemon.wait()

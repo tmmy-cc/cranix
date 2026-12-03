@@ -1,0 +1,3 @@
+# Differences from the reference Nix (tests/reference-nix-version) that the
+# differential tests expect, as `SUITE: CHECK  #ISSUE` (CHECK ending in `...`
+# matches every check it starts); see tests/known.py.

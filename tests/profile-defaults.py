@@ -20,6 +20,9 @@ import tempfile
 import time
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, here)
+import known  # noqa: E402
+
 cranix = os.environ.get("CRANIX", os.path.join(here, "..", "target", "debug", "cranix"))
 pkgs = os.path.join(here, "profiles.nix")
 failures = []
@@ -28,7 +31,7 @@ failures = []
 def check(what, want, got):
     if want == got:
         print(f"ok: {what}")
-    else:
+    if known.report("profile-defaults", what, want == got):
         failures.append(what)
         print(f"FAIL: {what}\n  want: {want}\n  got:  {got}")
 
@@ -90,6 +93,8 @@ def main():
     env["NIX_CONFIG"] = "substituters =\nexperimental-features = nix-command flakes daemon-trust-override\nbuilders =\nbuild-hook ="
     sock = os.path.join(tmp, "sock")
     local = f"local?store={tmp}/store&state={tmp}/var&log={tmp}/log"
+    # Nix 2.35 clients open the store directory before the daemon makes it.
+    os.makedirs(os.path.join(tmp, "store"))
     daemon = subprocess.Popen(
         ["nix", "daemon", "--force-trusted", "--store", local],
         env=dict(env, HOME=tmp, NIX_DAEMON_SOCKET_PATH=sock),
@@ -194,6 +199,12 @@ def main():
             s.run(["remove", "hello"])
         check("nix profile default layout", nx.tree(), cx.tree())
         check("diff-closures", nx.run(["diff-closures"]), cx.run(["diff-closures"]))
+    except SystemExit as e:
+        # cranix's commands run through a Nix daemon.
+        if not str(e).startswith(f"command failed: {cranix} ") or not known.known("profile-defaults", "cranix with a Nix daemon"):
+            raise
+        known.report("profile-defaults", "cranix with a Nix daemon", False)
+        print(f"  {str(e).splitlines()[0]}")
     finally:
         daemon.kill()
         daemon.wait()
