@@ -13,6 +13,12 @@
       url = "github:nix-community/home-manager/release-26.05";
       flake = false;
     };
+    # Only for tests/darwin-switch.sh: the nix-darwin it switches a
+    # configuration with on a macOS runner, pinned by flake.lock.
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+      flake = false;
+    };
   };
 
   outputs =
@@ -21,6 +27,7 @@
       nixpkgs,
       nixpkgs-nix-2-24,
       home-manager,
+      ...
     }:
     let
       inherit (nixpkgs) lib;
