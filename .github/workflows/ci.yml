@@ -197,6 +197,25 @@ jobs:
           tar -xJf dist/cranix-*.tar.xz -C "$RUNNER_TEMP"
           tests/macos-install.sh "$MODE" "$RUNNER_TEMP"/cranix-*/
 
+  # A real nix-darwin configuration switched, rolled back and uninstalled
+  # with darwin-rebuild on cranix under the Nix names
+  # (tests/darwin-switch.sh), installed from the bundle as above.
+  nix-darwin:
+    name: nix-darwin switch
+    needs: installer-bundle-darwin
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-bundle-darwin
+          path: dist
+      - name: tests/darwin-switch.sh
+        run: |
+          tar -xJf dist/cranix-*.tar.xz -C "$RUNNER_TEMP"
+          tests/darwin-switch.sh "$RUNNER_TEMP"/cranix-*/
+
   # The NixOS tests of nixpkgs and Nix 2.24 that exercise Nix, with cranix
   # as nix.package (nix/nixpkgs-tests.nix), on the KVM runner. The slower
   # ones run nightly in nixos-tests.yml.
