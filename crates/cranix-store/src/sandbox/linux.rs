@@ -892,7 +892,7 @@ pub(crate) fn supported() -> bool {
 }
 
 /// A seccomp filter like Nix's (`filter-syscalls`): creating setuid or
-/// setgid files fails with `EPERM`, and setting extended attributes, which
+/// setgid files fails with `EPERM`, and setting, reading or listing extended attributes, which
 /// could carry ACLs or file capabilities, with `ENOTSUP`. Covers the native
 /// system call ABI and the other ones the kernel also accepts (i386 and x32
 /// on x86_64, ARM on aarch64, RV32 on riscv64, 32-bit PowerPC on powerpc64
@@ -901,7 +901,8 @@ pub(crate) fn supported() -> bool {
 pub(crate) struct SyscallFilter(Vec<libc::sock_filter>);
 
 /// One system call ABI: its audit architecture, the `chmod`-like calls with
-/// the index of their mode argument, and the `setxattr`-like calls.
+/// the index of their mode argument, and the `setxattr`-, `getxattr`- and
+/// `listxattr`-like calls, which Nix 2.35 fails with `ENOTSUP`.
 struct Abi {
     arch: u32,
     chmods: &'static [(u32, u32)],
@@ -941,24 +942,24 @@ const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 const X86_64: Abi = Abi {
     arch: AUDIT_ARCH_X86_64,
     chmods: &[(90, 1), (91, 1), (268, 2), (452, 2)],
-    xattrs: &[188, 189, 190],
+    xattrs: &[188, 189, 190, 191, 192, 193, 194, 195, 196],
 };
 const I386_OR_ARM: [Abi; 2] = [
     Abi {
         arch: AUDIT_ARCH_I386,
         chmods: &[(15, 1), (94, 1), (306, 2), (452, 2)],
-        xattrs: &[226, 227, 228],
+        xattrs: &[226, 227, 228, 229, 230, 231, 232, 233, 234],
     },
     Abi {
         arch: AUDIT_ARCH_ARM,
         chmods: &[(15, 1), (94, 1), (333, 2), (452, 2)],
-        xattrs: &[226, 227, 228],
+        xattrs: &[226, 227, 228, 229, 230, 231, 232, 233, 234],
     },
 ];
 const AARCH64: Abi = Abi {
     arch: AUDIT_ARCH_AARCH64,
     chmods: &[(52, 1), (53, 2), (452, 2)],
-    xattrs: &[5, 6, 7],
+    xattrs: &[5, 6, 7, 8, 9, 10, 11, 12, 13],
 };
 /// RISC-V uses the numbers of include/uapi/asm-generic/unistd.h, as aarch64
 /// does, for both of its ABIs.
@@ -966,12 +967,12 @@ const RISCV: [Abi; 2] = [
     Abi {
         arch: AUDIT_ARCH_RISCV64,
         chmods: &[(52, 1), (53, 2), (452, 2)],
-        xattrs: &[5, 6, 7],
+        xattrs: &[5, 6, 7, 8, 9, 10, 11, 12, 13],
     },
     Abi {
         arch: AUDIT_ARCH_RISCV32,
         chmods: &[(52, 1), (53, 2), (452, 2)],
-        xattrs: &[5, 6, 7],
+        xattrs: &[5, 6, 7, 8, 9, 10, 11, 12, 13],
     },
 ];
 /// The numbers of arch/powerpc/kernel/syscalls/syscall.tbl, which the
@@ -980,12 +981,12 @@ const POWERPC: [Abi; 2] = [
     Abi {
         arch: AUDIT_ARCH_PPC64LE,
         chmods: &[(15, 1), (94, 1), (297, 2), (452, 2)],
-        xattrs: &[209, 210, 211],
+        xattrs: &[209, 210, 211, 212, 213, 214, 215, 216, 217],
     },
     Abi {
         arch: AUDIT_ARCH_PPC,
         chmods: &[(15, 1), (94, 1), (297, 2), (452, 2)],
-        xattrs: &[209, 210, 211],
+        xattrs: &[209, 210, 211, 212, 213, 214, 215, 216, 217],
     },
 ];
 /// Big-endian powerpc64 shares the numbers of powerpc64le.
@@ -999,12 +1000,12 @@ const S390: [Abi; 2] = [
     Abi {
         arch: AUDIT_ARCH_S390X,
         chmods: &[(15, 1), (94, 1), (299, 2), (452, 2)],
-        xattrs: &[224, 225, 226],
+        xattrs: &[224, 225, 226, 227, 228, 229, 230, 231, 232],
     },
     Abi {
         arch: AUDIT_ARCH_S390,
         chmods: &[(15, 1), (94, 1), (299, 2), (452, 2)],
-        xattrs: &[224, 225, 226],
+        xattrs: &[224, 225, 226, 227, 228, 229, 230, 231, 232],
     },
 ];
 /// The mips64, mips64n32 and mips columns of libseccomp's src/syscalls.csv
@@ -1044,11 +1045,11 @@ const MIPS: [Abi; 6] = [
     },
 ];
 const MIPS_N64_CHMODS: &[(u32, u32)] = &[(5088, 1), (5089, 1), (5258, 2), (5452, 2)];
-const MIPS_N64_XATTRS: &[u32] = &[5180, 5181, 5182];
+const MIPS_N64_XATTRS: &[u32] = &[5180, 5181, 5182, 5183, 5184, 5185, 5186, 5187, 5188];
 const MIPS_N32_CHMODS: &[(u32, u32)] = &[(6088, 1), (6089, 1), (6262, 2), (6452, 2)];
-const MIPS_N32_XATTRS: &[u32] = &[6180, 6181, 6182];
+const MIPS_N32_XATTRS: &[u32] = &[6180, 6181, 6182, 6183, 6184, 6185, 6186, 6187, 6188];
 const MIPS_O32_CHMODS: &[(u32, u32)] = &[(4015, 1), (4094, 1), (4299, 2), (4452, 2)];
-const MIPS_O32_XATTRS: &[u32] = &[4224, 4225, 4226];
+const MIPS_O32_XATTRS: &[u32] = &[4224, 4225, 4226, 4227, 4228, 4229, 4230, 4231, 4232];
 /// LoongArch uses the numbers of scripts/syscall.tbl of the kernel, as
 /// aarch64 does.
 const LOONGARCH64: Abi = Abi {
@@ -1493,7 +1494,15 @@ mod tests {
                 // The mode is a 32-bit `mode_t`; only the low half counts.
                 let got = run(c.arch, c.fchmodat, fchmodat(0o6755 << 32));
                 assert_eq!(got, SECCOMP_RET_ALLOW, "{what}");
-                assert_eq!(run(c.arch, c.setxattr, [0; 6]), enotsup, "{what}");
+                // setxattr to flistxattr, in the same order on every ABI.
+                for nr in c.setxattr..c.setxattr + 9 {
+                    assert_eq!(run(c.arch, nr, [0; 6]), enotsup, "{what} {nr}");
+                }
+                assert_eq!(
+                    run(c.arch, c.setxattr + 9, [0; 6]),
+                    SECCOMP_RET_ALLOW,
+                    "{what}"
+                );
                 assert_eq!(run(c.arch, c.other, [0; 6]), SECCOMP_RET_ALLOW, "{what}");
             }
             let got = run(0x1234, 15, [0, 0o6755, 0, 0, 0, 0]);
