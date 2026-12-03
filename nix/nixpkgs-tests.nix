@@ -84,15 +84,33 @@ in
   nixpkgs-nixos-rebuild-store-path = run (tests + "/nixos-rebuild-store-path.nix");
   # Its deployments send their output to /dev/console, which the test log
   # does not show: to stdout instead, which the driver prints on failure.
+  # The deployed configuration imports the test's network settings, whose
+  # networking.primaryIPAddress is declared by guest-networking-options.nix
+  # (part of nixos-test-base.nix): nixpkgs 26.05's test leaves it out, and
+  # the first deployment fails to evaluate with Nix too.
   nixpkgs-nixos-rebuild-target-host =
     let
       nixos = "${pkgs.path}/nixos";
+      testInstrumentation = ''(modulesPath + "/testing/test-instrumentation.nix")'';
+      guestNetworking = ''(modulesPath + "/virtualisation/guest-networking-options.nix")'';
     in
     run (
       builtins.toFile "nixos-rebuild-target-host.nix" (
         builtins.replaceStrings
-          [ "&>/dev/console" "./ssh-keys.nix" "./common/" "../modules/" ]
-          [ "2>&1" "${nixos}/tests/ssh-keys.nix" "${nixos}/tests/common/" "${nixos}/modules/" ]
+          [
+            "&>/dev/console"
+            "./ssh-keys.nix"
+            "./common/"
+            "../modules/"
+            testInstrumentation
+          ]
+          [
+            "2>&1"
+            "${nixos}/tests/ssh-keys.nix"
+            "${nixos}/tests/common/"
+            "${nixos}/modules/"
+            "${testInstrumentation} ${guestNetworking}"
+          ]
           (builtins.readFile (tests + "/nixos-rebuild-target-host.nix"))
       )
     );
