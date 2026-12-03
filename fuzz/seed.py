@@ -203,9 +203,10 @@ CA: fixed:r:sha256:1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s
     for r in reqs:
         put("daemon_server", b"\0" + r)
         put("daemon_server", b"\0" + u64(19) + u64(0) * 12 + u64(0) + r)
-    put("daemon_server", b"\x80" + u64(0x6E697863) + u64(0x126) + u64(0) + u64(0))
+    feats = u64(1) + wstr("delete-dead-specific-referrers")
+    put("daemon_server", b"\x80" + u64(0x6E697863) + u64(0x126) + feats + u64(0) + u64(0))
     # ... and a daemon's answers to the requests the first four bytes pick.
-    hs = u64(0x6478696F) + u64(0x126) + wstr("2.24.0") + u64(1) + u64(0x616C7473)
+    hs = u64(0x6478696F) + u64(0x126) + feats + wstr("2.35.6") + u64(1) + u64(0x616C7473)
     last = u64(0x616C7473)
     info = wstr("") + wstr("sha256:" + "0" * 64) + u64(1) + p + u64(0) + u64(100) + u64(0) + u64(1) + wstr("sig") + wstr("")
     put("daemon_client", bytes([0, 1, 2, 3]) + hs + last + last + u64(1) + last + u64(1) + p + last + u64(1) + info)

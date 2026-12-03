@@ -14,6 +14,11 @@ use cranix_store::{Missing, PathInfo};
 use crate::proto::{self, BuildResult, DerivedPath, Field, Op, minor};
 use crate::wire::{FramedWriter, ReadExt, WriteExt};
 
+/// The protocol features the client asks for.
+const CLIENT_FEATURES: u64 = proto::FEATURE_REALISATION_WITH_PATH
+    | proto::FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS
+    | proto::FEATURE_DISABLE_SET_OPTIONS;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 pub const DEFAULT_SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
@@ -337,6 +342,14 @@ impl Connection {
         }
         self.version = daemon.min(proto::PROTOCOL_VERSION);
         self.w.write_u64(proto::PROTOCOL_VERSION).map_err(&e)?;
+        if minor(self.version) >= 38 {
+            self.w
+                .write_strings(proto::feature_names(CLIENT_FEATURES))
+                .map_err(&e)?;
+            self.w.flush().map_err(&e)?;
+            let theirs = self.r.read_strings().map_err(&e)?;
+            self.version |= proto::feature_bits(&theirs) & CLIENT_FEATURES;
+        }
         if minor(self.version) >= 14 {
             self.w.write_u64(0).map_err(&e)?; // obsolete CPU affinity
         }
@@ -388,6 +401,9 @@ impl Connection {
     }
 
     pub fn set_options(&mut self, opts: &ClientOptions) -> Result<()> {
+        if proto::has(self.version, proto::FEATURE_DISABLE_SET_OPTIONS) {
+            return Ok(());
+        }
         let ov: Vec<(String, String)> = opts.overrides.clone();
         self.simple(Op::SetOptions, |w, _| {
             w.write_bool(opts.keep_failed)?;
@@ -535,9 +551,18 @@ impl Connection {
         paths: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<String>, u64)> {
+        let gc_paths = proto::has(self.version, proto::FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS);
         let r = self.simple(Op::CollectGarbage, |w, sd| {
             w.write_u64(action)?;
-            proto::write_paths(w, sd, paths)?;
+            if gc_paths && action != 3 && paths.is_empty() {
+                w.write_u64(1)?; // the whole store
+            } else if gc_paths {
+                w.write_u64(0)?;
+                proto::write_paths(w, sd, paths)?;
+                w.write_bool(false)?; // deleteReferrers
+            } else {
+                proto::write_paths(w, sd, paths)?;
+            }
             w.write_bool(false)?;
             w.write_u64(max_freed)?;
             for _ in 0..3 {
@@ -599,7 +624,7 @@ impl Connection {
         let mut out = Vec::new();
         for _ in 0..n {
             let p = DerivedPath::parse(&sd, &r.read_string().map_err(&e)?)?;
-            out.push((p, BuildResult::read(r, v).map_err(&e)?));
+            out.push((p, BuildResult::read(r, &sd, v).map_err(&e)?));
         }
         Ok(out)
     }
@@ -610,12 +635,13 @@ impl Connection {
         drv: &Derivation,
     ) -> Result<BuildResult> {
         let v = self.version;
+        let sd = self.sd.clone();
         let r = self.simple(Op::BuildDerivation, |w, sd| {
             proto::write_path(w, sd, drv_path)?;
             proto::write_basic_derivation(w, sd, drv)?;
             w.write_u64(0)
         })?;
-        BuildResult::read(r, v).map_err(ioe("reading build result"))
+        BuildResult::read(r, &sd, v).map_err(ioe("reading build result"))
     }
 
     /// Adds signatures to a valid path; trusted clients only.

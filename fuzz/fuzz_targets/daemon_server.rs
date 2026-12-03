@@ -38,7 +38,8 @@ fuzz_target!(|data: &[u8]| {
     // time on the operations; the rest exercise the handshake itself.
     let mut input = Vec::with_capacity(data.len() + 32);
     if data.first().is_some_and(|b| b & 0x80 == 0) {
-        for n in [proto::WORKER_MAGIC_1, proto::PROTOCOL_VERSION, 0, 0] {
+        // No features, no CPU affinity, no reserveSpace.
+        for n in [proto::WORKER_MAGIC_1, proto::PROTOCOL_VERSION, 0, 0, 0] {
             input.extend_from_slice(&n.to_le_bytes());
         }
         input.extend_from_slice(&data[1..]);

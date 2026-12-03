@@ -243,6 +243,11 @@ impl ChosenSubstituters {
 
 /// Outcome of an operation: an error goes to the client as `STDERR_ERROR`,
 /// a reply is written after `STDERR_LAST`.
+/// The protocol features the daemon offers. `disable-set-options` is for
+/// the daemon of recursive Nix, which cranix does not have.
+const DAEMON_FEATURES: u64 =
+    proto::FEATURE_REALISATION_WITH_PATH | proto::FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS;
+
 type Reply = Result<Box<dyn FnOnce(&mut W, &StoreDir, u64) -> io::Result<()>>>;
 
 fn reply(f: impl FnOnce(&mut W, &StoreDir, u64) -> io::Result<()> + 'static) -> Reply {
@@ -475,6 +480,12 @@ impl Conn<'_> {
             )));
         }
         self.version = client.min(proto::PROTOCOL_VERSION);
+        if minor(self.version) >= 38 {
+            let theirs = self.r.read_strings()?;
+            w.write_strings(proto::feature_names(DAEMON_FEATURES))?;
+            w.flush()?;
+            self.version |= proto::feature_bits(&theirs) & DAEMON_FEATURES;
+        }
         if minor(self.version) >= 14 && self.r.read_u64()? != 0 {
             self.r.read_u64()?; // obsolete CPU affinity
         }
@@ -725,7 +736,7 @@ impl Conn<'_> {
                             w.write_u64(results.len() as u64)?;
                             for (t, res) in &results {
                                 w.write_str(&t.render(sd))?;
-                                res.write(w, v)?;
+                                res.write(w, sd, v)?;
                             }
                             Ok(())
                         })
@@ -743,7 +754,7 @@ impl Conn<'_> {
                 let res = self
                     .check_mode(mode)
                     .and_then(|()| self.build_derivation(&drv_path, &drv));
-                res.and_then(|res| reply(move |w, _, v| res.write(w, v)))
+                res.and_then(|res| reply(move |w, sd, v| res.write(w, sd, v)))
             }
             Op::EnsurePath => {
                 let p = self.path()?;
@@ -801,13 +812,28 @@ impl Conn<'_> {
             }
             Op::CollectGarbage => {
                 let action = self.r.read_u64()?;
-                let specific = self.paths()?;
+                // With `delete-dead-specific-referrers` the paths come as
+                // Nix's `GCPaths`: the whole store, or paths and whether
+                // their referrers go too.
+                let (specific, referrers) =
+                    if proto::has(self.version, proto::FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS) {
+                        match self.r.read_u64()? {
+                            0 => {
+                                let p = self.paths()?;
+                                (Some(p), self.r.read_bool()?)
+                            }
+                            1 => (None, false),
+                            _ => return Err(bad("invalid whole store indicator")),
+                        }
+                    } else {
+                        (Some(self.paths()?), false)
+                    };
                 let ignore_liveness = self.r.read_bool()?;
                 let max_freed = self.r.read_u64()?;
                 for _ in 0..3 {
                     self.r.read_u64()?;
                 }
-                self.collect_garbage(action, &specific, ignore_liveness, max_freed)
+                self.collect_garbage(action, specific, referrers, ignore_liveness, max_freed)
                     .and_then(|(paths, freed)| {
                         reply(move |w, sd, _| {
                             let v: Vec<String> = paths.iter().map(|p| sd.print(p)).collect();
@@ -892,6 +918,25 @@ impl Conn<'_> {
                     reply(move |w, _, _| nar::dump(&real, w))
                 })
             }
+            Op::QueryRealisation
+                if proto::has(self.version, proto::FEATURE_REALISATION_WITH_PATH) =>
+            {
+                let drv = self.path()?;
+                let output = self.r.read_string()?;
+                let s = self.store();
+                let found = s
+                    .read_derivation(&drv)
+                    .and_then(|d| s.query_output_realisation(&d, &output));
+                found.and_then(|r| {
+                    reply(move |w, sd, _| match r {
+                        None => w.write_u64(0),
+                        Some(r) => {
+                            w.write_u64(1)?;
+                            Realisation::from(&r).write_unkeyed(w, sd)
+                        }
+                    })
+                })
+            }
             Op::QueryRealisation => {
                 let id = self.r.read_string()?;
                 let found =
@@ -915,7 +960,24 @@ impl Conn<'_> {
                 })
             }
             Op::RegisterDrvOutput => {
-                let r = if minor(self.version) < 31 {
+                let r = if proto::has(self.version, proto::FEATURE_REALISATION_WITH_PATH) {
+                    let drv = self.path()?;
+                    let output = self.r.read_string()?;
+                    let real = Realisation::read_unkeyed(&mut self.r, &sd, String::new())?;
+                    let s = self.store();
+                    s.read_derivation(&drv)
+                        .and_then(|d| s.static_output_hash(&d))
+                        .map(|h| {
+                            let id = DrvOutput {
+                                drv_hash: h,
+                                output,
+                            };
+                            let mut r =
+                                cranix_store::realisation::Realisation::new(id, real.out_path);
+                            r.signatures = real.signatures;
+                            r
+                        })
+                } else if minor(self.version) < 31 {
                     let id = self.r.read_string()?;
                     let p = self.path()?;
                     DrvOutput::parse(&id)
@@ -1205,7 +1267,8 @@ impl Conn<'_> {
     fn collect_garbage(
         &self,
         action: u64,
-        specific: &BTreeSet<StorePath>,
+        specific: Option<BTreeSet<StorePath>>,
+        referrers: bool,
         ignore_liveness: bool,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
@@ -1221,8 +1284,35 @@ impl Conn<'_> {
         };
         let _g = self.d.gc.write().unwrap();
         let max = if max_freed == u64::MAX { 0 } else { max_freed };
-        self.store()
-            .collect_garbage_with(action, specific, &self.d.all_temp_roots(), max)
+        let roots = self.d.all_temp_roots();
+        let s = self.store();
+        match (action, specific) {
+            // The dead ones among the given paths (and their referrers,
+            // which are dead when the path is).
+            (GcAction::DeleteDead, Some(mut paths)) if !paths.is_empty() => {
+                if referrers {
+                    let mut todo: Vec<StorePath> = paths.iter().cloned().collect();
+                    while let Some(p) = todo.pop() {
+                        for q in self.referrers(&p)? {
+                            if paths.insert(q.clone()) {
+                                todo.push(q);
+                            }
+                        }
+                    }
+                }
+                let (dead, _) =
+                    s.collect_garbage_with(GcAction::ReturnDead, &BTreeSet::new(), &roots, 0)?;
+                let dead: BTreeSet<StorePath> =
+                    dead.into_iter().filter(|p| paths.contains(p)).collect();
+                if dead.is_empty() {
+                    return Ok((Vec::new(), 0));
+                }
+                s.collect_garbage_with(GcAction::DeleteSpecific, &dead, &roots, max)
+            }
+            (action, specific) => {
+                s.collect_garbage_with(action, &specific.unwrap_or_default(), &roots, max)
+            }
+        }
     }
 
     /// The client's logger for messages of this request.
