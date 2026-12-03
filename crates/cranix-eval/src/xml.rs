@@ -81,7 +81,15 @@ impl Writer<'_> {
         self.out.push_str(" />\n");
     }
 
+    /// Each value written counts as evaluation steps, one more per 64 levels
+    /// of nesting to pay for the indentation, and checks the stack: a set
+    /// that contains itself, such as `builtins`, is written forever without
+    /// forcing anything new.
     fn value(&mut self, v: &Value) -> R<()> {
+        for _ in 0..=self.depth / 64 {
+            self.ev.count_step()?;
+        }
+        crate::stack::check()?;
         let v = self.ev.force(v)?;
         match &v {
             Value::Int(n) => self.empty("int", &[("value", &n.to_string())]),

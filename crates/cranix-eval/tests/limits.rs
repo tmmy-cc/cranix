@@ -78,3 +78,28 @@ fn regex_cache_stays_bounded() {
     assert!(matches!(v, cranix_eval::Value::Int(1)));
     assert!(ev.regex_cache.borrow().len() <= cranix_eval::builtins::REGEX_CACHE_SIZE);
 }
+
+/// `builtins.toXML` stops at the step limit on a set that contains itself.
+/// The input is the fuzzer's: `builtins` sits in a list and its
+/// `builtins` attribute leads back to it.
+#[test]
+fn to_xml_of_a_cyclic_set_stops_at_the_limit() {
+    // The fuzzer's stack: the limit is reached before it runs out.
+    const SIZE: usize = 1 << 30;
+    let run = || {
+        cranix_eval::stack::set_size(SIZE);
+        let ev = eval("toxml");
+        let src = "builtins.toXML { at2MXiwL= [ \"s[ [ \"builtins\"\"\"''''\"\"  \"\"oXML { aw1MXiu\"1\"&]\0\0\0\" ]; }";
+        ev.limit(200_000, None);
+        let start = std::time::Instant::now();
+        let r = ev.eval_string(src, "/").and_then(|v| ev.deep_force(&v));
+        assert!(r.is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    };
+    std::thread::Builder::new()
+        .stack_size(SIZE)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}

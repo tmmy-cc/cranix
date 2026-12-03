@@ -499,7 +499,7 @@ impl Eval {
     }
 
     #[inline]
-    fn count_step(&self) -> R<()> {
+    pub(crate) fn count_step(&self) -> R<()> {
         let n = self.steps_left.get();
         if n == u64::MAX {
             return Ok(());
