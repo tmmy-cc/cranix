@@ -1,9 +1,9 @@
-# The NixOS tests of nixpkgs and of Nix 2.24 that exercise Nix itself, run
+# The NixOS tests of nixpkgs and of the reference Nix that exercise Nix itself, run
 # with cranix as `nix.package`. Each test is imported unchanged; a default
 # module on every node sets cranix as the system's Nix.
 #
 # nixpkgs 26.05 has no remote-builder or GC tests of its own: the
-# remote-builder tests come from Nix 2.24's tests/nixos, and GC is covered
+# remote-builder tests come from the reference Nix's tests/nixos, and GC is covered
 # by nix-upgrade (nix-collect-garbage of the old Nix against cranix's
 # daemon) and by our own VM test (./vm-test.nix).
 #
@@ -18,8 +18,8 @@ let
   nixSrc = pkgs.fetchFromGitHub {
     owner = "NixOS";
     repo = "nix";
-    rev = "2.24.10";
-    hash = "sha256-XdeVy1/d6DEIYb3nOA6JIYF4fwMKNxtwJMgT3pHi+ko=";
+    rev = lib.fileContents ../tests/reference-nix-version;
+    hash = "sha256-9Rv764+TAhZ0mNbjkReNOBHraHHNuMgqILvPi4HHS2c=";
   };
   cranixNix = pkgs.cranix.nix;
   tests = pkgs.path + "/nixos/tests";
@@ -58,7 +58,7 @@ in
     inherit pkgs;
     inherit (pkgs.stdenv.hostPlatform) system;
     nixVersions = {
-      inherit (pkgs.nixVersions) stable;
+      stable = pkgs.nixVersions.nix_2_35;
       latest = cranixNix;
     };
   };
@@ -115,7 +115,7 @@ in
       )
     );
 
-  # Remote builders, from Nix 2.24: the legacy ssh:// and the ssh-ng://
+  # Remote builders, from the reference Nix: the legacy ssh:// and the ssh-ng://
   # protocols, and nix-copy-closure.
   # Its nix-build sends stderr to the file build-output in the VM; the
   # replacement prints that file to the test log when nix-build fails.
@@ -128,13 +128,5 @@ in
     )
   );
   nix-remote-builds-ssh-ng = run (nixSrc + "/tests/nixos/remote-builds-ssh-ng.nix");
-  # With nixpkgs 26.05's systemd /root/.ssh exists at boot, which Nix
-  # 2.24's test predates: its `mkdir -m 700 /root/.ssh` fails with Nix too.
-  nix-copy-closure = run (
-    builtins.toFile "nix-copy-closure.nix" (
-      builtins.replaceStrings [ "mkdir -m 700 /root/.ssh" ] [ "mkdir -p -m 700 /root/.ssh" ] (
-        builtins.readFile (nixSrc + "/tests/nixos/nix-copy-closure.nix")
-      )
-    )
-  );
+  nix-copy-closure = run (nixSrc + "/tests/nixos/nix-copy-closure.nix");
 }

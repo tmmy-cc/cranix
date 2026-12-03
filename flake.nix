@@ -4,9 +4,6 @@
   inputs = {
     # 26.05 is the last release with all four systems.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Only for the checks: the last nixpkgs with Nix 2.24, the release
-    # cranix follows, which the differential tests compare against.
-    nixpkgs-nix-2-24.url = "github:NixOS/nixpkgs/nixos-24.11";
     # Only for the checks: the home-manager modules of the home-manager
     # VM test, as source so that evaluating them builds nothing.
     home-manager = {
@@ -25,7 +22,6 @@
     {
       self,
       nixpkgs,
-      nixpkgs-nix-2-24,
       home-manager,
       ...
     }:
@@ -111,8 +107,15 @@
         pkgs:
         import ./nix/checks.nix {
           inherit pkgs self home-manager;
+          # The Nix the differential tests compare against, at the version
+          # tests/reference-nix-version names.
           referenceNix =
-            nixpkgs-nix-2-24.legacyPackages.${pkgs.stdenv.hostPlatform.system}.nixVersions.nix_2_24;
+            let
+              nix = pkgs.nixVersions.nix_2_35;
+              want = lib.fileContents ./tests/reference-nix-version;
+            in
+            assert lib.assertMsg (nix.version == want) "reference Nix is ${nix.version}, not ${want}";
+            nix;
         }
       );
 

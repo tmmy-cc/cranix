@@ -15,8 +15,8 @@ let
   nixLangTests = pkgs.fetchFromGitHub {
     owner = "NixOS";
     repo = "nix";
-    rev = "2.24.10";
-    hash = "sha256-XdeVy1/d6DEIYb3nOA6JIYF4fwMKNxtwJMgT3pHi+ko=";
+    rev = lib.fileContents ../tests/reference-nix-version;
+    hash = "sha256-9Rv764+TAhZ0mNbjkReNOBHraHHNuMgqILvPi4HHS2c=";
   };
 
   offline =
@@ -99,7 +99,7 @@ in
 
   langtest = offline "langtest" ''
     mkdir -p $TMPDIR/suites
-    ln -s ${nixLangTests} $TMPDIR/suites/nix-2.24.10
+    ln -s ${nixLangTests} $TMPDIR/suites/nix-${nixLangTests.rev}
     python3 tests/langtest.py --dir $TMPDIR/suites --suite nix
   '';
 

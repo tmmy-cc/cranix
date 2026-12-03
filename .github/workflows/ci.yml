@@ -216,7 +216,7 @@ jobs:
           tar -xJf dist/cranix-*.tar.xz -C "$RUNNER_TEMP"
           tests/darwin-switch.sh "$RUNNER_TEMP"/cranix-*/
 
-  # The NixOS tests of nixpkgs and Nix 2.24 that exercise Nix, with cranix
+  # The NixOS tests of nixpkgs and the reference Nix that exercise Nix, with cranix
   # as nix.package (nix/nixpkgs-tests.nix), on the KVM runner. The slower
   # ones run nightly in nixos-tests.yml.
   nixos-tests:

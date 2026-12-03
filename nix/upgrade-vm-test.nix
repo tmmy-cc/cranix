@@ -1,4 +1,4 @@
-# Switches a running NixOS machine from Nix 2.24 to cranix and back, the
+# Switches a running NixOS machine from the reference Nix to cranix and back, the
 # way `nixos-rebuild switch` does it: a new generation of the system
 # profile, then its switch-to-configuration. User and system generations,
 # GC roots (direct and indirect), the store database and its schema must
@@ -117,7 +117,7 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"readlink -f {user}").strip() == new_user
 
     with subtest("generations and roots made by Nix"):
-        machine.succeed("nix --version | grep -v cranix | grep -q 2.24")
+        machine.succeed("nix --version | grep -v cranix | grep -qF ${referenceNix.version}")
         machine.succeed(f"nix-env -p {system} --set {base}")
         old_user = build("user-1")
         new_user = build("user-2")
@@ -143,7 +143,7 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"readlink -f {system}").strip() == base
         machine.succeed(f"{system}/bin/switch-to-configuration switch")
         machine.wait_for_unit("sockets.target")
-        machine.succeed("nix --version | grep -v cranix | grep -q 2.24")
+        machine.succeed("nix --version | grep -v cranix | grep -qF ${referenceNix.version}")
         back = state()
         same(on_cranix, back, "cranix to Nix")
         # Nix reads what cranix registered.
