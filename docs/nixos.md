@@ -46,8 +46,8 @@ called by and maps Nix's command line onto its own:
 
 | Name | Does |
 |------|------|
-| `nix` | `cranix`, including `nix profile`, `nix print-dev-env`, `nix show-config` and `nix config show --no-net`; `nix derivation show` is `show-derivation`, `nix path-info` is `store path-info`, `nix upgrade-nix` points to `cranix-installer upgrade`; `nix repl` reads expressions, with `x = …`, `:l`, `:lf`, `:p`, `:t` and `:b` |
-| `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`) |
+| `nix` | `cranix`, including `nix profile`, `nix print-dev-env`, `nix show-config` and `nix config show --no-net`; `nix derivation show` is `show-derivation`, `nix store roots-daemon` serves runtime roots on `/nix/var/nix/gc-roots-socket/socket` (or `nix-roots-daemon.socket`) to a collector with `use-roots-daemon`, `nix path-info` is `store path-info`, `nix upgrade-nix` points to `cranix-installer upgrade`; `nix repl` reads expressions, with `x = …`, `:l`, `:lf`, `:p`, `:t` and `:b` |
+| `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`); `NIX_REMOTE=local?...` selects the local store with its settings |
 | `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--find-file NAME` prints the search path entry; `--parse` checks the syntax (it prints nothing) |
 | `nix-build` | `build`, with `--no-out-link` as `--no-link`; a file given as `<nixpkgs/nixos>` is looked up in the search path |
 | `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R`, and `--realise` of valid paths and of derivations (`DRV`, `DRV!OUT`, `DRV^OUT`), which builds them, with `--add-root` |

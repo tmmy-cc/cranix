@@ -18,6 +18,9 @@ names the Nix release it is compatible with.
   setting: the collector gets runtime roots from `nix store roots-daemon`
   (experimental feature `local-overlay-store`). `nix-daemon` serves the
   local store that `NIX_REMOTE` names.
+- `nix store roots-daemon` serves the runtime roots on
+  `gc-roots-socket/socket`, or the socket systemd passes, for a
+  collector with `use-roots-daemon`, with Nix's protocol.
 - `allow-new-privileges` lets Linux builders under the seccomp filter gain
   privileges through setuid binaries, as in Nix.
 - `nix repl` prints nested sets and lists over several indented lines and
