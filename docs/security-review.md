@@ -55,6 +55,16 @@ that group, as Nix does:
   first uid that belongs to an existing account is an error. The processes,
   the build directory and the outputs are handled as for a build user.
 
+The NixOS VM tests run on a KVM runner in CI. `nixos-vm` checks that a
+build for an untrusted user runs as a `nixbld*` user in the `nixbld`
+group, that its output belongs to `root:root` with mode 0444 and that no
+process of a build user is left. `installer-vm` makes the same checks on
+a host set up by `cranix-installer`: a NixOS machine without Nix after
+`install`, and a machine with a multi-user install of Nix 2.24 after
+`upgrade`. NixOS with Nix removed is the closest emulation of another
+distribution the NixOS test driver offers, so no other distribution's
+image is used.
+
 ## Linux sandbox
 
 | Aspect | Nix 2.24 | cranix |
@@ -128,8 +138,3 @@ they name: in the order of the setting names, starting from the daemon's
 `substituters`. Its `trusted-public-keys`, `extra-trusted-public-keys` and
 `require-sigs` apply to the paths it substitutes, on top of the daemon's
 settings in the same order.
-
-## Remaining work
-
-- [ ] Run the NixOS VM test's build-user subtest in CI (it needs KVM) and on
-      a non-NixOS Linux system set up by the installer.
