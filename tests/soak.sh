@@ -21,7 +21,7 @@
 #   SOAK_CLIENTS      concurrent clients, default 4
 #   SOAK_OP_TIMEOUT   seconds one operation may take, default 300
 #   SOAK_INTERVAL     seconds between samples, default 5
-#   SOAK_REPORT       directory for samples.csv, summary.txt and logs
+#   SOAK_REPORT       directory for samples.csv, disk.csv, summary.txt and logs
 #   CRANIX            the cranix binary (default: build target/release)
 #   SOAK_SH           the shell builders run, default /bin/sh
 #
@@ -185,6 +185,14 @@ threads() {
 temproots() { find "$s/var/nix/temproots" -type f -size +0 2> /dev/null | wc -l; }
 builddirs() { find "$build_dir" -mindepth 1 -maxdepth 1 2> /dev/null | wc -l; }
 storepaths() { ls "$store" 2> /dev/null | wc -l; }
+# Free space of the filesystems the run writes to and what it puts there,
+# so that a full disk is named rather than guessed.
+avail() { df -Pk "$1" 2> /dev/null | awk 'NR == 2 { print $4 }'; }
+kib() { du -sk "$1" 2> /dev/null | awk '{ print $1 }'; }
+disk() {
+  # elapsed,avail_tmp_kib,avail_build_kib,avail_cache_kib,avail_store_kib,report_kib,tmp_kib,build_kib,cache_kib
+  echo "$(($(date +%s) - start)),$(avail "$tmp"),$(avail "$build_dir"),$(avail "$cache"),$(avail "$store"),$(kib "$report"),$(kib "$tmp"),$(kib "$build_dir"),$(kib "$cache")"
+}
 sample() {
   # elapsed,rss_kib,fds,threads,temproots,builddirs,ops,store_paths
   echo "$(($(date +%s) - start)),$(ps -o rss= -p "$daemon" | tr -d ' '),$(fds "$daemon" | tr -d ' '),$(threads "$daemon" | tr -d ' '),$(temproots | tr -d ' '),$(builddirs | tr -d ' '),$(cat "$tmp"/ops.* 2> /dev/null | wc -l | tr -d ' '),$(storepaths | tr -d ' ')"
@@ -193,7 +201,12 @@ sample() {
 start=$(date +%s)
 deadline=$((start + duration))
 echo "elapsed,rss_kib,fds,threads,temproots,builddirs,ops,store_paths" > "$report/samples.csv"
-(while :; do sample >> "$report/samples.csv"; sleep "$interval"; done) &
+echo "elapsed,avail_tmp_kib,avail_build_kib,avail_cache_kib,avail_store_kib,report_kib,tmp_kib,build_kib,cache_kib" > "$report/disk.csv"
+(while :; do
+  sample >> "$report/samples.csv"
+  disk >> "$report/disk.csv"
+  sleep "$interval"
+done) &
 monitor=$!
 
 # One operation, bounded: a timeout is a hang or a stuck lock.
@@ -211,6 +224,8 @@ op() {
       tail -20 "$tmp/out.$w"
     } > "$tmp/fail/$w.$n"
     cat "$tmp/fail/$w.$n" >&2
+    # Written straight to stderr too: with a full disk the file above is lost.
+    echo "client $w: $name $what; disk: $(disk)" >&2
   fi
 }
 
@@ -273,6 +288,7 @@ op final-gc nix-collect-garbage
 op final-build nix-build "$tmp/build.nix" --argstr tag final --no-out-link
 sleep "$interval"
 sample >> "$report/samples.csv"
+disk >> "$report/disk.csv"
 kill "$monitor" 2> /dev/null || true
 monitor=
 
