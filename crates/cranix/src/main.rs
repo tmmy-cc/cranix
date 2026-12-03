@@ -25,6 +25,7 @@ mod lineedit;
 mod man;
 mod multicall;
 mod nix_env_cmd;
+mod nswrapper;
 mod profile_cmd;
 mod profiles;
 mod progress;
@@ -414,6 +415,15 @@ fn run_with_large_stack() -> std::thread::Result<Result<(), String>> {
 }
 
 fn main() -> ExitCode {
+    // Before any thread starts, which would keep it from entering a user
+    // namespace.
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(argv0) = argv.first()
+        && argv0.rsplit('/').next() == Some(nswrapper::NAME)
+    {
+        eprintln!("error: {}", nswrapper::run(argv0, &argv[1..]));
+        return ExitCode::FAILURE;
+    }
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
     let result = run_with_large_stack();
