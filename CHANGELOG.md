@@ -14,6 +14,10 @@ names the Nix release it is compatible with.
   file or in their environment (from `/proc` on Linux, `lsof` elsewhere).
   `nix-store --gc --print-roots` lists them, censored for untrusted
   daemon clients.
+- The local store URL `local?PARAMS` with Nix's `use-roots-daemon`
+  setting: the collector gets runtime roots from `nix store roots-daemon`
+  (experimental feature `local-overlay-store`). `nix-daemon` serves the
+  local store that `NIX_REMOTE` names.
 - `allow-new-privileges` lets Linux builders under the seccomp filter gain
   privileges through setuid binaries, as in Nix.
 - `nix repl` prints nested sets and lists over several indented lines and

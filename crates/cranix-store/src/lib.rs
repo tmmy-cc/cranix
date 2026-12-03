@@ -75,6 +75,10 @@ pub struct Store {
     nix_gcroots: Option<PathBuf>,
     /// Nix's database, `var/nix/db` beside the store directory.
     nix: Arc<nixdb::NixDb>,
+    /// `use-roots-daemon`: runtime roots come from `nix store
+    /// roots-daemon`, when the `local-overlay-store` feature (the value)
+    /// is enabled.
+    use_roots_daemon: Option<bool>,
 }
 
 /// Secret keys, printed by their names only.
@@ -186,6 +190,7 @@ impl Store {
             signing_keys: SigningKeys::default(),
             nix_gcroots,
             nix: Arc::new(nix),
+            use_roots_daemon: None,
         };
         Ok(store)
     }

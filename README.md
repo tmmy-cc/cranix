@@ -154,7 +154,11 @@ objects live below `~/.local/share/cranix/nix/store` (a chroot store), so
 evaluation results are identical to a regular Nix install without needing
 root. `--store DIR` selects a store whose logical and physical directories
 coincide, which is what building requires, and `--store local?root=DIR` a
-chroot store below `DIR`, as in Nix.
+chroot store below `DIR`, as in Nix. `--store local` is the system store
+at `/nix`; with `local?use-roots-daemon=true` (and the experimental
+feature `local-overlay-store`) the collector asks `nix store roots-daemon`
+on `/nix/var/nix/gc-roots-socket/socket` for runtime roots instead of
+reading `/proc`, as a daemon running as an unprivileged user must.
 
 Path metadata lives in Nix's SQLite database, `var/nix/db/db.sqlite`
 beside the store directory (`/nix/var/nix` for `--store /nix`,
