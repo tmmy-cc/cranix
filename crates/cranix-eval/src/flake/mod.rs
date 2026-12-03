@@ -615,7 +615,7 @@ impl Locker<'_> {
             let (old, root) = match &old_lock {
                 Some(ol) => (Some(ol.clone()), lock_root.clone()),
                 None => (
-                    Some(read_lock_file(self.ev, &f.lock_file_path())?.root),
+                    Some(read_lock_file(self.ev, &f.lock_file_path())?.root.clone()),
                     path.clone(),
                 ),
             };

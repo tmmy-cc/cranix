@@ -66,6 +66,66 @@ pub struct LockFile {
     pub root: Rc<Node>,
 }
 
+/// Nodes may reference each other in a cycle (Nix accepts cycles that do
+/// not reach the root), which `Rc` alone never frees. Dropping the last
+/// handle to the root clears the inputs of every node no one outside the
+/// graph still holds.
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        if Rc::strong_count(&self.root) != 1 {
+            return;
+        }
+        let mut nodes: Vec<Rc<Node>> = vec![self.root.clone()];
+        let mut index: HashMap<*const Node, usize> = HashMap::from([(Rc::as_ptr(&self.root), 0)]);
+        let mut internal: Vec<usize> = vec![1];
+        let mut i = 0;
+        while i < nodes.len() {
+            let children: Vec<Rc<Node>> = match nodes[i].inputs.try_borrow() {
+                Ok(inputs) => inputs
+                    .values()
+                    .filter_map(|e| match e {
+                        Edge::Node(c) => Some(c.clone()),
+                        Edge::Follows(_) => None,
+                    })
+                    .collect(),
+                Err(_) => return,
+            };
+            for c in children {
+                match index.get(&Rc::as_ptr(&c)) {
+                    Some(&j) => internal[j] += 1,
+                    None => {
+                        index.insert(Rc::as_ptr(&c), nodes.len());
+                        nodes.push(c);
+                        internal.push(1);
+                    }
+                }
+            }
+            i += 1;
+        }
+        // The `nodes` vector holds one reference to each node; any count
+        // beyond that and the graph's own edges is held from outside.
+        let mut live = vec![false; nodes.len()];
+        let mut stack: Vec<usize> = (0..nodes.len())
+            .filter(|&j| Rc::strong_count(&nodes[j]) > internal[j] + 1)
+            .collect();
+        while let Some(j) = stack.pop() {
+            if std::mem::replace(&mut live[j], true) {
+                continue;
+            }
+            for e in nodes[j].inputs.borrow().values() {
+                if let Edge::Node(c) = e {
+                    stack.push(index[&Rc::as_ptr(c)]);
+                }
+            }
+        }
+        for (n, live) in nodes.iter().zip(live) {
+            if !live && let Ok(mut inputs) = n.inputs.try_borrow_mut() {
+                inputs.clear();
+            }
+        }
+    }
+}
+
 impl Default for LockFile {
     fn default() -> Self {
         LockFile { root: Node::root() }
@@ -160,8 +220,10 @@ impl LockFile {
         let jroot = nodes
             .get(&root_key)
             .ok_or("lock file references missing root node")?;
-        get_inputs(&root, jroot, nodes, &mut map)?;
-        Ok(LockFile { root })
+        // On an error the half-built graph is freed by dropping `lock`.
+        let lock = LockFile { root };
+        get_inputs(&lock.root, jroot, nodes, &mut map)?;
+        Ok(lock)
     }
 
     /// The JSON form and the key each node got.
@@ -431,5 +493,45 @@ mod tests {
                 .unwrap_err()
                 .contains("follows a non-existent input 'b'")
         );
+    }
+
+    /// A cycle between locked nodes is freed with the lock file (#167).
+    #[test]
+    fn cyclic_nodes_are_freed() {
+        let node = r#"{"locked":{"type":"github","owner":"o","repo":"r","rev":"0000000000000000000000000000000000000000","narHash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},"original":{"type":"github","owner":"o","repo":"r"},"inputs":{"#;
+        let ok = format!(
+            r#"{{"nodes":{{"root":{{"inputs":{{"a":"a"}}}},"a":{node}"self":"a","b":"b"}}}},"b":{node}"a":"a"}}}}}},"root":"root","version":7}}"#
+        );
+        let weak = |lf: &LockFile, p: &[&str]| {
+            let p: Vec<String> = p.iter().map(|e| e.to_string()).collect();
+            Rc::downgrade(&lf.find_input(&p).unwrap())
+        };
+        let lf = LockFile::parse(&ok, "x").unwrap();
+        let (root, a, b) = (
+            Rc::downgrade(&lf.root),
+            weak(&lf, &["a"]),
+            weak(&lf, &["a", "b"]),
+        );
+        let copy = lf.clone();
+        drop(lf);
+        assert!(
+            copy.find_input(&["a".into(), "b".into(), "a".into()])
+                .is_some()
+        );
+        drop(copy);
+        assert!(root.upgrade().is_none() && a.upgrade().is_none() && b.upgrade().is_none());
+
+        // A node still held outside keeps its inputs.
+        let lf = LockFile::parse(&ok, "x").unwrap();
+        let held = lf.find_input(&["a".into(), "b".into()]).unwrap();
+        let a = weak(&lf, &["a"]);
+        drop(lf);
+        assert!(held.inputs.borrow().contains_key("a") && a.upgrade().is_some());
+
+        // A parse error after the cycle is built drops the partial graph.
+        let bad = format!(
+            r#"{{"nodes":{{"root":{{"inputs":{{"a":"a","z":"missing"}}}},"a":{node}"self":"a"}}}}}},"root":"root","version":7}}"#
+        );
+        assert!(LockFile::parse(&bad, "x").is_err());
     }
 }
