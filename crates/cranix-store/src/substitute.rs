@@ -205,6 +205,7 @@ impl Store {
             signing_keys: self.signing_keys.clone(),
             nix_gcroots: self.nix_gcroots.clone(),
             nix: Arc::clone(&self.nix),
+            use_roots_daemon: self.use_roots_daemon,
         };
         store.set_substituters(s);
         store

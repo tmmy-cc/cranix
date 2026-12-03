@@ -200,7 +200,18 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         // is passed by nix-daemon.socket instead.
         let socket = std::env::var("NIX_DAEMON_SOCKET_PATH")
             .unwrap_or_else(|_| "/nix/var/nix/daemon-socket/socket".into());
-        let mut v = s(&["--store", "/nix", "daemon", "--socket"]);
+        // `NIX_REMOTE` may name the local store with its settings, as the
+        // nixpkgs module does for a daemon running as an unprivileged user.
+        let store = std::env::var("NIX_REMOTE")
+            .ok()
+            .filter(|v| v == "local" || v.starts_with("local?"))
+            .unwrap_or_else(|| "/nix".into());
+        let mut v = vec![
+            "--store".to_string(),
+            store,
+            "daemon".into(),
+            "--socket".into(),
+        ];
         v.push(socket);
         v.extend(args.iter().cloned());
         return Ok(Plan::Cranix(v));

@@ -333,13 +333,56 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
         ));
     }
     match &cli.store {
-        // Nix's chroot store, `local?root=DIR`: `/nix/store` paths kept
-        // below DIR, with Nix's database when DIR has one.
-        Some(d) if d.to_str().is_some_and(|s| s.starts_with("local?root=")) => {
-            Store::open_chroot(Path::new(&d.to_string_lossy()["local?root=".len()..]))
-        }
-        Some(d) => Store::open_at(d),
+        Some(d) => match d.to_str().and_then(local_store_url) {
+            Some(params) => {
+                let mut store = match params.get("root") {
+                    // Nix's chroot store, `local?root=DIR`: `/nix/store`
+                    // paths kept below DIR, with Nix's database when DIR
+                    // has one.
+                    Some(root) => Store::open_chroot(Path::new(root))?,
+                    None => Store::open_at(Path::new("/nix"))?,
+                };
+                if let Some(v) = params.get("use-roots-daemon") {
+                    let on = parse_bool_param("use-roots-daemon", v)?;
+                    let feature = cli
+                        .settings
+                        .experimental_features
+                        .contains("local-overlay-store");
+                    store.set_use_roots_daemon(on, feature);
+                }
+                Ok(store)
+            }
+            None => Store::open_at(d),
+        },
         None => Store::open_chroot(&default_root()),
+    }
+}
+
+/// The parameters of Nix's local store URL, `local` or `local?PARAMS`;
+/// none for anything else. `local` alone is the system store at `/nix`.
+fn local_store_url(s: &str) -> Option<BTreeMap<String, String>> {
+    let query = match s.split_once('?') {
+        Some(("local", q)) => q,
+        None if s == "local" => "",
+        _ => return None,
+    };
+    Some(
+        query
+            .split('&')
+            .filter(|kv| !kv.is_empty())
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                (k.to_string(), v.to_string())
+            })
+            .collect(),
+    )
+}
+
+fn parse_bool_param(name: &str, v: &str) -> Result<bool, String> {
+    match v {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(format!("invalid Boolean '{v}' for store setting '{name}'")),
     }
 }
 
@@ -2051,5 +2094,21 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_store_urls() {
+        assert_eq!(local_store_url("local"), Some(BTreeMap::new()));
+        let p = local_store_url("local?root=/r&use-roots-daemon=true").unwrap();
+        assert_eq!(p["root"], "/r");
+        assert_eq!(p["use-roots-daemon"], "true");
+        assert_eq!(local_store_url("/nix"), None);
+        assert_eq!(local_store_url("localhost"), None);
+        assert!(parse_bool_param("use-roots-daemon", "yes").is_err());
     }
 }
