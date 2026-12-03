@@ -68,7 +68,7 @@ commands:
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | verify | gc [--dry-run] | ls
-  store path-info [--json] [-r] [-S | --closure-size] PATH...
+  store path-info [--json [--json-format N]] [-r] [-S | --closure-size] PATH...
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
@@ -1134,95 +1134,82 @@ fn check_reproducible(
 
 fn cmd_show_derivation(cli: &Cli, args: &[String]) -> Result<(), String> {
     let store = open_store(cli)?;
-    let mut out = String::from("{");
-    for (n, a) in args.iter().enumerate() {
+    let mut drvs = serde_json::Map::new();
+    for a in args {
         let p = store.dir.parse(a)?;
         let d = store.read_derivation(&p)?;
-        let mut s = String::new();
-        let js = |x: &str, s: &mut String| print::json_string(x, s);
-        if n > 0 {
-            out.push(',');
-        }
-        js(a, &mut out);
-        s.push_str("{\"args\":[");
-        for (i, x) in d.args.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            js(x, &mut s);
-        }
-        s.push_str("],\"builder\":");
-        js(&d.builder, &mut s);
-        s.push_str(",\"env\":{");
-        for (i, (k, v)) in d.env.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            js(k, &mut s);
-            s.push(':');
-            js(v, &mut s);
-        }
-        s.push_str("},\"inputDrvs\":{");
-        for (i, (k, outs)) in d.input_drvs.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            js(&store.dir.print(k), &mut s);
-            s.push_str(":{\"dynamicOutputs\":{},\"outputs\":[");
-            for (j, o) in outs.iter().enumerate() {
-                if j > 0 {
-                    s.push(',');
-                }
-                js(o, &mut s);
-            }
-            s.push_str("]}");
-        }
-        s.push_str("},\"inputSrcs\":[");
-        for (i, p) in d.input_srcs.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            js(&store.dir.print(p), &mut s);
-        }
-        s.push_str("],\"name\":");
-        js(&d.name, &mut s);
-        s.push_str(",\"outputs\":{");
-        for (i, (k, o)) in d.outputs.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            js(k, &mut s);
-            s.push_str(":{");
-            let mut fields = Vec::new();
-            let kind = o.kind();
-            if kind == OutputKind::Fixed {
-                fields.push(format!("\"hash\":\"{}\"", o.hash));
-            }
-            if let Some((method, algo)) = o.method_algo() {
-                let m = method.name();
-                fields.push(format!("\"hashAlgo\":\"{algo}\""));
-                if kind == OutputKind::Impure {
-                    fields.push("\"impure\":true".into());
-                }
-                fields.push(format!("\"method\":\"{m}\""));
-            }
-            if let Some(p) = &o.path {
-                let mut ps = String::new();
-                js(&store.dir.print(p), &mut ps);
-                fields.push(format!("\"path\":{ps}"));
-            }
-            s.push_str(&fields.join(","));
-            s.push('}');
-        }
-        s.push_str("},\"system\":");
-        js(&d.platform, &mut s);
-        s.push('}');
-        out.push(':');
-        out.push_str(&s);
+        drvs.insert(p.base_name().into(), derivation_json(&d));
     }
-    out.push('}');
+    let out = serde_json::json!({ "derivations": drvs, "version": 4 });
     println!("{out}");
     Ok(())
+}
+
+/// A derivation in the JSON format 4 of Nix 2.35: store paths by base
+/// name, inputs as `inputs.srcs` and `inputs.drvs`, fixed outputs with a
+/// structured content address, and structured attributes apart from the
+/// environment.
+fn derivation_json(d: &cranix_core::Derivation) -> serde_json::Value {
+    use serde_json::Value as J;
+    let mut env = serde_json::Map::new();
+    let mut structured = None;
+    for (k, v) in &d.env {
+        if k == "__json"
+            && let Ok(j) = serde_json::from_str::<J>(v)
+        {
+            structured = Some(j);
+            continue;
+        }
+        env.insert(k.clone(), J::String(v.clone()));
+    }
+    let mut drvs = serde_json::Map::new();
+    for (k, outs) in &d.input_drvs {
+        drvs.insert(
+            k.base_name().into(),
+            serde_json::json!({ "dynamicOutputs": {}, "outputs": outs }),
+        );
+    }
+    let srcs: Vec<String> = d
+        .input_srcs
+        .iter()
+        .map(|p| p.base_name().to_string())
+        .collect();
+    let mut outputs = serde_json::Map::new();
+    for (k, o) in &d.outputs {
+        let mut m = serde_json::Map::new();
+        let kind = o.kind();
+        if kind == OutputKind::Fixed {
+            if let Some((method, algo)) = o.method_algo()
+                && let Ok(h) = cranix_core::hash::Hash::parse_bare(&o.hash, algo)
+            {
+                m.insert("hash".into(), J::String(h.to_sri()));
+                m.insert("method".into(), J::String(method.name().into()));
+            }
+        } else if let Some((method, algo)) = o.method_algo() {
+            m.insert("hashAlgo".into(), J::String(algo.name().into()));
+            if kind == OutputKind::Impure {
+                m.insert("impure".into(), J::Bool(true));
+            }
+            m.insert("method".into(), J::String(method.name().into()));
+        } else if let Some(p) = &o.path {
+            m.insert("path".into(), J::String(p.base_name().into()));
+        }
+        outputs.insert(k.clone(), J::Object(m));
+    }
+    let mut j = serde_json::json!({
+        "args": d.args,
+        "builder": d.builder,
+        "env": env,
+        "inputs": { "drvs": drvs, "srcs": srcs },
+        "name": d.name,
+        "outputs": outputs,
+        "system": d.platform,
+        "version": 4,
+    });
+    if let Some(sa) = structured {
+        j["structuredAttrs"] = sa;
+    }
+    j
 }
 
 /// `realisation info`: builds the given derivation outputs if needed and
@@ -1773,6 +1760,8 @@ fn parse_store_path(dir: &cranix_core::StoreDir, s: &str) -> Result<StorePath, S
 
 struct PathInfoArgs {
     json: bool,
+    /// `--json-format`: 1, 2 or 3; without it Nix 2.35 warns and prints 1.
+    json_format: Option<u8>,
     recursive: bool,
     closure_size: bool,
     paths: Vec<String>,
@@ -1781,13 +1770,28 @@ struct PathInfoArgs {
 fn parse_path_info_args(args: &[String]) -> Result<PathInfoArgs, String> {
     let mut a = PathInfoArgs {
         json: false,
+        json_format: None,
         recursive: false,
         closure_size: false,
         paths: Vec::new(),
     };
-    for x in args {
+    let mut it = args.iter();
+    while let Some(x) = it.next() {
         match x.as_str() {
             "--json" => a.json = true,
+            "--json-format" => {
+                let v = it.next().ok_or("'--json-format' requires an argument")?;
+                a.json_format = Some(match v.as_str() {
+                    "1" => 1,
+                    "2" => 2,
+                    "3" => 3,
+                    _ => {
+                        return Err(format!(
+                            "unsupported path info JSON format version {v}; supported versions are 1, 2 and 3"
+                        ));
+                    }
+                });
+            }
             "-r" | "--recursive" => a.recursive = true,
             "-S" | "--closure-size" => a.closure_size = true,
             f if f.starts_with('-') => return Err(format!("path-info: unknown flag '{f}'")),
@@ -1795,6 +1799,95 @@ fn parse_path_info_args(args: &[String]) -> Result<PathInfoArgs, String> {
         }
     }
     Ok(a)
+}
+
+/// The JSON of `nix path-info --json` in `format` (Nix 2.35's
+/// `--json-format`), from the entries of `json` in format 1 without its
+/// `version` and `storeDir` fields, keyed by printed store path.
+fn path_info_json_format(
+    dir: &cranix_core::StoreDir,
+    json: serde_json::Map<String, serde_json::Value>,
+    format: Option<u8>,
+) -> serde_json::Value {
+    use serde_json::Value as J;
+    let format = format.unwrap_or_else(|| {
+        eprintln!(
+            "warning: '--json' without '--json-format' is deprecated; please specify '--json-format 1' or '--json-format 2'. This will become an error in a future release."
+        );
+        1
+    });
+    let base = |v: &J| match v {
+        J::String(s) => J::String(
+            dir.to_store_path(s)
+                .map_or_else(|| s.clone(), |(p, _)| p.base_name().to_string()),
+        ),
+        v => v.clone(),
+    };
+    let mut info = serde_json::Map::new();
+    for (k, v) in json {
+        let J::Object(mut m) = v else {
+            info.insert(k, v);
+            continue;
+        };
+        m.insert("storeDir".into(), J::String(dir.as_str().into()));
+        m.insert("version".into(), format.into());
+        if format == 1 {
+            info.insert(k, J::Object(m));
+            continue;
+        }
+        if let Some(J::Array(refs)) = m.get_mut("references") {
+            for r in refs.iter_mut() {
+                *r = base(r);
+            }
+        }
+        if let Some(d) = m.get_mut("deriver") {
+            *d = base(d);
+        }
+        if let Some(J::String(ca)) = m.get("ca") {
+            let ca = ca_json(ca);
+            m.insert("ca".into(), ca);
+        }
+        if format == 3
+            && let Some(J::Array(sigs)) = m.get_mut("signatures")
+        {
+            for sig in sigs.iter_mut() {
+                if let J::String(x) = sig {
+                    *sig = signature_json(x);
+                }
+            }
+        }
+        info.insert(
+            base(&J::String(k.clone()))
+                .as_str()
+                .unwrap_or(&k)
+                .to_string(),
+            J::Object(m),
+        );
+    }
+    if format == 1 {
+        return J::Object(info);
+    }
+    serde_json::json!({ "info": info, "storeDir": dir.as_str(), "version": format })
+}
+
+/// A content address (`fixed:r:sha256:...`) as the JSON object of Nix 2.35:
+/// its method and its hash in SRI form.
+fn ca_json(ca: &str) -> serde_json::Value {
+    let (method, rest) = if let Some(r) = ca.strip_prefix("text:") {
+        ("text", r)
+    } else if let Some(r) = ca.strip_prefix("fixed:r:") {
+        ("nar", r)
+    } else if let Some(r) = ca.strip_prefix("fixed:git:") {
+        ("git", r)
+    } else if let Some(r) = ca.strip_prefix("fixed:") {
+        ("flat", r)
+    } else {
+        return serde_json::Value::String(ca.into());
+    };
+    match cranix_core::hash::Hash::parse(rest, None) {
+        Ok(h) => serde_json::json!({ "hash": h.to_sri(), "method": method }),
+        Err(_) => serde_json::Value::String(ca.into()),
+    }
 }
 
 /// The fields `nix path-info --json` prints for every store.
@@ -1906,7 +1999,12 @@ fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), Strin
         }
     }
     if a.json {
-        writeln!(out, "{}", serde_json::Value::Object(json)).ok();
+        writeln!(
+            out,
+            "{}",
+            path_info_json_format(&store.dir, json, a.json_format)
+        )
+        .ok();
     }
     Ok(())
 }
@@ -2115,7 +2213,7 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
         }
     }
     if a.json {
-        writeln!(out, "{}", serde_json::Value::Object(json)).ok();
+        writeln!(out, "{}", path_info_json_format(&dir, json, a.json_format)).ok();
     }
     Ok(())
 }

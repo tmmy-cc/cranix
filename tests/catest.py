@@ -95,6 +95,19 @@ def main():
         want_paths = run(nix_build + built, nix_env).split("\n")
         info = ["realisation", "info", "--json"]
         want_real = json.loads(run(["nix"] + info + ["--store", nix_store, "-f", os.path.join(here, "ca.nix")] + args + ["b", "c", "text"], nix_env))
+        # `path-info --json` in each `--json-format`, and the deprecated
+        # default; the registration times differ between the two builds.
+        formats = [[], ["--json-format", "1"], ["--json-format", "2"], ["--json-format", "3"]]
+
+        def path_info(cmd, env):
+            out = []
+            for f in formats:
+                j = json.loads(run(cmd + ["--json"] + f + sorted(want_paths), env))
+                for e in (j["info"] if "info" in j else j).values():
+                    e.pop("registrationTime", None)
+                out.append(j)
+            return out
+        want_info = path_info(["nix", "path-info", "--store", nix_store], nix_env)
         # The raw format reports resolutions the way `nix-build` does.
         _, want_msgs = run(nix_build + ["--log-format", "raw", "--argstr", "salt", "1", "c"], nix_env, stderr=True)
         rmtree(store)
@@ -103,6 +116,9 @@ def main():
         for a in built:
             got_paths.append(run(ox + ["--store", store, "build", os.path.join(here, "ca.nix"), "-A", a, "--no-link"] + args, ox_env))
         check("output paths", sorted(set(want_paths)), sorted(got_paths))
+        got_info = path_info(ox + ["--store", store, "store", "path-info"], ox_env)
+        for f, want, got in zip(formats, want_info, got_info):
+            check(f"path-info --json {' '.join(f)}".rstrip(), want, got)
         got_real = []
         for a in ["b", "c", "text"]:
             got_real += json.loads(run(ox + ["--store", store] + info + [os.path.join(here, "ca.nix"), "-A", a] + args, ox_env))

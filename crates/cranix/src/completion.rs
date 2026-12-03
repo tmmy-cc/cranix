@@ -599,6 +599,11 @@ pub const COMMANDS: &[Cmd] = &[
                 &[
                     o!(&["--json"], &[], "print the information as JSON"),
                     o!(
+                        &["--json-format"],
+                        &[Any],
+                        "the JSON format version: 1, 2 or 3"
+                    ),
+                    o!(
                         &["-r", "--recursive"],
                         &[],
                         "act on the closures of the paths"
