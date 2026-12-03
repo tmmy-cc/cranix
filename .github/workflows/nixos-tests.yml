@@ -1,6 +1,6 @@
 name: NixOS tests (nightly)
 
-# Nightly: the slower NixOS tests of nixpkgs and Nix 2.24 with cranix as
+# Nightly: the slower NixOS tests of nixpkgs and the reference Nix with cranix as
 # nix.package (nix/nixpkgs-tests.nix); ci.yml runs the others on every PR.
 on:
   schedule:

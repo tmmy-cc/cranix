@@ -12,7 +12,7 @@
 #   - temporary roots left after the clients disconnected, or build
 #     directories left behind;
 #   - store corruption: `store verify --check-contents`, and Nix's own
-#     check when Nix 2.24 is on PATH.
+#     check when the reference Nix is on PATH.
 #
 #   tests/soak.sh [SECONDS]            (from the repository root)
 #
@@ -343,7 +343,7 @@ if [ -z "$system" ]; then
   daemon=
 fi
 direct store verify --check-contents > "$report/verify.txt" 2>&1 || fail "store verify --check-contents failed (verify.txt)"
-if [ -n "$real_nix" ] && "$real_nix" --version | grep -q ' 2\.24\.'; then
+if [ -n "$real_nix" ] && "$real_nix" --version | grep -qF " $(cat "$(dirname "$0")/reference-nix-version")"; then
   if [ -n "$system" ]; then url=; else url="--store local?store=$store&state=$s/var/nix"; fi
   # shellcheck disable=SC2086
   NIX_REMOTE= "$real_nix" $url --verify --check-contents >> "$report/verify.txt" 2>&1 ||

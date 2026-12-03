@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a command in the flake's dev shell, with the Nix the setup-nix
-# action installed ($NIX_2_24) ahead of the dev shell's own on PATH.
+# action installed ($NIX_REFERENCE) ahead of the dev shell's own on PATH.
 #
 #   .github/dev cargo test --workspace
 set -euo pipefail
-exec nix develop --command bash -c 'PATH=${NIX_2_24:+$NIX_2_24:}$PATH exec "$@"' bash "$@"
+exec nix develop --command bash -c 'PATH=${NIX_REFERENCE:+$NIX_REFERENCE:}$PATH exec "$@"' bash "$@"

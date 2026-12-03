@@ -36,7 +36,7 @@ KNOWN = os.path.join(HERE, "langtest-known.txt")
 SUITES = {
     "nix": {
         "url": "https://github.com/NixOS/nix.git",
-        "rev": "2.24.10",
+        "rev": open(os.path.join(HERE, "reference-nix-version")).read().strip(),
         "paths": ["tests/functional/lang"],
         # Tests run from tests/functional, naming files lang/NAME.nix.
         "cwd": "tests/functional",
@@ -51,7 +51,7 @@ SUITES = {
     },
 }
 
-# eval-okay tests whose expected output Nix 2.24 does not produce, with
+# eval-okay tests whose expected output the reference Nix does not produce, with
 # Nix's own output, which cranix matches. Snix forces every replacement of
 # replaceStrings; Nix forces only the ones it uses, so in
 # `replaceStrings [ "a" "b" ] [ "c" (throw "d") ] "a"` nothing throws.
@@ -267,6 +267,7 @@ def main():
     if a.update_known:
         with open(KNOWN, "w") as f:
             f.write("# Language tests cranix does not pass yet; tests/langtest.py --update-known rewrites this list.\n")
+            f.write("# The differences from the evaluator of the reference Nix are tracked in #184.\n")
             for k in sorted(failing):
                 f.write(k + "\n")
         print(f"wrote {len(failing)} tests to {KNOWN}")

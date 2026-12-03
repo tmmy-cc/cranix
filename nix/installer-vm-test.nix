@@ -1,7 +1,7 @@
 # Installs cranix with cranix-installer from its release bundle on a NixOS
 # machine without Nix, builds through the daemon as an unprivileged user,
 # and uninstalls it again, checking that nothing is left. A second machine
-# has a multi-user install of Nix 2.24, which `cranix-installer upgrade`
+# has a multi-user install of the reference Nix, which `cranix-installer upgrade`
 # switches to cranix and `uninstall` back, keeping its profiles,
 # generations, GC roots and database.
 {
@@ -169,7 +169,7 @@ pkgs.testers.runNixOSTest {
         after = machine.succeed(state)
         assert before == after, f"{before}\n---\n{after}"
 
-    # Nix 2.24 to cranix and back on the machine with a Nix install.
+    # The reference Nix to cranix and back on the machine with a Nix install.
     h = nixhost
     h.wait_for_unit("multi-user.target")
     h.succeed("${installNix}")
@@ -197,8 +197,8 @@ pkgs.testers.runNixOSTest {
         assert a[:3] == b[:3], f"{what}: changed\n{a[:3]}\n---\n{b[:3]}"
         assert not (a[3] - b[3]), f"{what}: valid paths lost"
 
-    with subtest("a Nix 2.24 multi-user install"):
-        alice("nix --version | grep -v cranix | grep -q 2.24")
+    with subtest("a Nix ${referenceNix.version} multi-user install"):
+        alice("nix --version | grep -v cranix | grep -qF ${referenceNix.version}")
         h.succeed("mkdir -p /nix/var/nix/profiles/per-user/alice && chown alice /nix/var/nix/profiles/per-user/alice")
         g1 = build("gen-1")
         g2 = build("gen-2")
@@ -237,7 +237,7 @@ pkgs.testers.runNixOSTest {
     with subtest("uninstall goes back to Nix"):
         h.succeed(f"{bundle}install uninstall --yes")
         h.wait_for_unit("nix-daemon.socket")
-        alice("nix --version | grep -v cranix | grep -q 2.24")
+        alice("nix --version | grep -v cranix | grep -qF ${referenceNix.version}")
         back = nixstate()
         assert not (on_cranix[3] - back[3]), "uninstall lost valid paths"
         assert back[1] == on_cranix[1] and back[2] == on_cranix[2], "uninstall changed roots or schema"

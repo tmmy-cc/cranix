@@ -142,15 +142,20 @@ valid_in_nix $(cat "$tmp/c.paths")
 valid_in_cranix $(cat "$tmp/n.paths")
 nix-store --store "$url" --verify --check-contents
 
-# A database cranix creates is the one `nix-store --init` of Nix 2.24
-# creates: the same schema text, the same files, and no CA tables until a
-# realisation. (Later Nix adds a SchemaMigrations table.)
-case $(nix --version) in *" 2.24."*) ;; *) echo "nix database: ok (schema not compared: not Nix 2.24)"; exit 0 ;; esac
+# A database cranix creates is the one `nix-store --init` of the reference
+# Nix (tests/reference-nix-version) creates: the same schema text, the same
+# files, and no CA tables until a realisation.
+ref=$(cat tests/reference-nix-version)
+case $(nix --version) in *" $ref") ;; *) echo "nix database: ok (schema not compared: not Nix $ref)"; exit 0 ;; esac
 echo f > "$tmp/f"
 "$cranix" --store "local?root=$tmp/cr" store add "$tmp/f" > /dev/null
 nix-store --store "local?root=$tmp/nr" --init
 for r in cr nr; do sqlite3 "$tmp/$r/nix/var/nix/db/db.sqlite" .schema > "$tmp/$r.schema"; done
-diff "$tmp/nr.schema" "$tmp/cr.schema"
+# Known differences (#186): Nix 2.35 adds a SchemaMigrations table and drops
+# the IndexReferrer index.
+grep -v '^CREATE TABLE SchemaMigrations ' "$tmp/nr.schema" > "$tmp/nr.known"
+grep -v '^CREATE INDEX IndexReferrer ' "$tmp/cr.schema" > "$tmp/cr.known"
+diff "$tmp/nr.known" "$tmp/cr.known"
 [ "$(cat "$tmp/cr/nix/var/nix/db/schema")" = 10 ]
 [ ! -e "$tmp/cr/nix/var/nix/db/ca-schema" ]
 echo "nix database: ok"
