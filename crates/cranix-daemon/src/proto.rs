@@ -1,5 +1,6 @@
 //! Messages of the Nix worker protocol (the protocol `nix-daemon` speaks
-//! over its socket and over `--stdio`), up to protocol version 1.37.
+//! over its socket and over `--stdio`), up to protocol version 1.38 with
+//! the protocol features of Nix 2.35.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
@@ -12,7 +13,9 @@ use crate::wire::{ReadExt, WriteExt, bad};
 
 pub const WORKER_MAGIC_1: u64 = 0x6e697863;
 pub const WORKER_MAGIC_2: u64 = 0x6478696f;
-pub const PROTOCOL_VERSION: u64 = 1 << 8 | 37;
+/// The version Nix 2.35 sends (`WorkerProto::latest`); since 1.38 the
+/// peers also exchange the protocol features they support.
+pub const PROTOCOL_VERSION: u64 = 1 << 8 | 38;
 /// Oldest client version served; 1.23 introduced framed NAR transfers,
 /// which every operation here relies on.
 pub const MIN_CLIENT_VERSION: u64 = 1 << 8 | 23;
@@ -22,6 +25,51 @@ pub const NIX_VERSION: &str = "2.24.10";
 
 pub fn minor(v: u64) -> u64 {
     v & 0xff
+}
+
+/// The negotiated protocol features travel in the version number, above
+/// the 16 bits of the version itself, so that the serialisers that take
+/// the version see them too.
+pub const FEATURE_REALISATION_WITH_PATH: u64 = 1 << 32;
+/// `CollectGarbage` of a given set of paths, optionally with their
+/// referrers, as `nix store delete --skip-alive` asks for.
+pub const FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS: u64 = 1 << 33;
+/// The client sends no `SetOptions`; a daemon of recursive Nix offers it.
+pub const FEATURE_DISABLE_SET_OPTIONS: u64 = 1 << 34;
+
+const FEATURES: [(u64, &str); 3] = [
+    (
+        FEATURE_REALISATION_WITH_PATH,
+        "realisation-with-path-not-hash",
+    ),
+    (
+        FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS,
+        "delete-dead-specific-referrers",
+    ),
+    (FEATURE_DISABLE_SET_OPTIONS, "disable-set-options"),
+];
+
+/// Whether the negotiated `version` carries `feature`.
+pub fn has(version: u64, feature: u64) -> bool {
+    version & feature != 0
+}
+
+/// The names of the features in `bits`, as the handshake sends them.
+pub fn feature_names(bits: u64) -> Vec<&'static str> {
+    FEATURES
+        .iter()
+        .filter(|(b, _)| bits & b != 0)
+        .map(|(_, n)| *n)
+        .collect()
+}
+
+/// The features among `names` this implementation knows; unknown ones
+/// are ignored, as the intersection of the handshake drops them.
+pub fn feature_bits<S: AsRef<str>>(names: &[S]) -> u64 {
+    FEATURES
+        .iter()
+        .filter(|(_, n)| names.iter().any(|m| m.as_ref() == *n))
+        .fold(0, |acc, (b, _)| acc | b)
 }
 
 pub const STDERR_NEXT: u64 = 0x6f6c6d67;
@@ -397,6 +445,23 @@ impl Realisation {
         Ok(r)
     }
 
+    /// Nix 2.35's `UnkeyedRealisation`: the output path and signatures,
+    /// keyed by the derivation path and output elsewhere.
+    pub fn write_unkeyed(&self, w: &mut (impl Write + ?Sized), sd: &StoreDir) -> io::Result<()> {
+        write_path(w, sd, &self.out_path)?;
+        w.write_strings(self.signatures.iter().map(String::as_str))
+    }
+
+    pub fn read_unkeyed(
+        r: &mut (impl Read + ?Sized),
+        sd: &StoreDir,
+        id: String,
+    ) -> io::Result<Realisation> {
+        let mut real = Realisation::new(id, read_path(r, sd)?);
+        real.signatures = r.read_strings()?.into_iter().collect();
+        Ok(real)
+    }
+
     /// The store's form of this realisation; fails for ids without a hash.
     pub fn to_store(&self) -> std::result::Result<cranix_store::realisation::Realisation, String> {
         use cranix_store::realisation::{DrvOutput, Realisation as R};
@@ -472,7 +537,12 @@ impl BuildResult {
         }
     }
 
-    pub fn write(&self, w: &mut (impl Write + ?Sized), version: u64) -> io::Result<()> {
+    pub fn write(
+        &self,
+        w: &mut (impl Write + ?Sized),
+        sd: &StoreDir,
+        version: u64,
+    ) -> io::Result<()> {
         w.write_u64(self.status as u64)?;
         w.write_str(&self.error_msg)?;
         if minor(version) >= 29 {
@@ -492,7 +562,13 @@ impl BuildResult {
                 }
             }
         }
-        if minor(version) >= 28 {
+        if has(version, FEATURE_REALISATION_WITH_PATH) {
+            w.write_u64(self.built_outputs.len() as u64)?;
+            for (name, r) in &self.built_outputs {
+                w.write_str(name)?;
+                r.write_unkeyed(w, sd)?;
+            }
+        } else if minor(version) >= 28 {
             w.write_u64(self.built_outputs.len() as u64)?;
             for r in self.built_outputs.values() {
                 w.write_str(&r.id)?;
@@ -502,7 +578,11 @@ impl BuildResult {
         Ok(())
     }
 
-    pub fn read(r: &mut (impl Read + ?Sized), version: u64) -> io::Result<BuildResult> {
+    pub fn read(
+        r: &mut (impl Read + ?Sized),
+        sd: &StoreDir,
+        version: u64,
+    ) -> io::Result<BuildResult> {
         let mut res = BuildResult::new(BuildStatus::from_u64(r.read_u64()?));
         res.error_msg = r.read_string()?;
         if minor(version) >= 29 {
@@ -522,7 +602,14 @@ impl BuildResult {
             res.cpu_user = opt()?;
             res.cpu_system = opt()?;
         }
-        if minor(version) >= 28 {
+        if has(version, FEATURE_REALISATION_WITH_PATH) {
+            let n = r.read_u64()?;
+            for _ in 0..n {
+                let name = r.read_string()?;
+                let real = Realisation::read_unkeyed(r, sd, format!("!{name}"))?;
+                res.built_outputs.insert(name, real);
+            }
+        } else if minor(version) >= 28 {
             let n = r.read_u64()?;
             for _ in 0..n {
                 let id = r.read_string()?;
@@ -754,13 +841,21 @@ mod tests {
                 sp("00000000000000000000000000000000-bar"),
             ),
         );
-        for v in [PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 28] {
+        let with_path = PROTOCOL_VERSION | FEATURE_REALISATION_WITH_PATH;
+        for v in [with_path, PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 28] {
             let mut buf = Vec::new();
-            res.write(&mut buf, v).unwrap();
+            res.write(&mut buf, &sd(), v).unwrap();
             let mut r = &buf[..];
-            let got = BuildResult::read(&mut r, v).unwrap();
+            let got = BuildResult::read(&mut r, &sd(), v).unwrap();
             assert!(r.is_empty());
-            if minor(v) >= 37 {
+            if v == with_path {
+                // The output is keyed by its name alone.
+                assert_eq!(
+                    got.built_outputs["out"].out_path,
+                    res.built_outputs["out"].out_path
+                );
+                assert_eq!(got.built_outputs["out"].id, "!out");
+            } else if minor(v) >= 37 {
                 assert_eq!(got, res);
             } else if minor(v) >= 29 {
                 let old = BuildResult {
@@ -772,6 +867,23 @@ mod tests {
                 assert_eq!(got.built_outputs, res.built_outputs);
             }
         }
+    }
+
+    #[test]
+    fn features() {
+        let bits = feature_bits(&[
+            "disable-set-options",
+            "unknown",
+            "realisation-with-path-not-hash",
+        ]);
+        assert!(has(bits, FEATURE_REALISATION_WITH_PATH));
+        assert!(has(bits, FEATURE_DISABLE_SET_OPTIONS));
+        assert!(!has(bits, FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS));
+        assert_eq!(minor(PROTOCOL_VERSION | bits), 38);
+        assert_eq!(
+            feature_names(bits),
+            ["realisation-with-path-not-hash", "disable-set-options"]
+        );
     }
 
     #[test]

@@ -74,7 +74,17 @@ fn copy_query_and_temp_roots() {
         .unwrap();
 
     let mut c = connect(&daemon, true);
-    assert_eq!(c.version, cranix_daemon::proto::PROTOCOL_VERSION);
+    let v = c.version;
+    assert_eq!(v & 0xffff, cranix_daemon::proto::PROTOCOL_VERSION);
+    // Nix 2.35's features: the daemon has no recursive Nix to skip
+    // `SetOptions` for.
+    use cranix_daemon::proto::{
+        self, FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_DISABLE_SET_OPTIONS,
+        FEATURE_REALISATION_WITH_PATH,
+    };
+    assert!(proto::has(v, FEATURE_REALISATION_WITH_PATH));
+    assert!(proto::has(v, FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS));
+    assert!(!proto::has(v, FEATURE_DISABLE_SET_OPTIONS));
     assert_eq!(c.trusted, Some(true));
     c.set_options(&Default::default()).unwrap();
     let all: BTreeSet<StorePath> = [a.clone(), b.clone(), t.clone()].into();
@@ -213,6 +223,26 @@ fn indirect_roots_to_directories_do_not_slow_collections() {
     c.find_roots().unwrap();
     c.collect_garbage(2, &BTreeSet::new(), 0).unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn deleting_dead_specific_paths_keeps_live_ones() {
+    let root = scratch("delete-dead");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let dead = store.add_text("dead", b"dead", &BTreeSet::new()).unwrap();
+    let live = store.add_text("live", b"live", &BTreeSet::new()).unwrap();
+    let other = store.add_text("other", b"other", &BTreeSet::new()).unwrap();
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let mut holder = connect(&daemon, true);
+    holder.add_temp_root(&live).unwrap();
+    let mut c = connect(&daemon, true);
+    let (deleted, _) = c
+        .collect_garbage(2, &[dead.clone(), live.clone()].into(), 0)
+        .unwrap();
+    assert_eq!(deleted, [daemon.store.dir.print(&dead)]);
+    assert!(daemon.store.is_valid(&live));
+    // Paths outside the given set stay, dead or not.
+    assert!(daemon.store.is_valid(&other));
 }
 
 /// A connection whose daemon messages are collected in the returned list.
