@@ -68,6 +68,9 @@ names the Nix release it is compatible with.
 - The `nix.package` output is named `nix-<version>` as Nix's package is,
   so `nix upgrade-nix` and `nix-env -i` replace an installed Nix in a
   profile instead of failing on conflicting files (#161).
+- A build on a remote builder whose outputs refer to each other (`foo`
+  to `out`) is copied back in dependency order; it failed with "its
+  reference ... is not valid" (#164).
 - `cranix-installer upgrade` on macOS waits for launchd to remove the
   stopped daemon before starting the new one, instead of failing with
   `Bootstrap failed: 5: Input/output error`.
