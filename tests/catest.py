@@ -106,6 +106,8 @@ def main():
         got_real = []
         for a in ["b", "c", "text"]:
             got_real += json.loads(run(ox + ["--store", store] + info + [os.path.join(here, "ca.nix"), "-A", a] + args, ox_env))
+        # Nix lists a set: the entries the three queries share appear once.
+        got_real = list({json.dumps(r, sort_keys=True): r for r in got_real}.values())
         check("realisations", sorted(want_real, key=json.dumps), sorted(got_real, key=json.dumps))
         b_out = [p for p in got_paths if p.endswith("-b")][0]
         check("self-reference rewritten", b_out, open(os.path.join(b_out, "self")).read().strip())

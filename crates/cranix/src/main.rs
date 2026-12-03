@@ -1268,35 +1268,161 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
         .settings
         .experimental_features
         .contains("ca-derivations");
-    let mut json = Vec::new();
     let mut out = std::io::stdout().lock();
-    for (d, o) in &wanted {
-        let path = built[d]
-            .get(o)
-            .ok_or_else(|| format!("derivation '{}' has no output '{o}'", ev.store.dir.print(d)))?;
-        if !ca {
+    let json_out = t.flags.contains("--json");
+    if !ca {
+        let mut json = Vec::new();
+        for (d, o) in &wanted {
+            let path = output_of(&ev.store, &built, d, o)?;
             json.push(serde_json::json!({ "opaquePath": ev.store.dir.print(path) }));
-            if !t.flags.contains("--json") {
+            if !json_out {
                 writeln!(out, "{}", ev.store.dir.print(path)).ok();
             }
-            continue;
         }
-        let drv = ev.store.read_derivation(d)?;
-        let r = ev.store.query_output_realisation(&drv, o)?.ok_or_else(|| {
+        if json_out {
+            writeln!(out, "{}", serde_json::Value::Array(json)).ok();
+        }
+        return Ok(());
+    }
+    // As Nix 2.35: the build trace entries that resolving each output
+    // takes, keyed by resolved derivation path, then the output paths.
+    let mut trace = BuildTrace::default();
+    let mut opaque = BTreeSet::new();
+    for (d, o) in &wanted {
+        let path = output_of(&ev.store, &built, d, o)?;
+        trace.query(&ev.store, d, o)?.ok_or_else(|| {
             format!(
                 "cannot operate on output '{o}' of the unbuilt derivation '{}'",
                 ev.store.dir.print(d)
             )
         })?;
-        if !t.flags.contains("--json") {
-            writeln!(out, "{} {}", r.id, ev.store.dir.print(&r.out_path)).ok();
-        }
-        json.push(r.to_json());
+        opaque.insert(path.clone());
     }
-    if t.flags.contains("--json") {
+    if json_out {
+        let mut json: Vec<serde_json::Value> = trace
+            .entries
+            .iter()
+            .map(|((d, o), r)| {
+                serde_json::json!({
+                    "key": { "drvPath": d.base_name(), "outputName": o },
+                    "value": {
+                        "outPath": r.out_path.base_name(),
+                        "signatures": r.signatures.iter().map(|s| signature_json(s)).collect::<Vec<_>>(),
+                    },
+                })
+            })
+            .collect();
+        json.extend(
+            opaque
+                .iter()
+                .map(|p| serde_json::json!({ "opaquePath": ev.store.dir.print(p) })),
+        );
         writeln!(out, "{}", serde_json::Value::Array(json)).ok();
+    } else {
+        for ((d, o), r) in &trace.entries {
+            writeln!(
+                out,
+                "{}^{o} {}",
+                d.base_name(),
+                ev.store.dir.print(&r.out_path)
+            )
+            .ok();
+        }
+        for p in &opaque {
+            writeln!(out, "{}", ev.store.dir.print(p)).ok();
+        }
     }
     Ok(())
+}
+
+fn output_of<'a>(
+    store: &Store,
+    built: &'a BTreeMap<StorePath, BTreeMap<String, StorePath>>,
+    d: &StorePath,
+    o: &str,
+) -> Result<&'a StorePath, String> {
+    built[d]
+        .get(o)
+        .ok_or_else(|| format!("derivation '{}' has no output '{o}'", store.dir.print(d)))
+}
+
+/// A signature `name:base64` as Nix 2.35 writes it in JSON.
+fn signature_json(s: &str) -> serde_json::Value {
+    match s.split_once(':') {
+        Some((k, sig)) => serde_json::json!({ "keyName": k, "sig": sig }),
+        None => serde_json::Value::String(s.into()),
+    }
+}
+
+/// The build trace entries of Nix 2.35 that a query of derivation outputs
+/// visits: each floating output under the path of its derivation after
+/// resolving (`deepQueryPartialDerivationOutput`).
+#[derive(Default)]
+struct BuildTrace {
+    entries: BTreeMap<(StorePath, String), cranix_store::realisation::Realisation>,
+    resolved: BTreeMap<StorePath, StorePath>,
+}
+
+impl BuildTrace {
+    /// The path of output `o` of `d`, recording the entries on the way.
+    fn query(
+        &mut self,
+        store: &Store,
+        d: &StorePath,
+        o: &str,
+    ) -> Result<Option<StorePath>, String> {
+        let drv = store.read_derivation(d)?;
+        let out = drv.outputs.get(o).ok_or_else(|| {
+            format!(
+                "derivation '{}' does not have an output named '{o}'",
+                store.dir.print(d)
+            )
+        })?;
+        if let Some(p) = &out.path {
+            return Ok(Some(p.clone()));
+        }
+        let key = self.resolved_path(store, d, &drv)?;
+        let Some(r) = store.query_output_realisation(&drv, o)? else {
+            return Ok(None);
+        };
+        let p = r.out_path.clone();
+        self.entries.insert((key, o.to_string()), r);
+        Ok(Some(p))
+    }
+
+    /// The store path of `drv` resolved, which keys its build trace.
+    fn resolved_path(
+        &mut self,
+        store: &Store,
+        d: &StorePath,
+        drv: &cranix_core::Derivation,
+    ) -> Result<StorePath, String> {
+        if let Some(p) = self.resolved.get(d) {
+            return Ok(p.clone());
+        }
+        let p = if drv.input_drvs.is_empty() {
+            d.clone()
+        } else {
+            let mut inputs = BTreeMap::new();
+            for (i, outs) in &drv.input_drvs {
+                for o in outs {
+                    let p = self.query(store, i, o)?.ok_or_else(|| {
+                        format!("output '{o}' of '{}' is not realised", store.dir.print(i))
+                    })?;
+                    inputs.insert((i.clone(), o.clone()), p);
+                }
+            }
+            let r = drv.resolve(&store.dir, &inputs)?;
+            let text = r.to_aterm(&store.dir);
+            store.dir.make_text_path(
+                &format!("{}.drv", r.name),
+                &cranix_core::hash::Hash::sha256(text.as_bytes()),
+                &r.references(),
+            )?
+        };
+        self.resolved.insert(d.clone(), p.clone());
+        Ok(p)
+    }
 }
 
 /// Parses a `--mode` argument: `flat`, `nar` or `git` (which needs the
@@ -1415,6 +1541,10 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     if args.first().map(String::as_str) == Some("roots-daemon") {
         return cmd_roots_daemon(cli);
+    }
+    // Nix 2.35's name for `nix realisation`.
+    if args.first().map(String::as_str) == Some("build-trace") {
+        return cmd_realisation(cli, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("add-root") {
         // Registers existing links as GC roots of the store, as Nix's
