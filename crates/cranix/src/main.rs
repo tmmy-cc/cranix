@@ -1773,11 +1773,16 @@ fn cmd_roots_daemon(cli: &Cli) -> Result<(), String> {
             "Roots daemon only functions with a local store, not '{u}'"
         ));
     }
-    // The store is not kept open: its lock would hold off the collector.
-    let (dir, socket) = {
-        let store = open_local_store(cli)?;
-        (store.dir.clone(), store.roots_socket())
-    };
+    if let Some(u) = store_url(cli) {
+        return Err(format!(
+            "Roots daemon only functions with a local store, not '{}'",
+            redact_url(&u)
+        ));
+    }
+    // As Nix's, it only needs the store's location: the store is not
+    // opened, which as root would create state the daemon (perhaps an
+    // unprivileged user) must own, and whose lock holds off the collector.
+    let (dir, socket) = local_store_layout(cli);
     let listener = cranix_daemon::server::listen(&socket)?;
     for client in listener.incoming() {
         match client {
@@ -1793,6 +1798,34 @@ fn cmd_roots_daemon(cli: &Cli) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The store directory of the local store the command line names and
+/// the socket of its roots daemon in Nix's state directory, as
+/// [`open_local_store`] would open them.
+fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
+    let socket = "gc-roots-socket/socket";
+    match &cli.store {
+        Some(d) => match d.to_str().and_then(local_store_url) {
+            Some(params) => {
+                let state = match params.get("root") {
+                    Some(root) => Path::new(root).join("nix/var/nix"),
+                    None => PathBuf::from("/nix/var/nix"),
+                };
+                (StoreDir::default(), state.join(socket))
+            }
+            None => {
+                let real = d.join("store");
+                let real = real.canonicalize().unwrap_or(real);
+                let state = d.join("var/nix").join(socket);
+                (StoreDir::new(real.to_string_lossy().into_owned()), state)
+            }
+        },
+        None => (
+            StoreDir::default(),
+            default_root().join("nix/var/nix").join(socket),
+        ),
+    }
 }
 
 fn cmd_store_info(cli: &Cli) -> Result<(), String> {
