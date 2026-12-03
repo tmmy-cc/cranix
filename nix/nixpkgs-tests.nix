@@ -40,9 +40,9 @@ let
 in
 {
   # The daemon: fetching through a firewall that only allows the daemon's
-  # uid, and a daemon running as an unprivileged user.
+  # uid. nix-daemon-unprivileged.nix is left out: its module needs
+  # libexec/nix-nswrapper and `nix store roots-daemon` of Nix after 2.24.
   nixpkgs-nix-daemon-firewall = run (tests + "/nix-daemon-firewall.nix");
-  nixpkgs-nix-daemon-unprivileged = run (tests + "/nix-daemon-unprivileged.nix");
 
   # Small checks of the store and its database (path-info, nix-store -qR).
   nixpkgs-nix-misc =
