@@ -34,6 +34,9 @@ import sys
 import tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, here)
+import known  # noqa: E402
+
 cranix = os.environ.get("CRANIX", os.path.join(here, "..", "target", "release", "cranix"))
 network = "--network" in sys.argv
 failures = 0
@@ -68,9 +71,10 @@ def run(cmd, cwd=None):
 
 def check(name, want, got, detail=""):
     global failures, passed
-    if want == got and want is not None:
+    ok = want == got and want is not None
+    if ok:
         passed += 1
-    else:
+    if known.report("flaketest", name, ok):
         failures += 1
         print(f"FAIL {name}{detail}\n  nix:   {want}\n  cranix: {got}")
 

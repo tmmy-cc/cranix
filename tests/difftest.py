@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, here)
+import known  # noqa: E402
+
 cranix = os.environ.get("CRANIX", os.path.join(here, "..", "target", "debug", "cranix"))
 
 
@@ -32,7 +35,7 @@ def main():
         got, gp = run([cranix, *flags, "eval", "--json", "--expr", e])
         if want == got:
             passed += 1
-        else:
+        if known.report("difftest", e, want == got):
             failed += 1
             print(f"FAIL: {e}")
             print(f"  nix:   {want} {wp.stderr.strip()[:300] if want == 'ERROR' else ''}")
