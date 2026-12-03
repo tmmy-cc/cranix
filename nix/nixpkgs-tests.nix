@@ -117,8 +117,6 @@ in
 
   # Remote builders, from Nix 2.24: the legacy ssh:// and the ssh-ng://
   # protocols, and nix-copy-closure.
-  # Documented gap: fails in PR CI (issue #37, PR #60) and the cause is not
-  # yet found; it runs nightly until it passes.
   # Its nix-build sends stderr to the file build-output in the VM; the
   # replacement prints that file to the test log when nix-build fails.
   nix-remote-builds = run (
