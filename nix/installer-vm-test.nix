@@ -20,6 +20,17 @@ let
       args = [ "-c" "echo built > $out" ];
     }
   '';
+  # Writes the host uid the builder runs as, read through its user
+  # namespace's uid map.
+  whoami = pkgs.writeText "whoami.nix" ''
+    { tag ? "after-install" }:
+    derivation {
+      name = "build-user-''${tag}";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      args = [ "-c" "read inside host count < /proc/self/uid_map; while read key uid rest; do if [ $key = Uid: ]; then echo $((host + uid - inside)) > $out; fi; done < /proc/self/status" ];
+    }
+  '';
   nixClosure = pkgs.closureInfo { rootPaths = [ referenceNix ]; };
 
   # What Nix's multi-user installer leaves on a Linux host: the store and
@@ -90,6 +101,18 @@ pkgs.testers.runNixOSTest {
 
     start_all()
 
+    def check_build_user(m, out):
+        """The build that wrote `out` ran as a nixbld user, its output
+        belongs to root and no build user process is left."""
+        uid = m.succeed(f"cat {out}").strip()
+        assert uid != "0", "the build ran as root"
+        user = m.succeed(f"getent passwd {uid} | cut -d: -f1").strip()
+        assert user.startswith("nixbld"), f"the build ran as {user}"
+        m.succeed(f"id -nG {user} | grep -qw nixbld")
+        owner = m.succeed(f"stat -c %u:%g:%a {out}").strip()
+        assert owner == "0:0:444", f"output is {owner}"
+        m.succeed("test -z \"$(pgrep -u nixbld1,nixbld2,nixbld3,nixbld4 || true)\"")
+
     bundle = machine.succeed("ls -d ${bundle}/cranix-*/ | head -1").strip()
     # On NixOS /etc/systemd/system is read-only: the units go to /run.
     opts = "--yes --build-users 4 --systemd-unit-dir /run/systemd/system"
@@ -128,6 +151,12 @@ pkgs.testers.runNixOSTest {
             raise Exception(f"nix-build failed with status {status}")
         out = output.strip().splitlines()[-1]
         machine.succeed(f"grep -q built {shlex.quote(out)}")
+
+    with subtest("builds run as a nixbld user and outputs belong to root"):
+        out = machine.succeed(
+            "su - alice -c '. /etc/profile.d/cranix.sh && nix-build ${whoami} --no-out-link'"
+        ).strip().splitlines()[-1]
+        check_build_user(machine, out)
 
     with subtest("a second install refuses"):
         machine.fail(f"{bundle}install install {opts}")
@@ -194,6 +223,7 @@ pkgs.testers.runNixOSTest {
         fresh = build("fresh-cranix", "/home/alice/result-cranix")
         exe = h.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe")
         assert "cranix" in exe, exe
+        check_build_user(h, alice("nix-build ${whoami} --argstr tag after-upgrade --no-out-link").strip().splitlines()[-1])
         h.succeed(f"{env} && nix-collect-garbage")
         h.fail(f"test -e {garbage}")
         for p in (g1, g2, kept, indirect, fresh):
