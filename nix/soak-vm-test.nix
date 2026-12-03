@@ -33,6 +33,11 @@ pkgs.testers.runNixOSTest {
       "d /var/cache/soak 0755 root root -"
     ];
     virtualisation.writableStore = true;
+    # The default 1 GiB disk holds /tmp, the build directories, the file
+    # cache and the journal; a nightly run filled it in under half an hour.
+    # The store overlay goes on the disk too, not into the 2 GiB of RAM.
+    virtualisation.diskSize = 8192;
+    virtualisation.writableStoreUseTmpfs = false;
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
     environment.systemPackages = [ pkgs.cranix ];
@@ -48,6 +53,13 @@ pkgs.testers.runNixOSTest {
         timeout=${toString seconds} + 1800,
     )
     print(out[-6000:])
+    # A failed build keeps no result, so the build log must say why.
+    print(machine.execute(
+        "df -h; du -xsh /tmp /var/tmp /var/cache /var/log /nix/.rw-store 2>&1;"
+        " for f in summary.txt failures.txt trend.txt; do"
+        " [ -f /tmp/soak/$f ] && { echo \"== $f\"; tail -c 4000 /tmp/soak/$f; }; done;"
+        " echo '== disk.csv'; tail -5 /tmp/soak/disk.csv 2>&1"
+    )[1])
     machine.copy_from_machine("/tmp/soak", "soak")
     assert status == 0, "the soak test failed"
   '';
