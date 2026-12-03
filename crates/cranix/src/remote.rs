@@ -253,7 +253,8 @@ pub fn cmd_daemon(store: Store, args: &[String], settings: &Settings) -> Result<
             "--stdio" => stdio = true,
             // nix-daemon's flag for serving the socket, which is the default here.
             "--daemon" => {}
-            "--socket" => socket = PathBuf::from(val()?),
+            // `--socket-path` is Nix 2.35's name for it.
+            "--socket" | "--socket-path" => socket = PathBuf::from(val()?),
             "--force-trusted" => force = Some(true),
             "--force-untrusted" => force = Some(false),
             "-j" => config.build.jobs = val()?.parse().map_err(|_| "invalid -j value")?,

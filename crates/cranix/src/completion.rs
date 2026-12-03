@@ -973,7 +973,11 @@ pub const COMMANDS: &[Cmd] = &[
                 &[],
                 "serve one client on standard input and output"
             ),
-            o!(&["--socket"], &[File], "serve on the Unix socket at PATH"),
+            o!(
+                &["--socket", "--socket-path"],
+                &[File],
+                "serve on the Unix socket at PATH"
+            ),
             o!(&["--force-trusted"], &[], "trust every client"),
             o!(&["--force-untrusted"], &[], "trust no client")
         ],
