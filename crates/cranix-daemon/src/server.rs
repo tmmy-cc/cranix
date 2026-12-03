@@ -253,6 +253,17 @@ fn reply_u64(n: u64) -> Reply {
     reply(move |w, _, _| w.write_u64(n))
 }
 
+/// How `FindRoots` shows the link of a root: as Nix does, untrusted
+/// clients do not learn which processes use a runtime root.
+fn root_link(link: &Path, trusted: bool) -> String {
+    let l = link.to_string_lossy();
+    if !trusted && (l.starts_with("/proc/") || l.starts_with('{')) {
+        cranix_store::runtime_roots::CENSORED.to_string()
+    } else {
+        l.into_owned()
+    }
+}
+
 fn reply_paths(ps: BTreeSet<StorePath>) -> Reply {
     reply(move |w, sd, _| proto::write_paths(w, sd, &ps))
 }
@@ -763,11 +774,12 @@ impl Conn<'_> {
             Op::SyncWithGC => reply_u64(1),
             Op::FindRoots => {
                 let temp = self.d.temp_roots.lock().unwrap().clone();
+                let trusted = self.trusted;
                 self.store().list_roots().and_then(|roots| {
                     reply(move |w, sd, _| {
                         let mut all: Vec<(String, &StorePath)> = roots
                             .iter()
-                            .map(|(l, p)| (l.to_string_lossy().into_owned(), p))
+                            .map(|(l, p)| (root_link(l, trusted), p))
                             .collect();
                         for (id, ps) in &temp {
                             all.extend(ps.iter().map(|p| (format!("{{temp:{id}}}"), p)));

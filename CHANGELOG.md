@@ -9,6 +9,11 @@ names the Nix release it is compatible with.
 
 ### Added
 
+- The garbage collector keeps runtime roots, as in Nix: store paths that
+  running processes use as executable, working directory, open or mapped
+  file or in their environment (from `/proc` on Linux, `lsof` elsewhere).
+  `nix-store --gc --print-roots` lists them, censored for untrusted
+  daemon clients.
 - `allow-new-privileges` lets Linux builders under the seccomp filter gain
   privileges through setuid binaries, as in Nix.
 - `nix repl` prints nested sets and lists over several indented lines and
