@@ -3,8 +3,6 @@
 # matches every check it starts); see tests/known.py.
 difftest: builtins.fromTOML "a = 9223372036854775808...  #184
 difftest: builtins.fromTOML "a = \"\"\"\nx...  #184
-flaketest: fetch.gitTree  #185
-flaketest: flake metadata --json  #185
 flaketest: flake show show  (stdout)  #189
 flaketest: flake show show --all-systems (stdout)  #189
 flaketest: flake show show --legacy (stdout)  #189
@@ -35,6 +33,3 @@ flaketest: flake show bad-package --json --legacy --all-systems (stdout)  #189
 flaketest: flake show bad-package --json --legacy --all-systems (stderr)  #189
 flaketest: flake show bad-package --json --legacy --all-systems (status)  #189
 flaketest: flake show nixpkgs --json (stdout)  #189
-flaketest: flake metadata TZ=UTC  #185
-flaketest: flake metadata TZ=Asia/Tokyo  #185
-flaketest: flake metadata TZ=America/New_York  #185

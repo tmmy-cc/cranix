@@ -457,10 +457,12 @@ fn metadata(ev: &Eval, lf: &LockedFlake, json: bool) -> R<String> {
         if let Some(fp) = lf.fingerprint(&ev.store) {
             j.insert("fingerprint".into(), fp.into());
         }
-        j.insert(
-            "locked".into(),
-            cranix_fetchers::attrs::to_json(&f.locked_ref.to_attrs()),
-        );
+        let mut locked = cranix_fetchers::attrs::to_json(&f.locked_ref.to_attrs());
+        // Nix 2.35 marks the fetched input final.
+        if let Some(o) = locked.as_object_mut() {
+            o.insert("__final".into(), true.into());
+        }
+        j.insert("locked".into(), locked);
         j.insert("url".into(), f.locked_ref.to_string().into());
         if let Ok(Some(r)) = input.get_rev() {
             j.insert("revision".into(), r.into());
