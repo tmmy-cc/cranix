@@ -219,7 +219,10 @@ symlink into the store as a root, and a symlink elsewhere followed once.
 So `profiles` keeps every generation in `/nix/var/nix/profiles`, and
 `current-system`, `booted-system` and the `auto/` links of `result`
 symlinks keep their paths. cranix never changes Nix's root directory;
-stale links there stay for Nix to remove.
+stale links there stay for Nix to remove. As in Nix, paths that running
+processes use (their executables, working directories, open and mapped
+files and environment, read from `/proc`) are runtime roots, and so are
+the temporary roots of daemon clients.
 
 ## Differences from Nix on a system
 
@@ -229,6 +232,3 @@ stale links there stay for Nix to remove.
   supported: cranix ships no `libexec/nix-nswrapper`, no
   `nix store roots-daemon` and no `use-roots-daemon` store setting, which
   came after Nix 2.24.
-* The collector does not look for runtime roots: paths that running
-  processes use but nothing roots. Temporary roots of daemon clients are
-  kept.

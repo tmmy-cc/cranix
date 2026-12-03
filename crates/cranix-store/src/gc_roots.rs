@@ -19,7 +19,8 @@ pub enum GcAction {
 }
 
 impl Store {
-    /// Every GC root symlink and the store path it keeps alive.
+    /// Every GC root symlink and the store path it keeps alive, then the
+    /// runtime roots with where they were found.
     pub fn list_roots(&self) -> Result<Vec<(PathBuf, StorePath)>> {
         let mut out = Vec::new();
         for e in fs::read_dir(self.state.join("gcroots"))
@@ -43,6 +44,11 @@ impl Store {
             }
         }
         out.extend(self.nix_roots());
+        out.extend(
+            self.runtime_roots()?
+                .into_iter()
+                .map(|(l, p)| (PathBuf::from(l), p)),
+        );
         Ok(out)
     }
 
