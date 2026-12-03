@@ -119,7 +119,16 @@ in
   # protocols, and nix-copy-closure.
   # Documented gap: fails in PR CI (issue #37, PR #60) and the cause is not
   # yet found; it runs nightly until it passes.
-  nix-remote-builds = run (nixSrc + "/tests/nixos/remote-builds.nix");
+  # Its nix-build sends stderr to the file build-output in the VM; the
+  # replacement prints that file to the test log when nix-build fails.
+  nix-remote-builds = run (
+    builtins.toFile "remote-builds.nix" (
+      builtins.replaceStrings
+        [ "2> build-output\"," ]
+        [ "2> build-output || { cat build-output >&2; exit 1; }\"," ]
+        (builtins.readFile (nixSrc + "/tests/nixos/remote-builds.nix"))
+    )
+  );
   nix-remote-builds-ssh-ng = run (nixSrc + "/tests/nixos/remote-builds-ssh-ng.nix");
   # With nixpkgs 26.05's systemd /root/.ssh exists at boot, which Nix
   # 2.24's test predates: its `mkdir -m 700 /root/.ssh` fails with Nix too.
