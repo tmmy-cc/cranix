@@ -17,6 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         check:
+          - nixpkgs-nix-daemon-unprivileged
           - nix-remote-builds
           - nixpkgs-nix-upgrade
           - nixpkgs-nix-serve-ssh

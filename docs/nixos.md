@@ -224,11 +224,17 @@ processes use (their executables, working directories, open and mapped
 files and environment, read from `/proc`) are runtime roots, and so are
 the temporary roots of daemon clients.
 
+With `nix.daemonUser` other than root, the nixpkgs module runs the daemon
+as that user through `libexec/nix-nswrapper`, as root of a user namespace
+in which the user's subordinate uids and gids map to themselves; builds
+take their uids from that range (`auto-allocate-uids`). Since that user
+cannot read other users' `/proc`, the collector asks `nix store
+roots-daemon`, which runs as root on
+`/nix/var/nix/gc-roots-socket/socket`, for runtime roots
+(`NIX_REMOTE=local?use-roots-daemon=true`, with the experimental feature
+`local-overlay-store`).
+
 ## Differences from Nix on a system
 
 * `nix-instantiate --parse` checks the syntax without printing the parsed
   expression.
-* `nix.daemonUser` other than root (nixpkgs' unprivileged daemon) is not
-  supported: cranix ships no `libexec/nix-nswrapper`, no
-  `nix store roots-daemon` and no `use-roots-daemon` store setting, which
-  came after Nix 2.24.

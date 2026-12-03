@@ -1169,7 +1169,8 @@ not flake checks): the daemon
 behind a firewall, the store database, `nix-copy-closure`, nix-serve,
 harmonia, `file://` binary caches (zstd and xz), remote builders over
 `ssh-ng://` and `nixos-rebuild switch` to a store path.
-`.github/workflows/nixos-tests.yml` runs the slower ones nightly: `nix upgrade-nix` from Nix to cranix, nix-serve over
+`.github/workflows/nixos-tests.yml` runs the slower ones nightly: the
+unprivileged daemon, `nix upgrade-nix` from Nix to cranix, nix-serve over
 ssh, `nixos-rebuild` with specialisations and deploying to a
 target host, and remote builders over `ssh://`, a documented gap: it
 fails in PR CI and its cause is not yet found. nixpkgs has no GC or remote-builder tests of its own; GC is
