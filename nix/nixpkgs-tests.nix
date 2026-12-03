@@ -82,7 +82,20 @@ in
   # store path, and deploy to another host over ssh with rollback.
   nixpkgs-nixos-rebuild-specialisations = run (tests + "/nixos-rebuild-specialisations.nix");
   nixpkgs-nixos-rebuild-store-path = run (tests + "/nixos-rebuild-store-path.nix");
-  nixpkgs-nixos-rebuild-target-host = run (tests + "/nixos-rebuild-target-host.nix");
+  # Its deployments send their output to /dev/console, which the test log
+  # does not show: to stdout instead, which the driver prints on failure.
+  nixpkgs-nixos-rebuild-target-host =
+    let
+      nixos = "${pkgs.path}/nixos";
+    in
+    run (
+      builtins.toFile "nixos-rebuild-target-host.nix" (
+        builtins.replaceStrings
+          [ "&>/dev/console" "./ssh-keys.nix" "./common/" "../modules/" ]
+          [ "2>&1" "${nixos}/tests/ssh-keys.nix" "${nixos}/tests/common/" "${nixos}/modules/" ]
+          (builtins.readFile (tests + "/nixos-rebuild-target-host.nix"))
+      )
+    );
 
   # Remote builders, from Nix 2.24: the legacy ssh:// and the ssh-ng://
   # protocols, and nix-copy-closure.
