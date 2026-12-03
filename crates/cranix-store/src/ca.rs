@@ -330,7 +330,9 @@ fn topo_order(
 
 /// The content hash of `real` with occurrences of `modulus` (the scratch
 /// hash part) replaced by NUL bytes, so that it does not depend on where
-/// the output was built.
+/// the output was built. As in Nix 2.35 (`HashModuloSink`), the offsets
+/// of the replaced occurrences follow as `|<offset>`, so that contents
+/// that hold NUL bytes in place of a self-reference hash differently.
 fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str) -> Result<Hash> {
     let zeros = "\0".repeat(modulus.len());
     let rewrites = [(modulus.to_string(), zeros)].into();
@@ -348,7 +350,13 @@ fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str
     };
     r.and_then(|_| w.flush_carry())
         .map_err(|e| format!("hashing '{}': {e}", real.display()))?;
-    Ok(w.inner.finish().0)
+    let RewritingWriter {
+        mut inner, matches, ..
+    } = w;
+    for pos in matches {
+        inner.hasher.update(format!("|{pos}").as_bytes());
+    }
+    Ok(inner.finish().0)
 }
 
 /// A writer that replaces equal-length strings in the stream, keeping back
@@ -357,6 +365,10 @@ struct RewritingWriter<'a, W: Write> {
     rewrites: &'a BTreeMap<String, String>,
     keep: usize,
     carry: Vec<u8>,
+    /// The bytes passed on so far, and the stream offsets of the
+    /// rewritten occurrences.
+    pos: u64,
+    matches: BTreeSet<u64>,
     inner: W,
 }
 
@@ -372,12 +384,15 @@ impl<'a, W: Write> RewritingWriter<'a, W> {
             rewrites,
             keep,
             carry: Vec::new(),
+            pos: 0,
+            matches: BTreeSet::new(),
             inner,
         }
     }
 
     fn flush_carry(&mut self) -> io::Result<()> {
         let c = std::mem::take(&mut self.carry);
+        self.pos += c.len() as u64;
         self.inner.write_all(&c)
     }
 
@@ -387,10 +402,16 @@ impl<'a, W: Write> RewritingWriter<'a, W> {
     }
 }
 
-fn replace_all(buf: &mut [u8], from: &[u8], to: &[u8]) {
+/// Replaces `from` by `to` in `buf`, adding the offsets of the matches
+/// (shifted by `base`) to `matches`.
+fn replace_all(buf: &mut [u8], from: &[u8], to: &[u8], base: u64, matches: &mut BTreeSet<u64>) {
+    if from == to {
+        return;
+    }
     let mut i = 0;
     while i + from.len() <= buf.len() {
         if &buf[i..i + from.len()] == from {
+            matches.insert(base + i as u64);
             buf[i..i + from.len()].copy_from_slice(to);
             i += from.len();
         } else {
@@ -404,9 +425,16 @@ impl<W: Write> Write for RewritingWriter<'_, W> {
         let mut buf = std::mem::take(&mut self.carry);
         buf.extend_from_slice(data);
         for (from, to) in self.rewrites {
-            replace_all(&mut buf, from.as_bytes(), to.as_bytes());
+            replace_all(
+                &mut buf,
+                from.as_bytes(),
+                to.as_bytes(),
+                self.pos,
+                &mut self.matches,
+            );
         }
         let emit = buf.len().saturating_sub(self.keep);
+        self.pos += emit as u64;
         self.inner.write_all(&buf[..emit])?;
         self.carry = buf[emit..].to_vec();
         Ok(data.len())
@@ -430,5 +458,34 @@ mod tests {
         w.write_all(b"cdyyabcd").unwrap();
         w.finish().unwrap();
         assert_eq!(out, b"xxwxyzyywxyz");
+    }
+
+    #[test]
+    fn records_match_offsets() {
+        let rewrites = [("abcd".to_string(), "\0\0\0\0".to_string())].into();
+        let mut w = RewritingWriter::new(&rewrites, Vec::new());
+        w.write_all(b"xxab").unwrap();
+        w.write_all(b"cdyyabcd").unwrap();
+        w.flush_carry().unwrap();
+        assert_eq!(w.matches, [2, 8].into());
+        assert_eq!(w.pos, 12);
+    }
+
+    #[test]
+    fn self_reference_offsets_change_the_hash() {
+        // Nix 2.35: a self-reference and NUL bytes in its place differ.
+        let dir = std::env::temp_dir().join(format!("cranix-ca-modulo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::write(&a, b"ref abcd").unwrap();
+        std::fs::write(&b, b"ref \0\0\0\0").unwrap();
+        let ha = hash_modulo(&a, FileIngestion::Flat, HashAlgo::Sha256, "abcd").unwrap();
+        let hb = hash_modulo(&b, FileIngestion::Flat, HashAlgo::Sha256, "abcd").unwrap();
+        assert_ne!(ha, hb);
+        let mut want = HashSink::new(HashAlgo::Sha256);
+        want.hasher.update(b"ref \0\0\0\0|4");
+        assert_eq!(ha, want.finish().0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
