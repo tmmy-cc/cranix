@@ -4,9 +4,6 @@
 difftest: builtins.fromTOML "a = 9223372036854775808...  #184
 difftest: builtins.fromTOML "a = \"\"\"\nx...  #184
 catest: show-derivation of ...  #190
-catest: output paths...  #187
-catest: messages ...  #187
-catest: realisations through the daemon  #187
 catest: realisations  #187
 flaketest: fetch.gitTree  #185
 flaketest: flake metadata --json  #185
