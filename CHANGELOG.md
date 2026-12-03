@@ -49,6 +49,9 @@ names the Nix release it is compatible with.
   at the evaluation limit (#166).
 - A `flake.lock` whose locked inputs refer to each other in a cycle is
   freed with the lock file instead of staying in memory (#167).
+- The `nix.package` output is named `nix-<version>` as Nix's package is,
+  so `nix upgrade-nix` and `nix-env -i` replace an installed Nix in a
+  profile instead of failing on conflicting files (#161).
 - `cranix-installer upgrade` on macOS waits for launchd to remove the
   stopped daemon before starting the new one, instead of failing with
   `Bootstrap failed: 5: Input/output error`.
