@@ -88,6 +88,18 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("debugger-on-trace", Bool),
         ("diff-hook", Value),
         ("download-attempts", Value),
+        ("external-builders", Value),
+        ("filetransfer-retry-attempts", Value),
+        ("filetransfer-retry-delay", Value),
+        ("filetransfer-retry-delay-rate-limited", Value),
+        ("filetransfer-retry-jitter", Value),
+        ("filetransfer-retry-max-delay", Value),
+        ("fsync-store-paths", Bool),
+        ("http3", Bool),
+        ("ignore-gc-delete-failure", Bool),
+        ("json-log-path", Value),
+        ("narinfo-cache-meta-ttl", Value),
+        ("trace-import-from-derivation", Bool),
         ("download-buffer-size", Value),
         ("download-speed", Value),
         ("env-keep-derivations", Bool),
@@ -497,7 +509,10 @@ impl Settings {
             "upload-required" => self.upload_required = parse_bool(name, value)?,
             "upload-exclude-local" => self.upload_exclude_local = parse_bool(name, value)?,
             "eval-cache" => self.eval_cache = parse_bool(name, value)?,
-            "download-attempts" => self.download_attempts = parse_int(name, value)?,
+            // Nix 2.35's name; download-attempts stays an alias.
+            "download-attempts" | "filetransfer-retry-attempts" => {
+                self.download_attempts = parse_int(name, value)?
+            }
             "builders" => self.builders = value.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories = parse_bool(name, value)?,
             "env-keep-derivations" => self.env_keep_derivations = parse_bool(name, value)?,
@@ -568,7 +583,9 @@ impl Settings {
             "upload-exclude-names" => list(&self.upload_exclude_names),
             "upload-exclude-local" => self.upload_exclude_local.to_string(),
             "eval-cache" => self.eval_cache.to_string(),
-            "download-attempts" => self.download_attempts.to_string(),
+            "download-attempts" | "filetransfer-retry-attempts" => {
+                self.download_attempts.to_string()
+            }
             "builders" => self.builders.clone(),
             "system" => b.system.clone(),
             "tarball-ttl" => self.fetch.tarball_ttl.to_string(),
@@ -892,7 +909,31 @@ mod tests {
         assert!(s.apply_text("require-sigs = maybe", &dir).is_err());
         assert!(s.apply_text("include missing.conf", &dir).is_err());
         assert!(s.apply_text("no equals sign", &dir).is_err());
+        // Nix 2.35's name of download-attempts.
+        s.apply_text("filetransfer-retry-attempts = 7\n", &dir)
+            .unwrap();
+        assert_eq!(s.download_attempts, 7);
+        assert_eq!(s.get("download-attempts").as_deref(), Some("7"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn knows_the_settings_of_nix_2_35() {
+        for n in [
+            "fsync-store-paths",
+            "json-log-path",
+            "narinfo-cache-meta-ttl",
+            "http3",
+            "ignore-gc-delete-failure",
+            "trace-import-from-derivation",
+            "filetransfer-retry-delay",
+            "filetransfer-retry-delay-rate-limited",
+            "filetransfer-retry-max-delay",
+            "filetransfer-retry-jitter",
+            "external-builders",
+        ] {
+            assert!(Settings::kind(n).is_some(), "{n}");
+        }
     }
 
     #[test]
