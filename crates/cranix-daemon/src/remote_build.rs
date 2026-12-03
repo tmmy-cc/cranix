@@ -8,8 +8,8 @@ use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 
 use cranix_core::{Derivation, StorePath};
-use cranix_store::Store;
 use cranix_store::build::{BuildHook, BuildLog, BuildOptions, HookOutcome};
+use cranix_store::{PathInfo, Store};
 
 use crate::client::{ClientOptions, LogOptions};
 use crate::machines::Machine;
@@ -267,6 +267,7 @@ fn build_on(
         )));
     }
 
+    let mut fetched = Vec::new();
     for (name, o) in &drv.outputs {
         let Some(p) = &o.path else { continue };
         if store.is_valid(p) {
@@ -282,6 +283,12 @@ fn build_on(
                     sd.print(drv_path)
                 ))
             })?;
+        fetched.push((p.clone(), info));
+    }
+    // One output can refer to another (`foo` to `out`), and a path is
+    // only registered once its references are valid.
+    for (p, info) in outputs_in_dependency_order(fetched) {
+        let p = &p;
         let tmp = store.state_dir().join(format!(
             "remote-{}-{}.nar",
             std::process::id(),
@@ -305,4 +312,59 @@ fn build_on(
         })?;
     }
     Ok(())
+}
+
+/// Orders the outputs fetched from a builder so that each comes after the
+/// other outputs it refers to.
+fn outputs_in_dependency_order(
+    mut pending: Vec<(StorePath, PathInfo)>,
+) -> Vec<(StorePath, PathInfo)> {
+    let mut ordered = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .position(|(p, i)| {
+                !pending
+                    .iter()
+                    .any(|(q, _)| q != p && i.references.contains(q))
+            })
+            // Store paths cannot refer to each other in a cycle.
+            .unwrap_or(0);
+        ordered.push(pending.remove(ready));
+    }
+    ordered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranix_core::hash::Hash;
+
+    fn info(path: &str, references: &[&str]) -> (StorePath, PathInfo) {
+        let sp = |s: &str| StorePath::from_base_name(s).unwrap();
+        let path = sp(path);
+        let info = PathInfo {
+            path: path.clone(),
+            nar_hash: Hash::sha256(b""),
+            nar_size: 0,
+            references: references.iter().map(|r| sp(r)).collect(),
+            deriver: None,
+            ca: None,
+        };
+        (path, info)
+    }
+
+    #[test]
+    fn outputs_come_after_the_outputs_they_refer_to() {
+        let out = "00000000000000000000000000000000-hello-1";
+        let foo = "11111111111111111111111111111111-hello-1-foo";
+        let bar = "22222222222222222222222222222222-hello-1-bar";
+        let ordered = outputs_in_dependency_order(vec![
+            info(bar, &[foo, bar]),
+            info(foo, &[out]),
+            info(out, &[out]),
+        ]);
+        let names: Vec<_> = ordered.iter().map(|(p, _)| p.to_string()).collect();
+        assert_eq!(names, [out, foo, bar]);
+    }
 }
