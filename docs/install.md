@@ -230,3 +230,8 @@ launchd daemon and uninstalls, and in a second run upgrades a Nix 2.24
 install made by Nix's installer and uninstalls back to it. Both runs
 compare users, groups, APFS volumes, launchd jobs and `/etc` with the
 state before.
+The CI job `nix-darwin` (`tests/darwin-switch.sh`) installs from the
+bundle and switches a real nix-darwin configuration with
+`darwin-rebuild`, which runs cranix under the Nix names: two
+generations, a `--rollback` to the first, then nix-darwin's uninstaller
+and cranix's, compared with the state before in the same way.
