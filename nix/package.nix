@@ -128,6 +128,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
       cp $out/etc/profile.d/nix-daemon.sh $out/etc/profile.d/nix.sh
     ''
     + lib.optionalString stdenv.hostPlatform.isLinux ''
+      # Where the nixpkgs module runs an unprivileged daemon from, as
+      # Nix's nix-nswrapper.
+      mkdir -p $out/libexec
+      ln -s ../bin/cranix $out/libexec/nix-nswrapper
       mkdir -p $out/lib/systemd/system $out/lib/tmpfiles.d
       cat > $out/lib/systemd/system/nix-daemon.socket <<EOF
       [Unit]
