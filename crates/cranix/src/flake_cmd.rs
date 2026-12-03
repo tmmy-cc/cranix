@@ -646,9 +646,8 @@ impl Show<'_> {
             }
             j.insert("type".into(), "derivation".into());
             j.insert("name".into(), name.into());
-            if let Some(d) = desc {
-                j.insert("description".into(), d.into());
-            }
+            // Nix 2.35 always writes it, empty without meta.description.
+            j.insert("description".into(), desc.unwrap_or_default().into());
         } else {
             let p0 = path.first().map_or("", |s| s.as_str());
             let what = if (path.len() == 2 && p0 == "devShell")
@@ -761,7 +760,9 @@ impl Show<'_> {
             } else if self.is_drv(v)? {
                 self.show_drv(v, path, header, j)
             } else {
-                err("expected a derivation")
+                // Nix 2.35 warns and goes on.
+                cranix_fetchers::warn(format!("{}.name is not a derivation", path.join(".")));
+                Ok(())
             }
         } else if len > 0 && p0 == "hydraJobs" {
             if self.is_drv(v)? {
@@ -794,10 +795,22 @@ impl Show<'_> {
             if !is_app {
                 return err("not an app definition");
             }
+            let mut desc = None;
+            if let Some(m) = a.get_str("meta")
+                && let Value::Attrs(m) = self.ev.force(&m)?
+                && let Some(d) = m.get_str("description")
+            {
+                desc = Some(self.ev.force_plain_str(&d)?);
+            }
             if self.json {
                 j.insert("type".into(), "app".into());
+                if let Some(d) = desc {
+                    j.insert("description".into(), d.into());
+                }
             } else {
-                self.line(format!("{header}: app"));
+                let d = desc.unwrap_or_else(|| "no description".into());
+                let s = format!("{header}: app: {}{d}{}", self.c("bold"), self.c("normal"));
+                self.line(s);
             }
             Ok(())
         } else if (len == 1 && p0 == "defaultTemplate") || (len == 2 && p0 == "templates") {

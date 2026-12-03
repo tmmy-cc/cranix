@@ -3,33 +3,3 @@
 # matches every check it starts); see tests/known.py.
 difftest: builtins.fromTOML "a = 9223372036854775808...  #184
 difftest: builtins.fromTOML "a = \"\"\"\nx...  #184
-flaketest: flake show show  (stdout)  #189
-flaketest: flake show show --all-systems (stdout)  #189
-flaketest: flake show show --legacy (stdout)  #189
-flaketest: flake show show --legacy --all-systems (stdout)  #189
-flaketest: flake show legacy --json --legacy --all-systems (stdout)  #189
-flaketest: flake show hydra --json (stdout)  #189
-flaketest: flake show hydra --json --all-systems (stdout)  #189
-flaketest: flake show hydra --json --legacy (stdout)  #189
-flaketest: flake show hydra --json --legacy --all-systems (stdout)  #189
-flaketest: flake show bad-package  (stderr)  #189
-flaketest: flake show bad-package  (status)  #189
-flaketest: flake show bad-package --all-systems (stderr)  #189
-flaketest: flake show bad-package --all-systems (status)  #189
-flaketest: flake show bad-package --legacy (stderr)  #189
-flaketest: flake show bad-package --legacy (status)  #189
-flaketest: flake show bad-package --legacy --all-systems (stderr)  #189
-flaketest: flake show bad-package --legacy --all-systems (status)  #189
-flaketest: flake show bad-package --json (stdout)  #189
-flaketest: flake show bad-package --json (stderr)  #189
-flaketest: flake show bad-package --json (status)  #189
-flaketest: flake show bad-package --json --all-systems (stdout)  #189
-flaketest: flake show bad-package --json --all-systems (stderr)  #189
-flaketest: flake show bad-package --json --all-systems (status)  #189
-flaketest: flake show bad-package --json --legacy (stdout)  #189
-flaketest: flake show bad-package --json --legacy (stderr)  #189
-flaketest: flake show bad-package --json --legacy (status)  #189
-flaketest: flake show bad-package --json --legacy --all-systems (stdout)  #189
-flaketest: flake show bad-package --json --legacy --all-systems (stderr)  #189
-flaketest: flake show bad-package --json --legacy --all-systems (status)  #189
-flaketest: flake show nixpkgs --json (stdout)  #189
