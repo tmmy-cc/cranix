@@ -251,6 +251,7 @@ pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> 
         ),
         &mut text,
     );
+    profiles::fetch_from_remote(cli, store, &refs)?;
     let manifest = store.add_text("env-manifest.nix", text.as_bytes(), &refs)?;
     profiles::build_user_env(
         cli,
