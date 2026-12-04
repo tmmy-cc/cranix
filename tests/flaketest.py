@@ -458,8 +458,9 @@ def compare_show(label, ref, flags, cwd):
         n = subprocess.run(["nix", "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
         o = subprocess.run([cranix, "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
         # Nix's evaluation cache keeps it from repeating evaluation warnings,
-        # and it reports unpacking a tarball the first time it fetches one.
-        skip = ("evaluating", "evaluation warning:", "unpacking ")
+        # and it reports unpacking a tarball, or substituting its source, the
+        # first time it fetches one; cranix then finds the source valid.
+        skip = ("evaluating", "evaluation warning:", "unpacking ", "copying path ")
         nerr = [l for l in strip_ansi(n.stderr).splitlines() if l.strip() and not l.startswith(skip)]
         oerr = [l for l in strip_ansi(o.stderr).splitlines() if l.strip() and not l.startswith(skip)]
         name = f"flake show {label} " + " ".join(f)
