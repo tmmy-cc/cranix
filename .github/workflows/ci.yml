@@ -94,6 +94,8 @@ jobs:
         run: .github/dev python3 tests/flaketest.py
       - name: catest
         run: .github/dev python3 tests/catest.py
+      - name: git-hashing
+        run: .github/dev python3 tests/git-hashing.py
       - name: binary caches with fake services
         run: |
           for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder; do

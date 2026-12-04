@@ -474,6 +474,12 @@ impl Store {
         method: FileIngestion,
         mut filter: Option<nar::Filter<'_>>,
     ) -> Result<StorePath> {
+        if method == FileIngestion::Git {
+            if filter.is_some() {
+                return Err("Git file ingestion does not support filters".into());
+            }
+            return self.add_git(src, name, HashAlgo::Sha256);
+        }
         let (p, nar_hash, nar_size, ca) = match method {
             FileIngestion::Recursive => {
                 let (p, h, size) = self.compute_path(
@@ -500,22 +506,24 @@ impl Store {
                 (p, nh, ns, format!("fixed:sha256:{}", h.to_nix32()))
             }
             FileIngestion::Git => {
-                if filter.is_some() {
-                    return Err("Git file ingestion does not support filters".into());
-                }
-                let (_, h) = cranix_core::git::dump_hash(src, HashAlgo::Sha1)
-                    .map_err(io_err(format!("hashing '{}'", src.display())))?;
-                let p = self.dir.make_fixed_output_path(
-                    FileIngestion::Git,
-                    &h,
-                    name,
-                    &BTreeSet::new(),
-                    false,
-                )?;
-                let (nh, ns) = Store::nar_hash(src)?;
-                (p, nh, ns, format!("fixed:git:sha1:{}", h.to_nix32()))
+                unreachable!("Git is added by add_git")
             }
         };
+        self.add_computed(src, p, nar_hash, nar_size, ca, method, &mut filter)
+    }
+
+    /// Copies `src` into the store at the path an add computed, with the
+    /// NAR hash and size it recorded and its content address.
+    fn add_computed(
+        &self,
+        src: &Path,
+        p: StorePath,
+        nar_hash: Hash,
+        nar_size: u64,
+        ca: String,
+        method: FileIngestion,
+        filter: &mut Option<nar::Filter<'_>>,
+    ) -> Result<StorePath> {
         self.add_temp_root(&p)?;
         if self.is_valid(&p) {
             return Ok(p);
@@ -527,9 +535,7 @@ impl Store {
             .join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
         fsutil::remove_all(&tmp)?;
         match method {
-            FileIngestion::Recursive | FileIngestion::Git => {
-                fsutil::copy_tree(src, &tmp, &mut filter)?
-            }
+            FileIngestion::Recursive | FileIngestion::Git => fsutil::copy_tree(src, &tmp, filter)?,
             FileIngestion::Flat => {
                 fs::copy(src, &tmp).map_err(io_err("copying into store"))?;
             }
@@ -547,6 +553,31 @@ impl Store {
             ca: Some(ca),
         })?;
         Ok(p)
+    }
+
+    /// Copies `src` into the store with the Git file ingestion method, as
+    /// `nix store add --mode git --hash-algo` does.
+    pub fn add_git(&self, src: &Path, name: &str, algo: HashAlgo) -> Result<StorePath> {
+        let (_, h) = cranix_core::git::dump_hash(src, algo)
+            .map_err(io_err(format!("hashing '{}'", src.display())))?;
+        let p = self.dir.make_fixed_output_path(
+            FileIngestion::Git,
+            &h,
+            name,
+            &BTreeSet::new(),
+            false,
+        )?;
+        let (nar_hash, nar_size) = Store::nar_hash(src)?;
+        let ca = format!("fixed:git:{}:{}", h.algo, h.to_nix32());
+        self.add_computed(
+            src,
+            p,
+            nar_hash,
+            nar_size,
+            ca,
+            FileIngestion::Git,
+            &mut None,
+        )
     }
 
     /// All paths reachable from `roots` through references.
