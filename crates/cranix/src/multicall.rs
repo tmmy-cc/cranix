@@ -58,6 +58,9 @@ pub enum Native {
         store: Vec<String>,
         paths: Vec<String>,
         root: Option<String>,
+        /// The ssh:// and ssh-ng:// stores among the substituters given
+        /// on the command line, which paths are copied from.
+        ssh: Vec<String>,
     },
     /// `nix-channel ...`.
     Channel { store: Vec<String>, op: ChannelOp },
@@ -503,7 +506,55 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
     Ok(Plan::Cranix([store.to_vec(), args].concat()))
 }
 
+/// The settings, the ssh stores among the substituters and the other
+/// arguments of a command line.
+type SettingArgs = (Vec<String>, Vec<String>, Vec<String>);
+
+/// Splits the settings given as `--option NAME VALUE` or as a setting's
+/// own flag off `args`, as Nix accepts them anywhere on the command line.
+/// The ssh:// and ssh-ng:// substituters among them are returned on
+/// their own: they are stores cranix copies from, no binary caches.
+fn setting_args(args: Vec<String>) -> Result<SettingArgs, String> {
+    let mut settings = Vec::new();
+    let mut ssh = Vec::new();
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let missing = || format!("{a} requires an argument");
+        let (name, value) = if a == "--option" {
+            let n = it.next().ok_or_else(missing)?;
+            (n, Some(it.next().ok_or_else(missing)?))
+        } else {
+            match crate::setting_flag(&a) {
+                Some((n, Some(()))) => (n, Some(it.next().ok_or_else(missing)?)),
+                Some((_, None)) => {
+                    settings.push(a);
+                    continue;
+                }
+                None => {
+                    rest.push(a);
+                    continue;
+                }
+            }
+        };
+        let Some(value) = value else { continue };
+        let value = if matches!(name.as_str(), "substituters" | "extra-substituters") {
+            let (remote, caches): (Vec<&str>, Vec<&str>) = value
+                .split_whitespace()
+                .partition(|u| u.starts_with("ssh://") || u.starts_with("ssh-ng://"));
+            ssh.extend(remote.into_iter().map(str::to_string));
+            caches.join(" ")
+        } else {
+            value
+        };
+        settings.extend(["--option".to_string(), name, value]);
+    }
+    Ok((settings, ssh, rest))
+}
+
 fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
+    let (settings, ssh, args) = setting_args(args)?;
+    let store = &[store.to_vec(), settings].concat();
     let op = args.first().cloned().unwrap_or_default();
     let rest = args.get(1..).unwrap_or_default().to_vec();
     let c = |v: &[&str], rest: Vec<String>| Ok(Plan::Cranix([store.to_vec(), s(v), rest].concat()));
@@ -542,6 +593,7 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                 store: store.to_vec(),
                 paths,
                 root,
+                ssh,
             }))
         }
         "-qR" => c(&["store", "closure"], rest),
@@ -883,7 +935,12 @@ pub fn run_native(n: Native) -> Result<(), String> {
             }
             run_cranix(&v)
         }
-        Native::Realise { store, paths, root } => {
+        Native::Realise {
+            store,
+            paths,
+            root,
+            ssh,
+        } => {
             // Derivations are built, other paths must be valid (or
             // substitutable); each resulting path is printed and, with
             // `--add-root`, linked from the root and its numbered siblings.
@@ -900,8 +957,28 @@ pub fn run_native(n: Native) -> Result<(), String> {
                         capture(&[store.clone(), s(&["build", "--no-link"]), vec![spec]].concat())?;
                     out.extend(built.lines().map(str::to_string));
                 } else {
-                    capture(&[store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat())
-                        .map_err(|e| format!("path '{p}' is not valid: {e}"))?;
+                    let ensure = capture(
+                        &[store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat(),
+                    );
+                    // As Nix, the ssh stores substitute after the caches.
+                    let copied = || {
+                        ssh.iter().any(|u| {
+                            capture(
+                                &[
+                                    store.clone(),
+                                    s(&["copy", "--from"]),
+                                    vec![u.clone(), p.clone()],
+                                ]
+                                .concat(),
+                            )
+                            .is_ok()
+                        })
+                    };
+                    match ensure {
+                        Ok(_) => {}
+                        Err(_) if copied() => {}
+                        Err(e) => return Err(format!("path '{p}' is not valid: {e}")),
+                    }
                     out.push(p.clone());
                 }
             }
@@ -1267,8 +1344,35 @@ mod tests {
             Ok(Plan::Native(Native::Realise {
                 store: vec![],
                 paths: s(&["/nix/store/a"]),
-                root: Some("r".into())
+                root: Some("r".into()),
+                ssh: vec![],
             }))
+        );
+        // Settings may come before the operation; ssh stores among the
+        // substituters are copied from.
+        assert_eq!(
+            plan_of(
+                "nix-store",
+                &[
+                    "--substituters",
+                    "ssh://root@h?trusted=1 https://c",
+                    "-r",
+                    "/nix/store/a"
+                ]
+            ),
+            Ok(Plan::Native(Native::Realise {
+                store: s(&["--option", "substituters", "https://c"]),
+                paths: s(&["/nix/store/a"]),
+                root: None,
+                ssh: s(&["ssh://root@h?trusted=1"]),
+            }))
+        );
+        assert_eq!(
+            plan_of(
+                "nix-store",
+                &["--option", "max-jobs", "1", "--check-validity", "/p"]
+            ),
+            cranix(&["--option", "max-jobs", "1", "store", "path-info", "/p"])
         );
         assert_eq!(
             plan_of("nix-hash", &["--type", "sha256", "--flat", "f"]),

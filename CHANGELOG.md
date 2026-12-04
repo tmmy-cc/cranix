@@ -11,6 +11,10 @@ names the Nix release it is compatible with.
 
 - `nix build --json` prints the derivations and their outputs as JSON,
   as Nix does; `darwin-rebuild switch --flake` reads the system from it.
+- `nix-store` takes settings anywhere on its command line, as
+  `--option NAME VALUE` or as the setting's own flag, and `nix-store -r`
+  copies the paths no binary cache has from the `ssh://` and `ssh-ng://`
+  stores among the `--substituters`, as Nix's ssh substituter does.
 - `libexec/nix-nswrapper FIRST_ID ID_COUNT COMMAND...` (Linux) runs
   `nix-daemon` as root of a user namespace with the daemon user's
   subordinate ids mapped through `newuidmap`/`newgidmap`, as Nix's does,
