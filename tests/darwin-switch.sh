@@ -166,6 +166,9 @@ check_generation 1 1
 
 echo "== uninstall nix-darwin"
 sudo /run/current-system/sw/bin/darwin-uninstaller < /dev/null
+# The uninstaller edits /etc/synthetic.conf with `sed -i -E`, which the
+# system's BSD sed reads as the backup suffix -E: the backup is its own.
+sudo rm -f /etc/synthetic.conf-E
 [ ! -e /etc/cranix-darwin-test ] || fail "/etc/cranix-darwin-test is still there"
 [ ! -e /etc/static ] || fail "/etc/static is still there"
 sudo rm -f "$marker"
