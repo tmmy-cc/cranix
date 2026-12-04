@@ -171,6 +171,9 @@ CA: fixed:r:sha256:1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s
             put("lockfile", read(f))
     put("lockfile", '{"nodes":{"root":{"inputs":{"a":"a","b":["a","c"]}},"a":{"locked":{"type":"github","owner":"o","repo":"r","rev":"'
         + "0" * 40 + '","narHash":"sha256-' + "A" * 43 + '="},"original":{"type":"github","owner":"o","repo":"r"},"inputs":{"c":"a"}}},"root":"root","version":7}')
+    # A node that links to itself before a later input of it fails (#204).
+    put("lockfile", '{"nodes":{"root":{"inputs":{"a":"a"}},"a":{"locked":{"type":"github","owner":"o","repo":"r","rev":"'
+        + "0" * 40 + '","narHash":"sha256-' + "A" * 43 + '="},"original":{"type":"github","owner":"o","repo":"r"},"inputs":{"@self":"a","bad":{}}}},"root":"root","version":7}')
     for r in ["nixpkgs", "github:NixOS/nixpkgs/nixos-24.05", "github:NixOS/nixpkgs?ref=master&rev=" + "a" * 40, "git+https://example.org/r.git?ref=main#pkg",
               "path:.?lastModified=1", "./sub#x", "tarball+https://example.org/x.tar.gz", "flake:nixpkgs/nixos-unstable", "gitlab:o/r/v1.0?host=gl.example.org",
               "sourcehut:~u/r", "file:///tmp/x", "git+ssh://git@example.org/o/r?dir=sub&shallow=1", "indirect:a?narHash=sha256-" + "A" * 43 + "=",
