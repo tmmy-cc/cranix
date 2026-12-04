@@ -84,7 +84,8 @@ names the Nix release it is compatible with.
   fails with a stack overflow error instead of crashing cranix, and stops
   at the evaluation limit (#166).
 - A `flake.lock` whose locked inputs refer to each other in a cycle is
-  freed with the lock file instead of staying in memory (#167).
+  freed with the lock file instead of staying in memory (#167), also when
+  the lock file fails to parse after such a cycle (#204).
 - The `nix.package` output is named `nix-<version>` as Nix's package is,
   so `nix upgrade-nix` and `nix-env -i` replace an installed Nix in a
   profile instead of failing on conflicting files (#161).

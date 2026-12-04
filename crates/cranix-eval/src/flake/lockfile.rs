@@ -45,19 +45,35 @@ pub struct Node {
     pub locked: Option<Locked>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The nodes of this thread not yet dropped, for leak checks.
+    static LIVE_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Node {
-    pub fn root() -> Rc<Node> {
+    fn new(locked: Option<Locked>) -> Rc<Node> {
+        #[cfg(test)]
+        LIVE_NODES.with(|n| n.set(n.get() + 1));
         Rc::new(Node {
             inputs: RefCell::new(BTreeMap::new()),
-            locked: None,
+            locked,
         })
     }
 
+    pub fn root() -> Rc<Node> {
+        Node::new(None)
+    }
+
     pub fn locked(l: Locked) -> Rc<Node> {
-        Rc::new(Node {
-            inputs: RefCell::new(BTreeMap::new()),
-            locked: Some(l),
-        })
+        Node::new(Some(l))
+    }
+}
+
+#[cfg(test)]
+impl Drop for Node {
+    fn drop(&mut self) {
+        LIVE_NODES.with(|n| n.set(n.get() - 1));
     }
 }
 
@@ -220,10 +236,16 @@ impl LockFile {
         let jroot = nodes
             .get(&root_key)
             .ok_or("lock file references missing root node")?;
-        // On an error the half-built graph is freed by dropping `lock`.
-        let lock = LockFile { root };
-        get_inputs(&lock.root, jroot, nodes, &mut map)?;
-        Ok(lock)
+        if let Err(e) = get_inputs(&root, jroot, nodes, &mut map) {
+            // A node is linked to its parent only after its own inputs
+            // parsed, so a failed parse may leave cycles the root does not
+            // reach; clearing the inputs of every node frees them.
+            for n in map.values() {
+                n.inputs.borrow_mut().clear();
+            }
+            return Err(e);
+        }
+        Ok(LockFile { root })
     }
 
     /// The JSON form and the key each node got.
@@ -533,5 +555,21 @@ mod tests {
             r#"{{"nodes":{{"root":{{"inputs":{{"a":"a","z":"missing"}}}},"a":{node}"self":"a"}}}}}},"root":"root","version":7}}"#
         );
         assert!(LockFile::parse(&bad, "x").is_err());
+    }
+
+    /// A parse error after a node got an edge to itself, before the node
+    /// was linked to the root, frees that node (#204).
+    #[test]
+    fn unlinked_cyclic_node_is_freed_on_error() {
+        let node = r#"{"locked":{"type":"github","owner":"o","repo":"r","rev":"0000000000000000000000000000000000000000","narHash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},"original":{"type":"github","owner":"o","repo":"r"},"inputs":{"#;
+        // The inputs are read in key order, so `@self` links `a` to itself
+        // before `bad` fails.
+        let text = format!(
+            r#"{{"nodes":{{"root":{{"inputs":{{"a":"a"}}}},"a":{node}"@self":"a","bad":{{}}}}}}}},"root":"root","version":7}}"#
+        );
+        let live = || LIVE_NODES.with(|n| n.get());
+        let before = live();
+        assert!(LockFile::parse(&text, "x").is_err());
+        assert_eq!(live(), before);
     }
 }
