@@ -296,6 +296,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     }
                     "--gzip" | "--bzip2" | "--xz" | "--zstd" | "-s" | "--use-substitutes"
                     | "-v" | "--verbose" => {}
+                    "--include-outputs" => v.push(a),
                     _ if a.starts_with('-') => {
                         return Err(unsupported(&format!("nix-copy-closure {a}"), ""));
                     }
@@ -1323,6 +1324,13 @@ mod tests {
         assert_eq!(
             plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
             cranix(&["copy", "--to", "ssh://root@h", "/p"])
+        );
+        assert_eq!(
+            plan_of(
+                "nix-copy-closure",
+                &["--to", "h", "--include-outputs", "/p.drv"]
+            ),
+            cranix(&["copy", "--to", "ssh://h", "--include-outputs", "/p.drv"])
         );
         assert_eq!(
             plan_of("nix-store", &["--check-validity", "/p"]),

@@ -20,7 +20,7 @@ use cranix_store::substitute::{Substituters, open_cache, trusted_keys};
 use crate::{Cli, open_local_store, parse_store_path};
 
 const USAGE: &str = "usage: cranix copy (--to URL | --to-nars DIR) [--dry-run] [--type TYPES] [--exclude-host GLOB]...
-                   [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] PATH...
+                   [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] [--include-outputs] PATH...
        cranix copy --from URL [--no-check-sigs] PATH...";
 
 pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -28,6 +28,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut to_nars = None;
     let mut from = None;
     let mut dry_run = false;
+    let mut include_outputs = false;
     let mut filter = Filter::default();
     let mut check_sigs = cli.settings.require_sigs;
     let mut paths = Vec::new();
@@ -44,6 +45,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--from" => from = Some(value("--from")?),
             "--no-check-sigs" => check_sigs = false,
             "--dry-run" => dry_run = true,
+            "--include-outputs" => include_outputs = true,
             "--type" => filter.add_types(&value("--type")?)?,
             "--exclude-host" => filter.hosts.push(value("--exclude-host")?),
             "--exclude-name" => filter.names.push(value("--exclude-name")?),
@@ -54,10 +56,16 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
     }
     let mut store = open_local_store(cli)?;
-    let roots: Vec<StorePath> = paths
+    let mut roots: Vec<StorePath> = paths
         .iter()
         .map(|p| parse_store_path(&store.dir, p))
         .collect::<Result<_, _>>()?;
+    if include_outputs {
+        if from.is_some() {
+            return Err("copy: --include-outputs applies to --to".into());
+        }
+        roots = with_outputs(&store, roots)?;
+    }
     // A store reached over ssh:// or ssh-ng://, as nix-copy-closure uses.
     let ssh = |u: &Option<String>| {
         u.as_deref()
@@ -110,6 +118,23 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         )),
         _ => Err(USAGE.into()),
     }
+}
+
+/// `roots` with the valid outputs of every derivation in their closure,
+/// as Nix's `--include-outputs`.
+fn with_outputs(store: &Store, roots: Vec<StorePath>) -> Result<Vec<StorePath>, String> {
+    let closure = store.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
+    let mut out = roots;
+    for p in closure.iter().filter(|p| p.name().ends_with(".drv")) {
+        let drv = store.read_derivation(p)?;
+        out.extend(
+            drv.outputs
+                .values()
+                .filter_map(|o| o.path.clone())
+                .filter(|o| store.is_valid(o)),
+        );
+    }
+    Ok(out)
 }
 
 /// Copies the closure of `roots` to the store at `uri`, references
