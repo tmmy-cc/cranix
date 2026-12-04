@@ -68,6 +68,9 @@ pub enum Native {
         instantiate: Vec<String>,
         run: Option<String>,
     },
+    /// `nix-daemon --stdio` of a user who cannot open the store: the
+    /// connection is passed through to the daemon listening on `socket`.
+    ProxyStdio { socket: PathBuf },
 }
 
 #[derive(Debug, PartialEq)]
@@ -202,13 +205,23 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             .unwrap_or_else(|_| "/nix/var/nix/daemon-socket/socket".into());
         // `NIX_REMOTE` may name the local store with its settings, as the
         // nixpkgs module does for a daemon running as an unprivileged user.
-        let store = std::env::var("NIX_REMOTE")
+        let local = std::env::var("NIX_REMOTE")
             .ok()
-            .filter(|v| v == "local" || v.starts_with("local?"))
-            .unwrap_or_else(|| "/nix".into());
+            .filter(|v| v == "local" || v.starts_with("local?"));
+        // Like Nix, a user other than root (`nix.sshServe`'s nix-ssh) talks
+        // to the running daemon instead of opening the store itself.
+        if local.is_none()
+            && args.iter().any(|a| a == "--stdio")
+            && !env.is_root
+            && env.daemon_socket
+        {
+            return Ok(Plan::Native(Native::ProxyStdio {
+                socket: PathBuf::from(socket),
+            }));
+        }
         let mut v = vec![
             "--store".to_string(),
-            store,
+            local.unwrap_or_else(|| "/nix".into()),
             "daemon".into(),
             "--socket".into(),
         ];
@@ -761,6 +774,39 @@ fn switch_profile(profile: &Path, link: &Path) -> Result<(), String> {
     std::fs::rename(&tmp, profile).map_err(|e| format!("switching '{}': {e}", profile.display()))
 }
 
+/// Copies stdin to the daemon socket and the daemon's replies to stdout
+/// until either side closes.
+fn proxy_stdio(socket: &Path) -> Result<(), String> {
+    use std::io::{Read, Write, copy};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    let conn = UnixStream::connect(socket)
+        .map_err(|e| format!("connecting to '{}': {e}", socket.display()))?;
+    let mut to_daemon = conn
+        .try_clone()
+        .map_err(|e| format!("connecting to '{}': {e}", socket.display()))?;
+    std::thread::spawn(move || {
+        let _ = copy(&mut std::io::stdin().lock(), &mut to_daemon);
+        let _ = to_daemon.shutdown(Shutdown::Write);
+    });
+    // Each reply is flushed as it comes: stdout is line buffered, and the
+    // protocol's binary messages would wait in the buffer for a newline
+    // while the client waits for them.
+    let err = |e: std::io::Error| format!("forwarding the daemon connection: {e}");
+    let mut out = std::io::stdout().lock();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = match (&conn).read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(err(e)),
+        };
+        out.write_all(&buf[..n]).map_err(err)?;
+        out.flush().map_err(err)?;
+    }
+}
+
 /// Carries out a [`Native`] plan.
 pub fn run_native(n: Native) -> Result<(), String> {
     match n {
@@ -818,6 +864,7 @@ pub fn run_native(n: Native) -> Result<(), String> {
             )
         }
         Native::Channel { store, op } => channel(store, op),
+        Native::ProxyStdio { socket } => proxy_stdio(&socket),
         Native::ShellFile {
             store,
             instantiate,
@@ -1002,6 +1049,27 @@ mod tests {
             is_root: false,
             daemon_socket: false,
         }
+    }
+
+    #[test]
+    fn nix_daemon_stdio_of_a_user_goes_through_the_daemon() {
+        let user = Env {
+            daemon_socket: true,
+            ..env()
+        };
+        let p = plan("nix-daemon", &s(&["--stdio"]), &user).unwrap();
+        assert!(matches!(p, Plan::Native(Native::ProxyStdio { .. })));
+        let root = Env {
+            is_root: true,
+            daemon_socket: true,
+            ..env()
+        };
+        let p = plan("nix-daemon", &s(&["--stdio"]), &root).unwrap();
+        assert!(matches!(p, Plan::Cranix(_)));
+        assert!(matches!(
+            plan("nix-daemon", &s(&["--stdio"]), &env()).unwrap(),
+            Plan::Cranix(_)
+        ));
     }
 
     fn plan_of(name: &str, args: &[&str]) -> Result<Plan, String> {

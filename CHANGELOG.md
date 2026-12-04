@@ -87,6 +87,9 @@ names the Nix release it is compatible with.
 - A build on a remote builder whose outputs refer to each other (`foo`
   to `out`) is copied back in dependency order; it failed with "its
   reference ... is not valid" (#164).
+- `nix-daemon --stdio` run by a user other than root, as `nix.sshServe`
+  does, passes the connection to the running daemon instead of opening
+  the store, which failed on `/nix/var/gc.lock` (#160).
 - `cranix-installer upgrade` on macOS waits for launchd to remove the
   stopped daemon before starting the new one, instead of failing with
   `Bootstrap failed: 5: Input/output error`.
