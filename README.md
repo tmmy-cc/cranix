@@ -88,11 +88,10 @@ are taken over only when cranix moves to a newer Nix release, which is a
 minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
 
 - **Target version:** cranix has a single target, Nix 2.35.6. It follows
-  that release alone, reads every format real Nix 2.35.6 still reads, and
-  writes only the formats of Nix 2.35.6. Stores, databases and binary
-  caches written by Nix 2.24 are used in place; there is no mode that
-  writes the formats of an earlier Nix.
-  [docs/comparison.md](docs/comparison.md) has the details.
+  that release alone, writes only the formats of Nix 2.35.6, and reads
+  older data where it supports it. There is no mode that writes the
+  formats of an earlier Nix. [docs/comparison.md](docs/comparison.md) has
+  the details.
 - **Releases:** only the newest release is supported; before 1.0 there
   are no maintenance branches, so fixes, security fixes included, come in
   the next release.

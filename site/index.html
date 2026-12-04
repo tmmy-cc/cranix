@@ -393,7 +393,7 @@
                         <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix or Lix in place.</li>
                     </ul>
                     <h3>Target version</h3>
-                    <p>cranix has a single target, Nix 2.35.6. It reads every format real Nix 2.35.6 still reads, so a store, database or binary cache written by Nix 2.24 is used in place, and it writes only the formats of Nix 2.35.6. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
+                    <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
                     <h3>What doesn’t, yet</h3>
                     <ul>
                         <li><code>nix repl</code> has no tab completion, history or debugger.</li>
