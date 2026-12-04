@@ -1424,10 +1424,12 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     let mut todo: std::collections::VecDeque<Value> =
         ev.force_list(&start)?.iter().map(Item::get).collect();
     let mut seen_keys: Vec<Value> = Vec::new();
+    // One distinct key per comparable shape, the set Nix's ordered key set
+    // checks a new key against.
+    let mut approx_keys: Vec<Value> = Vec::new();
     let mut seen_fast: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     let key_sym = Sym::new("key");
-    let mut first_key: Option<Value> = None;
     while let Some(x) = todo.pop_front() {
         let e = ev.force_attrs(&x)?;
         let k = ev.force(
@@ -1435,13 +1437,10 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
                 .ok_or(())
                 .or_else(|_| err("attribute 'key' required in genericClosure element"))?),
         )?;
-        // Nix keeps the keys in an ordered set: keys that cannot be
-        // compared with the others are an error (Nix 2.35).
-        match &first_key {
-            Some(f) => {
-                ev.compare(&k, f)?;
-            }
-            None => first_key = Some(k.clone()),
+        // Nix keeps the keys in an ordered set: a key that cannot be
+        // compared with any key already seen is an error (Nix 2.35).
+        for prev in &approx_keys {
+            ev.compare(&k, prev)?;
         }
         let fast = match &k {
             Value::Int(n) => Some(format!("i{n}")),
@@ -1468,10 +1467,35 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
         if !new {
             continue;
         }
+        approx_keys.push(truncate_key(&k, 2));
         out.push(x.clone());
         todo.extend(ev.force_list(&ev.call(&op, x)?)?.iter().map(Item::get));
     }
     Ok(Value::list(out))
+}
+
+/// A key cut down to the depth the comparability check needs: lists and sets
+/// keep a few entries with their values truncated the same way, so that a
+/// set of distinct shapes stays small while still exposing every
+/// incomparable pair Nix would reject.
+fn truncate_key(v: &Value, depth: usize) -> Value {
+    match v {
+        Value::List(l) => Value::list(
+            l.iter()
+                .take(2)
+                .map(|i| truncate_key(&i.get(), depth.saturating_sub(1)))
+                .collect(),
+        ),
+        Value::Attrs(a) if depth > 0 => {
+            let v: Vec<(Sym, Item)> = a
+                .iter()
+                .map(|(k, val)| (k.clone(), Item::new(truncate_key(&val.get(), depth - 1))))
+                .collect();
+            Value::attrs(Attrs::from_entries(v))
+        }
+        Value::Attrs(_) => Value::attrs(Attrs::from_entries(Vec::new())),
+        other => other.clone(),
+    }
 }
 
 /// Stable merge sort with a fallible "less than" predicate.

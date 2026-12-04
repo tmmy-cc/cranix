@@ -373,7 +373,7 @@ fn literal_lints_of_nix_2_35() {
         (
             L::Url,
             "http://example.com",
-            "URL literals are discouraged. Consider using a string literal \"http://example.com\" instead (lint-url-literals)",
+            "URL literals are disallowed. Consider using a string literal \"http://example.com\" instead (lint-url-literals)",
         ),
         (
             L::ShortPath,
@@ -390,13 +390,19 @@ fn literal_lints_of_nix_2_35() {
         assert!(eval().eval_string(src, "/").is_ok());
         assert_eq!(fatal(l).eval_string(src, "/").err().expect(src).msg, msg);
     }
-    // Quoted URLs and ./ paths are never linted.
+    // Quoted URLs and paths starting with `.` are never linted.
     assert!(
         fatal(L::Url)
             .eval_string("\"http://example.com\"", "/")
             .is_ok()
     );
     assert!(fatal(L::ShortPath).eval_string("./foo/bar", "/").is_ok());
+    assert!(fatal(L::ShortPath).eval_string(".hidden/bar", "/").is_ok());
+    // A warning says "discouraged", as Nix does.
+    assert_eq!(
+        L::Url.message("http://example.com", false),
+        "URL literals are discouraged. Consider using a string literal \"http://example.com\" instead"
+    );
 }
 
 #[test]
@@ -480,4 +486,32 @@ fn rec_shadowing_is_reported_for_each_kind_of_inner_binding() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn generic_closure_rejects_keys_incomparable_with_any_earlier_key() {
+    // Nix compares a key with every key it has already kept, so a conflict
+    // between two later keys is an error even when the first key compares
+    // with all of them.
+    let ev = eval();
+    let src = r#"
+        builtins.genericClosure {
+          startSet = [ { key = [1]; } { key = [1 "a"]; } { key = [1 2]; } ];
+          operator = x: [ ];
+        }
+    "#;
+    let e = ev
+        .eval_string(src, "/")
+        .and_then(|v| ev.deep_force(&v))
+        .err()
+        .expect("incomparable keys should fail");
+    assert!(e.msg.contains("cannot compare"), "{}", e.msg);
+    // Keys that compare with one another stay accepted.
+    let ok = r#"
+        builtins.genericClosure {
+          startSet = [ { key = [1]; } { key = [1 2]; } ];
+          operator = x: [ ];
+        }
+    "#;
+    assert!(ev.eval_string(ok, "/").is_ok());
 }
