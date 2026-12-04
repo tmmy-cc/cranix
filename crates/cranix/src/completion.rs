@@ -678,6 +678,11 @@ pub const COMMANDS: &[Cmd] = &[
                 &[],
                 "copy paths without valid signatures from trusted keys"
             ),
+            o!(
+                &["--include-outputs"],
+                &[],
+                "also copy the valid outputs of the derivations in the closures"
+            ),
             EX_HOST,
             EX_NAME,
             EX_CLASS,

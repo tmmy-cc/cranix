@@ -7,6 +7,11 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Added
+
+- `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
+  also copy the valid outputs of the derivations in the closure, as in Nix.
+
 ## [0.2.0] - 2026-12-04
 
 cranix 0.2.0 stays compatible with Nix 2.24.10.
