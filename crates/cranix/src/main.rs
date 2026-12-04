@@ -2078,7 +2078,7 @@ fn cmd_load_db(store: &Store) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    store.give_var_to_its_owner()
 }
 
 /// `store dump-db [PATH...]`: writes the registration of the valid paths

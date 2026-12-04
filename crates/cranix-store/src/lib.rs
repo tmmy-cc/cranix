@@ -223,6 +223,49 @@ impl Store {
         &self.state
     }
 
+    /// Gives what root created below the store's `var` directory to that
+    /// directory's owner, when that is not root. The nixpkgs module hands
+    /// `/nix/var` to an unprivileged daemon user with systemd-tmpfiles,
+    /// which may run before `nix-store --load-db` registers the system as
+    /// root at boot; the daemon could not open the lock and the database
+    /// root created after it.
+    pub fn give_var_to_its_owner(&self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            return Ok(());
+        }
+        let Some(var) = self.real.parent().map(|t| t.join("var")) else {
+            return Ok(());
+        };
+        let Ok(top) = fs::symlink_metadata(&var) else {
+            return Ok(());
+        };
+        if top.uid() == 0 {
+            return Ok(());
+        }
+        let (uid, gid) = (top.uid(), top.gid());
+        let mut todo = vec![var];
+        while let Some(dir) = todo.pop() {
+            let entries =
+                fs::read_dir(&dir).map_err(io_err(format!("reading '{}'", dir.display())))?;
+            for e in entries {
+                let e = e.map_err(io_err(format!("reading '{}'", dir.display())))?;
+                let p = e.path();
+                let m = fs::symlink_metadata(&p)
+                    .map_err(io_err(format!("reading '{}'", p.display())))?;
+                if m.uid() == 0 {
+                    std::os::unix::fs::lchown(&p, Some(uid), Some(gid))
+                        .map_err(io_err(format!("changing the owner of '{}'", p.display())))?;
+                }
+                if m.is_dir() {
+                    todo.push(p);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The directory the store's objects are in on this machine.
     pub fn real_dir(&self) -> &Path {
         &self.real

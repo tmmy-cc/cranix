@@ -63,6 +63,10 @@ names the Nix release it is compatible with.
 - A build registers its outputs in dependency order, so an output that
   refers to another (`foo` to `out`) no longer fails with "its reference
   is not valid", on remote builders as well (#164).
+- `nix-store --load-db` run as root gives what it creates below
+  `/nix/var` to the owner of `/nix/var`, so a daemon running as
+  `nix.daemonUser` can open the store when the NixOS VM registers its
+  paths after systemd-tmpfiles handed `/nix/var` to that user (#172).
 - `builtins.toXML` on a set that contains itself, such as `builtins`,
   fails with a stack overflow error instead of crashing cranix, and stops
   at the evaluation limit (#166).
