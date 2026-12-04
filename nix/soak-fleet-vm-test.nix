@@ -4,10 +4,11 @@
 # another client published the round before, switches its system the way
 # `nixos-rebuild switch` does and collects garbage, all clients at once.
 # After every round each machine's daemon is sampled (RSS, open fds, the
-# wait for the GC lock and the database lock); after every `period` each
-# machine runs `store verify --check-contents` and a report of the period
-# is written. It fails on a failed or hung operation, a failed verify, or
-# RSS or fd growth from the first period to the last.
+# wait for the GC lock and the database lock, the KiB and inodes used on /
+# and in /nix/var); after every `period` each machine runs `store verify
+# --check-contents` and a report of the period is written, with where
+# /nix/var's space went. It fails on a failed or hung operation, a failed
+# verify, or RSS or fd growth from the first period to the last.
 #
 # The check runs it for a few minutes; .github/workflows/soak-fleet.yml for
 # days on a self-hosted KVM runner, with one report per day.
@@ -153,9 +154,9 @@ pkgs.testers.runNixOSTest {
       def sample(elapsed):
           with (report / "samples.csv").open("a") as f:
               for m in fleet:
-                  rss, fds, gc_ms, db_ms = map(int, m.succeed("${script} sample").split())
-                  samples[m.name].append((elapsed, rss, fds, gc_ms, db_ms))
-                  f.write(f"{elapsed},{m.name},{rss},{fds},{gc_ms},{db_ms}\n")
+                  x = tuple(map(int, m.succeed("${script} sample").split()))
+                  samples[m.name].append((elapsed,) + x)
+                  f.write(",".join(map(str, (elapsed, m.name) + x)) + "\n")
 
       periods = []
 
@@ -171,6 +172,14 @@ pkgs.testers.runNixOSTest {
                   "fds_max": max(x[2] for x in s),
                   "gc_lock_wait_ms_max": max(x[3] for x in s),
                   "db_lock_wait_ms_max": max(x[4] for x in s),
+                  "root_kib_end": s[-1][5],
+                  "root_inodes_end": s[-1][6],
+                  "nix_var_kib_end": s[-1][7],
+                  "nix_var_inodes_end": s[-1][8],
+                  "nix_var_kib_inodes": {
+                      d: [int(kib), int(inodes)]
+                      for d, kib, inodes in map(str.split, m.succeed("${script} disk").splitlines())
+                  },
                   "verify": "ok" if verify_ok == 0 else verify_out[-2000:],
                   "ops": {
                       name: {"count": len(d), "max_s": max(d), "mean_s": round(sum(d) / len(d), 3)}
@@ -186,7 +195,7 @@ pkgs.testers.runNixOSTest {
           bad = [h for h, s in summary["machines"].items() if s["verify"] != "ok"]
           assert not bad, f"store verify --check-contents failed on {bad} in period {n}"
 
-      (report / "samples.csv").write_text("elapsed,machine,rss_kib,fds,gc_lock_wait_ms,db_lock_wait_ms\n")
+      (report / "samples.csv").write_text("elapsed,machine,rss_kib,fds,gc_lock_wait_ms,db_lock_wait_ms,root_kib,root_inodes,nix_var_kib,nix_var_inodes\n")
       t0 = time.monotonic()
       period_start = 0
       rnd = 0
