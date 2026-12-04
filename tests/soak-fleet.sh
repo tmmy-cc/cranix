@@ -12,6 +12,10 @@
 #                                          toplevels, as nixos-rebuild does
 #   tests/soak-fleet.sh gc                 drop old generations, collect
 #   tests/soak-fleet.sh sample             rss_kib fds gc_lock_ms db_lock_ms
+#                                          root_kib root_inodes var_kib
+#                                          var_inodes
+#   tests/soak-fleet.sh disk               KiB and inodes per directory
+#                                          of /nix/var, one per line
 #   tests/soak-fleet.sh verify             store verify --check-contents
 #
 # Settings (environment):
@@ -110,7 +114,23 @@ sample() {
     fi
     gc_ms=$(lock_wait_ms flock -s -w 600 /nix/var/nix/gc.lock true)
     db_ms=$(lock_wait_ms sqlite3 -cmd '.timeout 600000' /nix/var/nix/db/db.sqlite 'BEGIN IMMEDIATE; ROLLBACK;')
-    printf '%s %s %s %s\n' "$rss" "$fds" "$gc_ms" "$db_ms"
+    # The disk the store's state, the logs and /tmp share: used KiB and
+    # inodes of /, then of /nix/var.
+    root=$(df -k --output=used / | tail -n 1 | tr -d ' ')
+    root_inodes=$(df --output=iused / | tail -n 1 | tr -d ' ')
+    var=$(du -sxk /nix/var | cut -f 1)
+    var_inodes=$(du -sx --inodes /nix/var | cut -f 1)
+    printf '%s %s %s %s %s %s %s %s\n' "$rss" "$fds" "$gc_ms" "$db_ms" \
+        "$root" "$root_inodes" "$var" "$var_inodes"
+}
+
+# Where /nix/var's space goes: `PATH KIB INODES` for each directory two
+# levels down.
+disk() {
+    export LC_ALL=C
+    du -xk -d 2 /nix/var | sort -k 2 > "$state/du-kib"
+    du -x --inodes -d 2 /nix/var | sort -k 2 > "$state/du-inodes"
+    join -1 2 -2 2 "$state/du-kib" "$state/du-inodes"
 }
 
 case ${1:-} in
@@ -137,12 +157,15 @@ case ${1:-} in
     sample)
         sample
         ;;
+    disk)
+        disk
+        ;;
     verify)
         # Root opens /nix directly.
         NIX_REMOTE='' CRANIX_STORE='' cranix store verify --check-contents
         ;;
     *)
-        echo "usage: $0 build|remote|publish|substitute TAG | switch BASE ALT | gc | sample | verify" >&2
+        echo "usage: $0 build|remote|publish|substitute TAG | switch BASE ALT | gc | sample | disk | verify" >&2
         exit 2
         ;;
 esac
