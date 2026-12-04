@@ -414,6 +414,31 @@ fn run_with_large_stack() -> std::thread::Result<Result<(), String>> {
     Ok(run())
 }
 
+/// The CA bundle curl verifies HTTPS with when `NIX_SSL_CERT_FILE` is not
+/// set, as Nix's `ssl-cert-file` default: `SSL_CERT_FILE`, else the
+/// system's bundle, else the default profile's. Without it the curl that
+/// cranix runs fails with exit status 60 where no shell hook set the
+/// variable, as under `sudo` or launchd.
+fn default_ssl_cert_file() {
+    if std::env::var_os("NIX_SSL_CERT_FILE").is_some() {
+        return;
+    }
+    let from_env = std::env::var("SSL_CERT_FILE").ok();
+    let found = from_env.into_iter().chain(
+        [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/cert.pem",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/nix/var/nix/profiles/default/etc/ssl/certs/ca-bundle.crt",
+        ]
+        .map(String::from),
+    );
+    if let Some(f) = found.into_iter().find(|f| Path::new(f).exists()) {
+        // SAFETY: main calls this before any thread starts.
+        unsafe { std::env::set_var("NIX_SSL_CERT_FILE", f) };
+    }
+}
+
 fn main() -> ExitCode {
     // Before any thread starts, which would keep it from entering a user
     // namespace.
@@ -424,6 +449,7 @@ fn main() -> ExitCode {
         eprintln!("error: {}", nswrapper::run(argv0, &argv[1..]));
         return ExitCode::FAILURE;
     }
+    default_ssl_cert_file();
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
     let result = run_with_large_stack();
