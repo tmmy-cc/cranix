@@ -7,6 +7,10 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+cranix 0.2.0 stays compatible with Nix 2.24.10.
+
 ### Added
 
 - `nix build --json` prints the derivations and their outputs as JSON,
@@ -196,5 +200,6 @@ to 1.37, and it reads and writes Nix's store database.
 - Profile environments built by a Nix daemon now get a `manifest.json`
   (#25).
 
-[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tmmy-cc/cranix/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tmmy-cc/cranix/releases/tag/v0.1.0

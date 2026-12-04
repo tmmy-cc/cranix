@@ -644,6 +644,55 @@
                 </div>
                 <div class="prose release-notes reveal">
                     <!-- begin releases -->
+                    <h3 id="release-0.2.0">cranix 0.2.0 <span class="release-date"><time datetime="2026-12-04">2026-12-04</time></span></h3>
+                    <p>cranix 0.2.0 stays compatible with Nix 2.24.10.</p>
+                    <h4>Added</h4>
+                    <ul>
+                        <li><code>nix build --json</code> prints the derivations and their outputs as JSON, as Nix does; <code>darwin-rebuild switch --flake</code> reads the system from it.</li>
+                        <li><code>nix-store</code> takes settings anywhere on its command line, as <code>--option NAME VALUE</code> or as the setting's own flag, and <code>nix-store -r</code> copies the paths no binary cache has from the <code>ssh://</code> and <code>ssh-ng://</code> stores among the <code>--substituters</code>, as Nix's ssh substituter does.</li>
+                        <li><code>libexec/nix-nswrapper FIRST_ID ID_COUNT COMMAND...</code> (Linux) runs <code>nix-daemon</code> as root of a user namespace with the daemon user's subordinate ids mapped through <code>newuidmap</code>/<code>newgidmap</code>, as Nix's does, for the nixpkgs module's <code>nix.daemonUser</code> other than root (<a href="https://github.com/tmmy-cc/cranix/issues/172">#172</a>).</li>
+                        <li>The garbage collector keeps runtime roots, as in Nix: store paths that running processes use as executable, working directory, open or mapped file or in their environment (from <code>/proc</code> on Linux, <code>lsof</code> elsewhere). <code>nix-store --gc --print-roots</code> lists them, censored for untrusted daemon clients.</li>
+                        <li>The local store URL <code>local?PARAMS</code> with Nix's <code>use-roots-daemon</code> setting: the collector gets runtime roots from <code>nix store roots-daemon</code> (experimental feature <code>local-overlay-store</code>). <code>nix-daemon</code> serves the local store that <code>NIX_REMOTE</code> names.</li>
+                        <li><code>nix store roots-daemon</code> serves the runtime roots on <code>gc-roots-socket/socket</code>, or the socket systemd passes, for a collector with <code>use-roots-daemon</code>, with Nix's protocol.</li>
+                        <li><code>allow-new-privileges</code> lets Linux builders under the seccomp filter gain privileges through setuid binaries, as in Nix.</li>
+                        <li><code>nix repl</code> prints nested sets and lists over several indented lines and elides deep or long values; <code>:p</code> prints everything.</li>
+                        <li>The <code>rec-shadowing</code> deprecation warns about or rejects a binding of a <code>rec { }</code> set that an inner <code>let</code>, function argument or <code>rec</code> set hides, or that a name inside a <code>with</code> within the set resolves to (<a href="https://github.com/tmmy-cc/cranix/issues/96">#96</a>).</li>
+                        <li><code>trusted-substituters</code> (alias <code>trusted-binary-caches</code>): untrusted daemon clients may choose <code>substituters</code> from it and from the daemon's <code>substituters</code>, as in Nix. Other entries are ignored with Nix's warning, and <code>extra-substituters</code> is refused as a restricted setting.</li>
+                        <li>The seccomp filter (<code>filter-syscalls</code>) covers riscv64 and powerpc64le builds, with their 32-bit ABIs.</li>
+                        <li>The seccomp filter covers big-endian powerpc64, s390x, mips64 (n64, n32 and o32, in both byte orders) and loongarch64 builds, and 32-bit PowerPC and MIPS hosts.</li>
+                        <li>Trusted daemon clients set <code>substituters</code> and <code>extra-substituters</code> to any caches, as in Nix.</li>
+                        <li><code>auto-allocate-uids</code> (with the experimental feature of that name), <code>start-id</code> and <code>id-count</code>: builds run with uids allocated per build, as in Nix.</li>
+                        <li>Derivations requiring the <code>uid-range</code> system feature build with 65536 auto-allocated uids and a cgroup they manage, as in Nix. <code>uid-range</code> is in the default <code>system-features</code> on Linux.</li>
+                    </ul>
+                    <h4>Changed</h4>
+                    <ul>
+                        <li>Evaluating every <code>haskellPackages</code> attribute's <code>drvPath</code> needs 4.00 GB instead of 5.84 GB at peak (Nix 2.24: 3.49 GB): string contexts are shared, thunks, environments and attribute sets are smaller, forced variables, set entries and list items drop their thunks, and <code>//</code> shares the left set more often (<a href="https://github.com/tmmy-cc/cranix/issues/66">#66</a>, <a href="https://github.com/tmmy-cc/cranix/issues/104">#104</a>, <a href="https://github.com/tmmy-cc/cranix/issues/128">#128</a>).</li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li>The macOS daemon's launchd job sets <code>NIX_SSL_CERT_FILE</code> to <code>/etc/ssl/cert.pem</code>, as Nix's does: without it the daemon's curl failed on every HTTPS substituter and <code>builtin:fetchurl</code> download with exit status 60.</li>
+                        <li>Without <code>NIX_SSL_CERT_FILE</code> cranix verifies HTTPS with <code>SSL_CERT_FILE</code> or the first CA bundle found, as Nix's <code>ssl-cert-file</code> default, so <code>sudo darwin-rebuild switch</code> fetches its flake inputs.</li>
+                        <li>A build registers its outputs in dependency order, so an output that refers to another (<code>foo</code> to <code>out</code>) no longer fails with "its reference is not valid", on remote builders as well (<a href="https://github.com/tmmy-cc/cranix/issues/164">#164</a>).</li>
+                        <li><code>nix-store --load-db</code> run as root gives what it creates below <code>/nix/var</code> to the owner of <code>/nix/var</code>, so a daemon running as <code>nix.daemonUser</code> can open the store when the NixOS VM registers its paths after systemd-tmpfiles handed <code>/nix/var</code> to that user (<a href="https://github.com/tmmy-cc/cranix/issues/172">#172</a>).</li>
+                        <li><code>builtins.toXML</code> on a set that contains itself, such as <code>builtins</code>, fails with a stack overflow error instead of crashing cranix, and stops at the evaluation limit (<a href="https://github.com/tmmy-cc/cranix/issues/166">#166</a>).</li>
+                        <li>A <code>flake.lock</code> whose locked inputs refer to each other in a cycle is freed with the lock file instead of staying in memory (<a href="https://github.com/tmmy-cc/cranix/issues/167">#167</a>), also when the lock file fails to parse after such a cycle (<a href="https://github.com/tmmy-cc/cranix/issues/204">#204</a>).</li>
+                        <li>The <code>nix.package</code> output is named <code>nix-&lt;version&gt;</code> as Nix's package is, so <code>nix upgrade-nix</code> and <code>nix-env -i</code> replace an installed Nix in a profile instead of failing on conflicting files (<a href="https://github.com/tmmy-cc/cranix/issues/161">#161</a>).</li>
+                        <li>A build on a remote builder whose outputs refer to each other (<code>foo</code> to <code>out</code>) is copied back in dependency order; it failed with "its reference ... is not valid" (<a href="https://github.com/tmmy-cc/cranix/issues/164">#164</a>).</li>
+                        <li><code>nix-daemon --stdio</code> run by a user other than root, as <code>nix.sshServe</code> does, passes the connection to the running daemon instead of opening the store, which failed on <code>/nix/var/gc.lock</code> (<a href="https://github.com/tmmy-cc/cranix/issues/160">#160</a>).</li>
+                        <li><code>cranix-installer upgrade</code> on macOS waits for launchd to remove the stopped daemon before starting the new one, instead of failing with <code>Bootstrap failed: 5: Input/output error</code>.</li>
+                        <li><code>exportReferencesGraph</code> hands builds the closure of its paths: as path infos in <code>.attrs.json</code> under <code>__structuredAttrs</code>, which <code>closureInfo</code> and NixOS VM tests need, and as registration files otherwise (<a href="https://github.com/tmmy-cc/cranix/issues/155">#155</a>).</li>
+                        <li>The generations of <code>nix-env --set</code> and the links of <code>nix-store --realise --add-root</code> are GC roots of the store, so the daemon's collector keeps a profile outside its profiles directory, such as home-manager's.</li>
+                        <li><code>nix-store --realise</code> of a path that is no derivation makes it valid on the daemon instead of the local evaluation store.</li>
+                        <li><code>nix-env --set</code> accepts <code>--verbose</code> and <code>--quiet</code>, which home-manager's activation passes.</li>
+                        <li><code>nix-store --realise --add-root</code> creates the missing directories of the root, as Nix does, so home-manager's activation can root its generation.</li>
+                        <li>An unsandboxed build fails while <code>/homeless-shelter</code> exists, as in Nix.</li>
+                        <li><code>nix-env -p PROFILE --set PATH</code> creates the profile's directory, as in Nix.</li>
+                        <li>Builds of the macOS daemon started by launchd run in <code>/tmp</code> when <code>$TMPDIR</code> is unset, as in Nix, so the build users can enter their build directories.</li>
+                        <li>A failed build's directory kept with <code>keep-failed</code> belongs to the daemon's user instead of the released build user.</li>
+                        <li>Sandboxed builds as a build user work on hosts that restrict unprivileged user namespaces: root creates the namespace and maps it to the build user, as in Nix.</li>
+                        <li><code>--log-format tree</code> keeps running and failed builds on screen when the graph is taller than the terminal, leaves out finished and waiting ones first, no longer floods the scrollback on redraws, and marks running builds with ⏳.</li>
+                        <li>A failed build's directory kept with <code>keep-failed</code> belongs to the daemon's user instead of the released build user.</li>
+                    </ul>
                     <h3 id="release-0.1.0">cranix 0.1.0 <span class="release-date"><time datetime="2026-11-29">2026-11-29</time></span></h3>
                     <p>The first release. cranix 0.1.0 is compatible with Nix 2.24.10: the same expressions give the same <code>.drv</code> paths, it speaks the worker protocol up to 1.37, and it reads and writes Nix's store database.</p>
                     <h4>Added</h4>
