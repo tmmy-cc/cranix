@@ -528,12 +528,17 @@ impl Input {
                 Some(format!("{rev}{s}{e}"))
             }
             "github" | "gitlab" | "sourcehut" => self.get_rev().ok()?,
-            "path" => {
-                let p = get_str(&self.attrs, "path").ok()??;
-                let (sp, rest) = store.dir.to_store_path(&p)?;
-                let h = storeutil::nar_hash(store, &sp).ok()?;
-                Some(format!("path:{}:{rest}", h.to_base16()))
-            }
+            // Nix 2.35: the NAR hash of the copy in the store, which the
+            // locked input records.
+            "path" => match self.get_nar_hash().ok()? {
+                Some(h) => Some(format!("path:{}", h.to_sri())),
+                None => {
+                    let p = get_str(&self.attrs, "path").ok()??;
+                    let (sp, _) = store.dir.to_store_path(&p)?;
+                    let h = storeutil::nar_hash(store, &sp).ok()?;
+                    Some(format!("path:{}", h.to_sri()))
+                }
+            },
             _ => match self.get_nar_hash().ok()? {
                 Some(h) => Some(h.to_sri()),
                 None => self.get_rev().ok()?,

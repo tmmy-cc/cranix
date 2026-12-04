@@ -383,8 +383,14 @@ impl LockedFlake {
         let r = &self.flake.locked_ref;
         let mut f = r.input.fingerprint(store)?;
         f.push_str(&format!(";{};{}", r.subdir, self.lock_file));
+        // Nix 2.35: a revision count the fetcher computed is lazy and only
+        // its presence counts; one given in the reference is part of it.
         if let Ok(Some(n)) = r.input.get_rev_count() {
-            f.push_str(&format!(";revCount={n}"));
+            if matches!(self.flake.original_ref.input.get_rev_count(), Ok(Some(_))) {
+                f.push_str(&format!(";revCount={n}"));
+            } else {
+                f.push_str(";hasRevCount");
+            }
         }
         if let Ok(Some(n)) = r.input.get_last_modified() {
             f.push_str(&format!(";lastModified={n}"));
