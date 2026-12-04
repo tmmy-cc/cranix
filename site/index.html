@@ -396,7 +396,7 @@
                     <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
                     <h3>What doesn’t, yet</h3>
                     <ul>
-                        <li><code>nix repl</code> has no tab completion, history or debugger.</li>
+                        <li><code>nix repl</code> has no debugger, and lacks some commands Nix has (<code>:te</code>, <code>:log</code>, <code>:reload</code>, <code>:sh</code> and their peers).</li>
                         <li><code>auto-allocate-uids</code> and derivations requiring <code>uid-range</code> are refused; use <code>build-users-group</code>.</li>
                         <li><code>trusted-substituters</code> for untrusted daemon clients is not supported.</li>
                         <li>System call filtering covers x86_64 and aarch64 only.</li>
