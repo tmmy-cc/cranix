@@ -60,6 +60,9 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- A build registers its outputs in dependency order, so an output that
+  refers to another (`foo` to `out`) no longer fails with "its reference
+  is not valid", on remote builders as well (#164).
 - `builtins.toXML` on a set that contains itself, such as `builtins`,
   fails with a stack overflow error instead of crashing cranix, and stops
   at the evaluation limit (#166).

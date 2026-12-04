@@ -998,6 +998,7 @@ impl Store {
         outputs: &[(&String, StorePath)],
         candidates: &BTreeSet<StorePath>,
     ) -> Result<BTreeMap<String, StorePath>> {
+        let mut infos = Vec::with_capacity(outputs.len());
         for (name, p) in outputs {
             let real = self.real_path(p);
             if real.symlink_metadata().is_err() {
@@ -1045,14 +1046,28 @@ impl Store {
                 refs::scan_path(&real, candidates)
                     .map_err(|e| format!("scanning references: {e}"))?
             };
-            self.register(&PathInfo {
+            infos.push(PathInfo {
                 path: p.clone(),
                 nar_hash,
                 nar_size,
                 references,
                 deriver: Some(drv_path.clone()),
                 ca,
-            })?;
+            });
+        }
+        // One output can refer to another (`foo` to `out`), and a path is
+        // only registered once its references are valid.
+        while !infos.is_empty() {
+            let ready = infos
+                .iter()
+                .position(|i| {
+                    !infos
+                        .iter()
+                        .any(|o| o.path != i.path && i.references.contains(&o.path))
+                })
+                // Outputs cannot refer to each other in a cycle.
+                .unwrap_or(0);
+            self.register(&infos.remove(ready))?;
         }
         Ok(outputs
             .iter()
