@@ -109,8 +109,14 @@ mod tests {
         std::os::unix::fs::symlink("f", d.join("l")).unwrap();
         // git add -A && git write-tree
         let (m, h) = dump_hash(&d, HashAlgo::Sha1).unwrap();
+        // nix hash path --mode git --algo sha256 --base16
+        let sha256 = dump_hash(&d, HashAlgo::Sha256).unwrap();
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(m, Mode::Directory);
         assert_eq!(h.to_base16(), "e06e81babdb54fc0387a5b584bf94984cf01ea0e");
+        assert_eq!(
+            sha256.1.to_base16(),
+            "1f74715f41850bfe0248226a2e6fd969db66d6ae24d9181ca688cb59c86e1899",
+        );
     }
 }
