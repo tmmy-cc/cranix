@@ -108,6 +108,9 @@ pub fn shell_hook(platform: Platform) -> String {
     )
 }
 
+/// The launchd job of the daemon. launchd starts it without the shell
+/// hook's `NIX_SSL_CERT_FILE`, which the daemon's curl needs for the
+/// substituters and `builtin:fetchurl`, so the job sets it as Nix's does.
 fn plist() -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -122,6 +125,11 @@ fn plist() -> String {
     <string>-c</string>
     <string>/bin/wait4path {DEFAULT_PROFILE}/bin/nix-daemon &amp;&amp; exec {DEFAULT_PROFILE}/bin/nix-daemon</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NIX_SSL_CERT_FILE</key>
+    <string>/etc/ssl/cert.pem</string>
+  </dict>
   <key>KeepAlive</key>
   <true/>
   <key>RunAtLoad</key>
