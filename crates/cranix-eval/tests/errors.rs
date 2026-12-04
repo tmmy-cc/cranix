@@ -430,6 +430,18 @@ fn strings_with_nul_bytes_are_rejected() {
         e.msg,
         "unsigned json number 18446744073709551615 outside of Nix integer range"
     );
+    // toJSON refuses a NUL string rather than write a \u0000 that fromJSON
+    // rejects, so its output always parses back.
+    let e = eval()
+        .eval_string("builtins.toJSON \"a\u{0}b\"", "/")
+        .err()
+        .expect("toJSON of a NUL string should fail");
+    assert!(
+        e.msg
+            .contains("cannot be represented as Nix string because it contains null bytes"),
+        "{}",
+        e.msg
+    );
 }
 
 /// An evaluator that treats the `rec-shadowing` deprecation as `lint`.

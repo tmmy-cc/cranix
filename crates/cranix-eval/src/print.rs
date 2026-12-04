@@ -334,6 +334,10 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
         Value::Int(n) => write!(out, "{n}").unwrap(),
         Value::Float(f) => out.push_str(&json_float(*f)),
         Value::Str(s) => {
+            // A Nix string cannot hold a NUL byte, so refuse rather than write
+            // a \u0000 that fromJSON would reject, keeping toJSON's output
+            // readable.
+            check_no_nul(&s.s)?;
             ctx.union(&s.ctx);
             json_string(&s.s, out);
         }
@@ -379,6 +383,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 if i > 0 {
                     out.push(',');
                 }
+                check_no_nul(k.as_str())?;
                 json_string(k.as_str(), out);
                 out.push(':');
                 to_json(ev, &x.get(), out, ctx).map_err(|mut e| {
