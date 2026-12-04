@@ -1493,11 +1493,21 @@ pub fn dev_env(
 /// `shellHook` and the build directory, in an interactive bash.
 pub fn run_shell(
     ev: &Eval,
+    cli: &Cli,
+    drv: &cranix_core::Derivation,
     rc: &str,
     tmp: &std::path::Path,
     command: Option<Vec<String>>,
 ) -> Result<(), String> {
-    run_shell_impl(ev, rc, tmp, command, None)
+    // As `nix-shell`: the prompt settings, and the `$SHELL` of the
+    // derivation's environment.
+    let rc = shell_rc(cli, None, &mut rc.to_string(), command.as_deref());
+    let bash = drv
+        .env
+        .get("SHELL")
+        .filter(|s| ev.store.resolve(s).exists())
+        .map(|s| ev.store.resolve(s).to_string_lossy().into_owned());
+    run_shell_impl(&rc, tmp, command, bash)
 }
 
 /// `nix develop`: the derivation's environment with its inputs built and
@@ -1524,7 +1534,7 @@ fn develop(
                 .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
                 .unwrap_or_else(|| "bash".into())
         });
-    run_shell_impl(ev, &rc, &tmp, command, Some(bash))
+    run_shell_impl(&rc, &tmp, command, Some(bash))
 }
 
 /// The shell code that starts the environment of `drv`: the variables of
@@ -1576,10 +1586,9 @@ pub fn shell_rc(
     rc.clone()
 }
 
-/// Writes `rc` next to `tmp` and starts bash with it: interactively on a
+/// Writes `rc` next to `tmp` and starts `bash` with it: interactively on a
 /// terminal, through `$BASH_ENV` off one, or running `command`.
 fn run_shell_impl(
-    _ev: &Eval,
     rc: &str,
     tmp: &Path,
     command: Option<Vec<String>>,
