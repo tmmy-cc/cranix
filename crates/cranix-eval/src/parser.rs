@@ -82,11 +82,13 @@ impl LiteralLint {
         }
     }
 
-    /// Nix's message about the literal `lit`.
-    pub fn message(self, lit: &str) -> String {
+    /// Nix's message about the literal `lit`, phrased for the severity it is
+    /// reported at ("disallowed" for fatal, "discouraged" for a warning).
+    pub fn message(self, lit: &str, fatal: bool) -> String {
         match self {
             LiteralLint::Url => format!(
-                "URL literals are discouraged. Consider using a string literal \"{lit}\" instead"
+                "URL literals are {}. Consider using a string literal \"{lit}\" instead",
+                if fatal { "disallowed" } else { "discouraged" }
             ),
             LiteralLint::ShortPath => format!(
                 "relative path literal '{lit}' should be prefixed with '.' for clarity: './{lit}'"
@@ -230,7 +232,7 @@ impl<'a> Parser<'a> {
         if p.starts_with('/') {
             self.lints
                 .push((LiteralLint::AbsolutePath, p.to_string(), at));
-        } else if !p.starts_with("./") && !p.starts_with("../") {
+        } else if !p.starts_with('.') {
             self.lints.push((LiteralLint::ShortPath, p.to_string(), at));
         }
     }

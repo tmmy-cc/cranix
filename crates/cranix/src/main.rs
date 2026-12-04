@@ -630,7 +630,7 @@ fn deprecations(
 }
 
 /// The literal lints of Nix 2.35 that the `lint-*` settings turn on.
-fn literal_lints(
+pub(crate) fn literal_lints(
     s: &cranix_store::settings::Settings,
 ) -> BTreeMap<cranix_eval::parser::LiteralLint, cranix_eval::eval::Lint> {
     use cranix_eval::eval::Lint;

@@ -326,14 +326,14 @@ impl Eval {
                         None => {}
                         Some(Lint::Warn) => eprintln!(
                             "warning: {} ({})\n       at {}",
-                            l.message(lit),
+                            l.message(lit, false),
                             l.setting(),
                             self.fmt_pos(pos)
                         ),
                         Some(Lint::Error) => {
                             let mut e = EvalError::new(
                                 ErrKind::Other,
-                                format!("{} ({})", l.message(lit), l.setting()),
+                                format!("{} ({})", l.message(lit, true), l.setting()),
                             );
                             e.pos = Some(pos);
                             return Err(Box::new(e));

@@ -91,6 +91,7 @@ fn env() -> Env {
         experimental_features: Default::default(),
         resolve_search: None,
         deprecations: Default::default(),
+        literal_lints: Default::default(),
     };
     let ev = Eval::new(store, opts);
     let names = ev.eval_string("builtins.attrNames builtins", "/").unwrap();
