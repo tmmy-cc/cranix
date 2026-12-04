@@ -38,6 +38,35 @@ pub enum Kind {
     Value,
 }
 
+/// Settings cranix parses but has no behaviour for: the value they hold by
+/// default, so `config show` reports them as Nix does. They are kept in
+/// [`BuildOptions::accepted`](crate::build::BuildOptions).
+pub fn accepted_default(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "fsync-store-paths" => "false",
+        "json-log-path" => "",
+        "narinfo-cache-meta-ttl" => "604800",
+        "http3" => "false",
+        "trace-import-from-derivation" => "false",
+        "external-builders" => "[]",
+        "filetransfer-retry-attempts" => "5",
+        "filetransfer-retry-delay" => "100",
+        "filetransfer-retry-delay-rate-limited" => "5000",
+        "filetransfer-retry-jitter" => "true",
+        "filetransfer-retry-max-delay" => "60000",
+        _ => return None,
+    })
+}
+
+/// Checks that `value` is a valid value for the setting `name` as far as its
+/// kind goes, without storing it.
+pub fn validate(name: &str, value: &str) -> Result<()> {
+    if Settings::kind(name) == Some(Kind::Bool) {
+        parse_bool(name, value)?;
+    }
+    Ok(())
+}
+
 /// Every setting of Nix 2.24, with its deprecated aliases. Settings in this
 /// table that cranix does not use are accepted silently, so that the
 /// system's `nix.conf` loads without warnings.
@@ -92,11 +121,10 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("filetransfer-retry-attempts", Value),
         ("filetransfer-retry-delay", Value),
         ("filetransfer-retry-delay-rate-limited", Value),
-        ("filetransfer-retry-jitter", Value),
+        ("filetransfer-retry-jitter", Bool),
         ("filetransfer-retry-max-delay", Value),
         ("fsync-store-paths", Bool),
         ("http3", Bool),
-        ("ignore-gc-delete-failure", Bool),
         ("json-log-path", Value),
         ("narinfo-cache-meta-ttl", Value),
         ("trace-import-from-derivation", Bool),
@@ -620,7 +648,12 @@ impl Settings {
             "use-cgroups" => b.use_cgroups.to_string(),
             "max-jobs" => b.jobs.to_string(),
             "cores" => b.cores.to_string(),
-            _ => return None,
+            _ => {
+                if let Some(v) = b.accepted.get(name) {
+                    return Some(v.clone());
+                }
+                return accepted_default(name).map(String::from);
+            }
         })
     }
 
@@ -924,7 +957,6 @@ mod tests {
             "json-log-path",
             "narinfo-cache-meta-ttl",
             "http3",
-            "ignore-gc-delete-failure",
             "trace-import-from-derivation",
             "filetransfer-retry-delay",
             "filetransfer-retry-delay-rate-limited",
@@ -934,6 +966,21 @@ mod tests {
         ] {
             assert!(Settings::kind(n).is_some(), "{n}");
         }
+    }
+
+    #[test]
+    fn accepted_string_settings_take_the_empty_value() {
+        // `json-log-path =` in an nix.conf is valid and means no log file.
+        let mut s = Settings::default();
+        s.set("json-log-path", "").expect("an empty value is valid");
+        assert_eq!(s.get("json-log-path").as_deref(), Some(""));
+        let mut s = Settings::default();
+        assert!(
+            s.set("http3", "maybe").is_err(),
+            "a bool rejects a non-bool"
+        );
+        assert!(s.set("http3", "true").is_ok());
+        assert_eq!(s.get("http3").as_deref(), Some("true"));
     }
 
     #[test]

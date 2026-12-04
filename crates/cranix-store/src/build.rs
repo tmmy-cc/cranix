@@ -94,6 +94,9 @@ pub struct BuildOptions {
     pub substitute: bool,
     /// The cache each output is uploaded to as soon as it is built.
     pub upload: Option<Arc<crate::upload::UploadTarget>>,
+    /// Settings Nix has but cranix only parses, with the value they hold.
+    /// `config show` reports them and they change nothing yet.
+    pub accepted: std::collections::BTreeMap<String, String>,
 }
 
 /// Receives the activity of builds: one `start`, the builder's output
@@ -277,6 +280,7 @@ impl Default for BuildOptions {
             impure_derivations: false,
             substitute: true,
             upload: None,
+            accepted: Default::default(),
         }
     }
 }
@@ -366,7 +370,14 @@ impl BuildOptions {
                     n
                 };
             }
-            _ => return Ok(false),
+            _ => {
+                if crate::settings::accepted_default(name).is_none() {
+                    return Ok(false);
+                }
+                crate::settings::validate(name, value)?;
+                self.accepted.insert(name.to_string(), value.to_string());
+                return Ok(true);
+            }
         }
         Ok(true)
     }
