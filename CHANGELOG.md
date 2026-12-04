@@ -64,6 +64,9 @@ names the Nix release it is compatible with.
   `/etc/ssl/cert.pem`, as Nix's does: without it the daemon's curl
   failed on every HTTPS substituter and `builtin:fetchurl` download with
   exit status 60.
+- Without `NIX_SSL_CERT_FILE` cranix verifies HTTPS with `SSL_CERT_FILE`
+  or the first CA bundle found, as Nix's `ssl-cert-file` default, so
+  `sudo darwin-rebuild switch` fetches its flake inputs.
 - A build registers its outputs in dependency order, so an output that
   refers to another (`foo` to `out`) no longer fails with "its reference
   is not valid", on remote builders as well (#164).
