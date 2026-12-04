@@ -33,6 +33,9 @@ let
     virtualisation.writableStore = true;
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
+    # Build logs stay in /nix/var/log, as in Nix, a few files a round: over
+    # days they outgrow the inodes of the default 1 GiB disk.
+    virtualisation.diskSize = 8192;
     environment.systemPackages = [
       pkgs.cranix
       pkgs.sqlite
