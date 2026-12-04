@@ -212,6 +212,63 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
     r.map_err(|e| format!("reading '{}': {e}", manifest.display()))
 }
 
+/// The default profile as `nix-env` uses it. An environment of `nix
+/// profile` there is left alone and `nix-env` makes its own profile, the
+/// first time anything is installed.
+fn default_profile_for_env(cli: &Cli) -> Result<PathBuf, String> {
+    let link = if cli.settings.use_xdg_base_directories {
+        profiles::nix_user_state_dir().join("profile")
+    } else {
+        profiles::home().join(".nix-profile")
+    };
+    let empty = |profile: &Path| !profile.join("manifest.json").exists();
+    let target = match std::fs::read_link(&link) {
+        Ok(t) => link.parent().unwrap_or(Path::new("/")).join(t),
+        Err(_) => profiles::default_env_profile(&cli.settings),
+    };
+    if empty(&target) {
+        return profiles::absolute(&target);
+    }
+    let profile = profiles::profiles_dir()?.join("profile");
+    if empty(&profile) && profile.exists() {
+        profiles::absolute(&profile)
+    } else {
+        profiles::absolute(&target)
+    }
+}
+
+/// `nix-env -i DRV --preserve-installed`, for the repl's `:i`: adds the
+/// derivation's package to the default profile, after building it.
+pub fn install_derivation(
+    cli: &Cli,
+    ev: &Eval,
+    drv: &cranix_core::StorePath,
+) -> Result<(), String> {
+    eprintln!("installing '{}'", drv.name().trim_end_matches(".drv"));
+    let elem = elem_of_path(ev, &ev.store.dir.print(drv))?;
+    realise(cli, ev, std::slice::from_ref(&elem))?;
+    let profile = match std::env::var_os("NIX_PROFILE").map(PathBuf::from) {
+        Some(p) => profiles::absolute(&p)?,
+        None => default_profile_for_env(cli)?,
+    };
+    let existing = if profile.join("manifest.json").exists() {
+        Vec::new()
+    } else {
+        installed(ev, &profile)?
+    };
+    let name = elem.drv_name().name;
+    let mut elems = Vec::new();
+    for e in existing {
+        if e.drv_name().name == name {
+            eprintln!("replacing old '{}'", e.name);
+        } else {
+            elems.push(e);
+        }
+    }
+    elems.push(elem);
+    create_user_env(cli, ev, &profile, &elems)
+}
+
 /// Writes a user environment holding `elems` as the profile's next
 /// generation.
 pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> Result<(), String> {
