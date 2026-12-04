@@ -60,6 +60,10 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- The macOS daemon's launchd job sets `NIX_SSL_CERT_FILE` to
+  `/etc/ssl/cert.pem`, as Nix's does: without it the daemon's curl
+  failed on every HTTPS substituter and `builtin:fetchurl` download with
+  exit status 60.
 - A build registers its outputs in dependency order, so an output that
   refers to another (`foo` to `out`) no longer fails with "its reference
   is not valid", on remote builders as well (#164).
