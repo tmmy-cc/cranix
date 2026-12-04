@@ -52,7 +52,7 @@ commands:
   eval [FILE | --expr E | INSTALLABLE] [-A ATTR] [--json | --raw] [--lazy]
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
   instantiate --parse [FILE | - | --expr E]     check the syntax
-  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [-j N] [-L] [--keep-failed] [--check]
+  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--json] [-j N] [-L] [--keep-failed] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
@@ -1040,12 +1040,22 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         .map(|(_, v)| v.clone())
         .unwrap_or("result".into());
     let no_link = t.flags.contains("--no-link");
+    let json = t.flags.contains("--json");
+    // As Nix's `--json`: each derivation with the outputs built of it.
+    let mut built: Vec<(&StorePath, Vec<(&String, String)>)> = Vec::new();
     for (i, (d, out)) in drvs.iter().enumerate() {
         let p = res[d]
             .get(out)
             .ok_or_else(|| format!("derivation has no output '{out}'"))?;
         let s = ev.store.dir.print(p);
-        println!("{s}");
+        if json {
+            match built.iter_mut().find(|(b, _)| *b == d) {
+                Some((_, outs)) => outs.push((out, s.clone())),
+                None => built.push((d, vec![(out, s.clone())])),
+            }
+        } else {
+            println!("{s}");
+        }
         if !no_link {
             let mut link = if i == 0 {
                 link_base.clone()
@@ -1062,6 +1072,28 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
                 None => ev.store.add_indirect_root(Path::new(&link))?,
             }
         }
+    }
+    if json {
+        let mut s = String::from("[");
+        for (n, (d, outs)) in built.iter().enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            s.push_str("{\"drvPath\":");
+            print::json_string(&ev.store.dir.print(d), &mut s);
+            s.push_str(",\"outputs\":{");
+            for (m, (name, path)) in outs.iter().enumerate() {
+                if m > 0 {
+                    s.push(',');
+                }
+                print::json_string(name, &mut s);
+                s.push(':');
+                print::json_string(path, &mut s);
+            }
+            s.push_str("}}");
+        }
+        s.push(']');
+        println!("{s}");
     }
     Ok(())
 }

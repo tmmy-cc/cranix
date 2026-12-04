@@ -320,6 +320,11 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             o!(&["--no-link"], &[], "do not create symlinks to the outputs"),
             o!(
+                &["--json"],
+                &[],
+                "print the derivations and their outputs as JSON"
+            ),
+            o!(
                 &["-j", "--max-jobs"],
                 &[Any],
                 "the number of builds that run at once"
