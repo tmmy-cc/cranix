@@ -6,7 +6,9 @@
 //! the lookup and whether the path was found, followed by the narinfo as
 //! the cache sent it. `nix-cache-info` is kept the same way. Answers older
 //! than `narinfo-cache-positive-ttl` (found) or
-//! `narinfo-cache-negative-ttl` (not found) are asked again.
+//! `narinfo-cache-negative-ttl` (not found) are asked again, and removed
+//! by a purge that runs at most once per [`PURGE_INTERVAL`], timed by the
+//! modification time of `.last-purge`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,6 +21,12 @@ pub const DEFAULT_POSITIVE_TTL: u64 = 30 * 24 * 3600;
 pub const DEFAULT_NEGATIVE_TTL: u64 = 3600;
 /// How long a cache's `nix-cache-info` is kept, as in Nix.
 const CACHE_INFO_TTL: u64 = 7 * 24 * 3600;
+/// How often expired answers are removed. Every path looked up leaves a
+/// file, so a machine that builds all day would otherwise fill its disk
+/// with them, inodes first.
+pub const PURGE_INTERVAL: u64 = 3600;
+/// Age after which a temporary file of an interrupted write is removed.
+const STALE_TMP_AGE: u64 = 3600;
 
 #[derive(Clone, Debug)]
 pub struct NarinfoCache {
@@ -83,6 +91,61 @@ impl NarinfoCache {
         if !ok || fs::rename(&tmp, self.file(name)).is_err() {
             let _ = fs::remove_file(&tmp);
         }
+        self.purge_if_due();
+    }
+
+    /// Runs [`Self::purge`] when the last purge of this directory is at
+    /// least [`PURGE_INTERVAL`] old. Touching `.last-purge` first lets only
+    /// one of several processes that see it due do the work.
+    fn purge_if_due(&self) {
+        let marker = self.file(".last-purge");
+        let last = fs::metadata(&marker)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        if now().saturating_sub(last) < PURGE_INTERVAL {
+            return;
+        }
+        if fs::write(&marker, b"").is_ok() {
+            self.purge();
+        }
+    }
+
+    /// Removes the answers that lookups would no longer use, as Nix's
+    /// narinfo disk cache purges its expired rows, and temporary files
+    /// that interrupted writes left behind.
+    pub fn purge(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let path = e.path();
+            if name.starts_with(".tmp-") {
+                let age = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map_or(0, |d| d.as_secs());
+                if age >= STALE_TMP_AGE {
+                    let _ = fs::remove_file(&path);
+                }
+                continue;
+            }
+            let (pos, neg) = if name == "nix-cache-info" {
+                (CACHE_INFO_TTL, CACHE_INFO_TTL)
+            } else if name.ends_with(".narinfo") {
+                (self.positive_ttl, self.negative_ttl)
+            } else {
+                continue;
+            };
+            if self.read(name, pos, neg).is_none() {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
 
     /// The remembered narinfo for `hash_part`, if it is fresh enough.
@@ -141,6 +204,71 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.narinfo("a"), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Moves the time recorded for `name` `secs` into the past.
+    fn age(c: &NarinfoCache, name: &str, secs: u64) {
+        let path = c.file(name);
+        let old = fs::read(&path).unwrap();
+        let (head, rest) = old.split_at(old.iter().position(|&b| b == b'\n').unwrap());
+        let present = std::str::from_utf8(head)
+            .unwrap()
+            .split_once(' ')
+            .unwrap()
+            .1;
+        let head = format!("{} {present}", now() - secs);
+        fs::write(&path, [head.as_bytes(), rest].concat()).unwrap();
+    }
+
+    #[test]
+    fn purge_removes_expired_answers() {
+        let root = std::env::temp_dir().join(format!("cranix-nic-purge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let c = NarinfoCache::new(&root, "https://cache.example", 100, 10);
+        c.put_narinfo("fresh", &Some(b"StorePath: x\n".to_vec()));
+        c.put_narinfo("missing", &None);
+        c.put_narinfo("old", &Some(b"StorePath: y\n".to_vec()));
+        c.put_narinfo("gone", &None);
+        age(&c, "old.narinfo", 200);
+        age(&c, "gone.narinfo", 20);
+        // Malformed and foreign files: the first is unusable, the second is
+        // not the cache's.
+        fs::write(c.file("bad.narinfo"), b"x").unwrap();
+        fs::write(c.file("other"), b"x").unwrap();
+        c.purge();
+        assert!(c.file("fresh.narinfo").exists());
+        assert!(c.file("missing.narinfo").exists());
+        assert!(!c.file("old.narinfo").exists());
+        assert!(!c.file("gone.narinfo").exists());
+        assert!(!c.file("bad.narinfo").exists());
+        assert!(c.file("other").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn writes_purge_once_per_interval() {
+        let root = std::env::temp_dir().join(format!("cranix-nic-due-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let c = NarinfoCache::new(&root, "https://cache.example", 100, 10);
+        // The first write purges and starts the interval.
+        c.put_narinfo("a", &None);
+        assert!(c.file(".last-purge").exists());
+        age(&c, "a.narinfo", 20);
+        c.put_narinfo("b", &None);
+        assert!(c.file("a.narinfo").exists());
+        // Once the interval is over, the next write removes what expired.
+        let past = SystemTime::now() - std::time::Duration::from_secs(PURGE_INTERVAL + 1);
+        fs::File::options()
+            .write(true)
+            .open(c.file(".last-purge"))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        c.put_narinfo("c", &None);
+        assert!(!c.file("a.narinfo").exists());
+        assert!(c.file("b.narinfo").exists());
+        assert!(c.file("c.narinfo").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
