@@ -9,6 +9,8 @@ names the Nix release it is compatible with.
 
 ### Added
 
+- `nix build --json` prints the derivations and their outputs as JSON,
+  as Nix does; `darwin-rebuild switch --flake` reads the system from it.
 - `libexec/nix-nswrapper FIRST_ID ID_COUNT COMMAND...` (Linux) runs
   `nix-daemon` as root of a user namespace with the daemon user's
   subordinate ids mapped through `newuidmap`/`newgidmap`, as Nix's does,
