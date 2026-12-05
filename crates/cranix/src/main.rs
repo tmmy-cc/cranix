@@ -30,6 +30,7 @@ mod profile_cmd;
 mod profiles;
 mod progress;
 mod provenance_cmd;
+mod registry_cmd;
 mod remote;
 mod repl;
 mod sbom_cmd;
@@ -58,8 +59,11 @@ commands:
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
   develop [INSTALLABLE] [-c CMD ARGS]            shell with a derivation's build environment
   print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
+  fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
+  formatter build|run [ARGS...]                  build the flake's formatter, or run it
   repl [FILE | FLAKE]                            read expressions and print their values
   flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
+  registry list|add|remove|resolve [ARGS...]     manage the flake registry
   show-derivation DRV                            print a derivation as JSON
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
@@ -529,6 +533,7 @@ fn run() -> Result<(), String> {
             remote::cmd_daemon(open_store(&cli)?, &args, &cli.settings)
         }
         "flake" => flake_cmd::cmd_flake(&cli, &args),
+        "registry" => registry_cmd::cmd_registry(&cli, &args),
         "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
         "profile" => profile_cmd::cmd_profile(&cli, &args),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
