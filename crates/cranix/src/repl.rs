@@ -361,28 +361,29 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
             Some((_, expr)) => expr.text().to_string(),
             None => rest.clone(),
         };
-        // As Nix: a line whose expression ends before the line does and yet
-        // parses as nothing stays a line of its own, and is reported as such.
-        if let Some((_, expr)) = &binding
-            && !opens_more(expr.text().trim())
-            && ev
-                .parse(expr.text(), "«string»", &crate::cwd())
-                .is_err_and(|e| incomplete(&e.to_string()))
-            && let Err(e) = ev.parse(&rest, "«string»", &crate::cwd())
-        {
-            eprintln!("{}", render_with_trace(&ev, show_trace, &e));
-            pending.clear();
-            continue;
-        }
         // A binding reads the lines after it while its expression ends
         // inside itself: in brackets, a string or a `let`.
         let reads_lines = match &binding {
             Some((_, expr)) => opens_more(expr.text().trim()),
             None => false,
         };
+        // As Nix: a binding whose expression ends before its line does, as
+        // `x = 1 +` and `x =` do, is reported as it stands and binds nothing.
+        if let Some((_, expr)) = &binding
+            && !reads_lines
+            && (expr.text().trim().is_empty()
+                || ev
+                    .parse(expr.text(), "«string»", &crate::cwd())
+                    .is_err_and(|e| incomplete(&e.to_string())))
+            && let Err(e) = ev.parse(&rest, "«string»", &crate::cwd())
+        {
+            eprintln!("{}", render_with_trace(&ev, show_trace, &e));
+            pending.clear();
+            continue;
+        }
+        // Any other input that ends early continues on the next line.
         if reads_lines
             || (cmd.is_empty() || takes_expression(&cmd))
-                && opens_more(&body)
                 && ev
                     .parse(&body, "«string»", &crate::cwd())
                     .is_err_and(|e| incomplete(&e.to_string()))

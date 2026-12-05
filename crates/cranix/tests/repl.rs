@@ -560,6 +560,70 @@ fn expressions_continue_over_the_lines_they_need() {
 }
 
 #[test]
+fn expressions_that_end_early_read_the_next_line() {
+    // Each of these ends before its expression does, as Nix reads it.
+    let cases: &[(&str, &[&str])] = &[
+        ("1 +\n2\n", &["3"]),
+        (":p 1 +\n2\n", &["3"]),
+        ("if true\nthen 1\nelse 2\n", &["1"]),
+        ("with { a = 1; };\na\n", &["1"]),
+        ("# comment\n1 + 2\n", &["3"]),
+        ("(1 +\n2)\n", &["3"]),
+        ("let\n a = 1;\nin a\n", &["1"]),
+    ];
+    for (input, want) in cases {
+        let repl = Repl::new("early");
+        let o = repl.run(&format!(":te false\n{input}:q\n"));
+        assert!(o.status.success(), "{input:?}");
+        let mut expected = vec!["not showing error traces".to_string()];
+        expected.extend(want.iter().map(|w| w.to_string()));
+        assert_eq!(
+            lines(&o.stdout),
+            expected,
+            "{input:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&o.stderr).is_empty(),
+            "{input:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_lambda_reads_the_line_after_it() {
+    let repl = Repl::new("lambda");
+    let o = repl.run(":te false\nx:\nx + 1\n:q\n");
+    assert!(o.status.success());
+    // The value is the lambda `x + 1`; the value printer prints it so.
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "<LAMBDA>"]);
+}
+
+#[test]
+fn add_reads_the_set_from_the_next_line() {
+    let repl = Repl::new("add-next-line");
+    let o = repl.run(":te false\n:a\n{ x = 1; }\nx\n:q\n");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        lines(&o.stdout),
+        ["not showing error traces", "Added 1 variables.", "1"]
+    );
+}
+
+#[test]
+fn a_binding_whose_expression_ends_early_is_reported() {
+    // Nix reports the line and binds nothing, rather than reading on.
+    let repl = Repl::new("binding-early");
+    let o = repl.run(":te false\nx =\n5\nx + 1\n:q\n");
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains("syntax error, unexpected '='"), "{err}");
+    assert!(err.contains("undefined variable 'x'"), "{err}");
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "5"]);
+}
+
+#[test]
 fn print_of_a_string_has_no_escapes() {
     let repl = Repl::new("print");
     let o = repl.run(":te false\n:p \"a\\nb\"\n:q\n");
