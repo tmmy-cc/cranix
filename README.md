@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://cranix.cc">cranix.cc</a> ·
   <a href="LICENSE">LGPL-2.1-or-later</a> ·
-  bit-compatible with Nix 2.24
+  bit-compatible with Nix 2.35.6
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@ semantics) and designed around Rust idioms; it is not a line-by-line
 translation of the C++ code base. The name joins the EU Cyber Resilience
 Act (CRA) and *Kranich*, German for crane.
 
-Its output is bit-compatible with Nix 2.24: evaluating
+Its output is bit-compatible with Nix 2.35.6: evaluating
 `(import <nixpkgs> {}).hello.drvPath` produces the same `.drv` path as
 `nix-instantiate`, which means every derivation in the darwin stdenv
 bootstrap graph hashes identically.
@@ -42,7 +42,7 @@ bootstrap graph hashes identically.
 | `cranix-core`   | 1.5k  | Hashes (md5/sha1/sha256/sha512), nix-base32, SRI, store paths and their fingerprints, streaming NAR writer/reader, derivations (ATerm, `hashDerivationModulo`, input-addressed, fixed-output, floating and impure outputs), narinfo and ed25519 signatures |
 | `cranix-store`  | 8.1k  | Local store, path metadata in Nix's SQLite database, build users, `add_text`/`add_path`, reference scanning, closures, GC roots and collection, verification, parallel builder, build sandbox, realisations of content-addressed outputs, binary caches (files, HTTP, S3, GitLab and GitHub registries) and substitution, settings |
 | `cranix-eval`   | 8.7k  | Lexer/parser, scope-resolving compiler, lazy evaluator, ~120 builtins including `fromTOML` and `toXML`, `derivationStrict`, printing, JSON, error rendering with source snippets and traces |
-| `cranix-daemon` | 3.6k  | Nix worker protocol (up to 1.37) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
+| `cranix-daemon` | 3.6k  | Nix worker protocol (1.38 and its 2.35.6 features) and serve protocol (2.7): `cranix daemon`, `cranix store serve`, clients for `unix://`, `ssh-ng://` and `ssh://` stores, remote builders |
 | `cranix-fetchers` | 2.7k | Fetchers for files, tarballs, paths, Git and GitHub/GitLab/SourceHut, the fetcher cache, flake registries |
 | `cranix-sbom`   | 2.4k  | CycloneDX and SPDX SBOMs of closures and lock files, Go and Rust binary metadata, SLSA provenance statements and DSSE signatures, release source bundles |
 | `cranix`        | 9.7k  | CLI, flake commands and installables, the `nix`, `nix-*` names of the binary, shell completion, manual pages |
@@ -73,18 +73,18 @@ install to it while keeping the store, its database, profiles and GC
 roots, and `uninstall` reverts exactly what either changed. Each takes
 `--dry-run`. With cranix installed, `nix`, `nix-build`, `nix-env`,
 `nix-store`, `nix-shell`, `nix-channel` and the other names run cranix,
-and `nix --version` reports `nix (cranix, compatible with Nix 2.24)
-2.24.10`. [docs/install.md](docs/install.md) has the details, and
+and `nix --version` reports `nix (cranix, compatible with Nix 2.35)
+2.35.6`. [docs/install.md](docs/install.md) has the details, and
 [docs/nixos.md](docs/nixos.md) the NixOS and nix-darwin modules.
 
 ## Support
 
-cranix 0.1 is compatible with **Nix 2.24** (2.24.10): the language, store
-paths and derivations, the worker protocol up to 1.37, the store
-database, `nix.conf` and the command line of Nix 2.24. `nix --version`
-reports that Nix release, and `cranix --version` cranix's own, for
-example `cranix 0.2.0 (compatible with Nix 2.24.10)`. Newer Nix features
-are taken over only when cranix moves to a newer Nix release, which is a
+cranix is compatible with **Nix 2.35.6**: the language, store paths and
+derivations, the worker protocol with the features of that release, the
+store database, `nix.conf` and the command line. `nix --version` reports
+that Nix release, and `cranix --version` cranix's own, for example
+`cranix 0.2.0 (compatible with Nix 2.35.6)`. Newer Nix features are
+taken over only when cranix moves to a newer Nix release, which is a
 minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
 
 - **Target version:** cranix has a single target, Nix 2.35.6. It follows
@@ -98,7 +98,7 @@ minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
 - **Systems:** x86_64 and aarch64 Linux with systemd, aarch64 and x86_64
   macOS, and NixOS and nix-darwin through the modules in `nix/`. Each is
   built and tested in CI.
-- **Compatibility bugs:** any difference from Nix 2.24's observable
+- **Compatibility bugs:** any difference from Nix 2.35.6's observable
   behaviour is a bug unless [docs/comparison.md](docs/comparison.md)
   lists it as intended.
 - **Security:** report vulnerabilities privately, as
@@ -132,7 +132,7 @@ a value stack; the ops share the tree walker's operations, and the error
 frames and positions the walker adds around a sub-expression are regions
 over its ops. Attribute selections keep an inline cache of the index where
 they last found their key. Results, errors and traces are the same as the
-tree walker's; the VM is 3–9% slower on nixpkgs, and the profile in
+tree walker's; the VM is 3–18% slower on nixpkgs, and the profile in
 [docs/comparison.md](docs/comparison.md) shows why it is not the default
 and why there is no JIT.
 
@@ -149,9 +149,11 @@ not reclaimed while an evaluation runs, which suits one-shot CLI evaluation.
 To keep that affordable, `a // b` with a small `b` on a large `a` is a layer
 over the shared `a` (overlays and bootstrap stages do not copy the package
 set), `mapAttrs` results share one function and the attribute's interned
-name, and `intersectAttrs` walks its smaller argument. On nixpkgs, peak
-memory is 2–12% above Nix 2.24 and evaluation is faster (see
-[Profiling](#profiling)).
+name, and `intersectAttrs` walks its smaller argument. Evaluating a single
+package attribute of nixpkgs takes within 30% of Nix 2.35.6's time and uses
+about the same memory; whole-top-level workloads such as every
+`haskellPackages` `drvPath` cost more, as the table under
+[Profiling](#profiling) shows.
 
 **Store.** A store has a *logical* directory (the one baked into hashes) and
 a *physical* one. By default the logical directory is `/nix/store` and
@@ -613,7 +615,8 @@ the values in effect.
 **Daemon and remote builders.** `cranix daemon` serves a store to Nix
 clients over a Unix socket (or stdin/stdout with `--stdio`, which is what
 `ssh-ng://` runs on the far side), one thread per client. It speaks the
-worker protocol of Nix 2.24 (protocol 1.37): framed NAR transfers, log
+worker protocol of Nix 2.35.6 (1.38 and its protocol features): framed
+NAR transfers, log
 and error messages, and the operations real clients use, from
 `QueryPathInfo` and `AddMultipleToStore` to `BuildPathsWithResults`,
 `BuildDerivation`, `NarFromPath` and `CollectGarbage`. Every path a
@@ -782,7 +785,7 @@ from a derivation, with Nix's priorities, collision errors and
 `propagated-user-env-packages`; for the `profile` commands, `manifest.json`
 is then added and the result stored as the content-addressed path
 `profile`, as Nix does, so a Nix daemon builds them as well. `-p PROFILE`
-and `--profile PATH` name the profile. The default is Nix 2.24's: the
+and `--profile PATH` name the profile. The default is Nix 2.35.6's: the
 target of `~/.nix-profile` (`$XDG_STATE_HOME/nix/profile` with
 `use-xdg-base-directories`), which is first linked to
 `$XDG_STATE_HOME/nix/profiles/profile` when missing, so an existing link
@@ -898,14 +901,14 @@ with `gzip`, `xz`, `bzip2` or `zstd` and Git repositories are read with the
 `git` command line tool; Mercurial repositories with `hg`, cloned into the
 state directory (`hg`).
 
-Errors are printed like Nix 2.24: the position with the surrounding source
-lines, a short trace (all frames with `--show-trace`), and hints such as
-close names for a missing attribute or an undefined variable.
+Errors are printed like Nix 2.35.6: the position with the surrounding
+source lines, a short trace (all frames with `--show-trace`), and hints
+such as close names for a missing attribute or an undefined variable.
 
 `nix repl` on a terminal edits lines (arrows, Ctrl-A/E/K/U/W), completes
 variables, attribute paths (`pkgs.hel<Tab>`) and commands with Tab, keeps
 its history in `$XDG_STATE_HOME/cranix/repl-history` (default
-`~/.local/state`), and shows Nix 2.24's documentation of builtins with
+`~/.local/state`), and shows Nix 2.35.6's documentation of builtins with
 `:doc map`. Piped input is read as before. It has no debugger.
 
 Deprecated constructs that Lix warns about, and the `rec { }` shadowing
@@ -932,8 +935,8 @@ set to a non-empty value.
 ## Testing
 
 * `nix flake check` builds the package and runs the unit tests, the
-  differential and language tests against Nix 2.24, the `nix-*` names and,
-  on Linux, the NixOS configuration check and VM test (see
+  differential and language tests against the reference Nix, the `nix-*`
+  names and, on Linux, the NixOS configuration check and VM test (see
   [docs/nixos.md](docs/nixos.md#checks)).
 * `cargo test` runs unit tests that pin hashes, store paths and `.drv` paths
   to values produced by Nix.
@@ -989,9 +992,9 @@ set to a non-empty value.
   `hash path --mode git`, `store add --mode git` and its content
   addresses, the `.drv` files of git-hashed derivations, the errors for a
   disabled feature and a SHA-256 hash, and real Nix adding git-hashed
-  objects through `cranix daemon`. Nix 2.24 cannot build git-hashed
-  derivations, so the outputs of cranix's builds are compared with where
-  `nix store add --mode git` puts the same trees.
+  objects through `cranix daemon`. The reference Nix cannot build
+  git-hashed derivations, so the outputs of cranix's builds are compared
+  with where `nix store add --mode git` puts the same trees.
 * `tests/develop.py` types `develop` commands into bash, zsh and fish on a
   pseudo-terminal, for `nix` and `cranix`, and compares the prompt
   (`bash-prompt`, `bash-prompt-prefix`), the dev shell's variables, its
@@ -1014,7 +1017,7 @@ set to a non-empty value.
   generation links and version ordering.
 * `tests/build.nix` exercises the builder: parallel leaves, references,
   `passAsFile`, multiple outputs and a fixed-output derivation.
-* `tests/langtest.py` runs the language tests of Nix 2.24.10
+* `tests/langtest.py` runs the language tests of Nix 2.35.6
   (`tests/functional/lang`) and of Snix (`snix_tests`), cloned at pinned
   revisions with `--fetch` into `~/.cache/cranix/langtests`: `eval-okay`
   cases must print their `.exp` output, `eval-fail` and `parse-fail` cases
@@ -1161,14 +1164,15 @@ set to a non-empty value.
 ### Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request and push to `main`,
-on x86_64 and aarch64 Linux and on aarch64 macOS, with Nix 2.24.10 and
+on x86_64 and aarch64 Linux and on aarch64 macOS, with the reference Nix
+and
 cached cargo builds and Nix stores: `cargo test`, the language tests with
 both evaluators (`CRANIX_EVAL=vm`), the differential tests, the cache
 scripts with their fake services, `nix build .#default` and
 `nix flake check`, whose NixOS VM test runs on the x86_64 runner with KVM
 (the aarch64 runner has none and builds the other checks). Its
 `nixos-tests` jobs run, on the same runner, the NixOS tests of nixpkgs and
-Nix 2.24 that exercise Nix itself with cranix as `nix.package`
+Nix that exercise Nix itself with cranix as `nix.package`
 (`nix/nixpkgs-tests.nix`, `legacyPackages.x86_64-linux.nixosTests`,
 not flake checks): the daemon
 behind a firewall, the store database, `nix-copy-closure`, nix-serve,
@@ -1224,20 +1228,20 @@ Memory is compared with Nix by the peak memory footprint that macOS
 `nix-instantiate` through a symlink to `target/release/cranix`, and both
 tools evaluate with `--eval --strict --json --readonly-mode`. Two
 workloads on the nixpkgs revision `flake.lock` pins, on an aarch64-darwin
-machine with Nix 2.24.10:
+machine with Nix 2.35.6, the best wall time of several runs:
 
-- *release.nix*: every job of `pkgs/top-level/release.nix` with
-  `supportedSystems = [ "x86_64-linux" ]` in one evaluation, walked as
-  `tests/release-parity.py` does (76,229 drvPaths, identical for both).
+- *release.nix*: the top-level job names of `pkgs/top-level/release.nix`
+  with `supportedSystems = [ "x86_64-linux" ]` in one evaluation (25,057,
+  identical for both).
 - *haskellPackages*: whether each attribute of `haskellPackages` (for
   aarch64-darwin) has a `drvPath`, counted with `tryEval` (7854).
 
 | Workload        | Tool   | Peak footprint | Wall time |
 |-----------------|--------|---------------:|----------:|
-| release.nix     | cranix |       37.15 GB |     160 s |
-| release.nix     | Nix    |       36.33 GB |     225 s |
-| haskellPackages | cranix |        3.91 GB |      20 s |
-| haskellPackages | Nix    |        3.49 GB |     112 s |
+| release.nix     | cranix |       0.11 GB  |    0.19 s |
+| release.nix     | Nix    |       0.11 GB  |    0.18 s |
+| haskellPackages | cranix |        3.68 GB |     25 s |
+| haskellPackages | Nix    |        2.18 GB |     12 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
 values with the smallest footprint on both workloads. Single release.nix
