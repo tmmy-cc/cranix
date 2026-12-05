@@ -21,6 +21,7 @@ mod completion;
 mod copy_cmd;
 mod eval_cache;
 mod flake_cmd;
+mod formatter_cmd;
 mod lineedit;
 mod man;
 mod multicall;
@@ -534,6 +535,7 @@ fn run() -> Result<(), String> {
         }
         "flake" => flake_cmd::cmd_flake(&cli, &args),
         "registry" => registry_cmd::cmd_registry(&cli, &args),
+        "fmt" | "formatter" => formatter_cmd::cmd_formatter(&cli, &args, cmd.as_str() == "fmt"),
         "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
         "profile" => profile_cmd::cmd_profile(&cli, &args),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
@@ -727,6 +729,19 @@ fn cwd() -> String {
     std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "/".into())
+}
+
+/// The nearest directory at or above the current one with a `flake.nix`.
+pub fn find_flake_root() -> Option<String> {
+    let mut p = std::env::current_dir().ok()?;
+    loop {
+        if p.join("flake.nix").exists() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+        if !p.pop() {
+            return None;
+        }
+    }
 }
 
 /// Evaluates the target, auto-calls functions and selects `-A`.
