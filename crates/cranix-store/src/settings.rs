@@ -67,8 +67,8 @@ pub fn validate(name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every setting of Nix 2.24, with its deprecated aliases. Settings in this
-/// table that cranix does not use are accepted silently, so that the
+/// Every setting of Nix 2.35.6, with its deprecated aliases. Settings in
+/// this table that cranix does not use are accepted silently, so that the
 /// system's `nix.conf` loads without warnings.
 const NIX_SETTINGS: &[(&str, Kind)] = {
     use Kind::*;

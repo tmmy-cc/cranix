@@ -103,8 +103,8 @@ impl LiteralLint {
     }
 }
 
-/// Constructs that still work as in Nix 2.24 but that Lix, or cranix's own
-/// lints, warn about.
+/// Constructs that still work as in Nix 2.35.6 but that Lix, or cranix's
+/// own lints, warn about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Deprecation {
     /// `http://example.org` without quotes.

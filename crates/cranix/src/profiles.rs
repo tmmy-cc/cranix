@@ -97,7 +97,7 @@ fn canon(p: &Path) -> PathBuf {
     out
 }
 
-/// The profile used when none is given, as Nix 2.24 chooses it: the
+/// The profile used when none is given, as Nix 2.35.6 chooses it: the
 /// target of `~/.nix-profile` (or `$XDG_STATE_HOME/nix/profile` with
 /// `use-xdg-base-directories`), which is first made to point at
 /// `profile` in the user's profiles directory when it does not exist.
