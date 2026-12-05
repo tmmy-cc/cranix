@@ -24,7 +24,12 @@ impl Repl {
     }
 
     /// Runs the repl on `input`, from the root, and returns its output.
-    fn run_in(&self, dir: &std::path::Path, input: &str) -> Output {
+    fn run(&self, input: &str) -> Output {
+        self.run_with(input, &[])
+    }
+
+    /// Runs the repl with `args` on `input`, from the root.
+    fn run_with(&self, input: &str, args: &[&str]) -> Output {
         let mut c = Command::new(CRANIX)
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -37,8 +42,9 @@ impl Repl {
             .env_remove("CRANIX_CONFIG")
             .arg("--store")
             .arg(self.root.join("store"))
-            .args(["repl"])
-            .current_dir(dir)
+            .arg("repl")
+            .args(args)
+            .current_dir(&self.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -50,10 +56,6 @@ impl Repl {
             .write_all(input.as_bytes())
             .unwrap();
         c.wait_with_output().unwrap()
-    }
-
-    fn run(&self, input: &str) -> Output {
-        self.run_in(&self.root, input)
     }
 }
 
@@ -159,7 +161,6 @@ fn add_binds_the_attributes_of_a_set() {
         ]
     );
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
-    eprintln!("DEBUG err={err:?}");
     assert!(
         err.contains("while evaluating an attribute set to be merged in the global scope"),
         "{err}"
@@ -225,6 +226,61 @@ fn load_and_reload_read_files() {
 }
 
 #[test]
+fn log_without_a_build_log_fails() {
+    let repl = Repl::new("log");
+    let system = cranix_store::build::host_system();
+    let drv = format!(
+        "(derivation {{ name = \"repl-unlogged\"; system = \"{system}\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $out\" ]; }})"
+    );
+    let o = repl.run(&format!(":te false\n:log {drv}\n:q\n"));
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        err.contains("is not available") && err.contains("repl-unlogged.drv"),
+        "{err}"
+    );
+}
+
+#[test]
+fn install_refuses_a_profile_environment() {
+    let repl = Repl::new("install-env");
+    let profile = repl.root.join("state/nix/profiles/profile");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("manifest.json"), "[ ]\n").unwrap();
+    fs::create_dir_all(repl.root.join("home")).unwrap();
+    std::os::unix::fs::symlink(&profile, repl.root.join("home/.nix-profile")).unwrap();
+    let system = cranix_store::build::host_system();
+    let drv = format!(
+        "(derivation {{ name = \"repl-env\"; system = \"{system}\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $out\" ]; }})"
+    );
+    let o = repl.run(&format!(":te false\n:i {drv}\n:q\n"));
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        err.contains(&format!(
+            "profile \"{}\" is incompatible with 'nix-env'; please use 'nix profile' instead",
+            profile.display()
+        )),
+        "{err}"
+    );
+    // The environment is left alone.
+    assert_eq!(
+        fs::read_to_string(profile.join("manifest.json")).unwrap(),
+        "[ ]\n"
+    );
+    assert_eq!(
+        fs::read_link(repl.root.join("home/.nix-profile")).unwrap(),
+        profile
+    );
+    assert_eq!(
+        fs::read_dir(repl.root.join("state/nix/profiles"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn install_adds_the_package_to_the_profile() {
     let repl = Repl::new("install");
     let system = cranix_store::build::host_system();
@@ -242,6 +298,82 @@ fn install_adds_the_package_to_the_profile() {
     );
     let manifest = fs::read_to_string(find_file(&profile, "manifest.nix").unwrap()).unwrap();
     assert!(manifest.contains("repl-installed"), "{manifest}");
+}
+
+#[test]
+fn reload_reads_the_files_again_and_again() {
+    let repl = Repl::new("reload-twice");
+    let file = repl.root.join("files/a.nix");
+    fs::write(&file, "{ one = 1; }").unwrap();
+    // Each `:r` reads the file again, with the scope it built before.
+    let o = repl.run_with(
+        ":te false\n\
+         :l files/a.nix\n\
+         :r\n\
+         :r\n\
+         one + three\n\
+         :q\n",
+        &["--expr", "{ three = 3; }"],
+    );
+    assert!(o.status.success());
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "4"]);
+    fs::write(&file, "{ one = 5; }").unwrap();
+    let o = repl.run(":te false\n:l files/a.nix\n:r\n:r\none\n:q\n");
+    assert!(o.status.success());
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "5"]);
+}
+
+#[test]
+fn add_keeps_lambdas_derivations_and_context() {
+    let repl = Repl::new("add-values");
+    let system = cranix_store::build::host_system();
+    let o = repl.run(&format!(
+        ":te false\n\
+         :a {{ f = x: x + 1; }}\n\
+         f 3\n\
+         :a {{ d = derivation {{ name = \"added\"; system = \"{system}\"; builder = \"/bin/sh\"; }}; }}\n\
+         d.name\n\
+         :a {{ p = \"${{toString ./files}}//${{toString ./files}}\"; }}\n\
+         p\n\
+         :q\n"
+    ));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = lines(&o.stdout);
+    assert_eq!(
+        out,
+        [
+            "not showing error traces",
+            "Added 1 variables.",
+            "4",
+            "Added 1 variables.",
+            "\"added\"",
+            "Added 1 variables.",
+            // The string keeps the context of the files it names.
+            &format!(
+                "\"{}/files//{}/files\"",
+                repl.root.display(),
+                repl.root.display()
+            )
+        ]
+    );
+}
+
+#[test]
+fn failed_load_keeps_the_scope_and_the_loaded_names() {
+    let repl = Repl::new("failed-load");
+    fs::write(repl.root.join("files/a.nix"), "{ one = 1; two = 2; }").unwrap();
+    let o = repl.run(
+        ":te false\n\
+         :l files/a.nix\n\
+         :l files/missing.nix\n\
+         :ll\n\
+         :q\n",
+    );
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains("missing.nix"), "{err}");
+    // The error is reported, and `:ll` still names what loaded last.
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "one", "two"]);
 }
 
 #[test]
@@ -299,13 +431,19 @@ fn build_creates_result_roots_for_bl() {
     let drv = format!(
         "(derivation {{ name = \"repl-test\"; system = \"{system}\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $out\" ]; }})"
     );
-    let o = repl.run(&format!(":te false\n:bl {drv}\n:log {drv}\n:q\n"));
+    let o = repl.run(&format!(":te false\n:b {drv}\n:bl {drv}\n:log {drv}\n:q\n"));
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
     let path = out
         .lines()
-        .find_map(|l| l.strip_prefix("  out -> "))
+        .find_map(|l| l.strip_prefix("  ./repl-result-out -> "))
         .expect("the output of the derivation");
+    // `:b` names the outputs, as the outputs themselves.
+    assert!(out.contains(&format!("  out -> {path}")), "{out}");
+    // The log of a derivation built here is what the builder wrote.
+    assert!(out.contains("hi"), "{out}");
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!err.contains("not available"), "{err}");
     let link = repl.root.join("repl-result-out");
     assert_eq!(fs::read_link(&link).unwrap().to_str(), Some(path));
     // The link is registered as an indirect GC root of the store.
@@ -320,6 +458,14 @@ fn build_creates_result_roots_for_bl() {
         "no GC root for {}",
         link.display()
     );
+}
+
+#[test]
+fn expressions_continue_over_the_lines_they_need() {
+    let repl = Repl::new("continue");
+    let o = repl.run(":te false\n(1 +\n2)\nf = {\n a = 1;\n}\nf.a\n:q\n");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "3", "1"]);
 }
 
 #[test]
