@@ -489,8 +489,9 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                     "use 'cranix-installer upgrade'",
                 ));
             }
-            c @ ("registry" | "bundle" | "search" | "why-depends" | "edit" | "log"
-            | "store-delete") => return Err(unsupported(&format!("nix {c}"), "")),
+            c @ ("bundle" | "search" | "why-depends" | "edit" | "log" | "store-delete") => {
+                return Err(unsupported(&format!("nix {c}"), ""));
+            }
             "derivation" if args.get(i + 1).map(String::as_str) == Some("show") => {
                 rename(&mut args, &["show-derivation"], 2)
             }
@@ -1266,6 +1267,12 @@ mod tests {
                 .unwrap_err()
                 .contains("cranix-installer upgrade")
         );
+        // `nix registry` and `nix formatter` are cranix's own commands.
+        assert_eq!(
+            plan_of("nix", &["registry", "resolve", "nixpkgs"]),
+            cranix(&["registry", "resolve", "nixpkgs"])
+        );
+        assert!(plan_of("nix", &["bundle", "x"]).is_err());
         // direnv's `use flake`.
         assert_eq!(
             plan_of(

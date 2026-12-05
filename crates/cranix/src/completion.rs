@@ -269,6 +269,11 @@ const EX_CLASS: Opt = o!(
     &[OneOf(&["system", "test"])],
     "leave out the derivations of NixOS systems or tests"
 );
+const REGISTRY: Opt = o!(
+    &["--registry"],
+    &[File],
+    "the registry file to read or write; flake:NAME=URL overrides NAME for this command"
+);
 const EX_LOCAL: Opt = o!(
     &["--exclude-local"],
     &[],
@@ -569,6 +574,54 @@ pub const COMMANDS: &[Cmd] = &[
     group!(
         "nar",
         &[c!("dump", &[], Some(File)), c!("restore", &[], Some(File))]
+    ),
+    c!(
+        "fmt",
+        &[o!(
+            &["--json"],
+            &[],
+            "accepted for Nix; the formatter's output goes to standard output"
+        )],
+        Some(Any)
+    ),
+    group!(
+        "formatter",
+        &[
+            fc!(
+                "build",
+                &[
+                    o!(
+                        &["--out-link"],
+                        &[File],
+                        "the symlink to the formatter, default result"
+                    ),
+                    o!(
+                        &["--no-link"],
+                        &[],
+                        "do not create a symlink to the formatter"
+                    )
+                ],
+                None
+            ),
+            fc!(
+                "run",
+                &[o!(
+                    &["--json"],
+                    &[],
+                    "accepted for Nix; the formatter's output goes to standard output"
+                )],
+                Some(Any)
+            ),
+        ]
+    ),
+    group!(
+        "registry",
+        &[
+            c!("add", &[REGISTRY], Some(Any)),
+            c!("list", &[], None),
+            c!("remove", &[REGISTRY], Some(Any)),
+            c!("resolve", &[], Some(Any)),
+        ]
     ),
     group!(
         "store",

@@ -53,6 +53,8 @@ const SCHEMES: &[&str] = &[
     "tarball",
 ];
 
+/// The attributes a scheme takes. `dir` is the subdirectory of the flake
+/// in the input, which every reference carries.
 fn allowed_attrs(ty: &str) -> &'static [&'static str] {
     match ty {
         "file" | "tarball" => &[
@@ -64,8 +66,17 @@ fn allowed_attrs(ty: &str) -> &'static [&'static str] {
             "rev",
             "revCount",
             "lastModified",
+            "dir",
         ],
-        "path" => &["type", "path", "rev", "revCount", "lastModified", "narHash"],
+        "path" => &[
+            "type",
+            "path",
+            "rev",
+            "revCount",
+            "lastModified",
+            "narHash",
+            "dir",
+        ],
         "git" => &[
             "type",
             "url",
@@ -79,6 +90,7 @@ fn allowed_attrs(ty: &str) -> &'static [&'static str] {
             "narHash",
             "allRefs",
             "name",
+            "dir",
             "dirtyRev",
             "dirtyShortRev",
             "verifyCommit",
@@ -96,9 +108,12 @@ fn allowed_attrs(ty: &str) -> &'static [&'static str] {
             "lastModified",
             "host",
             "treeHash",
+            "dir",
         ],
-        "hg" => &["type", "url", "ref", "rev", "revCount", "narHash", "name"],
-        "indirect" => &["type", "id", "ref", "rev", "narHash"],
+        "hg" => &[
+            "type", "url", "ref", "rev", "revCount", "narHash", "name", "dir",
+        ],
+        "indirect" => &["type", "id", "ref", "rev", "narHash", "dir"],
         _ => &[],
     }
 }

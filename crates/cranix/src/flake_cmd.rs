@@ -378,6 +378,12 @@ fn date(t: u64, local: bool) -> String {
     )
 }
 
+/// Parses `s` as a flake reference the way the command line does: a local
+/// path is resolved against the working directory.
+pub fn parse_flake_reference(s: &str, allow_missing: bool) -> Result<FlakeRef, String> {
+    flakeref::parse(s, Some(&crate::cwd()), allow_missing, true)
+}
+
 fn flake_ref_arg(args: &[String]) -> Result<FlakeRef, String> {
     let s = args
         .iter()

@@ -15,8 +15,18 @@ use crate::{Result, storeutil};
 pub struct Entry {
     pub from: Input,
     pub to: Input,
+    /// The `dir` of the entry: Nix keeps it among the `to` attributes and
+    /// ignores it when the entry matches.
     pub extra: Attrs,
     pub exact: bool,
+}
+
+impl Entry {
+    /// The `from` of the entry as it prints: a `flake:` reference with its
+    /// scheme once, followed by the entry's `dir`.
+    pub fn from_ref(&self) -> String {
+        self.from.to_string()
+    }
 }
 
 #[derive(Clone, Debug, Default)]

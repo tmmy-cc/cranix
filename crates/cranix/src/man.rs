@@ -192,6 +192,24 @@ const ABOUT: &[(&str, &str)] = &[
         "profile wipe-history",
         "delete the old generations of a profile",
     ),
+    ("registry", "manage the flake registry"),
+    ("registry list", "list the entries of the flake registries"),
+    (
+        "registry add",
+        "add or replace a flake in the user flake registry",
+    ),
+    (
+        "registry remove",
+        "remove a flake from the user flake registry",
+    ),
+    (
+        "registry resolve",
+        "resolve flake references using the registry",
+    ),
+    ("fmt", "reformat your code in the standard style"),
+    ("formatter", "build or run the formatter"),
+    ("formatter build", "build the current flake's formatter"),
+    ("formatter run", "reformat your code in the standard style"),
     ("completion", "print a shell completion script"),
     ("man", "write the manual pages"),
 ];
@@ -283,6 +301,30 @@ const DETAILS: &[(&str, &[&str])] = &[
         "nix-env",
         &[
             "The operation is one of the options --install, --uninstall, --upgrade, --query, --set, --set-flag, --rollback, --list-generations, --delete-generations and --switch-generation; the other options modify it.",
+        ],
+    ),
+    (
+        "registry",
+        &[
+            "The registries are, from lowest to highest precedence, the global registry that the flake-registry setting names, the system registry /etc/nix/registry.json, the user registry $XDG_CONFIG_HOME/nix/registry.json and the overrides of --override-flake. The system and user registries resolve flake references on the command line; flake inputs use the global registry.",
+        ],
+    ),
+    (
+        "registry resolve",
+        &[
+            "Each argument is looked up in all registries and printed as the direct flake reference it resolves to; nothing is fetched. --registry names another registry file.",
+        ],
+    ),
+    (
+        "formatter run",
+        &[
+            "The formatter is the formatter.<system> output of the flake in the current directory or the nearest parent with a flake.nix; its program gets the arguments after the options, so the flags of the formatter go after --.",
+        ],
+    ),
+    (
+        "formatter build",
+        &[
+            "The output link points at the formatter's program file, as Nix's does, and its path is printed.",
         ],
     ),
     (
