@@ -22,6 +22,33 @@ The descriptions of Nix, Lix and Snix reflect their public designs as of
 late 2025; they are summaries, not measurements, except where the
 benchmark section says otherwise.
 
+## Target version and compatibility policy
+
+cranix has a single target: Nix 2.35.6. It follows that release alone, as
+Nix itself has one current version at a time, and it has one set of
+formats in and out:
+
+* **Writes:** only the formats of Nix 2.35.6. A store or cache cranix
+  writes is one that Nix 2.35.6 reads; there is no mode that writes the
+  formats of an earlier Nix.
+* **Reads:** older data where cranix supports it, which for each format is
+  the data Nix 2.35.6 itself still reads. The remaining readers are
+  tracked in [#181](https://github.com/tmmy-cc/cranix/issues/181).
+
+The formats that differ between the releases are not switchable. Two
+mechanisms differ in kind:
+
+* The worker protocol negotiates: it serves clients from protocol 1.23 up
+  and exchanges the protocol features of 2.35.6, so a Nix 2.24 client or a
+  current one talks to a cranix daemon.
+* The on-disk and on-cache formats are not negotiated; they are the 2.35.6
+  formats here, including the SQLite schema version and the layout of
+  realisations in the database and in binary caches. Nix 2.35.6 upgrades
+  the database of an older store in place.
+
+`builtins.nixVersion`, the daemon handshake and `nix --version` name the
+target release and are updated together when it changes.
+
 ## At a glance
 
 |                        | Nix 2.24                    | Lix                          | Snix                                   | cranix                                   |

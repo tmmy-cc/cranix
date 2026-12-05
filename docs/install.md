@@ -162,14 +162,17 @@ reverted at once. A step that fails to revert stays in the receipt, so
 
 ## Switching from Nix and back
 
-cranix uses Nix 2.24's store, SQLite database and profile layout as they
-are, so a switch in either direction converts nothing:
+cranix uses Nix's store, SQLite database and profile layout as they are, so
+a switch in either direction converts nothing. cranix writes the formats
+of Nix 2.35.6, and a store Nix wrote keeps working, since cranix reads the
+data Nix 2.35.6 itself still reads:
 
-* the database `/nix/var/nix/db/db.sqlite` keeps Nix's schema, the same
-  `schema` file (version 10) and the same `ValidPaths`, `Refs` and
-  `DerivationOutputs` tables. Like Nix without the `ca-derivations`
-  feature, cranix creates the `Realisations` tables and `ca-schema`
-  (version 4) only with the first realisation;
+* the database `/nix/var/nix/db/db.sqlite` keeps Nix's schema: the same
+  `schema` file and the same `ValidPaths`, `Refs` and
+  `DerivationOutputs` tables that Nix writes. Like Nix without the
+  `ca-derivations` feature, cranix creates the `Realisations` tables and
+  `ca-schema` only with the first realisation, in the form Nix 2.35.6
+  uses;
 * profiles and their generations are `NAME-N-link` symlinks in the same
   places, and `nix-env --rollback`, `--switch-generation` and
   `--delete-generations` of either tool see those of the other;

@@ -87,6 +87,11 @@ example `cranix 0.2.0 (compatible with Nix 2.24.10)`. Newer Nix features
 are taken over only when cranix moves to a newer Nix release, which is a
 minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
 
+- **Target version:** cranix has a single target, Nix 2.35.6. It follows
+  that release alone, writes only the formats of Nix 2.35.6, and reads
+  older data where it supports it. There is no mode that writes the
+  formats of an earlier Nix. [docs/comparison.md](docs/comparison.md) has
+  the details.
 - **Releases:** only the newest release is supported; before 1.0 there
   are no maintenance branches, so fixes, security fixes included, come in
   the next release.
@@ -165,7 +170,7 @@ beside the store directory (`/nix/var/nix` for `--store /nix`,
 `DIR/nix/var/nix` for `--store local?root=DIR`), created as `nix-store
 --init` creates it when the store is new. cranix reads and writes
 validity, references, derivers, signatures, content addresses, derivation
-outputs and realisations there in the schema of Nix 2.24, holding
+outputs and realisations there in the schema of Nix, holding
 `db/big-lock` shared and writing through SQLite's write-ahead log as Nix
 does, so either tool can add, build and collect while the other runs. The
 store keeps its GC roots in Nix's `gcroots` (indirect roots in
