@@ -795,6 +795,51 @@ fn concurrent_clients_build_shared_derivations_once() {
     );
 }
 
+/// A daemon registers a build's outputs before a manifest that references
+/// them: a derivation built through the daemon is valid when the manifest
+/// is added next, which needs that invariant to register.
+#[test]
+fn a_manifest_added_after_a_build_finds_its_output_valid() {
+    let root = scratch("manifest-after-build");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let sd = store.dir.clone();
+    let hello = write_drv(&store, "hello", "echo hello > $out", &[]);
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let mut c = connect(&daemon, true);
+
+    let targets = [DerivedPath::Built {
+        drv: hello.clone(),
+        outputs: None,
+    }];
+    let results = c.build_paths_with_results(&targets).unwrap();
+    assert!(results[0].1.status.success(), "{}", results[0].1.error_msg);
+    let out = results[0].1.built_outputs["out"].out_path.clone();
+    assert!(daemon.store.is_valid(&out));
+
+    // The `profile` path of `nix profile`: the buildenv output with
+    // `manifest.json` in place of `manifest.nix`, referring to the package
+    // the daemon just built.
+    let refs: BTreeSet<StorePath> = [out.clone()].into();
+    let info = c.query_path_info(&out).unwrap().unwrap();
+    let mut nar_bytes = Vec::new();
+    c.nar_from_path(&out, &mut nar_bytes).unwrap();
+    let src = Store::open_at(&root.join("src")).unwrap();
+    src.import_nar(&info, &nar_bytes[..]).unwrap();
+    let text = format!(
+        "{{\"version\":2,\"elements\":[{{\"path\":\"{}\"}}]}}",
+        sd.print(&out)
+    );
+    let manifest = src
+        .add_text("manifest.json", text.as_bytes(), &refs)
+        .unwrap();
+    let info = src.query_info(&manifest).unwrap().unwrap();
+    assert_eq!(info.references, refs);
+    c.add_multiple_to_store(&[info], &nar_of(&src), true)
+        .unwrap();
+    assert!(daemon.store.is_valid(&manifest));
+    assert!(c.query_valid_paths(&refs).unwrap().contains(&out));
+}
+
 fn serve_client(store: Arc<Store>, write: bool) -> cranix_daemon::serve::ServeConnection {
     let (a, b) = UnixStream::pair().unwrap();
     let sd = store.dir.clone();
