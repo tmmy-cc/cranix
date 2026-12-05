@@ -191,7 +191,7 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
 pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
     if profile.join("manifest.json").exists() {
         return Err(format!(
-            "profile '{}' is incompatible with 'nix-env'; please use 'nix profile' instead",
+            "profile \"{}\" is incompatible with 'nix-env'; please use 'nix profile' instead",
             profile.display()
         ));
     }
@@ -210,6 +210,35 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
         Ok(out)
     })();
     r.map_err(|e| format!("reading '{}': {e}", manifest.display()))
+}
+
+/// `nix-env -i DRV`, for the repl's `:i`: adds the derivation's package to
+/// the default profile, after building it. An environment of `nix profile`
+/// there fails as `nix-env` does, and leaves it as it was.
+pub fn install_derivation(
+    cli: &Cli,
+    ev: &Eval,
+    drv: &cranix_core::StorePath,
+) -> Result<(), String> {
+    let elem = elem_of_path(ev, &ev.store.dir.print(drv))?;
+    let profile = match std::env::var_os("NIX_PROFILE").map(PathBuf::from) {
+        Some(p) => profiles::absolute(&p)?,
+        None => profiles::absolute(&profiles::default_env_profile(&cli.settings))?,
+    };
+    let existing = installed(ev, &profile)?;
+    eprintln!("installing '{}'", elem.name);
+    realise(cli, ev, std::slice::from_ref(&elem))?;
+    let name = elem.drv_name().name;
+    let mut elems = Vec::new();
+    for e in existing {
+        if e.drv_name().name == name {
+            eprintln!("replacing old '{}'", e.name);
+        } else {
+            elems.push(e);
+        }
+    }
+    elems.push(elem);
+    create_user_env(cli, ev, &profile, &elems)
 }
 
 /// Writes a user environment holding `elems` as the profile's next

@@ -1465,7 +1465,7 @@ fn dev_drv(
 /// built: the variables, `stdenv/setup` and the `shellHook`, as both
 /// `develop` and `print-dev-env` (direnv's `use flake`) use it. Also the
 /// build directory and the derivation.
-fn dev_env(
+pub fn dev_env(
     ev: &Eval,
     cli: &Cli,
     drv_path: &StorePath,
@@ -1504,6 +1504,28 @@ fn dev_env(
     Ok((rc, tmp, drv))
 }
 
+/// Starts a shell in the environment that `dev_env` describes, as
+/// `nix-shell` does for a derivation: its variables, `stdenv/setup`, the
+/// `shellHook` and the build directory, in an interactive bash.
+pub fn run_shell(
+    ev: &Eval,
+    cli: &Cli,
+    drv: &cranix_core::Derivation,
+    rc: &str,
+    tmp: &std::path::Path,
+    command: Option<Vec<String>>,
+) -> Result<(), String> {
+    // As `nix-shell`: the prompt settings, and the `$SHELL` of the
+    // derivation's environment.
+    let rc = shell_rc(cli, None, &mut rc.to_string(), command.as_deref());
+    let bash = drv
+        .env
+        .get("SHELL")
+        .filter(|s| ev.store.resolve(s).exists())
+        .map(|s| ev.store.resolve(s).to_string_lossy().into_owned());
+    run_shell_impl(&rc, tmp, command, bash)
+}
+
 /// `nix develop`: the derivation's environment with its inputs built and
 /// `stdenv/setup` sourced, then its `shellHook`, in an interactive bash
 /// (from the flake's `nixpkgs` input, as in Nix) or running `--command`.
@@ -1517,7 +1539,29 @@ fn develop(
     let (drv_path, inst) = dev_drv(ev, cli, flags, spec)?;
     let (mut rc, tmp, drv) = dev_env(ev, cli, &drv_path)?;
     let command = command.filter(|c| !c.is_empty());
-    match &command {
+    let rc = shell_rc(cli, inst.as_ref(), &mut rc, command.as_deref());
+    let bash = inst
+        .as_ref()
+        .and_then(|i| interactive_bash(ev, cli, flags, i))
+        .unwrap_or_else(|| {
+            drv.env
+                .get("SHELL")
+                .filter(|s| ev.store.resolve(s).exists())
+                .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
+                .unwrap_or_else(|| "bash".into())
+        });
+    run_shell_impl(&rc, &tmp, command, Some(bash))
+}
+
+/// The shell code that starts the environment of `drv`: the variables of
+/// `dev_env`'s code, the shell's prompt settings, and the command to run.
+pub fn shell_rc(
+    cli: &Cli,
+    inst: Option<&Installable>,
+    rc: &mut String,
+    command: Option<&[String]>,
+) -> String {
+    match command {
         Some(c) => rc.push_str(&format!(
             "exec {}\n",
             c.iter()
@@ -1526,17 +1570,15 @@ fn develop(
                 .join(" ")
         )),
         None => {
-            rc = format!(
+            *rc = format!(
                 "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n{rc}\nshopt -s expand_aliases\n"
             );
             // The flake's `nixConfig` overrides the configuration.
-            let setting = |k: &str, dflt: &str| match inst
-                .as_ref()
-                .and_then(|i| i.locked.flake.config.get(k))
-            {
-                Some(flake::ConfigValue::Str(v)) => v.clone(),
-                _ => dflt.to_string(),
-            };
+            let setting =
+                |k: &str, dflt: &str| match inst.and_then(|i| i.locked.flake.config.get(k)) {
+                    Some(flake::ConfigValue::Str(v)) => v.clone(),
+                    _ => dflt.to_string(),
+                };
             let st = &cli.settings;
             let (p, pre, suf) = (
                 setting("bash-prompt", &st.bash_prompt),
@@ -1557,21 +1599,23 @@ fn develop(
             }
         }
     }
+    rc.clone()
+}
+
+/// Writes `rc` next to `tmp` and starts `bash` with it: interactively on a
+/// terminal, through `$BASH_ENV` off one, or running `command`.
+fn run_shell_impl(
+    rc: &str,
+    tmp: &Path,
+    command: Option<Vec<String>>,
+    bash: Option<String>,
+) -> Result<(), String> {
     let rcfile = tmp.join("rc");
     std::fs::File::create(&rcfile)
         .and_then(|mut f| f.write_all(rc.as_bytes()))
         .map_err(|e| e.to_string())?;
     let rcpath = rcfile.to_string_lossy().into_owned();
-    let bash = inst
-        .as_ref()
-        .and_then(|i| interactive_bash(ev, cli, flags, i))
-        .unwrap_or_else(|| {
-            drv.env
-                .get("SHELL")
-                .filter(|s| ev.store.resolve(s).exists())
-                .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
-                .unwrap_or_else(|| "bash".into())
-        });
+    let bash = bash.unwrap_or_else(|| "bash".into());
     let mut env = BTreeMap::new();
     env.insert(
         "ORIG_PATH".into(),
