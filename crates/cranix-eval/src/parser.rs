@@ -608,7 +608,7 @@ impl<'a> Parser<'a> {
                 let body = self.expr()?;
                 Ok(Ast::Lambda {
                     arg: Some(arg),
-                    formals: Some(formals),
+                    formals: Some(Box::new(formals)),
                     body: Box::new(body),
                     pos,
                 })
@@ -640,7 +640,7 @@ impl<'a> Parser<'a> {
                 let body = self.expr()?;
                 Ok(Ast::Lambda {
                     arg,
-                    formals: Some(formals),
+                    formals: Some(Box::new(formals)),
                     body: Box::new(body),
                     pos,
                 })
