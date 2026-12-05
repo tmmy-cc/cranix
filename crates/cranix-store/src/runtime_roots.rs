@@ -283,10 +283,17 @@ mod tests {
 
     #[test]
     fn the_daemon_answers_with_nul_terminated_paths() {
-        let (a, mut b) = UnixStream::pair().unwrap();
+        let (a, b) = UnixStream::pair().unwrap();
+        // Read while the daemon writes: the reply holds every root of the
+        // host, which outgrows the socket's buffer on a busy machine.
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let mut b = b;
+            b.read_to_end(&mut got).unwrap();
+            got
+        });
         answer(&dir(), a).unwrap();
-        let mut got = Vec::new();
-        b.read_to_end(&mut got).unwrap();
+        let got = reader.join().unwrap();
         assert!(got.is_empty() || got.ends_with(&[0]));
     }
 }
