@@ -811,8 +811,48 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     ev.force(&r)
 }
 
+/// The files a command line names, leaving out the values of options.
+fn target_files(args: &[String], with_value: &[&str]) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if with_value.contains(&a.as_str()) {
+            it.next();
+        } else if !a.starts_with('-') {
+            files.push(a.clone());
+        }
+    }
+    files
+}
+
 fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let mut out = String::new();
+    cmd_eval_to(cli, args, &mut out)?;
+    print!("{out}");
+    Ok(())
+}
+
+/// `cmd_eval`, with the value it prints added to `out`.
+fn cmd_eval_to(cli: &Cli, args: &[String], out: &mut String) -> Result<(), String> {
     let mut args = args.to_vec();
+    // nix-instantiate --eval --raw prints the value of every file it is
+    // given, one after another; for the other modes the first file is the
+    // one that counts.
+    let files = target_files(&args, &["-A", "--attr", "-E", "--expr"]);
+    let raw = args.iter().any(|a| a == "--raw");
+    if files.len() > 1 && raw {
+        let common: Vec<String> = args
+            .iter()
+            .filter(|a| !files.contains(a))
+            .cloned()
+            .collect();
+        for f in files {
+            let mut one = common.clone();
+            one.push(f);
+            cmd_eval_to(cli, &one, out)?;
+        }
+        return Ok(());
+    }
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let t = parse_target(&args, &[])?;
     if let Some(spec) = t
@@ -820,13 +860,20 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
         .as_deref()
         .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f))
     {
-        return flake_cmd::cmd_eval(
+        let s = flake_cmd::eval_installable_text(
             cli,
             spec,
             &flags,
             t.flags.contains("--json"),
             t.flags.contains("--raw"),
-        );
+        )?;
+        if t.flags.contains("--raw") || t.flags.contains("--no-trailing-newline") {
+            out.push_str(&s);
+        } else {
+            out.push_str(&s);
+            out.push('\n');
+        }
+        return Ok(());
     }
     let ev = new_eval(cli)?;
     let r = (|| {
@@ -836,7 +883,10 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
             print::to_json(&ev, &v, &mut s, &mut Default::default())?;
             Ok(s)
         } else if t.flags.contains("--raw") {
-            Ok(ev.force_str(&v)?.s.clone())
+            // `--no-trailing-newline` is nix-instantiate --eval --raw,
+            // whose message says what it was doing.
+            let report = t.flags.contains("--no-trailing-newline");
+            raw_string(&ev, &v, report)
         } else {
             let strict = !t.flags.contains("--lazy");
             if strict {
@@ -847,11 +897,56 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
     })();
     match r {
         Ok(s) => {
-            println!("{s}");
+            // `--no-trailing-newline` and `--join`: nix-instantiate
+            // --eval --raw prints the string as it is.
+            if t.flags.contains("--no-trailing-newline") {
+                out.push_str(&s);
+            } else {
+                out.push_str(&s);
+                out.push('\n');
+            }
             Ok(())
         }
         Err(e) => Err(render_error(&ev, cli, &e)),
     }
+}
+
+/// The string `v` is, as `--raw` prints it; Nix says
+/// "cannot coerce" for a value that is not a string.
+pub(crate) fn raw_string(ev: &Eval, v: &Value, coerce_message: bool) -> cranix_eval::R<String> {
+    if coerce_message {
+        let mut ctx = Default::default();
+        return ev
+            .coerce_to_string(
+                v,
+                &cranix_eval::eval::CoerceOpts {
+                    more: false,
+                    copy: false,
+                },
+                &mut ctx,
+            )
+            .map_err(|mut e| {
+                // Nix adds this frame before any of the evaluation's, so
+                // it is the outermost one; its list is innermost first.
+                // One empty frame follows it in Nix's output.
+                let before = std::mem::take(&mut e.trace);
+                let frames: Vec<cranix_eval::error::Frame> = before
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(cranix_eval::error::Frame::new("", None)))
+                    .chain(std::iter::once(cranix_eval::error::Frame::new(
+                        "while generating the nix-instantiate output",
+                        None,
+                    )))
+                    .collect();
+                // `Trace` keeps the innermost frames it is given first.
+                for f in frames.into_iter().rev() {
+                    e.trace.push(f);
+                }
+                e
+            });
+    }
+    Ok(ev.force_str(v)?.s.clone())
 }
 
 /// Derivations named by a value: one derivation, a list of them, or the

@@ -809,6 +809,8 @@ mod tests {
             "--intent-to-add",
             "--force",
             "--rcfile",
+            // `nix-instantiate --eval --raw`, which cranix's eval takes.
+            "--no-trailing-newline",
         ];
         let mut missing = Vec::new();
         for src in sources {

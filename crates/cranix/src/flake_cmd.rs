@@ -1223,13 +1223,15 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
 }
 
 /// `cranix eval INSTALLABLE`.
-pub fn cmd_eval(
+/// The value of an installable as `eval` prints it: JSON, raw, or Nix
+/// syntax.
+pub fn eval_installable_text(
     cli: &Cli,
     spec: &str,
     flags: &FlakeFlags,
     json: bool,
     raw: bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let ev = new_eval(cli, flags.impure)?;
     let r = (|| -> R<String> {
         let inst = lock_installable(&ev, flags, spec)?;
@@ -1259,17 +1261,7 @@ pub fn cmd_eval(
         }
         Ok(s)
     })();
-    match r {
-        Ok(s) => {
-            if raw {
-                print!("{s}");
-            } else {
-                println!("{s}");
-            }
-            Ok(())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+    r.map_err(|e| e.to_string())
 }
 
 fn eval_value(ev: &Eval, cli: &Cli, inst: &Installable, json: bool, raw: bool) -> R<String> {
