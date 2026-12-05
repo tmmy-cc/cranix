@@ -7,12 +7,37 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+cranix targets Nix 2.35.6. It writes the formats of that release alone:
+the content-addressed store and realisation layout and the worker
+protocol up to 1.39. A Nix 2.24 install, its store and its binary caches
+are read where Nix 2.35.6 reads them.
+
+### Changed
+
+- **Target version:** cranix follows Nix 2.35.6. `nix --version` prints
+  `nix (cranix, compatible with Nix 2.35) 2.35.6`, `cranix --version`
+  names 2.35.6, `builtins.nixVersion` is `2.35.6`, the daemon reports it
+  to its clients, and the package has the version `2.35.6`, so NixOS and
+  nix-darwin pick the syntax and commands of that release.
+- **Incompatible with Nix 2.24 and earlier:** a store cranix writes holds
+  content-addressed store paths in the form of 2.35.6 and keeps
+  realisations in its layout, in the database and in binary caches, which
+  Nix 2.24 cannot read. The worker protocol is 1.39; the daemon serves
+  clients from protocol 1.23 up, so a Nix 2.24 client can use a cranix
+  daemon, and cranix can use a Nix 2.24 daemon.
+- `nix --version` names 2.35.6 from a single value in the source, used by
+  the daemon handshake, the REPL banner and the downloader's user agent as
+  well.
+- The documented and measured comparison with Nix in
+  [docs/comparison.md](docs/comparison.md) and on the site is re-taken
+  against Nix 2.35.6.
+
 ### Added
 
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
   also copy the valid outputs of the derivations in the closure, as in Nix.
 - `store add --mode git` and `hash path --mode git` ingest Git objects
-  with SHA-256 as Nix 2.35 does, matching its store paths and content
+  with SHA-256 as Nix 2.35.6 does, matching its store paths and content
   addresses; SHA-1 stays accepted and other algorithms are refused.
 
 ## [0.2.0] - 2026-12-04
