@@ -19,9 +19,11 @@ let
   cargoToml = lib.importTOML ../Cargo.toml;
 
   # The Nix release whose daemon protocol and settings cranix follows
-  # (NIX_VERSION in crates/cranix-daemon/src/proto.rs). NixOS and nix-darwin
-  # pick nix.conf syntax and commands by `nix.package.version`.
-  nixVersion = "2.24.10";
+  # (NIX_VERSION in crates/cranix-core/src/version.rs), which names and
+  # versions the package as Nix does. NixOS and nix-darwin pick nix.conf
+  # syntax and commands by `nix.package.version`. `checks.nix` holds the
+  # two versions to each other.
+  nixVersion = "2.35.6";
 
   runtimeTools = [
     curl

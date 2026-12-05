@@ -1,5 +1,5 @@
 //! A cgroup v2 per build (`use-cgroups` with the `cgroups` experimental
-//! feature), as in Nix 2.24: the builder runs in a cgroup below the one
+//! feature), as in Nix 2.35.6: the builder runs in a cgroup below the one
 //! of the process that starts it, every process in it is killed when the
 //! build ends, and its CPU time is read from `cpu.stat`.
 

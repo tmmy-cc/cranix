@@ -82,7 +82,7 @@ sudo ./cranix-0.1.0-x86_64-linux/install install
 ```
 
 Then open a new shell; `nix --version` prints
-`nix (cranix, compatible with Nix 2.24) 2.24.10`.
+`nix (cranix, compatible with Nix 2.35) 2.35.6`.
 
 What `install` changes:
 
@@ -199,11 +199,12 @@ above. The default profile's generation for cranix stays after uninstall
 and its paths stay until a garbage collection.
 
 The switch is tested both ways by the `nixos-upgrade` and `installer-vm`
-checks: on Nix 2.24 they create user and system generations, a direct and
-an indirect GC root, switch to cranix, check that generations, roots,
-schema and valid paths are unchanged, build, collect garbage (keeping every
-root and deleting an unrooted path), roll a profile back, verify the store
-with `--check-contents`, and do the same again after switching back to Nix.
+checks: on the reference Nix they create user and system generations, a
+direct and an indirect GC root, switch to cranix, check that generations,
+roots, schema and valid paths are unchanged, build, collect garbage
+(keeping every root and deleting an unrooted path), roll a profile back,
+verify the store with `--check-contents`, and do the same again after
+switching back to Nix.
 
 ## Testing without changing the machine
 
@@ -229,8 +230,8 @@ release bundle; and on Linux `installer-vm` installs from the bundle in a
 NixOS VM without Nix, builds as a user through the daemon and uninstalls.
 On macOS the CI job `macos-installer` runs `tests/macos-install.sh` on a
 GitHub macOS runner: it installs from the bundle, builds through the
-launchd daemon and uninstalls, and in a second run upgrades a Nix 2.24
-install made by Nix's installer and uninstalls back to it. Both runs
+launchd daemon and uninstalls, and in a second run upgrades a Nix install
+made by the installer of 2.35.6 and uninstalls back to it. Both runs
 compare users, groups, APFS volumes, launchd jobs and `/etc` with the
 state before.
 The CI job `nix-darwin` (`tests/darwin-switch.sh`) installs from the
