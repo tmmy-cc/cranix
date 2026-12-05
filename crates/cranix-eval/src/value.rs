@@ -54,7 +54,13 @@ impl Borrow<str> for SymKey {
 
 thread_local! {
     static INTERNER: RefCell<HashSet<SymKey>> = RefCell::new(HashSet::new());
+    /// The size at which the interner is next pruned of dead symbols.
+    static PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
 }
+
+/// The interner is not pruned below this many entries, and grows its prune
+/// threshold by doubling so that pruning costs amortized constant time.
+const PRUNE_MIN: usize = 4096;
 
 /// The number of interned symbols on this thread, for tests that check the
 /// interner does not grow without bound.
@@ -76,8 +82,14 @@ impl Sym {
             });
             // Drop the entries of symbols that are gone, so a long run that
             // keeps inventing names does not grow the set without bound.
-            if i.len() >= 4096 {
+            // Prune when the set has doubled since the last prune, which is
+            // amortized O(1) per insert; pruning on every insert above a
+            // fixed size would be quadratic in the number of live names.
+            let n = i.len();
+            if n >= PRUNE_MIN && n >= PRUNE_EVERY.with(|e| e.get()) {
                 i.retain(|k| k.sym.strong_count() > 0);
+                let len = i.len();
+                PRUNE_EVERY.with(|e| e.set(len.saturating_mul(2).max(PRUNE_MIN)));
             }
             i.replace(SymKey {
                 name: r.name.clone(),
@@ -152,6 +164,7 @@ thread_local! {
     /// ones read from different strings share one allocation. Held weakly,
     /// so the set does not keep every path ever seen alive.
     static CTX_STRS: RefCell<HashSet<CtxStrKey>> = RefCell::new(HashSet::new());
+    static CTX_PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
 }
 
 /// An interned context string: the text, with a weak pointer to the shared
@@ -182,8 +195,11 @@ fn intern_ctx_str(s: &Rc<str>) -> Rc<str> {
         if let Some(r) = i.get(&**s).and_then(|k| k.1.upgrade()) {
             return r;
         }
-        if i.len() >= 4096 {
+        let n = i.len();
+        if n >= PRUNE_MIN && n >= CTX_PRUNE_EVERY.with(|e| e.get()) {
             i.retain(|k| k.1.strong_count() > 0);
+            let len = i.len();
+            CTX_PRUNE_EVERY.with(|e| e.set(len.saturating_mul(2).max(PRUNE_MIN)));
         }
         i.replace(CtxStrKey(Box::from(&**s), Rc::downgrade(s)));
         s.clone()
