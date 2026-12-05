@@ -57,6 +57,50 @@ pub struct Parser<'a> {
     /// Deprecated constructs seen, with their offsets, for the warnings
     /// that `deprecation-warnings` and `deprecation-errors` turn on.
     pub deprecated: Vec<(Deprecation, usize)>,
+    /// Literals the `lint-*` settings of Nix 2.35 look at, with their text
+    /// and offsets.
+    pub lints: Vec<(LiteralLint, String, usize)>,
+}
+
+/// The literals Nix 2.35's `lint-url-literals`, `lint-short-path-literals`
+/// and `lint-absolute-path-literals` warn about or reject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LiteralLint {
+    Url,
+    ShortPath,
+    AbsolutePath,
+    HomePath,
+}
+
+impl LiteralLint {
+    /// The setting that controls the lint.
+    pub fn setting(self) -> &'static str {
+        match self {
+            LiteralLint::Url => "lint-url-literals",
+            LiteralLint::ShortPath => "lint-short-path-literals",
+            LiteralLint::AbsolutePath | LiteralLint::HomePath => "lint-absolute-path-literals",
+        }
+    }
+
+    /// Nix's message about the literal `lit`, phrased for the severity it is
+    /// reported at ("disallowed" for fatal, "discouraged" for a warning).
+    pub fn message(self, lit: &str, fatal: bool) -> String {
+        match self {
+            LiteralLint::Url => format!(
+                "URL literals are {}. Consider using a string literal \"{lit}\" instead",
+                if fatal { "disallowed" } else { "discouraged" }
+            ),
+            LiteralLint::ShortPath => format!(
+                "relative path literal '{lit}' should be prefixed with '.' for clarity: './{lit}'"
+            ),
+            LiteralLint::AbsolutePath => format!(
+                "absolute path literals are not portable. Consider replacing path literal '{lit}' by a string, relative path, or parameter"
+            ),
+            LiteralLint::HomePath => format!(
+                "home path literals are not portable. Consider replacing path literal '{lit}' by a string, relative path, or parameter"
+            ),
+        }
+    }
 }
 
 /// Constructs that still work as in Nix 2.24 but that Lix, or cranix's own
@@ -172,6 +216,7 @@ impl<'a> Parser<'a> {
             home: std::env::var("HOME").unwrap_or_default(),
             depth: 0,
             deprecated: Vec::new(),
+            lints: Vec::new(),
         }
     }
 
@@ -180,6 +225,37 @@ impl<'a> Parser<'a> {
             offset,
             msg: msg.into(),
         })
+    }
+
+    /// Records a path literal for the `lint-*-path-literals` settings.
+    fn lint_path(&mut self, p: &str, at: usize) {
+        if p.starts_with('/') {
+            self.lints
+                .push((LiteralLint::AbsolutePath, p.to_string(), at));
+        } else if !p.starts_with('.') {
+            self.lints.push((LiteralLint::ShortPath, p.to_string(), at));
+        }
+    }
+
+    /// Fails, as Nix 2.35 does, for a string literal holding NUL bytes.
+    fn no_nul(&self, off: usize, parts: Vec<StrPart>) -> R<Vec<StrPart>> {
+        let lit: String = parts
+            .iter()
+            .filter_map(|p| match p {
+                StrPart::Lit(l) => Some(l.as_str()),
+                StrPart::Interp(_) => None,
+            })
+            .collect();
+        if lit.contains('\0') {
+            return self.err(
+                off,
+                format!(
+                    "input string '{}' cannot be represented as Nix string because it contains null bytes",
+                    lit.replace('\0', "\u{2400}")
+                ),
+            );
+        }
+        Ok(parts)
     }
 
     fn mkpos(&self, off: usize) -> Pos {
@@ -717,6 +793,7 @@ impl<'a> Parser<'a> {
                         Tok::DQuote => {
                             self.next()?;
                             let parts = self.string_body()?;
+                            let parts = self.no_nul(at + 1, parts)?;
                             match static_string(&parts) {
                                 Some(s) => names.push((Sym::new(&s), self.mkpos(at))),
                                 None => {
@@ -725,8 +802,21 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         }
+                        // `${"a"}` names a in Nix 2.35: a static string.
                         Tok::Interp => {
-                            return self.err(at, "dynamic attributes not allowed in inherit");
+                            self.next()?;
+                            let e = self.expr()?;
+                            self.expect("}")?;
+                            match &e {
+                                Ast::Str(parts, _) if static_string(parts).is_some() => {
+                                    let n = static_string(parts).unwrap_or_default();
+                                    names.push((Sym::new(&n), self.mkpos(at)));
+                                }
+                                _ => {
+                                    return self
+                                        .err(at, "dynamic attributes not allowed in inherit");
+                                }
+                            }
                         }
                         t => return self.err(
                             at,
@@ -777,6 +867,7 @@ impl<'a> Parser<'a> {
             Tok::Kw(k) if k == "or" => Ok(AttrName::Static(Sym::new(k))),
             Tok::DQuote => {
                 let parts = self.string_body()?;
+                let parts = self.no_nul(at + 1, parts)?;
                 match static_string(&parts) {
                     Some(s) => Ok(AttrName::Static(Sym::new(&s))),
                     None => Ok(AttrName::Dynamic(Ast::Str(parts, self.mkpos(at)))),
@@ -943,11 +1034,19 @@ impl<'a> Parser<'a> {
             Tok::Id(n) => Ast::Var(Sym::new(&n), pos),
             Tok::Int(n) => Ast::Int(n),
             Tok::Float(f) => Ast::Float(f),
-            Tok::Path(p) => Ast::Path(self.resolve_path(&p)),
-            Tok::HPath(p) => Ast::Path(canon_path(&format!("{}{}", self.home, p))),
+            Tok::Path(p) => {
+                self.lint_path(&p, at);
+                Ast::Path(self.resolve_path(&p))
+            }
+            Tok::HPath(p) => {
+                self.lints
+                    .push((LiteralLint::HomePath, format!("~{p}"), at));
+                Ast::Path(canon_path(&format!("{}{}", self.home, p)))
+            }
             Tok::SPath(p) => Ast::SearchPath(p, pos),
             Tok::Uri(u) => {
                 self.deprecated.push((Deprecation::UrlLiterals, at));
+                self.lints.push((LiteralLint::Url, u.clone(), at));
                 Ast::Str(vec![StrPart::Lit(u)], pos)
             }
             Tok::PathStart(p) => {
@@ -986,8 +1085,14 @@ impl<'a> Parser<'a> {
                 }
                 Ast::PathInterp(parts, pos)
             }
-            Tok::DQuote => Ast::Str(self.string_body()?, pos),
-            Tok::IndOpen => Ast::Str(self.ind_string_body()?, pos),
+            Tok::DQuote => {
+                let parts = self.string_body()?;
+                Ast::Str(self.no_nul(at + 1, parts)?, pos)
+            }
+            Tok::IndOpen => {
+                let parts = self.ind_string_body()?;
+                Ast::Str(self.no_nul(at + 2, parts)?, pos)
+            }
             Tok::Sym("(") => {
                 let e = self.expr()?;
                 self.expect(")")?;

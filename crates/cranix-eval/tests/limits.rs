@@ -17,6 +17,7 @@ fn eval(name: &str) -> Rc<Eval> {
         experimental_features: Default::default(),
         resolve_search: None,
         deprecations: Default::default(),
+        literal_lints: Default::default(),
     };
     Eval::new(store, opts)
 }

@@ -227,6 +227,9 @@ impl Parser<'_> {
 
     fn key_value(&mut self, table: &mut Table) -> R<()> {
         let key = self.key()?;
+        for k in &key {
+            crate::print::check_no_nul(k)?;
+        }
         self.ws();
         self.expect(b'=', "'=' after a key")?;
         self.ws();
@@ -297,7 +300,7 @@ impl Parser<'_> {
                     self.i += 1;
                     self.basic_string()?
                 };
-                Ok(Node::Value(nix_string(s)))
+                Ok(Node::Value(nix_string(s)?))
             }
             Some(b'\'') => {
                 let s = if self.at("'''") {
@@ -307,7 +310,7 @@ impl Parser<'_> {
                     self.i += 1;
                     self.literal_string()?
                 };
-                Ok(Node::Value(nix_string(s)))
+                Ok(Node::Value(nix_string(s)?))
             }
             Some(b't') if self.at("true") => {
                 self.i += 4;
@@ -392,9 +395,11 @@ impl Parser<'_> {
         if tok.is_empty() {
             return err("expected a value after '='");
         }
-        parse_number(tok)
-            .map(Node::Value)
-            .or_else(|_| err(format!("invalid value '{tok}'")))
+        match parse_number(tok) {
+            Ok(v) => Ok(Node::Value(v)),
+            Err(Some(msg)) => err(msg),
+            Err(None) => err(format!("invalid value '{tok}'")),
+        }
     }
 
     /// Whether a date (`1979-05-27`) or time (`07:32:00`) starts here.
@@ -618,12 +623,10 @@ fn utf8(b: Vec<u8>) -> String {
     String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
-/// Nix strings end at a NUL character.
-fn nix_string(mut s: String) -> Value {
-    if let Some(i) = s.find('\0') {
-        s.truncate(i);
-    }
-    Value::str(s)
+/// A Nix string; since Nix 2.35 one holding a NUL character is an error.
+fn nix_string(s: String) -> R<Value> {
+    crate::print::check_no_nul(&s)?;
+    Ok(Value::str(s))
 }
 
 /// Digits with single underscores between them.
@@ -637,7 +640,15 @@ fn digits(s: &str, ok: impl Fn(u8) -> bool) -> Option<String> {
         .then(|| s.replace('_', ""))
 }
 
-fn parse_number(tok: &str) -> Result<Value, ()> {
+/// A number, or why it is not one: `Some` for an integer out of the
+/// range of Nix integers, which Nix 2.35 rejects.
+fn parse_number(tok: &str) -> Result<Value, Option<String>> {
+    let too_large = || {
+        Some(
+            "[error] toml::parse_dec_integer: too large integer: current max digits = 2^63"
+                .to_string(),
+        )
+    };
     let (sign, body) = match tok.as_bytes()[0] {
         b'+' => ("", &tok[1..]),
         b'-' => ("-", &tok[1..]),
@@ -656,12 +667,9 @@ fn parse_number(tok: &str) -> Result<Value, ()> {
     }
     for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
         if let Some(d) = tok.strip_prefix(prefix) {
-            let d = digits(d, |c| (c as char).is_digit(radix)).ok_or(())?;
-            return Ok(Value::Int(
-                u64::from_str_radix(&d, radix)
-                    .map_err(|_| ())?
-                    .min(i64::MAX as u64) as i64,
-            ));
+            let d = digits(d, |c| (c as char).is_digit(radix)).ok_or(None)?;
+            let n = u64::from_str_radix(&d, radix).map_err(|_| too_large())?;
+            return i64::try_from(n).map(Value::Int).map_err(|_| too_large());
         }
     }
     let no_leading_zero = |d: &str| !(d.len() > 1 && d.starts_with('0'));
@@ -675,17 +683,17 @@ fn parse_number(tok: &str) -> Result<Value, ()> {
     };
     let int = digits(int, |c| c.is_ascii_digit())
         .filter(|d| no_leading_zero(d))
-        .ok_or(())?;
+        .ok_or(None)?;
     if frac.is_none() && exp.is_none() {
-        let n = format!("{sign}{int}").parse::<i128>().map_err(|_| ())?;
-        return Ok(Value::Int(
-            n.clamp(i64::MIN as i128, i64::MAX as i128) as i64
-        ));
+        return format!("{sign}{int}")
+            .parse::<i64>()
+            .map(Value::Int)
+            .map_err(|_| too_large());
     }
     let mut f = format!("{sign}{int}");
     if let Some(frac) = frac {
         f.push('.');
-        f.push_str(&digits(frac, |c| c.is_ascii_digit()).ok_or(())?);
+        f.push_str(&digits(frac, |c| c.is_ascii_digit()).ok_or(None)?);
     }
     if let Some(exp) = exp {
         let (esign, e) = match exp.as_bytes().first() {
@@ -695,9 +703,9 @@ fn parse_number(tok: &str) -> Result<Value, ()> {
         };
         f.push('e');
         f.push_str(esign);
-        f.push_str(&digits(e, |c| c.is_ascii_digit()).ok_or(())?);
+        f.push_str(&digits(e, |c| c.is_ascii_digit()).ok_or(None)?);
     }
-    f.parse::<f64>().map(Value::Float).map_err(|_| ())
+    f.parse::<f64>().map(Value::Float).map_err(|_| None)
 }
 
 /// Descends to the table at `path`, entering the last table of arrays

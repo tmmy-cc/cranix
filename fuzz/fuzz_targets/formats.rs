@@ -11,7 +11,7 @@ use libfuzzer_sys::fuzz_target;
 thread_local! {
     static EV: Rc<Eval> = {
         let root = cranix_fuzz::fresh_dir("formats");
-        Eval::new(Store::open_at(&root).unwrap(), Options { search_path: Vec::new(), system: "x86_64-linux".into(), pure: true, trace_verbose: false, experimental_features: Default::default(), resolve_search: None, deprecations: Default::default() })
+        Eval::new(Store::open_at(&root).unwrap(), Options { search_path: Vec::new(), system: "x86_64-linux".into(), pure: true, trace_verbose: false, experimental_features: Default::default(), resolve_search: None, deprecations: Default::default(), literal_lints: Default::default() })
     };
 }
 

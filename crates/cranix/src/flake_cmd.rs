@@ -98,6 +98,7 @@ pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
             experimental_features: cli.settings.experimental_features.clone(),
             resolve_search: None,
             deprecations: Default::default(),
+            literal_lints: crate::literal_lints(&cli.settings),
         },
     );
     Ok(ev)

@@ -45,6 +45,8 @@ pub struct Options {
     /// What to do about each deprecated construct; absent ones are
     /// allowed silently, as in Nix.
     pub deprecations: BTreeMap<Deprecation, Lint>,
+    /// The `lint-*` literal settings of Nix 2.35 that are not `ignore`.
+    pub literal_lints: BTreeMap<crate::parser::LiteralLint, Lint>,
 }
 
 /// How a deprecated construct is reported.
@@ -281,10 +283,9 @@ impl Eval {
             (files.len() - 1) as u32
         };
         // A cached tree does not know which deprecated constructs it has.
-        let cache = self
-            .ast_cache
-            .as_ref()
-            .filter(|c| self.opts.deprecations.is_empty() && c.wants(src));
+        let cache = self.ast_cache.as_ref().filter(|c| {
+            self.opts.deprecations.is_empty() && self.opts.literal_lints.is_empty() && c.wants(src)
+        });
         let key = cache.map(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
             crate::astcache::AstCache::key(src, base_dir, &home)
@@ -316,6 +317,29 @@ impl Eval {
                     })
                     .collect();
                 self.report_deprecated(&found)?;
+                for (l, lit, offset) in &parser.lints {
+                    let pos = Pos {
+                        file,
+                        offset: *offset as u32,
+                    };
+                    match self.opts.literal_lints.get(l) {
+                        None => {}
+                        Some(Lint::Warn) => eprintln!(
+                            "warning: {} ({})\n       at {}",
+                            l.message(lit, false),
+                            l.setting(),
+                            self.fmt_pos(pos)
+                        ),
+                        Some(Lint::Error) => {
+                            let mut e = EvalError::new(
+                                ErrKind::Other,
+                                format!("{} ({})", l.message(lit, true), l.setting()),
+                            );
+                            e.pos = Some(pos);
+                            return Err(Box::new(e));
+                        }
+                    }
+                }
                 if let Some((c, k)) = cache.zip(key.as_deref()) {
                     c.store(k, &ast);
                 }

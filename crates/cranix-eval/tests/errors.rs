@@ -16,6 +16,7 @@ fn eval() -> Rc<Eval> {
         experimental_features: Default::default(),
         resolve_search: None,
         deprecations: Default::default(),
+        literal_lints: Default::default(),
     };
     Eval::new(store, opts)
 }
@@ -341,12 +342,106 @@ fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
             experimental_features: Default::default(),
             resolve_search: None,
             deprecations: [(d, Lint::Error)].into(),
+            literal_lints: Default::default(),
         };
         let ev = Eval::new(Store::open_at(&root).unwrap(), opts);
         let e = ev.eval_string(src, "/").err().expect("should be rejected");
         assert_eq!(e.msg, d.message(), "{}", d.name());
         assert_eq!(Deprecation::from_name(d.name()), Some(d));
     }
+}
+
+#[test]
+fn literal_lints_of_nix_2_35() {
+    use cranix_eval::eval::Lint;
+    use cranix_eval::parser::LiteralLint as L;
+    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
+    let fatal = |l: L| {
+        let opts = Options {
+            search_path: Vec::new(),
+            system: "x86_64-linux".into(),
+            pure: true,
+            trace_verbose: false,
+            experimental_features: Default::default(),
+            resolve_search: None,
+            deprecations: Default::default(),
+            literal_lints: [(l, Lint::Error)].into(),
+        };
+        Eval::new(Store::open_at(&root).unwrap(), opts)
+    };
+    let cases = [
+        (
+            L::Url,
+            "http://example.com",
+            "URL literals are disallowed. Consider using a string literal \"http://example.com\" instead (lint-url-literals)",
+        ),
+        (
+            L::ShortPath,
+            "foo/bar",
+            "relative path literal 'foo/bar' should be prefixed with '.' for clarity: './foo/bar' (lint-short-path-literals)",
+        ),
+        (
+            L::AbsolutePath,
+            "/tmp/foo",
+            "absolute path literals are not portable. Consider replacing path literal '/tmp/foo' by a string, relative path, or parameter (lint-absolute-path-literals)",
+        ),
+    ];
+    for (l, src, msg) in cases {
+        assert!(eval().eval_string(src, "/").is_ok());
+        assert_eq!(fatal(l).eval_string(src, "/").err().expect(src).msg, msg);
+    }
+    // Quoted URLs and paths starting with `.` are never linted.
+    assert!(
+        fatal(L::Url)
+            .eval_string("\"http://example.com\"", "/")
+            .is_ok()
+    );
+    assert!(fatal(L::ShortPath).eval_string("./foo/bar", "/").is_ok());
+    assert!(fatal(L::ShortPath).eval_string(".hidden/bar", "/").is_ok());
+    // A warning says "discouraged", as Nix does.
+    assert_eq!(
+        L::Url.message("http://example.com", false),
+        "URL literals are discouraged. Consider using a string literal \"http://example.com\" instead"
+    );
+}
+
+#[test]
+fn strings_with_nul_bytes_are_rejected() {
+    for src in [
+        "\"a\u{0}b\"",
+        "{ \"a\u{0}b\" = 1; }",
+        "let \"a\u{0}b\" = 1; in { inherit \"a\u{0}b\"; }",
+        "builtins.fromJSON ''\"a\\u0000b\"''",
+        "builtins.fromTOML ''a = \"x\\u0000\"''",
+    ] {
+        let e = eval().eval_string(src, "/").err().expect(src);
+        assert!(
+            e.msg
+                .contains("cannot be represented as Nix string because it contains null bytes"),
+            "{src}: {}",
+            e.msg
+        );
+    }
+    let e = eval()
+        .eval_string("builtins.fromJSON \"18446744073709551615\"", "/")
+        .err()
+        .unwrap();
+    assert_eq!(
+        e.msg,
+        "unsigned json number 18446744073709551615 outside of Nix integer range"
+    );
+    // toJSON refuses a NUL string rather than write a \u0000 that fromJSON
+    // rejects, so its output always parses back.
+    let e = eval()
+        .eval_string("builtins.toJSON \"a\u{0}b\"", "/")
+        .err()
+        .expect("toJSON of a NUL string should fail");
+    assert!(
+        e.msg
+            .contains("cannot be represented as Nix string because it contains null bytes"),
+        "{}",
+        e.msg
+    );
 }
 
 /// An evaluator that treats the `rec-shadowing` deprecation as `lint`.
@@ -361,6 +456,7 @@ fn rec_shadowing(lint: cranix_eval::eval::Lint) -> Rc<Eval> {
         experimental_features: Default::default(),
         resolve_search: None,
         deprecations: [(Deprecation::RecShadowing, lint)].into(),
+        literal_lints: Default::default(),
     };
     Eval::new(Store::open_at(&root).unwrap(), opts)
 }
@@ -402,4 +498,32 @@ fn rec_shadowing_is_reported_for_each_kind_of_inner_binding() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn generic_closure_rejects_keys_incomparable_with_any_earlier_key() {
+    // Nix compares a key with every key it has already kept, so a conflict
+    // between two later keys is an error even when the first key compares
+    // with all of them.
+    let ev = eval();
+    let src = r#"
+        builtins.genericClosure {
+          startSet = [ { key = [1]; } { key = [1 "a"]; } { key = [1 2]; } ];
+          operator = x: [ ];
+        }
+    "#;
+    let e = ev
+        .eval_string(src, "/")
+        .and_then(|v| ev.deep_force(&v))
+        .err()
+        .expect("incomparable keys should fail");
+    assert!(e.msg.contains("cannot compare"), "{}", e.msg);
+    // Keys that compare with one another stay accepted.
+    let ok = r#"
+        builtins.genericClosure {
+          startSet = [ { key = [1]; } { key = [1 2]; } ];
+          operator = x: [ ];
+        }
+    "#;
+    assert!(ev.eval_string(ok, "/").is_ok());
 }

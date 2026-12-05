@@ -1,29 +1,6 @@
 # Language tests cranix does not pass yet; tests/langtest.py --update-known rewrites this list.
 # The differences from the evaluator of the reference Nix are tracked in #184.
 nix/eval-fail-derivation-structuredAttrs-stack-overflow
-nix/eval-fail-derivationStrict-11
-nix/eval-fail-derivationStrict-14
-nix/eval-fail-fromJSON-keyWithNullByte
-nix/eval-fail-fromJSON-overflowing
-nix/eval-fail-fromJSON-valueWithNullByte
-nix/eval-fail-fromTOML-keyWithNullByte
-nix/eval-fail-fromTOML-overflow
-nix/eval-fail-fromTOML-underflow
-nix/eval-fail-fromTOML-valueWithNullByte
-nix/eval-fail-genericClosure-keys-incompatible-types
-nix/eval-fail-genericClosure-keys-uncomparable
-nix/eval-fail-string-nul-1
-nix/eval-fail-string-nul-2
 nix/eval-fail-toJSON-stack-overflow
-nix/eval-okay-abs-path-warn
-nix/eval-okay-dotdotslash-abs-fatal
-nix/eval-okay-dotdotslash-path-fatal
-nix/eval-okay-dotslash-abs-fatal
-nix/eval-okay-dotslash-path-fatal
-nix/eval-okay-dynamic-attrs-3
 nix/eval-okay-home-path-warn
-nix/eval-okay-short-path-literal-warn
-nix/eval-okay-short-path-variation
 nix/eval-okay-toxml2
-nix/eval-okay-url-literal-quoted-fatal
-nix/eval-okay-url-literal-warn

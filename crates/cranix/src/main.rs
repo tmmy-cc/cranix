@@ -594,6 +594,7 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
         experimental_features: cli.settings.experimental_features.clone(),
         resolve_search: Some(Box::new(flake_cmd::resolve_search_entry)),
         deprecations: deprecations(&cli.settings),
+        literal_lints: literal_lints(&cli.settings),
     };
     Ok(Eval::new(store, opts))
 }
@@ -623,6 +624,27 @@ fn deprecations(
             } else {
                 eprintln!("warning: unknown deprecation '{n}'");
             }
+        }
+    }
+    out
+}
+
+/// The literal lints of Nix 2.35 that the `lint-*` settings turn on.
+pub(crate) fn literal_lints(
+    s: &cranix_store::settings::Settings,
+) -> BTreeMap<cranix_eval::parser::LiteralLint, cranix_eval::eval::Lint> {
+    use cranix_eval::eval::Lint;
+    use cranix_eval::parser::LiteralLint as L;
+    let mut out = BTreeMap::new();
+    for l in [L::Url, L::ShortPath, L::AbsolutePath, L::HomePath] {
+        match s.literal_lints.get(l.setting()).map(String::as_str) {
+            Some("warn") => {
+                out.insert(l, Lint::Warn);
+            }
+            Some("fatal") => {
+                out.insert(l, Lint::Error);
+            }
+            _ => {}
         }
     }
     out
