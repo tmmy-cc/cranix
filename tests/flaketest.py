@@ -639,9 +639,7 @@ let f = x: builtins.removeAttrs x [ "outPath" ] // {{ o = x.outPath; }}; in {{
 
 
 def main():
-    # Under /private/tmp: the resolved /tmp Nix stores, as TMPDIR from
-    # /var/folders leads to a symlinked parent for the fixtures.
-    with tempfile.TemporaryDirectory(prefix="cranix-flaketest-", dir="/private/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cranix-flaketest-") as tmp:
         tmp = os.path.realpath(tmp)
         fetcher_tests(tmp)
         hg_tests(tmp)

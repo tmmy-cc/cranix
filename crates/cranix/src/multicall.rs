@@ -1414,9 +1414,7 @@ mod tests {
         // Every collection goes through the process that prints Nix's
         // progress, with the profile pruning of `-d` and its date first.
         match plan_of("nix-collect-garbage", &["-d", "--dry-run"]).unwrap() {
-            Plan::Native(Native::CollectGarbage {
-                older_than, gc, ..
-            }) => {
+            Plan::Native(Native::CollectGarbage { older_than, gc, .. }) => {
                 assert_eq!(older_than.as_deref(), Some(""));
                 assert_eq!(gc, s(&["--dry-run"]));
             }
