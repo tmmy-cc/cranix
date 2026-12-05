@@ -30,12 +30,12 @@ fn env_path(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     env_path("HOME").unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// `$XDG_STATE_HOME/nix`, or `~/.local/state/nix`.
-fn nix_user_state_dir() -> PathBuf {
+pub fn nix_user_state_dir() -> PathBuf {
     env_path("XDG_STATE_HOME")
         .unwrap_or_else(|| home().join(".local/state"))
         .join("nix")
@@ -59,7 +59,7 @@ fn use_xdg(settings: &Settings) -> bool {
 /// The directory of the user's profiles, created if missing:
 /// `$XDG_STATE_HOME/nix/profiles`, or `per-user/root` in Nix's state
 /// directory for root.
-fn profiles_dir() -> Result<PathBuf, String> {
+pub fn profiles_dir() -> Result<PathBuf, String> {
     let dir = if is_root() {
         nix_state_dir().join("profiles/per-user/root")
     } else {
