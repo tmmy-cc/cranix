@@ -1280,6 +1280,8 @@ impl Conn<'_> {
             1 => GcAction::ReturnDead,
             2 => GcAction::DeleteDead,
             3 => GcAction::DeleteSpecific,
+            4 => GcAction::DeleteDeadWithin,
+            5 => GcAction::DeleteDeadWithinWithReferrers,
             a => return Err(format!("invalid garbage collector action {a}")),
         };
         let _g = self.d.gc.write().unwrap();

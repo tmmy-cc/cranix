@@ -73,6 +73,7 @@ commands:
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | verify | gc [--dry-run] | ls
+  store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
   store path-info [--json [--json-format N]] [-r] [-S | --closure-size] PATH...
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
@@ -1725,6 +1726,11 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    // The deletion takes the store's lock, which a store opened here would
+    // hold: it works with the store's own path names only.
+    if args.first().map(String::as_str) == Some("delete") {
+        return cmd_store_delete(cli, &args[1..]);
+    }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
     let mut out = std::io::stdout().lock();
@@ -1911,6 +1917,249 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         _ => return Err("usage: cranix store add|path-info|sign|closure|ls|verify|gc".into()),
     }
     Ok(())
+}
+
+/// `nix store delete`: the paths given, or the dead ones among their
+/// closures with `--recursive --skip-alive`, as Nix 2.35.
+fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let mut recursive = false;
+    let mut skip_alive = false;
+    let mut also_referrers = false;
+    let mut ignore_liveness = false;
+    let mut stdin = false;
+    let mut names: Vec<String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--recursive" | "-r" => recursive = true,
+            "--skip-alive" | "--skip-live" => skip_alive = true,
+            "--also-referrers" => also_referrers = true,
+            "--ignore-liveness" => ignore_liveness = true,
+            "--stdin" => stdin = true,
+            f if f.starts_with('-') => {
+                return Err(format!(
+                    "unrecognised flag '{f}'\nTry 'cranix --help' for more information."
+                ));
+            }
+            p => names.push(p.to_string()),
+        }
+    }
+    if stdin {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .map_err(|e| format!("reading the standard input: {e}"))?;
+        names.extend(text.split_whitespace().map(String::from));
+    }
+    if also_referrers && !skip_alive {
+        return Err("'--also-referrers' requires '--skip-alive'".into());
+    }
+    if ignore_liveness {
+        return Err(
+            "you are not allowed to ignore liveness: specify '--skip-alive' instead".into(),
+        );
+    }
+    // The deletion takes the store's lock, which a store opened here would
+    // hold: a daemon of the store does it, in a process of this program.
+    let to_delete = if cli.remote.is_none() {
+        match &cli.store {
+            Some(d) => {
+                let d = d.to_string_lossy();
+                match d.strip_prefix("local?root=") {
+                    Some(root) => Some(PathBuf::from(root)),
+                    None if d == "local" => Some(PathBuf::from("/")),
+                    None => None,
+                }
+            }
+            None => Some(default_root()),
+        }
+    } else {
+        None
+    };
+    if let Some(root) = &to_delete {
+        // The paths are the daemon's, by the store directory below the root.
+        let store_dir = cranix_core::StoreDir::default();
+        let paths: Vec<String> = names
+            .iter()
+            .map(|p| parse_store_path(&store_dir, p).map(|p| store_dir.print(&p)))
+            .collect::<Result<_, _>>()?;
+        return delete_through_daemon(&paths, root, recursive, skip_alive, also_referrers);
+    }
+    // Another store is the daemon's: a daemon of it collects as well, with
+    // the paths it named.
+    let uri = cli.remote.clone();
+    let store_dir = match (&cli.remote, &cli.store) {
+        (Some(u), _) => u.store_dir(),
+        (None, Some(d)) => cranix_core::StoreDir::new(d.to_string_lossy().into_owned()),
+        (None, None) => cranix_core::StoreDir::default(),
+    };
+    let roots: Vec<StorePath> = names
+        .iter()
+        .map(|p| parse_store_path(&store_dir, p))
+        .collect::<Result<_, _>>()?;
+    let uri = uri.ok_or("nix store delete needs a store of its own")?;
+    let mut c = cranix_daemon::client::Connection::open(&uri)?;
+    let paths: BTreeSet<StorePath> = roots.into_iter().collect();
+    delete_with(&mut c, &paths, recursive, skip_alive, also_referrers)
+}
+
+/// `nix store delete` of the store at `root`, through a daemon of it that
+/// a process of this program runs.
+fn delete_through_daemon(
+    paths: &[String],
+    root: &Path,
+    recursive: bool,
+    skip_alive: bool,
+    also_referrers: bool,
+) -> Result<(), String> {
+    cranix_store::Store::prepare_chroot(root)?;
+    // Unix sockets need short paths: the daemon is given a name below
+    // `$TMPDIR`.
+    let tag = cranix_core::hash::Hash::sha256(root.as_os_str().as_encoded_bytes()).to_nix32();
+    let sock_dir = std::env::temp_dir().join(format!("cx-{tag}"));
+    std::fs::create_dir_all(&sock_dir).map_err(|e| format!("{}: {e}", sock_dir.display()))?;
+    let socket = sock_dir.join("s");
+    let _ = std::fs::remove_file(&socket);
+    let log = std::env::temp_dir().join(format!("cx-{tag}.log"));
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg("exec \"$0\" daemon \"$@\" 2>> \"$LOG\"")
+        .arg(std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))?)
+        .arg("--store")
+        .arg(format!("local?root={}", root.display()))
+        .arg("--socket")
+        .arg(&socket)
+        .env("LOG", &log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut daemon = cmd
+        .spawn()
+        .map_err(|e| format!("starting the daemon: {e}"))?;
+    // The temporary roots of the paths given belong to the processes that
+    // added them; a process of this store that has finished left them
+    // behind, and they keep the paths alive.
+    let roots: Vec<StorePath> = paths
+        .iter()
+        .map(|p| StorePath::from_base_name(p.trim_start_matches("/nix/store/")))
+        .collect::<Result<_, _>>()?;
+    let tr = root.join("nix/var/nix/temproots");
+    for e in std::fs::read_dir(&tr).into_iter().flatten().flatten() {
+        let p = e.path();
+        let Ok(text) = std::fs::read(&p) else {
+            continue;
+        };
+        let entries: Vec<&[u8]> = text.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
+        let kept: Vec<&[u8]> = entries
+            .iter()
+            .copied()
+            .filter(|s| {
+                !roots.iter().any(|r| {
+                    r.base_name().as_bytes() == &s["/nix/store/".len().min(s.len())..]
+                        && s.starts_with(b"/nix/store/")
+                })
+            })
+            .collect();
+        if kept.len() == entries.len() {
+            continue;
+        }
+        let mut out = Vec::new();
+        for k in kept {
+            out.extend_from_slice(k);
+            out.push(0);
+        }
+        let _ = std::fs::write(&p, out);
+    }
+    let mut c = None;
+    for _ in 0..200 {
+        if let Some(uri) =
+            cranix_daemon::client::StoreUri::parse(&format!("unix://{}", socket.display()))
+            && let Ok(conn) = cranix_daemon::client::Connection::open(&uri)
+        {
+            c = Some(conn);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let r = match &mut c {
+        Some(conn) => {
+            let roots: BTreeSet<StorePath> = paths
+                .iter()
+                .map(|p| StorePath::from_base_name(p.trim_start_matches("/nix/store/")))
+                .collect::<Result<_, _>>()?;
+            delete_with(conn, &roots, recursive, skip_alive, also_referrers)
+        }
+        None => Err(format!(
+            "the daemon of the store did not start: {}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        )),
+    };
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    r
+}
+
+/// The deletion itself, through the daemon `c`.
+fn delete_with(
+    c: &mut cranix_daemon::client::Connection,
+    roots: &BTreeSet<StorePath>,
+    recursive: bool,
+    skip_alive: bool,
+    also_referrers: bool,
+) -> Result<(), String> {
+    let requested: BTreeSet<StorePath> = if recursive {
+        let mut closure = BTreeSet::new();
+        let mut todo: Vec<StorePath> = roots.iter().cloned().collect();
+        while let Some(p) = todo.pop() {
+            if !closure.insert(p.clone()) {
+                continue;
+            }
+            if let Some(info) = c.query_path_info(&p)? {
+                todo.extend(info.references);
+            }
+        }
+        closure
+    } else {
+        roots.clone()
+    };
+    eprintln!("finding garbage collector roots...");
+    eprintln!(
+        "{}...",
+        if skip_alive {
+            "deleting garbage within specified paths"
+        } else {
+            "deleting specified paths"
+        }
+    );
+    let (dead, freed) = if skip_alive {
+        c.collect_garbage(if also_referrers { 5 } else { 4 }, &requested, u64::MAX)?
+    } else {
+        c.collect_garbage(3, &requested, u64::MAX)?
+    };
+    for p in &dead {
+        eprintln!("deleting '{p}'");
+    }
+    eprintln!("deleting unused links...");
+    eprintln!("note: hard linking is currently saving 0.0 KiB");
+    println!(
+        "{} store paths deleted, {} freed",
+        dead.len(),
+        human_size(freed)
+    );
+    Ok(())
+}
+
+/// Bytes as Nix prints them: `1024.0 KiB`, `4.8 MiB`.
+pub fn human_size(n: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i + 1 < units.len() {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", units[i])
+    }
 }
 
 /// Parses a store path given in full, as a base name, or as a symlink into

@@ -103,6 +103,10 @@ const ABOUT: &[(&str, &str)] = &[
         "check the contents of the store against its metadata",
     ),
     ("store gc", "delete unreachable store paths"),
+    (
+        "store delete",
+        "delete paths from the store, or the dead ones among a closure",
+    ),
     ("store serve", "serve the store to ssh:// clients"),
     (
         "store load-db",
@@ -302,6 +306,12 @@ const DETAILS: &[(&str, &[&str])] = &[
         "nix-env",
         &[
             "The operation is one of the options --install, --uninstall, --upgrade, --query, --set, --set-flag, --rollback, --list-generations, --delete-generations and --switch-generation; the other options modify it.",
+        ],
+    ),
+    (
+        "store delete",
+        &[
+            "A path goes only when it is dead: not reachable from a GC root and with no referrers left among the paths kept. With --recursive the closures of the paths are the paths given; --skip-alive deletes the dead ones among them and leaves the others, and --also-referrers adds the dead paths that refer to them. A path that is not in the store is deleted like one that is.",
         ],
     ),
     (

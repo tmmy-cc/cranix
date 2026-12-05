@@ -159,11 +159,29 @@ impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
+        Store::prepare(&real, &state)?;
+        Store::attach(dir, real, state)
+    }
+
+    /// Creates the directories of a store without taking its lock.
+    pub fn prepare(real: &Path, state: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
-        make_store_writable(&real)?;
-        for d in [&real, &state.join("gcroots"), &state.join("log")] {
+        make_store_writable(real)?;
+        for d in [real, &state.join("gcroots"), &state.join("log")] {
             fs::create_dir_all(d).map_err(io_err(format!("creating '{}'", d.display())))?;
         }
+        Ok(())
+    }
+
+    /// A chroot store at `root` without its lock: a process that opens the
+    /// store again, in a child of its own, takes the lock.
+    pub fn prepare_chroot(root: &Path) -> Result<()> {
+        Store::prepare(&root.join("nix/store"), &root.join("nix/var/cranix"))
+    }
+
+    /// Opens a store whose directories [`prepare`](Self::prepare) made, and
+    /// holds a shared lock on it until it closes.
+    pub fn attach(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
         let lock_path = state.join("gc.lock");
         let lock = fs::OpenOptions::new()
             .create(true)
