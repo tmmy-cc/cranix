@@ -51,7 +51,7 @@ target release and are updated together when it changes.
 
 ## At a glance
 
-|                        | Nix 2.24                    | Lix                          | Snix                                   | cranix                                   |
+|                        | Nix 2.35.6                  | Lix                          | Snix                                   | cranix                                   |
 |------------------------|-----------------------------|------------------------------|----------------------------------------|-----------------------------------------|
 | Language               | C++                         | C++, gradual Rust            | Rust                                   | Rust                                    |
 | Lineage                | original                    | fork of CppNix 2.18          | fork of Tvix (clean-room)              | clean-room                              |
@@ -61,13 +61,13 @@ target release and are updated together when it changes.
 | I/O during evaluation  | synchronous                 | synchronous                  | VM suspends into async I/O             | synchronous                             |
 | Store model            | `/nix/store` + SQLite DB    | same as Nix                  | BLAKE3 Merkle DAG (castore) + PathInfo service; NARs computed on demand | `/nix/store` layout + Nix's SQLite DB |
 | Store backends         | local, daemon, binary caches, SSH, S3 | same as Nix          | pluggable (memory, files, object storage, gRPC) | local, daemon, `file://`/`http(s)://`/`s3://` binary caches, GitLab and GitHub package registries, SSH |
-| Daemon protocol        | yes                         | yes, compatible              | partial (via `nix-compat`)             | yes, compatible (server and client, 1.37) |
+| Daemon protocol        | yes                         | yes, compatible              | partial (via `nix-compat`)             | yes, compatible (server and client, 1.38) |
 | Builder                | goal/worker state machine, sandbox | same, sandbox             | separate build service (OCI / bubblewrap) | thread-pool scheduler, sandbox (macOS `sandbox-exec`, Linux namespaces), remote builders |
 | Substituters / caches  | yes, signed                 | yes                          | yes (serves and consumes NAR/narinfo)  | yes, signed                             |
 | Signing keys           | files                       | files                        | files                                  | files, PKCS#11 tokens, remote signer over SSH or a socket |
 | Profiles               | `nix-env`, `nix profile`    | same as Nix                  | no                                     | `nix-env`, `profile`; profiles shared with Nix, Nix's default profile and `~/.nix-defexpr` |
 | Fetchers               | `file`, `tarball`, `path`, Git, Mercurial, GitHub, GitLab, SourceHut | same as Nix | partial                         | same as Nix, with the same store paths and lock entries |
-| Git hashing            | experimental (`git-hashing`); building such derivations fails in 2.24 | no (forked before it) | no | `git-hashing`: store paths, content addresses and builds |
+| Git hashing            | experimental (`git-hashing`); building such derivations fails in 2.35.6 | no (forked before it) | no | `git-hashing`: store paths, content addresses and builds |
 | Flakes                 | experimental                | experimental                 | no                                     | yes, lock files compatible with Nix     |
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
 | Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |
@@ -148,9 +148,9 @@ Nix's single-process, single-machine shape:
   The default is a chroot-style store in the user's home that produces real
   `/nix/store` paths without root, and that reads objects missing from it
   from the host's `/nix/store`. Every store keeps its metadata in Nix's
-  SQLite database in Nix 2.24's schema, created when the store is new,
-  with Nix's locking, GC roots and temporary roots, so cranix and Nix work
-  on the same store at once without a daemon.
+  SQLite database in Nix's schema, created when the store is new, with
+  Nix's locking, GC roots and temporary roots, so cranix and Nix work on
+  the same store at once without a daemon.
 * The builder is a ready-queue scheduler over a scoped thread pool; it
   implements the parts of the builder environment that nixpkgs relies on
   (`passAsFile`, structured attributes as JSON, `impureEnvVars`),
@@ -206,7 +206,7 @@ Nix's single-process, single-machine shape:
   Nix's command line by the name it is called by, so scripts, direnv's
   `use flake` (also through nix-direnv), home-manager and `nixos-rebuild`
   run cranix unchanged. `nix --version` prints `nix (cranix, compatible
-  with Nix 2.24) 2.24.10`, as Lix names itself, so version checks see the
+  with Nix 2.35) 2.35.6`, as Lix names itself, so version checks see the
   Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d`,
   `nix-shell` with packages or a file, `nix-store --realise` of a
   derivation and `nix repl` work; the repl has no debugger.
@@ -259,55 +259,64 @@ Nix's single-process, single-machine shape:
     skip the syntax tree cache so every warning is seen.
   * `nix repl` completes variables, attribute paths and commands with Tab,
     keeps a history in `$XDG_STATE_HOME/cranix/repl-history` and has
-    `:doc` for builtins, with Nix 2.24's documentation text, and `:edit`,
-    which opens a path or a package's `meta.position` in `$EDITOR` and
-    then reads every file again, as Nix 2.24 does. Nix 2.24 has
-    these through editline; Lix adds `:doc` for lambdas with doc comments,
-    which cranix does not.
+    `:doc` for builtins, with the documentation text of Nix 2.35.6, and
+    `:edit`, which opens a path or a package's `meta.position` in
+    `$EDITOR` and then reads every file again, as Nix 2.35.6 does. Nix
+    2.35.6 has these through editline; Lix adds `:doc` for lambdas with
+    doc comments, which cranix does not.
   * `nix repl` prints a set or list that holds another non-empty set or
     list over several lines, indented, as Lix does, and elides what lies
     deeper than three levels (`{ «…» }`) or past the first 50 items of a set
-    or list (`«10 items elided»`); `:p` prints everything. Nix 2.24 prints
-    every value on one line. `nix eval` and `nix-instantiate --eval` print
-    as Nix 2.24 does.
+    or list (`«10 items elided»`); `:p` prints everything. Nix 2.35.6
+    prints every value on one line. `nix eval` and `nix-instantiate
+    --eval` print as Nix 2.35.6 does.
   * `NO_COLOR` turns off the bold labels of `nix flake metadata` and the
-    colours of `nix flake show`, which Nix 2.24 writes regardless.
+    colours of `nix flake show`, which Nix 2.35.6 writes regardless.
   * Errors show the source lines and suggest close names ("Did you mean
     …?") for missing attributes, undefined variables and unexpected
-    function arguments, as Nix 2.24 and Lix do.
+    function arguments, as Nix 2.35.6 and Lix do.
 * `cranix build --check` rebuilds present outputs and compares them, as
   `nix build --rebuild` does, and names each differing file with its first
   differing line, where Nix reports only that the output is not
   deterministic.
 
-### Measured against Nix 2.24 and Snix
+### Measured against Nix 2.35.6 and Snix
 
 Evaluation of `(import <nixpkgs> {}).<attr>.drvPath` on an Apple M-series
-machine (aarch64-darwin), nixpkgs 24.11pre, `.drv` files already present.
-Times are the best of three runs (five for cranix), memory is the peak RSS.
-Nix, Snix and cranix (tree walker and VM) print the same paths for all
-four rows. Snix is `snix-eval` at the revision whose language tests
-`tests/langtest.py` runs, with its default in-memory stores; it reads
-nixpkgs into its content-addressed store first, which is part of its time.
+machine (aarch64-darwin), the nixpkgs the flake pins, `.drv` files already
+present. Times are the best of three runs, memory the median peak RSS of
+those runs. Nix, Snix and cranix (tree walker and VM) print the same paths
+for all four rows. Snix is `snix-eval` at the revision whose language
+tests `tests/langtest.py` runs, with its default in-memory stores; it
+reads nixpkgs into its content-addressed store first, which is part of
+its time.
 
-| Attribute | Nix 2.24 | Snix | cranix, cache off | cranix, cold cache | cranix, warm cache |
-|-----------|---------:|-----:|------------------:|-------------------:|-------------------:|
-| `hello`   | 0.54 s, 203 MiB | 0.98 s, 534 MiB | 0.31 s, 158 MiB | 0.34 s | 0.28 s, 158 MiB |
-| `python3` | 0.55 s, 205 MiB | 1.00 s, 538 MiB | 0.32 s, 160 MiB | 0.35 s | 0.28 s, 160 MiB |
-| `git`     | 0.72 s, 264 MiB | 1.37 s, 705 MiB | 0.43 s, 221 MiB | 0.46 s | 0.39 s, 220 MiB |
-| NixOS `toplevel` | 3.36 s, 838 MiB | 9.98 s, 2693 MiB | 2.15 s, 1216 MiB | 2.34 s | 1.85 s, 1226 MiB |
+| Attribute | Nix 2.35.6 | Snix | cranix, cache off | cranix, cold cache | cranix, warm cache |
+|-----------|-----------:|-----:|------------------:|-------------------:|-------------------:|
+| `hello`   | 0.26 s, 122 MiB | 0.98 s, 534 MiB | 0.30 s, 115 MiB | 0.36 s | 0.25 s, 117 MiB |
+| `python3` | 0.24 s, 123 MiB | 1.00 s, 538 MiB | 0.30 s, 116 MiB | 0.39 s | 0.26 s, 119 MiB |
+| `git`     | 0.34 s, 165 MiB | 1.37 s, 705 MiB | 0.44 s, 168 MiB | 0.55 s | 0.40 s, 171 MiB |
+| NixOS `toplevel` | 1.72 s, 608 MiB | 9.98 s, 2693 MiB | 2.86 s, 1035 MiB | 3.10 s | 2.52 s, 1018 MiB |
 
 The cache columns refer to the on-disk cache of parsed files
 (`CRANIX_AST_CACHE=0` turns it off; a cold run fills it, a warm run reads
 it). The NixOS row evaluates `config.system.build.toplevel.drvPath` of a
-minimal `x86_64-linux` configuration through `<nixpkgs/nixos>`; it reads
-about 2,600 files and fills 27 MB of cache.
+minimal `x86_64-linux` configuration through `<nixpkgs/nixos>`. The Snix
+row is from the last measurement against nixpkgs 24.11pre; it runs on its
+own eval, so the ratios to Nix hold, the absolute times move with the
+nixpkgs release.
 
-cranix is 35–40% faster than Nix here and uses 20–25% less memory on
-packages; the NixOS evaluation needs about 45% more memory than Nix, since
-reference counting does not reclaim the cycles that the module system's
-fixpoints create. Snix is 2–3 times slower than Nix and needs 2.5–3 times
-its memory.
+The Nix column is the reference binary, which links Nix's own shared
+libraries and the Boehm GC of that build; this machine's binary is not
+linked against mimalloc. cranix evaluates a single package attribute in
+15% to 29% longer uncached and 4% faster to 18% longer with its parse
+cache warm (6% less to 4% more on them). The NixOS
+evaluation takes 66% longer uncached and 47% longer warm, and needs 70%
+(67% warm) more memory, since reference counting does not reclaim the
+cycles that the module system's fixpoints create. Snix, from the
+measurement above, takes 3.8 to 5.8 times as long as Nix and uses about
+4.3 to 4.4 times its memory. Evaluation speed is tracked in
+[#220](https://github.com/tmmy-cc/cranix/issues/220).
 
 **Where the time goes.** Sampling profiles (samply at 4 kHz, CPU time of
 all threads, parse cache off), attributed by the innermost cranix function
@@ -338,36 +347,39 @@ and records error frames as regions over the ops, so results, errors and
 traces are identical. Attribute selections carry an inline cache: the
 index at which the key was found last time, tried before searching. It
 hits 58% of lookups for `hello` and 75% for NixOS, but lookups are only a
-few percent of the time, so it gains about 1%. With a warm parse cache:
+few percent of the time, so it does not make up for the stack moves. With
+a warm parse cache:
 
 | Attribute        | Tree walker      | VM               |
 |------------------|-----------------:|-----------------:|
-| `hello`          | 0.28 s, 158 MiB  | 0.29 s, 166 MiB  |
-| `python3`        | 0.28 s, 160 MiB  | 0.29 s, 169 MiB  |
-| `git`            | 0.39 s, 220 MiB  | 0.40 s, 230 MiB  |
-| NixOS `toplevel` | 1.85 s, 1226 MiB | 2.01 s, 1250 MiB |
-| `flake check`    | 2.23 s, 1384 MiB | 2.34 s, 1418 MiB |
+| `hello`          | 0.25 s, 117 MiB  | 0.26 s, 125 MiB  |
+| `python3`        | 0.26 s, 119 MiB  | 0.28 s, 126 MiB  |
+| `git`            | 0.40 s, 171 MiB  | 0.47 s, 179 MiB  |
+| NixOS `toplevel` | 2.52 s, 1018 MiB | 2.60 s, 1063 MiB |
+| `flake check`    | 0.39 s, 171 MiB  | 0.41 s, 180 MiB  |
 
-The VM is 3–9% slower and uses 2–6% more memory, so the tree walker stays
-the default. Dispatch is 8–13% of the time, below the 20% at which a VM
-would pay off, and the VM moves values through its stack where the walker
-returns them in registers, which adds reference-count traffic. Its chunks
-are not cached on disk: building them is 0.2% of the time, and they point
-into the syntax trees that the parse cache already restores. A JIT is not
-planned: the VM's own loop is 7% of the NixOS run, no small set of
+The VM is 3% to 18% slower and uses 4% to 7% more memory, so the tree walker
+stays the default. Dispatch is 8–13% of the time, below the 20% at which a
+VM would pay off, and the VM moves values through its stack where the
+walker returns them in registers, which adds reference-count traffic. Its
+chunks are not cached on disk: building them is 0.2% of the time, and they
+point into the syntax trees that the parse cache already restores. A JIT
+is not planned: the VM's own loop is 7% of the NixOS run, no small set of
 functions dominates, and allocation, system calls and hashing, which a
 JIT would not change, take two thirds of the time.
 
 **Flake evaluation cache.** Flake installables and `flake check` cache
 their results per locked flake. `eval --raw nixpkgs#<attr>.drvPath` and
-`flake check --no-build` of the flake above, best of three:
+`flake check --no-build` of the flake above, best of three. The cache
+is cleared between the runs of the uncached column, since cranix fills it
+even with `--no-eval-cache`.
 
-| Command   | Nix 2.24 | cranix, `--no-eval-cache` | cranix, cache hit |
-|-----------|---------:|--------------------------:|------------------:|
-| `hello`   | 0.72 s, 315 MiB | 0.40 s, 228 MiB    | < 5 ms, 5 MiB     |
-| `python3` | 0.74 s, 318 MiB | 0.41 s, 231 MiB    | < 5 ms, 5 MiB     |
-| `git`     | 0.86 s, 378 MiB | 0.52 s, 293 MiB    | < 5 ms, 5 MiB     |
-| `flake check` | 2.68 s, 992 MiB | 2.25 s, 1385 MiB | 0.03 s, 7 MiB  |
+| Command   | Nix 2.35.6 | cranix, `--no-eval-cache` | cranix, cache hit |
+|-----------|-----------:|--------------------------:|------------------:|
+| `hello`   | 1.98 s, 126 MiB | 0.29 s, 119 MiB | < 5 ms, 8 MiB |
+| `python3` | 2.07 s, 128 MiB | 0.25 s, 120 MiB | < 5 ms, 8 MiB |
+| `git`     | 2.27 s, 170 MiB | 0.40 s, 171 MiB | < 5 ms, 8 MiB |
+| `flake check` | 2.09 s, 169 MiB | 0.39 s, 171 MiB | < 5 ms, 8 MiB |
 
 Nix's evaluation cache does not cover the final value of `nix eval` or
 `nix flake check`, so its times are the same with and without
@@ -379,16 +391,17 @@ memory before them, and 0.31, 0.32, 0.43 and 2.15 s after.
 Completion of attribute paths keeps the attribute names in the same cache.
 `NIX_GET_COMPLETIONS=2 eval nixpkgs#he`, 89 candidates from both:
 
-| | Nix 2.24 | cranix, first time | cranix, cached |
-|-|---------:|-------------------:|---------------:|
-| `nixpkgs#he` | 0.05 s | 0.31 s | 0.007 s |
+| | Nix 2.35.6 | cranix, first time | cranix, cached |
+|-|-----------:|-------------------:|---------------:|
+| `nixpkgs#he` | 0.03 s | 0.31 s | 0.007 s |
 
 ### Choosing between them
 
 * Running NixOS or a production fleet: cranix is built for this. It is a
   drop-in `nix.package` with a NixOS module and daemon, it is compatible with
   Nix's store, profiles, lock files and binary caches, and its differential
-  test suites pin its behaviour to Nix 2.24's output. Production readiness
+  test suites pin its behaviour to the output of Nix 2.35.6. Production
+  readiness
   is tracked in [#37](https://github.com/tmmy-cc/cranix/issues/37): CI with
   NixOS VM tests, nixpkgs-wide `drvPath` parity, a hardened daemon and
   sandbox, and soak tests. Until that lands, keep Nix or Lix available as a

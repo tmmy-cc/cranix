@@ -6,8 +6,8 @@ Issues and pull requests are welcome. Everyone taking part follows the
 
 ## Reporting bugs
 
-cranix aims to behave like Nix 2.24, so a difference from Nix is a bug.
-Open an issue with the command, what Nix 2.24 does and what cranix does.
+cranix aims to behave like Nix 2.35.6, so a difference from Nix is a bug.
+Open an issue with the command, what Nix 2.35.6 does and what cranix does.
 
 ## Finding work
 
