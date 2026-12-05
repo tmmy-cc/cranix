@@ -1940,6 +1940,8 @@ mod tests {
             "--flake",
             "--template",
             "--write",
+            "--registry",
+            "--no-link",
         ];
         for n in names {
             assert!(
