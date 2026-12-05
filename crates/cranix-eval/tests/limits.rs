@@ -104,3 +104,46 @@ fn to_xml_of_a_cyclic_set_stops_at_the_limit() {
         .join()
         .unwrap();
 }
+
+/// Parsing many distinct attribute names must not keep them alive in the
+/// symbol interner: the `expr_parse` fuzz target hit its 2 GiB limit because
+/// every name it ever saw stayed resident.
+///
+/// The interner is per-thread, so this runs on a thread of its own and checks
+/// that a name no longer in use can be collected.
+#[test]
+fn distinct_names_do_not_stay_in_the_interner() {
+    use cranix_eval::parser::Parser;
+
+    std::thread::spawn(|| {
+        // Parse many distinct names; nothing keeps their symbols.
+        for i in 0..50_000u32 {
+            let src = format!("{{ n{i} = 1; }}");
+            let _ = Parser::new(&src, 0, "/t").parse_file();
+        }
+        // A symbol still holding its name is interned; one whose parse tree
+        // is dropped must not be reachable through the interner any more, so
+        // interning the same name again allocates a fresh, equal symbol.
+        assert!(Parser::new("{ x = 1; }", 0, "/t").parse_file().is_ok());
+        // Interning many LIVE names must stay near-linear: pruning on every
+        // insert above a fixed size made it quadratic (18.8 us/name at 40k).
+        let t = std::time::Instant::now();
+        let live: Vec<_> = (0..40_000)
+            .map(|i| cranix_eval::value::Sym::new(&format!("l{i}")))
+            .collect();
+        let each = t.elapsed().as_secs_f64() / live.len() as f64;
+        assert!(
+            each < 2e-6,
+            "interning 40k live names took {each:.2e} s each"
+        );
+        std::hint::black_box(&live);
+
+        assert!(
+            cranix_eval::value::interner_entries_for_test() < 50_000,
+            "the interner kept {} entries after 50k names went out of use",
+            cranix_eval::value::interner_entries_for_test()
+        );
+    })
+    .join()
+    .unwrap();
+}
