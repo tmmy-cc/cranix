@@ -9,8 +9,9 @@ names the Nix release it is compatible with.
 
 cranix targets Nix 2.35.6. It writes the formats of that release alone:
 the content-addressed store and realisation layout and the worker
-protocol up to 1.39. A Nix 2.24 install, its store and its binary caches
-are read where Nix 2.35.6 reads them.
+protocol it negotiates, 1.38 with the protocol features of 2.35.6. A Nix
+2.24 install, its store and its binary caches are read where Nix 2.35.6
+reads them.
 
 ### Changed
 
@@ -22,9 +23,10 @@ are read where Nix 2.35.6 reads them.
 - **Incompatible with Nix 2.24 and earlier:** a store cranix writes holds
   content-addressed store paths in the form of 2.35.6 and keeps
   realisations in its layout, in the database and in binary caches, which
-  Nix 2.24 cannot read. The worker protocol is 1.39; the daemon serves
-  clients from protocol 1.23 up, so a Nix 2.24 client can use a cranix
-  daemon, and cranix can use a Nix 2.24 daemon.
+  Nix 2.24 cannot read. The worker protocol is 1.38 and negotiates the
+  protocol features of 2.35.6; the daemon serves clients from protocol
+  1.23 up, so a Nix 2.24 client can use a cranix daemon, and cranix can
+  use a Nix 2.24 daemon.
 - `nix --version` names 2.35.6 from a single value in the source, used by
   the daemon handshake, the REPL banner and the downloader's user agent as
   well.
