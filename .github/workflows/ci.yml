@@ -94,6 +94,10 @@ jobs:
         run: .github/dev python3 tests/flaketest.py
       - name: catest
         run: .github/dev python3 tests/catest.py
+      - name: profiles
+        run: .github/dev python3 tests/profiles.py
+      - name: profile defaults
+        run: .github/dev python3 tests/profile-defaults.py
       - name: git-hashing
         run: .github/dev python3 tests/git-hashing.py
       - name: binary caches with fake services
