@@ -694,6 +694,33 @@ pub const COMMANDS: &[Cmd] = &[
             c!("ls", &[], None),
             c!("verify", &[], None),
             c!(
+                "delete",
+                &[
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "delete the closures of the paths; with --skip-alive only the dead ones"
+                    ),
+                    o!(
+                        &["--skip-alive", "--skip-live"],
+                        &[],
+                        "delete the dead paths among the closures and leave the live ones"
+                    ),
+                    o!(
+                        &["--also-referrers"],
+                        &[],
+                        "also delete the dead referrers of the paths; needs --skip-alive"
+                    ),
+                    o!(
+                        &["--ignore-liveness"],
+                        &[],
+                        "accepted for Nix; the deletion refuses to ignore liveness"
+                    ),
+                    o!(&["--stdin"], &[], "read the paths from the standard input"),
+                ],
+                Some(StorePath)
+            ),
+            c!(
                 "gc",
                 &[o!(
                     &["--dry-run"],

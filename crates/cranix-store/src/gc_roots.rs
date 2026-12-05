@@ -16,6 +16,12 @@ pub enum GcAction {
     DeleteDead,
     /// Deletes only the requested paths, which must be dead.
     DeleteSpecific,
+    /// Deletes the dead paths among the requested ones, as
+    /// `nix store delete --skip-alive` does with `--recursive`.
+    DeleteDeadWithin,
+    /// Like `DeleteDeadWithin`, once the dead referrers of the requested
+    /// paths are added to them.
+    DeleteDeadWithinWithReferrers,
 }
 
 impl Store {
@@ -62,7 +68,13 @@ impl Store {
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
-        let deleting = matches!(action, GcAction::DeleteDead | GcAction::DeleteSpecific);
+        let deleting = matches!(
+            action,
+            GcAction::DeleteDead
+                | GcAction::DeleteSpecific
+                | GcAction::DeleteDeadWithin
+                | GcAction::DeleteDeadWithinWithReferrers
+        );
         if deleting {
             flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
                 .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
@@ -105,6 +117,26 @@ impl Store {
             return Ok((valid.into_iter().filter(|p| live.contains(p)).collect(), 0));
         }
         let candidates: Vec<StorePath> = match action {
+            // The dead paths of the request, and with the referrers the
+            // dead paths that refer to them: a collection within a
+            // closure.
+            GcAction::DeleteDeadWithin | GcAction::DeleteDeadWithinWithReferrers => {
+                let mut requested = specific.clone();
+                if action == GcAction::DeleteDeadWithinWithReferrers {
+                    let mut todo: Vec<StorePath> = requested.iter().cloned().collect();
+                    while let Some(p) = todo.pop() {
+                        for r in self.referring_paths(&p)? {
+                            if requested.insert(r.clone()) {
+                                todo.push(r);
+                            }
+                        }
+                    }
+                }
+                valid
+                    .into_iter()
+                    .filter(|p| requested.contains(p) && !live.contains(p))
+                    .collect()
+            }
             GcAction::DeleteSpecific => {
                 for p in specific {
                     if live.contains(p) {
@@ -163,6 +195,20 @@ impl Store {
         }
         out.sort();
         Ok((out, freed))
+    }
+
+    /// The valid paths that refer to `p`.
+    pub fn referring_paths(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        let mut out = BTreeSet::new();
+        for q in self.valid_paths()? {
+            if self
+                .query_info(&q)?
+                .is_some_and(|i| i.references.contains(p))
+            {
+                out.insert(q);
+            }
+        }
+        Ok(out)
     }
 
     /// Orders `paths` so that each comes before the paths it references,
