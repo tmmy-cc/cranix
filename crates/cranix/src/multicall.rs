@@ -338,9 +338,8 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     _ => gc.push(a),
                 }
             }
-            if older_than.is_none() {
-                return Ok(cranix([s(&["store", "gc"]), gc].concat()));
-            }
+            // `-d` and `--delete-older-than` prune profiles first, then
+            // collect, in a process of this program.
             Ok(Plan::Native(Native::CollectGarbage {
                 store,
                 older_than,
@@ -898,17 +897,21 @@ pub fn run_native(n: Native) -> Result<(), String> {
             older_than,
             gc,
         } => {
-            for p in gc_profiles() {
-                let r = match older_than.as_deref() {
-                    Some("") | None => profiles::delete_old_generations(&p, false),
-                    Some(d) => profiles::delete_generations_older_than(
-                        &p,
-                        profiles::parse_older_than(d)?,
-                        false,
-                    ),
-                };
-                if let Err(e) = r {
-                    eprintln!("warning: {}: {e}", p.display());
+            if let Some(d) = &older_than {
+                if d.is_empty() {
+                    for p in gc_profiles() {
+                        eprintln!("removing old generations of profile {}", p.display());
+                        if let Err(e) = profiles::delete_old_generations(&p, false) {
+                            eprintln!("warning: {}: {e}", p.display());
+                        }
+                    }
+                } else {
+                    let age = profiles::parse_older_than(d)?;
+                    for p in gc_profiles() {
+                        if let Err(e) = profiles::delete_generations_older_than(&p, age, false) {
+                            eprintln!("warning: {}: {e}", p.display());
+                        }
+                    }
                 }
             }
             run_cranix(&[store, s(&["store", "gc"]), gc].concat())
@@ -1408,12 +1411,19 @@ mod tests {
             plan_of("nix-hash", &["--type", "sha256", "--flat", "f"]),
             cranix(&["hash", "file", "--type", "sha256", "f"])
         );
-        assert_eq!(
-            plan_of("nix-collect-garbage", &["--dry-run"]),
-            cranix(&["store", "gc", "--dry-run"])
-        );
+        // Every collection goes through the process that prints Nix's
+        // progress, with the profile pruning of `-d` and its date first.
+        match plan_of("nix-collect-garbage", &["-d", "--dry-run"]).unwrap() {
+            Plan::Native(Native::CollectGarbage {
+                older_than, gc, ..
+            }) => {
+                assert_eq!(older_than.as_deref(), Some(""));
+                assert_eq!(gc, s(&["--dry-run"]));
+            }
+            other => panic!("{other:?}"),
+        }
         assert!(matches!(
-            plan_of("nix-collect-garbage", &["-d"]),
+            plan_of("nix-collect-garbage", &["--dry-run"]),
             Ok(Plan::Native(Native::CollectGarbage { .. }))
         ));
         assert_eq!(

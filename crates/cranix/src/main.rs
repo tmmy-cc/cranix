@@ -2023,24 +2023,32 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
 /// deletes, and how many paths that is.
 fn collect_garbage(cli: &Cli, store: &Store, dry: bool) -> Result<(Vec<String>, u64), String> {
     eprintln!("finding garbage collector roots...");
+    if dry {
+        eprintln!("determining live/dead paths...");
+    }
     // With a daemon's `--store`, `store` is only the local evaluation
     // store; the daemon's store is the one to collect.
-    if let Some(uri) = &cli.remote {
-        return collect_through_daemon(uri, dry);
-    }
-    match store.collect_garbage(dry) {
-        Ok((dead, freed)) => {
-            let dead: Vec<String> = dead.iter().map(|p| store.dir.print(p)).collect();
-            progress_deleted(&dead, dry);
-            Ok((dead, freed))
-        }
+    let collect = |uri: Option<&cranix_daemon::client::StoreUri>| match uri {
+        Some(uri) => collect_through_daemon(uri, dry),
+        None => store.collect_garbage(dry).map(|(dead, freed)| {
+            (
+                dead.iter().map(|p| store.dir.print(p)).collect::<Vec<_>>(),
+                freed,
+            )
+        }),
+    };
+    let r = match &cli.remote {
+        Some(uri) => collect(Some(uri)),
         // A daemon serving this store keeps it open: it collects instead,
         // counting its clients' temporary roots as live.
-        Err(e) => match daemon_of(cli, store) {
-            Some(uri) => collect_through_daemon(&uri, dry),
+        None => collect(None).or_else(|e| match daemon_of(cli, store) {
+            Some(uri) => collect(Some(&uri)),
             None => Err(e),
-        },
-    }
+        }),
+    };
+    let (dead, freed) = r?;
+    progress_deleted(&dead, dry);
+    Ok((dead, freed))
 }
 
 /// The collector of the daemon at `uri`, with its progress.
@@ -2048,18 +2056,8 @@ fn collect_through_daemon(
     uri: &cranix_daemon::client::StoreUri,
     dry: bool,
 ) -> Result<(Vec<String>, u64), String> {
-    eprintln!(
-        "{}...",
-        if dry {
-            "determining live/dead paths"
-        } else {
-            "deleting garbage"
-        }
-    );
     let mut c = cranix_daemon::client::Connection::open(uri)?;
-    let (dead, freed) = c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?;
-    progress_deleted(&dead, dry);
-    Ok((dead, freed))
+    c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)
 }
 
 /// The paths a collection deleted (or would delete), as Nix prints them.
@@ -2067,6 +2065,7 @@ fn progress_deleted<P: std::fmt::Display>(dead: &[P], dry: bool) {
     if dry {
         return;
     }
+    eprintln!("deleting garbage...");
     for p in dead {
         eprintln!("deleting '{p}'");
     }
