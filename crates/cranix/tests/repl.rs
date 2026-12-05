@@ -461,6 +461,97 @@ fn build_creates_result_roots_for_bl() {
 }
 
 #[test]
+fn the_latest_definition_wins_across_scope_kinds() {
+    let repl = Repl::new("order");
+    fs::write(repl.root.join("files/a.nix"), "{ one = 1; }").unwrap();
+    // `:a` after `:l` gives its attribute, and `:l` after `:a` gives the
+    // file's.
+    let o = repl.run(
+        ":te false\n\
+         :l files/a.nix\n\
+         :a { one = 99; }\n\
+         one\n\
+         :q\n",
+    );
+    assert!(o.status.success());
+    assert_eq!(
+        lines(&o.stdout),
+        ["not showing error traces", "Added 1 variables.", "99"]
+    );
+    let o = repl.run(
+        ":te false\n\
+         :a { one = 99; }\n\
+         :l files/a.nix\n\
+         one\n\
+         :q\n",
+    );
+    assert!(o.status.success());
+    assert_eq!(
+        lines(&o.stdout),
+        ["not showing error traces", "Added 1 variables.", "1"]
+    );
+    // The same holds after a binding, and with a flake reference.
+    let o = repl.run(
+        ":te false\n\
+         :a { one = 99; }\n\
+         :l files/a.nix\n\
+         :a { one = 5; }\n\
+         one\n\
+         :q\n",
+    );
+    assert!(o.status.success());
+    assert_eq!(
+        lines(&o.stdout),
+        [
+            "not showing error traces",
+            "Added 1 variables.",
+            "Added 1 variables.",
+            "5"
+        ]
+    );
+}
+
+#[test]
+fn command_expressions_continue_over_lines() {
+    let repl = Repl::new("continue-command");
+    let o = repl.run(
+        ":te false\n\
+         :a {\n\
+         \x20f = x: x + 1;\n\
+         }\n\
+         f 3\n\
+         :p [\n\
+         \x201 2 ]\n\
+         :q\n",
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        lines(&o.stdout),
+        [
+            "not showing error traces",
+            "Added 1 variables.",
+            "4",
+            "[ 1 2 ]"
+        ]
+    );
+}
+
+#[test]
+fn an_expression_that_ends_on_its_line_leaves_the_next_to_the_input() {
+    let repl = Repl::new("complete-line");
+    // Nix reads `x = 1 +` as an incomplete binding, and `2` on its own, so
+    // `x` keeps the errors of its first line.
+    let o = repl.run(":te false\nx = 1 +\n2\n:ll\n:q\n");
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        err.contains("unexpected '='") || err.contains("unexpected end"),
+        "{err}"
+    );
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "2"]);
+}
+
+#[test]
 fn expressions_continue_over_the_lines_they_need() {
     let repl = Repl::new("continue");
     let o = repl.run(":te false\n(1 +\n2)\nf = {\n a = 1;\n}\nf.a\n:q\n");

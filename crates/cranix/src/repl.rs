@@ -45,28 +45,41 @@ The following commands are available:
 #[derive(Default)]
 struct Scope {
     vars: BTreeMap<String, String>,
-    /// The sets that `--expr` and `:a` gave, as the expressions they named.
-    sets: Vec<String>,
-    /// The files `:l` loaded, in load order, so `:r` reads them again.
-    files: Vec<String>,
-    /// The flakes `:lf` loaded, by reference, in load order.
-    flakes: Vec<String>,
+    /// The sets whose attributes are in scope, in the order they were
+    /// added: the latest definition of an attribute wins.
+    sets: Vec<Loaded>,
     /// The attributes of the most recent `:l`, `:lf` or `:a`.
     last_loaded: Vec<String>,
+}
+
+/// A set whose attributes are in scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Loaded {
+    /// The set an expression named, from `--expr` or `:a`.
+    Expr(String),
+    /// The attributes of the file at this path, which `:r` reads again.
+    File(String),
+    /// The attributes of a flake, by reference.
+    Flake(String),
+}
+
+impl Loaded {
+    /// The expression that binds the attributes of this set.
+    fn set(&self) -> String {
+        match self {
+            Loaded::Expr(set) => set.clone(),
+            Loaded::File(path) => Scope::file_set(path),
+            Loaded::Flake(r) => Scope::flake_set(r),
+        }
+    }
 }
 
 impl Scope {
     /// `expr` with the scope around it, as source text.
     fn wrap(&self, expr: &str) -> String {
         let mut s = String::new();
-        for set in self
-            .sets
-            .iter()
-            .cloned()
-            .chain(self.files.iter().map(|f| Self::file_set(f)))
-            .chain(self.flakes.iter().map(|f| Self::flake_set(f)))
-        {
-            s.push_str(&format!("with ({set}); "));
+        for set in &self.sets {
+            s.push_str(&format!("with ({}); ", set.set()));
         }
         if !self.vars.is_empty() {
             s.push_str("let ");
@@ -107,25 +120,26 @@ impl Scope {
         )
     }
 
-    /// Adds `set` and returns the names of the attributes it binds, read
-    /// with the scope around it.
-    fn add_set(&mut self, ev: &cranix_eval::Eval, set: String) -> cranix_eval::R<Vec<String>> {
+    /// Adds `loaded` and returns the names of the attributes it binds. What
+    /// it adds replaces an earlier load of the same file or flake, so the
+    /// latest definition of an attribute is the one in scope.
+    fn add_set(&mut self, ev: &cranix_eval::Eval, loaded: Loaded) -> cranix_eval::R<Vec<String>> {
+        let set = loaded.set();
         let names = self.names(ev, &set)?;
-        self.sets.push(set);
+        self.sets.retain(|s| *s != loaded);
+        self.sets.push(loaded);
         Ok(names)
     }
 
     /// The names of the attributes of `set`, read with the scope around it,
-    /// and with `set` itself in front of it.
+    /// and with `set` itself at the end of it.
     fn names(&self, ev: &cranix_eval::Eval, set: &str) -> cranix_eval::R<Vec<String>> {
         let mut scope = Scope {
             vars: self.vars.clone(),
-            ..Default::default()
+            sets: self.sets.clone(),
+            last_loaded: Vec::new(),
         };
-        scope.sets = self.sets.clone();
-        scope.files = self.files.clone();
-        scope.flakes = self.flakes.clone();
-        scope.sets.push(set.to_string());
+        scope.sets.push(Loaded::Expr(set.to_string()));
         let src = scope.wrap(&format!(
             "let v = ({set}); in if builtins.isAttrs v then builtins.concatStringsSep \"\\n\" (builtins.attrNames v) else \"\""
         ));
@@ -134,42 +148,42 @@ impl Scope {
     }
 
     /// Adds the file at `path` and returns the names of the attributes it
-    /// binds. A file that fails to read keeps the attributes it bound and
-    /// stays in the list, as Nix keeps it.
+    /// binds. As Nix: a file that fails to read leaves the scope as it was,
+    /// and stays in it for the next reload.
     fn load_file(&mut self, ev: &cranix_eval::Eval, path: &str) -> cranix_eval::R<Vec<String>> {
-        let set = Self::file_set(path);
-        // As Nix: a file that fails to read leaves the scope as it was.
         ev.force(&ev.eval_string(&self.wrap("null"), &crate::cwd())?)?;
-        let names = self.names(ev, &set)?;
-        self.files.retain(|f| f != path);
-        self.files.push(path.to_string());
-        Ok(names)
+        self.add_set(ev, Loaded::File(path.to_string()))
     }
 
     /// Adds the flake at `r` and returns the names of the attributes it
-    /// binds, keeping a flake that fails to load in the list.
+    /// binds, keeping that flake in the scope for the next reload.
     fn load_flake(&mut self, ev: &cranix_eval::Eval, r: &str) -> cranix_eval::R<Vec<String>> {
-        let set = Self::flake_set(r);
-        let names = self.names(ev, &set)?;
-        self.flakes.retain(|f| f != r);
-        self.flakes.push(r.to_string());
-        Ok(names)
+        self.add_set(ev, Loaded::Flake(r.to_string()))
     }
 }
 
-/// `x = expr` (not `x == …`), as the variable and the expression.
-fn binding(line: &str) -> Option<(String, String)> {
+/// The expression of a binding: all of the input, or the line that ends it
+/// with the lines after that line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Expr {
+    Open(String),
+    Closed(String, String),
+}
+
+impl Expr {
+    /// The expression as source text.
+    fn text(&self) -> &str {
+        match self {
+            Expr::Open(text) | Expr::Closed(text, _) => text,
+        }
+    }
+}
+
+/// `x = expr` (not `x == …`), as the variable and its expression. The
+/// expression is read up to the end of its line, unless that line ends
+/// before the expression does.
+fn binding(line: &str) -> Option<(String, Expr)> {
     let (name, rest) = line.split_once('=')?;
-    // A binding reads its expression up to the end of its line, unless that
-    // line ends before the expression does.
-    let first = rest
-        .split_once('\n')
-        .map_or(rest, |(first, _)| first)
-        .trim();
-    let rest = match ends_early(first) {
-        true => rest,
-        false => first,
-    };
     let name = name.trim();
     if rest.starts_with('=')
         || name.is_empty()
@@ -182,10 +196,63 @@ fn binding(line: &str) -> Option<(String, String)> {
     if name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '\'') {
         return None;
     }
+    let (first, more) = rest.split_once('\n').unwrap_or((rest, ""));
+    let first = first.trim();
+    // The expression reads on while it ends inside itself. A first line that
+    // ended early reads the rest as more of the expression.
+    if first.is_empty() || opens_more(first) {
+        return Some((name.to_string(), Expr::Open(rest.trim().to_string())));
+    }
+    if opens_more(rest.trim()) {
+        return Some((name.to_string(), Expr::Open(rest.trim().to_string())));
+    }
     Some((
         name.to_string(),
-        rest.trim().trim_end_matches(';').to_string(),
+        Expr::Closed(
+            first.trim_end_matches(';').to_string(),
+            more.trim().to_string(),
+        ),
     ))
+}
+
+/// The lines of `input` after `expr`, when a complete expression is the
+/// start of it.
+fn expression_rest(input: &str, expr: &str) -> Option<String> {
+    let rest = input[expr.len()..].trim();
+    match rest.is_empty() {
+        true => None,
+        false => Some(rest.to_string()),
+    }
+}
+
+/// Whether `expr` ends inside brackets, a string or a `let`, so that the
+/// next lines belong to it.
+fn opens_more(expr: &str) -> bool {
+    let mut depth: i32 = 0;
+    let mut quote: Option<char> = None;
+    let mut chars = expr.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"') | (None, '\'') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth -= 1,
+            (None, _) => {}
+        }
+    }
+    depth > 0 || quote.is_some() || starts_let(expr)
+}
+
+/// Whether `expr` has a `let` keyword that has not reached its `in` yet,
+/// as `let` has none other, which a name could.
+fn starts_let(expr: &str) -> bool {
+    expr.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+        .any(|word| word == "let")
+        && !expr.contains(" in ")
 }
 
 /// The commands that take an expression which may name a derivation.
@@ -206,9 +273,9 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-f" | "--file" => files.push(it.next().ok_or("--file requires an argument")?.clone()),
-            "--expr" => scope
-                .sets
-                .push(it.next().ok_or("--expr requires an argument")?.clone()),
+            "--expr" => scope.sets.push(Loaded::Expr(
+                it.next().ok_or("--expr requires an argument")?.clone(),
+            )),
             "--impure" => {}
             _ if a.starts_with('-') => return Err(format!("nix repl: unknown option '{a}'")),
             // As Nix: a file or directory is loaded as an expression,
@@ -235,11 +302,13 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
     if interactive {
         eprintln!("cranix repl, compatible with Nix 2.24\nType :? for help.");
     }
-    // Locked only off a terminal: the line editor reads stdin itself.
-    let mut lines = (!interactive).then(|| std::io::stdin().lock().lines());
+    // Off a terminal, the lines of stdin, read in one go so that a line can
+    // go in front of the others when a complete input ends early.
+    let mut queued: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut stdin_read = false;
     let mut editor = Editor::new(crate::lineedit::history_file());
     let mut pending = String::new();
-    loop {
+    'outer: loop {
         let line = if interactive {
             let prompt = if pending.is_empty() {
                 "nix-repl> "
@@ -259,9 +328,15 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
                 Input::Eof => break,
             }
         } else {
-            match lines.as_mut().and_then(|l| l.next()) {
-                Some(l) => l.map_err(|e| e.to_string())?,
-                None => break,
+            if !stdin_read {
+                stdin_read = true;
+                for l in std::io::stdin().lock().lines() {
+                    queued.push_back(l.map_err(|e| e.to_string())?);
+                }
+            }
+            match queued.pop_front() {
+                Some(l) => l,
+                None => break 'outer,
             }
         };
         if pending.is_empty() && line.trim().is_empty() {
@@ -269,33 +344,71 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         pending.push_str(&line);
         pending.push('\n');
-        // The command is the first word of the input, and its one-line
-        // argument is the rest of that line, as Nix reads it.
+        // The command is the first word of the input, and its argument the
+        // rest of it; an expression reads on over the lines it needs.
         let input = pending.trim().to_string();
-        let (cmd, arg) = match input.strip_prefix(':') {
+        let (cmd, rest) = match input.strip_prefix(':') {
             Some(c) => {
                 let (c, a) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
-                (
-                    c.to_string(),
-                    a.trim().split('\n').next().unwrap_or("").to_string(),
-                )
+                (c.to_string(), a.trim().to_string())
             }
             None => (String::new(), input.clone()),
         };
-        // A binding reads its expression from all of its input, the lines
-        // after the first included.
-        let binding_text = match cmd.is_empty() {
-            true => input.clone(),
-            false => arg.clone(),
+        // What the input is: a binding, which reads its expression; or the
+        // expression or argument itself.
+        let binding = binding(&rest);
+        let body = match &binding {
+            Some((_, expr)) => expr.text().to_string(),
+            None => rest.clone(),
         };
-        let body = binding(&binding_text).map_or(binding_text.trim().to_string(), |(_, v)| v);
-        // Input that ends early continues on the next line.
-        if (cmd.is_empty() || takes_expression(&cmd))
-            && let Err(e) = ev.parse(&body, "«string»", &crate::cwd())
-            && incomplete(&e.to_string())
+        // As Nix: a line whose expression ends before the line does and yet
+        // parses as nothing stays a line of its own, and is reported as such.
+        if let Some((_, expr)) = &binding
+            && !opens_more(expr.text().trim())
+            && ev
+                .parse(expr.text(), "«string»", &crate::cwd())
+                .is_err_and(|e| incomplete(&e.to_string()))
+            && let Err(e) = ev.parse(&rest, "«string»", &crate::cwd())
+        {
+            eprintln!("{}", render_with_trace(&ev, show_trace, &e));
+            pending.clear();
+            continue;
+        }
+        // A binding reads the lines after it while its expression ends
+        // inside itself: in brackets, a string or a `let`.
+        let reads_lines = match &binding {
+            Some((_, expr)) => opens_more(expr.text().trim()),
+            None => false,
+        };
+        if reads_lines
+            || (cmd.is_empty() || takes_expression(&cmd))
+                && opens_more(&body)
+                && ev
+                    .parse(&body, "«string»", &crate::cwd())
+                    .is_err_and(|e| incomplete(&e.to_string()))
         {
             continue;
         }
+        // The lines after a complete expression start the next input.
+        let (binding, body, unread) = match binding {
+            Some(b) => (Some(b), body, String::new()),
+            None => match expression_rest(&rest, &body) {
+                Some(more) => (None, body, more),
+                None => (None, body, String::new()),
+            },
+        };
+        for l in unread.lines().rev() {
+            queued.push_front(l.to_string());
+        }
+        // A command whose argument is on one line reads that line, as Nix
+        // does; the rest of the input is read next.
+        let arg = match cmd.is_empty() || body == rest {
+            true => rest.clone(),
+            false => rest
+                .split_once('\n')
+                .map_or(rest.clone(), |(first, _)| first.trim().to_string()),
+        };
+        pending.clear();
         let expr = match cmd.as_str() {
             "q" | "quit" => break,
             "?" | "help" => {
@@ -321,11 +434,12 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
                 continue;
             }
             "l" | "load" => {
-                if arg.is_empty() {
-                    eprintln!("error: ':{cmd}' requires a path");
-                } else {
-                    scope.last_loaded = load(&ev, &mut scope, &arg, true);
-                }
+                // As Nix: the path defaults to `default.nix` here.
+                let path = match arg.is_empty() {
+                    true => ".".to_string(),
+                    false => arg.clone(),
+                };
+                scope.last_loaded = load(&ev, &mut scope, &path, true);
                 pending.clear();
                 continue;
             }
@@ -381,10 +495,10 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
                 pending.clear();
                 continue;
             }
-            "" => match binding(&input) {
-                Some((k, v)) => {
+            "" => match binding {
+                Some((k, _)) => {
                     // Kept only if the scope still parses with it.
-                    let old = scope.vars.insert(k.clone(), v);
+                    let old = scope.vars.insert(k.clone(), body.clone());
                     if let Err(e) = ev.parse(&scope.wrap("null"), "«string»", &crate::cwd()) {
                         eprintln!("{}", render_with_trace(&ev, show_trace, &e));
                         match old {
@@ -638,14 +752,8 @@ fn completions(ev: &cranix_eval::Eval, scope: &Scope, before: &str) -> (usize, V
         None => {
             let mut names: Vec<String> = KEYWORDS.iter().map(|s| s.to_string()).collect();
             names.extend(scope.vars.keys().cloned());
-            for set in scope
-                .sets
-                .iter()
-                .cloned()
-                .chain(scope.files.iter().map(|f| Scope::file_set(f)))
-                .chain(scope.flakes.iter().map(|f| Scope::flake_set(f)))
-            {
-                names.extend(attr_names(ev, scope, &format!("({set})")));
+            for set in &scope.sets {
+                names.extend(attr_names(ev, scope, &format!("({})", set.set())));
             }
             (names, String::new(), word)
         }
@@ -867,11 +975,15 @@ fn reload_with(ev: &mut Rc<cranix_eval::Eval>, cli: &Cli, scope: &mut Scope, sho
             scope.vars.remove(&k);
         }
     }
-    for path in std::mem::take(&mut scope.files) {
-        scope.last_loaded = load(ev, scope, &path, true);
-    }
-    for r in std::mem::take(&mut scope.flakes) {
-        scope.last_loaded = load(ev, scope, &r, false);
+    // Files and flakes are read again in place, so their order among the
+    // sets stays as it was.
+    let sets = std::mem::take(&mut scope.sets);
+    for set in sets {
+        match set {
+            Loaded::File(path) => scope.last_loaded = load(ev, scope, &path, true),
+            Loaded::Flake(r) => scope.last_loaded = load(ev, scope, &r, false),
+            Loaded::Expr(expr) => scope.sets.push(Loaded::Expr(expr)),
+        }
     }
 }
 
@@ -906,39 +1018,9 @@ fn add_attrs(ev: &cranix_eval::Eval, scope: &mut Scope, expr: &str) -> cranix_ev
         ));
         e
     })?;
-    let names = scope.add_set(ev, expr.to_string())?;
+    let names = scope.add_set(ev, Loaded::Expr(expr.to_string()))?;
     scope.last_loaded = names.clone();
     Ok(names)
-}
-
-/// Whether `expr`, the first line of an expression, ends before the
-/// expression does: inside brackets, a string or `let`.
-fn ends_early(expr: &str) -> bool {
-    let mut depth: i32 = 0;
-    let mut quote: Option<char> = None;
-    let mut chars = expr.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some('"'), '\\') => {
-                chars.next();
-            }
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"') | (None, '\'') => quote = Some(c),
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') => depth -= 1,
-            (None, _) => {}
-        }
-    }
-    depth > 0 || quote.is_some() || starts_let(expr)
-}
-
-/// Whether `expr` has a `let` keyword that has not reached its `in` yet,
-/// as `let` has none other, which a name could.
-fn starts_let(expr: &str) -> bool {
-    expr.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
-        .any(|word| word == "let")
-        && !expr.contains(" in ")
 }
 
 /// Whether a parse error is only the input ending early, so that more
@@ -951,16 +1033,43 @@ fn incomplete(msg: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn closed(line: &str) -> Option<String> {
+        binding(line).and_then(|(_, e)| match e {
+            Expr::Closed(text, more) if more.is_empty() => Some(text),
+            _ => None,
+        })
+    }
+
     #[test]
     fn bindings_and_comparisons() {
-        assert_eq!(binding("x = 1"), Some(("x".into(), "1".into())));
+        assert_eq!(closed("x = 1"), Some("1".into()));
         assert_eq!(
-            binding("pkgs = import <nixpkgs> { };"),
-            Some(("pkgs".into(), "import <nixpkgs> { }".into()))
+            closed("pkgs = import <nixpkgs> { };"),
+            Some("import <nixpkgs> { }".into())
         );
         assert_eq!(binding("x == 1"), None);
         assert_eq!(binding("{ a = 1; }"), None);
         assert_eq!(binding("f { a = 1; }"), None);
+    }
+
+    #[test]
+    fn a_binding_reads_on_only_from_inside_the_expression() {
+        // A line that ends inside an expression reads on; one that ends
+        // outside it is complete, and the lines after it are read next.
+        assert!(matches!(binding("f = {"), Some((_, Expr::Open(_)))));
+        assert!(matches!(
+            binding("f = {\n a = 1;"),
+            Some((_, Expr::Open(_)))
+        ));
+        assert!(matches!(binding("x ="), Some((_, Expr::Open(_)))));
+        assert!(matches!(
+            binding("x = 1 +\n2"),
+            Some((_, Expr::Closed(text, more))) if text == "1 +" && more == "2"
+        ));
+        assert!(matches!(
+            binding("x = 1\ny = 2"),
+            Some((_, Expr::Closed(text, more))) if text == "1" && more == "y = 2"
+        ));
     }
 
     #[test]
@@ -1017,7 +1126,7 @@ mod tests {
     fn scope_wraps_vars_and_sets() {
         let mut s = Scope::default();
         s.vars.insert("x".into(), "1".into());
-        s.sets.push("{ y = 2; }".into());
+        s.sets.push(Loaded::Expr("{ y = 2; }".into()));
         assert_eq!(
             s.wrap("x + y"),
             "with ({ y = 2; }); let x = (1); in (\nx + y\n)"
@@ -1087,7 +1196,7 @@ mod tests {
             scope.load_file(&ev, f.to_str().unwrap()).unwrap(),
             ["one", "two"]
         );
-        assert_eq!(scope.files, [f.to_str().unwrap()]);
+        assert_eq!(scope.sets, [Loaded::File(f.to_str().unwrap().to_string())]);
         let v = ev.eval_string(&scope.wrap("two.x"), "/").unwrap();
         assert_eq!(ev.force_int(&v).unwrap(), 2);
         // Reading it again prefers the attributes of the file read again.
@@ -1116,7 +1225,7 @@ mod tests {
             reload_with(&mut ev, &test_cli(), &mut scope, false);
             assert_eq!(scope.vars.get("x"), Some(&"1".to_string()));
             assert_eq!(scope.last_loaded, ["one"]);
-            assert_eq!(scope.files, [f.to_str().unwrap()]);
+            assert_eq!(scope.sets, [Loaded::File(f.to_str().unwrap().to_string())]);
             let v = ev.eval_string(&scope.wrap("one"), "/").unwrap();
             assert_eq!(ev.force_int(&v).unwrap(), 5);
         }
@@ -1132,11 +1241,11 @@ mod tests {
             ["q", "z"]
         );
         assert_eq!(scope.last_loaded, ["q", "z"]);
-        assert_eq!(scope.sets, ["{ z = 1; q = \"s\"; }"]);
+        assert_eq!(scope.sets, [Loaded::Expr("{ z = 1; q = \"s\"; }".into())]);
         let v = ev.eval_string(&scope.wrap("z + 1"), "/").unwrap();
         assert_eq!(ev.force_int(&v).unwrap(), 2);
         assert!(add_attrs(&ev, &mut scope, "1").is_err());
-        assert_eq!(scope.sets, ["{ z = 1; q = \"s\"; }"]);
+        assert_eq!(scope.sets, [Loaded::Expr("{ z = 1; q = \"s\"; }".into())]);
     }
 
     #[test]
@@ -1156,19 +1265,19 @@ mod tests {
         let ev = test_eval("failed-load");
         let mut scope = Scope::default();
         assert!(scope.load_file(&ev, "/nonexistent/a.nix").is_err());
-        assert!(scope.files.is_empty());
+        assert!(scope.sets.is_empty());
         assert!(scope.last_loaded.is_empty());
     }
 
     #[test]
     fn open_expressions_continue_on_the_next_line() {
-        assert!(ends_early("{"));
-        assert!(ends_early("{ a = 1;"));
-        assert!(ends_early("let a = 1;"));
-        assert!(ends_early("\"open"));
-        assert!(!ends_early("{ a = 1; }"));
-        assert!(!ends_early("let a = 1; in a"));
-        assert!(!ends_early("1 + 2"));
+        assert!(opens_more("{"));
+        assert!(opens_more("{ a = 1;"));
+        assert!(opens_more("let a = 1;"));
+        assert!(opens_more("\"open"));
+        assert!(!opens_more("{ a = 1; }"));
+        assert!(!opens_more("let a = 1; in a"));
+        assert!(!opens_more("1 + 2"));
     }
 
     fn pretty(ev: &cranix_eval::Eval, src: &str, strict: bool, limits: print::Limits) -> String {
