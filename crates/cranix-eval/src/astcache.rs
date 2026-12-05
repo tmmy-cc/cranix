@@ -655,7 +655,7 @@ impl Dec<'_> {
                 let body = self.boxed()?;
                 Ast::Lambda {
                     arg,
-                    formals,
+                    formals: formals.map(Box::new),
                     body,
                     pos: self.pos()?,
                 }

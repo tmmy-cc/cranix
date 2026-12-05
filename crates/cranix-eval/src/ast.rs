@@ -76,7 +76,7 @@ pub enum Ast {
     List(Vec<Ast>),
     Lambda {
         arg: Option<Sym>,
-        formals: Option<Formals>,
+        formals: Option<Box<Formals>>,
         body: Box<Ast>,
         pos: Pos,
     },

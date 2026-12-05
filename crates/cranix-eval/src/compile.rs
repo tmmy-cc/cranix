@@ -549,7 +549,7 @@ impl Compiler {
                 }
                 let n_slots = names.len();
                 self.push(names);
-                let formals = match formals {
+                let formals = match formals.map(|f| *f) {
                     Some(ast::Formals {
                         entries,
                         ellipsis,
