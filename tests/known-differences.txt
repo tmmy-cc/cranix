@@ -1,6 +1,5 @@
 # Differences from the reference Nix (tests/reference-nix-version) that the
 # differential tests expect, as `SUITE: CHECK  #ISSUE` (CHECK ending in `...`
-# matches every check it starts); see tests/known.py. Checked against the
-# reference Nix on 2026-12-05; both still differ.
+# matches every check it starts); see tests/known.py.
 difftest: builtins.fromTOML "a = 9223372036854775808...  #184
 difftest: builtins.fromTOML "a = \"\"\"\nx...  #184

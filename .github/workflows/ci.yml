@@ -179,7 +179,7 @@ jobs:
 
   # cranix-installer on a real macOS system (tests/macos-install.sh): an
   # install with the APFS volume, build users, launchd daemon and shell
-  # hooks, and an upgrade of a Nix 2.35.6 install, each uninstalled again.
+  # hooks, and an upgrade of a Nix 2.24 install, each uninstalled again.
   # Both build as the _nixbld users (#86).
   macos-installer:
     name: macOS installer (${{ matrix.mode }})
