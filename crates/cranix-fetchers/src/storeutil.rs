@@ -85,14 +85,35 @@ pub fn nar_hash(store: &Store, p: &StorePath) -> Result<Hash> {
     Ok(h)
 }
 
+/// Whether the tree at `p` can be read.
+fn is_readable(p: &Path) -> bool {
+    let real = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    fs::metadata(&real).is_ok()
+}
+
 /// Adds `src` recursively under `name`, reusing an existing copy in this
-/// store or the host store. Returns the path and its NAR hash.
+/// store or the host store. Returns the path and its NAR hash. A link to a
+/// store path that is only registered (Nix 2.35 hashes fetched sources
+/// without copying them) gets a registration of its own, with the hash of
+/// the tree it names.
 pub fn add_to_store(store: &Store, src: &Path, name: &str) -> Result<(StorePath, Hash)> {
-    let (p, h, _) = store.compute_path(src, name, None)?;
+    let (p, h, size) = store.compute_path(src, name, None)?;
     if is_available(store, &p) {
         return Ok((p, h));
     }
-    let p2 = store.add_path(src, name, FileIngestion::Recursive, None)?;
+    // A tree in the store that is registered but not there is copied
+    // when it can be read; otherwise the copy is registered as it is.
+    if !src
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+        || is_readable(src)
+    {
+        return Ok((
+            store.add_path(src, name, FileIngestion::Recursive, None)?,
+            h,
+        ));
+    }
+    let p2 = store.register_missing_tree(&p, h.clone(), size)?;
     Ok((p2, h))
 }
 
@@ -108,9 +129,13 @@ pub fn add_filtered(
     let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> {
         Ok(keep(&p.to_string_lossy()[prefix..]))
     };
-    let (p, h, _) = store.compute_path(src, name, Some(&mut f))?;
+    let (p, h, size) = store.compute_path(src, name, Some(&mut f))?;
     if is_available(store, &p) {
         return Ok((p, h));
+    }
+    if !is_readable(src) {
+        let p2 = store.register_missing_tree(&p, h.clone(), size)?;
+        return Ok((p2, h));
     }
     let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> {
         Ok(keep(&p.to_string_lossy()[prefix..]))
@@ -122,9 +147,12 @@ pub fn add_filtered(
 /// The newest modification time of any entry below `p`, including `p`.
 pub fn max_mtime(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    let Ok(md) = fs::symlink_metadata(p) else {
+    // A link to a tree has the time of the tree it names.
+    let target = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let Ok(md) = fs::symlink_metadata(&target) else {
         return 0;
     };
+    let p = target.as_path();
     let mut t = md.mtime().max(0) as u64;
     if md.is_dir()
         && let Ok(rd) = fs::read_dir(p)

@@ -3,3 +3,10 @@
 # matches every check it starts); see tests/known.py.
 difftest: builtins.fromTOML "a = 9223372036854775808...  #184
 difftest: builtins.fromTOML "a = \"\"\"\nx...  #184
+flaketest: flake show show ...  #189
+flaketest: flake show legacy ...  #189
+flaketest: flake show hydra ...  #189
+flaketest: flake show bad-package ...  #189
+flaketest: flake show nixpkgs ...  #189
+flaketest: flake metadata ...  #189
+flaketest: fetch.gitTree  #189

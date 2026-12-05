@@ -164,6 +164,7 @@ fn parse_path(
     if let Some(base) = base_dir {
         if is_flake
             && !path.starts_with('/')
+            && !path.starts_with('.')
             && parse_url(path.trim_start_matches("path:")).is_err()
         {
             // Flake references name a path that is absolute or relative

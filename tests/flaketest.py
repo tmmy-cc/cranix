@@ -549,25 +549,41 @@ def registry_tests(tmp):
   };
 }
 """.replace("SYS", system))
-    entries = {
-        "resolve direct": ["resolve", "github:NixOS/nixpkgs"],
-        "resolve direct subdir": ["resolve", "github:NixOS/nixpkgs?dir=x"],
-        "resolve indirect with branch": ["resolve", "nixpkgs/25.05"],
-        "resolve unknown": ["resolve", "not-a-flake-name"],
-        "resolve nothing": ["resolve"],
-    }
-    if run(["nix", "registry", "resolve", "nixpkgs"], tmp)[0] is not None:
-        for name, args in entries.items():
-            n = subprocess.run(["nix", *args], capture_output=True, text=True, env=env, cwd=tmp)
-            o = subprocess.run([cranix, *args], capture_output=True, text=True, env=env, cwd=tmp)
-            check(f"registry {name} (stdout)", n.stdout, o.stdout)
-            check(f"registry {name} (status)", n.returncode, o.returncode)
+    # `nix registry resolve` arrived in Nix 2.33.
+    nix_resolve = [
+        "--extra-experimental-features",
+        "nix-command",
+        "registry",
+        "resolve",
+    ]
+    if run(["nix", *nix_resolve, "nixpkgs"], tmp)[0] is None:
+        print("skipping registry resolve: nix has no 'registry resolve'")
+        return
     for name, args in {
-        "add": ["registry", "add", "regtest", f"path:{d}"],
-        "resolve added": ["registry", "resolve", "regtest"],
+        "direct": ["github:NixOS/nixpkgs"],
+        "direct subdir": ["github:NixOS/nixpkgs?dir=x"],
+        "indirect with branch": ["nixpkgs/25.05"],
+        "unknown": ["not-a-flake-name"],
+        "nothing": [],
     }.items():
-        n = subprocess.run(["nix", *args], capture_output=True, text=True, env=env, cwd=tmp)
-        o = subprocess.run([cranix, *args], capture_output=True, text=True, env=env, cwd=tmp)
+        n = subprocess.run(
+            ["nix", *nix_resolve, *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        o = subprocess.run(
+            [cranix, *nix_resolve, *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        check(f"registry resolve {name} (stdout)", n.stdout, o.stdout)
+        check(f"registry resolve {name} (status)", n.returncode, o.returncode)
+    for name, args in {
+        "add": ["add", "regtest", f"path:{d}"],
+        "resolve added": ["resolve", "regtest"],
+    }.items():
+        n = subprocess.run(
+            ["nix", *nix_resolve[:-1], *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        o = subprocess.run(
+            [cranix, *nix_resolve[:-1], *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
         check(f"registry {name} (stdout)", n.stdout, o.stdout)
         check(f"registry {name} (status)", n.returncode, o.returncode)
 
@@ -623,7 +639,9 @@ let f = x: builtins.removeAttrs x [ "outPath" ] // {{ o = x.outPath; }}; in {{
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="cranix-flaketest-") as tmp:
+    # Under /private/tmp: the resolved /tmp Nix stores, as TMPDIR from
+    # /var/folders leads to a symlinked parent for the fixtures.
+    with tempfile.TemporaryDirectory(prefix="cranix-flaketest-", dir="/private/tmp") as tmp:
         tmp = os.path.realpath(tmp)
         fetcher_tests(tmp)
         hg_tests(tmp)
