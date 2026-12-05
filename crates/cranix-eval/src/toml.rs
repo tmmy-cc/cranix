@@ -1,8 +1,10 @@
 //! TOML 1.0 parser for `builtins.fromTOML`.
 //!
-//! Follows Nix 2.24 where it differs from the specification's choices:
-//! dates and times are rejected, integers outside the 64-bit range
-//! saturate, and strings end at their first NUL character.
+//! Follows Nix 2.35.6 where it differs from the specification's choices:
+//! dates and times are rejected, integers outside the 64-bit range are
+//! errors, and a string holding NUL cannot be a Nix string, so it is an
+//! error too. Nix 2.24 saturated such integers and truncated strings at
+//! their first NUL.
 
 use std::collections::BTreeMap;
 

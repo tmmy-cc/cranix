@@ -34,6 +34,6 @@
         <text x="84" y="384" font-size="44" font-weight="600" letter-spacing="-1">rebuilt in Rust</text>
         <rect x="84" y="420" width="458" height="20" fill="#f8e7b0" opacity="0.9"/>
         <text x="84" y="438" font-size="44" font-weight="600" letter-spacing="-1">with the EU CRA in mind.</text>
-        <text x="84" y="512" font-size="28" fill="#4f535a">Bit-compatible with Nix 2.24 · github.com/tmmy-cc/cranix</text>
+        <text x="84" y="512" font-size="28" fill="#4f535a">Bit-compatible with Nix 2.35.6 · github.com/tmmy-cc/cranix</text>
     </g>
 </svg>

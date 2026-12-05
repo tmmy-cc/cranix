@@ -21,7 +21,7 @@ pub const PROTOCOL_VERSION: u64 = 1 << 8 | 38;
 pub const MIN_CLIENT_VERSION: u64 = 1 << 8 | 23;
 
 /// The Nix release whose protocol this implements, reported to clients.
-pub const NIX_VERSION: &str = "2.24.10";
+pub const NIX_VERSION: &str = cranix_core::NIX_VERSION;
 
 pub fn minor(v: u64) -> u64 {
     v & 0xff

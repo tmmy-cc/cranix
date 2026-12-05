@@ -6,7 +6,7 @@ and `nix-env` expression, and agree on `nix-env --set`, `-q --json`,
 A Nix daemon serves a scratch store. Each tool runs in its own HOME and
 XDG directories under one temporary directory, and what each leaves there
 (`~/.nix-profile`, `~/.nix-defexpr`, the profiles directory) is compared
-with the HOME paths replaced. Needs Nix 2.24; nothing outside the
+with the HOME paths replaced. Needs the reference Nix; nothing outside the
 temporary directory is changed, and substituters are disabled.
 """
 

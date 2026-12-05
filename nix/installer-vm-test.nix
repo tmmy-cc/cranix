@@ -135,7 +135,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("test -f /nix/var/cranix/receipt.json")
         machine.succeed("grep -q 'build-users-group = nixbld' /etc/nix/nix.conf")
         machine.wait_for_unit("nix-daemon.socket")
-        machine.succeed(". /etc/profile.d/cranix.sh && nix --version | grep -q 'compatible with Nix 2.24'")
+        machine.succeed(". /etc/profile.d/cranix.sh && nix --version | grep -q 'compatible with Nix 2.35'")
 
     with subtest("the daemon builds for an unprivileged user"):
         # Bounded, and on failure the daemon's log, the processes and the

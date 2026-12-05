@@ -46,6 +46,15 @@ in
   inherit cranix;
   default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
+  # The version strings have one source (NIX_VERSION in
+  # crates/cranix-core/src/version.rs); these are the copies that the
+  # source cannot reach: the name of the package, and the reference Nix
+  # the differential tests compare against.
+  nix-version = pkgs.runCommand "cranix-nix-version" { } ''
+    test "${cranix.nixVersion}" = "${lib.fileContents ../tests/reference-nix-version}"
+    touch $out
+  '';
+
   unit-tests = cranix.overrideAttrs (old: {
     pname = "cranix-unit-tests";
     doCheck = true;
@@ -114,6 +123,7 @@ in
         nix-instantiate --parse -E '{ a = 1; }'
         ! nix-instantiate --parse -E '{ a = ; }' 2> /dev/null
         test "$(nix-instantiate --eval --strict -E '1 + 2')" = 3
+        test "$(nix-instantiate --eval --strict -E builtins.nixVersion)" = '"${cranix.nixVersion}"'
         nix-env -p $TMPDIR/p --list-generations
         nix-collect-garbage --dry-run
         nix-collect-garbage -d
@@ -182,7 +192,7 @@ in
     nixosModule = self.nixosModules.default;
   };
 
-  # Nix 2.24 to cranix and back with `nixos-rebuild switch`.
+  # Nix 2.35 to cranix and back with `nixos-rebuild switch`.
   nixos-upgrade = import ./upgrade-vm-test.nix {
     inherit pkgs referenceNix;
     nixosModule = self.nixosModules.default;

@@ -1,7 +1,7 @@
 //! Nix's own metadata database. A store that Nix made (`/nix/store` with
 //! `/nix/var/nix/db/db.sqlite`, or a chroot store of `local?root=…`) keeps
-//! its valid paths in SQLite; cranix reads and writes them there in the
-//! schema of Nix 2.24 so both tools see the same store.
+//! its valid paths in SQLite; cranix reads and writes them there in Nix's
+//! schema, so both tools see the same store.
 //!
 //! As Nix does, a handle holds a shared lock on `db/big-lock` while it is
 //! open (Nix takes it exclusively only to migrate the schema), and writes
@@ -24,13 +24,14 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use crate::realisation::{DrvOutput, Realisation};
 use crate::{PathInfo, Result, flock};
 
-/// The `db/schema` version of Nix 2.24.
+/// The `db/schema` version of Nix 2.24 and later, whose tables match.
 const SCHEMA_VERSION: &str = "10";
-/// The `db/ca-schema` version of Nix 2.24.
+/// The `db/ca-schema` version that marks the realisation tables as made.
 const CA_SCHEMA_VERSION: &str = "4";
 
-/// Nix 2.24's `schema.sql` verbatim, so `sqlite_master` holds the same
-/// text a fresh `nix-store --init` leaves.
+/// Nix's `schema.sql`, so `sqlite_master` holds the same text a fresh
+/// `nix-store --init` leaves. Nix 2.35.6 adds its `SchemaMigrations`
+/// table and drops `IndexReferrer` with a migration on first open.
 const SCHEMA: &str = "
 create table if not exists ValidPaths (
     id               integer primary key autoincrement not null,
@@ -76,8 +77,8 @@ create table if not exists DerivationOutputs (
 create index if not exists IndexDerivationOutputs on DerivationOutputs(path);
 ";
 
-/// The tables Nix creates for content-addressed derivations
-/// (`ca-specific-schema.sql` with its migrations up to version 4).
+/// The tables Nix created for content-addressed derivations up to
+/// CA-schema version 4, where the store keeps its realisations.
 const CA_SCHEMA: &str = "
 create table if not exists Realisations (
     id integer primary key autoincrement not null,
@@ -152,7 +153,7 @@ fn persist_wal(conn: &Connection) {
     }
 }
 
-/// Creates the database in `db_dir` with Nix 2.24's schema. The
+/// Creates the database in `db_dir` with Nix's schema. The
 /// exclusive `big-lock` keeps two processes from doing it at once; the
 /// `schema` file, written last, marks it done.
 fn init(db_dir: &Path) -> Result<()> {
@@ -198,7 +199,7 @@ impl NixDb {
         let schema = fs::read_to_string(db_dir.join("schema")).unwrap_or_default();
         if schema.trim() != SCHEMA_VERSION {
             return Err(format!(
-                "Nix database '{}' has schema version '{}'; cranix reads version {SCHEMA_VERSION} (Nix 2.24)",
+                "Nix database '{}' has schema version '{}'; cranix reads version {SCHEMA_VERSION}",
                 db_file.display(),
                 schema.trim()
             ));

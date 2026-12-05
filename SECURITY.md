@@ -29,7 +29,7 @@ There are no maintenance branches before 1.0. See the support policy in
 ## Scope
 
 Anything that lets a build, a daemon client or a substituter do more than
-Nix 2.24 would let it: escaping the build sandbox, a build tampering with
+Nix 2.35.6 would let it: escaping the build sandbox, a build tampering with
 another build or the store, an untrusted daemon client gaining trusted
 rights, accepting an unsigned or wrongly signed path from a cache, or the
 installer weakening a system. [docs/security-review.md](docs/security-review.md)
