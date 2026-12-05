@@ -741,6 +741,16 @@ pub const COMMANDS: &[Cmd] = &[
                 &[],
                 "also copy the valid outputs of the derivations in the closures"
             ),
+            o!(
+                &["--profile"],
+                &[File],
+                "make a new generation of the profile point at the first path"
+            ),
+            o!(
+                &["--out-link"],
+                &[File],
+                "also link the first path under the name PATH"
+            ),
             EX_HOST,
             EX_NAME,
             EX_CLASS,

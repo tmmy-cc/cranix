@@ -79,7 +79,8 @@ commands:
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
         [--to-nars DIR] [--dry-run] [--type TYPES] [--exclude-host GLOB] [--exclude-name GLOB]
         [--exclude-class system|test] [--exclude-local]   choose what is copied
-        [--include-outputs]                        also the outputs of the derivations
+        [--include-outputs] [--profile PATH | --out-link LINK]   also the outputs of
+                                                 the derivations, and root the first path
   cache serve [--listen ADDR:PORT] [--sign] URL  serve a binary cache (e.g. s3://, gitlab://) over HTTP
   signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
   sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
@@ -326,6 +327,17 @@ fn setting_flag(flag: &str) -> Option<(String, Option<()>)> {
 fn store_url(cli: &Cli) -> Option<String> {
     let s = cli.store.as_ref()?.to_string_lossy().into_owned();
     s.contains("://").then_some(s)
+}
+
+/// `local?root=DIR` (or `local`) as a store directory, without
+/// substituters.
+pub fn open_local_store_of(root: &str, uri: &str) -> Result<Store, String> {
+    let store = match root {
+        "" => Store::open_at(Path::new("/nix"))?,
+        dir => Store::open_chroot(Path::new(dir))?,
+    };
+    let _ = uri;
+    Ok(store)
 }
 
 /// Opens the local store without substituters.

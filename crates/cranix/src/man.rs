@@ -276,6 +276,7 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "copy",
         &[
+            "--profile makes a new generation of a profile point at the first path, and --out-link links it, before the copy can be collected.",
             "With --to, the closures of the paths are uploaded to a binary cache, or written as NAR files with --to-nars; --type and the --exclude options choose the paths. With --from, the paths and their closures are fetched from a binary cache into the store, checked against the trusted public keys unless --no-check-sigs is given.",
         ],
     ),
