@@ -150,7 +150,7 @@ sudo rm -f "$marker"
 echo "== install"
 sudo "$bundle/install" install --yes
 wait_for_daemon
-user_sh 'nix --version' | grep -q 'compatible with Nix 2.35' || fail "nix is not cranix"
+user_sh 'nix --version' | grep -q 'compatible with Nix 2.24' || fail "nix is not cranix"
 
 echo "== switch to generation 1"
 switch 1

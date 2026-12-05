@@ -1,7 +1,7 @@
 # Security review: builds and the daemon
 
 This review covers how cranix isolates builds and what its daemon lets
-clients do, compared with Nix 2.35.6 (`linux-derivation-builder.cc`,
+clients do, compared with Nix 2.24 (`local-derivation-goal.cc`,
 `daemon.cc`). It lists what was checked, what was changed, and the
 remaining differences as a checklist.
 
@@ -60,14 +60,14 @@ build for an untrusted user runs as a `nixbld*` user in the `nixbld`
 group, that its output belongs to `root:root` with mode 0444 and that no
 process of a build user is left. `installer-vm` makes the same checks on
 a host set up by `cranix-installer`: a NixOS machine without Nix after
-`install`, and a machine with a multi-user install of Nix 2.35.6 after
+`install`, and a machine with a multi-user install of Nix 2.24 after
 `upgrade`. NixOS with Nix removed is the closest emulation of another
 distribution the NixOS test driver offers, so no other distribution's
 image is used.
 
 ## Linux sandbox
 
-| Aspect | Nix 2.35.6 | cranix |
+| Aspect | Nix 2.24 | cranix |
 |---|---|---|
 | Namespaces | user, mount, PID, IPC, UTS; network except for fixed-output and impure derivations | the same |
 | Identity inside | uid 1000, gid 100 (`nixbld`), mapped to the build user | the same |
@@ -76,10 +76,10 @@ image is used.
 | `/dev` | `full`, `null`, `random`, `tty`, `urandom`, `zero`, `fd` links, tmpfs `/dev/shm` (`sandbox-dev-shm-size`), private devpts, `/dev/kvm` with the `kvm` feature | the same |
 | Network | loopback only; fixed-output builds share the host's and see `resolv.conf`, `services`, `hosts` | the same |
 | `/etc` | generated `passwd`, `group`, `hosts` | the same |
-| seccomp (`filter-syscalls`) | setuid/setgid `chmod` → `EPERM`, `setxattr` family → `ENOTSUP`, `no_new_privs` unless `allow-new-privileges` | the same on x86_64, aarch64, riscv64, powerpc64le, powerpc64, s390x, mips64, mips64el and loongarch64, and on 32-bit x86, ARM, PowerPC and MIPS hosts, for the native ABI and the other ABIs the kernel accepts (i386 on x86_64, ARM on aarch64, RV32 on riscv64, 32-bit PowerPC on powerpc64 and powerpc64le, s390 on s390x, n32 and o32 on mips64), with the `setxattr`, `getxattr` and `listxattr` families failing as in Nix 2.35.6; arguments are read in the byte order of the kernel; x32 system calls fail with `ENOSYS`; added in this review; other architectures run without the filter |
+| seccomp (`filter-syscalls`) | setuid/setgid `chmod` → `EPERM`, `setxattr` family → `ENOTSUP`, `no_new_privs` unless `allow-new-privileges` | the same on x86_64, aarch64, riscv64, powerpc64le, powerpc64, s390x, mips64, mips64el and loongarch64, and on 32-bit x86, ARM, PowerPC and MIPS hosts, for the native ABI and the other ABIs the kernel accepts (i386 on x86_64, ARM on aarch64, RV32 on riscv64, 32-bit PowerPC on powerpc64 and powerpc64le, s390 on s390x, n32 and o32 on mips64), with the `setxattr`, `getxattr` and `listxattr` families failing as Nix 2.35 does; arguments are read in the byte order of the kernel; x32 system calls fail with `ENOSYS`; added in this review; other architectures run without the filter |
 | Host name | `localhost`, domain `(none)` | the same |
 | Builder death | `PR_SET_PDEATHSIG`; the PID namespace dies with its init | the same |
-| cgroups (`use-cgroups` with the `cgroups` feature) | cgroup v2 per build below the daemon's, `nix-build-uid-<uid>` with build users; killed through `cgroup.kill` and removed when the build ends; `cpu.stat` user and system time in the `BuildResult` (to clients from protocol 1.37) | the same; without build users the cgroup is `nix-build-pid-<pid>-<n>`, one per concurrent build; killing falls back to signalling `cgroup.procs` until it is empty; without cgroup v2 or write access, builds run as before after one warning |
+| cgroups (`use-cgroups` with the `cgroups` feature) | cgroup v2 per build below the daemon's, `nix-build-uid-<uid>` with build users; killed through `cgroup.kill` and removed when the build ends; `cpu.stat` user and system time in the `BuildResult` (protocol 1.37) | the same; without build users the cgroup is `nix-build-pid-<pid>-<n>`, one per concurrent build; killing falls back to signalling `cgroup.procs` until it is empty; without cgroup v2 or write access, builds run as before after one warning |
 | `uid-range` | a range of 65536 uids from `auto-allocate-uids`, root inside mapped to them, setgroups allowed, and the builder manages its own cgroup; needs the sandbox, `auto-allocate-uids` and `use-cgroups` | the same: the cgroup and its `cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control` belong to the first uid, the builder has a cgroup namespace with it mounted at `/sys/fs/cgroup`, and the cgroups it creates are removed with it; outputs may contain files of any uid of the range |
 
 The seccomp filter also applies to unsandboxed Linux builds, as in Nix.
@@ -105,7 +105,7 @@ fixed-output builds get the network profile. No gaps were found in the
 profile itself. Build users on macOS (`_nixbld*`) use the same code as on
 Linux. The CI job `macos-installer` (`tests/macos-install.sh`) sets up a
 multi-user install with `cranix-installer` on a GitHub macOS runner, both
-fresh and as an upgrade of Nix 2.35.6, and checks that the daemon started
+fresh and as an upgrade of Nix 2.24, and checks that the daemon started
 by launchd builds for an untrusted user as a `_nixbld*` user, that the
 output belongs to root and that the store is owned by `root:nixbld` with
 mode 1775.
@@ -116,7 +116,7 @@ Clients are trusted when they match `trusted-users` (or connect as the
 daemon's own user). The settings, path import, build, signature and
 root checks have tests in `crates/cranix-daemon/tests/daemon.rs`:
 
-| Request from an untrusted client | Nix 2.35.6 | cranix |
+| Request from an untrusted client | Nix 2.24 | cranix |
 |---|---|---|
 | Settings other than `timeout`, `max-silent-time`, the build limits and empty `builders` (for example `sandbox`, `trusted-public-keys`, `require-sigs`, `build-users-group`) | ignored with a warning | ignored with Nix's warning (the warning is new) |
 | `substituters` | entries in the daemon's `substituters` or `trusted-substituters` are used, the others ignored with a warning | the same, with Nix's warning |
@@ -124,8 +124,8 @@ root checks have tests in `crates/cranix-daemon/tests/daemon.rs`:
 | Adding an input-addressed path without a signature by a trusted key | refused | refused; a false content address is caught too |
 | Registering a realisation without a trusted signature | refused | refused |
 | `BuildDerivation` of an input-addressed derivation | refused | refused, whatever `sandbox` the client asked for |
-| `AddSignatures` | accepted, whatever the client: the daemon stores the signatures | refused |
-| Repairing paths | refused (`AddToStore`, `AddToStoreNar` and `VerifyStore` with repair) | refused |
+| `AddSignatures` | refused | refused; it was accepted and ignored before this review. Trusted clients' signatures are now stored |
+| Repairing paths | refused | refused |
 | Permanent GC roots outside the store | refused | refused |
 | Collecting garbage while ignoring liveness | refused for everyone | refused for everyone |
 

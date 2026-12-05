@@ -31,7 +31,7 @@ real `/nix/store` paths, or, when a daemon is listening on
 | `packages.<system>.cranix` | `bin/cranix` and `bin/cranix-installer`, with `curl`, `git`, `ssh`, `gzip`, `tar`, `unzip` and `xz` on its `PATH`; the `nix-*` names; on Linux the `nix-daemon` systemd units |
 | `packages.<system>.installer-bundle` | the cranix closure, its registration and an `install` script, as a directory and a `.tar.xz` ([install.md](install.md)) |
 | `apps.<system>.installer` | `cranix-installer`, for `nix run .#installer -- upgrade` |
-| `packages.<system>.default` | the same, versioned `2.35.6` after the Nix release whose protocol and settings cranix follows; the version matches a Nix package's own, so `nix upgrade-nix` and `nix-env -i` replace an installed Nix in a profile. NixOS and nix-darwin choose `nix.conf` syntax and commands by `nix.package.version` |
+| `packages.<system>.default` | the same, named `nix-2.24.10` after the Nix release whose protocol and settings cranix follows; the name matches Nix's own package, so `nix upgrade-nix` and `nix-env -i` replace an installed Nix in a profile. NixOS and nix-darwin choose `nix.conf` syntax and commands by `nix.package.version` |
 | `overlays.default` | `pkgs.cranix` |
 | `nixosModules.default`, `darwinModules.default` | `services.cranix` |
 
@@ -58,7 +58,7 @@ called by and maps Nix's command line onto its own:
 | `nix-hash` | `hash path`, or `hash file` with `--flat` |
 | `nix-prefetch-url URL` | fetches the URL and prints its sha256 |
 
-`--version` prints `nix (cranix, compatible with Nix 2.35) 2.35.6`, in
+`--version` prints `nix (cranix, compatible with Nix 2.24) 2.24.10`, in
 the form Lix uses: tools that read the first version in the line, such as
 nix-direnv, or its last word see the Nix release cranix follows.
 `cranix --version` prints cranix's own version.
@@ -146,12 +146,9 @@ the switch to cranix is also a way back.
   sandbox tests, which cannot enter the macOS sandbox from inside Nix's. On
   Linux it runs the library and binary tests, as the integration tests run
   builders that use host tools such as `/bin/mkdir`;
-* `difftest`: `tests/difftest.py` against the reference Nix;
-* `langtest`: the language tests of the reference Nix through
-  `tests/langtest.py`;
-* `compat`: the `nix-*` names, their `--version` and `builtins.nixVersion`;
-* `nix-version`: the version of the package against
-  `tests/reference-nix-version`;
+* `difftest`: `tests/difftest.py` against Nix 2.24, from nixos-24.11;
+* `langtest`: Nix 2.24.10's language tests through `tests/langtest.py`;
+* `compat`: the `nix-*` names;
 * `installer`: `cranix-installer` in a fake root with the release bundle
   ([install.md](install.md));
 * on Linux, `nixos-config` (the `nix.conf` NixOS writes passes cranix's
@@ -160,11 +157,9 @@ the switch to cranix is also a way back.
   from a `file://` cache, and `installer-vm`: `cranix-installer` installs
   from the release bundle on a NixOS VM without Nix, a user builds through
   the daemon, and `uninstall` leaves no users, files or units behind; it
-  also upgrades a Nix multi-user install made by the installer for the
-  reference release and uninstalls back to it
+  also upgrades a Nix 2.24 multi-user install and uninstalls back to it
   ([install.md](install.md#switching-from-nix-and-back));
-  `nixos-upgrade`: a NixOS machine on the reference Nix switches to cranix
-  and back
+  `nixos-upgrade`: a NixOS machine on Nix 2.24 switches to cranix and back
   with generations, roots and database intact; `nixos-soak`: the soak test
   (`tests/soak.sh`) for three minutes against the system daemon;
   `nixos-soak-fleet`: for five minutes, NixOS clients sharing an HTTP

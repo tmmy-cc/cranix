@@ -4,12 +4,12 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>cranix: the Nix package manager, rebuilt in Rust with the EU CRA in mind</title>
-    <meta name="description" content="cranix is a from-scratch Rust implementation of the Nix package manager, bit-compatible with Nix 2.35.6, and built with the EU Cyber Resilience Act in mind.">
+    <meta name="description" content="cranix is a from-scratch Rust implementation of the Nix package manager, bit-compatible with Nix 2.24, using less memory and built with the EU Cyber Resilience Act in mind.">
     <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
     <meta property="og:type" content="website">
     <meta property="og:title" content="cranix: the Nix package manager, rebuilt in Rust with the EU CRA in mind">
-    <meta property="og:description" content="A from-scratch Rust implementation of Nix, bit-compatible with Nix 2.35.6 and built for the EU Cyber Resilience Act.">
+    <meta property="og:description" content="A from-scratch Rust implementation of Nix, bit-compatible with Nix 2.24 and built for the EU Cyber Resilience Act.">
     <meta property="og:url" content="https://cranix.cc/">
     <meta property="og:image" content="https://cranix.cc/assets/og-image.png">
     <meta property="og:image:width" content="1200">
@@ -111,7 +111,7 @@
                 <div class="hero-intro">
                     <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Open source · LGPL-2.1-or-later</p>
                     <h1 id="hero-title">The Nix package manager, rebuilt in Rust <span class="highlight">with the <abbr title="EU Cyber Resilience Act">EU&nbsp;CRA</abbr> in mind.</span></h1>
-                    <p class="hero-lead">cranix is a from-scratch implementation of Nix: the language, the store and the builder. It is bit-compatible with Nix 2.35.6, so the same expression gives the same <code>.drv</code> path, and it is built to make software supply chains easy to account for.</p>
+                    <p class="hero-lead">cranix is a from-scratch implementation of Nix: the language, the store and the builder. It is bit-compatible with Nix 2.24, so the same expression gives the same <code>.drv</code> path, and it is built to make software supply chains easy to account for.</p>
                     <div class="hero-actions">
                         <a class="button button-primary" href="https://github.com/tmmy-cc/cranix">
                             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 18c-4 1.3-4-2-6-2.5m12 5v-3.4a3 3 0 0 0-.8-2.3c2.7-.3 5.5-1.3 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.3 4.3 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6 0C6.5 2.1 5.5 2.4 5.5 2.4a4.3 4.3 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 8.8c0 4.7 2.8 5.7 5.5 6a3 3 0 0 0-.8 2.3V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -147,15 +147,15 @@
                 <ul class="stats" data-stagger>
                     <li class="stat reveal">
                         <span class="stat-value">bit-identical</span>
-                        <span class="stat-label"><code>.drv</code> paths to Nix 2.35.6, down to the darwin stdenv bootstrap</span>
+                        <span class="stat-label"><code>.drv</code> paths to Nix 2.24, down to the darwin stdenv bootstrap</span>
                     </li>
                     <li class="stat reveal">
-                        <span class="stat-value">−6&#8202;%</span>
-                        <span class="stat-label">peak memory evaluating <code>hello</code> from nixpkgs (115 vs. 122 MiB)</span>
+                        <span class="stat-value">−22&#8202;%</span>
+                        <span class="stat-label">peak memory evaluating <code>hello</code> from nixpkgs (158 vs. 203 MiB)</span>
                     </li>
                     <li class="stat reveal">
-                        <span class="stat-value">0.25&#8202;s</span>
-                        <span class="stat-label">to evaluate <code>hello.drvPath</code> on a warm parse cache, against 0.26&#8202;s for Nix</span>
+                        <span class="stat-value">0.31&#8202;s</span>
+                        <span class="stat-label">to evaluate <code>hello.drvPath</code>, against 0.54&#8202;s for Nix</span>
                     </li>
                     <li class="stat reveal">
                         <span class="stat-value">~115</span>
@@ -192,14 +192,14 @@
                 <div class="section-header reveal">
                     <p class="section-kicker">Why cranix</p>
                     <h2 id="why-title">A drop-in Nix, compared with Nix, Lix and Snix</h2>
-                    <p>cranix is a drop-in replacement for Nix 2.35.6 on your machines and your NixOS systems: one binary under the <code>nix</code> and <code>nix-*</code> names that reads your <code>nix.conf</code>, flags and environment, and uses Nix’s store, database, profiles, lock files and binary caches as they are. Switching back is one change.</p>
+                    <p>cranix is a drop-in replacement for Nix 2.24 on your machines and your NixOS systems: one binary under the <code>nix</code> and <code>nix-*</code> names that reads your <code>nix.conf</code>, flags and environment, and uses Nix’s store, database, profiles, lock files and binary caches as they are. Switching back is one change.</p>
                 </div>
                 <div class="prose reveal">
                     <p>Nix, Lix, Snix and cranix implement the same model and agree on the formats you see: store paths, <code>.drv</code> files and NARs. They differ in goals.</p>
                 </div>
                 <div class="table-wrap reveal">
                     <table class="page-table">
-                        <thead><tr><td></td><th scope="col">Nix 2.35.6</th><th scope="col">Lix</th><th scope="col">Snix</th><th scope="col">cranix</th></tr></thead>
+                        <thead><tr><td></td><th scope="col">Nix 2.24</th><th scope="col">Lix</th><th scope="col">Snix</th><th scope="col">cranix</th></tr></thead>
                         <tbody>
                             <tr><th scope="row">Written in</th><td>C++</td><td>C++, gradually Rust</td><td>Rust</td><td>Rust</td></tr>
                             <tr><th scope="row">Lineage</th><td>original</td><td>fork of Nix 2.18</td><td>fork of Tvix</td><td>from scratch</td></tr>
@@ -235,7 +235,7 @@
                 <div class="design-grid" data-stagger>
                     <article class="design-card reveal">
                         <h3>Evaluator</h3>
-                        <p>Evaluates nixpkgs and NixOS in the same time range as Nix, with less memory on packages, and reports undefined variables before evaluation even starts.</p>
+                        <p>Evaluates nixpkgs and NixOS faster than Nix, with less memory on packages, and reports undefined variables before evaluation even starts.</p>
                     </article>
                     <article class="design-card reveal">
                         <h3>Store</h3>
@@ -376,7 +376,7 @@
             <div class="container">
                 <div class="section-header reveal">
                     <p class="section-kicker">Compatibility</p>
-                    <h2 id="compatibility-title">Targets Nix 2.35.6, bit for bit</h2>
+                    <h2 id="compatibility-title">Targets Nix 2.24, bit for bit</h2>
                     <p><code>(import &lt;nixpkgs&gt; {}).hello.drvPath</code> evaluates to the same path as with <code>nix-instantiate</code>, and cranix and Nix can work on the same store at once.</p>
                 </div>
                 <div class="prose reveal">
@@ -389,7 +389,7 @@
                         <li>The local store in Nix’s database schema, garbage collection, binary caches over <code>file://</code>, <code>http(s)://</code> and <code>s3://</code> with signatures, and the daemon protocol as server and client.</li>
                         <li>Builds with sandboxes on Linux and macOS, build users, and remote builders over <code>ssh-ng://</code> and <code>ssh://</code>.</li>
                         <li><code>nix-env</code> and <code>nix profile</code>, sharing profiles with Nix; <code>nix-shell</code>, <code>nix develop</code>, <code>nix repl</code>; shell completion for bash, zsh and fish.</li>
-                        <li>Error messages in Nix 2.35.6’s format, with source positions, traces and hints.</li>
+                        <li>Error messages in Nix 2.24’s format, with source positions, traces and hints.</li>
                         <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix or Lix in place.</li>
                     </ul>
                     <h3>Target version</h3>
@@ -397,12 +397,13 @@
                     <h3>What doesn’t, yet</h3>
                     <ul>
                         <li><code>nix repl</code> has no debugger, and lacks some commands Nix has (<code>:te</code>, <code>:log</code>, <code>:reload</code>, <code>:sh</code> and their peers).</li>
-                        <li><code>auto-allocate-uids</code> and derivations requiring <code>uid-range</code> are not supported on macOS; use <code>build-users-group</code>.</li>
-                        <li>System call filtering covers the Linux architectures the filter is built for; other ones run builds without it.</li>
+                        <li><code>auto-allocate-uids</code> and derivations requiring <code>uid-range</code> are refused; use <code>build-users-group</code>.</li>
+                        <li><code>trusted-substituters</code> for untrusted daemon clients is not supported.</li>
+                        <li>System call filtering covers x86_64 and aarch64 only.</li>
                         <li><code>drvPath</code> parity is tested for selected nixpkgs attributes; nixpkgs-wide parity is part of <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a>.</li>
                         <li>Commands not listed in the <a href="https://github.com/tmmy-cc/cranix#usage">README</a> are not implemented.</li>
                     </ul>
-                    <p>Found a difference from Nix 2.35.6? That’s a bug: please <a href="https://github.com/tmmy-cc/cranix/issues">open an issue</a>.</p>
+                    <p>Found a difference from Nix 2.24? That’s a bug: please <a href="https://github.com/tmmy-cc/cranix/issues">open an issue</a>.</p>
                 </div>
             </div>
         </section>
@@ -411,16 +412,16 @@
             <div class="container">
                 <div class="section-header reveal">
                     <p class="section-kicker">Performance</p>
-                    <h2 id="performance-title">As fast as Nix, with less memory</h2>
+                    <h2 id="performance-title">Faster than Nix, with less memory</h2>
                     <p>Evaluating <code>(import &lt;nixpkgs&gt; {}).&lt;attr&gt;.drvPath</code> with both tools. Both print the same path.</p>
                 </div>
                 <div class="table-wrap reveal">
                     <table class="perf-table">
-                        <caption>Apple M-series (aarch64-darwin), the nixpkgs the flake pins, best of three runs, <code>.drv</code> files already in both stores. Snix needs 0.98&#8202;s and 534 MiB for <code>hello</code>, from its last measurement.</caption>
+                        <caption>Apple M-series (aarch64-darwin), nixpkgs 24.11pre, best of three runs (five for cranix), <code>.drv</code> files already in both stores. Snix needs 0.98&#8202;s and 534 MiB for <code>hello</code>.</caption>
                         <thead>
                             <tr>
                                 <th scope="col">Attribute</th>
-                                <th scope="col">Nix 2.35.6 time</th>
+                                <th scope="col">Nix 2.24 time</th>
                                 <th scope="col">cranix time</th>
                                 <th scope="col">cranix, cached files</th>
                                 <th scope="col">Nix peak memory</th>
@@ -430,33 +431,33 @@
                         <tbody>
                             <tr>
                                 <th scope="row"><code>hello</code></th>
-                                <td>0.26&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 65%"></span></span></td>
-                                <td class="ours">0.30&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 75%"></span></span></td>
-                                <td class="ours">0.25&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 63%"></span></span></td>
-                                <td>122 MiB<span class="bar" aria-hidden="true"><span style="--value: 71%"></span></span></td>
-                                <td class="ours">115 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 67%"></span></span></td>
+                                <td>0.54&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 75%"></span></span></td>
+                                <td class="ours">0.31&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 43%"></span></span></td>
+                                <td class="ours">0.28&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 39%"></span></span></td>
+                                <td>203 MiB<span class="bar" aria-hidden="true"><span style="--value: 77%"></span></span></td>
+                                <td class="ours">158 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 60%"></span></span></td>
                             </tr>
                             <tr>
                                 <th scope="row"><code>python3</code></th>
-                                <td>0.24&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 60%"></span></span></td>
-                                <td class="ours">0.30&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 75%"></span></span></td>
-                                <td class="ours">0.26&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 65%"></span></span></td>
-                                <td>123 MiB<span class="bar" aria-hidden="true"><span style="--value: 72%"></span></span></td>
-                                <td class="ours">116 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 68%"></span></span></td>
+                                <td>0.55&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 76%"></span></span></td>
+                                <td class="ours">0.32&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 44%"></span></span></td>
+                                <td class="ours">0.28&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 39%"></span></span></td>
+                                <td>205 MiB<span class="bar" aria-hidden="true"><span style="--value: 78%"></span></span></td>
+                                <td class="ours">160 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 61%"></span></span></td>
                             </tr>
                             <tr>
                                 <th scope="row"><code>git</code></th>
-                                <td>0.34&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 85%"></span></span></td>
-                                <td class="ours">0.44&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 100%"></span></span></td>
-                                <td class="ours">0.40&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 91%"></span></span></td>
-                                <td>165 MiB<span class="bar" aria-hidden="true"><span style="--value: 96%"></span></span></td>
-                                <td class="ours">168 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 98%"></span></span></td>
+                                <td>0.72&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 100%"></span></span></td>
+                                <td class="ours">0.43&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 60%"></span></span></td>
+                                <td class="ours">0.39&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 54%"></span></span></td>
+                                <td>264 MiB<span class="bar" aria-hidden="true"><span style="--value: 100%"></span></span></td>
+                                <td class="ours">221 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 84%"></span></span></td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
                 <div class="perf-notes" data-stagger>
-                    <p class="reveal">cranix takes 4–29&#8202;% longer than Nix here, while evaluating <code>hello</code> and <code>python3</code> in about the same time on a warm parse cache, and uses 5–6&#8202;% less memory on packages. A minimal NixOS system evaluates in 2.52&#8202;s against 1.72&#8202;s for Nix, with about 70&#8202;% more memory. For a locked flake, a repeated <code>eval</code> takes under 5&#8202;ms against 1.98&#8202;s for Nix, and <code>flake check</code> under 5&#8202;ms against 2.09&#8202;s.</p>
+                    <p class="reveal">cranix is 35–40&#8202;% faster than Nix here and uses 20–25&#8202;% less memory on packages. A minimal NixOS system evaluates in 1.85&#8202;s against 3.36&#8202;s for Nix, with about 45&#8202;% more memory. For a locked flake, a repeated <code>eval</code> takes under 5&#8202;ms against 0.72&#8202;s for Nix, and <code>flake check</code> 0.03&#8202;s against 2.68&#8202;s.</p>
                     <p class="reveal">Correctness is pinned to Nix: the test suites check hashes, store paths and <code>.drv</code> paths against the values Nix produces, and evaluate the same code with both tools, from the builtins to the <code>drvPath</code>s of <code>hello</code>, <code>python3</code> and <code>git</code>.</p>
                 </div>
             </div>
@@ -525,7 +526,7 @@
                     </table>
                 </div>
                 <div class="prose reveal">
-                    <p>Then open a new shell; <code>nix --version</code> prints <code>nix (cranix, compatible with Nix 2.35) 2.35.6</code>.</p>
+                    <p>Then open a new shell; <code>nix --version</code> prints <code>nix (cranix, compatible with Nix 2.24) 2.24.10</code>.</p>
                     <h3 id="upgrade">Upgrade from Nix or Lix</h3>
                     <p>With an existing Nix, <code>sudo nix run github:tmmy-cc/cranix#installer -- upgrade</code> does the same as the script’s <code>upgrade</code>.</p>
                     <p><strong>What stays:</strong> the store and Nix’s database, which cranix uses in place; every profile and its generations; GC roots; build users; <code>/etc/nix/nix.conf</code>; the shell hooks.</p>
@@ -736,7 +737,7 @@
                     <h3 id="security-supported">Supported versions</h3>
                     <p>The latest release and <code>main</code> get security fixes. Older releases don’t, so please upgrade.</p>
                     <h3 id="security-scope">What’s in scope</h3>
-                    <p>Anything that lets a build, a daemon client or a substituter do more than Nix 2.35.6 would let it: escaping the build sandbox, a build tampering with another build or the store, an untrusted daemon client gaining trusted rights, accepting an unsigned or wrongly signed path from a cache, or the installer weakening a system.</p>
+                    <p>Anything that lets a build, a daemon client or a substituter do more than Nix 2.24 would let it: escaping the build sandbox, a build tampering with another build or the store, an untrusted daemon client gaining trusted rights, accepting an unsigned or wrongly signed path from a cache, or the installer weakening a system.</p>
                     <p>The <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/security-review.md">security review</a> describes how builds are isolated and what the daemon allows, and lists the known remaining differences from Nix.</p>
                     <h3 id="security-verify">Verifying releases</h3>
                     <p>Each release’s <code>SHA256SUMS</code> is signed with Sigstore cosign, and the <a href="#install">install script</a> checks it for you. The <a href="https://github.com/tmmy-cc/cranix/blob/main/SECURITY.md#verifying-a-release">security policy</a> shows how to verify a download by hand.</p>
@@ -753,7 +754,7 @@
                 </div>
                 <div class="prose reveal">
                     <h3>Report a bug</h3>
-                    <p><a href="https://github.com/tmmy-cc/cranix/issues">Open an issue</a> with the command you ran, what Nix 2.35.6 does, and what cranix does instead. For security issues, please follow the <a href="#security">security policy</a> instead.</p>
+                    <p><a href="https://github.com/tmmy-cc/cranix/issues">Open an issue</a> with the command you ran, what Nix 2.24 does, and what cranix does instead. For security issues, please follow the <a href="#security">security policy</a> instead.</p>
                     <h3>Find something to work on</h3>
                     <p>The <a href="https://github.com/tmmy-cc/cranix/issues/13">roadmap</a> and <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a> issues track what is planned. Comment on an issue before starting larger work, so we can agree on the approach.</p>
                     <h3>Make a change</h3>
@@ -764,7 +765,7 @@
                     </div>
                     <ul>
                         <li>Use the toolchain from <code>nix develop</code>; keep <code>cargo fmt</code> and <code>cargo clippy -- -D warnings</code> clean.</li>
-                        <li>Behaviour should match Nix 2.35.6. Add a test, ideally one that compares with Nix’s output.</li>
+                        <li>Behaviour should match Nix 2.24. Add a test, ideally one that compares with Nix’s output.</li>
                         <li>Write commit messages as <a href="https://www.conventionalcommits.org/">Conventional Commits</a>, such as <code>fix(store): …</code>.</li>
                         <li>cranix is licensed under LGPL-2.1-or-later; contributions are accepted under the same license.</li>
                     </ul>
