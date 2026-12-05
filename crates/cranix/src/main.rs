@@ -1495,6 +1495,11 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
                     Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?)
                 }
                 FileIngestion::Git => {
+                    if !matches!(algo, HashAlgo::Sha1 | HashAlgo::Sha256) {
+                        return Err(format!(
+                            "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {algo}"
+                        ));
+                    }
                     cranix_core::git::dump_hash(Path::new(it), algo)
                         .map_err(|e| format!("{it}: {e}"))?
                         .1
@@ -1636,8 +1641,10 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
                     p => paths.push(p.to_string()),
                 }
             }
-            if mode == FileIngestion::Git && algo != HashAlgo::Sha1 {
-                return Err("Git file ingestion must use SHA-1 hash".into());
+            if mode == FileIngestion::Git && !matches!(algo, HashAlgo::Sha1 | HashAlgo::Sha256) {
+                return Err(format!(
+                    "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {algo}"
+                ));
             }
             if mode != FileIngestion::Git && algo != HashAlgo::Sha256 {
                 return Err("store add: --hash-algo other than sha256 needs --mode git".into());
@@ -1649,7 +1656,11 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or("source".into())
                 });
-                let sp = store.add_path(path, &name, mode, None)?;
+                let sp = if mode == FileIngestion::Git {
+                    store.add_git(path, &name, algo)?
+                } else {
+                    store.add_path(path, &name, mode, None)?
+                };
                 // With a daemon store the path belongs in the daemon's.
                 if let Some(u) = &cli.remote {
                     remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;

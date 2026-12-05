@@ -11,6 +11,9 @@ names the Nix release it is compatible with.
 
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
   also copy the valid outputs of the derivations in the closure, as in Nix.
+- `store add --mode git` and `hash path --mode git` ingest Git objects
+  with SHA-256 as Nix 2.35 does, matching its store paths and content
+  addresses; SHA-1 stays accepted and other algorithms are refused.
 
 ## [0.2.0] - 2026-12-04
 

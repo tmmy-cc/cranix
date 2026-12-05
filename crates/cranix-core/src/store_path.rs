@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::base32;
-use crate::hash::{Hash, HashAlgo, compress};
+use crate::hash::{Hash, HashAlgo, compress, hex_encode};
 
 pub const HASH_PART_LEN: usize = 32;
 const DIGEST_LEN: usize = 20;
@@ -179,6 +179,19 @@ impl StoreDir {
         StorePath::from_digest(&digest, name)
     }
 
+    /// `makeStorePath` of an already compressed 20-byte digest: a store
+    /// path's own hash part.
+    fn make_store_path_of_digest(
+        &self,
+        ty: &str,
+        digest: &[u8],
+        name: &str,
+    ) -> Result<StorePath, String> {
+        let fingerprint = format!("{ty}:sha256:{}:{}:{name}", hex_encode(digest), self.dir);
+        let digest = compress(Hash::sha256(fingerprint.as_bytes()).as_bytes(), DIGEST_LEN);
+        StorePath::from_digest(&digest, name)
+    }
+
     fn make_type(&self, ty: &str, refs: &BTreeSet<StorePath>, self_ref: bool) -> String {
         let mut s = ty.to_string();
         for r in refs {
@@ -209,8 +222,11 @@ impl StoreDir {
         refs: &BTreeSet<StorePath>,
         self_ref: bool,
     ) -> Result<StorePath, String> {
-        if method == FileIngestion::Git && hash.algo != HashAlgo::Sha1 {
-            return Err("Git file ingestion must use SHA-1 hash".into());
+        if method == FileIngestion::Git && !matches!(hash.algo, HashAlgo::Sha1 | HashAlgo::Sha256) {
+            return Err(format!(
+                "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {}",
+                hash.algo
+            ));
         }
         if method == FileIngestion::Recursive && hash.algo == HashAlgo::Sha256 {
             self.make_store_path(&self.make_type("source", refs, self_ref), hash, name)
@@ -222,7 +238,8 @@ impl StoreDir {
             }
             let prefix = method.prefix();
             let inner = format!("fixed:out:{prefix}{}:{}:", hash.algo, hash.to_base16());
-            self.make_store_path("output:out", &Hash::sha256(inner.as_bytes()), name)
+            let digest = Hash::sha256(inner.as_bytes());
+            self.make_store_path_of_digest("output:out", digest.as_bytes(), name)
         }
     }
 
