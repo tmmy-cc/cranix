@@ -1999,6 +1999,10 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         Some("gc") => {
             let dry = args.iter().any(|a| a == "--dry-run");
             let (dead, freed) = collect_garbage(cli, &store, dry)?;
+            if !dry {
+                // After the paths, as Nix prints it.
+                eprintln!("note: hard linking is currently saving 0.0 KiB");
+            }
             if dry {
                 println!("{} store paths would be deleted", dead.len());
             } else {
@@ -2287,6 +2291,7 @@ fn delete_with(
         eprintln!("deleting '{p}'");
     }
     eprintln!("deleting unused links...");
+    eprintln!("note: hard linking is currently saving 0.0 KiB");
     println!(
         "{} store paths deleted, {} freed",
         dead.len(),
