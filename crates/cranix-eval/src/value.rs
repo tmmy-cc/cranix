@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::compile::{Expr, LambdaDef};
 use crate::eval::{Eval, R};
@@ -26,42 +26,75 @@ struct SymInner {
     value: OnceCell<Rc<NixStr>>,
 }
 
-/// Interner key: hashes and compares by name so lookups can use `&str`.
-struct SymKey(Rc<SymInner>);
+/// Interner key: the name, with a weak pointer to the symbol that carries it.
+/// Holding the name weakly lets a symbol that nothing uses any more be freed,
+/// and its entry pruned, so parsing many distinct names does not grow the
+/// interner without bound (the `expr_parse` fuzz target hit 2 GiB this way).
+struct SymKey {
+    name: Box<str>,
+    sym: Weak<SymInner>,
+}
 
 impl PartialEq for SymKey {
     fn eq(&self, o: &SymKey) -> bool {
-        self.0.name == o.0.name
+        self.name == o.name
     }
 }
 impl Eq for SymKey {}
 impl Hash for SymKey {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.0.name.hash(h)
+        self.name.hash(h)
     }
 }
 impl Borrow<str> for SymKey {
     fn borrow(&self) -> &str {
-        &self.0.name
+        &self.name
     }
 }
 
 thread_local! {
     static INTERNER: RefCell<HashSet<SymKey>> = RefCell::new(HashSet::new());
+    /// The size at which the interner is next pruned of dead symbols.
+    static PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
+}
+
+/// The interner is not pruned below this many entries, and grows its prune
+/// threshold by doubling so that pruning costs amortized constant time.
+const PRUNE_MIN: usize = 4096;
+
+/// The number of interned symbols on this thread, for tests that check the
+/// interner does not grow without bound.
+#[doc(hidden)]
+pub fn interner_entries_for_test() -> usize {
+    INTERNER.with(|i| i.borrow().len())
 }
 
 impl Sym {
     pub fn new(s: &str) -> Sym {
         INTERNER.with(|i| {
             let mut i = i.borrow_mut();
-            if let Some(k) = i.get(s) {
-                return Sym(k.0.clone());
+            if let Some(r) = i.get(s).and_then(|k| k.sym.upgrade()) {
+                return Sym(r);
             }
             let r = Rc::new(SymInner {
                 name: s.into(),
                 value: OnceCell::new(),
             });
-            i.insert(SymKey(r.clone()));
+            // Drop the entries of symbols that are gone, so a long run that
+            // keeps inventing names does not grow the set without bound.
+            // Prune when the set has doubled since the last prune, which is
+            // amortized O(1) per insert; pruning on every insert above a
+            // fixed size would be quadratic in the number of live names.
+            let n = i.len();
+            if n >= PRUNE_MIN && n >= PRUNE_EVERY.with(|e| e.get()) {
+                i.retain(|k| k.sym.strong_count() > 0);
+                let len = i.len();
+                PRUNE_EVERY.with(|e| e.set(len.saturating_mul(2).max(PRUNE_MIN)));
+            }
+            i.replace(SymKey {
+                name: r.name.clone(),
+                sym: Rc::downgrade(&r),
+            });
             Sym(r)
         })
     }
@@ -128,18 +161,47 @@ pub enum CtxElem {
 
 thread_local! {
     /// The store paths and output names of context elements, so that equal
-    /// ones read from different strings share one allocation.
-    static CTX_STRS: RefCell<HashSet<Rc<str>>> = RefCell::new(HashSet::new());
+    /// ones read from different strings share one allocation. Held weakly,
+    /// so the set does not keep every path ever seen alive.
+    static CTX_STRS: RefCell<HashSet<CtxStrKey>> = RefCell::new(HashSet::new());
+    static CTX_PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
+}
+
+/// An interned context string: the text, with a weak pointer to the shared
+/// allocation, so an unused one is collected and its entry pruned.
+struct CtxStrKey(Box<str>, Weak<str>);
+
+impl PartialEq for CtxStrKey {
+    fn eq(&self, o: &CtxStrKey) -> bool {
+        self.0 == o.0
+    }
+}
+impl Eq for CtxStrKey {}
+impl Hash for CtxStrKey {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.hash(h);
+    }
+}
+impl Borrow<str> for CtxStrKey {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
 }
 
 /// The shared copy of a store path or output name of a context element.
 fn intern_ctx_str(s: &Rc<str>) -> Rc<str> {
     CTX_STRS.with(|i| {
         let mut i = i.borrow_mut();
-        if let Some(r) = i.get(s) {
-            return r.clone();
+        if let Some(r) = i.get(&**s).and_then(|k| k.1.upgrade()) {
+            return r;
         }
-        i.insert(s.clone());
+        let n = i.len();
+        if n >= PRUNE_MIN && n >= CTX_PRUNE_EVERY.with(|e| e.get()) {
+            i.retain(|k| k.1.strong_count() > 0);
+            let len = i.len();
+            CTX_PRUNE_EVERY.with(|e| e.set(len.saturating_mul(2).max(PRUNE_MIN)));
+        }
+        i.replace(CtxStrKey(Box::from(&**s), Rc::downgrade(s)));
         s.clone()
     })
 }
