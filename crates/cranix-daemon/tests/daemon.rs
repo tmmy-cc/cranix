@@ -182,6 +182,34 @@ fn untrusted_clients_need_content_addresses() {
     assert!(!daemon.store.is_valid(&info.path));
     // The connection is still usable after errors.
     assert!(c.is_valid_path(&a).unwrap());
+
+    // Building a derivation the client names needs no trust: Nix asks for
+    // it with `BuildPaths`, as the NixOS VM test's unprivileged user does,
+    // and checks the client's claims itself. Only a derivation the client
+    // wrote, sent with `BuildDerivation`, needs a trusted one.
+    let root = scratch("ia-build");
+    let building = Store::open_at(&root.join("s")).unwrap();
+    let drv = write_drv(&building, "ia", "echo built > $out", &[]);
+    let out = building.read_derivation(&drv).unwrap().outputs["out"]
+        .path
+        .clone()
+        .unwrap();
+    let daemon = Arc::new(Daemon::new(building, DaemonConfig::default()));
+    let mut c = connect(&daemon, false);
+    let res = c
+        .build_paths_with_results(&[DerivedPath::Built {
+            drv: drv.clone(),
+            outputs: None,
+        }])
+        .unwrap();
+    assert!(res[0].1.status.success(), "{}", res[0].1.error_msg);
+    assert_eq!(
+        std::fs::read_to_string(daemon.store.real_path(&out)).unwrap(),
+        "built\n"
+    );
+    let d = daemon.store.read_derivation(&drv).unwrap();
+    let e = c.build_derivation(&drv, &d).unwrap_err();
+    assert!(e.contains("not privileged to build input-addressed"), "{e}");
 }
 
 #[test]
@@ -206,6 +234,57 @@ fn untrusted_clients_cannot_create_perm_roots() {
             .file_type()
             .is_symlink()
     );
+}
+
+/// `local?root=DIR` is Nix's chroot store: the local store whose objects
+/// are below `DIR` and whose database is Nix's below `DIR`, as `store
+/// load-db` creates it when the installer registers a closure.
+#[test]
+fn a_chroot_store_is_the_local_store_below_the_root() {
+    use std::process::Command;
+    let root = scratch("chroot-store");
+    // The binary of this workspace, as the installer runs it.
+    let Some(cranix) = std::env::current_exe()
+        .ok()
+        .and_then(|e| {
+            e.parent()
+                .and_then(|d| d.parent())
+                .map(|d| d.join("cranix"))
+        })
+        .filter(|c| c.exists())
+    else {
+        eprintln!("skipped: the cranix binary is not built");
+        return;
+    };
+    let store_arg = format!("local?root={}", root.display());
+    let run = |args: &[&str]| {
+        let o = Command::new(&cranix)
+            .args(["--store", store_arg.as_str()])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+
+    // What is added is below the root and registered in the database Nix
+    // keeps there; the following commands, given the path of the target
+    // system, find it valid.
+    std::fs::write(root.join("hello"), "hello\n").unwrap();
+    let added = run(&["store", "add", root.join("hello").to_str().unwrap()]);
+    let under = root.join(&added[1..]);
+    assert!(under.exists(), "{added} is not below the root");
+    let info = run(&["store", "path-info", &added]);
+    assert!(info.contains("NarSize: 120"), "{info}");
+    let info = run(&["store", "path-info", under.to_str().unwrap()]);
+    assert!(info.contains("NarSize: 120"), "{info}");
+
+    // The host's store has no such path.
+    let o = Command::new(&cranix)
+        .args(["--store", "local", "store", "path-info", &added])
+        .output()
+        .unwrap();
+    assert!(!o.status.success() || !Path::new(&added).exists());
 }
 
 /// An untrusted client's indirect root to `/` or to the working directory

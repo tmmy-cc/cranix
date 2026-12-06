@@ -614,7 +614,7 @@ impl Conn<'_> {
                                     Some(p) => Some(p.clone()),
                                     None => self
                                         .store()
-                                        .query_output_realisation(&d, name)
+                                        .query_output_realisation(&p, name)
                                         .ok()
                                         .flatten()
                                         .map(|r| r.out_path),
@@ -722,13 +722,19 @@ impl Conn<'_> {
                 } else {
                     0
                 };
+                self.hold_outputs(&targets);
                 self.check_mode(mode)
-                    .and_then(|()| self.build_targets(&targets))
+                    .and_then(|()| {
+                        let r = self.build_targets(&targets);
+                        self.add_build_results(&targets, &r);
+                        r
+                    })
                     .and_then(|_| reply_u64(1))
             }
             Op::BuildPathsWithResults => {
                 let targets = proto::read_derived_paths(&mut self.r, &sd)?;
                 let mode = self.r.read_u64()?;
+                self.hold_outputs(&targets);
                 self.check_mode(mode)
                     .and_then(|()| self.build_with_results(&targets))
                     .and_then(|results| {
@@ -923,10 +929,11 @@ impl Conn<'_> {
             {
                 let drv = self.path()?;
                 let output = self.r.read_string()?;
+
                 let s = self.store();
                 let found = s
                     .read_derivation(&drv)
-                    .and_then(|d| s.query_output_realisation(&d, &output));
+                    .and_then(|_| s.query_output_realisation(&drv, &output));
                 found.and_then(|r| {
                     reply(move |w, sd, _| match r {
                         None => w.write_u64(0),
@@ -963,20 +970,13 @@ impl Conn<'_> {
                 let r = if proto::has(self.version, proto::FEATURE_REALISATION_WITH_PATH) {
                     let drv = self.path()?;
                     let output = self.r.read_string()?;
-                    let real = Realisation::read_unkeyed(&mut self.r, &sd, String::new())?;
-                    let s = self.store();
-                    s.read_derivation(&drv)
-                        .and_then(|d| s.static_output_hash(&d))
-                        .map(|h| {
-                            let id = DrvOutput {
-                                drv_hash: h,
-                                output,
-                            };
-                            let mut r =
-                                cranix_store::realisation::Realisation::new(id, real.out_path);
-                            r.signatures = real.signatures;
-                            r
-                        })
+                    let real = Realisation::read_unkeyed(&mut self.r, &sd, &output)?;
+                    let mut r = cranix_store::realisation::Realisation::new(
+                        DrvOutput::new(drv, output),
+                        real.out_path,
+                    );
+                    r.signatures = real.signatures;
+                    Ok(r)
                 } else if minor(self.version) < 31 {
                     let id = self.r.read_string()?;
                     let p = self.path()?;
@@ -1488,12 +1488,48 @@ impl Conn<'_> {
             opts.substitute = false;
         }
         let res = self.store().realise(drvs, &opts)?;
+        // The build trace names a derivation by the path of its resolved
+        // form, as Nix does; a build keeps that derivation in the store.
+        let mut used: Vec<StorePath> = Vec::new();
+        let mut todo: Vec<StorePath> = drvs.to_vec();
+        while let Some(d) = todo.pop() {
+            if used.contains(&d) {
+                continue;
+            }
+            used.push(d.clone());
+            if let Ok(drv) = self.store().read_derivation(&d) {
+                todo.extend(drv.input_drvs.keys().cloned());
+            }
+        }
+        for d in &used {
+            let _ = self.store().register_resolved(d);
+        }
         for outs in res.values() {
             for p in outs.values() {
                 self.add_temp_root(p);
             }
         }
         Ok(res)
+    }
+
+    /// Holds the known outputs of the derivations `targets` name while the
+    /// operation runs, as Nix's build goal does: a client that builds the
+    /// same outputs again gets them, and a collector keeps them.
+    fn hold_outputs(&self, targets: &[DerivedPath]) {
+        let s = self.store();
+        for t in targets {
+            let DerivedPath::Built { drv, .. } = t else {
+                continue;
+            };
+            let Ok(d) = s.read_derivation(drv) else {
+                continue;
+            };
+            for o in d.outputs.values() {
+                if let Some(p) = &o.path {
+                    self.d.store.add_temp_root(p).ok();
+                }
+            }
+        }
     }
 
     fn build_targets(
@@ -1504,15 +1540,46 @@ impl Conn<'_> {
         self.realise(&drvs)
     }
 
-    /// The outputs of `drv` that are valid, by name.
-    fn present_outputs(&self, drv: &Derivation) -> BTreeMap<String, StorePath> {
+    /// Holds the outputs of `targets` with the connection (`BuildPaths`
+    /// has no build result to carry them), so a collector keeps them until
+    /// the client that asked for them is gone, as Nix's own hold does, even
+    /// when the client took no result link of its own.
+    fn add_build_results(
+        &self,
+        targets: &[DerivedPath],
+        res: &Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>>,
+    ) {
+        let Ok(built) = res else {
+            return;
+        };
+        for t in targets {
+            let DerivedPath::Built { drv, outputs } = t else {
+                continue;
+            };
+            let Some(outs) = built.get(drv) else {
+                continue;
+            };
+            for (name, p) in outs {
+                if outputs.as_ref().is_none_or(|o| o.contains(name)) {
+                    let _ = self.d.store.add_temp_root(p);
+                }
+            }
+        }
+    }
+
+    /// The outputs of the derivation at `drv_path` that are valid, by name.
+    fn present_outputs(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+    ) -> BTreeMap<String, StorePath> {
         let s = self.store();
         let mut out = BTreeMap::new();
         for (n, o) in &drv.outputs {
             let p = match &o.path {
                 Some(p) => Some(p.clone()),
                 None => s
-                    .query_output_realisation(drv, n)
+                    .query_output_realisation(drv_path, n)
                     .ok()
                     .flatten()
                     .map(|r| r.out_path),
@@ -1536,7 +1603,7 @@ impl Conn<'_> {
                     let d = s.read_derivation(drv)?;
                     before.insert(
                         drv.clone(),
-                        self.present_outputs(&d).len() == d.outputs.len(),
+                        self.present_outputs(drv, &d).len() == d.outputs.len(),
                     );
                 }
                 DerivedPath::Opaque(p) => {
@@ -1565,8 +1632,38 @@ impl Conn<'_> {
                     }
                 }
                 DerivedPath::Built { drv, outputs } => {
+                    // Building a derivation the client names is not a matter
+                    // of trust: Nix asks it of `BuildPaths` and
+                    // `BuildPathsWithResults` for any client. Only
+                    // `BuildDerivation`, which builds a derivation the client
+                    // wrote, needs a trusted one.
+                    let front = s.read_derivation(drv)?;
+                    let is_floating = front.has_unknown_outputs();
+                    if !front.is_impure() && is_floating && !self.opts.ca_derivations {
+                        return Err("experimental Nix feature 'ca-derivations' is disabled; add '--extra-experimental-features ca-derivations' to enable it".into());
+                    }
+                    if front.is_impure() && !self.opts.impure_derivations {
+                        return Err("experimental Nix feature 'impure-derivations' is disabled; add '--extra-experimental-features impure-derivations' to enable it".into());
+                    }
+                    // A derivation with no inputs is its own resolved form,
+                    // which is registered only on demand; Nix keys the build
+                    // trace of such a derivation by its own path.
+                    let resolved = if front.input_drvs.is_empty() {
+                        drv.clone()
+                    } else {
+                        s.register_resolved(drv).unwrap_or_else(|_| drv.clone())
+                    };
+                    let front_path = drv.clone();
+                    let drv = &resolved;
                     let d = s.read_derivation(drv)?;
-                    let present = self.present_outputs(&d);
+                    let mut present = self.present_outputs(drv, &d);
+                    // The build registered the outputs under the
+                    // derivation it built, which is this one when it is
+                    // not floating.
+                    for (name, p) in all.as_ref().map(|a| &a[&front_path]).into_iter().flatten() {
+                        present.entry(name.clone()).or_insert_with(|| p.clone());
+                    }
+
                     let wanted: Vec<&String> = d
                         .outputs
                         .keys()
@@ -1586,15 +1683,13 @@ impl Conn<'_> {
                         if status == BuildStatus::Built {
                             res.set_cpu_times(&self.opts, drv);
                         }
-                        let h = s.static_output_hash(&d)?;
+                        let key = s.resolved_path(drv).unwrap_or_else(|_| drv.clone());
                         for n in wanted {
-                            let id = cranix_store::realisation::DrvOutput {
-                                drv_hash: h.clone(),
-                                output: n.clone(),
-                            };
+                            let id =
+                                cranix_store::realisation::DrvOutput::new(key.clone(), n.clone());
                             let r = match s.query_realisation(&id)? {
                                 Some(r) if r.out_path == present[n] => Realisation::from(&r),
-                                _ => Realisation::new(id.to_string(), present[n].clone()),
+                                _ => Realisation::for_output(key.clone(), n, present[n].clone()),
                             };
                             res.built_outputs.insert(n.clone(), r);
                         }
@@ -1849,23 +1944,16 @@ pub fn build_basic_result(
         res.set_cpu_times(opts, drv_path);
     }
     if res.status.success() {
-        // Input derivations are not part of a basic derivation, so its hash
-        // needs no lookups.
-        let h = drv.hash_modulo(&s.dir, true, &mut |p| {
-            Err(format!("unexpected input derivation '{p}'"))
-        });
-        let id = |n: &str| match &h {
-            Ok(h) => format!("sha256:{}!{n}", h.hash.to_base16()),
-            Err(_) => format!("!{n}"),
-        };
         for (n, p) in &outputs {
-            let r = DrvOutput::parse(&id(n))
+            let id = DrvOutput::new(drv_path.clone(), n.clone());
+            let r = s
+                .query_realisation(&id)
                 .ok()
-                .and_then(|i| s.query_realisation(&i).ok().flatten())
+                .flatten()
                 .filter(|r| r.out_path == *p);
             let r = r
                 .map(|r| Realisation::from(&r))
-                .unwrap_or_else(|| Realisation::new(id(n), p.clone()));
+                .unwrap_or_else(|| Realisation::for_output(drv_path.clone(), n, p.clone()));
             res.built_outputs.insert(n.clone(), r);
         }
     }

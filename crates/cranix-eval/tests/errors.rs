@@ -6,7 +6,11 @@ use cranix_eval::{Eval, Options, RenderOptions};
 use cranix_store::Store;
 
 fn eval() -> Rc<Eval> {
-    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
+    // A store per evaluation: the tests run at once, and one store's lock
+    // is held for its handle's lifetime.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}-{n}", std::process::id()));
     let store = Store::open_at(&root).expect("opening a temporary store");
     let opts = Options {
         search_path: Vec::new(),

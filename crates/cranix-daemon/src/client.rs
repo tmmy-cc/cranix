@@ -602,10 +602,8 @@ impl Connection {
                         if outputs.as_ref().is_none_or(|o| o.contains(&name))
                             && let Some(p) = p
                         {
-                            res.built_outputs.insert(
-                                name.clone(),
-                                proto::Realisation::new(format!("!{name}"), p),
-                            );
+                            res.built_outputs
+                                .insert(name.clone(), proto::Realisation::new(name.clone(), p));
                         }
                     }
                 }
@@ -642,6 +640,45 @@ impl Connection {
             w.write_u64(0)
         })?;
         BuildResult::read(r, &sd, v).map_err(ioe("reading build result"))
+    }
+
+    /// The store directory the daemon serves, where it keeps the build
+    /// trace of what it builds.
+    pub fn remote_store_dir(&mut self) -> Result<StoreDir> {
+        Ok(self.sd.clone())
+    }
+
+    /// `QueryRealisation`: the realisations of `drv`'s outputs, by output
+    /// name.
+    pub fn query_realisations(
+        &mut self,
+        drv: &StorePath,
+        outputs: &[String],
+    ) -> Result<Vec<(String, proto::Realisation)>> {
+        let mut out = Vec::new();
+        let sd = self.sd.clone();
+        for o in outputs {
+            let v = self.version;
+            let r = self.simple(Op::QueryRealisation, |w, _| {
+                w.write_str(&format!("{}^", drv.base_name()))?;
+                w.write_str(o)
+            })?;
+            if proto::has(v, proto::FEATURE_REALISATION_WITH_PATH) {
+                let e = ioe("reading realisation");
+                if r.read_u64().map_err(&e)? == 0 {
+                    continue;
+                }
+                let real = proto::Realisation::read_unkeyed(r, &sd, o).map_err(&e)?;
+                out.push((o.clone(), real));
+            } else {
+                let e = ioe("reading realisations");
+                let json = r.read_strings().map_err(&e)?;
+                if let Some(j) = json.first() {
+                    out.push((o.clone(), proto::Realisation::from_json(j).map_err(&e)?));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Adds signatures to a valid path; trusted clients only.

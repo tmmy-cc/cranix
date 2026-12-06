@@ -204,6 +204,8 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("stalled-download-timeout", Value),
         ("start-id", Value),
         ("store", Value),
+        ("store-dir", Value),
+        ("state-dir", Value),
         ("substitute", Bool),
         ("substituters", List),
         ("sync-before-registering", Bool),

@@ -58,6 +58,8 @@ pkgs.testers.runNixOSTest {
         "df -h; du -xsh /tmp /var/tmp /var/cache /var/log /nix/.rw-store 2>&1;"
         " for f in summary.txt failures.txt trend.txt; do"
         " [ -f /tmp/soak/$f ] && { echo \"== $f\"; tail -c 4000 /tmp/soak/$f; }; done;"
+        " [ -f /tmp/soak/verify.txt ] && { echo '== verify.txt'; tail -c 12000 /tmp/soak/verify.txt; };"
+        " [ -f /tmp/soak/failures.txt ] && { echo '== failures.txt'; tail -c 4000 /tmp/soak/failures.txt; };"
         " echo '== disk.csv'; tail -5 /tmp/soak/disk.csv 2>&1"
     )[1])
     machine.copy_from_machine("/tmp/soak", "soak")

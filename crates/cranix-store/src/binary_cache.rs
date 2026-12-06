@@ -586,11 +586,35 @@ impl BinaryCache {
         r
     }
 
-    /// The realisation `id` (`sha256:<hex>!<output>`) the cache holds in
-    /// `realisations/<id>.doi`.
+    /// The realisation `id` (`/nix/store/<drv>^<output>`) the cache holds
+    /// in `build-trace-v2/<drv name>/<output>.doi`.
     pub fn query_realisation(
         &self,
         id: &crate::realisation::DrvOutput,
+    ) -> Result<Option<crate::realisation::Realisation>> {
+        let rel = format!(
+            "build-trace-v2/{}/{}.doi",
+            id.drv_path.base_name(),
+            id.output
+        );
+        let Some(data) = self.get_file(&rel)? else {
+            return Ok(None);
+        };
+        // The file holds the value; the key is the path of the file, as in
+        // Nix's `queryRealisation`.
+        let value: serde_json::Value = serde_json::from_slice(&data)
+            .map_err(|e| format!("parsing realisation '{id}' from '{}': {e}", self.shown()))?;
+        let unkeyed = crate::realisation::UnkeyedRealisation::from_json(&value)?;
+        let mut r = crate::realisation::Realisation::new(id.clone(), unkeyed.out_path);
+        r.signatures = unkeyed.signatures;
+        Ok(Some(r))
+    }
+
+    /// The realisation the cache of cranix before 2.35 holds in
+    /// `realisations/<id>.doi`, where `id` is `<hash modulo>!<output>`.
+    pub fn query_realisation_legacy(
+        &self,
+        id: &str,
     ) -> Result<Option<crate::realisation::Realisation>> {
         let Some(data) = self.get_file(&format!("realisations/{id}.doi"))? else {
             return Ok(None);
@@ -612,8 +636,12 @@ impl BinaryCache {
             r.sign(k.as_ref())?;
         }
         self.put_bytes(
-            &format!("realisations/{}.doi", r.id),
-            r.to_json().to_string().as_bytes(),
+            &format!(
+                "build-trace-v2/{}/{}.doi",
+                r.id.drv_path.base_name(),
+                r.id.output
+            ),
+            r.value_json().to_string().as_bytes(),
             "application/json",
         )
     }
