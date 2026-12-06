@@ -242,16 +242,11 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.rest.extend(it.by_ref());
             }
             "--store" => {
-                let mut v = val("--store")?;
-                // Nix's chroot store, `local?root=DIR`.
-                if let Some(root) = v
-                    .strip_prefix("local?root=")
-                    .and_then(|r| r.split('&').next())
-                {
-                    v = format!("{root}/nix/store");
-                }
+                let v = val("--store")?;
                 match cranix_daemon::client::StoreUri::parse(&v) {
                     Some(u) => cli.remote = Some(u),
+                    // Nix's chroot store, `local?root=DIR`, and `local`,
+                    // which `open_local_store` opens below the root.
                     None => cli.store = Some(PathBuf::from(v)),
                 }
             }
@@ -2448,6 +2443,18 @@ fn parse_store_path(dir: &cranix_core::StoreDir, s: &str) -> Result<StorePath, S
     let target = match std::fs::read_link(s) {
         Ok(t) if !dir.is_in_store(s) => t.to_string_lossy().into_owned(),
         _ => s.to_string(),
+    };
+    // A store path may be given as one of Nix's chroot stores keeps it:
+    // under the root that holds `nix/store`, whose logical directory is
+    // `dir`.
+    let target = match dir.to_store_path(&target) {
+        None if !dir.is_in_store(&target) => match target.split_once("/nix/store/") {
+            Some((root, base)) if !base.contains('/') && !root.is_empty() => {
+                format!("{}/{}", dir.as_str(), base)
+            }
+            _ => target,
+        },
+        _ => target,
     };
     match dir.to_store_path(&target) {
         Some((p, _)) => Ok(p),
