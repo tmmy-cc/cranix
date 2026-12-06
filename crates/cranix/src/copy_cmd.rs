@@ -72,8 +72,13 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         roots = with_outputs(&store, roots)?;
     }
     // The first path the copy was asked for is the one a profile or link
-    // points at, as in Nix.
-    let tops = top_paths(&store, &paths)?;
+    // points at, as in Nix; paths that are not there are left to the
+    // source.
+    let tops: Vec<StorePath> = top_paths(&store, &paths)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| store.is_valid(p))
+        .collect();
     // A store at a path, `local?root=DIR`: the local-store copies below.
     let tops_local = tops.clone();
     // The store of `--store`, `local` or `local?root=DIR`, or this one.
