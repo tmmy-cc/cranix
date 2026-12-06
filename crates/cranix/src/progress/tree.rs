@@ -100,16 +100,7 @@ fn duration(secs: f64) -> String {
 }
 
 fn size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b < 1024.0 {
-        format!("{bytes} B")
-    } else if b < 1024.0 * 1024.0 {
-        format!("{:.1} KiB", b / 1024.0)
-    } else if b < 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} MiB", b / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GiB", b / (1024.0 * 1024.0 * 1024.0))
-    }
+    cranix_core::units::human_size(bytes)
 }
 
 /// Columns `c` takes in a terminal. Every symbol the display uses is
@@ -383,9 +374,8 @@ impl State {
                 let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
                 (
                     format!(
-                        "↓ ⏵ {name} {} / {} {rate}/s ⏳ {}",
-                        size(a.done),
-                        size(a.expected),
+                        "↓ ⏵ {name} {} {rate}/s ⏳ {}",
+                        cranix_core::units::human_size_pair(a.done, a.expected),
                         duration(now - a.start)
                     ),
                     "33",
@@ -454,10 +444,9 @@ impl State {
             let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
             let arrow = if down { "↓" } else { "↑" };
             let text = format!(
-                "┃ {arrow} ⏵ {} {} / {} {rate}/s ⏳ {}",
+                "┃ {arrow} ⏵ {} {} {rate}/s ⏳ {}",
                 name_of(a.str_field(0)),
-                size(a.done),
-                size(a.expected),
+                cranix_core::units::human_size_pair(a.done, a.expected),
                 duration(now - a.start)
             );
             out.push(Line { text, code: "33" });

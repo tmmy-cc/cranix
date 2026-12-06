@@ -2289,18 +2289,7 @@ fn delete_with(
 
 /// Bytes as Nix prints them: `1024.0 KiB`, `4.8 MiB`.
 pub fn human_size(n: u64) -> String {
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = n as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i + 1 < units.len() {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", units[i])
-    }
+    cranix_core::units::human_size(n)
 }
 
 /// Parses a store path given in full, as a base name, or as a symlink into
