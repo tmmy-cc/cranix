@@ -1870,45 +1870,75 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         Some("gc") => {
             let dry = args.iter().any(|a| a == "--dry-run");
-            // With a daemon's `--store`, `store` is only the local
-            // evaluation store; the daemon's store is the one to collect.
-            let local = match &cli.remote {
-                Some(uri) => Err(uri.clone()),
-                None => Ok(store.collect_garbage(dry)),
-            };
-            let (dead, freed) = match local {
-                Err(uri) => {
-                    drop(store);
-                    let mut c = cranix_daemon::client::Connection::open(&uri)?;
-                    c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
-                }
-                Ok(r) => match r {
-                    Ok((dead, freed)) => (dead.iter().map(|p| store.dir.print(p)).collect(), freed),
-                    // A daemon serving this store keeps it open: it collects
-                    // instead, counting its clients' temporary roots as live.
-                    Err(e) => match daemon_of(cli, &store) {
-                        Some(uri) => {
-                            drop(store);
-                            let mut c = cranix_daemon::client::Connection::open(&uri)?;
-                            c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
-                        }
-                        None => return Err(e),
-                    },
-                },
-            };
-            for p in &dead {
-                writeln!(out, "{p}").ok();
+            let (dead, freed) = collect_garbage(cli, &store, dry)?;
+            if dry {
+                println!("{} store paths would be deleted", dead.len());
+            } else {
+                println!(
+                    "{} store paths deleted, {} freed",
+                    dead.len(),
+                    human_size(freed)
+                );
             }
-            eprintln!(
-                "{} {} store paths, {:.2} MiB",
-                if dry { "would delete" } else { "deleted" },
-                dead.len(),
-                freed as f64 / (1024.0 * 1024.0)
-            );
         }
         _ => return Err("usage: cranix store add|path-info|sign|closure|ls|verify|gc".into()),
     }
     Ok(())
+}
+
+/// Runs the collector of the store, through its daemon when `--store`
+/// names one, with the progress Nix prints: what it determines, what it
+/// deletes, and how many paths that is.
+fn collect_garbage(cli: &Cli, store: &Store, dry: bool) -> Result<(Vec<String>, u64), String> {
+    eprintln!("finding garbage collector roots...");
+    // With a daemon's `--store`, `store` is only the local evaluation
+    // store; the daemon's store is the one to collect.
+    if let Some(uri) = &cli.remote {
+        return collect_through_daemon(uri, dry);
+    }
+    match store.collect_garbage(dry) {
+        Ok((dead, freed)) => {
+            let dead: Vec<String> = dead.iter().map(|p| store.dir.print(p)).collect();
+            progress_deleted(&dead, dry);
+            Ok((dead, freed))
+        }
+        // A daemon serving this store keeps it open: it collects instead,
+        // counting its clients' temporary roots as live.
+        Err(e) => match daemon_of(cli, store) {
+            Some(uri) => collect_through_daemon(&uri, dry),
+            None => Err(e),
+        },
+    }
+}
+
+/// The collector of the daemon at `uri`, with its progress.
+fn collect_through_daemon(
+    uri: &cranix_daemon::client::StoreUri,
+    dry: bool,
+) -> Result<(Vec<String>, u64), String> {
+    eprintln!(
+        "{}...",
+        if dry {
+            "determining live/dead paths"
+        } else {
+            "deleting garbage"
+        }
+    );
+    let mut c = cranix_daemon::client::Connection::open(uri)?;
+    let (dead, freed) = c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?;
+    progress_deleted(&dead, dry);
+    Ok((dead, freed))
+}
+
+/// The paths a collection deleted (or would delete), as Nix prints them.
+fn progress_deleted<P: std::fmt::Display>(dead: &[P], dry: bool) {
+    if dry {
+        return;
+    }
+    for p in dead {
+        eprintln!("deleting '{p}'");
+    }
+    eprintln!("deleting unused links...");
 }
 
 /// `nix store delete`: the paths given, or the dead ones among their
@@ -2129,7 +2159,6 @@ fn delete_with(
         eprintln!("deleting '{p}'");
     }
     eprintln!("deleting unused links...");
-    eprintln!("note: hard linking is currently saving 0.0 KiB");
     println!(
         "{} store paths deleted, {} freed",
         dead.len(),
