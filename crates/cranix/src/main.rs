@@ -459,6 +459,22 @@ fn default_ssl_cert_file() {
     }
 }
 
+/// Raises the soft limit of open files to the hard one, as Nix 2.34 does:
+/// macOS starts a shell with a low limit, which large stores exhaust.
+pub fn raise_open_file_limit() {
+    // SAFETY: getrlimit and setrlimit only read and write the given struct.
+    unsafe {
+        let mut l: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) != 0 {
+            return;
+        }
+        if l.rlim_cur < l.rlim_max {
+            l.rlim_cur = l.rlim_max;
+            let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // Before any thread starts, which would keep it from entering a user
     // namespace.
@@ -470,6 +486,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     default_ssl_cert_file();
+    raise_open_file_limit();
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
     let result = run_with_large_stack();
@@ -3003,6 +3020,23 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_open_file_limit_is_raised_to_the_hard_one() {
+        // SAFETY: getrlimit and setrlimit only read and write the struct.
+        unsafe {
+            let mut before: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) != 0 {
+                return;
+            }
+            super::raise_open_file_limit();
+            let mut after: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut after) != 0 {
+                return;
+            }
+            assert_eq!(after.rlim_cur, before.rlim_max);
+        }
+    }
+
     use super::*;
 
     #[test]
