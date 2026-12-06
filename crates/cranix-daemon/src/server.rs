@@ -1601,12 +1601,11 @@ impl Conn<'_> {
                     }
                 }
                 DerivedPath::Built { drv, outputs } => {
-                    // The build trace names a derivation by the path of its
-                    // resolved form, as Nix does, and by the derivation
-                    // itself for one that is not resolved.
-                    // A derivation with no inputs is its own resolved form,
-                    // which is registered only on demand; Nix keys the build
-                    // trace of such a derivation by its own path.
+                    // Building a derivation the client names is not a matter
+                    // of trust: Nix asks it of `BuildPaths` and
+                    // `BuildPathsWithResults` for any client. Only
+                    // `BuildDerivation`, which builds a derivation the client
+                    // wrote, needs a trusted one.
                     let front = s.read_derivation(drv)?;
                     let is_floating = front.has_unknown_outputs();
                     if !front.is_impure() && is_floating && !self.opts.ca_derivations {
@@ -1614,14 +1613,6 @@ impl Conn<'_> {
                     }
                     if front.is_impure() && !self.opts.impure_derivations {
                         return Err("experimental Nix feature 'impure-derivations' is disabled; add '--extra-experimental-features impure-derivations' to enable it".into());
-                    }
-                    // An untrusted client asks to build only derivations
-                    // whose outputs it can check: fixed-output ones, and the
-                    // content-addressed ones the features cover.
-                    if !self.trusted && !is_floating && !front.is_impure() {
-                        return Err(
-                            "you are not privileged to build input-addressed derivations".into(),
-                        );
                     }
                     // A derivation with no inputs is its own resolved form,
                     // which is registered only on demand; Nix keys the build
