@@ -264,7 +264,8 @@ impl Store {
     /// `hashDerivationModulo(drv, maskOutputs = false)` of the `.drv` file
     /// at `p`, the hash by which derivations refer to their inputs.
     pub fn drv_hash(&self, p: &StorePath) -> Result<DrvHash> {
-        if let Some(h) = self.drv_hashes.lock().unwrap().get(p) {
+        let key = (self.dir.clone(), p.clone());
+        if let Some(h) = self.drv_hashes.lock().unwrap().get(&key) {
             return Ok(h.clone());
         }
         let d = self.read_derivation(p)?;
@@ -274,7 +275,7 @@ impl Store {
         if cache.len() >= DRV_HASH_CACHE {
             cache.clear();
         }
-        cache.insert(p.clone(), h.clone());
+        cache.insert(key, h.clone());
         Ok(h)
     }
 

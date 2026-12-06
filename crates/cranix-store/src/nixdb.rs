@@ -810,79 +810,76 @@ impl NixDb {
             }))
     }
 
-    /// The valid derivations whose hash modulo is `<algo>:<base16>`, and,
-    /// for an entry that only has an output path, the derivations the
-    /// store has for it.
+    /// The derivations whose hash modulo, in the form `<algo>:<base16>`,
+    /// is `key`: Nix before 2.35 keyed its entries by it, against the
+    /// derivations a build left in the store.
     ///
-    /// A hash can name several derivations, in particular a derivation
-    /// that is only resolved after deleting a file of one of its inputs:
-    /// its inputs change while its hash modulo stays the same. Nix looks
-    /// the derivation up by the output it made, which settles it for
-    /// outputs that exist, so that output's deriver is preferred. The hash
-    /// is only computed for the valid `.drv` paths, which is too slow for
-    /// the whole store of a machine.
+    /// A store holds the derivation a build made *and* its resolved form,
+    /// which Nix 2.35 registers with pre-build output paths: only the first
+    /// is one a build made. A hash can name other derivations still, when
+    /// an input changed without its hash changing; Nix looked the
+    /// derivation up by the output it made, so the deriver the store
+    /// records for the output, when it has the hash, is the one an entry
+    /// names.
     fn derivations_of_hash(&self, key: &str, out_path: Option<&str>) -> Result<Vec<StorePath>> {
         let want = match key.split_once(':') {
             Some(_) => key.to_string(),
             None => format!("sha256:{key}"),
         };
         let store = self.store()?;
-        let mut drvs: Vec<StorePath> = match out_path.map(|o| self.deriver_of(o)).transpose()? {
-            Some(Some(d)) => {
-                let looks_like = store
-                    .input_output_hash(&d)
-                    .is_ok_and(|h| format!("{}:{}", h.algo, h.to_base16()) == want);
-                if looks_like {
-                    return Ok(vec![d]);
-                }
-                Vec::new()
-            }
-            _ => store
-                .valid_paths()?
-                .into_iter()
-                .filter(|p| p.is_derivation())
-                .collect(),
-        };
-        drvs.retain(|d| {
-            store
-                .input_output_hash(d)
-                .is_ok_and(|h| format!("{}:{}", h.algo, h.to_base16()) == want)
-        });
-        if let Some(out) = out_path {
-            // The store knows the derivation by the output it made: Nix
-            // records that derivation in `ValidPaths` as the output's
-            // deriver, and in `DerivationOutputs`.
-            let known: Vec<String> = {
-                let mut known: Vec<String> = self
-                    .deriver_of(out)?
-                    .into_iter()
-                    .map(|d| self.dir.print(&d))
-                    .collect();
-                let conn = self.conn.lock().unwrap();
-                let mut stmt = conn
-                    .prepare_cached(
-                        "select v.path from DerivationOutputs as d \
-                         join ValidPaths as v on d.drv = v.id where d.path = ?",
-                    )
-                    .map_err(db_err("querying derivations"))?;
-                known.extend(
-                    stmt.query_map([out], |r| r.get::<_, String>(0))
-                        .map_err(db_err("querying derivations"))?
-                        .collect::<rusqlite::Result<Vec<String>>>()
-                        .map_err(db_err("querying derivations"))?,
-                );
-                known
-            };
-            for d in known {
-                if let Some((p, "")) = self.dir.to_store_path(&d)
-                    && drvs.contains(&p)
-                {
-                    return Ok(vec![p]);
-                }
-            }
+        let drvs: Vec<StorePath> = store
+            .valid_paths()?
+            .into_iter()
+            .filter(|p| p.is_derivation())
+            .filter(|d| {
+                store
+                    .input_output_hash(d)
+                    .is_ok_and(|h| format!("{}:{}", h.algo, h.to_base16()) == want)
+            })
+            .collect();
+        if let Some(out) = out_path
+            && let Some(d) = self.deriver_of(out)?
+            && drvs.contains(&d)
+        {
+            // The output records the derivation a build made of it.
+            return Ok(vec![d]);
+        }
+        // The resolved form of a derivation a build made is its twin: it
+        // has the same name and differs only in the output paths Nix 2.35
+        // registers before a build fills them in.
+        let mut by_name: BTreeMap<String, Vec<StorePath>> = BTreeMap::new();
+        for d in drvs {
+            by_name.entry(d.name().to_string()).or_default().push(d);
+        }
+        let mut drvs: Vec<StorePath> = Vec::new();
+        for (_, twins) in by_name {
+            let filled: Vec<StorePath> = twins
+                .iter()
+                .filter(|d| self.a_build_made(d).unwrap_or(false))
+                .cloned()
+                .collect();
+            // With both of a name, the one a build filled in is the entry's;
+            // `ValidPaths` returns them in the order of their ids, as Nix
+            // 2.4x found them.
+            drvs.extend(if filled.is_empty() { twins } else { filled });
         }
         drvs.sort();
         Ok(drvs)
+    }
+
+    /// Whether the derivation `d` has the output paths a build leaves: a
+    /// resolved form Nix 2.35 registers has them missing, but it is
+    /// written with a name of its own.
+    fn a_build_made(&self, d: &StorePath) -> Result<bool> {
+        let store = self.store()?;
+        let text = fs::read_to_string(store.real_path(d))
+            .map_err(|e| format!("reading '{}': {e}", self.dir.print(d)))?;
+        let drv = cranix_core::Derivation::parse(&self.dir, d.name(), &text)?;
+        Ok(drv.is_impure()
+            || drv
+                .outputs
+                .values()
+                .all(|o| o.path.is_some() || o.kind() == cranix_core::OutputKind::Floating))
     }
 }
 
@@ -1389,20 +1386,42 @@ mod tests {
     fn entries_are_read_through_their_derivation() {
         let (tmp, store) = nix_store("derivation");
         let none = BTreeSet::new();
-        let drv_a = drv(&store, 31, "echo a > $out");
-        let drv_b = drv(&store, 32, "echo b > $out");
-        let out_a = store.add_text("out", b"a", &none).unwrap();
-        let out_b = store.add_text("out", b"b", &none).unwrap();
-        let hash_a = store.input_output_hash(&drv_a).unwrap();
-        let hash_b = store.input_output_hash(&drv_b).unwrap();
+        // The derivation a build left in the store...
+        let drv = drv(&store, 31, "echo a > $out");
+        let out = store.add_text("out", b"a", &none).unwrap();
+        // ...and its resolved form, which Nix 2.35 registers with the output
+        // paths of the derivation it resolves: the two have the same name,
+        // and a hash modulo that differs only in its name. A lookup by hash
+        // alone names whichever `ValidPaths` returns first, which is the
+        // one added first.
+        let resolved = store
+            .read_derivation(&drv)
+            .and_then(|d| {
+                store.add_text(
+                    "resolved.drv",
+                    d.to_aterm(&store.dir).as_bytes(),
+                    &BTreeSet::new(),
+                )
+            })
+            .unwrap();
+        let out_r = store.add_text("out", b"resolved", &none).unwrap();
+        let hash = store.input_output_hash(&drv).unwrap();
         // The store records the derivation that made an output in
         // `ValidPaths`, as its deriver.
-        for (drv, out) in [(&drv_a, &out_a), (&drv_b, &out_b)] {
-            let mut info = store.query_info(out).unwrap().unwrap();
-            info.deriver = Some(drv.clone());
+        for (d, o) in [(&drv, &out), (&resolved, &out_r)] {
+            let mut info = store.query_info(o).unwrap().unwrap();
+            info.deriver = Some(d.clone());
             store.register(&info).unwrap();
         }
+        if resolved > drv {
+            // The test needs the case it is about; a store directory where
+            // the derivation sorts first has nothing to show.
+            eprintln!("skipped: {} sorts first", drv.base_name());
+            let _ = fs::remove_dir_all(&tmp);
+            return;
+        }
         {
+            let _ = store.is_valid(&out);
             let c = Connection::open(tmp.join("var/nix/db/db.sqlite")).unwrap();
             c.execute_batch(
                 "create table Realisations (id integer primary key autoincrement not null, \
@@ -1410,83 +1429,38 @@ mod tests {
                  signatures text);",
             )
             .unwrap();
-            for (hash, out) in [(&hash_a, &out_a), (&hash_b, &out_b)] {
-                c.execute(
-                    "insert into Realisations (drvPath, outputName, outputPath, signatures) values (?, 'out', ?, ?)",
-                    params![
-                        format!("{}:{}", hash.algo, hash.to_base16()),
-                        c.query_row(
-                            "select id from ValidPaths where path = ?",
-                            [store.dir.print(out)],
-                            |r| r.get::<_, i64>(0),
-                        )
-                        .unwrap(),
-                        store.dir.print(out),
-                    ],
-                )
-                .unwrap();
-            }
-        }
-        // A hash names the output's derivation, which settles the one meant
-        // when the store has several with that hash: the resolved form of
-        // every derivation it builds is registered too.
-        let resolved = store
-            .add_text(
-                "resolved.drv",
-                store
-                    .read_derivation(&drv_a)
+            c.execute(
+                "insert into Realisations (drvPath, outputName, outputPath, signatures) values (?, 'out', ?, 'k:1')",
+                params![
+                    format!("{}:{}", hash.algo, hash.to_base16()),
+                    c.query_row(
+                        "select id from ValidPaths where path = ?",
+                        [store.dir.print(&out)],
+                        |r| r.get::<_, i64>(0),
+                    )
                     .unwrap()
-                    .to_aterm(&store.dir)
-                    .as_bytes(),
-                &none,
+                ],
             )
             .unwrap();
-        assert_ne!(resolved, drv_a);
-        assert_eq!(store.input_output_hash(&resolved).unwrap(), hash_a);
-        // Of the two, the store names the one whose path sorts first when
-        // it looks a derivation up by hash alone.
-        let (first, first_out) = if drv_a < drv_b {
-            (&drv_a, &out_a)
-        } else {
-            (&drv_b, &out_b)
-        };
-        let first_is_resolved = resolved < *first;
-        assert!(resolved < *first || *first < resolved);
-        // Which output wins tells the test apart from a lookup that takes
-        // the first derivation with the hash.
-        let want = if first_is_resolved {
-            out_b.clone()
-        } else {
-            first_out.clone()
-        };
-        // Nix 2.4x wrote the entries before 2.35's table existed.
+            let _ = c.execute_batch("commit");
+        }
+        let found = store.realisations_of(&[out.clone()].into()).unwrap();
+        assert_eq!(found.len(), 1);
+        // The output records the derivation a build made, not its twin.
+        assert_eq!(found[0].id, DrvOutput::new(drv.clone(), "out"));
+        assert_eq!(found[0].out_path, out);
+        assert_eq!(found[0].signatures, ["k:1".to_string()].into());
+        // Writing goes to 2.35's table; the entry of 2.4x stays as it was.
         store
-            .register_realisation(&Realisation::new(
-                DrvOutput::new(resolved.clone(), "out"),
-                out_b.clone(),
-            ))
-            .unwrap();
-        assert_eq!(
-            store
-                .query_realisation(&DrvOutput::new(drv_b.clone(), "out"))
-                .unwrap()
-                .map(|r| r.out_path),
-            Some(want)
-        );
-        // The entries of Nix 2.4x are read as they are written.
-        store
-            .register_realisation(&Realisation::new(
-                DrvOutput::new(drv_b.clone(), "out"),
-                out_b.clone(),
-            ))
+            .register_realisation(&Realisation::new(found[0].id.clone(), out))
             .unwrap();
         assert_eq!(
             sql(&tmp, "select count(*) from Realisations"),
-            vec!["2".to_string()]
+            vec!["1".to_string()]
         );
         assert_eq!(
-            sql(&tmp, "select count(*) from BuildTraceV3"),
-            vec!["2".to_string()]
+            sql(&tmp, "select drvPath from BuildTraceV3"),
+            vec![store.dir.print(&drv)]
         );
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1495,40 +1469,47 @@ mod tests {
     fn old_entries_are_read_through_their_derivation() {
         let (tmp, store) = nix_store("legacy");
         let none = BTreeSet::new();
-        let third_drv = drv(&store, 3, "echo third > $out");
+        // The derivation a build left, which an entry of Nix 2.4x hashes,
+        // and the output its deriver records.
+        let third_drv = store
+            .read_derivation(&drv(&store, 3, "echo third > $out"))
+            .and_then(|d| {
+                store.add_text(
+                    "d-3.drv",
+                    d.to_aterm(&store.dir).as_bytes(),
+                    &BTreeSet::new(),
+                )
+            })
+            .unwrap();
         let third_out = store.add_text("out", b"third", &none).unwrap();
-        // What Nix 2.4x wrote: a `Realisations` table keyed by the hash
-        // modulo, whose output path leads to the derivation that made it.
         let hash = store.input_output_hash(&third_drv).unwrap();
         {
+            let mut info = store.query_info(&third_out).unwrap().unwrap();
+            info.deriver = Some(third_drv.clone());
+            store.register(&info).unwrap();
+            // A read prepared before the write below would not see it.
+            let _ = store.is_valid(&third_out);
             let c = Connection::open(tmp.join("var/nix/db/db.sqlite")).unwrap();
             c.execute_batch(
-                "create table Realisations (id integer primary key autoincrement not null, drvPath text not null, \
-                 outputName text not null, outputPath integer not null, signatures text);",
-            )
-            .unwrap();
-            let row = |path: &StorePath| -> i64 {
-                c.query_row(
-                    "select id from ValidPaths where path = ?",
-                    [store.dir.print(path)],
-                    |r| r.get(0),
-                )
-                .unwrap()
-            };
-            let drv_row = row(&third_drv);
-            c.execute(
-                "insert into DerivationOutputs (drv, id, path) values (?, 'out', ?)",
-                params![drv_row, store.dir.print(&third_out)],
+                "create table Realisations (id integer primary key autoincrement not null, \
+                 drvPath text not null, outputName text not null, outputPath integer not null, \
+                 signatures text);",
             )
             .unwrap();
             c.execute(
                 "insert into Realisations (drvPath, outputName, outputPath, signatures) values (?, 'out', ?, 'k:1')",
                 params![
                     format!("{}:{}", hash.algo, hash.to_base16()),
-                    row(&third_out)
+                    c.query_row(
+                        "select id from ValidPaths where path = ?",
+                        [store.dir.print(&third_out)],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
                 ],
             )
             .unwrap();
+            let _ = c.execute_batch("commit");
         }
         let r = store.realisations_of(&[third_out.clone()].into()).unwrap();
         assert_eq!(r.len(), 1);

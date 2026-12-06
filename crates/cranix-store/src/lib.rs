@@ -68,7 +68,11 @@ pub struct Store {
     subst: substitute::Substituters,
     /// `hashDerivationModulo` of `.drv` files, which content-addressed
     /// builds need to name realisations.
-    drv_hashes: Arc<Mutex<HashMap<StorePath, DrvHash>>>,
+    /// The hash modulo of each derivation, by its path and the store
+    /// directory it is printed with: the hash covers the derivation's
+    /// output paths, so the same `.drv` hashes differently in another
+    /// store, as chroot stores of a test are.
+    drv_hashes: Arc<Mutex<HashMap<(StoreDir, StorePath), DrvHash>>>,
     /// `secret-key-files`: keys that sign the realisations registered here.
     signing_keys: SigningKeys,
     /// Nix's GC roots, honoured as well for the system store.
