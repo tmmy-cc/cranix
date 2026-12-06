@@ -41,11 +41,11 @@ impl Missing {
             out.extend(build_order.iter().map(|p| format!("  {}", sd.print(p))));
         }
         if !self.substitute.is_empty() {
-            const MIB: f32 = 1024.0 * 1024.0;
+            // The unit of each size follows the size (Nix 2.33).
             let sizes = format!(
-                "({:.2} MiB download, {:.2} MiB unpacked)",
-                self.download_size as f32 / MIB,
-                self.nar_size as f32 / MIB
+                "({} download, {} unpacked)",
+                cranix_core::units::human_size(self.download_size),
+                cranix_core::units::human_size(self.nar_size)
             );
             out.push(match self.substitute.len() {
                 1 => format!("this path will be fetched {sizes}:"),
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(
             m.summary(&sd, &[]),
             [
-                "this path will be fetched (2.50 MiB download, 10.00 MiB unpacked):",
+                "this path will be fetched (2.5 MiB download, 10.0 MiB unpacked):",
                 "  /nix/store/00000000000000000000000000000000-a",
             ]
         );
@@ -180,7 +180,7 @@ mod tests {
                 "these 2 derivations will be built:",
                 "  /nix/store/22222222222222222222222222222222-c.drv",
                 "  /nix/store/11111111111111111111111111111111-b.drv",
-                "this path will be fetched (2.50 MiB download, 10.00 MiB unpacked):",
+                "this path will be fetched (2.5 MiB download, 10.0 MiB unpacked):",
                 "  /nix/store/00000000000000000000000000000000-a",
                 "don't know how to build these paths:",
                 "  /nix/store/00000000000000000000000000000000-a",
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(s[0], "this derivation will be built:");
         assert_eq!(
             s[2],
-            "these 2 paths will be fetched (2.50 MiB download, 10.00 MiB unpacked):"
+            "these 2 paths will be fetched (2.5 MiB download, 10.0 MiB unpacked):"
         );
     }
 }
