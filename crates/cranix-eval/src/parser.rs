@@ -870,7 +870,7 @@ impl<'a> Parser<'a> {
                 let parts = self.no_nul(at + 1, parts)?;
                 match static_string(&parts) {
                     Some(s) => Ok(AttrName::Static(Sym::new(&s))),
-                    None => Ok(AttrName::Dynamic(Ast::Str(parts, self.mkpos(at)))),
+                    None => Ok(AttrName::Dynamic(Box::new(Ast::Str(parts, self.mkpos(at))))),
                 }
             }
             Tok::Interp => {
@@ -880,9 +880,9 @@ impl<'a> Parser<'a> {
                 match &e {
                     Ast::Str(parts, _) => match static_string(parts) {
                         Some(s) => Ok(AttrName::Static(Sym::new(&s))),
-                        None => Ok(AttrName::Dynamic(e)),
+                        None => Ok(AttrName::Dynamic(Box::new(e))),
                     },
-                    _ => Ok(AttrName::Dynamic(e)),
+                    _ => Ok(AttrName::Dynamic(Box::new(e))),
                 }
             }
             t => self.err(
@@ -1062,7 +1062,7 @@ impl<'a> Parser<'a> {
                 loop {
                     let e = self.expr()?;
                     self.expect("}")?;
-                    parts.push(StrPart::Interp(e));
+                    parts.push(StrPart::Interp(Box::new(e)));
                     let s = self.src;
                     let mut j = self.pos;
                     while j < s.len()
@@ -1186,7 +1186,7 @@ impl<'a> Parser<'a> {
                     self.pos += 2;
                     let e = self.expr()?;
                     self.expect("}")?;
-                    parts.push(StrPart::Interp(e));
+                    parts.push(StrPart::Interp(Box::new(e)));
                 }
                 b'$' => {
                     buf.push(b'$');
@@ -1362,7 +1362,7 @@ impl<'a> Parser<'a> {
                             String::from_utf8_lossy(&std::mem::take(&mut lit)).into_owned(),
                         ));
                     }
-                    out.push(StrPart::Interp(e));
+                    out.push(StrPart::Interp(Box::new(e)));
                 }
             }
         }

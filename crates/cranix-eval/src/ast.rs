@@ -30,13 +30,13 @@ pub enum BinOp {
 #[derive(Debug)]
 pub enum StrPart {
     Lit(String),
-    Interp(Ast),
+    Interp(Box<Ast>),
 }
 
 #[derive(Debug)]
 pub enum AttrName {
     Static(Sym),
-    Dynamic(Ast),
+    Dynamic(Box<Ast>),
 }
 
 #[derive(Debug)]

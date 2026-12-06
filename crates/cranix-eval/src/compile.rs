@@ -255,7 +255,7 @@ impl Tree {
                 };
                 match first {
                     AttrName::Dynamic(e) => {
-                        self.dynamics.push((e, node));
+                        self.dynamics.push((*e, node));
                         Ok(())
                     }
                     AttrName::Static(name) => self.insert(name, node, pos),
@@ -445,7 +445,7 @@ impl Compiler {
             .map(|k| {
                 Ok(match k {
                     AttrName::Static(s) => Key::Static(s),
-                    AttrName::Dynamic(e) => Key::Dynamic(self.expr(e, None)?),
+                    AttrName::Dynamic(e) => Key::Dynamic(self.expr(*e, None)?),
                 })
             })
             .collect()
@@ -467,7 +467,7 @@ impl Compiler {
             .into_iter()
             .map(|p| match p {
                 StrPart::Lit(s) => Ok(leak(Expr::Const(Value::str(s)))),
-                StrPart::Interp(e) => self.expr(e, None),
+                StrPart::Interp(e) => self.expr(*e, None),
             })
             .collect::<R<_>>()?;
         Ok(leak(Expr::Concat { parts, path, pos }))
