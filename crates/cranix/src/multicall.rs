@@ -201,6 +201,8 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
     if args.iter().any(|a| a == "--version") && (name != "nix" || first_word(args).is_none()) {
         return Ok(Plan::Print(version_line(name)));
     }
+    // The open file limit is raised to the hard limit (since Nix 2.34).
+    crate::raise_open_file_limit();
     if name == "nix-daemon" {
         // Serves the store at /nix on Nix's socket; under systemd the socket
         // is passed by nix-daemon.socket instead.
