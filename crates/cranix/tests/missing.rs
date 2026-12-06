@@ -106,7 +106,9 @@ in { inherit a b; }
         .arg(&file));
     let l = lines(&o);
     assert!(
-        l[0].starts_with("these 2 paths will be fetched (") && l[0].ends_with(" MiB unpacked):"),
+        l[0].starts_with("these 2 paths will be fetched (")
+            && l[0].contains(" download, ")
+            && l[0].ends_with(" unpacked):"),
         "{l:?}"
     );
     let mut fetched = [format!("  {a}"), format!("  {b}")];
