@@ -125,23 +125,37 @@ fn distinct_names_do_not_stay_in_the_interner() {
         // is dropped must not be reachable through the interner any more, so
         // interning the same name again allocates a fresh, equal symbol.
         assert!(Parser::new("{ x = 1; }", 0, "/t").parse_file().is_ok());
-        // Interning many LIVE names must stay near-linear: pruning on every
-        // insert above a fixed size made it quadratic (18.8 us/name at 40k).
-        let t = std::time::Instant::now();
-        let live: Vec<_> = (0..40_000)
-            .map(|i| cranix_eval::value::Sym::new(&format!("l{i}")))
-            .collect();
-        let each = t.elapsed().as_secs_f64() / live.len() as f64;
-        assert!(
-            each < 2e-6,
-            "interning 40k live names took {each:.2e} s each"
-        );
-        std::hint::black_box(&live);
-
         assert!(
             cranix_eval::value::interner_entries_for_test() < 50_000,
             "the interner kept {} entries after 50k names went out of use",
             cranix_eval::value::interner_entries_for_test()
+        );
+
+        // Interning many LIVE names must stay near-linear: pruning on every
+        // insert above a fixed size made it quadratic (18.8 us/name at 40k,
+        // roughly 4x the time for 2x the names). Compare two sizes rather
+        // than assert an absolute rate, which varies with the machine and
+        // how busy it is. The symbols are dropped at the end of each call so
+        // the interner is empty again before the assertion below.
+        let intern = |n: u32| {
+            let t = std::time::Instant::now();
+            let live: Vec<_> = (0..n)
+                .map(|i| cranix_eval::value::Sym::new(&format!("l{i}")))
+                .collect();
+            let elapsed = t.elapsed().as_secs_f64();
+            std::hint::black_box(&live);
+            elapsed
+        };
+        // Warm the allocator and the interner first.
+        intern(10_000);
+        let small = intern(20_000).max(1e-9);
+        let large = intern(80_000);
+        // 4x the names at linear cost is ~4x the time; quadratic cost would
+        // be ~16x. Allow 8x, well clear of both.
+        assert!(
+            large / small < 8.0,
+            "interning 4x the names took {:.1}x the time ({small:.3}s -> {large:.3}s)",
+            large / small
         );
     })
     .join()
