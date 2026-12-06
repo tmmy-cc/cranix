@@ -480,7 +480,7 @@ impl Store {
         let Some(host_state) = host_state.filter(|s| s.join("db/schema").exists()) else {
             return Ok(());
         };
-        let host = nixdb::NixDb::open_read_only(&host_state.join("db"), &self.dir)?;
+        let host = nixdb::NixDb::open_read_only(&host_state, &self.dir)?;
         host.attach(self);
         let mut done = BTreeSet::new();
         for root in missing {
