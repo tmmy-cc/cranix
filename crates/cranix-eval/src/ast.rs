@@ -30,7 +30,7 @@ pub enum BinOp {
 #[derive(Debug)]
 pub enum StrPart {
     Lit(String),
-    Interp(Ast),
+    Interp(Box<Ast>),
 }
 
 #[derive(Debug)]

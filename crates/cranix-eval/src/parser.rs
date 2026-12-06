@@ -1062,7 +1062,7 @@ impl<'a> Parser<'a> {
                 loop {
                     let e = self.expr()?;
                     self.expect("}")?;
-                    parts.push(StrPart::Interp(e));
+                    parts.push(StrPart::Interp(Box::new(e)));
                     let s = self.src;
                     let mut j = self.pos;
                     while j < s.len()
@@ -1186,7 +1186,7 @@ impl<'a> Parser<'a> {
                     self.pos += 2;
                     let e = self.expr()?;
                     self.expect("}")?;
-                    parts.push(StrPart::Interp(e));
+                    parts.push(StrPart::Interp(Box::new(e)));
                 }
                 b'$' => {
                     buf.push(b'$');
@@ -1362,7 +1362,7 @@ impl<'a> Parser<'a> {
                             String::from_utf8_lossy(&std::mem::take(&mut lit)).into_owned(),
                         ));
                     }
-                    out.push(StrPart::Interp(e));
+                    out.push(StrPart::Interp(Box::new(e)));
                 }
             }
         }

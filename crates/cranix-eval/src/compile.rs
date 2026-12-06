@@ -467,7 +467,7 @@ impl Compiler {
             .into_iter()
             .map(|p| match p {
                 StrPart::Lit(s) => Ok(leak(Expr::Const(Value::str(s)))),
-                StrPart::Interp(e) => self.expr(e, None),
+                StrPart::Interp(e) => self.expr(*e, None),
             })
             .collect::<R<_>>()?;
         Ok(leak(Expr::Concat { parts, path, pos }))
