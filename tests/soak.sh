@@ -36,6 +36,7 @@ clients=${SOAK_CLIENTS:-4}
 op_timeout=${SOAK_OP_TIMEOUT:-300}
 interval=${SOAK_INTERVAL:-5}
 system=${SOAK_SYSTEM:-}
+# The store in system mode, for a test that serves it below a root.
 
 if [ -z "${CRANIX:-}" ]; then
   cargo build --release --quiet --bin cranix
@@ -97,7 +98,7 @@ if [ -n "$system" ]; then
   profiles=/nix/var/nix/profiles/soak
   mkdir -p "$profiles" "$cache" "$build_dir"
   export NIX_REMOTE=daemon CRANIX_STORE=daemon
-  # Root opens /nix itself; its GC falls back to the daemon's.
+  # Root opens the store itself; its GC falls back to the daemon's.
   direct() { NIX_REMOTE= CRANIX_STORE= "$CRANIX" "$@"; }
 else
   s=$tmp/s
@@ -342,9 +343,42 @@ if [ -z "$system" ]; then
   wait "$daemon" 2> /dev/null || true
   daemon=
 fi
-direct store verify --check-contents > "$report/verify.txt" 2>&1 || fail "store verify --check-contents failed (verify.txt)"
+# What verification has to reconcile, when it fails: the paths of `$store`
+# on disk and those the database records, the recorded fields, and, for a
+# few of them, the hash of the path on disk beside the one recorded.
+deltas() {
+  db=$1
+  (cd "$store" && ls -A) | grep -v '^\.' | sort > "$tmp/on-disk" || :
+  if command -v sqlite3 > /dev/null; then
+    sqlite3 "$db" 'select path from ValidPaths' | sed 's|.*/||' > "$tmp/recorded" ||
+      { echo "cannot read $db"; return 0; }
+  else
+    "$CRANIX" --store "$s" store ls | sed 's|.*/||' > "$tmp/recorded"
+  fi
+  sort -o "$tmp/recorded" "$tmp/recorded"
+  echo "on disk but not recorded: $(comm -23 "$tmp/on-disk" "$tmp/recorded" | wc -l | tr -d ' ')"
+  comm -23 "$tmp/on-disk" "$tmp/recorded" | head -40
+  echo "recorded but not on disk: $(comm -13 "$tmp/on-disk" "$tmp/recorded" | wc -l | tr -d ' ')"
+  comm -13 "$tmp/on-disk" "$tmp/recorded" | head -40
+  command -v sqlite3 > /dev/null || return 0
+  echo "rows of the first paths:"
+  sqlite3 "$db" 'select path, hash, narSize, ultimate, deriver from ValidPaths order by path' | head -40
+}
+direct store verify --check-contents > "$report/verify.txt" 2>&1 || {
+  fail "store verify --check-contents failed (verify.txt)"
+  {
+    echo "store verify --check-contents said:"
+    cat "$report/verify.txt"
+    deltas "$s/var/nix/db/db.sqlite"
+  } >> "$report/verify.txt" 2>&1
+}
 if [ -n "$real_nix" ] && "$real_nix" --version | grep -qF " $(cat "$(dirname "$0")/reference-nix-version")"; then
-  if [ -n "$system" ]; then url=; else url="--store local?store=$store&state=$s/var/nix"; fi
+  if [ -n "$system" ]; then
+    # The system store: root opens /nix itself.
+    url="/nix"
+  else
+    url="--store local?store=$store&state=$s/var/nix"
+  fi
   # shellcheck disable=SC2086
   NIX_REMOTE= "$real_nix" $url --verify --check-contents >> "$report/verify.txt" 2>&1 ||
     fail "nix-store --verify --check-contents failed (verify.txt)"
