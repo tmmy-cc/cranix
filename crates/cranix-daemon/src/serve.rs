@@ -100,10 +100,26 @@ pub fn write_build_result(
         w.write_u64(res.stop_time)?;
     }
     if minor(version) >= 6 {
+        let sd = StoreDir::new("/nix/store");
         w.write_u64(res.built_outputs.len() as u64)?;
-        for r in res.built_outputs.values() {
-            w.write_str(&r.id)?;
-            w.write_str(&r.to_json())?;
+        if proto::has(version, proto::FEATURE_REALISATION_WITH_PATH) {
+            // Nix 2.35 keys the outputs by name and sends the paths.
+            for (name, r) in &res.built_outputs {
+                w.write_str(name)?;
+                r.write_unkeyed(w, &sd)?;
+            }
+        } else {
+            for (name, r) in &res.built_outputs {
+                // Before Nix 2.35 the id is `<hash modulo>!<output>`; cranix
+                // keeps the output name alone.
+                let id = if r.id.contains('!') {
+                    r.id.clone()
+                } else {
+                    format!("{}!{name}", r.id)
+                };
+                w.write_str(&id)?;
+                w.write_str(&r.to_json())?;
+            }
         }
     }
     Ok(())
@@ -120,14 +136,23 @@ pub fn read_build_result(r: &mut (impl Read + ?Sized), version: u64) -> io::Resu
     }
     if minor(version) >= 6 {
         let n = r.read_u64()?;
+        let sd = StoreDir::new("/nix/store");
         for _ in 0..n {
-            let id = r.read_string()?;
-            let real = Realisation::from_json(&r.read_string()?)?;
-            let name = id
-                .rsplit_once('!')
-                .map(|(_, o)| o.to_string())
-                .ok_or_else(|| bad("invalid output id"))?;
-            res.built_outputs.insert(name, real);
+            if proto::has(version, proto::FEATURE_REALISATION_WITH_PATH) {
+                let name = r.read_string()?;
+                let real = Realisation::read_unkeyed(r, &sd, &name)?;
+                res.built_outputs.insert(name, real);
+            } else {
+                let id = r.read_string()?;
+                let real = Realisation::from_json(&r.read_string()?)?;
+                // Before Nix 2.35 the id was `<hash modulo>!<output>`; the
+                // JSON names the output as well.
+                let name = id
+                    .rsplit_once('!')
+                    .map(|(_, o)| o.to_string())
+                    .unwrap_or_else(|| real.output().to_string());
+                res.built_outputs.insert(name, real);
+            }
         }
     }
     Ok(res)

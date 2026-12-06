@@ -31,6 +31,19 @@ pub trait RemoteStore: Send {
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>>;
     /// Registers a GC root on the remote side where the protocol allows.
     fn add_indirect_root(&mut self, link: &str) -> Result<()>;
+    /// The store directory this connection serves.
+    fn remote_store_dir(&mut self) -> Result<StoreDir> {
+        Ok(self.store_dir().clone())
+    }
+    /// The realisations of `drv`'s outputs, by output name; empty where the
+    /// protocol cannot say.
+    fn query_realisations(
+        &mut self,
+        _drv: &StorePath,
+        _outputs: &[String],
+    ) -> Result<Vec<(String, crate::proto::Realisation)>> {
+        Ok(Vec::new())
+    }
     /// What building `targets` would do, where the protocol can say.
     fn query_missing(&mut self, _targets: &[DerivedPath]) -> Result<Missing> {
         Ok(Missing::default())
@@ -86,6 +99,13 @@ impl RemoteStore for Connection {
     }
     fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<Missing> {
         Connection::query_missing(self, targets)
+    }
+    fn query_realisations(
+        &mut self,
+        drv: &StorePath,
+        outputs: &[String],
+    ) -> Result<Vec<(String, crate::proto::Realisation)>> {
+        Connection::query_realisations(self, drv, outputs)
     }
     fn add_indirect_root(&mut self, link: &str) -> Result<()> {
         Connection::add_indirect_root(self, link)
