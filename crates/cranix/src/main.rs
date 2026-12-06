@@ -242,7 +242,14 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.rest.extend(it.by_ref());
             }
             "--store" => {
-                let v = val("--store")?;
+                let mut v = val("--store")?;
+                // Nix's chroot store, `local?root=DIR`.
+                if let Some(root) = v
+                    .strip_prefix("local?root=")
+                    .and_then(|r| r.split('&').next())
+                {
+                    v = format!("{root}/nix/store");
+                }
                 match cranix_daemon::client::StoreUri::parse(&v) {
                     Some(u) => cli.remote = Some(u),
                     None => cli.store = Some(PathBuf::from(v)),
