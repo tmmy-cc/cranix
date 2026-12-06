@@ -131,6 +131,50 @@ fn each_source_overrides_the_ones_before() {
 }
 
 #[test]
+fn max_call_depth_defaults_to_nixs_value_and_is_a_setting() {
+    let e = Env::new("max-call-depth");
+    // Nix's default, which `cranix config show` reports.
+    assert_eq!(e.show(&[], &[], "max-call-depth"), "10000");
+    // The setting and its flag override it.
+    assert_eq!(
+        e.show(
+            &[("NIX_CONFIG", "max-call-depth = 50")],
+            &[],
+            "max-call-depth"
+        ),
+        "50"
+    );
+    assert_eq!(
+        e.show(&[], &["--option", "max-call-depth", "7"], "max-call-depth"),
+        "7"
+    );
+
+    // A recursion that stays within the limit evaluates; one past it fails
+    // with Nix's message.
+    let f = "let f = n: if n == 0 then 0 else f (n - 1); in f 30";
+    let depth = [("NIX_CONFIG", "max-call-depth = 50")];
+    e.run(&depth, &["eval", "--expr", f]);
+    let deep = "let f = n: if n == 0 then 0 else f (n - 1); in f 60";
+    let mut c = Command::new(CRANIX);
+    let o = c
+        .args(["eval", "--expr", deep])
+        .env("NIX_CONF_DIR", e.dir.join("etc"))
+        .env("XDG_CONFIG_HOME", e.dir.join("home"))
+        .env("XDG_CONFIG_DIRS", e.dir.join("xdg"))
+        .env("NIX_CONFIG", "max-call-depth = 50")
+        .env_remove("NIX_USER_CONF_FILES")
+        .env_remove("CRANIX_CONFIG")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("stack overflow; max-call-depth exceeded"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
 fn experimental_features_and_user_files() {
     let e = Env::new("features");
     e.write("etc/nix.conf", "experimental-features = nix-command\n");

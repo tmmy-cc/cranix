@@ -316,6 +316,8 @@ pub struct Settings {
     /// `lint-absolute-path-literals` of Nix 2.35: `ignore`, `warn` or
     /// `fatal`, by setting name.
     pub literal_lints: BTreeMap<String, String>,
+    /// `max-call-depth`: how deep function calls may nest.
+    pub max_call_depth: usize,
     /// `use-xdg-base-directories`: keep the profile link and `nix-env`'s
     /// default expression in `$XDG_STATE_HOME/nix`.
     pub use_xdg_base_directories: bool,
@@ -377,6 +379,7 @@ impl Default for Settings {
             deprecation_warnings: Vec::new(),
             deprecation_errors: Vec::new(),
             literal_lints: BTreeMap::new(),
+            max_call_depth: 10_000,
             use_xdg_base_directories: false,
             env_keep_derivations: false,
             builders: format!("@{}", nix_conf_dir().join("machines").display()),
@@ -505,6 +508,7 @@ impl Settings {
                 }
                 self.literal_lints.insert(base.to_string(), v.to_string());
             }
+            "max-call-depth" => self.max_call_depth = parse_int(name, value)?,
             "experimental-features" => {
                 if !extra {
                     self.experimental_features.clear();
@@ -611,6 +615,7 @@ impl Settings {
             "env-keep-derivations" => self.env_keep_derivations.to_string(),
             "substitute" => self.substitute.to_string(),
             "max-substitution-jobs" => self.max_substitution_jobs.to_string(),
+            "max-call-depth" => self.max_call_depth.to_string(),
             "narinfo-cache-positive-ttl" => self.narinfo_cache_positive_ttl.to_string(),
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl.to_string(),
             "netrc-file" => self.netrc_file.clone(),
