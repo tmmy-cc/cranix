@@ -154,6 +154,7 @@ pub struct BuildLog {
 impl BuildLog {
     pub(crate) fn start(opts: &BuildOptions, drv_path: &str, name: &str, text: &str) -> BuildLog {
         let id = crate::activity::next_id();
+        crate::activity::set_current(id);
         match &opts.logger {
             Some(l) => l.start(id, drv_path, text),
             None => eprintln!("{text}"),
@@ -201,6 +202,7 @@ impl Drop for Activity<'_> {
         if let Some(l) = &self.0.logger {
             l.stop(self.0.id);
         }
+        crate::activity::set_current(0);
     }
 }
 
