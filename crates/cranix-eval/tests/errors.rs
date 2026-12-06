@@ -39,6 +39,18 @@ fn render(src: &str, show_trace: bool) -> String {
     )
 }
 
+/// Runs `f` on a thread with the 1 GiB stack cranix evaluates with, for
+/// deeply recursive expressions: the test harness's threads have the
+/// platform's default (2 MiB on Linux), which such a recursion overflows.
+fn with_large_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
 #[track_caller]
 fn check(src: &str, want: &str) {
     let got = render(src, false);
@@ -305,9 +317,12 @@ fn short_trace_matches_nix_on_a_chain_longer_than_the_trace_buffer() {
     // A recursion deeper than the 256 frames the trace keeps, with a frame
     // at each step: Nix shows the two outermost frames and then the
     // truncation line just before the error, without a count of the frames
-    // left out.
-    let src = "let f = n: if n == 0 then throw \"deep\" else builtins.deepSeq (f (n - 1)) n; in builtins.seq (f 300) 1";
-    let short = render(src, false);
+    // left out. The recursion runs where cranix evaluates, on a thread with
+    // its large stack.
+    let (short, full) = with_large_stack(|| {
+        let src = "let f = n: if n == 0 then throw \"deep\" else builtins.deepSeq (f (n - 1)) n; in builtins.seq (f 300) 1";
+        (render(src, false), render(src, true))
+    });
     let frames: Vec<&str> = short.lines().filter(|l| l.contains("… while")).collect();
     assert_eq!(frames.len(), 2, "{short}");
     assert!(frames[0].contains("'seq' builtin"), "{short}");
@@ -317,7 +332,6 @@ fn short_trace_matches_nix_on_a_chain_longer_than_the_trace_buffer() {
     assert!(truncated < short.rfind("error: deep").unwrap(), "{short}");
     // The innermost frames, past the buffer's start, show with the whole
     // trace.
-    let full = render(src, true);
     assert!(full.contains("'throw' builtin"), "{full}");
 }
 
