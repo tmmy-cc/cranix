@@ -864,6 +864,7 @@ fn show(
     all_systems: bool,
     legacy: bool,
     json: bool,
+    pretty: bool,
 ) -> R<String> {
     // Nix writes the colours regardless of where stdout goes; NO_COLOR
     // turns them off.
@@ -883,6 +884,9 @@ fn show(
     let header = format!("{}{}{}", s.c("bold"), lf.flake.locked_ref, s.c("normal"));
     let j = s.visit(&outs, &[], &header, "")?;
     Ok(if json {
+        if pretty && let Ok(value) = serde_json::from_str::<serde_json::Value>(&j.to_string()) {
+            return Ok(format!("{}\n", crate::JsonPretty(true).render(&value)));
+        }
         format!("{j}\n")
     } else {
         String::new()
@@ -1018,7 +1022,11 @@ fn copy_template(src: &Path, dst: &Path, created: &mut Vec<String>) -> Result<()
     Ok(())
 }
 
-pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
+pub fn cmd_flake(
+    cli: &Cli,
+    args: &[String],
+    json_pretty: &crate::JsonPretty,
+) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = take_flake_flags(&mut args)?;
     let sub = if args.is_empty() {
@@ -1038,7 +1046,15 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
             "metadata" | "info" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
-                println!("{}", metadata(&ev, &lf, has("--json"))?);
+                if has("--json") {
+                    let text = metadata(&ev, &lf, true)?;
+                    match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(v) => crate::print_json(json_pretty, &v),
+                        Err(_) => println!("{text}"),
+                    }
+                } else {
+                    println!("{}", metadata(&ev, &lf, false)?);
+                }
             }
             // `flake archive --json`, as nix-direnv calls it to keep the
             // flake's sources from the GC: the flake's own source, which
@@ -1103,7 +1119,8 @@ pub fn cmd_flake(cli: &Cli, args: &[String]) -> Result<(), String> {
                         &out,
                         has("--all-systems"),
                         has("--legacy"),
-                        has("--json")
+                        has("--json"),
+                        json_pretty.0,
                     )?
                 );
             }
@@ -1231,6 +1248,7 @@ pub fn eval_installable_text(
     flags: &FlakeFlags,
     json: bool,
     raw: bool,
+    pretty: bool,
 ) -> Result<String, String> {
     let ev = new_eval(cli, flags.impure)?;
     let r = (|| -> R<String> {
@@ -1255,7 +1273,7 @@ pub fn eval_installable_text(
         {
             return Ok(s);
         }
-        let s = eval_value(&ev, cli, &inst, json, raw)?;
+        let s = eval_value(&ev, cli, &inst, json, raw, pretty)?;
         if let Some(c) = &cache {
             c.put(serde_json::Value::String(s.clone()));
         }
@@ -1264,11 +1282,22 @@ pub fn eval_installable_text(
     r.map_err(|e| e.to_string())
 }
 
-fn eval_value(ev: &Eval, cli: &Cli, inst: &Installable, json: bool, raw: bool) -> R<String> {
+fn eval_value(
+    ev: &Eval,
+    cli: &Cli,
+    inst: &Installable,
+    json: bool,
+    raw: bool,
+    pretty: bool,
+) -> R<String> {
     let sel = eval_locked(ev, cli, inst, Kind::Eval)?;
     if json {
         let mut s = String::new();
         print::to_json(ev, &sel.value, &mut s, &mut Default::default())?;
+        // JSON on a terminal is pretty printed (Nix 2.29).
+        if pretty && let Ok(value) = serde_json::from_str::<serde_json::Value>(&s) {
+            s = crate::JsonPretty(true).render(&value);
+        }
         Ok(s)
     } else if raw {
         Ok(ev.force_str(&sel.value)?.s.clone())

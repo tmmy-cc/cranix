@@ -170,6 +170,16 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         &[],
         "accepted for Nix; cranix has one log level"
     ),
+    o!(
+        &["--pretty"],
+        &[],
+        "print multi-line, indented JSON, as on a terminal by default"
+    ),
+    o!(
+        &["--no-pretty"],
+        &[],
+        "print JSON on a single line, even on a terminal"
+    ),
     o!(&["-h", "--help"], &[], "print the usage"),
     o!(&["--version"], &[], "print the version"),
 ];

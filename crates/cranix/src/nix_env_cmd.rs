@@ -345,7 +345,11 @@ fn expand(args: &[String]) -> Vec<String> {
     out
 }
 
-pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
+pub fn cmd_nix_env(
+    cli: &Cli,
+    args: &[String],
+    json_pretty: &crate::JsonPretty,
+) -> Result<(), String> {
     let args = expand(args);
     let ev = crate::new_eval(cli)?;
     let mut o = Opts {
@@ -446,7 +450,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             create_user_env(cli, &ev, &profile, &kept)
         }
         "upgrade" => upgrade(cli, &ev, &o, &rest),
-        "query" => query(cli, &ev, &o, &rest),
+        "query" => query(cli, &ev, &o, &rest, json_pretty),
         "set-flag" => {
             let [flag, value, names @ ..] = rest.as_slice() else {
                 return Err("--set-flag requires a flag name, a value and package names".into());
@@ -857,7 +861,13 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
     create_user_env(cli, ev, &o.profile, &elems)
 }
 
-fn query(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String> {
+fn query(
+    cli: &Cli,
+    ev: &Eval,
+    o: &Opts,
+    args: &[String],
+    json_pretty: &crate::JsonPretty,
+) -> Result<(), String> {
     let mut elems = if o.available {
         available(cli, ev, o)?
     } else {
@@ -877,10 +887,7 @@ fn query(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String> 
         for e in &elems {
             root.insert(e.attr_path.clone(), query_json(e, o));
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&J::Object(root)).map_err(|e| e.to_string())?
-        );
+        crate::print_json(json_pretty, &serde_json::Value::Object(root));
         return Ok(());
     }
     let installed_paths: BTreeSet<String> = if o.status {

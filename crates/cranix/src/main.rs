@@ -125,6 +125,7 @@ global options:
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
   --show-trace      show the full trace of evaluation errors
+  --pretty, --no-pretty   print JSON indented on a terminal (the default there), or on one line
   --log-format raw|tree|internal-json
                     build output: plain lines (default), a live progress tree
                     (falls back to raw off a terminal or with NO_COLOR), or
@@ -510,18 +511,20 @@ fn run() -> Result<(), String> {
     let Some(cmd) = cli.rest.first().cloned() else {
         return Err(USAGE.to_string());
     };
-    let args: Vec<String> = cli.rest[1..].to_vec();
+    let mut args: Vec<String> = cli.rest[1..].to_vec();
+    let json = JsonPretty(take_json_pretty(&mut args, cmd.as_str()));
+    let json = &json;
     match cmd.as_str() {
-        "eval" => cmd_eval(&cli, &args),
+        "eval" => cmd_eval(&cli, &args, json),
         "instantiate" => cmd_instantiate(&cli, &args, false),
         "build" => cmd_instantiate(&cli, &args, true),
-        "show-derivation" => cmd_show_derivation(&cli, &args),
-        "realisation" => cmd_realisation(&cli, &args),
+        "show-derivation" => cmd_show_derivation(&cli, &args, json),
+        "realisation" => cmd_realisation(&cli, &args, json),
         "hash" => cmd_hash(&cli, &args),
         "nar" => cmd_nar(&args),
         "store" if args.first().map(String::as_str) == Some("serve") => serve(&cli, &args[1..]),
         "--serve" => serve(&cli, &args),
-        "store" => cmd_store(&cli, &args),
+        "store" => cmd_store(&cli, &args, json),
         "copy" => copy_cmd::cmd_copy(&cli, &args),
         "sbom" => sbom_cmd::cmd_sbom(&cli, &args),
         "provenance" => provenance_cmd::cmd_provenance(&cli, &args),
@@ -546,15 +549,68 @@ fn run() -> Result<(), String> {
             }
             remote::cmd_daemon(open_store(&cli)?, &args, &cli.settings)
         }
-        "flake" => flake_cmd::cmd_flake(&cli, &args),
+        "flake" => flake_cmd::cmd_flake(&cli, &args, json),
         "registry" => registry_cmd::cmd_registry(&cli, &args),
         "fmt" | "formatter" => formatter_cmd::cmd_formatter(&cli, &args, cmd.as_str() == "fmt"),
-        "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
-        "profile" => profile_cmd::cmd_profile(&cli, &args),
+        "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args, json),
+        "profile" => profile_cmd::cmd_profile(&cli, &args, json),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         "repl" => repl::cmd_repl(&cli, &args),
         c => Err(format!("unknown command '{c}'\n{USAGE}")),
     }
+}
+
+/// JSON on a terminal, unless `--pretty` or `--no-pretty` says otherwise
+/// (Nix 2.29 and later).
+pub struct JsonPretty(pub bool);
+
+impl JsonPretty {
+    /// `value` as the command prints it: multi-line when JSON goes to a
+    /// terminal (or `--pretty` was given), on one line otherwise.
+    pub fn render(&self, value: &serde_json::Value) -> String {
+        if self.0 {
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        } else {
+            value.to_string()
+        }
+    }
+}
+
+/// Prints `value` on standard output, with a newline.
+pub fn print_json(pretty: &JsonPretty, value: &serde_json::Value) {
+    println!("{}", pretty.render(value));
+}
+
+/// Takes `--pretty` and `--no-pretty`, which Nix accepts for every
+/// command that prints JSON, off `args`.
+fn take_json_pretty(args: &mut Vec<String>, cmd: &str) -> bool {
+    use std::io::IsTerminal;
+
+    let prints_json = matches!(
+        cmd,
+        "eval"
+            | "flake"
+            | "build"
+            | "realisation"
+            | "store"
+            | "profile"
+            | "nix-env"
+            | "config"
+            | "show-config"
+            | "man"
+            | "copy"
+    );
+    let mut pretty = std::io::stdout().is_terminal();
+    let mut keep = Vec::new();
+    for a in std::mem::take(args) {
+        match a.as_str() {
+            "--pretty" if prints_json => pretty = true,
+            "--no-pretty" if prints_json => pretty = false,
+            _ => keep.push(a),
+        }
+    }
+    *args = keep;
+    pretty
 }
 
 fn serve(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -826,15 +882,20 @@ fn target_files(args: &[String], with_value: &[&str]) -> Vec<String> {
     files
 }
 
-fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
     let mut out = String::new();
-    cmd_eval_to(cli, args, &mut out)?;
+    cmd_eval_to(cli, args, json, &mut out)?;
     print!("{out}");
     Ok(())
 }
 
 /// `cmd_eval`, with the value it prints added to `out`.
-fn cmd_eval_to(cli: &Cli, args: &[String], out: &mut String) -> Result<(), String> {
+fn cmd_eval_to(
+    cli: &Cli,
+    args: &[String],
+    json: &JsonPretty,
+    out: &mut String,
+) -> Result<(), String> {
     let mut args = args.to_vec();
     // nix-instantiate --eval --raw prints the value of every file it is
     // given, one after another; for the other modes the first file is the
@@ -850,7 +911,7 @@ fn cmd_eval_to(cli: &Cli, args: &[String], out: &mut String) -> Result<(), Strin
         for f in files {
             let mut one = common.clone();
             one.push(f);
-            cmd_eval_to(cli, &one, out)?;
+            cmd_eval_to(cli, &one, json, out)?;
         }
         return Ok(());
     }
@@ -867,6 +928,7 @@ fn cmd_eval_to(cli: &Cli, args: &[String], out: &mut String) -> Result<(), Strin
             &flags,
             t.flags.contains("--json"),
             t.flags.contains("--raw"),
+            json.0,
         )?;
         if t.flags.contains("--raw") || t.flags.contains("--no-trailing-newline") {
             out.push_str(&s);
@@ -882,6 +944,12 @@ fn cmd_eval_to(cli: &Cli, args: &[String], out: &mut String) -> Result<(), Strin
         if t.flags.contains("--json") {
             let mut s = String::new();
             print::to_json(&ev, &v, &mut s, &mut Default::default())?;
+            // JSON on a terminal is pretty printed (Nix 2.29).
+            if json.0
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&s)
+            {
+                s = json.render(&value);
+            }
             Ok(s)
         } else if t.flags.contains("--raw") {
             // `--no-trailing-newline` is nix-instantiate --eval --raw,
@@ -1282,7 +1350,7 @@ fn check_reproducible(
     }
 }
 
-fn cmd_show_derivation(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
     let store = open_store(cli)?;
     let mut drvs = serde_json::Map::new();
     for a in args {
@@ -1291,7 +1359,7 @@ fn cmd_show_derivation(cli: &Cli, args: &[String]) -> Result<(), String> {
         drvs.insert(p.base_name().into(), derivation_json(&d));
     }
     let out = serde_json::json!({ "derivations": drvs, "version": 4 });
-    println!("{out}");
+    print_json(json, &out);
     Ok(())
 }
 
@@ -1364,7 +1432,7 @@ fn derivation_json(d: &cranix_core::Derivation) -> serde_json::Value {
 
 /// `realisation info`: builds the given derivation outputs if needed and
 /// prints their realisations (or, without `ca-derivations`, their paths).
-fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
     let usage = "usage: cranix realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]";
     let Some((sub, rest)) = args.split_first() else {
         return Err(usage.into());
@@ -1417,7 +1485,12 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
         }
         if json_out {
-            writeln!(out, "{}", serde_json::Value::Array(json)).ok();
+            writeln!(
+                out,
+                "{}",
+                json_pretty.render(&serde_json::Value::Array(json))
+            )
+            .ok();
         }
         return Ok(());
     }
@@ -1672,11 +1745,11 @@ fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri
     Some(uri)
 }
 
-fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("path-info")
         && let Some(u) = store_url(cli)
     {
-        return cmd_cache_path_info(cli, &u, &args[1..]);
+        return cmd_cache_path_info(cli, &u, &args[1..], json_pretty);
     }
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
         return cmd_store_info(cli);
@@ -1686,7 +1759,7 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     // Nix 2.35's name for `nix realisation`.
     if args.first().map(String::as_str) == Some("build-trace") {
-        return cmd_realisation(cli, &args[1..]);
+        return cmd_realisation(cli, &args[1..], json_pretty);
     }
     if args.first().map(String::as_str) == Some("add-root") {
         // Registers existing links as GC roots of the store, as Nix's
@@ -1801,7 +1874,7 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
             }
         }
-        Some("path-info") => return cmd_path_info(cli, &store, &args[1..]),
+        Some("path-info") => return cmd_path_info(cli, &store, &args[1..], json_pretty),
         Some("load-db") => return cmd_load_db(&store),
         Some("dump-db") => {
             return cmd_dump_db(
@@ -2388,7 +2461,12 @@ fn print_path_info_text(
     }
 }
 
-fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), String> {
+fn cmd_path_info(
+    _cli: &Cli,
+    store: &Store,
+    args: &[String],
+    json_pretty: &JsonPretty,
+) -> Result<(), String> {
     let a = parse_path_info_args(args)?;
     let mut roots = Vec::new();
     for p in &a.paths {
@@ -2440,7 +2518,7 @@ fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), Strin
         writeln!(
             out,
             "{}",
-            path_info_json_format(&store.dir, json, a.json_format)
+            json_pretty.render(&path_info_json_format(&store.dir, json, a.json_format))
         )
         .ok();
     }
@@ -2578,7 +2656,12 @@ fn cmd_store_info(cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), String> {
+fn cmd_cache_path_info(
+    cli: &Cli,
+    url: &str,
+    args: &[String],
+    json_pretty: &JsonPretty,
+) -> Result<(), String> {
     let a = parse_path_info_args(args)?;
     let cache = open_cache(url, &cli.settings)?;
     let dir = cranix_core::StoreDir::new(cache.info()?.store_dir);
@@ -2651,7 +2734,10 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
         }
     }
     if a.json {
-        writeln!(out, "{}", path_info_json_format(&dir, json, a.json_format)).ok();
+        print_json(
+            json_pretty,
+            &path_info_json_format(&dir, json, a.json_format),
+        );
     }
     Ok(())
 }
