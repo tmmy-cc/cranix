@@ -4,7 +4,7 @@
 
 mod s3_server;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
@@ -113,12 +113,14 @@ fn s3_round_trip() {
     let info = String::from_utf8(cache.get_file("nix-cache-info").unwrap().unwrap()).unwrap();
     assert!(info.contains("StoreDir: /nix/store"), "{info}");
 
-    let id = DrvOutput::parse(&format!("sha256:{}!out", "ab".repeat(32))).unwrap();
+    let drv = src
+        .add_text("hello-2.12.drv", b"Derive([],[])", &BTreeSet::new())
+        .unwrap();
+    let id = DrvOutput::new(drv.clone(), "out");
     let r = Realisation {
         id: id.clone(),
         out_path: b.clone(),
         signatures: BTreeSet::new(),
-        dependent_realisations: BTreeMap::new(),
     };
     cache.add_realisation(&r, &[key.clone().signer()]).unwrap();
     assert_eq!(cache.query_realisation(&id).unwrap().unwrap().out_path, b);
@@ -149,8 +151,13 @@ fn s3_round_trip() {
             .any(|k| k.starts_with("nar/") && k.ends_with(".nar.xz")),
         "{keys:?}"
     );
+    // `build-trace-v2/<drv name>/<output>.doi`, as Nix 2.35 keeps it.
     assert!(
-        st.objects.contains_key(&format!("realisations/{id}.doi")),
+        st.objects.contains_key(&format!(
+            "build-trace-v2/{}/{}.doi",
+            id.drv_path.base_name(),
+            id.output
+        )),
         "{keys:?}"
     );
     assert!(

@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{DrvHash, FileIngestion, StoreDir, StorePath, nar};
+use cranix_core::{Derivation, DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::canonicalise;
 pub use missing::Missing;
@@ -79,6 +79,12 @@ pub struct Store {
     /// roots-daemon`, when the `local-overlay-store` feature (the value)
     /// is enabled.
     use_roots_daemon: Option<bool>,
+    /// Derivations by the path of their resolved form, for the keys of
+    /// realisations.
+    pub(crate) resolved: Arc<Mutex<HashMap<StorePath, (Derivation, StorePath)>>>,
+    /// For tests: the collector ignores the temporary roots this process
+    /// registers, which would otherwise keep what a test collects alive.
+    unrestrained_gc: bool,
 }
 
 /// Secret keys, printed by their names only.
@@ -180,6 +186,7 @@ impl Store {
             .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
         let nix = nixdb::NixDb::open(&top.join("var/nix"), &dir)?;
         let nix_gcroots = Some(nix.state().join("gcroots"));
+        let nix = Arc::new(nix);
         let store = Store {
             dir,
             real,
@@ -189,10 +196,82 @@ impl Store {
             drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),
             nix_gcroots,
-            nix: Arc::new(nix),
+            nix: Arc::clone(&nix),
             use_roots_daemon: None,
+            resolved: Default::default(),
+            unrestrained_gc: false,
         };
+        nix.attach(&store);
         Ok(store)
+    }
+
+    /// A handle on the same store: what signing keys, substituters and the
+    /// databases are shared through.
+    pub(crate) fn handle(&self) -> Store {
+        Store {
+            dir: self.dir.clone(),
+            real: self.real.clone(),
+            state: self.state.clone(),
+            lock: Arc::clone(&self.lock),
+            subst: Default::default(),
+            drv_hashes: Arc::clone(&self.drv_hashes),
+            signing_keys: self.signing_keys.clone(),
+            nix_gcroots: self.nix_gcroots.clone(),
+            nix: Arc::clone(&self.nix),
+            use_roots_daemon: self.use_roots_daemon,
+            resolved: Arc::clone(&self.resolved),
+            unrestrained_gc: self.unrestrained_gc,
+        }
+    }
+
+    /// The store whose build trace is the one `store` writes, read without
+    /// Nix's big lock: for a daemon's store, which only root opens. `None`
+    /// unless that store keeps a build trace.
+    pub fn trace_store(store: &Store) -> Result<Option<Store>> {
+        nixdb::NixDb::trace_store(&store.dir)
+    }
+
+    /// A store whose real directory is wherever its store directory is:
+    /// for opening the store a daemon's build trace belongs to.
+    pub fn open_at_dir(dir: &StoreDir) -> Result<Store> {
+        let real = PathBuf::from(dir.as_str());
+        let root = real
+            .parent()
+            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
+        let state = root.join("var/nix");
+        Store::open(dir.clone(), real, state)
+    }
+
+    /// A store whose metadata comes from `db`, in `state`, for reading a
+    /// trace that a store elsewhere keeps.
+    pub(crate) fn with_nix_database(dir: StoreDir, state: PathBuf, db: nixdb::NixDb) -> Store {
+        let db = Arc::new(db);
+        let store = Store {
+            dir,
+            real: std::env::temp_dir(),
+            state,
+            lock: Arc::new(std::fs::File::open("/dev/null").expect("opening /dev/null")),
+            subst: Default::default(),
+            drv_hashes: Default::default(),
+            signing_keys: SigningKeys::default(),
+            nix_gcroots: Some(db.state().join("gcroots")),
+            nix: Arc::clone(&db),
+            use_roots_daemon: None,
+            resolved: Default::default(),
+            unrestrained_gc: false,
+        };
+        db.attach(&store);
+        store
+    }
+
+    /// A handle whose garbage collections ignore this process's temporary
+    /// roots: for tests that collect what they have just registered.
+    #[doc(hidden)]
+    pub fn with_unrestrained_gc(&self) -> Store {
+        Store {
+            unrestrained_gc: true,
+            ..self.handle()
+        }
     }
 
     /// A store where the logical and physical directories coincide; this is
@@ -348,6 +427,7 @@ impl Store {
             return Ok(());
         };
         let host = nixdb::NixDb::open_read_only(&host_state, &self.dir)?;
+        host.attach(self);
         let mut done = BTreeSet::new();
         for root in missing {
             let mut stack = vec![(root, false)];
@@ -380,6 +460,19 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// The output paths of derivation `p`, which Nix lists in
+    /// `DerivationOutputs`.
+    pub(crate) fn output_of_derivation(
+        store: Option<&Store>,
+        p: &StorePath,
+    ) -> Vec<(String, StorePath)> {
+        store
+            .map(|s| s.drv_outputs(p))
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
     }
 
     /// The output paths of `p` when it is a `.drv` file, which Nix lists

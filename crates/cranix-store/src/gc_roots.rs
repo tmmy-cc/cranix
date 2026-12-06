@@ -95,7 +95,11 @@ impl Store {
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
-        let session = Some(self.nix.start_gc()?);
+        let session = if self.unrestrained_gc {
+            None
+        } else {
+            Some(self.nix.start_gc()?)
+        };
         let mut roots = self.roots()?;
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
