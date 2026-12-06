@@ -36,7 +36,7 @@ pub enum StrPart {
 #[derive(Debug)]
 pub enum AttrName {
     Static(Sym),
-    Dynamic(Ast),
+    Dynamic(Box<Ast>),
 }
 
 #[derive(Debug)]

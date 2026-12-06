@@ -870,7 +870,7 @@ impl<'a> Parser<'a> {
                 let parts = self.no_nul(at + 1, parts)?;
                 match static_string(&parts) {
                     Some(s) => Ok(AttrName::Static(Sym::new(&s))),
-                    None => Ok(AttrName::Dynamic(Ast::Str(parts, self.mkpos(at)))),
+                    None => Ok(AttrName::Dynamic(Box::new(Ast::Str(parts, self.mkpos(at))))),
                 }
             }
             Tok::Interp => {
@@ -880,9 +880,9 @@ impl<'a> Parser<'a> {
                 match &e {
                     Ast::Str(parts, _) => match static_string(parts) {
                         Some(s) => Ok(AttrName::Static(Sym::new(&s))),
-                        None => Ok(AttrName::Dynamic(e)),
+                        None => Ok(AttrName::Dynamic(Box::new(e))),
                     },
-                    _ => Ok(AttrName::Dynamic(e)),
+                    _ => Ok(AttrName::Dynamic(Box::new(e))),
                 }
             }
             t => self.err(

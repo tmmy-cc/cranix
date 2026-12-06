@@ -535,7 +535,7 @@ impl Dec<'_> {
         for _ in 0..n {
             v.push(match self.b()? {
                 0 => AttrName::Static(self.sym()?),
-                1 => AttrName::Dynamic(self.ast()?),
+                1 => AttrName::Dynamic(Box::new(self.ast()?)),
                 _ => return None,
             });
         }
