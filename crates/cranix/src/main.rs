@@ -459,6 +459,35 @@ fn default_ssl_cert_file() {
     }
 }
 
+/// The activity a Ctrl-C stops in the `internal-json` format; 0 when no
+/// build is running.
+static WAITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ctrl-C ends the process by the signal, as Nix 2.34: the build children
+/// go with it, and in the `internal-json` format a message and a stop for
+/// the activity it was in precede it, which nix-output-monitor reads.
+pub fn install_interrupt_handler() {
+    extern "C" fn on_interrupt(_sig: libc::c_int) {
+        let waiting = if WAITING.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            WAITING.load(std::sync::atomic::Ordering::Relaxed)
+        } else {
+            cranix_store::activity::current()
+        };
+        progress::interrupt(waiting);
+    }
+    // SAFETY: the handler is a C function that writes a line and raises the
+    // signal again with its default action; no unwinding happens.
+    unsafe {
+        let handler: libc::sighandler_t = on_interrupt as *const () as libc::sighandler_t;
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
+/// Records the activity a Ctrl-C stops.
+pub fn set_waiting_activity(id: u64) {
+    WAITING.store(id, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Raises the soft limit of open files to the hard one, as Nix 2.34 does:
 /// macOS starts a shell with a low limit, which large stores exhaust.
 pub fn raise_open_file_limit() {
@@ -487,6 +516,7 @@ fn main() -> ExitCode {
     }
     default_ssl_cert_file();
     raise_open_file_limit();
+    install_interrupt_handler();
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
     let result = run_with_large_stack();

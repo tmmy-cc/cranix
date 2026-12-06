@@ -59,6 +59,17 @@ pub fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The build activity running here, which a Ctrl-C stops; 0 when none is.
+static CURRENT: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_current(id: u64) {
+    CURRENT.store(id, Ordering::Relaxed);
+}
+
+pub fn current() -> u64 {
+    CURRENT.load(Ordering::Relaxed)
+}
+
 /// A running activity that stops when dropped. Without a logger its text
 /// goes to stderr and results are dropped.
 pub struct Act {
