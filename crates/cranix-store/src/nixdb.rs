@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -182,11 +183,40 @@ fn db_err(ctx: impl std::fmt::Display) -> impl FnOnce(rusqlite::Error) -> String
     move |e| format!("{ctx}: {e}")
 }
 
+/// Nix's `big-lock` of the database below `db_dir`, held shared while the
+/// database is open. A lock file root creates (opening the database to
+/// `store load-db` at boot, say) is given to the owner of the database
+/// directory, the daemon user whose database it is, as Nix gives its lock
+/// file: otherwise the daemon could not write the database or drop the
+/// lock.
+fn big_lock(db_dir: &Path) -> Result<fs::File> {
+    let lock_path = db_dir.join("big-lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .or_else(|_| {
+            if let Ok(top) = fs::symlink_metadata(db_dir)
+                && unsafe { libc::geteuid() } == 0
+                && top.uid() != 0
+            {
+                let _ = std::os::unix::fs::lchown(&lock_path, Some(top.uid()), Some(top.gid()));
+            }
+            fs::File::open(&lock_path)
+        })
+        .map_err(|e| format!("opening '{}': {e}", lock_path.display()))?;
+    flock(&lock, libc::LOCK_SH).map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+    Ok(lock)
+}
+
 impl NixDb {
     /// Points the database at the store it belongs to, once the store
     /// holds it. Every handle on the store shares the database.
     pub(crate) fn attach(&self, store: &Store) {
-        let _ = self.store.set(std::sync::Arc::new(store.handle()));
+        if self.store.get().is_none() {
+            let _ = self.store.set(std::sync::Arc::new(store.handle()));
+        }
     }
 
     /// The store this database belongs to.
@@ -200,10 +230,15 @@ impl NixDb {
     /// Opens Nix's database below the state directory `state`, creating
     /// it as `nix-store --init` does when there is none.
     pub fn open(state: &Path, dir: &StoreDir) -> Result<NixDb> {
-        let db_dir = state.join("db");
+        Self::open_at(&state.join("db"), dir)
+    }
+
+    /// Opens the Nix database in `db_dir`, creating it as
+    /// `nix-store --init` does when there is none.
+    pub fn open_at(db_dir: &Path, dir: &StoreDir) -> Result<NixDb> {
         let db_file = db_dir.join("db.sqlite");
         if !db_dir.join("schema").exists() {
-            init(&db_dir)?;
+            init(db_dir)?;
         }
         let schema = fs::read_to_string(db_dir.join("schema")).unwrap_or_default();
         if schema.trim() != SCHEMA_VERSION {
@@ -213,16 +248,7 @@ impl NixDb {
                 schema.trim()
             ));
         }
-        let lock_path = db_dir.join("big-lock");
-        let big_lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .or_else(|_| fs::File::open(&lock_path))
-            .map_err(|e| format!("opening '{}': {e}", lock_path.display()))?;
-        flock(&big_lock, libc::LOCK_SH)
-            .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+        let big_lock = big_lock(db_dir)?;
         let conn = Connection::open_with_flags(
             &db_file,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -247,7 +273,7 @@ impl NixDb {
         }
         Ok(NixDb {
             store: OnceLock::new(),
-            state: state.to_path_buf(),
+            state: db_dir.parent().unwrap_or(db_dir).to_path_buf(),
             dir: dir.clone(),
             conn: Mutex::new(conn),
             _big_lock: Some(big_lock),
@@ -764,6 +790,26 @@ impl NixDb {
         Ok(out)
     }
 
+    /// The derivation `ValidPaths` records for the path `path`, if any.
+    fn deriver_of(&self, path: &str) -> Result<Option<StorePath>> {
+        let conn = self.conn.lock().unwrap();
+        let deriver: Option<Option<String>> = conn
+            .query_row(
+                "select deriver from ValidPaths where path = ?",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err("querying derivations"))?;
+        drop(conn);
+        Ok(deriver
+            .flatten()
+            .and_then(|d| match self.dir.to_store_path(&d) {
+                Some((p, "")) => Some(p),
+                _ => None,
+            }))
+    }
+
     /// The valid derivations whose hash modulo is `<algo>:<base16>`, and,
     /// for an entry that only has an output path, the derivations the
     /// store has for it.
@@ -772,18 +818,31 @@ impl NixDb {
     /// that is only resolved after deleting a file of one of its inputs:
     /// its inputs change while its hash modulo stays the same. Nix looks
     /// the derivation up by the output it made, which settles it for
-    /// outputs that exist.
+    /// outputs that exist, so that output's deriver is preferred. The hash
+    /// is only computed for the valid `.drv` paths, which is too slow for
+    /// the whole store of a machine.
     fn derivations_of_hash(&self, key: &str, out_path: Option<&str>) -> Result<Vec<StorePath>> {
         let want = match key.split_once(':') {
             Some(_) => key.to_string(),
             None => format!("sha256:{key}"),
         };
         let store = self.store()?;
-        let mut drvs: Vec<StorePath> = store
-            .valid_paths()?
-            .into_iter()
-            .filter(|p| p.is_derivation())
-            .collect();
+        let mut drvs: Vec<StorePath> = match out_path.map(|o| self.deriver_of(o)).transpose()? {
+            Some(Some(d)) => {
+                let looks_like = store
+                    .input_output_hash(&d)
+                    .is_ok_and(|h| format!("{}:{}", h.algo, h.to_base16()) == want);
+                if looks_like {
+                    return Ok(vec![d]);
+                }
+                Vec::new()
+            }
+            _ => store
+                .valid_paths()?
+                .into_iter()
+                .filter(|p| p.is_derivation())
+                .collect(),
+        };
         drvs.retain(|d| {
             store
                 .input_output_hash(d)
@@ -794,18 +853,12 @@ impl NixDb {
             // records that derivation in `ValidPaths` as the output's
             // deriver, and in `DerivationOutputs`.
             let known: Vec<String> = {
-                let conn = self.conn.lock().unwrap();
-                let mut known: Vec<String> = conn
-                    .query_row(
-                        "select deriver from ValidPaths where path = ?",
-                        [out],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(db_err("querying derivations"))?
-                    .flatten()
+                let mut known: Vec<String> = self
+                    .deriver_of(out)?
                     .into_iter()
+                    .map(|d| self.dir.print(&d))
                     .collect();
+                let conn = self.conn.lock().unwrap();
                 let mut stmt = conn
                     .prepare_cached(
                         "select v.path from DerivationOutputs as d \
@@ -1160,7 +1213,8 @@ mod tests {
     /// A store laid out as `nix-store --init` with `local?store=…&state=…`.
     fn nix_store(tag: &str) -> (PathBuf, Store) {
         // A fresh store: a directory an earlier run left behind would hold
-        // another database.
+        // another database. Named by `tag` so that stores of other tests
+        // are never taken for this one's.
         let tmp = std::env::temp_dir().join(format!(
             "cranix-nixdb-{tag}-{}-{:?}",
             std::process::id(),
@@ -1324,6 +1378,112 @@ mod tests {
             .collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX)
             .unwrap();
         assert_eq!(dead.len(), 5);
+        assert_eq!(
+            sql(&tmp, "select count(*) from BuildTraceV3"),
+            vec!["2".to_string()]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn entries_are_read_through_their_derivation() {
+        let (tmp, store) = nix_store("derivation");
+        let none = BTreeSet::new();
+        let drv_a = drv(&store, 31, "echo a > $out");
+        let drv_b = drv(&store, 32, "echo b > $out");
+        let out_a = store.add_text("out", b"a", &none).unwrap();
+        let out_b = store.add_text("out", b"b", &none).unwrap();
+        let hash_a = store.input_output_hash(&drv_a).unwrap();
+        let hash_b = store.input_output_hash(&drv_b).unwrap();
+        // The store records the derivation that made an output in
+        // `ValidPaths`, as its deriver.
+        for (drv, out) in [(&drv_a, &out_a), (&drv_b, &out_b)] {
+            let mut info = store.query_info(out).unwrap().unwrap();
+            info.deriver = Some(drv.clone());
+            store.register(&info).unwrap();
+        }
+        {
+            let c = Connection::open(tmp.join("var/nix/db/db.sqlite")).unwrap();
+            c.execute_batch(
+                "create table Realisations (id integer primary key autoincrement not null, \
+                 drvPath text not null, outputName text not null, outputPath integer not null, \
+                 signatures text);",
+            )
+            .unwrap();
+            for (hash, out) in [(&hash_a, &out_a), (&hash_b, &out_b)] {
+                c.execute(
+                    "insert into Realisations (drvPath, outputName, outputPath, signatures) values (?, 'out', ?, ?)",
+                    params![
+                        format!("{}:{}", hash.algo, hash.to_base16()),
+                        c.query_row(
+                            "select id from ValidPaths where path = ?",
+                            [store.dir.print(out)],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .unwrap(),
+                        store.dir.print(out),
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        // A hash names the output's derivation, which settles the one meant
+        // when the store has several with that hash: the resolved form of
+        // every derivation it builds is registered too.
+        let resolved = store
+            .add_text(
+                "resolved.drv",
+                store
+                    .read_derivation(&drv_a)
+                    .unwrap()
+                    .to_aterm(&store.dir)
+                    .as_bytes(),
+                &none,
+            )
+            .unwrap();
+        assert_ne!(resolved, drv_a);
+        assert_eq!(store.input_output_hash(&resolved).unwrap(), hash_a);
+        // Of the two, the store names the one whose path sorts first when
+        // it looks a derivation up by hash alone.
+        let (first, first_out) = if drv_a < drv_b {
+            (&drv_a, &out_a)
+        } else {
+            (&drv_b, &out_b)
+        };
+        let first_is_resolved = resolved < *first;
+        assert!(resolved < *first || *first < resolved);
+        // Which output wins tells the test apart from a lookup that takes
+        // the first derivation with the hash.
+        let want = if first_is_resolved {
+            out_b.clone()
+        } else {
+            first_out.clone()
+        };
+        // Nix 2.4x wrote the entries before 2.35's table existed.
+        store
+            .register_realisation(&Realisation::new(
+                DrvOutput::new(resolved.clone(), "out"),
+                out_b.clone(),
+            ))
+            .unwrap();
+        assert_eq!(
+            store
+                .query_realisation(&DrvOutput::new(drv_b.clone(), "out"))
+                .unwrap()
+                .map(|r| r.out_path),
+            Some(want)
+        );
+        // The entries of Nix 2.4x are read as they are written.
+        store
+            .register_realisation(&Realisation::new(
+                DrvOutput::new(drv_b.clone(), "out"),
+                out_b.clone(),
+            ))
+            .unwrap();
+        assert_eq!(
+            sql(&tmp, "select count(*) from Realisations"),
+            vec!["2".to_string()]
+        );
         assert_eq!(
             sql(&tmp, "select count(*) from BuildTraceV3"),
             vec!["2".to_string()]
