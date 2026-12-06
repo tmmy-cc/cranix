@@ -547,7 +547,8 @@ fn serve(cli: &Cli, args: &[String]) -> Result<(), String> {
 struct Target {
     file: Option<String>,
     expr: Option<String>,
-    attr: Option<String>,
+    /// The `-A` attributes, in the order they were given.
+    attrs: Vec<String>,
     flags: BTreeSet<String>,
     opts: Vec<(String, String)>,
 }
@@ -556,7 +557,7 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
     let mut t = Target {
         file: None,
         expr: None,
-        attr: None,
+        attrs: Vec::new(),
         flags: BTreeSet::new(),
         opts: Vec::new(),
     };
@@ -566,7 +567,9 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
             "--expr" | "-E" => {
                 t.expr = Some(it.next().ok_or("--expr requires an argument")?.clone())
             }
-            "-A" | "--attr" => t.attr = Some(it.next().ok_or("-A requires an argument")?.clone()),
+            "-A" | "--attr" => t
+                .attrs
+                .push(it.next().ok_or("-A requires an argument")?.clone()),
             f if value_flags.contains(&f) => t.opts.push((
                 f.to_string(),
                 it.next()
@@ -731,31 +734,63 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
         (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
     };
     v = auto_call(ev, cli, v)?;
-    if let Some(path) = &t.attr {
-        for k in path.split('.').filter(|k| !k.is_empty()) {
-            // Numeric components index into lists, as in nix-instantiate.
-            v = match (ev.force(&v)?, k.parse::<usize>()) {
-                (Value::List(l), Ok(i)) => match l.get(i) {
-                    Some(x) => ev.force(x)?,
-                    None => {
-                        return cranix_eval::eval::err(format!(
-                            "list index {i} in selection path '{path}' is out of bounds"
-                        ));
-                    }
-                },
-                (v, _) => match ev.force_attrs(&v)?.get(&Sym::new(k)) {
-                    Some(x) => ev.force(&x)?,
-                    None => {
-                        return cranix_eval::eval::err(format!(
-                            "attribute '{k}' in selection path '{path}' not found"
-                        ));
-                    }
-                },
-            };
-            v = auto_call(ev, cli, v)?;
-        }
+    let Some(path) = t.attrs.first() else {
+        return Ok(v);
+    };
+    select_attr(ev, cli, v, path)
+}
+
+/// The attribute `path` of `v`, with numeric components indexing into
+/// lists, as in `nix-instantiate`; each step is auto-called.
+fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R<Value> {
+    for k in path.split('.').filter(|k| !k.is_empty()) {
+        v = match (ev.force(&v)?, k.parse::<usize>()) {
+            (Value::List(l), Ok(i)) => match l.get(i) {
+                Some(x) => ev.force(x)?,
+                None => {
+                    return cranix_eval::eval::err(format!(
+                        "list index {i} in selection path '{path}' is out of bounds"
+                    ));
+                }
+            },
+            (v, _) => match ev.force_attrs(&v)?.get(&Sym::new(k)) {
+                Some(x) => ev.force(&x)?,
+                None => {
+                    return cranix_eval::eval::err(format!(
+                        "attribute '{k}' in selection path '{path}' not found"
+                    ));
+                }
+            },
+        };
+        v = auto_call(ev, cli, v)?;
     }
     Ok(v)
+}
+
+/// The values of several `-A` attributes of the target, in order.
+fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> {
+    let mut v = match (&t.expr, &t.file) {
+        (Some(e), _) => ev.eval_string(e, &cwd())?,
+        (None, Some(f)) => {
+            let p = if f.starts_with('/') {
+                f.clone()
+            } else {
+                format!("{}/{f}", cwd())
+            };
+            ev.import(&p)?
+        }
+        (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
+    };
+    v = auto_call(ev, cli, v)?;
+    // Without `-A`, the target itself is what is built.
+    if t.attrs.is_empty() {
+        return Ok(vec![v]);
+    }
+    let mut out = Vec::new();
+    for path in &t.attrs {
+        out.push(select_attr(ev, cli, v.clone(), path)?);
+    }
+    Ok(out)
 }
 
 fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
@@ -970,14 +1005,14 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if !build && t.flags.contains("--parse") {
         return cmd_parse(cli, &t);
     }
-    let derived = match (&t.file, t.expr.is_none() && t.attr.is_none()) {
+    let derived = match (&t.file, t.expr.is_none() && t.attrs.is_empty()) {
         (Some(f), true) => derived_path(f),
         _ => None,
     };
     if build
         && derived.is_none()
         && t.expr.is_none()
-        && t.attr.is_none()
+        && t.attrs.is_empty()
         && let Some(f) = &t.file
         && build_store_path(cli, &t, f)?
     {
@@ -1008,7 +1043,12 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     } else {
         let r = match &installable {
             Some(spec) => cached_installable_drvs(&ev, cli, &flags, spec, &mut drvs),
-            None => eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, &v, &mut drvs)),
+            None => eval_targets(&ev, cli, &t).and_then(|vs| {
+                for v in vs {
+                    collect_drvs(&ev, &v, &mut drvs)?;
+                }
+                Ok(())
+            }),
         };
         r.map_err(|e| render_error(&ev, cli, &e))?;
     }
@@ -1056,6 +1096,24 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         check_reproducible(&ev.store, &paths, &opts)?;
     }
     progress::close();
+    // Nix's build registers the resolved form of each derivation it builds
+    // along with its realisations; this is what `nix store build-trace`
+    // reads, so keep those of the derivations the build used.
+    let mut used = BTreeSet::new();
+    for d in &paths {
+        let mut todo = vec![d.clone()];
+        while let Some(d) = todo.pop() {
+            if !used.insert(d.clone()) {
+                continue;
+            }
+            if let Ok(drv) = ev.store.read_derivation(&d) {
+                todo.extend(drv.input_drvs.keys().cloned());
+            }
+        }
+    }
+    for d in &used {
+        let _ = ev.store.register_resolved(d);
+    }
     let link_base = t
         .opts
         .iter()
@@ -1271,12 +1329,64 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
         let r = eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, &v, &mut wanted));
         r.map_err(|e| e.to_string())?;
     }
-    let paths: Vec<StorePath> = wanted.iter().map(|(d, _)| d.clone()).collect();
-    let built = ev.store.realise(&paths, &build_options(cli))?;
     let ca = cli
         .settings
         .experimental_features
         .contains("ca-derivations");
+    // The outputs a build of the derivations produces, on a store that
+    // builds; a store only reading the build trace works them out below.
+    let mut trace = BuildTrace::default();
+    let built = if !ca || ev.store.can_build() || cli.remote.is_some() {
+        let paths: Vec<StorePath> = wanted.iter().map(|(d, _)| d.clone()).collect();
+        match &cli.remote {
+            Some(u) => {
+                let mut s = remote::Session::open(u)?;
+                let r = s.realise(&ev.store, &paths, &build_options(cli))?;
+                // A daemon keeps the build trace in the store it serves,
+                // which evaluation here does not hold.
+                trace.trace = Store::trace_store(&Store::open_at_dir(&s.store_dir()?)?)?;
+                r
+            }
+            None => ev.store.realise(&paths, &build_options(cli))?,
+        }
+    } else {
+        BTreeMap::new()
+    };
+    // What the store holds of the build: its trace, or what it built.
+    let built_paths = (!built.is_empty()).then_some(&built);
+    let mut opaque = BTreeSet::new();
+    if ca {
+        for (d, o) in &wanted {
+            let path = match built.get(d).and_then(|m| m.get(o)) {
+                Some(p) => p.clone(),
+                None => {
+                    let drv = ev.store.read_derivation(d)?;
+                    // Asking the derivation for the output resolves it, and
+                    // the realisations it has are the entry.
+                    let p = trace.query(&ev.store, d, o)?;
+                    ev.store.output_path(d, &drv, o)?.or(p).ok_or_else(|| {
+                        format!(
+                            "cannot operate on output '{o}' of the unbuilt derivation '{}'",
+                            ev.store.dir.print(d)
+                        )
+                    })?
+                }
+            };
+            if trace.entries.is_empty()
+                && built_paths.is_none()
+                && trace
+                    .trace_store(&ev.store)
+                    .query_output_realisation(d, o)?
+                    .is_none()
+            {
+                return Err(format!(
+                    "cannot operate on output '{o}' of the unbuilt derivation '{}'",
+                    ev.store.dir.print(d)
+                ));
+            }
+            opaque.insert(path);
+        }
+    }
     let mut out = std::io::stdout().lock();
     let json_out = t.flags.contains("--json");
     if !ca {
@@ -1295,18 +1405,6 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     // As Nix 2.35: the build trace entries that resolving each output
     // takes, keyed by resolved derivation path, then the output paths.
-    let mut trace = BuildTrace::default();
-    let mut opaque = BTreeSet::new();
-    for (d, o) in &wanted {
-        let path = output_of(&ev.store, &built, d, o)?;
-        trace.query(&ev.store, d, o)?.ok_or_else(|| {
-            format!(
-                "cannot operate on output '{o}' of the unbuilt derivation '{}'",
-                ev.store.dir.print(d)
-            )
-        })?;
-        opaque.insert(path.clone());
-    }
     if json_out {
         let mut json: Vec<serde_json::Value> = trace
             .entries
@@ -1364,16 +1462,29 @@ fn signature_json(s: &str) -> serde_json::Value {
 }
 
 /// The build trace entries of Nix 2.35 that a query of derivation outputs
-/// visits: each floating output under the path of its derivation after
-/// resolving (`deepQueryPartialDerivationOutput`).
+/// visits: cells of the build trace, keyed by the derivation path after
+/// resolving and the output name.
 #[derive(Default)]
 struct BuildTrace {
     entries: BTreeMap<(StorePath, String), cranix_store::realisation::Realisation>,
-    resolved: BTreeMap<StorePath, StorePath>,
+    /// Output paths of derivations, by derivation and output, with the
+    /// cells on the way; `None` for an output that is not realised.
+    resolved: BTreeMap<(StorePath, String), Option<StorePath>>,
+    resolved_paths: BTreeMap<StorePath, StorePath>,
+    /// The build trace when the store being queried is a remote one that
+    /// keeps it locally.
+    trace: Option<Store>,
 }
 
 impl BuildTrace {
-    /// The path of output `o` of `d`, recording the entries on the way.
+    /// `store`'s build trace, or the one where the remote store keeps it.
+    fn trace_store<'a>(&'a self, store: &'a Store) -> &'a Store {
+        self.trace.as_ref().unwrap_or(store)
+    }
+
+    /// The path of output `o` of `d`, recording the cells on the way. As in
+    /// Nix, the entry is looked up for the path the build trace names,
+    /// which resolving `d` on the way records.
     fn query(
         &mut self,
         store: &Store,
@@ -1390,13 +1501,19 @@ impl BuildTrace {
         if let Some(p) = &out.path {
             return Ok(Some(p.clone()));
         }
-        let key = self.resolved_path(store, d, &drv)?;
-        let Some(r) = store.query_output_realisation(&drv, o)? else {
-            return Ok(None);
-        };
-        let p = r.out_path.clone();
-        self.entries.insert((key, o.to_string()), r);
-        Ok(Some(p))
+        let resolved = self.resolved_path(store, d, &drv)?;
+        if let Some(p) = self.resolved.get(&(resolved.clone(), o.to_string())) {
+            return Ok(p.clone());
+        }
+        let direct = self
+            .trace_store(store)
+            .query_output_realisation(&resolved, o)?;
+        let p = direct.as_ref().map(|r| r.out_path.clone());
+        if let Some(r) = direct {
+            self.entries.insert((resolved.clone(), o.to_string()), r);
+        }
+        self.resolved.insert((resolved, o.to_string()), p.clone());
+        Ok(p)
     }
 
     /// The store path of `drv` resolved, which keys its build trace.
@@ -1406,7 +1523,7 @@ impl BuildTrace {
         d: &StorePath,
         drv: &cranix_core::Derivation,
     ) -> Result<StorePath, String> {
-        if let Some(p) = self.resolved.get(d) {
+        if let Some(p) = self.resolved_paths.get(d) {
             return Ok(p.clone());
         }
         let p = if drv.input_drvs.is_empty() {
@@ -1415,13 +1532,18 @@ impl BuildTrace {
             let mut inputs = BTreeMap::new();
             for (i, outs) in &drv.input_drvs {
                 for o in outs {
-                    let p = self.query(store, i, o)?.ok_or_else(|| {
-                        format!("output '{o}' of '{}' is not realised", store.dir.print(i))
-                    })?;
-                    inputs.insert((i.clone(), o.clone()), p);
+                    // A derivation resolves to what its inputs realise; an
+                    // input that is not built yet leaves it unresolved.
+                    let p = self.query(store, i, o)?;
+                    if let Some(p) = p {
+                        inputs.insert((i.clone(), o.clone()), p);
+                    }
                 }
             }
-            let r = drv.resolve(&store.dir, &inputs)?;
+            let r = match drv.resolve(&store.dir, &inputs) {
+                Ok(r) => r,
+                Err(_) => return Ok(d.clone()),
+            };
             let text = r.to_aterm(&store.dir);
             store.dir.make_text_path(
                 &format!("{}.drv", r.name),
@@ -1429,7 +1551,7 @@ impl BuildTrace {
                 &r.references(),
             )?
         };
-        self.resolved.insert(d.clone(), p.clone());
+        self.resolved_paths.insert(d.clone(), p.clone());
         Ok(p)
     }
 }

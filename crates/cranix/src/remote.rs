@@ -91,9 +91,10 @@ impl Session {
         let m = c.query_missing(&targets)?;
         let order = eval.build_order(&m.build);
         crate::print_missing(c.store_dir(), &m, &order);
+        let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
-        for (t, res) in c.build_paths(&targets)? {
+        for (t, res) in results {
             let DerivedPath::Built { drv, .. } = t else {
                 continue;
             };
@@ -106,15 +107,13 @@ impl Session {
                 .into_iter()
                 .map(|(n, r)| (n, r.out_path))
                 .collect();
-            // The serve protocol reports no outputs; they follow from the
-            // derivation.
+            // The serve protocol reports no outputs; the realisations the
+            // build registered name them.
             if outs.is_empty() {
-                let d = eval.read_derivation(&drv)?;
-                outs = d
-                    .outputs
-                    .into_iter()
-                    .filter_map(|(n, o)| Some((n, o.path?)))
-                    .collect();
+                let names: Vec<String> = eval.read_derivation(&drv)?.outputs.into_keys().collect();
+                for (n, r) in self.conn.query_realisations(&drv, &names)? {
+                    outs.insert(n, r.out_path);
+                }
             }
             out.insert(drv, outs);
         }
@@ -122,6 +121,11 @@ impl Session {
             return Err(errors.join("\n"));
         }
         Ok(out)
+    }
+
+    /// The store directory the daemon serves.
+    pub fn store_dir(&mut self) -> Result<StoreDir, String> {
+        self.conn.remote_store_dir()
     }
 
     /// Copies the closures of `paths` from `eval` to the daemon, as far
