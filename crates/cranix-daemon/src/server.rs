@@ -724,7 +724,11 @@ impl Conn<'_> {
                 };
                 self.hold_outputs(&targets);
                 self.check_mode(mode)
-                    .and_then(|()| self.build_targets(&targets))
+                    .and_then(|()| {
+                        let r = self.build_targets(&targets);
+                        self.add_build_results(&targets, &r);
+                        r
+                    })
                     .and_then(|_| reply_u64(1))
             }
             Op::BuildPathsWithResults => {
@@ -1534,6 +1538,33 @@ impl Conn<'_> {
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let drvs = self.drvs_of(targets)?;
         self.realise(&drvs)
+    }
+
+    /// Holds the outputs of `targets` with the connection (`BuildPaths`
+    /// has no build result to carry them), so a collector keeps them until
+    /// the client that asked for them is gone, as Nix's own hold does, even
+    /// when the client took no result link of its own.
+    fn add_build_results(
+        &self,
+        targets: &[DerivedPath],
+        res: &Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>>,
+    ) {
+        let Ok(built) = res else {
+            return;
+        };
+        for t in targets {
+            let DerivedPath::Built { drv, outputs } = t else {
+                continue;
+            };
+            let Some(outs) = built.get(drv) else {
+                continue;
+            };
+            for (name, p) in outs {
+                if outputs.as_ref().is_none_or(|o| o.contains(name)) {
+                    let _ = self.d.store.add_temp_root(p);
+                }
+            }
+        }
     }
 
     /// The outputs of the derivation at `drv_path` that are valid, by name.
