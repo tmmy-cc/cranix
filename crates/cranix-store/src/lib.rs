@@ -165,6 +165,34 @@ impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
+        // Nix keeps its state in `var/nix` beside the store directory:
+        // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
+        // chroot store.
+        let top = real
+            .parent()
+            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?
+            .to_path_buf();
+        Store::open_with_nix_state(dir, real, state, &top.join("var/nix"))
+    }
+
+    /// [`Self::open`], with Nix's state (its database, the collector's
+    /// roots and its temporary roots) in `nix_state`.
+    fn open_with_nix_state(
+        dir: StoreDir,
+        real: PathBuf,
+        state: PathBuf,
+        nix_state: &Path,
+    ) -> Result<Store> {
+        let nix = nixdb::NixDb::open(nix_state, &dir)?;
+        Store::open_with_database(dir, real, state, nix)
+    }
+
+    fn open_with_database(
+        dir: StoreDir,
+        real: PathBuf,
+        state: PathBuf,
+        nix: nixdb::NixDb,
+    ) -> Result<Store> {
         #[cfg(target_os = "linux")]
         make_store_writable(&real)?;
         for d in [&real, &state.join("gcroots"), &state.join("log")] {
@@ -178,13 +206,6 @@ impl Store {
             .open(&lock_path)
             .map_err(io_err(format!("opening '{}'", lock_path.display())))?;
         flock(&lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
-        // Nix keeps its state in `var/nix` beside the store directory:
-        // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
-        // chroot store.
-        let top = real
-            .parent()
-            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
-        let nix = nixdb::NixDb::open(&top.join("var/nix"), &dir)?;
         let nix_gcroots = Some(nix.state().join("gcroots"));
         let nix = Arc::new(nix);
         let store = Store {
@@ -398,7 +419,8 @@ impl Store {
     pub fn register(&self, info: &PathInfo) -> Result<()> {
         self.nix.add_temp_root(&info.path)?;
         self.import_host_references(info)?;
-        self.nix.register(info, &self.drv_outputs(&info.path))
+        self.nix
+            .register(info, &self.drv_outputs(&info.path, info.deriver.as_ref()))
     }
 
     /// A chroot store reads the objects it lacks from the host's store at
@@ -426,7 +448,7 @@ impl Store {
         let Some(host_state) = host_state.filter(|s| s.join("db/schema").exists()) else {
             return Ok(());
         };
-        let host = nixdb::NixDb::open_read_only(&host_state, &self.dir)?;
+        let host = nixdb::NixDb::open_read_only(&host_state.join("db"), &self.dir)?;
         host.attach(self);
         let mut done = BTreeSet::new();
         for root in missing {
@@ -469,28 +491,39 @@ impl Store {
         p: &StorePath,
     ) -> Vec<(String, StorePath)> {
         store
-            .map(|s| s.drv_outputs(p))
+            .map(|s| s.drv_outputs(p, None))
             .unwrap_or_default()
             .into_iter()
             .collect()
     }
 
-    /// The output paths of `p` when it is a `.drv` file, which Nix lists
-    /// in `DerivationOutputs`.
-    fn drv_outputs(&self, p: &StorePath) -> std::collections::BTreeMap<String, StorePath> {
-        let Some(name) = p.name().strip_suffix(".drv") else {
-            return Default::default();
+    /// The output paths of `p` when it is a `.drv` file, and of its
+    /// deriver, which Nix lists in `DerivationOutputs`.
+    fn drv_outputs(
+        &self,
+        p: &StorePath,
+        deriver: Option<&StorePath>,
+    ) -> std::collections::BTreeMap<String, StorePath> {
+        let of = |d: &StorePath| {
+            let Some(name) = d.name().strip_suffix(".drv") else {
+                return Default::default();
+            };
+            let Ok(text) = fs::read_to_string(self.real_path(d)) else {
+                return Default::default();
+            };
+            let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else {
+                return Default::default();
+            };
+            drv.outputs
+                .into_iter()
+                .filter_map(|(n, o)| Some((n, o.path?)))
+                .collect()
         };
-        let Ok(text) = fs::read_to_string(self.real_path(p)) else {
-            return Default::default();
-        };
-        let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else {
-            return Default::default();
-        };
-        drv.outputs
-            .into_iter()
-            .filter_map(|(n, o)| Some((n, o.path?)))
-            .collect()
+        let mut outputs: std::collections::BTreeMap<String, StorePath> = of(p);
+        if let Some(d) = deriver {
+            outputs.extend(of(d));
+        }
+        outputs
     }
 
     /// Forgets that `p` is valid.
