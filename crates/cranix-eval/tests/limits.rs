@@ -132,11 +132,11 @@ fn distinct_names_do_not_stay_in_the_interner() {
         );
 
         // Interning many LIVE names must stay near-linear: pruning on every
-        // insert above a fixed size made it quadratic (18.8 us/name at 40k,
-        // roughly 4x the time for 2x the names). Compare two sizes rather
-        // than assert an absolute rate, which varies with the machine and
-        // how busy it is. The symbols are dropped at the end of each call so
-        // the interner is empty again before the assertion below.
+        // insert above a fixed size made it quadratic, about 16x the time for
+        // 4x the names. Compare two sizes and take the best of three runs, so
+        // a scheduled-out window on a shared runner does not inflate it. A
+        // wall-clock rate would vary with the machine and its load; a ratio
+        // does not.
         let intern = |n: u32| {
             let t = std::time::Instant::now();
             let live: Vec<_> = (0..n)
@@ -146,16 +146,18 @@ fn distinct_names_do_not_stay_in_the_interner() {
             std::hint::black_box(&live);
             elapsed
         };
+        let best = |n: u32| (0..3).map(|_| intern(n)).fold(f64::INFINITY, f64::min);
         // Warm the allocator and the interner first.
         intern(10_000);
-        let small = intern(20_000).max(1e-9);
-        let large = intern(80_000);
-        // 4x the names at linear cost is ~4x the time; quadratic cost would
-        // be ~16x. Allow 8x, well clear of both.
+        let small = best(20_000);
+        let large = best(80_000);
+        // Linear cost is about 4x for 4x the names; the quadratic pruning this
+        // guards against took about 16x. 12 is clear of both and of the worst
+        // ratio seen under heavy CPU load (about 9x).
+        let ratio = large / small.max(1e-9);
         assert!(
-            large / small < 8.0,
-            "interning 4x the names took {:.1}x the time ({small:.3}s -> {large:.3}s)",
-            large / small
+            ratio < 12.0,
+            "interning 4x the names took {ratio:.1}x the time ({small:.3}s -> {large:.3}s)"
         );
     })
     .join()
