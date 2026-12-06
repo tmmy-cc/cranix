@@ -275,27 +275,50 @@ error: attribute 'a.b.c' already defined at «string»:1:3
 }
 
 #[test]
-fn short_trace_keeps_both_ends() {
+fn short_trace_shows_the_outermost_frames_then_truncates() {
+    // Nix shows two frames of this chain and then the truncation line just
+    // before the error; it never shows the innermost frames.
     let src =
         "let s = { a = s.b; b = s.c; c = s.d; d = s.e; e = s.f; f = throw \"deep\"; }; in s.a";
     let short = render(src, false);
     assert!(
-        short.contains("(3 frames omitted; use '--show-trace' to show the full, detailed trace)"),
+        short.contains(
+            "(stack trace truncated; use '--show-trace' to show the full, detailed trace)"
+        ),
         "{short}"
     );
-    assert!(
-        short.contains("attribute 'a'") && short.contains("attribute 'f'"),
-        "{short}"
-    );
-    assert!(!short.contains("attribute 'c'"), "{short}");
+    let frames: Vec<&str> = short
+        .lines()
+        .filter(|l| l.contains("attribute '"))
+        .collect();
+    assert_eq!(frames.len(), 2, "{short}");
+    assert!(frames[0].contains("attribute 'a'"), "{short}");
+    assert!(frames[1].contains("attribute 'b'"), "{short}");
+    // The truncation line comes after the frames and before the error.
+    let truncated = short.find("stack trace truncated").unwrap();
+    assert!(truncated > short.find("attribute 'b'").unwrap(), "{short}");
+    assert!(truncated < short.rfind("error: deep").unwrap(), "{short}");
+}
+
+#[test]
+fn short_trace_matches_nix_on_a_chain_longer_than_the_trace_buffer() {
+    // A recursion deeper than the 256 frames the trace keeps, with a frame
+    // at each step: Nix shows the two outermost frames and then the
+    // truncation line just before the error, without a count of the frames
+    // left out.
+    let src = "let f = n: if n == 0 then throw \"deep\" else builtins.deepSeq (f (n - 1)) n; in builtins.seq (f 300) 1";
+    let short = render(src, false);
+    let frames: Vec<&str> = short.lines().filter(|l| l.contains("… while")).collect();
+    assert_eq!(frames.len(), 2, "{short}");
+    assert!(frames[0].contains("'seq' builtin"), "{short}");
+    assert!(frames[1].contains("'deepSeq' builtin"), "{short}");
+    let truncated = short.find("stack trace truncated").unwrap();
+    assert!(truncated > short.find("'deepSeq'").unwrap(), "{short}");
+    assert!(truncated < short.rfind("error: deep").unwrap(), "{short}");
+    // The innermost frames, past the buffer's start, show with the whole
+    // trace.
     let full = render(src, true);
-    assert!(!full.contains("omitted"), "{full}");
-    for k in ["a", "b", "c", "d", "e", "f"] {
-        assert!(
-            full.contains(&format!("while evaluating the attribute '{k}'")),
-            "{full}"
-        );
-    }
+    assert!(full.contains("'throw' builtin"), "{full}");
 }
 
 #[test]
@@ -344,6 +367,7 @@ fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
             resolve_search: None,
             deprecations: [(d, Lint::Error)].into(),
             literal_lints: Default::default(),
+            max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
         };
         let ev = Eval::new(Store::open_at(&root).unwrap(), opts);
         let e = ev.eval_string(src, "/").err().expect("should be rejected");
@@ -367,6 +391,7 @@ fn literal_lints_of_nix_2_35() {
             resolve_search: None,
             deprecations: Default::default(),
             literal_lints: [(l, Lint::Error)].into(),
+            max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
         };
         Eval::new(Store::open_at(&root).unwrap(), opts)
     };
@@ -458,6 +483,7 @@ fn rec_shadowing(lint: cranix_eval::eval::Lint) -> Rc<Eval> {
         resolve_search: None,
         deprecations: [(Deprecation::RecShadowing, lint)].into(),
         literal_lints: Default::default(),
+        max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
     };
     Eval::new(Store::open_at(&root).unwrap(), opts)
 }
