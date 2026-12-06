@@ -382,65 +382,106 @@ impl BuildStatus {
     }
 }
 
-/// A built output: its realisation id is `<drv hash modulo>!<output>`.
-/// Travels as the JSON of Nix's `Realisation`.
+/// A built output: the derivation and output it realises, the path that
+/// realises it and the signatures of the record. Travels as the JSON of
+/// Nix's `Realisation`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Realisation {
+    pub drv_path: Option<StorePath>,
+    /// The output name; with `drv_path`, Nix 2.35's `DrvOutput`.
     pub id: String,
     pub out_path: StorePath,
     pub signatures: BTreeSet<String>,
-    pub dependent_realisations: BTreeMap<String, StorePath>,
 }
 
 impl Realisation {
+    /// The realisation of `id`, a `DrvOutput` or the hash modulo form of
+    /// the protocol before it.
     pub fn new(id: String, out_path: StorePath) -> Realisation {
         Realisation {
+            drv_path: None,
             id,
             out_path,
             signatures: BTreeSet::new(),
-            dependent_realisations: BTreeMap::new(),
         }
     }
 
+    /// The realisation of `drv_path^output`.
+    pub fn for_output(drv_path: StorePath, output: &str, out_path: StorePath) -> Realisation {
+        Realisation {
+            drv_path: Some(drv_path),
+            id: output.to_string(),
+            out_path,
+            signatures: BTreeSet::new(),
+        }
+    }
+
+    /// The output name.
+    pub fn output(&self) -> &str {
+        self.id
+            .rsplit_once('!')
+            .map_or(self.id.as_str(), |(_, o)| o)
+    }
+
+    /// The key of this realisation: Nix 2.35's `{"drvPath", "outputName"}`
+    /// for a derivation output, and the hash modulo form before it.
     pub fn to_json(&self) -> String {
-        let deps: serde_json::Map<String, serde_json::Value> = self
-            .dependent_realisations
-            .iter()
-            .map(|(k, v)| (k.clone(), v.base_name().into()))
-            .collect();
-        serde_json::json!({
-            "dependentRealisations": deps,
-            "id": self.id,
-            "outPath": self.out_path.base_name(),
-            "signatures": self.signatures.iter().collect::<Vec<_>>(),
-        })
+        let key = match &self.drv_path {
+            Some(d) => serde_json::json!({ "drvPath": d.base_name(), "outputName": self.id }),
+            None => serde_json::json!({ "id": self.id }),
+        };
+        let mut signature_objects = Vec::new();
+        for s in &self.signatures {
+            signature_objects.push(match s.split_once(':') {
+                Some((k, sig)) => serde_json::json!({ "keyName": k, "sig": sig }),
+                None => serde_json::Value::String(s.clone()),
+            });
+        }
+        match &self.drv_path {
+            Some(_) => serde_json::json!({
+                "key": key,
+                "value": { "outPath": self.out_path.base_name(), "signatures": signature_objects },
+            }),
+            None => serde_json::json!({
+                "dependentRealisations": serde_json::Map::new(),
+                "id": self.id,
+                "outPath": self.out_path.base_name(),
+                "signatures": self.signatures.iter().collect::<Vec<_>>(),
+            }),
+        }
         .to_string()
     }
 
     pub fn from_json(s: &str) -> io::Result<Realisation> {
         let v: serde_json::Value =
             serde_json::from_str(s).map_err(|e| bad(format!("invalid realisation: {e}")))?;
-        let id = v["id"]
-            .as_str()
-            .ok_or_else(|| bad("realisation without id"))?
-            .to_string();
         let path =
             |s: &str| StorePath::from_base_name(s.rsplit('/').next().unwrap_or(s)).map_err(bad);
-        let out = v["outPath"]
+        let (key, value) = match (v.get("key"), v.get("value")) {
+            (Some(key), Some(value)) => (key.clone(), value.clone()),
+            _ => (v.clone(), v.clone()),
+        };
+        let out = value["outPath"]
             .as_str()
             .ok_or_else(|| bad("realisation without outPath"))?;
-        let mut r = Realisation::new(id, path(out)?);
-        for s in v["signatures"].as_array().into_iter().flatten() {
-            r.signatures.extend(s.as_str().map(String::from));
-        }
-        for (k, p) in v["dependentRealisations"].as_object().into_iter().flatten() {
-            r.dependent_realisations.insert(
-                k.clone(),
-                path(
-                    p.as_str()
-                        .ok_or_else(|| bad("invalid dependent realisation"))?,
-                )?,
-            );
+        let mut r = match (key["drvPath"].as_str(), key["outputName"].as_str()) {
+            (Some(d), Some(o)) => Realisation::for_output(path(d)?, o, path(out)?),
+            _ => Realisation::new(
+                key["id"]
+                    .as_str()
+                    .ok_or_else(|| bad("realisation without id"))?
+                    .to_string(),
+                path(out)?,
+            ),
+        };
+        for s in value["signatures"].as_array().into_iter().flatten() {
+            match s {
+                serde_json::Value::String(x) => r.signatures.insert(x.clone()),
+                s => match (s["keyName"].as_str(), s["sig"].as_str()) {
+                    (Some(k), Some(sig)) => r.signatures.insert(format!("{k}:{sig}")),
+                    _ => false,
+                },
+            };
         }
         Ok(r)
     }
@@ -455,22 +496,26 @@ impl Realisation {
     pub fn read_unkeyed(
         r: &mut (impl Read + ?Sized),
         sd: &StoreDir,
-        id: String,
+        output: &str,
     ) -> io::Result<Realisation> {
-        let mut real = Realisation::new(id, read_path(r, sd)?);
+        let mut real = Realisation::new(output.to_string(), read_path(r, sd)?);
         real.signatures = r.read_strings()?.into_iter().collect();
         Ok(real)
     }
 
-    /// The store's form of this realisation; fails for ids without a hash.
+    /// The store's form of this realisation; fails for ids without a
+    /// derivation path.
     pub fn to_store(&self) -> std::result::Result<cranix_store::realisation::Realisation, String> {
         use cranix_store::realisation::{DrvOutput, Realisation as R};
-        let mut r = R::new(DrvOutput::parse(&self.id)?, self.out_path.clone());
+        let drv_path = self
+            .drv_path
+            .clone()
+            .ok_or_else(|| format!("realisation '{}' has no derivation path", self.id))?;
+        let mut r = R::new(
+            DrvOutput::new(drv_path, self.id.clone()),
+            self.out_path.clone(),
+        );
         r.signatures = self.signatures.clone();
-        for (k, p) in &self.dependent_realisations {
-            r.dependent_realisations
-                .insert(DrvOutput::parse(k)?, p.clone());
-        }
         Ok(r)
     }
 }
@@ -478,14 +523,10 @@ impl Realisation {
 impl From<&cranix_store::realisation::Realisation> for Realisation {
     fn from(r: &cranix_store::realisation::Realisation) -> Realisation {
         Realisation {
-            id: r.id.to_string(),
+            drv_path: Some(r.id.drv_path.clone()),
+            id: r.id.output.clone(),
             out_path: r.out_path.clone(),
             signatures: r.signatures.clone(),
-            dependent_realisations: r
-                .dependent_realisations
-                .iter()
-                .map(|(k, p)| (k.to_string(), p.clone()))
-                .collect(),
         }
     }
 }
@@ -606,7 +647,7 @@ impl BuildResult {
             let n = r.read_u64()?;
             for _ in 0..n {
                 let name = r.read_string()?;
-                let real = Realisation::read_unkeyed(r, sd, format!("!{name}"))?;
+                let real = Realisation::read_unkeyed(r, sd, &name)?;
                 res.built_outputs.insert(name, real);
             }
         } else if minor(version) >= 28 {
@@ -854,7 +895,7 @@ mod tests {
                     got.built_outputs["out"].out_path,
                     res.built_outputs["out"].out_path
                 );
-                assert_eq!(got.built_outputs["out"].id, "!out");
+                assert_eq!(got.built_outputs["out"].id, "out");
             } else if minor(v) >= 37 {
                 assert_eq!(got, res);
             } else if minor(v) >= 29 {
