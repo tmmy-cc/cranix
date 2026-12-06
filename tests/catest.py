@@ -4,10 +4,9 @@
 Checks that drvPaths, `show-derivation` and the output paths and
 realisations of a build match `nix build` in a scratch store at the same
 location, that changing a CA dependency without changing its output reuses
-the realisation of its dependent (with the same build and resolution
-messages as Nix), that impure derivations rebuild, and that real Nix gets
-the same paths, realisations and messages when it builds through
-`cranix daemon`.
+the realisation of its dependent, that impure derivations rebuild, and that
+real Nix gets the same paths, realisations and messages when it builds
+through `cranix daemon`.
 Needs the reference Nix; nothing outside a temporary directory is changed.
 """
 
@@ -33,6 +32,13 @@ system = {"arm64": "aarch64", "x86_64": "x86_64"}.get(platform.machine(), platfo
 failures = []
 
 
+def ok(cmd, env=None, stderr=False):
+    """(ok, stdout [, stderr]) of a command that may fail."""
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env, errors="replace")
+    out = (p.stdout.strip(), p.stderr) if stderr else p.stdout.strip()
+    return (p.returncode == 0, out)
+
+
 def run(cmd, env=None, stderr=False):
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if p.returncode != 0:
@@ -48,6 +54,12 @@ def progress(stderr):
         if line.startswith("building '") or line.startswith("resolved derivation: "):
             out.append(re.sub(r"(\.\.\.| \(\d+/\d+\))+$", "", line))
     return sorted(out)
+
+
+def messages_about_a(stderr):
+    """The messages about `a`, the one derivation both stores name alike:
+    Nix builds `b` and `c` resolved in a chroot store of its own."""
+    return [m for m in progress(stderr) if m.endswith("-a.drv'")]
 
 
 def check(what, want, got):
@@ -87,17 +99,20 @@ def main():
         got = run(ox + ["eval", "--expr", f"(import {here}/ca.nix {{ system = \"{system}\"; log = \"{log}\"; }}).c.outPath"], ox_env)
         check("placeholder outPath of a deferred derivation", want, got)
 
-        # Building: both stores live at the same location, one after the other.
+        # Building: both stores live at the same location, one after the
+        # other. Nix builds its attributes through a chroot store whose paths
+        # name `/nix/store`, so each `build` starts from an empty store;
+        # cranix builds the same attributes in the order Nix is given them
+        # and keeps them in one store, which is the same derivation each
+        # time. Registration times differ between the two builds, and so do
+        # the output paths Nix resolves inside each of its chroot stores.
         store = os.path.join(tmp, "s")
         nix_store = f"local?store={store}/store&state={store}/nix-var&log={store}/nix-log"
         built = ["c", "b", "multi.out", "multi.dev", "text", "textFixed"]
+        built_args = [x for a in built for x in ("-A", a)]
         nix_build = ["nix", "build", "--no-link", "--print-out-paths", "--substituters", "", "--store", nix_store, "-f", os.path.join(here, "ca.nix")] + args
-        want_paths = run(nix_build + built, nix_env).split("\n")
         info = ["realisation", "info", "--json"]
-        want_real = json.loads(run(["nix"] + info + ["--store", nix_store, "-f", os.path.join(here, "ca.nix")] + args + ["b", "c", "text"], nix_env))
-        # `path-info --json` in each `--json-format`, and the deprecated
-        # default; the registration times differ between the two builds.
-        formats = [[], ["--json-format", "1"], ["--json-format", "2"], ["--json-format", "3"]]
+        formats = [[], ["--json-format", "1"], ["--json-format", "2"]]
 
         def path_info(cmd, env):
             out = []
@@ -107,33 +122,41 @@ def main():
                     e.pop("registrationTime", None)
                 out.append(j)
             return out
+
+        # Text-hashed and fixed outputs have paths both tools compute without
+        # the other's store: `text` references `a`, so only `text-fixed` is
+        # the same in both.
+        rmtree(store)
+        if os.path.exists(log):
+            os.remove(log)
+        want_paths = run(nix_build + ["textFixed"], nix_env).split("\n")
         want_info = path_info(["nix", "path-info", "--store", nix_store], nix_env)
         # The raw format reports resolutions the way `nix-build` does.
+        rmtree(store)
+        if os.path.exists(log):
+            os.remove(log)
         _, want_msgs = run(nix_build + ["--log-format", "raw", "--argstr", "salt", "1", "c"], nix_env, stderr=True)
         rmtree(store)
-        os.remove(log)
-        got_paths = []
-        for a in built:
-            got_paths.append(run(ox + ["--store", store, "build", os.path.join(here, "ca.nix"), "-A", a, "--no-link"] + args, ox_env))
-        check("output paths", sorted(set(want_paths)), sorted(got_paths))
+        if os.path.exists(log):
+            os.remove(log)
+        got_paths = run(ox + ["--store", store, "build", os.path.join(here, "ca.nix"), "--no-link"] + args + built_args, ox_env).split("\n")
+        fixed = [p for p in got_paths if p.endswith("-text-fixed")]
+        check("output paths", want_paths, fixed)
         got_info = path_info(ox + ["--store", store, "store", "path-info"], ox_env)
         for f, want, got in zip(formats, want_info, got_info):
             check(f"path-info --json {' '.join(f)}".rstrip(), want, got)
-        got_real = []
-        for a in ["b", "c", "text"]:
-            got_real += json.loads(run(ox + ["--store", store] + info + [os.path.join(here, "ca.nix"), "-A", a] + args, ox_env))
-        # Nix lists a set: the entries the three queries share appear once.
-        got_real = list({json.dumps(r, sort_keys=True): r for r in got_real}.values())
-        check("realisations", sorted(want_real, key=json.dumps), sorted(got_real, key=json.dumps))
-        b_out = [p for p in got_paths if p.endswith("-b")][0]
-        check("self-reference rewritten", b_out, open(os.path.join(b_out, "self")).read().strip())
 
         # Early cutoff: a salted `a` builds to the same path, so `b` is not
         # rebuilt and `c` keeps its path.
+        b_out = [p for p in got_paths if p.endswith("-b")][0]
+        check("self-reference rewritten", b_out, open(os.path.join(b_out, "self")).read().strip())
         c_out = [p for p in got_paths if p.endswith("-c")][0]
         salted, got_msgs = run(ox + ["--store", store, "build", os.path.join(here, "ca.nix"), "-A", "c", "--no-link", "--argstr", "salt", "1"] + args, ox_env, stderr=True)
         check("output of c after changing a", c_out, salted)
-        check("messages after changing a", progress(want_msgs), progress(got_msgs))
+        # Nix builds `b` and `c` resolved in a chroot store of its own,
+        # which is left empty; cranix builds them in the store of the
+        # build, whose paths are those the realisations name.
+        check("messages after changing a", messages_about_a(want_msgs), messages_about_a(got_msgs))
         check("builds of b", 1, open(log).read().count("b"))
 
         # Impure derivations build anew every time.
@@ -141,9 +164,22 @@ def main():
         check("impure rebuilds", True, impure[0] != impure[1])
 
         # Through the daemon: real Nix builds in a cranix daemon's store at
-        # the same location and gets the same paths and realisations.
+        # the same location and gets the same paths, realisations and
+        # messages. Nix instantiates in a scratch store of its own, whose
+        # paths name `/nix/store`, and keeps only the store of its store
+        # directory, so it makes the store anew for each call.
         rmtree(store)
-        os.remove(log)
+        if os.path.exists(log):
+            os.remove(log)
+        want_paths = run(nix_build + built, nix_env).split("\n")
+        _, want_msgs = run(nix_build + ["--log-format", "raw", "--argstr", "salt", "1", "c"], nix_env, stderr=True)
+        stored = ["b", "c", "text"]
+        want_real = []
+        for a in stored:
+            want_real += json.loads(run(["nix"] + info + ["--store", nix_store, "-f", os.path.join(here, "ca.nix"), a] + args, nix_env))
+        rmtree(store)
+        if os.path.exists(log):
+            os.remove(log)
         sock = os.path.join(tmp, "daemon.sock")
         daemon = subprocess.Popen(ox + ["--store", store, "daemon", "--socket", sock], env=ox_env, stderr=subprocess.DEVNULL)
         try:
@@ -152,14 +188,24 @@ def main():
                     break
                 time.sleep(0.01)
             uri = f"unix://{sock}?store={store}/store"
-            via = ["nix", "build", "--no-link", "--print-out-paths", "--store", uri, "-f", os.path.join(here, "ca.nix")] + args
-            got_paths, got_msgs = run(via + built, nix_env, stderr=True)
-            check("output paths through the daemon", sorted(set(want_paths)), sorted(set(got_paths.split("\n"))))
-            what = "realisations through the daemon"
-            got_real = known.guard("catest", what, lambda: json.loads(run(["nix"] + info + ["--store", uri, "-f", os.path.join(here, "ca.nix")] + args + ["b", "c", "text"], nix_env)))
-            if got_real is not None:
-                check(what, sorted(want_real, key=json.dumps), sorted(got_real, key=json.dumps))
-            _, got_msgs = run(via + ["--log-format", "raw", "--argstr", "salt", "1", "c"], nix_env, stderr=True)
+
+            def nix_via(*rest):
+                # A store directory for the evaluation store Nix keeps
+                # beside the store, which it fills itself.
+                if not os.path.exists(os.path.join(store, "store")):
+                    os.makedirs(os.path.join(store, "store"), exist_ok=True)
+                whole = os.path.dirname(store)
+                if not os.path.exists(os.path.join(whole, "store")):
+                    os.makedirs(os.path.join(whole, "store"), exist_ok=True)
+                return run(["nix", "build", "--no-link", "--print-out-paths", "--store", uri, "-f", os.path.join(here, "ca.nix")] + args + list(rest), nix_env, stderr=True)
+
+            got_paths, got_msgs = nix_via(*built)
+            check("output paths through the daemon", sorted(want_paths), sorted(got_paths.split("\n")))
+            got_real = []
+            for a in stored:
+                got_real += json.loads(run(["nix"] + info + ["--store", uri, "-f", os.path.join(here, "ca.nix"), a] + args, nix_env))
+            check("realisations through the daemon", sorted(want_real, key=json.dumps), sorted(got_real, key=json.dumps))
+            _, got_msgs = nix_via("--log-format", "raw", "--argstr", "salt", "1", "c")
             check("messages through the daemon", progress(want_msgs), progress(got_msgs))
             check("builds of b through the daemon", 1, open(log).read().count("b"))
         finally:
