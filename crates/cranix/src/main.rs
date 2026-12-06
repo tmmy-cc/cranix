@@ -565,8 +565,17 @@ fn run() -> Result<(), String> {
         "eval" => cmd_eval(&cli, &args, json),
         "instantiate" => cmd_instantiate(&cli, &args, false),
         "build" => cmd_instantiate(&cli, &args, true),
+<<<<<<< HEAD
         "show-derivation" => cmd_show_derivation(&cli, &args, json),
         "realisation" => cmd_realisation(&cli, &args, json),
+=======
+        "show-derivation" => cmd_show_derivation(&cli, &args),
+        "realisation" => {
+            // As Nix 2.35, whose alias the command is.
+            eprintln!("warning: 'realisation' is a deprecated alias for 'store build-trace'");
+            cmd_realisation(&cli, &args)
+        }
+>>>>>>> 8c44221 (feat(cli): warn that realisation is a deprecated alias of store build-trace)
         "hash" => cmd_hash(&cli, &args),
         "nar" => cmd_nar(&args),
         "store" if args.first().map(String::as_str) == Some("serve") => serve(&cli, &args[1..]),
