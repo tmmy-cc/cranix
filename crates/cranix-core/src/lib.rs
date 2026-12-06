@@ -8,6 +8,7 @@ pub mod nar;
 pub mod narinfo;
 pub mod signing;
 pub mod store_path;
+pub mod units;
 pub mod wire;
 
 pub use derivation::{CaMethod, Derivation, DrvHash, Output, OutputKind};

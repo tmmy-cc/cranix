@@ -21,6 +21,7 @@ mod completion;
 mod copy_cmd;
 mod eval_cache;
 mod flake_cmd;
+mod formatter_cmd;
 mod lineedit;
 mod man;
 mod multicall;
@@ -30,6 +31,7 @@ mod profile_cmd;
 mod profiles;
 mod progress;
 mod provenance_cmd;
+mod registry_cmd;
 mod remote;
 mod repl;
 mod sbom_cmd;
@@ -58,8 +60,11 @@ commands:
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
   develop [INSTALLABLE] [-c CMD ARGS]            shell with a derivation's build environment
   print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
+  fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
+  formatter build|run [ARGS...]                  build the flake's formatter, or run it
   repl [FILE | FLAKE]                            read expressions and print their values
   flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
+  registry list|add|remove|resolve [ARGS...]     manage the flake registry
   show-derivation DRV                            print a derivation as JSON
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
@@ -68,13 +73,15 @@ commands:
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | verify | gc [--dry-run] | ls
+  store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
   store path-info [--json [--json-format N]] [-r] [-S | --closure-size] PATH...
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
         [--to-nars DIR] [--dry-run] [--type TYPES] [--exclude-host GLOB] [--exclude-name GLOB]
         [--exclude-class system|test] [--exclude-local]   choose what is copied
-        [--include-outputs]                        also the outputs of the derivations
+        [--include-outputs] [--profile PATH | --out-link LINK]   also the outputs of
+                                                 the derivations, and root the first path
   cache serve [--listen ADDR:PORT] [--sign] URL  serve a binary cache (e.g. s3://, gitlab://) over HTTP
   signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
   sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
@@ -118,6 +125,7 @@ global options:
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
   --show-trace      show the full trace of evaluation errors
+  --pretty, --no-pretty   print JSON indented on a terminal (the default there), or on one line
   --log-format raw|tree|internal-json
                     build output: plain lines (default), a live progress tree
                     (falls back to raw off a terminal or with NO_COLOR), or
@@ -323,6 +331,17 @@ fn store_url(cli: &Cli) -> Option<String> {
     s.contains("://").then_some(s)
 }
 
+/// `local?root=DIR` (or `local`) as a store directory, without
+/// substituters.
+pub fn open_local_store_of(root: &str, uri: &str) -> Result<Store, String> {
+    let store = match root {
+        "" => Store::open_at(Path::new("/nix"))?,
+        dir => Store::open_chroot(Path::new(dir))?,
+    };
+    let _ = uri;
+    Ok(store)
+}
+
 /// Opens the local store without substituters.
 fn open_local_store(cli: &Cli) -> Result<Store, String> {
     if let Some(u) = &cli.remote {
@@ -440,6 +459,51 @@ fn default_ssl_cert_file() {
     }
 }
 
+/// The activity a Ctrl-C stops in the `internal-json` format; 0 when no
+/// build is running.
+static WAITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ctrl-C ends the process by the signal, as Nix 2.34: the build children
+/// go with it, and in the `internal-json` format a message and a stop for
+/// the activity it was in precede it, which nix-output-monitor reads.
+pub fn install_interrupt_handler() {
+    extern "C" fn on_interrupt(_sig: libc::c_int) {
+        let waiting = if WAITING.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            WAITING.load(std::sync::atomic::Ordering::Relaxed)
+        } else {
+            cranix_store::activity::current()
+        };
+        progress::interrupt(waiting);
+    }
+    // SAFETY: the handler is a C function that writes a line and raises the
+    // signal again with its default action; no unwinding happens.
+    unsafe {
+        let handler: libc::sighandler_t = on_interrupt as *const () as libc::sighandler_t;
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
+/// Records the activity a Ctrl-C stops.
+pub fn set_waiting_activity(id: u64) {
+    WAITING.store(id, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Raises the soft limit of open files to the hard one, as Nix 2.34 does:
+/// macOS starts a shell with a low limit, which large stores exhaust.
+pub fn raise_open_file_limit() {
+    // SAFETY: getrlimit and setrlimit only read and write the given struct.
+    unsafe {
+        let mut l: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) != 0 {
+            return;
+        }
+        if l.rlim_cur < l.rlim_max {
+            l.rlim_cur = l.rlim_max;
+            let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // Before any thread starts, which would keep it from entering a user
     // namespace.
@@ -451,6 +515,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     default_ssl_cert_file();
+    raise_open_file_limit();
+    install_interrupt_handler();
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
     let result = run_with_large_stack();
@@ -492,18 +558,20 @@ fn run() -> Result<(), String> {
     let Some(cmd) = cli.rest.first().cloned() else {
         return Err(USAGE.to_string());
     };
-    let args: Vec<String> = cli.rest[1..].to_vec();
+    let mut args: Vec<String> = cli.rest[1..].to_vec();
+    let json = JsonPretty(take_json_pretty(&mut args, cmd.as_str()));
+    let json = &json;
     match cmd.as_str() {
-        "eval" => cmd_eval(&cli, &args),
+        "eval" => cmd_eval(&cli, &args, json),
         "instantiate" => cmd_instantiate(&cli, &args, false),
         "build" => cmd_instantiate(&cli, &args, true),
-        "show-derivation" => cmd_show_derivation(&cli, &args),
-        "realisation" => cmd_realisation(&cli, &args),
+        "show-derivation" => cmd_show_derivation(&cli, &args, json),
+        "realisation" => cmd_realisation(&cli, &args, json),
         "hash" => cmd_hash(&cli, &args),
         "nar" => cmd_nar(&args),
         "store" if args.first().map(String::as_str) == Some("serve") => serve(&cli, &args[1..]),
         "--serve" => serve(&cli, &args),
-        "store" => cmd_store(&cli, &args),
+        "store" => cmd_store(&cli, &args, json),
         "copy" => copy_cmd::cmd_copy(&cli, &args),
         "sbom" => sbom_cmd::cmd_sbom(&cli, &args),
         "provenance" => provenance_cmd::cmd_provenance(&cli, &args),
@@ -528,13 +596,68 @@ fn run() -> Result<(), String> {
             }
             remote::cmd_daemon(open_store(&cli)?, &args, &cli.settings)
         }
-        "flake" => flake_cmd::cmd_flake(&cli, &args),
-        "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
-        "profile" => profile_cmd::cmd_profile(&cli, &args),
+        "flake" => flake_cmd::cmd_flake(&cli, &args, json),
+        "registry" => registry_cmd::cmd_registry(&cli, &args),
+        "fmt" | "formatter" => formatter_cmd::cmd_formatter(&cli, &args, cmd.as_str() == "fmt"),
+        "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args, json),
+        "profile" => profile_cmd::cmd_profile(&cli, &args, json),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         "repl" => repl::cmd_repl(&cli, &args),
         c => Err(format!("unknown command '{c}'\n{USAGE}")),
     }
+}
+
+/// JSON on a terminal, unless `--pretty` or `--no-pretty` says otherwise
+/// (Nix 2.29 and later).
+pub struct JsonPretty(pub bool);
+
+impl JsonPretty {
+    /// `value` as the command prints it: multi-line when JSON goes to a
+    /// terminal (or `--pretty` was given), on one line otherwise.
+    pub fn render(&self, value: &serde_json::Value) -> String {
+        if self.0 {
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        } else {
+            value.to_string()
+        }
+    }
+}
+
+/// Prints `value` on standard output, with a newline.
+pub fn print_json(pretty: &JsonPretty, value: &serde_json::Value) {
+    println!("{}", pretty.render(value));
+}
+
+/// Takes `--pretty` and `--no-pretty`, which Nix accepts for every
+/// command that prints JSON, off `args`.
+fn take_json_pretty(args: &mut Vec<String>, cmd: &str) -> bool {
+    use std::io::IsTerminal;
+
+    let prints_json = matches!(
+        cmd,
+        "eval"
+            | "flake"
+            | "build"
+            | "realisation"
+            | "store"
+            | "profile"
+            | "nix-env"
+            | "config"
+            | "show-config"
+            | "man"
+            | "copy"
+    );
+    let mut pretty = std::io::stdout().is_terminal();
+    let mut keep = Vec::new();
+    for a in std::mem::take(args) {
+        match a.as_str() {
+            "--pretty" if prints_json => pretty = true,
+            "--no-pretty" if prints_json => pretty = false,
+            _ => keep.push(a),
+        }
+    }
+    *args = keep;
+    pretty
 }
 
 fn serve(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -716,6 +839,19 @@ fn cwd() -> String {
         .unwrap_or_else(|_| "/".into())
 }
 
+/// The nearest directory at or above the current one with a `flake.nix`.
+pub fn find_flake_root() -> Option<String> {
+    let mut p = std::env::current_dir().ok()?;
+    loop {
+        if p.join("flake.nix").exists() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+        if !p.pop() {
+            return None;
+        }
+    }
+}
+
 /// Evaluates the target, auto-calls functions and selects `-A`.
 fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     let mut v = match (&t.expr, &t.file) {
@@ -779,8 +915,53 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     ev.force(&r)
 }
 
-fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
+/// The files a command line names, leaving out the values of options.
+fn target_files(args: &[String], with_value: &[&str]) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if with_value.contains(&a.as_str()) {
+            it.next();
+        } else if !a.starts_with('-') {
+            files.push(a.clone());
+        }
+    }
+    files
+}
+
+fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
+    let mut out = String::new();
+    cmd_eval_to(cli, args, json, &mut out)?;
+    print!("{out}");
+    Ok(())
+}
+
+/// `cmd_eval`, with the value it prints added to `out`.
+fn cmd_eval_to(
+    cli: &Cli,
+    args: &[String],
+    json: &JsonPretty,
+    out: &mut String,
+) -> Result<(), String> {
     let mut args = args.to_vec();
+    // nix-instantiate --eval --raw prints the value of every file it is
+    // given, one after another; for the other modes the first file is the
+    // one that counts.
+    let files = target_files(&args, &["-A", "--attr", "-E", "--expr"]);
+    let raw = args.iter().any(|a| a == "--raw");
+    if files.len() > 1 && raw {
+        let common: Vec<String> = args
+            .iter()
+            .filter(|a| !files.contains(a))
+            .cloned()
+            .collect();
+        for f in files {
+            let mut one = common.clone();
+            one.push(f);
+            cmd_eval_to(cli, &one, json, out)?;
+        }
+        return Ok(());
+    }
     let flags = flake_cmd::take_flake_flags(&mut args)?;
     let t = parse_target(&args, &[])?;
     if let Some(spec) = t
@@ -788,13 +969,21 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
         .as_deref()
         .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f))
     {
-        return flake_cmd::cmd_eval(
+        let s = flake_cmd::eval_installable_text(
             cli,
             spec,
             &flags,
             t.flags.contains("--json"),
             t.flags.contains("--raw"),
-        );
+            json.0,
+        )?;
+        if t.flags.contains("--raw") || t.flags.contains("--no-trailing-newline") {
+            out.push_str(&s);
+        } else {
+            out.push_str(&s);
+            out.push('\n');
+        }
+        return Ok(());
     }
     let ev = new_eval(cli)?;
     let r = (|| {
@@ -802,9 +991,18 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
         if t.flags.contains("--json") {
             let mut s = String::new();
             print::to_json(&ev, &v, &mut s, &mut Default::default())?;
+            // JSON on a terminal is pretty printed (Nix 2.29).
+            if json.0
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&s)
+            {
+                s = json.render(&value);
+            }
             Ok(s)
         } else if t.flags.contains("--raw") {
-            Ok(ev.force_str(&v)?.s.clone())
+            // `--no-trailing-newline` is nix-instantiate --eval --raw,
+            // whose message says what it was doing.
+            let report = t.flags.contains("--no-trailing-newline");
+            raw_string(&ev, &v, report)
         } else {
             let strict = !t.flags.contains("--lazy");
             if strict {
@@ -815,11 +1013,56 @@ fn cmd_eval(cli: &Cli, args: &[String]) -> Result<(), String> {
     })();
     match r {
         Ok(s) => {
-            println!("{s}");
+            // `--no-trailing-newline` and `--join`: nix-instantiate
+            // --eval --raw prints the string as it is.
+            if t.flags.contains("--no-trailing-newline") {
+                out.push_str(&s);
+            } else {
+                out.push_str(&s);
+                out.push('\n');
+            }
             Ok(())
         }
         Err(e) => Err(render_error(&ev, cli, &e)),
     }
+}
+
+/// The string `v` is, as `--raw` prints it; Nix says
+/// "cannot coerce" for a value that is not a string.
+pub(crate) fn raw_string(ev: &Eval, v: &Value, coerce_message: bool) -> cranix_eval::R<String> {
+    if coerce_message {
+        let mut ctx = Default::default();
+        return ev
+            .coerce_to_string(
+                v,
+                &cranix_eval::eval::CoerceOpts {
+                    more: false,
+                    copy: false,
+                },
+                &mut ctx,
+            )
+            .map_err(|mut e| {
+                // Nix adds this frame before any of the evaluation's, so
+                // it is the outermost one; its list is innermost first.
+                // One empty frame follows it in Nix's output.
+                let before = std::mem::take(&mut e.trace);
+                let frames: Vec<cranix_eval::error::Frame> = before
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(cranix_eval::error::Frame::new("", None)))
+                    .chain(std::iter::once(cranix_eval::error::Frame::new(
+                        "while generating the nix-instantiate output",
+                        None,
+                    )))
+                    .collect();
+                // `Trace` keeps the innermost frames it is given first.
+                for f in frames.into_iter().rev() {
+                    e.trace.push(f);
+                }
+                e
+            });
+    }
+    Ok(ev.force_str(v)?.s.clone())
 }
 
 /// Derivations named by a value: one derivation, a list of them, or the
@@ -1154,7 +1397,7 @@ fn check_reproducible(
     }
 }
 
-fn cmd_show_derivation(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
     let store = open_store(cli)?;
     let mut drvs = serde_json::Map::new();
     for a in args {
@@ -1163,7 +1406,7 @@ fn cmd_show_derivation(cli: &Cli, args: &[String]) -> Result<(), String> {
         drvs.insert(p.base_name().into(), derivation_json(&d));
     }
     let out = serde_json::json!({ "derivations": drvs, "version": 4 });
-    println!("{out}");
+    print_json(json, &out);
     Ok(())
 }
 
@@ -1236,7 +1479,7 @@ fn derivation_json(d: &cranix_core::Derivation) -> serde_json::Value {
 
 /// `realisation info`: builds the given derivation outputs if needed and
 /// prints their realisations (or, without `ca-derivations`, their paths).
-fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
     let usage = "usage: cranix realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]";
     let Some((sub, rest)) = args.split_first() else {
         return Err(usage.into());
@@ -1289,7 +1532,12 @@ fn cmd_realisation(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
         }
         if json_out {
-            writeln!(out, "{}", serde_json::Value::Array(json)).ok();
+            writeln!(
+                out,
+                "{}",
+                json_pretty.render(&serde_json::Value::Array(json))
+            )
+            .ok();
         }
         return Ok(());
     }
@@ -1544,11 +1792,11 @@ fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri
     Some(uri)
 }
 
-fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
+fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("path-info")
         && let Some(u) = store_url(cli)
     {
-        return cmd_cache_path_info(cli, &u, &args[1..]);
+        return cmd_cache_path_info(cli, &u, &args[1..], json_pretty);
     }
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
         return cmd_store_info(cli);
@@ -1558,7 +1806,7 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     // Nix 2.35's name for `nix realisation`.
     if args.first().map(String::as_str) == Some("build-trace") {
-        return cmd_realisation(cli, &args[1..]);
+        return cmd_realisation(cli, &args[1..], json_pretty);
     }
     if args.first().map(String::as_str) == Some("add-root") {
         // Registers existing links as GC roots of the store, as Nix's
@@ -1589,6 +1837,11 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
             sess.ensure(&parse_store_path(&u.store_dir(), a)?)?;
         }
         return Ok(());
+    }
+    // The deletion takes the store's lock, which a store opened here would
+    // hold: it works with the store's own path names only.
+    if args.first().map(String::as_str) == Some("delete") {
+        return cmd_store_delete(cli, &args[1..]);
     }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
@@ -1668,7 +1921,7 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
             }
         }
-        Some("path-info") => return cmd_path_info(cli, &store, &args[1..]),
+        Some("path-info") => return cmd_path_info(cli, &store, &args[1..], json_pretty),
         Some("load-db") => return cmd_load_db(&store),
         Some("dump-db") => {
             return cmd_dump_db(
@@ -1737,45 +1990,310 @@ fn cmd_store(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         Some("gc") => {
             let dry = args.iter().any(|a| a == "--dry-run");
-            // With a daemon's `--store`, `store` is only the local
-            // evaluation store; the daemon's store is the one to collect.
-            let local = match &cli.remote {
-                Some(uri) => Err(uri.clone()),
-                None => Ok(store.collect_garbage(dry)),
-            };
-            let (dead, freed) = match local {
-                Err(uri) => {
-                    drop(store);
-                    let mut c = cranix_daemon::client::Connection::open(&uri)?;
-                    c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
-                }
-                Ok(r) => match r {
-                    Ok((dead, freed)) => (dead.iter().map(|p| store.dir.print(p)).collect(), freed),
-                    // A daemon serving this store keeps it open: it collects
-                    // instead, counting its clients' temporary roots as live.
-                    Err(e) => match daemon_of(cli, &store) {
-                        Some(uri) => {
-                            drop(store);
-                            let mut c = cranix_daemon::client::Connection::open(&uri)?;
-                            c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)?
-                        }
-                        None => return Err(e),
-                    },
-                },
-            };
-            for p in &dead {
-                writeln!(out, "{p}").ok();
+            let (dead, freed) = collect_garbage(cli, &store, dry)?;
+            if !dry {
+                // After the paths, as Nix prints it.
+                eprintln!("note: hard linking is currently saving 0.0 KiB");
             }
-            eprintln!(
-                "{} {} store paths, {:.2} MiB",
-                if dry { "would delete" } else { "deleted" },
-                dead.len(),
-                freed as f64 / (1024.0 * 1024.0)
-            );
+            if dry {
+                println!("{} store paths would be deleted", dead.len());
+            } else {
+                println!(
+                    "{} store paths deleted, {} freed",
+                    dead.len(),
+                    human_size(freed)
+                );
+            }
         }
         _ => return Err("usage: cranix store add|path-info|sign|closure|ls|verify|gc".into()),
     }
     Ok(())
+}
+
+/// Runs the collector of the store, through its daemon when `--store`
+/// names one, with the progress Nix prints: what it determines, what it
+/// deletes, and how many paths that is.
+fn collect_garbage(cli: &Cli, store: &Store, dry: bool) -> Result<(Vec<String>, u64), String> {
+    eprintln!("finding garbage collector roots...");
+    if dry {
+        eprintln!("determining live/dead paths...");
+    }
+    // With a daemon's `--store`, `store` is only the local evaluation
+    // store; the daemon's store is the one to collect.
+    let collect = |uri: Option<&cranix_daemon::client::StoreUri>| match uri {
+        Some(uri) => collect_through_daemon(uri, dry),
+        None => store.collect_garbage(dry).map(|(dead, freed)| {
+            (
+                dead.iter().map(|p| store.dir.print(p)).collect::<Vec<_>>(),
+                freed,
+            )
+        }),
+    };
+    let r = match &cli.remote {
+        Some(uri) => collect(Some(uri)),
+        // A daemon serving this store keeps it open: it collects instead,
+        // counting its clients' temporary roots as live.
+        None => collect(None).or_else(|e| match daemon_of(cli, store) {
+            Some(uri) => collect(Some(&uri)),
+            None => Err(e),
+        }),
+    };
+    let (dead, freed) = r?;
+    progress_deleted(&dead, dry);
+    Ok((dead, freed))
+}
+
+/// The collector of the daemon at `uri`, with its progress.
+fn collect_through_daemon(
+    uri: &cranix_daemon::client::StoreUri,
+    dry: bool,
+) -> Result<(Vec<String>, u64), String> {
+    let mut c = cranix_daemon::client::Connection::open(uri)?;
+    c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)
+}
+
+/// The paths a collection deleted (or would delete), as Nix prints them.
+fn progress_deleted<P: std::fmt::Display>(dead: &[P], dry: bool) {
+    if dry {
+        return;
+    }
+    eprintln!("deleting garbage...");
+    for p in dead {
+        eprintln!("deleting '{p}'");
+    }
+    eprintln!("deleting unused links...");
+}
+
+/// `nix store delete`: the paths given, or the dead ones among their
+/// closures with `--recursive --skip-alive`, as Nix 2.35.
+fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let mut recursive = false;
+    let mut skip_alive = false;
+    let mut also_referrers = false;
+    let mut ignore_liveness = false;
+    let mut stdin = false;
+    let mut names: Vec<String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--recursive" | "-r" => recursive = true,
+            "--skip-alive" | "--skip-live" => skip_alive = true,
+            "--also-referrers" => also_referrers = true,
+            "--ignore-liveness" => ignore_liveness = true,
+            "--stdin" => stdin = true,
+            f if f.starts_with('-') => {
+                return Err(format!(
+                    "unrecognised flag '{f}'\nTry 'cranix --help' for more information."
+                ));
+            }
+            p => names.push(p.to_string()),
+        }
+    }
+    if stdin {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .map_err(|e| format!("reading the standard input: {e}"))?;
+        names.extend(text.split_whitespace().map(String::from));
+    }
+    if also_referrers && !skip_alive {
+        return Err("'--also-referrers' requires '--skip-alive'".into());
+    }
+    if ignore_liveness {
+        return Err(
+            "you are not allowed to ignore liveness: specify '--skip-alive' instead".into(),
+        );
+    }
+    // The deletion takes the store's lock, which a store opened here would
+    // hold: a daemon of the store does it, in a process of this program.
+    let to_delete = if cli.remote.is_none() {
+        match &cli.store {
+            Some(d) => {
+                let d = d.to_string_lossy();
+                match d.strip_prefix("local?root=") {
+                    Some(root) => Some(PathBuf::from(root)),
+                    None if d == "local" => Some(PathBuf::from("/")),
+                    None => None,
+                }
+            }
+            None => Some(default_root()),
+        }
+    } else {
+        None
+    };
+    if let Some(root) = &to_delete {
+        // The paths are the daemon's, by the store directory below the root.
+        let store_dir = cranix_core::StoreDir::default();
+        let paths: Vec<String> = names
+            .iter()
+            .map(|p| parse_store_path(&store_dir, p).map(|p| store_dir.print(&p)))
+            .collect::<Result<_, _>>()?;
+        return delete_through_daemon(&paths, root, recursive, skip_alive, also_referrers);
+    }
+    // Another store is the daemon's: a daemon of it collects as well, with
+    // the paths it named.
+    let uri = cli.remote.clone();
+    let store_dir = match (&cli.remote, &cli.store) {
+        (Some(u), _) => u.store_dir(),
+        (None, Some(d)) => cranix_core::StoreDir::new(d.to_string_lossy().into_owned()),
+        (None, None) => cranix_core::StoreDir::default(),
+    };
+    let roots: Vec<StorePath> = names
+        .iter()
+        .map(|p| parse_store_path(&store_dir, p))
+        .collect::<Result<_, _>>()?;
+    let uri = uri.ok_or("nix store delete needs a store of its own")?;
+    let mut c = cranix_daemon::client::Connection::open(&uri)?;
+    let paths: BTreeSet<StorePath> = roots.into_iter().collect();
+    delete_with(&mut c, &paths, recursive, skip_alive, also_referrers)
+}
+
+/// `nix store delete` of the store at `root`, through a daemon of it that
+/// a process of this program runs.
+fn delete_through_daemon(
+    paths: &[String],
+    root: &Path,
+    recursive: bool,
+    skip_alive: bool,
+    also_referrers: bool,
+) -> Result<(), String> {
+    cranix_store::Store::prepare_chroot(root)?;
+    // Unix sockets need short paths: the daemon is given a name below
+    // `$TMPDIR`.
+    let tag = cranix_core::hash::Hash::sha256(root.as_os_str().as_encoded_bytes()).to_nix32();
+    let sock_dir = std::env::temp_dir().join(format!("cx-{tag}"));
+    std::fs::create_dir_all(&sock_dir).map_err(|e| format!("{}: {e}", sock_dir.display()))?;
+    let socket = sock_dir.join("s");
+    let _ = std::fs::remove_file(&socket);
+    let log = std::env::temp_dir().join(format!("cx-{tag}.log"));
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg("exec \"$0\" daemon \"$@\" 2>> \"$LOG\"")
+        .arg(std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))?)
+        .arg("--store")
+        .arg(format!("local?root={}", root.display()))
+        .arg("--socket")
+        .arg(&socket)
+        .env("LOG", &log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut daemon = cmd
+        .spawn()
+        .map_err(|e| format!("starting the daemon: {e}"))?;
+    // The temporary roots of the paths given belong to the processes that
+    // added them; a process of this store that has finished left them
+    // behind, and they keep the paths alive.
+    let roots: Vec<StorePath> = paths
+        .iter()
+        .map(|p| StorePath::from_base_name(p.trim_start_matches("/nix/store/")))
+        .collect::<Result<_, _>>()?;
+    let tr = root.join("nix/var/nix/temproots");
+    for e in std::fs::read_dir(&tr).into_iter().flatten().flatten() {
+        let p = e.path();
+        let Ok(text) = std::fs::read(&p) else {
+            continue;
+        };
+        let entries: Vec<&[u8]> = text.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
+        let kept: Vec<&[u8]> = entries
+            .iter()
+            .copied()
+            .filter(|s| {
+                !roots.iter().any(|r| {
+                    r.base_name().as_bytes() == &s["/nix/store/".len().min(s.len())..]
+                        && s.starts_with(b"/nix/store/")
+                })
+            })
+            .collect();
+        if kept.len() == entries.len() {
+            continue;
+        }
+        let mut out = Vec::new();
+        for k in kept {
+            out.extend_from_slice(k);
+            out.push(0);
+        }
+        let _ = std::fs::write(&p, out);
+    }
+    let mut c = None;
+    for _ in 0..200 {
+        if let Some(uri) =
+            cranix_daemon::client::StoreUri::parse(&format!("unix://{}", socket.display()))
+            && let Ok(conn) = cranix_daemon::client::Connection::open(&uri)
+        {
+            c = Some(conn);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let r = match &mut c {
+        Some(conn) => {
+            let roots: BTreeSet<StorePath> = paths
+                .iter()
+                .map(|p| StorePath::from_base_name(p.trim_start_matches("/nix/store/")))
+                .collect::<Result<_, _>>()?;
+            delete_with(conn, &roots, recursive, skip_alive, also_referrers)
+        }
+        None => Err(format!(
+            "the daemon of the store did not start: {}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        )),
+    };
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    r
+}
+
+/// The deletion itself, through the daemon `c`.
+fn delete_with(
+    c: &mut cranix_daemon::client::Connection,
+    roots: &BTreeSet<StorePath>,
+    recursive: bool,
+    skip_alive: bool,
+    also_referrers: bool,
+) -> Result<(), String> {
+    let requested: BTreeSet<StorePath> = if recursive {
+        let mut closure = BTreeSet::new();
+        let mut todo: Vec<StorePath> = roots.iter().cloned().collect();
+        while let Some(p) = todo.pop() {
+            if !closure.insert(p.clone()) {
+                continue;
+            }
+            if let Some(info) = c.query_path_info(&p)? {
+                todo.extend(info.references);
+            }
+        }
+        closure
+    } else {
+        roots.clone()
+    };
+    eprintln!("finding garbage collector roots...");
+    eprintln!(
+        "{}...",
+        if skip_alive {
+            "deleting garbage within specified paths"
+        } else {
+            "deleting specified paths"
+        }
+    );
+    let (dead, freed) = if skip_alive {
+        c.collect_garbage(if also_referrers { 5 } else { 4 }, &requested, u64::MAX)?
+    } else {
+        c.collect_garbage(3, &requested, u64::MAX)?
+    };
+    for p in &dead {
+        eprintln!("deleting '{p}'");
+    }
+    eprintln!("deleting unused links...");
+    eprintln!("note: hard linking is currently saving 0.0 KiB");
+    println!(
+        "{} store paths deleted, {} freed",
+        dead.len(),
+        human_size(freed)
+    );
+    Ok(())
+}
+
+/// Bytes as Nix prints them: `1024.0 KiB`, `4.8 MiB`.
+pub fn human_size(n: u64) -> String {
+    cranix_core::units::human_size(n)
 }
 
 /// Parses a store path given in full, as a base name, or as a symlink into
@@ -1983,7 +2501,12 @@ fn print_path_info_text(
     }
 }
 
-fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), String> {
+fn cmd_path_info(
+    _cli: &Cli,
+    store: &Store,
+    args: &[String],
+    json_pretty: &JsonPretty,
+) -> Result<(), String> {
     let a = parse_path_info_args(args)?;
     let mut roots = Vec::new();
     for p in &a.paths {
@@ -2035,7 +2558,7 @@ fn cmd_path_info(_cli: &Cli, store: &Store, args: &[String]) -> Result<(), Strin
         writeln!(
             out,
             "{}",
-            path_info_json_format(&store.dir, json, a.json_format)
+            json_pretty.render(&path_info_json_format(&store.dir, json, a.json_format))
         )
         .ok();
     }
@@ -2173,7 +2696,12 @@ fn cmd_store_info(cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), String> {
+fn cmd_cache_path_info(
+    cli: &Cli,
+    url: &str,
+    args: &[String],
+    json_pretty: &JsonPretty,
+) -> Result<(), String> {
     let a = parse_path_info_args(args)?;
     let cache = open_cache(url, &cli.settings)?;
     let dir = cranix_core::StoreDir::new(cache.info()?.store_dir);
@@ -2246,7 +2774,10 @@ fn cmd_cache_path_info(cli: &Cli, url: &str, args: &[String]) -> Result<(), Stri
         }
     }
     if a.json {
-        writeln!(out, "{}", path_info_json_format(&dir, json, a.json_format)).ok();
+        print_json(
+            json_pretty,
+            &path_info_json_format(&dir, json, a.json_format),
+        );
     }
     Ok(())
 }
@@ -2504,6 +3035,23 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_open_file_limit_is_raised_to_the_hard_one() {
+        // SAFETY: getrlimit and setrlimit only read and write the struct.
+        unsafe {
+            let mut before: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) != 0 {
+                return;
+            }
+            super::raise_open_file_limit();
+            let mut after: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut after) != 0 {
+                return;
+            }
+            assert_eq!(after.rlim_cur, before.rlim_max);
+        }
+    }
+
     use super::*;
 
     #[test]

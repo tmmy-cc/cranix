@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cranix_core::StorePath;
 use cranix_core::nar;
@@ -20,8 +20,9 @@ use cranix_store::substitute::{Substituters, open_cache, trusted_keys};
 use crate::{Cli, open_local_store, parse_store_path};
 
 const USAGE: &str = "usage: cranix copy (--to URL | --to-nars DIR) [--dry-run] [--type TYPES] [--exclude-host GLOB]...
-                   [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] [--include-outputs] PATH...
-       cranix copy --from URL [--no-check-sigs] PATH...";
+                   [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] [--include-outputs]
+                   [--profile PATH] [--out-link LINK] PATH...
+       cranix copy --from URL [--no-check-sigs] [--profile PATH] [--out-link LINK] PATH...";
 
 pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut to = None;
@@ -29,6 +30,8 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut from = None;
     let mut dry_run = false;
     let mut include_outputs = false;
+    let mut profile: Option<String> = None;
+    let mut out_link: Option<String> = None;
     let mut filter = Filter::default();
     let mut check_sigs = cli.settings.require_sigs;
     let mut paths = Vec::new();
@@ -46,6 +49,8 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--no-check-sigs" => check_sigs = false,
             "--dry-run" => dry_run = true,
             "--include-outputs" => include_outputs = true,
+            "--profile" => profile = Some(value("--profile")?),
+            "--out-link" => out_link = Some(value("--out-link")?),
             "--type" => filter.add_types(&value("--type")?)?,
             "--exclude-host" => filter.hosts.push(value("--exclude-host")?),
             "--exclude-name" => filter.names.push(value("--exclude-name")?),
@@ -65,6 +70,51 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             return Err("copy: --include-outputs applies to --to".into());
         }
         roots = with_outputs(&store, roots)?;
+    }
+    // The first path the copy was asked for is the one a profile or link
+    // points at, as in Nix; paths that are not there are left to the
+    // source.
+    let tops: Vec<StorePath> = top_paths(&store, &paths)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| store.is_valid(p))
+        .collect();
+    // A store at a path, `local?root=DIR`: the local-store copies below.
+    let tops_local = tops.clone();
+    // The store of `--store`, `local` or `local?root=DIR`, or this one.
+    let this_root = match &cli.store {
+        Some(d) => local_root(Some(&d.to_string_lossy())).unwrap_or_default(),
+        None => crate::default_root().to_string_lossy().into_owned(),
+    };
+    // Without one of them, the copy is between this store and the other.
+    let local_dest: Option<Option<String>> = match to.as_deref() {
+        None => Some(None),
+        Some(u) => local_root(Some(u)).map(Some),
+    };
+    let local_source: Option<Option<String>> = match from.as_deref() {
+        None => Some(None),
+        Some(u) => local_root(Some(u)).map(Some),
+    };
+    if let (Some(t), Some(f)) = (local_dest, local_source)
+        && filter.is_empty()
+        && !dry_run
+        && to_nars.is_none()
+    {
+        let (src, dst) = match (f, t) {
+            (Some(f), Some(t)) => (f, t),
+            (Some(f), None) => (f, this_root.clone()),
+            (None, Some(t)) => (this_root.clone(), t),
+            (None, None) => (this_root.clone(), this_root.clone()),
+        };
+        return copy_between_local_stores(
+            cli,
+            &src,
+            &dst,
+            &roots,
+            &tops_local,
+            profile.as_deref(),
+            out_link.as_deref(),
+        );
     }
     // A store reached over ssh:// or ssh-ng://, as nix-copy-closure uses.
     let ssh = |u: &Option<String>| {
@@ -90,10 +140,19 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             match (to, nars) {
-                (Some(url), _) => upload(cli, &store, &sel, &url),
-                (_, Some(dir)) => export_nars(&store, &sel, &dir),
+                (Some(url), _) => upload(cli, &store, &sel, &url)?,
+                (_, Some(dir)) => export_nars(&store, &sel, &dir)?,
                 _ => unreachable!(),
             }
+            let top = tops.first().map(|p| store.dir.print(p));
+            link_result(
+                cli,
+                &store,
+                top.as_deref(),
+                profile.as_deref(),
+                out_link.as_deref(),
+            )?;
+            Ok(())
         }
         (None, None, Some(from)) if filter.is_empty() && !dry_run => {
             let s = &cli.settings;
@@ -111,6 +170,14 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
                     redact_url(&from)
                 ));
             }
+            let top = tops.first().map(|p| store.dir.print(p));
+            link_result(
+                cli,
+                &store,
+                top.as_deref(),
+                profile.as_deref(),
+                out_link.as_deref(),
+            )?;
             Ok(())
         }
         (None, None, Some(_)) => Err(format!(
@@ -118,6 +185,135 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         )),
         _ => Err(USAGE.into()),
     }
+}
+
+/// Copies the closure of `roots` into the local store at `dst`, reading
+/// the source store's files when they are there and its narinfo when not.
+fn copy_between_local_stores(
+    cli: &Cli,
+    src: &str,
+    dst: &str,
+    roots: &[StorePath],
+    tops: &[StorePath],
+    profile: Option<&str>,
+    out_link: Option<&str>,
+) -> Result<(), String> {
+    let mut src = crate::open_local_store_of(src, "source")?;
+    src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
+    let mut dst = crate::open_local_store_of(dst, "destination")?;
+    dst.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
+    let closure = src.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
+    let missing: Vec<StorePath> = closure.into_iter().filter(|p| !dst.is_valid(p)).collect();
+    eprintln!("copying {} paths...", missing.len());
+    // References come before the paths that refer to them.
+    for p in src.topo_sort(&missing.iter().cloned().collect())? {
+        let info = src
+            .query_info(&p)?
+            .ok_or_else(|| format!("path '{}' is not valid", src.dir.print(&p)))?;
+        let real = src.real_path(&p);
+        let nar = if real.exists() {
+            let mut nar = Vec::new();
+            nar::dump(&real, &mut nar).map_err(|e| e.to_string())?;
+            nar
+        } else {
+            // A source Nix 2.35 fetched without copying it: the files of
+            // the store at the same path, as Nix copies them from there.
+            let host = Path::new(src.dir.as_str()).join(p.base_name());
+            if !host.exists() {
+                return Err(format!(
+                    "path '{}' is not available: neither the source store nor '{}' has its files",
+                    src.dir.print(&p),
+                    src.dir.as_str()
+                ));
+            }
+            let mut nar = Vec::new();
+            nar::dump(&host, &mut nar).map_err(|e| e.to_string())?;
+            nar
+        };
+        eprintln!(
+            "copying path '{}' to '{}'...",
+            src.dir.print(&p),
+            if dst.dir.as_str() == "/nix/store" {
+                "local://".to_string()
+            } else {
+                format!("{}/", dst.dir.as_str())
+            }
+        );
+        dst.import_nar(&info, &nar[..])?;
+    }
+    let top = tops.first().map(|p| dst.dir.print(p));
+    link_result(cli, &dst, top.as_deref(), profile, out_link)
+}
+
+/// The root directory of a local store named as Nix names it,
+/// `local?root=DIR`. Other stores are `None`.
+fn local_root(uri: Option<&str>) -> Option<String> {
+    let uri = uri?;
+    if let Some(rest) = uri.strip_prefix("local?") {
+        for kv in rest.split('&') {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            if k == "root" {
+                return Some(v.to_string());
+            }
+        }
+        return Some(String::new());
+    }
+    if let Some(rest) = uri.strip_prefix("local?") {
+        return Some(rest.to_string());
+    }
+    (uri == "local").then(String::new).or_else(|| {
+        // A directory at the root of a store, as Nix takes a bare path.
+        Path::new(uri).is_absolute().then(|| uri.to_string())
+    })
+}
+
+/// The paths a profile or an out link would point at: the ones asked for,
+/// with a derivation standing for its output.
+fn top_paths(store: &Store, paths: &[String]) -> Result<Vec<StorePath>, String> {
+    paths
+        .iter()
+        .map(|p| {
+            let sp = parse_store_path(&store.dir, p)?;
+            if !sp.name().ends_with(".drv") {
+                return Ok(sp);
+            }
+            let drv = store.read_derivation(&sp)?;
+            drv.outputs
+                .get("out")
+                .and_then(|o| o.path.clone())
+                .ok_or_else(|| format!("derivation '{}' has no output 'out'", store.dir.print(&sp)))
+        })
+        .collect()
+}
+
+/// `--profile` makes a new generation of the profile point at `top`;
+/// `--out-link` links `top` under that name, as Nix's `copy` does before
+/// the closure can be collected.
+fn link_result(
+    cli: &Cli,
+    store: &Store,
+    top: Option<&str>,
+    profile: Option<&str>,
+    out_link: Option<&str>,
+) -> Result<(), String> {
+    let Some(top) = top else {
+        return Ok(());
+    };
+    if let Some(p) = profile {
+        let p = crate::profiles::absolute(std::path::Path::new(p))?;
+        crate::profiles::set_generation(cli, store, &p, top)?;
+    }
+    if let Some(link) = out_link {
+        let link = crate::profiles::absolute(std::path::Path::new(link))?;
+        if let Some(d) = link.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("creating '{}': {e}", d.display()))?;
+        }
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(top, &link)
+            .map_err(|e| format!("creating '{}': {e}", link.display()))?;
+        store.add_indirect_root(&link)?;
+    }
+    Ok(())
 }
 
 /// `roots` with the valid outputs of every derivation in their closure,

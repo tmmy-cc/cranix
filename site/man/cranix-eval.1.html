@@ -54,6 +54,8 @@
             called with the arguments of --arg and --argstr.</p>
         <p class="Pp">The value is forced deeply, unless --lazy is given, and printed in
             Nix syntax, as JSON with --json, or as a plain string with --raw.</p>
+        <p class="Pp">--pretty prints JSON on several indented lines, as JSON going to a
+            terminal does since Nix 2.29; --no-pretty keeps it on one line.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
@@ -147,6 +149,10 @@
           <dd>Accepted for Nix; cranix has one log level.</dd>
           <dt id="verbose"><a class="permalink" href="#verbose"><b>--verbose</b></a></dt>
           <dd>Accepted for Nix; cranix has one log level.</dd>
+          <dt id="pretty"><a class="permalink" href="#pretty"><b>--pretty</b></a></dt>
+          <dd>Print multi-line, indented JSON, as on a terminal by default.</dd>
+          <dt id="no~4"><a class="permalink" href="#no~4"><b>--no-pretty</b></a></dt>
+          <dd>Print JSON on a single line, even on a terminal.</dd>
           <dt id="h"><a class="permalink" href="#h"><b>-h</b>, <b>--help</b></a></dt>
           <dd>Print the usage.</dd>
           <dt id="version"><a class="permalink" href="#version"><b>--version</b></a></dt>

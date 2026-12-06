@@ -126,6 +126,39 @@ rustPlatform.buildRustPackage (finalAttrs: {
       fi
       EOF
       cp $out/etc/profile.d/nix-daemon.sh $out/etc/profile.d/nix.sh
+      # fish has its own script; it puts the first profile on PATH through
+      # $NIX_LINK, as Nix 2.35's does.
+      cat > $out/etc/profile.d/nix.fish <<'FISH'
+      # cranix: put the Nix profiles on PATH (as Nix's nix.fish).
+      if test -z "$HOME"; or set -q __ETC_PROFILE_NIX_SOURCED
+          exit
+      end
+      set --global --export __ETC_PROFILE_NIX_SOURCED 1
+      set --local NIX_LINK "$HOME/.nix-profile"
+      set --export NIX_PROFILES "/nix/var/nix/profiles/default $NIX_LINK"
+      if test -z "$XDG_DATA_DIRS"
+          set --export XDG_DATA_DIRS "/usr/local/share:/usr/share:$NIX_LINK/share:/nix/var/nix/profiles/default/share"
+      else
+          set --export XDG_DATA_DIRS "$XDG_DATA_DIRS:$NIX_LINK/share:/nix/var/nix/profiles/default/share"
+      end
+      if test -z "$NIX_SSL_CERT_FILE"
+          for f in /etc/ssl/certs/ca-certificates.crt /etc/ssl/ca-bundle.pem /etc/ssl/certs/ca-bundle.crt /etc/pki/tls/certs/ca-bundle.crt "$NIX_LINK/etc/ssl/certs/ca-bundle.crt"
+              if test -e "$f"
+                  set --export NIX_SSL_CERT_FILE "$f"
+                  break
+              end
+          end
+      end
+      if set --query MANPATH
+          set --export --prepend --path MANPATH "$NIX_LINK/share/man"
+      end
+      if type -q fish_add_path
+          fish_add_path --prepend --global "/nix/var/nix/profiles/default/bin"
+          fish_add_path --prepend --global "$NIX_LINK/bin"
+      else
+          set --global fish_user_paths "$NIX_LINK/bin" "/nix/var/nix/profiles/default/bin" $fish_user_paths
+      end
+      FISH
     ''
     + lib.optionalString stdenv.hostPlatform.isLinux ''
       # Where the nixpkgs module runs an unprivileged daemon from, as

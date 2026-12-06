@@ -103,6 +103,10 @@ const ABOUT: &[(&str, &str)] = &[
         "check the contents of the store against its metadata",
     ),
     ("store gc", "delete unreachable store paths"),
+    (
+        "store delete",
+        "delete paths from the store, or the dead ones among a closure",
+    ),
     ("store serve", "serve the store to ssh:// clients"),
     (
         "store load-db",
@@ -192,6 +196,24 @@ const ABOUT: &[(&str, &str)] = &[
         "profile wipe-history",
         "delete the old generations of a profile",
     ),
+    ("registry", "manage the flake registry"),
+    ("registry list", "list the entries of the flake registries"),
+    (
+        "registry add",
+        "add or replace a flake in the user flake registry",
+    ),
+    (
+        "registry remove",
+        "remove a flake from the user flake registry",
+    ),
+    (
+        "registry resolve",
+        "resolve flake references using the registry",
+    ),
+    ("fmt", "reformat your code in the standard style"),
+    ("formatter", "build or run the formatter"),
+    ("formatter build", "build the current flake's formatter"),
+    ("formatter run", "reformat your code in the standard style"),
     ("completion", "print a shell completion script"),
     ("man", "write the manual pages"),
 ];
@@ -258,6 +280,7 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "copy",
         &[
+            "--profile makes a new generation of a profile point at the first path, and --out-link links it, before the copy can be collected.",
             "With --to, the closures of the paths are uploaded to a binary cache, or written as NAR files with --to-nars; --type and the --exclude options choose the paths. With --from, the paths and their closures are fetched from a binary cache into the store, checked against the trusted public keys unless --no-check-sigs is given.",
         ],
     ),
@@ -283,6 +306,42 @@ const DETAILS: &[(&str, &[&str])] = &[
         "nix-env",
         &[
             "The operation is one of the options --install, --uninstall, --upgrade, --query, --set, --set-flag, --rollback, --list-generations, --delete-generations and --switch-generation; the other options modify it.",
+        ],
+    ),
+    (
+        "eval",
+        &[
+            "--pretty prints JSON on several indented lines, as JSON going to a terminal does since Nix 2.29; --no-pretty keeps it on one line.",
+        ],
+    ),
+    (
+        "store delete",
+        &[
+            "A path goes only when it is dead: not reachable from a GC root and with no referrers left among the paths kept. With --recursive the closures of the paths are the paths given; --skip-alive deletes the dead ones among them and leaves the others, and --also-referrers adds the dead paths that refer to them. A path that is not in the store is deleted like one that is.",
+        ],
+    ),
+    (
+        "registry",
+        &[
+            "The registries are, from lowest to highest precedence, the global registry that the flake-registry setting names, the system registry /etc/nix/registry.json, the user registry $XDG_CONFIG_HOME/nix/registry.json and the overrides of --override-flake. The system and user registries resolve flake references on the command line; flake inputs use the global registry.",
+        ],
+    ),
+    (
+        "registry resolve",
+        &[
+            "Each argument is looked up in all registries and printed as the direct flake reference it resolves to; nothing is fetched. --registry names another registry file.",
+        ],
+    ),
+    (
+        "formatter run",
+        &[
+            "The formatter is the formatter.<system> output of the flake in the current directory or the nearest parent with a flake.nix; its program gets the arguments after the options, so the flags of the formatter go after --.",
+        ],
+    ),
+    (
+        "formatter build",
+        &[
+            "The output link points at the formatter's program file, as Nix's does, and its path is printed.",
         ],
     ),
     (
@@ -766,6 +825,8 @@ mod tests {
             "--intent-to-add",
             "--force",
             "--rcfile",
+            // `nix-instantiate --eval --raw`, which cranix's eval takes.
+            "--no-trailing-newline",
         ];
         let mut missing = Vec::new();
         for src in sources {
