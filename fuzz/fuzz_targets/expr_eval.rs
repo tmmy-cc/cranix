@@ -92,6 +92,7 @@ fn env() -> Env {
         resolve_search: None,
         deprecations: Default::default(),
         literal_lints: Default::default(),
+        max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
     };
     let ev = Eval::new(store, opts);
     let names = ev.eval_string("builtins.attrNames builtins", "/").unwrap();
