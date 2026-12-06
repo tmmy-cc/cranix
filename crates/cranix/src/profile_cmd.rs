@@ -368,7 +368,11 @@ struct Common {
     rest: Vec<String>,
 }
 
-pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
+pub fn cmd_profile(
+    cli: &Cli,
+    args: &[String],
+    json_pretty: &crate::JsonPretty,
+) -> Result<(), String> {
     let Some((sub, args)) = args.split_first() else {
         return Err(USAGE.into());
     };
@@ -556,7 +560,7 @@ pub fn cmd_profile(cli: &Cli, args: &[String]) -> Result<(), String> {
         "list" => {
             let m = Manifest::read(&ev, &profile)?;
             if c.json {
-                println!("{}", m.to_json());
+                crate::print_json(json_pretty, &m.to_json());
                 return Ok(());
             }
             let mut first = true;
