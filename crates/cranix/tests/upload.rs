@@ -222,9 +222,11 @@ fn failed_uploads_warn_or_fail_the_build() {
     let out = run(spawn_build(&root, &file, &["--upload-to", &url]));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
+    // The user information of the URL stays out of the message (Nix 2.35).
     assert!(
         err.contains("warning: uploading")
-            && err.contains("user:***@")
+            && err.contains("http://127.0.0.1:")
+            && !err.contains("user:")
             && !err.contains("TESTTOKEN"),
         "{err}"
     );

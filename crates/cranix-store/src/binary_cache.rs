@@ -254,11 +254,12 @@ fn secret_param(key: &str) -> bool {
     .any(|w| k.contains(w))
 }
 
-/// `url` with its secrets hidden, for messages: the password of the user
-/// information becomes `***`, path segments that look like access tokens
-/// become `<redacted>`, and so do the values of query parameters named like
-/// tokens, keys, secrets, passwords or authentication. The scheme, host,
-/// port and the other parameters stay as they are.
+/// `url` as messages show it: without its user information, which Nix
+/// strips since 2.35, and with the secrets hidden: path segments that look
+/// like access tokens become `<redacted>`, and so do the values of query
+/// parameters named like tokens, keys, secrets, passwords or
+/// authentication. The scheme, host, port and the other parameters stay as
+/// they are.
 pub fn redact_url(url: &str) -> String {
     let (main, query) = match url.split_once('?') {
         Some((m, q)) => (m, Some(q)),
@@ -279,15 +280,9 @@ pub fn redact_url(url: &str) -> String {
         out.push_str("://");
     }
     if let Some(a) = authority {
+        // The user information never goes in a message.
         match a.rsplit_once('@') {
-            Some((userinfo, host)) => {
-                let user = match userinfo.split_once(':') {
-                    Some((u, _)) => format!("{u}:***"),
-                    None if looks_like_token(userinfo) => "<redacted>".to_string(),
-                    None => userinfo.to_string(),
-                };
-                out.push_str(&format!("{user}@{host}"));
-            }
+            Some((_, host)) => out.push_str(host),
             None => out.push_str(a),
         }
     }
@@ -885,11 +880,15 @@ mod tests {
         );
         assert_eq!(
             r("https://user:hunter2@cache.example.org/"),
-            "https://user:***@cache.example.org/"
+            "https://cache.example.org/"
         );
         assert_eq!(
             r("https://glpat-TESTTOKEN0123456789@cache.example.org"),
-            "https://<redacted>@cache.example.org"
+            "https://cache.example.org"
+        );
+        assert_eq!(
+            r("https://user@cache.example.org:5000/nix?trusted=true"),
+            "https://cache.example.org:5000/nix?trusted=true"
         );
         assert_eq!(
             r("https://c.example/x?token=abc&compression=zstd&secret-key=/k&priority=40"),
