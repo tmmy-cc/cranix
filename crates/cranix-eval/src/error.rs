@@ -94,7 +94,8 @@ impl Trace {
         self.inner.is_empty()
     }
 
-    /// Frames innermost first.
+    /// Frames innermost first: the `KEEP` innermost ones, then the ones
+    /// stored after them, which are the outermost.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Frame> {
         self.inner.iter().chain(self.outer.iter())
     }
@@ -103,6 +104,11 @@ impl Trace {
     /// that were discarded.
     pub fn dropped(&self) -> usize {
         self.dropped
+    }
+
+    /// Whether the frames between the stored ones were discarded.
+    pub fn truncated(&self) -> bool {
+        self.dropped > 0
     }
 }
 
@@ -248,8 +254,9 @@ pub struct RenderOptions {
     pub color: bool,
 }
 
-/// Frames shown from each end of the trace without `--show-trace`.
-const SHORT_TRACE_ENDS: usize = 2;
+/// How many frames a short trace shows before it truncates, as Nix counts
+/// them: a frame with a position counts two.
+const SHORT_TRACE_FRAMES: usize = 3;
 
 const INDENT: &str = "       ";
 
@@ -286,8 +293,10 @@ enum Item<'a> {
     Frame(&'a Frame),
     /// Repeats of frames that were already shown.
     Duplicates(usize),
-    /// Frames left out of a short trace.
+    /// Frames left out of a short trace, counted.
     Truncated(usize),
+    /// Where a short trace was cut, which Nix names without a count.
+    Cut,
 }
 
 impl Eval {
@@ -315,6 +324,16 @@ impl Eval {
                             if n == 1 { "" } else { "s" }
                         );
                         write!(out, "{INDENT}{}\n\n", st.yellow(&s)).unwrap();
+                    }
+                    Item::Cut => {
+                        write!(
+                            out,
+                            "{INDENT}{}\n\n",
+                            st.yellow(
+                                "(stack trace truncated; use '--show-trace' to show the full, detailed trace)"
+                            )
+                        )
+                        .unwrap();
                     }
                     Item::Truncated(n) => {
                         let s = format!(
@@ -487,51 +506,69 @@ fn indent_rest(s: &str) -> String {
     s.replace('\n', &format!("\n{INDENT}"))
 }
 
-/// The frames to print, outermost first. Frames repeating one already shown
-/// are collapsed into a count. Without `show_trace`, detail frames are
-/// left out and only the ends of a long trace are kept.
+/// The frames to print, outermost first, as Nix renders them.
+///
+/// Without `show_trace` only a few frames show: once more than
+/// [`SHORT_TRACE_FRAMES`] of them were counted, a frame with a position
+/// counting two, the rest is left out and a `stack trace truncated` line
+/// stands where they were, just before the error. Frames that repeat one
+/// shown before are counted, unless a few of them in a row come first.
 fn select_frames(e: &EvalError, show_trace: bool) -> Vec<Item<'_>> {
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<(&String, Option<Pos>)> = HashSet::new();
     let mut items = Vec::new();
-    let mut dups = 0;
+    let mut skipped: Vec<&Frame> = Vec::new();
+    let mut count = 0;
     let n_outer = e.trace.len() - e.trace.inner.len();
     for (i, f) in e.trace.iter().rev().enumerate() {
+        // Frames left out of the trace come where the outermost stored
+        // frame ends and the innermost ones begin.
         if show_trace && i == n_outer && e.trace.dropped() > 0 {
             items.push(Item::Truncated(e.trace.dropped()));
         }
         if f.msg.is_empty() || (!show_trace && f.detail) {
             continue;
         }
+        if !show_trace && count > SHORT_TRACE_FRAMES {
+            items.push(Item::Cut);
+            return items;
+        }
         if !seen.insert((&f.msg, f.pos)) {
-            dups += 1;
+            skipped.push(f);
             continue;
         }
-        if dups > 0 {
-            items.push(Item::Duplicates(dups));
-            dups = 0;
-        }
+        print_skipped(&mut items, &mut seen, &mut skipped);
+        count += 1;
         items.push(Item::Frame(f));
-    }
-    if dups > 0 {
-        items.push(Item::Duplicates(dups));
-    }
-    if !show_trace {
-        let frames: Vec<usize> = (0..items.len())
-            .filter(|&i| matches!(items[i], Item::Frame(_)))
-            .collect();
-        if frames.len() > 2 * SHORT_TRACE_ENDS + 1 {
-            let cut_from = frames[SHORT_TRACE_ENDS];
-            let cut_to = frames[frames.len() - SHORT_TRACE_ENDS];
-            let mut omitted = 0;
-            for it in &items[cut_from..cut_to] {
-                match it {
-                    Item::Frame(_) => omitted += 1,
-                    Item::Duplicates(n) => omitted += n,
-                    Item::Truncated(n) => omitted += n,
-                }
-            }
-            items.splice(cut_from..cut_to, [Item::Truncated(omitted)]);
+        if f.pos.is_some() {
+            count += 1;
         }
+    }
+    print_skipped(&mut items, &mut seen, &mut skipped);
+    if !show_trace && e.trace.dropped() > 0 {
+        items.push(Item::Cut);
     }
     items
+}
+
+/// Appends the frames that repeated one shown before: a few in a row are
+/// shown as they are, others are counted.
+fn print_skipped<'a>(
+    items: &mut Vec<Item<'a>>,
+    seen: &mut HashSet<(&'a String, Option<Pos>)>,
+    skipped: &mut Vec<&'a Frame>,
+) {
+    if skipped.is_empty() {
+        return;
+    }
+    if skipped.len() <= 5 {
+        for f in skipped.drain(..) {
+            items.push(Item::Frame(f));
+        }
+    } else {
+        items.push(Item::Duplicates(skipped.len()));
+        skipped.clear();
+        // A trace that went from one set of frames to another and back
+        // shows the repeats of each, rather than one long count.
+        seen.clear();
+    }
 }

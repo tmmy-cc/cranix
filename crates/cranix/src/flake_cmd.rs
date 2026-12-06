@@ -99,6 +99,7 @@ pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
             resolve_search: None,
             deprecations: Default::default(),
             literal_lints: crate::literal_lints(&cli.settings),
+            max_call_depth: crate::max_call_depth(&cli.settings),
         },
     );
     Ok(ev)
