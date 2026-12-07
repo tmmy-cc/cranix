@@ -75,10 +75,21 @@ impl Store {
                 | GcAction::DeleteDeadWithin
                 | GcAction::DeleteDeadWithinWithReferrers
         );
-        if deleting {
+        // Held until this function returns: builds of this process take it
+        // shared, so a collector cannot remove a path they are about to
+        // register. The `flock` alone does not do that, since a process may
+        // upgrade a lock it already holds.
+        let _excl = if deleting {
             flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
                 .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
-        }
+            Some(
+                self.gc_excl
+                    .write()
+                    .map_err(|_| "the store's collector lock is poisoned".to_string())?,
+            )
+        } else {
+            None
+        };
         let r = self.gc_locked(action, specific, extra_roots, max_freed);
         if deleting {
             flock(&self.lock, libc::LOCK_SH).map_err(|e| format!("locking the store: {e}"))?;
@@ -192,18 +203,16 @@ impl Store {
                 freed += info.nar_size;
             }
             if action != GcAction::ReturnDead {
-                // A build can register a path between the snapshot above and
-                // this point: it is in `candidates` because it did not exist
-                // then. Deleting its file while the build's row stays would
-                // leave a path the database records and the disk does not
-                // have, which verification then reports as modified. Take it
-                // out of the database first and only remove the file if it
-                // was still registered, so the two cannot disagree.
                 if !self.is_valid(&p) {
                     continue;
                 }
-                self.unregister(&p)?;
+                // Remove the file before the row. A build can register this
+                // path again between the two: with the row deleted first, its
+                // write would land and then be undone by the removal below,
+                // leaving a row with no file. This way the worst case is a
+                // file with no row, which the next collection removes.
                 fsutil::remove_all(&self.real_path(&p))?;
+                self.unregister(&p)?;
             }
             out.push(p);
         }

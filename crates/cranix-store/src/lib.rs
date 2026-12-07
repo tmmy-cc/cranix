@@ -64,6 +64,12 @@ pub struct Store {
     /// Shared `flock` on `state/gc.lock`, held for the handle's lifetime so
     /// garbage collection can tell the store is in use.
     lock: Arc<fs::File>,
+    /// Serialises this process's builds against its own collector. The
+    /// `flock` above cannot: a process may upgrade a lock it already holds
+    /// from shared to exclusive, which succeeds and then excludes only other
+    /// processes, so a daemon's collector and its builds would run at once
+    /// and the collector could remove a path a build had just registered.
+    gc_excl: Arc<std::sync::RwLock<()>>,
     /// Binary caches consulted for missing paths; none by default.
     subst: substitute::Substituters,
     /// `hashDerivationModulo` of `.drv` files, which content-addressed
@@ -245,6 +251,7 @@ impl Store {
             real,
             state,
             lock: Arc::new(lock),
+            gc_excl: Arc::new(std::sync::RwLock::new(())),
             subst: Default::default(),
             drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),
@@ -258,6 +265,15 @@ impl Store {
         Ok(store)
     }
 
+    /// Holds off this process's collector for as long as the guard lives, so
+    /// a build's paths cannot be removed between registering them and
+    /// returning. Other processes are excluded by the `gc.lock` flock.
+    pub(crate) fn gc_shared(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.gc_excl
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// A handle on the same store: what signing keys, substituters and the
     /// databases are shared through.
     pub(crate) fn handle(&self) -> Store {
@@ -266,6 +282,7 @@ impl Store {
             real: self.real.clone(),
             state: self.state.clone(),
             lock: Arc::clone(&self.lock),
+            gc_excl: Arc::clone(&self.gc_excl),
             subst: Default::default(),
             drv_hashes: Arc::clone(&self.drv_hashes),
             signing_keys: self.signing_keys.clone(),
@@ -304,6 +321,7 @@ impl Store {
             real: std::env::temp_dir(),
             state,
             lock: Arc::new(std::fs::File::open("/dev/null").expect("opening /dev/null")),
+            gc_excl: Arc::new(std::sync::RwLock::new(())),
             subst: Default::default(),
             drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),

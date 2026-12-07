@@ -466,6 +466,9 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         use crate::activity::{Act, act};
+        // Shared with the collector: a path registered here is not removed by
+        // a garbage collection of this process while the build runs.
+        let _no_gc = self.gc_shared();
         let _realise = Act::start(opts.logger.as_ref(), act::REALISE, "", &[], 0);
         let builds = Act::start(opts.logger.as_ref(), act::BUILDS, "", &[], 0);
         let _copies = Act::start(opts.logger.as_ref(), act::COPY_PATHS, "", &[], 0);
