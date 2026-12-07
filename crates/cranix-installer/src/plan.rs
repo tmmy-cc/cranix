@@ -101,8 +101,9 @@ pub fn shell_hook(platform: Platform) -> String {
         "# cranix: put the Nix profiles on PATH.\n\
          if [ -e {DEFAULT_PROFILE}/bin ] && [ -z \"${{__CRANIX_SHELL_HOOK:-}}\" ]; then\n\
          \x20 export __CRANIX_SHELL_HOOK=1\n\
-         \x20 export NIX_PROFILES=\"{DEFAULT_PROFILE} $HOME/.nix-profile\"\n\
-         \x20 export PATH=\"$HOME/.nix-profile/bin:{DEFAULT_PROFILE}/bin:$PATH\"\n\
+         \x20 NIX_LINK=\"$HOME/.nix-profile\"\n\
+         \x20 export NIX_PROFILES=\"{DEFAULT_PROFILE} $NIX_LINK\"\n\
+         \x20 export PATH=\"$NIX_LINK/bin:{DEFAULT_PROFILE}/bin:$PATH\"\n\
          \x20 if [ -z \"${{NIX_SSL_CERT_FILE:-}}\" ] && [ -e {cert} ]; then export NIX_SSL_CERT_FILE={cert}; fi\n\
          fi\n"
     )

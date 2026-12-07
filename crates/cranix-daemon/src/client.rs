@@ -544,7 +544,8 @@ impl Connection {
     }
 
     /// Runs the collector with Nix's `GCAction` numbering: 0 returns live
-    /// paths, 1 dead ones, 2 deletes the dead, 3 deletes `paths`.
+    /// paths, 1 dead ones, 2 deletes the dead, 3 deletes `paths`, 4 and 5
+    /// delete the dead ones among `paths`, with their referrers for 5.
     pub fn collect_garbage(
         &mut self,
         action: u64,
@@ -554,7 +555,8 @@ impl Connection {
         let gc_paths = proto::has(self.version, proto::FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS);
         let r = self.simple(Op::CollectGarbage, |w, sd| {
             w.write_u64(action)?;
-            if gc_paths && action != 3 && paths.is_empty() {
+            let within = matches!(action, 4 | 5);
+            if gc_paths && !within && action != 3 && paths.is_empty() {
                 w.write_u64(1)?; // the whole store
             } else if gc_paths {
                 w.write_u64(0)?;

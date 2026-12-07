@@ -317,6 +317,24 @@ pub fn close() {
     }
 }
 
+/// Reports an interrupt (Ctrl-C) the way Nix does in `internal-json`, which
+/// nix-output-monitor reads: a message, then a stop for the activity it was
+/// in. Then the process ends by the signal, as Nix's does.
+pub fn interrupt(waiting: u64) {
+    if let Some(Active::Json(l)) = ACTIVE.get().and_then(Option::as_ref) {
+        l.0.event(Event::Msg {
+            level: lvl::ERROR,
+            text: "interrupted by the user".to_string(),
+        });
+        l.0.event(Event::Stop { id: waiting });
+    }
+    // SAFETY: raising the signal with its default action ends the process.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::raise(libc::SIGINT);
+    }
+}
+
 /// Ends the display and prints `error`, if any, in the chosen format.
 pub fn finish(error: Option<&str>) {
     match ACTIVE.get().and_then(Option::as_ref) {

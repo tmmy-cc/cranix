@@ -291,7 +291,7 @@ fn secrets_in_substituter_urls_stay_hidden() {
         shown.contains("http://127.0.0.1:9/<redacted>/?priority=10&trusted=true"),
         "{shown}"
     );
-    assert!(shown.contains("https://user:***@127.0.0.1:9/c"), "{shown}");
+    assert!(shown.contains("https://127.0.0.1:9/c"), "{shown}");
     assert!(shown.contains("token=<redacted>&priority=5"), "{shown}");
     assert!(
         shown.contains("access-tokens = github.com=<redacted>"),

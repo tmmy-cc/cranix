@@ -170,6 +170,16 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         &[],
         "accepted for Nix; cranix has one log level"
     ),
+    o!(
+        &["--pretty"],
+        &[],
+        "print multi-line, indented JSON, as on a terminal by default"
+    ),
+    o!(
+        &["--no-pretty"],
+        &[],
+        "print JSON on a single line, even on a terminal"
+    ),
     o!(&["-h", "--help"], &[], "print the usage"),
     o!(&["--version"], &[], "print the version"),
 ];
@@ -268,6 +278,11 @@ const EX_CLASS: Opt = o!(
     &["--exclude-class"],
     &[OneOf(&["system", "test"])],
     "leave out the derivations of NixOS systems or tests"
+);
+const REGISTRY: Opt = o!(
+    &["--registry"],
+    &[File],
+    "the registry file to read or write; flake:NAME=URL overrides NAME for this command"
 );
 const EX_LOCAL: Opt = o!(
     &["--exclude-local"],
@@ -570,6 +585,54 @@ pub const COMMANDS: &[Cmd] = &[
         "nar",
         &[c!("dump", &[], Some(File)), c!("restore", &[], Some(File))]
     ),
+    c!(
+        "fmt",
+        &[o!(
+            &["--json"],
+            &[],
+            "accepted for Nix; the formatter's output goes to standard output"
+        )],
+        Some(Any)
+    ),
+    group!(
+        "formatter",
+        &[
+            fc!(
+                "build",
+                &[
+                    o!(
+                        &["--out-link"],
+                        &[File],
+                        "the symlink to the formatter, default result"
+                    ),
+                    o!(
+                        &["--no-link"],
+                        &[],
+                        "do not create a symlink to the formatter"
+                    )
+                ],
+                None
+            ),
+            fc!(
+                "run",
+                &[o!(
+                    &["--json"],
+                    &[],
+                    "accepted for Nix; the formatter's output goes to standard output"
+                )],
+                Some(Any)
+            ),
+        ]
+    ),
+    group!(
+        "registry",
+        &[
+            c!("add", &[REGISTRY], Some(Any)),
+            c!("list", &[], None),
+            c!("remove", &[REGISTRY], Some(Any)),
+            c!("resolve", &[], Some(Any)),
+        ]
+    ),
     group!(
         "store",
         &[
@@ -641,6 +704,33 @@ pub const COMMANDS: &[Cmd] = &[
             c!("ls", &[], None),
             c!("verify", &[], None),
             c!(
+                "delete",
+                &[
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "delete the closures of the paths; with --skip-alive only the dead ones"
+                    ),
+                    o!(
+                        &["--skip-alive", "--skip-live"],
+                        &[],
+                        "delete the dead paths among the closures and leave the live ones"
+                    ),
+                    o!(
+                        &["--also-referrers"],
+                        &[],
+                        "also delete the dead referrers of the paths; needs --skip-alive"
+                    ),
+                    o!(
+                        &["--ignore-liveness"],
+                        &[],
+                        "accepted for Nix; the deletion refuses to ignore liveness"
+                    ),
+                    o!(&["--stdin"], &[], "read the paths from the standard input"),
+                ],
+                Some(StorePath)
+            ),
+            c!(
                 "gc",
                 &[o!(
                     &["--dry-run"],
@@ -687,6 +777,16 @@ pub const COMMANDS: &[Cmd] = &[
                 &["--include-outputs"],
                 &[],
                 "also copy the valid outputs of the derivations in the closures"
+            ),
+            o!(
+                &["--profile"],
+                &[File],
+                "make a new generation of the profile point at the first path"
+            ),
+            o!(
+                &["--out-link"],
+                &[File],
+                "also link the first path under the name PATH"
             ),
             EX_HOST,
             EX_NAME,
@@ -1887,6 +1987,8 @@ mod tests {
             "--flake",
             "--template",
             "--write",
+            "--registry",
+            "--no-link",
         ];
         for n in names {
             assert!(

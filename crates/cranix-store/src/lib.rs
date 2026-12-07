@@ -159,11 +159,29 @@ impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
+        Store::prepare(&real, &state)?;
+        Store::attach(dir, real, state)
+    }
+
+    /// Creates the directories of a store without taking its lock.
+    pub fn prepare(real: &Path, state: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
-        make_store_writable(&real)?;
-        for d in [&real, &state.join("gcroots"), &state.join("log")] {
+        make_store_writable(real)?;
+        for d in [real, &state.join("gcroots"), &state.join("log")] {
             fs::create_dir_all(d).map_err(io_err(format!("creating '{}'", d.display())))?;
         }
+        Ok(())
+    }
+
+    /// A chroot store at `root` without its lock: a process that opens the
+    /// store again, in a child of its own, takes the lock.
+    pub fn prepare_chroot(root: &Path) -> Result<()> {
+        Store::prepare(&root.join("nix/store"), &root.join("nix/var/cranix"))
+    }
+
+    /// Opens a store whose directories [`prepare`](Self::prepare) made, and
+    /// holds a shared lock on it until it closes.
+    pub fn attach(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
         let lock_path = state.join("gc.lock");
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -405,6 +423,71 @@ impl Store {
         self.nix.unregister(p)
     }
 
+    /// The store path tree `p` lies in, when it is a registered one, with
+    /// the path relative to it. Nix 2.35 hashes fetched sources without
+    /// copying them, so a path in the store may only be registered, and a
+    /// link to it, which the evaluator makes, stands for the tree.
+    fn tree_root(&self, p: &Path) -> Option<(StorePath, String)> {
+        let dir = self.dir.as_str().trim_end_matches('/');
+        // A logical path names the tree even when only registered; a link
+        // into the store's real location names the tree it points at.
+        let logical = p.to_string_lossy().into_owned();
+        let real = self.real.to_string_lossy().into_owned();
+        let mut p = match Self::store_rest(&logical, dir, &real) {
+            Some(_) => logical,
+            None => std::fs::canonicalize(p)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(logical),
+        };
+        loop {
+            let rest = Self::store_rest(&p, dir, &real)?;
+            let base = rest.split('/').next().unwrap_or("");
+            if let Ok(sp) = StorePath::from_base_name(base)
+                && self.query_info(&sp).ok().flatten().is_some()
+            {
+                let sub = rest[base.len()..].trim_start_matches('/').to_string();
+                return Some((sp, sub));
+            }
+            let i = p.rfind('/')?;
+            if i <= dir.len() {
+                return None;
+            }
+            p.truncate(i);
+        }
+    }
+
+    /// The path below the store directory of `s`, whether it is the
+    /// cookbook's or the store's real location.
+    fn store_rest<'a>(s: &'a str, dir: &str, real: &str) -> Option<&'a str> {
+        s.strip_prefix(&format!("{dir}/"))
+            .or_else(|| s.strip_prefix(&format!("{real}/")))
+    }
+
+    /// Registers `p` as a copy of a tree that is not in the store, with
+    /// the hash and size already computed for it. Nix 2.35 hashes fetched
+    /// sources without copying them, so the tree may only be registered.
+    pub fn register_missing_tree(
+        &self,
+        p: &StorePath,
+        nar_hash: Hash,
+        nar_size: u64,
+    ) -> Result<StorePath> {
+        self.add_temp_root(p)?;
+        if self.is_valid(p) {
+            return Ok(p.clone());
+        }
+        let ca = format!("fixed:r:sha256:{}", nar_hash.to_nix32());
+        self.register(&PathInfo {
+            path: p.clone(),
+            nar_hash,
+            nar_size,
+            references: BTreeSet::new(),
+            deriver: None,
+            ca: Some(ca),
+        })?;
+        Ok(p.clone())
+    }
+
     pub fn nar_hash(path: &Path) -> Result<(Hash, u64)> {
         let mut sink = HashSink::new(HashAlgo::Sha256);
         nar::dump(path, &mut sink).map_err(io_err(format!("archiving '{}'", path.display())))?;
@@ -451,6 +534,33 @@ impl Store {
         name: &str,
         filter: Option<nar::Filter<'_>>,
     ) -> Result<(StorePath, Hash, u64)> {
+        // A link to a store path is hashed as the tree `src` names: its
+        // NAR is the NAR of that tree, and the tree may not be there (Nix
+        // 2.35 hashes fetched sources without copying them).
+        if let Some((root, sub)) = self.tree_root(src) {
+            let info = self
+                .query_info(&root)?
+                .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(&root)))?;
+            // Nix hashes the tree as it is fetched, so the hash comes from
+            // the narinfo of the path, wherever the contents are.
+            let (nar_hash, nar_size) = if sub.is_empty() {
+                (info.nar_hash, info.nar_size)
+            } else {
+                // An entry of the tree: its NAR is archived as usual.
+                let mut sink = HashSink::new(HashAlgo::Sha256);
+                nar::dump_filtered(src, &mut sink, filter)
+                    .map_err(io_err(format!("archiving '{}'", src.display())))?;
+                sink.finish()
+            };
+            let p = self.dir.make_fixed_output_path(
+                FileIngestion::Recursive,
+                &nar_hash,
+                name,
+                &BTreeSet::new(),
+                false,
+            )?;
+            return Ok((p, nar_hash, nar_size));
+        }
         let mut sink = HashSink::new(HashAlgo::Sha256);
         nar::dump_filtered(src, &mut sink, filter)
             .map_err(io_err(format!("archiving '{}'", src.display())))?;

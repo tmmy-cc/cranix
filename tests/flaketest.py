@@ -534,6 +534,60 @@ def check_tests(tmp):
             check(f"flake check {name}{run_} (status)", n.returncode, o.returncode, f"\n  {o.stderr[-400:]}")
 
 
+def registry_tests(tmp):
+    """`nix registry resolve`, in a user registry of its own."""
+    home = os.path.join(tmp, "registry-home")
+    os.makedirs(home)
+    env = dict(os.environ, XDG_CONFIG_HOME=home)
+    system = subprocess.run(["nix", "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"],
+                            capture_output=True, text=True).stdout
+    d = os.path.join(tmp, "registry-flake")
+    os.makedirs(d)
+    write_flake(d, """{
+  outputs = { self }: {
+    packages.SYS.default = derivation { name = "p"; system = "SYS"; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; };
+  };
+}
+""".replace("SYS", system))
+    # `nix registry resolve` arrived in Nix 2.33.
+    nix_resolve = [
+        "--extra-experimental-features",
+        "nix-command",
+        "registry",
+        "resolve",
+    ]
+    if run(["nix", *nix_resolve, "nixpkgs"], tmp)[0] is None:
+        print("skipping registry resolve: nix has no 'registry resolve'")
+        return
+    for name, args in {
+        "direct": ["github:NixOS/nixpkgs"],
+        "direct subdir": ["github:NixOS/nixpkgs?dir=x"],
+        "indirect with branch": ["nixpkgs/25.05"],
+        "unknown": ["not-a-flake-name"],
+        "nothing": [],
+    }.items():
+        n = subprocess.run(
+            ["nix", *nix_resolve, *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        o = subprocess.run(
+            [cranix, *nix_resolve, *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        check(f"registry resolve {name} (stdout)", n.stdout, o.stdout)
+        check(f"registry resolve {name} (status)", n.returncode, o.returncode)
+    for name, args in {
+        "add": ["add", "regtest", f"path:{d}"],
+        "resolve added": ["resolve", "regtest"],
+    }.items():
+        n = subprocess.run(
+            ["nix", *nix_resolve[:-1], *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        o = subprocess.run(
+            [cranix, *nix_resolve[:-1], *args], capture_output=True, text=True, env=env, cwd=tmp
+        )
+        check(f"registry {name} (stdout)", n.stdout, o.stdout)
+        check(f"registry {name} (status)", n.returncode, o.returncode)
+
+
 def nixpkgs_tests(tmp):
     nix, _ = run(["nix", "eval", "nixpkgs#hello.drvPath"], tmp)
     if nix is None:
@@ -592,6 +646,7 @@ def main():
         flake_tests(tmp)
         show_tests(tmp)
         check_tests(tmp)
+        registry_tests(tmp)
         nixpkgs_tests(tmp)
         if network:
             network_tests(tmp)

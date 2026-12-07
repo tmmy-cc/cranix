@@ -131,6 +131,15 @@ fn parse_path(
     allow_missing: bool,
     is_flake: bool,
 ) -> Result<(FlakeRef, String)> {
+    // A path that went through the URL parser has its special characters
+    // escaped, as `path:/tmp/a%20b`; one written as `path:` again is kept
+    // as it is.
+    let mut u = u;
+    if let Some(rest) = u.strip_prefix("path:").filter(|r| r.starts_with('/'))
+        && rest.contains('%')
+    {
+        u = rest;
+    }
     let path_end = u.find(['#', '?']);
     let mut frag_start = path_end;
     if let Some(pe) = path_end
@@ -153,6 +162,16 @@ fn parse_path(
         _ => Default::default(),
     };
     if let Some(base) = base_dir {
+        if is_flake
+            && !path.starts_with('/')
+            && !path.starts_with('.')
+            && parse_url(path.trim_start_matches("path:")).is_err()
+        {
+            // Flake references name a path that is absolute or relative
+            // to a base directory (an input's `path:./foo`); on the
+            // command line a bare path is taken as absolute.
+            return Err(format!("flake reference '{u}' is not an absolute path"));
+        }
         path = if path.starts_with('/') {
             canon(&path)
         } else {
