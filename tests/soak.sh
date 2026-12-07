@@ -352,6 +352,10 @@ deltas() {
   if command -v sqlite3 > /dev/null; then
     sqlite3 "$db" 'select path from ValidPaths' | sed 's|.*/||' > "$tmp/recorded" ||
       { echo "cannot read $db"; return 0; }
+  elif [ -n "$system" ]; then
+    # The rows are the daemon's: `--store /nix` would open a chroot store
+    # whose var/nix is empty, and compare against nothing.
+    "$CRANIX" --store daemon store ls | sed 's|.*/||' > "$tmp/recorded"
   else
     "$CRANIX" --store "$s" store ls | sed 's|.*/||' > "$tmp/recorded"
   fi
