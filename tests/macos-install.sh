@@ -3,7 +3,7 @@
 # host, builds through the daemon as the calling user and uninstalls it
 # again, comparing users, groups, volumes, launchd jobs and /etc with the
 # state before, and checks that cranix builds as a _nixbld build user.
-# `upgrade` installs Nix 2.24 with its official installer first, switches
+# `upgrade` installs Nix 2.35.6 with its official installer first, switches
 # it to cranix and uninstalls back to Nix.
 #
 #   tests/macos-install.sh install|upgrade BUNDLE_DIR
@@ -25,7 +25,7 @@ bundle=$(cd "$2" && pwd)
 [ "${GITHUB_ACTIONS:-}" = true ] || fail "changes the host: runs only on a CI runner"
 [ -x "$bundle/install" ] || fail "$bundle/install: not a release bundle"
 
-nix_version=2.24.10
+nix_version=2.35.6
 daemon_label=org.nixos.nix-daemon
 tmp=$(mktemp -d /tmp/cxmacos.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
@@ -149,7 +149,7 @@ test_install() {
     [ -f /nix/var/cranix/receipt.json ] || fail "no receipt"
     wait_for_daemon
     [ "$(user_sh 'command -v nix')" = /nix/var/nix/profiles/default/bin/nix ] || fail "the shell hook does not put nix on PATH"
-    user_sh 'nix --version' | grep -q 'compatible with Nix 2.24' || fail "nix is not cranix"
+    user_sh 'nix --version' | grep -q 'compatible with Nix 2.35' || fail "nix is not cranix"
     build after-install > /dev/null
 
     echo "== build users"
@@ -181,7 +181,7 @@ test_upgrade() {
     echo "== upgrade"
     installer upgrade --yes
     wait_for_daemon
-    user_sh 'nix --version' | grep -q 'compatible with Nix 2.24' || fail "nix is not cranix"
+    user_sh 'nix --version' | grep -q 'compatible with Nix 2.35' || fail "nix is not cranix"
     build on-cranix > /dev/null
     check_build_users on-cranix
     [ -e "$on_nix" ] || fail "the upgrade lost $on_nix"

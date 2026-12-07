@@ -1120,7 +1120,7 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
         ("currentSystem", Value::str(opts.system.as_str())),
         ("currentTime", Value::Int(now)),
         ("langVersion", Value::Int(6)),
-        ("nixVersion", Value::str("2.24.0")),
+        ("nixVersion", Value::str(cranix_core::NIX_VERSION)),
         ("nixPath", nix_path),
         ("derivation", derivation),
     ];

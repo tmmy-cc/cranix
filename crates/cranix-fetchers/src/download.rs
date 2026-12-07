@@ -42,7 +42,10 @@ pub fn download(
         "--retry",
         "2",
     ]);
-    cmd.args(["--user-agent", "curl/8 Nix/2.24.10"]);
+    cmd.args([
+        "--user-agent",
+        &format!("curl/8 Nix/{}", cranix_core::NIX_VERSION),
+    ]);
     cmd.arg("--dump-header")
         .arg(&hdr_file)
         .arg("--output")

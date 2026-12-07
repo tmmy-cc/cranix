@@ -164,3 +164,15 @@ fn distinct_names_do_not_stay_in_the_interner() {
     .join()
     .unwrap();
 }
+
+/// `builtins.nixVersion` is the Nix release cranix follows, the one
+/// `nix --version` names.
+#[test]
+fn nix_version_is_the_target_release() {
+    let ev = eval("nixversion");
+    let v = ev
+        .eval_string("builtins.nixVersion", "/")
+        .and_then(|v| ev.force_plain_str(&v))
+        .unwrap();
+    assert_eq!(v, cranix_core::NIX_VERSION);
+}

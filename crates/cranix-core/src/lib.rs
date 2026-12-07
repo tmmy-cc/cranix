@@ -9,9 +9,11 @@ pub mod narinfo;
 pub mod signing;
 pub mod store_path;
 pub mod units;
+pub mod version;
 pub mod wire;
 
 pub use derivation::{CaMethod, Derivation, DrvHash, Output, OutputKind};
 pub use hash::{Hash, HashAlgo};
 pub use narinfo::NarInfo;
 pub use store_path::{FileIngestion, StoreDir, StorePath};
+pub use version::NIX_VERSION;

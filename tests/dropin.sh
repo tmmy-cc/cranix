@@ -32,7 +32,7 @@ export NONCE
 
 echo "== versions"
 v=$(nix --version)
-[ "$v" = "nix (cranix, compatible with Nix 2.24) 2.24.10" ] || fail "nix --version: $v"
+[ "$v" = "nix (cranix, compatible with Nix 2.35) 2.35.6" ] || fail "nix --version: $v"
 nix-build --version | grep -q '^nix-build (cranix, ' || fail "nix-build --version"
 
 # A nixpkgs stand-in: what nixos-rebuild and home-manager evaluate.

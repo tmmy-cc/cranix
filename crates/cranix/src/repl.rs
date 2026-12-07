@@ -300,7 +300,10 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut show_trace = cli.show_trace;
     let interactive = std::io::stdin().is_terminal();
     if interactive {
-        eprintln!("cranix repl, compatible with Nix 2.24\nType :? for help.");
+        eprintln!(
+            "cranix repl, compatible with Nix {}\nType :? for help.",
+            cranix_core::version::nix_version_line()
+        );
     }
     // Off a terminal, the lines of stdin, read in one go so that a line can
     // go in front of the others when a complete input ends early.
@@ -552,7 +555,7 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Nix 2.24's documentation of the builtins, from `nix __dump-language`:
+/// Nix 2.35.6's documentation of the builtins, from `nix __dump-language`:
 /// name, arguments and the Markdown text, with newlines as `\n`.
 const BUILTIN_DOCS: &str = include_str!("builtin-docs.tsv");
 
@@ -679,7 +682,7 @@ fn attr_names(ev: &cranix_eval::Eval, scope: &Scope, expr: &str) -> Vec<String> 
 }
 
 /// `:edit expr`: the file to edit and the line to start at, from a path,
-/// or from the `meta.position` of a package, as Nix 2.24 finds them.
+/// or from the `meta.position` of a package, as Nix 2.35.6 finds them.
 fn edit_target(
     ev: &cranix_eval::Eval,
     scope: &Scope,

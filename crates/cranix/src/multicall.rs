@@ -135,7 +135,7 @@ pub fn called_as(argv0: &str) -> Option<&'static str> {
 /// version, so both are the Nix release cranix follows. `cranix --version`
 /// prints cranix's own.
 pub fn version_line(name: &str) -> String {
-    let minor: String = NIX_VERSION.split('.').take(2).collect::<Vec<_>>().join(".");
+    let minor = cranix_core::version::nix_version_line();
     format!("{name} (cranix, compatible with Nix {minor}) {NIX_VERSION}")
 }
 
@@ -1188,10 +1188,7 @@ mod tests {
         let Ok(Plan::Print(v)) = plan_of("nix", &["--version"]) else {
             panic!()
         };
-        assert_eq!(
-            v,
-            format!("nix (cranix, compatible with Nix 2.24) {NIX_VERSION}")
-        );
+        assert_eq!(v, version_line("nix"));
         assert_eq!(
             cranix_version_line(),
             format!(

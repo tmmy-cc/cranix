@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PKG: &str = "/nix/store/0c7rvvdbp0aq6ypqmqnfsyf6bx1dnrxa-cranix-0.1.0";
-const OLD_NIX: &str = "/nix/store/1bn6c0x0xlbn3jn4g6qkbrckkgsw5cbq-nix-2.24.10";
+/// A package named after the Nix release the installer replaces.
+const OLD_NIX: &str = "/nix/store/1bn6c0x0xlbn3jn4g6qkbrckkgsw5cbq-nix-2.35.6";
 
 fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("cranix-installer-{name}-{}", std::process::id()));
@@ -207,6 +208,9 @@ fn macos_install_and_uninstall() {
         log.contains("diskutil apfs addVolume disk3 APFS Nix Store -mountpoint /nix"),
         "{log}"
     );
+    // Spotlight indexes a fresh volume and then holds it open, which makes
+    // deleting it fail on uninstall, so the store is excluded from indexing.
+    assert!(log.contains("mdutil -i off /nix"), "{log}");
     assert!(
         log.contains(
             "launchctl bootstrap system /Library/LaunchDaemons/org.nixos.nix-daemon.plist"
