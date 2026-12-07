@@ -17,7 +17,8 @@ use crate::value::*;
 
 pub use crate::error::{ErrKind, EvalError, Frame, R, err, err_at, err_hint, err_kind};
 
-const MAX_CALL_DEPTH: usize = 100_000;
+/// The default of the `max-call-depth` setting, as in Nix.
+pub const DEFAULT_MAX_CALL_DEPTH: usize = 10_000;
 
 pub struct Syms {
     pub out_path: Sym,
@@ -47,6 +48,8 @@ pub struct Options {
     pub deprecations: BTreeMap<Deprecation, Lint>,
     /// The `lint-*` literal settings of Nix 2.35 that are not `ignore`.
     pub literal_lints: BTreeMap<crate::parser::LiteralLint, Lint>,
+    /// The `max-call-depth` setting, which bounds function calls.
+    pub max_call_depth: usize,
 }
 
 /// How a deprecated construct is reported.
@@ -1101,7 +1104,7 @@ impl Eval {
 
     fn call_lambda(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
         let d = self.depth.get();
-        if d > MAX_CALL_DEPTH {
+        if d >= self.opts.max_call_depth {
             return err("stack overflow; max-call-depth exceeded");
         }
         self.count_step()?;

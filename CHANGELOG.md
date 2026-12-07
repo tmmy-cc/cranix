@@ -7,6 +7,13 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Changed
+
+- `max-call-depth` is a setting with Nix's default of 10000 function calls,
+  replacing the fixed limit of 100000, and `cranix config show` reports it.
+  Expressions that recurse 10000 to 100000 calls deep and evaluated before
+  now fail with `stack overflow; max-call-depth exceeded`.
+
 ### Added
 
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`

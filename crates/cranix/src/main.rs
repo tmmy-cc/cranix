@@ -595,6 +595,7 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
         resolve_search: Some(Box::new(flake_cmd::resolve_search_entry)),
         deprecations: deprecations(&cli.settings),
         literal_lints: literal_lints(&cli.settings),
+        max_call_depth: max_call_depth(&cli.settings),
     };
     Ok(Eval::new(store, opts))
 }
@@ -627,6 +628,13 @@ fn deprecations(
         }
     }
     out
+}
+
+/// The `max-call-depth` setting, or Nix's default when it is unset.
+pub(crate) fn max_call_depth(s: &cranix_store::settings::Settings) -> usize {
+    s.get("max-call-depth")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH)
 }
 
 /// The literal lints of Nix 2.35 that the `lint-*` settings turn on.
