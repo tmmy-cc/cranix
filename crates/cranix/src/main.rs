@@ -217,10 +217,33 @@ impl Cli {
     }
 }
 
+/// The store `$CRANIX_STORE` or `$NIX_REMOTE` names, as the Nix names read
+/// them: a store URL, or a directory to use as a root. A command with
+/// neither opens the local store.
+fn store_from_env() -> (Option<PathBuf>, Option<cranix_daemon::client::StoreUri>) {
+    let v = match std::env::var("CRANIX_STORE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("NIX_REMOTE").ok())
+    {
+        Some(v) => v,
+        None => return (None, None),
+    };
+    match v.as_str() {
+        // As Nix: `auto` names nothing, and `local` is the local store.
+        "" | "auto" | "local" => (None, None),
+        v => match cranix_daemon::client::StoreUri::parse(v) {
+            Some(u) => (None, Some(u)),
+            None => (Some(PathBuf::from(v)), None),
+        },
+    }
+}
+
 fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
+    let (env_store, env_remote) = store_from_env();
     let mut cli = Cli {
-        store: None,
-        remote: None,
+        store: env_store,
+        remote: env_remote,
         search: Vec::new(),
         flake_search: Vec::new(),
         args: Vec::new(),
@@ -243,6 +266,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             }
             "--store" => {
                 let v = val("--store")?;
+                // The command line wins over the store the environment
+                // names, so neither is left naming the other.
+                cli.store = None;
+                cli.remote = None;
                 match cranix_daemon::client::StoreUri::parse(&v) {
                     Some(u) => cli.remote = Some(u),
                     // Nix's chroot store, `local?root=DIR`, and `local`,
@@ -377,7 +404,11 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
             }
             None => Store::open_at(d),
         },
-        None => Store::open_chroot(&default_root()),
+        // No store named: Nix's local store, `/nix`, whose database sits in
+        // `/nix/var/nix` beside it. Opening the per-user chroot store
+        // `$XDG_DATA_HOME/cranix/nix/store` instead would have a command
+        // read and verify a store whose paths no daemon ever built.
+        None => Store::open_at(Path::new("/nix")),
     }
 }
 

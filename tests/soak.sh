@@ -98,8 +98,9 @@ if [ -n "$system" ]; then
   profiles=/nix/var/nix/profiles/soak
   mkdir -p "$profiles" "$cache" "$build_dir"
   export NIX_REMOTE=daemon CRANIX_STORE=daemon
-  # Root opens the store itself; its GC falls back to the daemon's.
-  direct() { NIX_REMOTE= CRANIX_STORE= "$CRANIX" "$@"; }
+  # Root opens the system store itself, as Nix does with no store named;
+  # its GC falls back to the daemon's.
+  direct() { NIX_REMOTE=local CRANIX_STORE= "$CRANIX" "$@"; }
 else
   s=$tmp/s
   store=$s/store

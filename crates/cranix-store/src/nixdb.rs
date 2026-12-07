@@ -27,9 +27,6 @@ use crate::{PathInfo, Result, Store, flock};
 
 /// The `db/schema` version of Nix 2.24 and later, whose tables match.
 const SCHEMA_VERSION: &str = "10";
-/// The `db/ca-schema` version that marks the realisation tables as made.
-const CA_SCHEMA_VERSION: &str = "4";
-
 
 /// Nix's `schema.sql`, so `sqlite_master` holds the same text a fresh
 /// `nix-store --init` leaves. Nix 2.35.6 adds its `SchemaMigrations`
@@ -87,7 +84,6 @@ const SCHEMA_MIGRATIONS: &str =
 /// The table Nix 2.35 creates for content-addressed derivations
 /// (`ca-specific-schema.sql`, the `20251017-ca-derivations` migration),
 /// where the store keeps its realisations, keyed by derivation path.
-
 const CA_SCHEMA: &str = "
 create table if not exists BuildTraceV3 (
     id integer primary key autoincrement not null,
