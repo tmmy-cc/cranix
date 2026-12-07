@@ -174,6 +174,11 @@ sudo rm -f /etc/synthetic.conf-E
 sudo rm -f "$marker"
 
 echo "== uninstall cranix"
+# The volume has just been written by the switches. Spotlight indexes it when
+# it is mounted and can still hold it when the uninstall unmounts it to delete
+# the volume; the installer retries that, and this gives it a head start.
+sleep 5
+sudo mdutil -i off /nix > /dev/null 2>&1 || true
 sudo "$bundle/install" uninstall --yes
 if sudo launchctl print "system/$daemon_label" > /dev/null 2>&1; then
     fail "the daemon still runs"

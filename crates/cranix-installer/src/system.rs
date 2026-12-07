@@ -89,11 +89,33 @@ impl System {
         // `launchctl bootout` returns before launchd has removed the
         // service, and a `bootstrap` of it until then fails with EIO (5).
         let bootstrap = prog == "launchctl" && args.first().is_some_and(|a| a == "bootstrap");
-        for _ in 0..20 {
-            if !bootstrap || st.code() != Some(5) {
+        // Spotlight's `mds` indexes a freshly mounted volume and keeps it
+        // open, so the unmount inside `deleteVolume` fails with -69888 until
+        // it lets go. Retry for longer than its own 10 s unmount timeout.
+        let delete_volume = is_delete_volume(argv);
+        let attempts = if delete_volume { 30 } else { 20 };
+        for _ in 0..attempts {
+            // Stop when nothing about the failure is worth retrying: a
+            // `bootstrap` that failed for another reason, or any command that
+            // succeeded (or may fail).
+            let retry = if delete_volume {
+                !st.success()
+            } else {
+                bootstrap && st.code() == Some(5)
+            };
+            if !retry {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            if delete_volume {
+                // Unmount first: a volume Spotlight holds cannot be deleted,
+                // and asking for the unmount separately makes that failure a
+                // retry instead of an ambiguity about the deletion.
+                let _ = Command::new("diskutil")
+                    .args(["unmount", "force"])
+                    .arg(&args[args.len() - 1])
+                    .status();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1000));
             st = Command::new(prog)
                 .args(args)
                 .status()
@@ -181,5 +203,53 @@ pub fn db_remove(file: &Path, name: &str) -> Result<(), String> {
         Ok(())
     } else {
         std::fs::write(file, kept).map_err(|e| format!("{}: {e}", file.display()))
+    }
+}
+
+/// Whether `argv` deletes an APFS volume, which Spotlight may hold open.
+/// [`System::run`] strips a leading `-` before this is asked, but tolerating
+/// it keeps the predicate meaningful on a receipt entry as it is written.
+fn is_delete_volume(argv: &[String]) -> bool {
+    let argv = match argv.split_first() {
+        Some((f, rest)) if f == "-" => rest,
+        _ => argv,
+    };
+    argv.first().is_some_and(|p| p == "diskutil")
+        && argv.windows(2).any(|w| w == ["apfs", "deleteVolume"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_delete_volume;
+
+    fn argv(s: &[&str]) -> Vec<String> {
+        s.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    #[test]
+    fn the_volume_deletion_is_recognised_among_diskutil_calls() {
+        assert!(is_delete_volume(&argv(&[
+            "diskutil",
+            "apfs",
+            "deleteVolume",
+            "/nix"
+        ])));
+        // A first word used by `run` to let the command fail.
+        assert!(is_delete_volume(&argv(&[
+            "-",
+            "diskutil",
+            "apfs",
+            "deleteVolume",
+            "/nix"
+        ])));
+        assert!(!is_delete_volume(&argv(&[
+            "diskutil",
+            "apfs",
+            "addVolume",
+            "APFS",
+            "Nix Store"
+        ])));
+        assert!(!is_delete_volume(&argv(&["diskutil", "unmount", "/nix"])));
+        assert!(!is_delete_volume(&argv(&["mdutil", "-i", "off", "/nix"])));
     }
 }

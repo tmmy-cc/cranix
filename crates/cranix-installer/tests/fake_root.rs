@@ -208,6 +208,9 @@ fn macos_install_and_uninstall() {
         log.contains("diskutil apfs addVolume disk3 APFS Nix Store -mountpoint /nix"),
         "{log}"
     );
+    // Spotlight indexes a fresh volume and then holds it open, which makes
+    // deleting it fail on uninstall, so the store is excluded from indexing.
+    assert!(log.contains("mdutil -i off /nix"), "{log}");
     assert!(
         log.contains(
             "launchctl bootstrap system /Library/LaunchDaemons/org.nixos.nix-daemon.plist"

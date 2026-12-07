@@ -297,6 +297,12 @@ pub fn install(sys: &System, o: &Options) -> Vec<Step> {
                     "/nix",
                 ]),
                 v(&["diskutil", "enableOwnership", "/nix"]),
+                // Spotlight indexes a freshly mounted volume at once and then
+                // holds it open, which makes the unmount `deleteVolume` does
+                // fail. Excluding the store from indexing stops that race; it
+                // is best effort, since indexing may be off already or the
+                // service absent, and the uninstall retries regardless.
+                v(&["-", "mdutil", "-i", "off", "/nix"]),
             ],
             undo: vec![v(&["diskutil", "apfs", "deleteVolume", "/nix"])],
         });
