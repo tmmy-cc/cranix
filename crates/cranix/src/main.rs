@@ -2843,7 +2843,17 @@ fn cmd_store_info(cli: &Cli) -> Result<(), String> {
         remote::eval_store(u)?;
         u.to_string()
     } else {
-        open_local_store(cli)?;
+        let store = open_local_store(cli)?;
+        // The two databases a store can have are easy to confuse: Nix's
+        // holds the paths, cranix's holds its own state, and a chroot store
+        // keeps Nix's below its root.
+        println!("Store directory: {}", store.dir.as_str());
+        println!("Real directory: {}", store.real_dir().display());
+        println!("State directory: {}", store.state_dir().display());
+        match store.nix_state_dir() {
+            Some(d) => println!("Nix database directory: {}", d.join("db").display()),
+            None => println!("Nix database directory: (none)"),
+        }
         "local".to_string()
     };
     println!("Store URL: {url}");

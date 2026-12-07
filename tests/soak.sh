@@ -383,13 +383,16 @@ direct store verify --check-contents > "$report/verify.txt" 2>&1 || {
     else
       deltas "$s/var/nix/db/db.sqlite"
     fi
+    echo "what each command opens:"
+    echo "-- direct store info"; direct store info 2>&1 | head -6
+    echo "-- daemon store info"; "$CRANIX" --store daemon store info 2>&1 | head -6
     echo "the first failing path, recorded against what is on disk:"
-    one=$(sed -n "s/^path '\([^']*\)' was modified.*/\1/p" "$report/verify.txt" | head -1)
+    one=$(sed -n "s/^path '\([^']*\)' \(was modified\|is missing from the store\).*/\1/p" "$report/verify.txt" | head -1)
     if [ -n "$one" ]; then
       echo "path $one"
       stat -c "on disk: mode %a size %s uid %u gid %g mtime %Y" "$one" 2>&1
-      direct store path-info "$one" 2>&1 | head -8
-      direct hash path --mode nar "$one" 2>&1 | head -2
+      echo "-- is it in the daemon's rows?"
+      "$CRANIX" --store daemon store ls 2>/dev/null | grep -c "${one##*/}" 2>&1
     fi
   } > "$report/verify-db.txt" 2>&1
 }
