@@ -470,7 +470,10 @@ impl Store {
         self.nix.add_temp_root(&info.path)?;
         self.import_host_references(info)?;
         self.nix
-            .register(info, &self.drv_outputs(&info.path, info.deriver.as_ref()))
+            // As Nix: only a derivation's own outputs are listed, under its
+            // own id. Registering an output would otherwise claim it is a
+            // derivation producing its deriver's outputs.
+            .register(info, &self.drv_outputs(&info.path))
     }
 
     /// A chroot store reads the objects it lacks from the host's store at
@@ -541,19 +544,15 @@ impl Store {
         p: &StorePath,
     ) -> Vec<(String, StorePath)> {
         store
-            .map(|s| s.drv_outputs(p, None))
+            .map(|s| s.drv_outputs(p))
             .unwrap_or_default()
             .into_iter()
             .collect()
     }
 
-    /// The output paths of `p` when it is a `.drv` file, and of its
-    /// deriver, which Nix lists in `DerivationOutputs`.
-    fn drv_outputs(
-        &self,
-        p: &StorePath,
-        deriver: Option<&StorePath>,
-    ) -> std::collections::BTreeMap<String, StorePath> {
+    /// The output paths of `p` when it is a `.drv` file, which Nix lists in
+    /// `DerivationOutputs`.
+    fn drv_outputs(&self, p: &StorePath) -> std::collections::BTreeMap<String, StorePath> {
         let of = |d: &StorePath| {
             let Some(name) = d.name().strip_suffix(".drv") else {
                 return Default::default();
@@ -569,11 +568,7 @@ impl Store {
                 .filter_map(|(n, o)| Some((n, o.path?)))
                 .collect()
         };
-        let mut outputs: std::collections::BTreeMap<String, StorePath> = of(p);
-        if let Some(d) = deriver {
-            outputs.extend(of(d));
-        }
-        outputs
+        of(p)
     }
 
     /// Forgets that `p` is valid.

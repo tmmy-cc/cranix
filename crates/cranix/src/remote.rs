@@ -107,12 +107,20 @@ impl Session {
                 .into_iter()
                 .map(|(n, r)| (n, r.out_path))
                 .collect();
-            // The serve protocol reports no outputs; the realisations the
-            // build registered name them.
+            // The serve protocol of Nix 2.35 reports the outputs it built;
+            // one older than 2.8 reports none, so the derivation names
+            // them, or the realisations the build registered.
             if outs.is_empty() {
-                let names: Vec<String> = eval.read_derivation(&drv)?.outputs.into_keys().collect();
+                let drv_text = eval.read_derivation(&drv)?;
+                let names: Vec<String> = drv_text.outputs.keys().cloned().collect();
                 for (n, r) in self.conn.query_realisations(&drv, &names)? {
                     outs.insert(n, r.out_path);
+                }
+                // Last resort: the output paths the derivation fixes.
+                for (n, o) in &drv_text.outputs {
+                    if let Some(p) = &o.path {
+                        outs.entry(n.clone()).or_insert_with(|| p.clone());
+                    }
                 }
             }
             out.insert(drv, outs);

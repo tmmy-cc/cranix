@@ -82,11 +82,15 @@ impl Store {
         let _excl = if deleting {
             flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
                 .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
-            Some(
-                self.gc_excl
-                    .write()
-                    .map_err(|_| "the store's collector lock is poisoned".to_string())?,
-            )
+            match self.gc_excl.write() {
+                Ok(g) => Some(g),
+                Err(_) => {
+                    // Give the store's own lock back before leaving, or
+                    // this process holds an exclusive lock it never drops.
+                    let _ = flock(&self.lock, libc::LOCK_SH);
+                    return Err("the store's collector lock is poisoned".to_string());
+                }
+            }
         } else {
             None
         };

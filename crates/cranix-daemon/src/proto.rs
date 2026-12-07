@@ -603,17 +603,22 @@ impl BuildResult {
                 }
             }
         }
-        if has(version, FEATURE_REALISATION_WITH_PATH) {
+        // Nix 2.35's serve protocol (2.8) keys each output by its name and
+        // sends the path; before it the JSON is keyed by `<hash>!<output>`.
+        if minor(version) >= 8 {
             w.write_u64(self.built_outputs.len() as u64)?;
             for (name, r) in &self.built_outputs {
                 w.write_str(name)?;
                 r.write_unkeyed(w, sd)?;
             }
-        } else if minor(version) >= 28 {
-            w.write_u64(self.built_outputs.len() as u64)?;
-            for r in self.built_outputs.values() {
-                w.write_str(&r.id)?;
-                w.write_str(&r.to_json())?;
+        } else {
+            // The map is read only at 2.6 and later.
+            if minor(version) >= 6 {
+                w.write_u64(self.built_outputs.len() as u64)?;
+                for r in self.built_outputs.values() {
+                    w.write_str(&r.id)?;
+                    w.write_str(&r.to_json())?;
+                }
             }
         }
         Ok(())
@@ -643,14 +648,14 @@ impl BuildResult {
             res.cpu_user = opt()?;
             res.cpu_system = opt()?;
         }
-        if has(version, FEATURE_REALISATION_WITH_PATH) {
+        if minor(version) >= 8 {
             let n = r.read_u64()?;
             for _ in 0..n {
                 let name = r.read_string()?;
                 let real = Realisation::read_unkeyed(r, sd, &name)?;
                 res.built_outputs.insert(name, real);
             }
-        } else if minor(version) >= 28 {
+        } else if minor(version) >= 6 {
             let n = r.read_u64()?;
             for _ in 0..n {
                 let id = r.read_string()?;
@@ -882,31 +887,33 @@ mod tests {
                 sp("00000000000000000000000000000000-bar"),
             ),
         );
-        let with_path = PROTOCOL_VERSION | FEATURE_REALISATION_WITH_PATH;
-        for v in [with_path, PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 28] {
+        // 2.8 keys by name, 1.38 predates it, and 1.36/1.6 older still.
+        for v in [2 << 8 | 8, PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 6] {
             let mut buf = Vec::new();
             res.write(&mut buf, &sd(), v).unwrap();
             let mut r = &buf[..];
             let got = BuildResult::read(&mut r, &sd(), v).unwrap();
             assert!(r.is_empty());
-            if v == with_path {
-                // The output is keyed by its name alone.
-                assert_eq!(
-                    got.built_outputs["out"].out_path,
-                    res.built_outputs["out"].out_path
-                );
-                assert_eq!(got.built_outputs["out"].id, "out");
-            } else if minor(v) >= 37 {
-                assert_eq!(got, res);
-            } else if minor(v) >= 29 {
-                let old = BuildResult {
-                    cpu_user: None,
-                    ..res.clone()
-                };
-                assert_eq!(got, old);
-            } else {
-                assert_eq!(got.built_outputs, res.built_outputs);
+            // Each version carries what the wire holds for it: the id is
+            // the output's name alone from 2.8 up, times from 2.3, cpu
+            // times from 2.37.
+            let mut want = res.clone();
+            if minor(v) >= 8 {
+                // The wire carries no id, so the name is the id.
+                for (name, r) in &mut want.built_outputs {
+                    r.id = name.clone();
+                }
             }
+            if minor(v) < 37 {
+                want.cpu_user = None;
+                want.cpu_system = None;
+            }
+            if minor(v) < 29 {
+                want.times_built = 0;
+                want.start_time = 0;
+                want.stop_time = 0;
+            }
+            assert_eq!(got, want);
         }
     }
 

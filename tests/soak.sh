@@ -399,8 +399,9 @@ direct store verify --check-contents > "$report/verify.txt" 2>&1 || {
 }
 if [ -n "$real_nix" ] && "$real_nix" --version | grep -qF " $(cat "$(dirname "$0")/reference-nix-version")"; then
   if [ -n "$system" ]; then
-    # The system store: root opens /nix itself.
-    url="/nix"
+    # The system store: root opens it. Nix reads a bare path as a chroot
+    # store below it, `/nix/nix/store`, so `local` names the store itself.
+    url="--store local"
   else
     url="--store local?store=$store&state=$s/var/nix"
   fi

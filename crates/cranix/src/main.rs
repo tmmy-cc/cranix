@@ -230,7 +230,9 @@ fn store_from_env() -> (Option<PathBuf>, Option<cranix_daemon::client::StoreUri>
         None => return (None, None),
     };
     match v.as_str() {
-        // As Nix: `auto` names nothing, and `local` is the local store.
+        // As Nix: `auto` names nothing and `local` is the local store, so
+        // both fall to the local store below, which `open_local_store`
+        // picks from what this process may open.
         "" | "auto" | "local" => (None, None),
         v => match cranix_daemon::client::StoreUri::parse(v) {
             Some(u) => (None, Some(u)),
@@ -404,12 +406,42 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
             }
             None => Store::open_at(d),
         },
-        // No store named: Nix's local store, `/nix`, whose database sits in
-        // `/nix/var/nix` beside it. Opening the per-user chroot store
-        // `$XDG_DATA_HOME/cranix/nix/store` instead would have a command
-        // read and verify a store whose paths no daemon ever built.
-        None => Store::open_at(Path::new("/nix")),
+        // No store named: Nix's `auto`, which picks the store below.
+        None => auto_store(),
     }
+}
+
+/// Nix's `auto` store: the local store when this process may write its
+/// state directory, else the daemon when one listens, else — below a
+/// `/nix` that does not exist, as an unprivileged user — a chroot store of
+/// its own. Anything else would have a command read and verify a store
+/// whose paths no daemon ever built.
+fn auto_store() -> Result<Store, String> {
+    let state = Path::new("/nix/var/nix");
+    // `access(R_OK | W_OK)` on the state directory, as Nix asks.
+    // SAFETY: access has no preconditions.
+    if unsafe { libc::access(c"/nix/var/nix".as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
+        return Store::open_at(Path::new("/nix"));
+    }
+    let socket = std::env::var("NIX_DAEMON_SOCKET_PATH")
+        .unwrap_or_else(|_| cranix_daemon::client::DEFAULT_SOCKET.to_string());
+    if let Some(u) = Path::new(&socket)
+        .exists()
+        .then(|| cranix_daemon::client::StoreUri::parse("daemon"))
+        .flatten()
+    {
+        return remote::eval_store(&u);
+    }
+    let root = default_root().join("nix/root");
+    if !state.exists() && !root.exists() {
+        std::fs::create_dir_all(&root)
+            .map_err(|e| format!("creating the chroot store '{}': {e}", root.display()))?;
+    }
+    if !state.exists() && root.exists() {
+        return Store::open_chroot(&root);
+    }
+    // Nothing else to open: let the local store report why it cannot.
+    Store::open_at(Path::new("/nix"))
 }
 
 /// The parameters of Nix's local store URL, `local` or `local?PARAMS`;
@@ -1645,19 +1677,23 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     let mut opaque = BTreeSet::new();
     if ca {
         for (d, o) in &wanted {
+            // The trace is what the command reports, so it is asked for
+            // every output: a build that just ran registers the entry the
+            // opaque path alone would hide.
+            let traced = trace.query(&ev.store, d, o)?;
             let path = match built.get(d).and_then(|m| m.get(o)) {
                 Some(p) => p.clone(),
                 None => {
                     let drv = ev.store.read_derivation(d)?;
-                    // Asking the derivation for the output resolves it, and
-                    // the realisations it has are the entry.
-                    let p = trace.query(&ev.store, d, o)?;
-                    ev.store.output_path(d, &drv, o)?.or(p).ok_or_else(|| {
-                        format!(
-                            "cannot operate on output '{o}' of the unbuilt derivation '{}'",
-                            ev.store.dir.print(d)
-                        )
-                    })?
+                    ev.store
+                        .output_path(d, &drv, o)?
+                        .or(traced)
+                        .ok_or_else(|| {
+                            format!(
+                                "cannot operate on output '{o}' of the unbuilt derivation '{}'",
+                                ev.store.dir.print(d)
+                            )
+                        })?
                 }
             };
             if trace.entries.is_empty()

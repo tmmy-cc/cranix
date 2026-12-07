@@ -92,6 +92,8 @@ create table if not exists BuildTraceV3 (
     outputPath text not null,
     signatures text -- space-separated list
 );
+
+create index if not exists IndexBuildTraceV3 on BuildTraceV3(drvPath, outputName);
 insert or ignore into SchemaMigrations values('20251017-ca-derivations');
 ";
 
@@ -598,7 +600,14 @@ impl NixDb {
     /// of Nix 2.24 and 2.3x whose entries name their derivation by its
     /// hash modulo.
     pub fn query_realisation(&self, id: &DrvOutput) -> Result<Option<Realisation>> {
-        self.query_realisation_at(id, None)
+        // `BuildTraceV3` has no foreign key to `ValidPaths`, so a row can
+        // outlive the output it names; a caller reads "a realisation
+        // exists" as "the output is present", so a collected output is no
+        // realisation.
+        Ok(match self.query_realisation_at(id, None)? {
+            Some(r) if self.is_valid(&r.out_path)? => Some(r),
+            _ => None,
+        })
     }
 
     /// [`Self::query_realisation`], for the output path a write of an old
@@ -614,7 +623,8 @@ impl NixDb {
             let found: Option<(String, Option<String>)> = conn
                 .query_row(
                     "select outputPath, signatures from BuildTraceV3 where drvPath = ? and outputName = ?",
-                    params![self.dir.print(&id.drv_path), id.output],
+                    // Nix binds `StorePath::to_string()`, the base name.
+                    params![id.drv_path.base_name(), id.output],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
@@ -669,7 +679,9 @@ impl NixDb {
         if !Self::has_table(&tx, "BuildTraceV3")? {
             tx.execute_batch(CA_SCHEMA).map_err(db_err(err()))?;
         }
-        let key = self.dir.print(&r.id.drv_path);
+        // Nix stores the derivation's base name here and its output's full
+        // path, so that Nix and cranix read each other's entries.
+        let key = r.id.drv_path.base_name().to_string();
         let out = self.dir.print(&r.out_path);
         let old: Option<(String, Option<String>)> = tx
             .query_row(
@@ -769,8 +781,10 @@ impl NixDb {
         for (key, output, printed) in rows {
             // Entries of Nix before 2.35 name their derivation by its hash
             // modulo; a valid derivation with the output is the one meant.
-            let drv_path = match self.dir.to_store_path(&key) {
-                Some((d, "")) => Some(d),
+            let drv_path = match StorePath::from_base_name(&key) {
+                // Nix names the derivation by its base name.
+                Ok(d) if d.is_derivation() => Some(d),
+                // Entries of Nix before 2.35 name it by its hash modulo.
                 _ => self
                     .derivations_of_hash(&key, Some(&printed))
                     .map(|d| d.into_iter().next())?,
@@ -1310,6 +1324,53 @@ mod tests {
         store.query_info(p).unwrap().unwrap().nar_hash.to_base16()
     }
 
+    /// A row as Nix 2.35.6 writes it: the derivation by its base name, the
+    /// output by its full path, read back by cranix.
+    #[test]
+    fn a_row_of_nix_is_read() {
+        let (tmp, store) = nix_store("nix-row");
+        let none = BTreeSet::new();
+        let drv_path = drv(&store, 41, "echo a > $out");
+        let out = store.add_text("out", b"a", &none).unwrap();
+        let signed_drv = drv(&store, 42, "echo b > $out");
+        let signed_out = store.add_text("out", b"b", &none).unwrap();
+        // Nix creates the table with its migration; do the same, then
+        // insert through it rather than through cranix's writer.
+        {
+            // Nix's own DDL, then `insert into BuildTraceV3` as Nix binds it:
+            // `to_string()` of the derivation is its base name, the output
+            // its printed path.
+            let c = Connection::open(tmp.join("var/nix/db/db.sqlite")).unwrap();
+            c.execute_batch(&format!("{SCHEMA_MIGRATIONS}{CA_SCHEMA}"))
+                .unwrap();
+            let _ = c.execute_batch("begin immediate");
+            for (d, o, sigs) in [(&drv_path, &out, ""), (&signed_drv, &signed_out, "k:1")] {
+                c.execute(
+                    "insert into BuildTraceV3 (drvPath, outputName, outputPath, signatures) values (?, ?, ?, ?)",
+                    params![d.base_name(), "out", store.dir.print(o), sigs],
+                )
+                .unwrap();
+            }
+            let _ = c.execute_batch("commit");
+        }
+        let r = store
+            .query_realisation(&DrvOutput::new(drv_path.clone(), "out"))
+            .unwrap()
+            .expect("the row of Nix is read");
+        assert_eq!(r.out_path, out);
+        let mut signed = Realisation::new(
+            DrvOutput::new(signed_drv.clone(), "out"),
+            signed_out.clone(),
+        );
+        signed.signatures.insert("k:1".into());
+        assert_eq!(store.query_realisation(&signed.id).unwrap(), Some(signed));
+        // And the entry found by its output names the derivation.
+        let found = store.realisations_of(&[out.clone()].into()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, DrvOutput::new(drv_path, "out"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn realisations_go_to_the_nix_database() {
         let (tmp, store) = nix_store("realisations");
@@ -1338,12 +1399,14 @@ mod tests {
                 "select drvPath || '|' || outputName || '|' || outputPath || '|' || signatures from BuildTraceV3 order by id"
             ),
             vec![
+                // Nix names the derivation by its base name and its output
+                // by the full path.
                 format!(
                     "{}|out|{}|builder-1:AAAA",
-                    store.dir.print(&dep_drv),
+                    dep_drv.base_name(),
                     store.dir.print(&dep_out)
                 ),
-                format!("{}|out|{}|", store.dir.print(&d_drv), store.dir.print(&out)),
+                format!("{}|out|{}|", d_drv.base_name(), store.dir.print(&out)),
             ]
         );
         assert_eq!(store.query_realisation(&r.id).unwrap(), Some(r.clone()));
@@ -1375,6 +1438,9 @@ mod tests {
             sql(&tmp, "select count(*) from BuildTraceV3"),
             vec!["2".to_string()]
         );
+        // ...but a collected output is no realisation: a caller reads one
+        // as "the output is present".
+        assert!(store.query_realisation(&r.id).unwrap().is_none());
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -1456,7 +1522,7 @@ mod tests {
         );
         assert_eq!(
             sql(&tmp, "select drvPath from BuildTraceV3"),
-            vec![store.dir.print(&drv)]
+            vec![drv.base_name().to_string()]
         );
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1523,7 +1589,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sql(&tmp, "select drvPath from BuildTraceV3"),
-            vec![store.dir.print(&third_drv)]
+            vec![third_drv.base_name().to_string()]
         );
         assert_eq!(
             sql(&tmp, "select count(*) from Realisations"),
