@@ -43,7 +43,7 @@ impl Store {
         for (name, o) in &drv.outputs {
             let p = match &o.path {
                 Some(p) => p.clone(),
-                None => match self.query_output_realisation(drv, name)? {
+                None => match self.query_output_realisation(drv_path, name)? {
                     Some(r) => r.out_path,
                     None => {
                         return Err(format!(
@@ -71,7 +71,6 @@ impl Store {
         progress: &str,
     ) -> Result<BTreeMap<String, StorePath>> {
         let mut input_paths = BTreeMap::new();
-        let mut input_realisations = Vec::new();
         for (d, outs) in &drv.input_drvs {
             let dd = match all.get(d) {
                 Some(dd) => dd.clone(),
@@ -86,26 +85,21 @@ impl Store {
             }
             let done = built.lock().unwrap().get(d).cloned();
             for o in outs {
-                let realisation = if dd.is_impure() {
-                    None
-                } else {
-                    self.query_output_realisation(&dd, o)?
-                };
                 let p = match (
                     done.as_ref().and_then(|m| m.get(o)),
                     &dd.outputs.get(o).and_then(|x| x.path.clone()),
-                    &realisation,
                 ) {
-                    (Some(p), _, _) | (None, Some(p), _) => p.clone(),
-                    (None, None, Some(r)) => r.out_path.clone(),
-                    (None, None, None) => {
-                        return Err(format!(
-                            "output '{o}' of input '{}' is not realised",
-                            self.dir.print(d)
-                        ));
-                    }
+                    (Some(p), _) | (None, Some(p)) => p.clone(),
+                    (None, None) => match self.query_output_realisation(d, o)? {
+                        Some(r) => r.out_path,
+                        None => {
+                            return Err(format!(
+                                "output '{o}' of input '{}' is not realised",
+                                self.dir.print(d)
+                            ));
+                        }
+                    },
                 };
-                input_realisations.extend(realisation);
                 input_paths.insert((d.clone(), o.clone()), p);
             }
         }
@@ -122,32 +116,37 @@ impl Store {
             self.dir.print(drv_path),
             self.dir.print(&resolved_path)
         ));
-        let outputs = if self.missing_outputs(&resolved)? {
+        // The resolved derivation is valid before the build registers its
+        // outputs, as in Nix.
+        if !drv.is_impure() && !self.is_valid(&resolved_path) {
+            self.add_text(
+                &format!("{}.drv", resolved.name),
+                text.as_bytes(),
+                &resolved.references(),
+            )?;
+        }
+        let outputs = if self.missing_outputs(&resolved_path, &resolved)? {
             self.build_derivation(&resolved_path, &resolved, all, opts, progress)?
         } else {
             self.output_paths(&resolved_path, &resolved)?
         };
 
+        // As Nix's `tryResolve`, which this is the goal of: the derivation
+        // is registered with its outputs, and its realisations key by the
+        // path of its resolved form.
         if !drv.is_impure() {
-            let h = self.static_output_hash(drv)?;
-            let inputs = self.realisation_closure(input_realisations)?;
+            if !self.is_valid(&resolved_path) {
+                self.add_text(
+                    &format!("{}.drv", resolved.name),
+                    text.as_bytes(),
+                    &resolved.references(),
+                )?;
+            }
             for (name, p) in &outputs {
-                let mut r = Realisation::new(
-                    DrvOutput {
-                        drv_hash: h.clone(),
-                        output: name.clone(),
-                    },
+                let r = Realisation::new(
+                    DrvOutput::new(resolved_path.clone(), name.clone()),
                     p.clone(),
                 );
-                let refs = self
-                    .query_info(p)?
-                    .map(|i| i.references)
-                    .unwrap_or_default();
-                r.dependent_realisations = inputs
-                    .iter()
-                    .filter(|(_, q)| refs.contains(q))
-                    .map(|(k, q)| (k.clone(), q.clone()))
-                    .collect();
                 self.register_realisation(&r)?;
             }
         }

@@ -29,7 +29,24 @@ fn store_info_reaches_local_store_and_binary_cache() {
         String::from_utf8(o.stdout).unwrap()
     };
     let local = root.join("store");
-    assert_eq!(run(local.to_str().unwrap(), "info"), "Store URL: local\n");
+    // A local store names the directories it opened: the two databases a
+    // store can have are easy to confuse, so `info` reports where each is.
+    let info = run(local.to_str().unwrap(), "info");
+    assert!(info.ends_with("Store URL: local\n"), "{info}");
+    assert!(
+        info.contains(&format!(
+            "Store directory: {}",
+            local.join("store").display()
+        )),
+        "{info}"
+    );
+    assert!(
+        info.contains(&format!(
+            "Nix database directory: {}/var/nix/db",
+            local.display()
+        )),
+        "{info}"
+    );
     let cache = format!("file://{}", root.join("cache").display());
     assert_eq!(run(&cache, "ping"), format!("Store URL: {cache}\n"));
     let _ = fs::remove_dir_all(&root);

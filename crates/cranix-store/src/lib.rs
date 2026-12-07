@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{DrvHash, FileIngestion, StoreDir, StorePath, nar};
+use cranix_core::{Derivation, DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::canonicalise;
 pub use missing::Missing;
@@ -64,11 +64,21 @@ pub struct Store {
     /// Shared `flock` on `state/gc.lock`, held for the handle's lifetime so
     /// garbage collection can tell the store is in use.
     lock: Arc<fs::File>,
+    /// Serialises this process's builds against its own collector. The
+    /// `flock` above cannot: a process may upgrade a lock it already holds
+    /// from shared to exclusive, which succeeds and then excludes only other
+    /// processes, so a daemon's collector and its builds would run at once
+    /// and the collector could remove a path a build had just registered.
+    gc_excl: Arc<std::sync::RwLock<()>>,
     /// Binary caches consulted for missing paths; none by default.
     subst: substitute::Substituters,
     /// `hashDerivationModulo` of `.drv` files, which content-addressed
     /// builds need to name realisations.
-    drv_hashes: Arc<Mutex<HashMap<StorePath, DrvHash>>>,
+    /// The hash modulo of each derivation, by its path and the store
+    /// directory it is printed with: the hash covers the derivation's
+    /// output paths, so the same `.drv` hashes differently in another
+    /// store, as chroot stores of a test are.
+    drv_hashes: Arc<Mutex<HashMap<(StoreDir, StorePath), DrvHash>>>,
     /// `secret-key-files`: keys that sign the realisations registered here.
     signing_keys: SigningKeys,
     /// Nix's GC roots, honoured as well for the system store.
@@ -79,6 +89,12 @@ pub struct Store {
     /// roots-daemon`, when the `local-overlay-store` feature (the value)
     /// is enabled.
     use_roots_daemon: Option<bool>,
+    /// Derivations by the path of their resolved form, for the keys of
+    /// realisations.
+    pub(crate) resolved: Arc<Mutex<HashMap<StorePath, (Derivation, StorePath)>>>,
+    /// For tests: the collector ignores the temporary roots this process
+    /// registers, which would otherwise keep what a test collects alive.
+    unrestrained_gc: bool,
 }
 
 /// Secret keys, printed by their names only.
@@ -159,8 +175,27 @@ impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
     pub fn open(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
+        // Nix keeps its state in `var/nix` beside the store directory:
+        // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
+        // chroot store.
+        let top = real
+            .parent()
+            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?
+            .to_path_buf();
+        Store::open_with_nix_state(dir, real, state, &top.join("var/nix"))
+    }
+
+    /// [`Self::open`], with Nix's state (its database, the collector's
+    /// roots and its temporary roots) in `nix_state`: a chroot store reads
+    /// the database of the store it lies in.
+    fn open_with_nix_state(
+        dir: StoreDir,
+        real: PathBuf,
+        state: PathBuf,
+        nix_state: &Path,
+    ) -> Result<Store> {
         Store::prepare(&real, &state)?;
-        Store::attach(dir, real, state)
+        Store::attach_with_nix_state(dir, real, state, nix_state)
     }
 
     /// Creates the directories of a store without taking its lock.
@@ -182,6 +217,24 @@ impl Store {
     /// Opens a store whose directories [`prepare`](Self::prepare) made, and
     /// holds a shared lock on it until it closes.
     pub fn attach(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
+        // Nix keeps its state in `var/nix` beside the store directory:
+        // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
+        // chroot store.
+        let top = real
+            .parent()
+            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?
+            .to_path_buf();
+        Store::attach_with_nix_state(dir, real, state, &top.join("var/nix"))
+    }
+
+    /// [`Self::attach`], with Nix's state in `nix_state`, which a chroot
+    /// store takes from the store it lies in.
+    fn attach_with_nix_state(
+        dir: StoreDir,
+        real: PathBuf,
+        state: PathBuf,
+        nix_state: &Path,
+    ) -> Result<Store> {
         let lock_path = state.join("gc.lock");
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -190,27 +243,106 @@ impl Store {
             .open(&lock_path)
             .map_err(io_err(format!("opening '{}'", lock_path.display())))?;
         flock(&lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
-        // Nix keeps its state in `var/nix` beside the store directory:
-        // `/nix/var/nix` for `/nix/store`, `<root>/nix/var/nix` for a
-        // chroot store.
-        let top = real
-            .parent()
-            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
-        let nix = nixdb::NixDb::open(&top.join("var/nix"), &dir)?;
+        let nix = nixdb::NixDb::open(nix_state, &dir)?;
         let nix_gcroots = Some(nix.state().join("gcroots"));
+        let nix = Arc::new(nix);
         let store = Store {
             dir,
             real,
             state,
             lock: Arc::new(lock),
+            gc_excl: Arc::new(std::sync::RwLock::new(())),
             subst: Default::default(),
             drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),
             nix_gcroots,
-            nix: Arc::new(nix),
+            nix: Arc::clone(&nix),
             use_roots_daemon: None,
+            resolved: Default::default(),
+            unrestrained_gc: false,
         };
+        nix.attach(&store);
         Ok(store)
+    }
+
+    /// Holds off this process's collector for as long as the guard lives, so
+    /// a build's paths cannot be removed between registering them and
+    /// returning. Other processes are excluded by the `gc.lock` flock.
+    pub(crate) fn gc_shared(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.gc_excl
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A handle on the same store: what signing keys, substituters and the
+    /// databases are shared through.
+    pub(crate) fn handle(&self) -> Store {
+        Store {
+            dir: self.dir.clone(),
+            real: self.real.clone(),
+            state: self.state.clone(),
+            lock: Arc::clone(&self.lock),
+            gc_excl: Arc::clone(&self.gc_excl),
+            subst: Default::default(),
+            drv_hashes: Arc::clone(&self.drv_hashes),
+            signing_keys: self.signing_keys.clone(),
+            nix_gcroots: self.nix_gcroots.clone(),
+            nix: Arc::clone(&self.nix),
+            use_roots_daemon: self.use_roots_daemon,
+            resolved: Arc::clone(&self.resolved),
+            unrestrained_gc: self.unrestrained_gc,
+        }
+    }
+
+    /// The store whose build trace is the one `store` writes, read without
+    /// Nix's big lock: for a daemon's store, which only root opens. `None`
+    /// unless that store keeps a build trace.
+    pub fn trace_store(store: &Store) -> Result<Option<Store>> {
+        nixdb::NixDb::trace_store(&store.dir)
+    }
+
+    /// A store whose real directory is wherever its store directory is:
+    /// for opening the store a daemon's build trace belongs to.
+    pub fn open_at_dir(dir: &StoreDir) -> Result<Store> {
+        let real = PathBuf::from(dir.as_str());
+        let root = real
+            .parent()
+            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
+        let state = root.join("var/nix");
+        Store::open(dir.clone(), real, state)
+    }
+
+    /// A store whose metadata comes from `db`, in `state`, for reading a
+    /// trace that a store elsewhere keeps.
+    pub(crate) fn with_nix_database(dir: StoreDir, state: PathBuf, db: nixdb::NixDb) -> Store {
+        let db = Arc::new(db);
+        let store = Store {
+            dir,
+            real: std::env::temp_dir(),
+            state,
+            lock: Arc::new(std::fs::File::open("/dev/null").expect("opening /dev/null")),
+            gc_excl: Arc::new(std::sync::RwLock::new(())),
+            subst: Default::default(),
+            drv_hashes: Default::default(),
+            signing_keys: SigningKeys::default(),
+            nix_gcroots: Some(db.state().join("gcroots")),
+            nix: Arc::clone(&db),
+            use_roots_daemon: None,
+            resolved: Default::default(),
+            unrestrained_gc: false,
+        };
+        db.attach(&store);
+        store
+    }
+
+    /// A handle whose garbage collections ignore this process's temporary
+    /// roots: for tests that collect what they have just registered.
+    #[doc(hidden)]
+    pub fn with_unrestrained_gc(&self) -> Store {
+        Store {
+            unrestrained_gc: true,
+            ..self.handle()
+        }
     }
 
     /// A store where the logical and physical directories coincide; this is
@@ -337,7 +469,11 @@ impl Store {
     pub fn register(&self, info: &PathInfo) -> Result<()> {
         self.nix.add_temp_root(&info.path)?;
         self.import_host_references(info)?;
-        self.nix.register(info, &self.drv_outputs(&info.path))
+        self.nix
+            // As Nix: only a derivation's own outputs are listed, under its
+            // own id. Registering an output would otherwise claim it is a
+            // derivation producing its deriver's outputs.
+            .register(info, &self.drv_outputs(&info.path))
     }
 
     /// A chroot store reads the objects it lacks from the host's store at
@@ -366,6 +502,7 @@ impl Store {
             return Ok(());
         };
         let host = nixdb::NixDb::open_read_only(&host_state, &self.dir)?;
+        host.attach(self);
         let mut done = BTreeSet::new();
         for root in missing {
             let mut stack = vec![(root, false)];
@@ -400,22 +537,38 @@ impl Store {
         Ok(())
     }
 
-    /// The output paths of `p` when it is a `.drv` file, which Nix lists
-    /// in `DerivationOutputs`.
-    fn drv_outputs(&self, p: &StorePath) -> std::collections::BTreeMap<String, StorePath> {
-        let Some(name) = p.name().strip_suffix(".drv") else {
-            return Default::default();
-        };
-        let Ok(text) = fs::read_to_string(self.real_path(p)) else {
-            return Default::default();
-        };
-        let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else {
-            return Default::default();
-        };
-        drv.outputs
+    /// The output paths of derivation `p`, which Nix lists in
+    /// `DerivationOutputs`.
+    pub(crate) fn output_of_derivation(
+        store: Option<&Store>,
+        p: &StorePath,
+    ) -> Vec<(String, StorePath)> {
+        store
+            .map(|s| s.drv_outputs(p))
+            .unwrap_or_default()
             .into_iter()
-            .filter_map(|(n, o)| Some((n, o.path?)))
             .collect()
+    }
+
+    /// The output paths of `p` when it is a `.drv` file, which Nix lists in
+    /// `DerivationOutputs`.
+    fn drv_outputs(&self, p: &StorePath) -> std::collections::BTreeMap<String, StorePath> {
+        let of = |d: &StorePath| {
+            let Some(name) = d.name().strip_suffix(".drv") else {
+                return Default::default();
+            };
+            let Ok(text) = fs::read_to_string(self.real_path(d)) else {
+                return Default::default();
+            };
+            let Ok(drv) = cranix_core::Derivation::parse(&self.dir, name, &text) else {
+                return Default::default();
+            };
+            drv.outputs
+                .into_iter()
+                .filter_map(|(n, o)| Some((n, o.path?)))
+                .collect()
+        };
+        of(p)
     }
 
     /// Forgets that `p` is valid.
@@ -786,22 +939,37 @@ impl Store {
     /// hash. Paths are hashed on all cores, since reading the store is
     /// slow on network and virtual file systems.
     pub fn verify_all(&self) -> Result<Vec<StorePath>> {
+        Ok(self.verify_all_split()?.1)
+    }
+
+    /// Verification, separating the paths that are gone from the paths whose
+    /// contents no longer match, as Nix reports them apart: a store a
+    /// collector emptied while a build was running yields the first, a path
+    /// rewritten behind the store's back the second.
+    pub fn verify_all_split(&self) -> Result<(Vec<StorePath>, Vec<StorePath>)> {
         let mut expected = Vec::new();
         for p in self.valid_paths()? {
             if let Some(info) = self.query_info(&p)? {
                 expected.push((self.real_path(&p), p, info.nar_hash, info.nar_size));
             }
         }
+        let gone = std::sync::Mutex::new(Vec::new());
         let bad = std::sync::Mutex::new(Vec::new());
         let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
         substitute::parallel(&expected, jobs * 2, |(real, p, hash, size)| {
+            if real.symlink_metadata().is_err() {
+                gone.lock().unwrap().push(p.clone());
+                return;
+            }
             if !Store::nar_hash(real).is_ok_and(|(h, n)| h == *hash && n == *size) {
                 bad.lock().unwrap().push(p.clone());
             }
         });
+        let mut gone = gone.into_inner().unwrap();
+        gone.sort();
         let mut bad = bad.into_inner().unwrap();
         bad.sort();
-        Ok(bad)
+        Ok((gone, bad))
     }
 
     pub fn log_path(&self, drv: &StorePath) -> PathBuf {

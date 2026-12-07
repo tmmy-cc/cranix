@@ -426,14 +426,14 @@ impl Store {
 
     /// Whether some output of `d` has to be built. Outputs without a static
     /// path are present when a realisation records them.
-    pub(crate) fn missing_outputs(&self, d: &Derivation) -> Result<bool> {
+    pub(crate) fn missing_outputs(&self, drv_path: &StorePath, d: &Derivation) -> Result<bool> {
         if d.is_impure() {
             return Ok(true);
         }
         for (name, o) in &d.outputs {
             let present = match &o.path {
                 Some(p) => self.is_valid(p),
-                None => self.query_output_realisation(d, name)?.is_some(),
+                None => self.query_output_realisation(drv_path, name)?.is_some(),
             };
             if !present {
                 return Ok(true);
@@ -466,6 +466,9 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         use crate::activity::{Act, act};
+        // Shared with the collector: a path registered here is not removed by
+        // a garbage collection of this process while the build runs.
+        let _no_gc = self.gc_shared();
         let _realise = Act::start(opts.logger.as_ref(), act::REALISE, "", &[], 0);
         let builds = Act::start(opts.logger.as_ref(), act::BUILDS, "", &[], 0);
         let _copies = Act::start(opts.logger.as_ref(), act::COPY_PATHS, "", &[], 0);
@@ -518,14 +521,14 @@ impl Store {
                         continue;
                     }
                     let d = &loaded[&p];
-                    if !self.missing_outputs(d)? {
+                    if !self.missing_outputs(&p, d)? {
                         continue;
                     }
                     let floating = opts.ca_derivations && d.has_unknown_outputs() && !d.is_impure();
                     if floating
                         && opts.substitute
                         && !no_subst.contains(&p)
-                        && self.substitute_realisations(d, opts.logger.as_ref())?
+                        && self.substitute_realisations(&p, d, opts.logger.as_ref())?
                     {
                         continue;
                     }
@@ -613,7 +616,7 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<String, StorePath>> {
         crate::upload::with_uploads(self, opts, |up| {
-            let out = if !self.missing_outputs(drv)? {
+            let out = if !self.missing_outputs(drv_path, drv)? {
                 self.output_paths(drv_path, drv)?
             } else {
                 if !self.can_build() && opts.hook.is_none() {
@@ -811,7 +814,7 @@ impl Store {
         for (_, p) in &outputs {
             _out_locks.push(OutputLock::take(&self.real_path(p))?);
         }
-        if !self.missing_outputs(drv)? {
+        if !self.missing_outputs(drv_path, drv)? {
             return self.output_paths(drv_path, drv);
         }
         let drv_s = self.dir.print(drv_path);
@@ -875,12 +878,8 @@ impl Store {
                 self.register_input_addressed(drv_path, drv, &outputs, &candidates)?
             };
             if opts.ca_derivations && !drv.is_impure() {
-                let h = self.static_output_hash(drv)?;
                 for (name, p) in &result {
-                    let id = crate::realisation::DrvOutput {
-                        drv_hash: h.clone(),
-                        output: name.clone(),
-                    };
+                    let id = crate::realisation::DrvOutput::new(drv_path.clone(), name.clone());
                     self.register_realisation(&crate::realisation::Realisation::new(
                         id,
                         p.clone(),

@@ -106,12 +106,14 @@ fn round_trip(root: &Path, url: &str) -> (StorePath, StorePath, Vec<String>) {
     let info = String::from_utf8(cache.get_file("nix-cache-info").unwrap().unwrap()).unwrap();
     assert!(info.contains("StoreDir: /nix/store"), "{info}");
 
-    let id = DrvOutput::parse(&format!("sha256:{}!out", "ab".repeat(32))).unwrap();
+    let drv = src
+        .add_text("hello-2.12.drv", b"Derive([],[])", &BTreeSet::new())
+        .unwrap();
+    let id = DrvOutput::new(drv.clone(), "out");
     let r = Realisation {
         id: id.clone(),
         out_path: b.clone(),
         signatures: BTreeSet::new(),
-        dependent_realisations: BTreeMap::new(),
     };
     cache.add_realisation(&r, &[key.clone().signer()]).unwrap();
     assert_eq!(cache.query_realisation(&id).unwrap().unwrap().out_path, b);
@@ -154,7 +156,11 @@ fn gitlab_round_trip_with_tokens() {
     assert!(st.generic.contains_key(&pkg(b.hash_part())), "{keys:?}");
     assert!(
         keys.iter()
-            .any(|k| k.starts_with("group%2Fproject/nix-meta/v1/realisations+2Fsha256+3A")),
+            // `build-trace-v2/<drv name>/<output>.doi`, as Nix 2.35 keeps it.
+            .any(
+                |k| k.starts_with("group%2Fproject/nix-meta/v1/build-trace-v2+2F")
+                    && k.ends_with("+2Fout.doi")
+            ),
         "{keys:?}"
     );
     assert!(
@@ -225,8 +231,10 @@ fn github_round_trip_with_layouts() {
         "{tags:?}"
     );
     assert!(
-        tags.iter()
-            .any(|t| t.starts_with("owner/repo/nix-meta:v1.realisations_2Fsha256_3A")),
+        tags.iter().any(
+            |t| t.starts_with("owner/repo/nix-meta:v1.build-trace-v2_2F")
+                && t.ends_with("_2Fout.doi")
+        ),
         "{tags:?}"
     );
     drop(st);

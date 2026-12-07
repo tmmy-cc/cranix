@@ -89,7 +89,7 @@ impl Store {
                 want_subst.push(p);
                 continue;
             };
-            if !self.missing_outputs(&d).unwrap_or(true) {
+            if !self.missing_outputs(&p, &d).unwrap_or(true) {
                 continue;
             }
             let static_outs: Option<Vec<StorePath>> =

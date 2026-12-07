@@ -91,9 +91,10 @@ impl Session {
         let m = c.query_missing(&targets)?;
         let order = eval.build_order(&m.build);
         crate::print_missing(c.store_dir(), &m, &order);
+        let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
-        for (t, res) in c.build_paths(&targets)? {
+        for (t, res) in results {
             let DerivedPath::Built { drv, .. } = t else {
                 continue;
             };
@@ -106,15 +107,21 @@ impl Session {
                 .into_iter()
                 .map(|(n, r)| (n, r.out_path))
                 .collect();
-            // The serve protocol reports no outputs; they follow from the
-            // derivation.
+            // The serve protocol of Nix 2.35 reports the outputs it built;
+            // one older than 2.8 reports none, so the derivation names
+            // them, or the realisations the build registered.
             if outs.is_empty() {
-                let d = eval.read_derivation(&drv)?;
-                outs = d
-                    .outputs
-                    .into_iter()
-                    .filter_map(|(n, o)| Some((n, o.path?)))
-                    .collect();
+                let drv_text = eval.read_derivation(&drv)?;
+                let names: Vec<String> = drv_text.outputs.keys().cloned().collect();
+                for (n, r) in self.conn.query_realisations(&drv, &names)? {
+                    outs.insert(n, r.out_path);
+                }
+                // Last resort: the output paths the derivation fixes.
+                for (n, o) in &drv_text.outputs {
+                    if let Some(p) = &o.path {
+                        outs.entry(n.clone()).or_insert_with(|| p.clone());
+                    }
+                }
             }
             out.insert(drv, outs);
         }
@@ -122,6 +129,11 @@ impl Session {
             return Err(errors.join("\n"));
         }
         Ok(out)
+    }
+
+    /// The store directory the daemon serves.
+    pub fn store_dir(&mut self) -> Result<StoreDir, String> {
+        self.conn.remote_store_dir()
     }
 
     /// Copies the closures of `paths` from `eval` to the daemon, as far

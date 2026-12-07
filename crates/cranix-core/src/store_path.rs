@@ -113,7 +113,7 @@ impl FileIngestion {
 
 /// A store directory such as `/nix/store`. All path arithmetic that needs
 /// the directory lives here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StoreDir {
     dir: String,
 }

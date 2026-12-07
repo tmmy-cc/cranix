@@ -266,6 +266,13 @@ mod tests {
         std::fs::set_permissions(&real, perm).unwrap();
         std::fs::write(&real, "changed\n").unwrap();
         assert_eq!(store.verify_all().unwrap(), vec![paths[3].clone()]);
+        // A path whose file was deleted is reported as missing, not as
+        // modified: a collector that emptied it and a build that rewrote it
+        // are different faults.
+        std::fs::remove_file(store.real_path(&paths[5])).unwrap();
+        let (gone, bad) = store.verify_all_split().unwrap();
+        assert_eq!(gone, vec![paths[5].clone()]);
+        assert_eq!(bad, vec![paths[3].clone()]);
         drop(store);
         fsutil::remove_all(&root).unwrap();
     }

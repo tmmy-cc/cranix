@@ -195,18 +195,8 @@ impl Store {
     /// A handle on the same store that substitutes from `s`. It shares
     /// the database, locks and signing keys with this one.
     pub fn with_substituters(&self, s: Substituters) -> Store {
-        let mut store = Store {
-            dir: self.dir.clone(),
-            real: self.real.clone(),
-            state: self.state.clone(),
-            lock: Arc::clone(&self.lock),
-            subst: Substituters::default(),
-            drv_hashes: Arc::clone(&self.drv_hashes),
-            signing_keys: self.signing_keys.clone(),
-            nix_gcroots: self.nix_gcroots.clone(),
-            nix: Arc::clone(&self.nix),
-            use_roots_daemon: self.use_roots_daemon,
-        };
+        let mut store = self.handle();
+        store.subst = Substituters::default();
         store.set_substituters(s);
         store
     }
@@ -378,6 +368,7 @@ impl Store {
     /// whether every output of `drv` is known afterwards.
     pub fn substitute_realisations(
         &self,
+        drv_path: &StorePath,
         drv: &Derivation,
         logger: Option<&Arc<dyn BuildLogger>>,
     ) -> Result<bool> {
@@ -386,26 +377,37 @@ impl Store {
         }
         let h = self.static_output_hash(drv)?;
         for (name, o) in &drv.outputs {
-            if o.path.is_some() || self.query_output_realisation(drv, name)?.is_some() {
+            if o.path.is_some() || self.query_output_realisation(drv_path, name)?.is_some() {
                 continue;
             }
-            let id = DrvOutput {
-                drv_hash: h.clone(),
-                output: name.clone(),
-            };
+            let id = DrvOutput::new(drv_path.clone(), name.clone());
+            let legacy = format!("sha256:{}!{name}", h.to_base16());
             let mut found = None;
             for &i in self.cache_order() {
                 let c = &self.subst.caches[i];
-                match c.query_realisation(&id) {
-                    Ok(Some(r)) if r.id != id => log_message(
-                        logger,
-                        &format!(
-                            "warning: substituter '{}' returned realisation '{}' for '{id}'",
-                            c.shown(),
-                            r.id
-                        ),
-                    ),
-                    Ok(Some(r))
+                // A cache of cranix before 2.35 files the build trace under
+                // the hash modulo; Nix reads such caches for the caches it
+                // already knows.
+                // A legacy entry names the output by `<hash>!<name>`, not a
+                // derivation path, so it is the `id` that was asked for.
+                let mut looked = c.query_realisation(&id).map(|r| r.map(|r| (id.clone(), r)));
+                if matches!(looked, Ok(None))
+                    && let Ok(Some(r)) = c.query_realisation_legacy(&legacy)
+                {
+                    looked = Ok(Some((id.clone(), r)));
+                }
+                match looked {
+                    Ok(Some((asked, r))) if r.id != asked => {
+                        log_message(
+                            logger,
+                            &format!(
+                                "warning: substituter '{}' returned realisation '{}' for '{id}'",
+                                c.shown(),
+                                r.id
+                            ),
+                        );
+                    }
+                    Ok(Some((_, r)))
                         if self.subst.require_sigs
                             && !c.is_trusted()
                             && !r.is_signed_by(&self.subst.keys) =>
@@ -418,7 +420,7 @@ impl Store {
                             ),
                         )
                     }
-                    Ok(Some(r)) => {
+                    Ok(Some((_, r))) => {
                         found = Some(r);
                         break;
                     }

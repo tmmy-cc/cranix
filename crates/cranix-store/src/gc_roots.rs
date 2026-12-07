@@ -75,10 +75,25 @@ impl Store {
                 | GcAction::DeleteDeadWithin
                 | GcAction::DeleteDeadWithinWithReferrers
         );
-        if deleting {
+        // Held until this function returns: builds of this process take it
+        // shared, so a collector cannot remove a path they are about to
+        // register. The `flock` alone does not do that, since a process may
+        // upgrade a lock it already holds.
+        let _excl = if deleting {
             flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
                 .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
-        }
+            match self.gc_excl.write() {
+                Ok(g) => Some(g),
+                Err(_) => {
+                    // Give the store's own lock back before leaving, or
+                    // this process holds an exclusive lock it never drops.
+                    let _ = flock(&self.lock, libc::LOCK_SH);
+                    return Err("the store's collector lock is poisoned".to_string());
+                }
+            }
+        } else {
+            None
+        };
         let r = self.gc_locked(action, specific, extra_roots, max_freed);
         if deleting {
             flock(&self.lock, libc::LOCK_SH).map_err(|e| format!("locking the store: {e}"))?;
@@ -107,7 +122,11 @@ impl Store {
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
-        let session = Some(self.nix.start_gc()?);
+        let session = if self.unrestrained_gc {
+            None
+        } else {
+            Some(self.nix.start_gc()?)
+        };
         let mut roots = self.roots()?;
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
@@ -188,8 +207,16 @@ impl Store {
                 freed += info.nar_size;
             }
             if action != GcAction::ReturnDead {
-                self.unregister(&p)?;
+                if !self.is_valid(&p) {
+                    continue;
+                }
+                // Remove the file before the row. A build can register this
+                // path again between the two: with the row deleted first, its
+                // write would land and then be undone by the removal below,
+                // leaving a row with no file. This way the worst case is a
+                // file with no row, which the next collection removes.
                 fsutil::remove_all(&self.real_path(&p))?;
+                self.unregister(&p)?;
             }
             out.push(p);
         }
