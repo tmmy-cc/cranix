@@ -372,7 +372,21 @@ direct store verify --check-contents > "$report/verify.txt" 2>&1 || {
     echo "store verify --check-contents said:"
     cat "$report/verify.txt"
     echo "the database rows of the first paths:"
-    deltas "$s/var/nix/db/db.sqlite"
+    # In system mode `s` is /nix, a chroot whose var/nix is empty; the rows
+    # are the daemon's, so ask it through the store it serves.
+    if [ -n "$system" ]; then
+      deltas "/nix/var/nix/db/db.sqlite"
+    else
+      deltas "$s/var/nix/db/db.sqlite"
+    fi
+    echo "the first failing path, recorded against what is on disk:"
+    one=$(sed -n "s/^path '\([^']*\)' was modified.*/\1/p" "$report/verify.txt" | head -1)
+    if [ -n "$one" ]; then
+      echo "path $one"
+      stat -c "on disk: mode %a size %s uid %u gid %g mtime %Y" "$one" 2>&1
+      direct store path-info "$one" 2>&1 | head -8
+      direct hash path --mode nar "$one" 2>&1 | head -2
+    fi
   } > "$report/verify-db.txt" 2>&1
 }
 if [ -n "$real_nix" ] && "$real_nix" --version | grep -qF " $(cat "$(dirname "$0")/reference-nix-version")"; then
