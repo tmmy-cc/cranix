@@ -192,6 +192,16 @@ impl Store {
                 freed += info.nar_size;
             }
             if action != GcAction::ReturnDead {
+                // A build can register a path between the snapshot above and
+                // this point: it is in `candidates` because it did not exist
+                // then. Deleting its file while the build's row stays would
+                // leave a path the database records and the disk does not
+                // have, which verification then reports as modified. Take it
+                // out of the database first and only remove the file if it
+                // was still registered, so the two cannot disagree.
+                if !self.is_valid(&p) {
+                    continue;
+                }
                 self.unregister(&p)?;
                 fsutil::remove_all(&self.real_path(&p))?;
             }

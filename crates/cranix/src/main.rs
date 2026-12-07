@@ -2113,15 +2113,21 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             }
         }
         Some("verify") => {
-            let bad = store.verify_all()?;
+            let (gone, bad) = store.verify_all_split()?;
+            for p in &gone {
+                eprintln!("path '{}' is missing from the store", store.dir.print(p));
+            }
             for p in &bad {
                 eprintln!(
                     "path '{}' was modified! expected hash differs",
                     store.dir.print(p)
                 );
             }
-            if !bad.is_empty() {
-                return Err(format!("{} paths failed verification", bad.len()));
+            if !gone.is_empty() || !bad.is_empty() {
+                return Err(format!(
+                    "{} paths failed verification",
+                    gone.len() + bad.len()
+                ));
             }
         }
         Some("gc") => {

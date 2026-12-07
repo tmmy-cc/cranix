@@ -926,22 +926,37 @@ impl Store {
     /// hash. Paths are hashed on all cores, since reading the store is
     /// slow on network and virtual file systems.
     pub fn verify_all(&self) -> Result<Vec<StorePath>> {
+        Ok(self.verify_all_split()?.1)
+    }
+
+    /// Verification, separating the paths that are gone from the paths whose
+    /// contents no longer match, as Nix reports them apart: a store a
+    /// collector emptied while a build was running yields the first, a path
+    /// rewritten behind the store's back the second.
+    pub fn verify_all_split(&self) -> Result<(Vec<StorePath>, Vec<StorePath>)> {
         let mut expected = Vec::new();
         for p in self.valid_paths()? {
             if let Some(info) = self.query_info(&p)? {
                 expected.push((self.real_path(&p), p, info.nar_hash, info.nar_size));
             }
         }
+        let gone = std::sync::Mutex::new(Vec::new());
         let bad = std::sync::Mutex::new(Vec::new());
         let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
         substitute::parallel(&expected, jobs * 2, |(real, p, hash, size)| {
+            if real.symlink_metadata().is_err() {
+                gone.lock().unwrap().push(p.clone());
+                return;
+            }
             if !Store::nar_hash(real).is_ok_and(|(h, n)| h == *hash && n == *size) {
                 bad.lock().unwrap().push(p.clone());
             }
         });
+        let mut gone = gone.into_inner().unwrap();
+        gone.sort();
         let mut bad = bad.into_inner().unwrap();
         bad.sort();
-        Ok(bad)
+        Ok((gone, bad))
     }
 
     pub fn log_path(&self, drv: &StorePath) -> PathBuf {
