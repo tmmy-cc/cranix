@@ -388,14 +388,16 @@ impl Store {
                 // A cache of cranix before 2.35 files the build trace under
                 // the hash modulo; Nix reads such caches for the caches it
                 // already knows.
+                // A legacy entry names the output by `<hash>!<name>`, not a
+                // derivation path, so it is the `id` that was asked for.
                 let mut looked = c.query_realisation(&id).map(|r| r.map(|r| (id.clone(), r)));
                 if matches!(looked, Ok(None))
                     && let Ok(Some(r)) = c.query_realisation_legacy(&legacy)
                 {
-                    looked = Ok(Some((DrvOutput::parse(&legacy)?, r)));
+                    looked = Ok(Some((id.clone(), r)));
                 }
                 match looked {
-                    Ok(Some((_, r))) if r.id != id => {
+                    Ok(Some((asked, r))) if r.id != asked => {
                         log_message(
                             logger,
                             &format!(
