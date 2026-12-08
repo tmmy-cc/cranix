@@ -811,10 +811,18 @@ pub static PRIMOPS: &[PrimOp] = &[
         ev.force(&a[1])
     }),
     prim!("sort", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
+        // Nix bounds these before it looks at the comparator: an empty list
+        // never calls it, and every element is forced before the sort.
         let l = ev.force_list(&a[1])?;
-        let mut v: Vec<Value> = l.iter().map(Item::get).collect();
-        merge_sort(&mut v, &mut |x, y| {
+        if l.is_empty() {
+            return Ok(Value::List(l));
+        }
+        let f = ev.force_fn(&a[0])?;
+        let mut v = Vec::with_capacity(l.len());
+        for x in l.iter() {
+            v.push(ev.force(&x.get())?);
+        }
+        peeksort(&mut v, &mut |x, y| {
             ev.force_bool(&ev.call2(&f, x.clone(), y.clone())?)
         })?;
         Ok(Value::list(v))
@@ -1655,41 +1663,224 @@ fn truncate_key(v: &Value, depth: usize) -> Value {
     }
 }
 
-/// Stable merge sort with a fallible "less than" predicate.
-fn merge_sort(v: &mut Vec<Value>, lt: &mut dyn FnMut(&Value, &Value) -> R<bool>) -> R<()> {
-    if v.len() <= 1 {
-        return Ok(());
-    }
-    // Insertion sort for short runs keeps comparator calls low.
-    if v.len() <= 8 {
-        for i in 1..v.len() {
-            let mut j = i;
-            while j > 0 && lt(&v[j], &v[j - 1])? {
-                v.swap(j, j - 1);
-                j -= 1;
+/// Nix's `builtins.sort` uses PeekSort, a stable natural mergesort that
+/// keeps returning a permutation of its input even for a comparator that
+/// violates strict weak ordering (Nix 2.35.6). This follows Nix's
+/// `src/libutil/sort.hh`.
+fn peeksort(v: &mut [Value], lt: &mut dyn FnMut(&Value, &Value) -> R<bool>) -> R<()> {
+    match v.len() {
+        0 | 1 => return Ok(()),
+        2 => {
+            if lt(&v[1], &v[0])? {
+                v.swap(0, 1);
             }
+            return Ok(());
         }
+        _ => {}
+    }
+    let len = v.len();
+    let mut buf = vec![Value::Null; len];
+    peeksort_impl(v, &mut buf, 0, len, 0, len, lt)
+}
+
+/// Sorts `[begin, end)`, assuming `[begin, left_run_end)` and
+/// `[right_run_begin, end)` are sorted.
+#[allow(clippy::too_many_arguments)]
+fn peeksort_impl(
+    v: &mut [Value],
+    buf: &mut [Value],
+    begin: usize,
+    end: usize,
+    left_run_end: usize,
+    right_run_begin: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<()> {
+    if left_run_end == end || right_run_begin == begin {
         return Ok(());
     }
-    let mut right = v.split_off(v.len() / 2);
-    merge_sort(v, lt)?;
-    merge_sort(&mut right, lt)?;
-    let left = std::mem::take(v);
-    let mut out = Vec::with_capacity(left.len() + right.len());
-    let (mut i, mut j) = (0, 0);
-    while i < left.len() && j < right.len() {
-        if lt(&right[j], &left[i])? {
-            out.push(right[j].clone());
-            j += 1;
+    let length = end - begin;
+    if length <= 16 {
+        insertionsort(v, begin, end, lt)?;
+        return Ok(());
+    }
+    let middle = begin + length / 2;
+
+    if middle <= left_run_end {
+        // |XXXXXXXX|XX     X|
+        peeksort_impl(
+            v,
+            buf,
+            left_run_end,
+            end,
+            left_run_end + 1,
+            right_run_begin,
+            lt,
+        )?;
+        return merge_runs(v, buf, begin, left_run_end, end, lt);
+    }
+    if middle >= right_run_begin {
+        // |XX     X|XXXXXXXX|
+        peeksort_impl(
+            v,
+            buf,
+            begin,
+            right_run_begin,
+            left_run_end,
+            right_run_begin.saturating_sub(1),
+            lt,
+        )?;
+        return merge_runs(v, buf, begin, right_run_begin, end, lt);
+    }
+
+    // Find the middle run, the one containing `middle - 1`.
+    let (i, j);
+    let ascending = !lt(&v[middle], &v[middle - 1])?;
+    if ascending {
+        i = weakly_increasing_suffix(v, left_run_end, middle, lt)?;
+        j = weakly_increasing_prefix(v, middle - 1, right_run_begin, lt)?;
+    } else {
+        i = strictly_decreasing_suffix(v, left_run_end, middle, lt)?;
+        j = strictly_decreasing_prefix(v, middle - 1, right_run_begin, lt)?;
+        v[i..j].reverse();
+    }
+
+    if i == begin && j == end {
+        return Ok(());
+    }
+
+    if middle - i < j - middle {
+        // |XX     x|xxxx   X|
+        peeksort_impl(v, buf, begin, i, left_run_end, i.saturating_sub(1), lt)?;
+        peeksort_impl(v, buf, i, end, j, right_run_begin, lt)?;
+        merge_runs(v, buf, begin, i, end, lt)
+    } else {
+        // |XX   xxx|x      X|
+        peeksort_impl(v, buf, begin, j, left_run_end, i, lt)?;
+        peeksort_impl(v, buf, j, end, j + 1, right_run_begin, lt)?;
+        merge_runs(v, buf, begin, j, end, lt)
+    }
+}
+
+/// Merges the sorted runs `[begin, middle)` and `[middle, end)` in place,
+/// copying them to `buf` first. The merge is stable.
+fn merge_runs(
+    v: &mut [Value],
+    buf: &mut [Value],
+    begin: usize,
+    middle: usize,
+    end: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<()> {
+    let len = end - begin;
+    buf[..len].clone_from_slice(&v[begin..end]);
+    let (mut left, working_middle, mut right, working_end) =
+        (0, middle - begin, middle - begin, len);
+    let mut out = begin;
+    while left < working_middle && right < working_end {
+        // `!lt(right, left)` keeps equal elements in their input order.
+        if !lt(&buf[right], &buf[left])? {
+            v[out] = buf[left].clone();
+            left += 1;
         } else {
-            out.push(left[i].clone());
-            i += 1;
+            v[out] = buf[right].clone();
+            right += 1;
+        }
+        out += 1;
+    }
+    while left < working_middle {
+        v[out] = buf[left].clone();
+        left += 1;
+        out += 1;
+    }
+    while right < working_end {
+        v[out] = buf[right].clone();
+        right += 1;
+        out += 1;
+    }
+    Ok(())
+}
+
+fn insertionsort(
+    v: &mut [Value],
+    begin: usize,
+    end: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<()> {
+    if begin == end {
+        return Ok(());
+    }
+    for current in begin + 1..end {
+        let mut at = current;
+        while at != begin && lt(&v[at], &v[at - 1])? {
+            v.swap(at, at - 1);
+            at -= 1;
         }
     }
-    out.extend_from_slice(&left[i..]);
-    out.extend_from_slice(&right[j..]);
-    *v = out;
     Ok(())
+}
+
+/// The end of the maximal strictly decreasing prefix `[begin, i)`.
+fn strictly_decreasing_prefix(
+    v: &[Value],
+    mut begin: usize,
+    end: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<usize> {
+    if begin == end {
+        return Ok(begin);
+    }
+    while begin + 1 != end && lt(&v[begin + 1], &v[begin])? {
+        begin += 1;
+    }
+    Ok(begin + 1)
+}
+
+/// The start of the maximal strictly decreasing suffix `[i, end)`.
+fn strictly_decreasing_suffix(
+    v: &[Value],
+    begin: usize,
+    mut end: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<usize> {
+    if begin == end {
+        return Ok(end);
+    }
+    while end - 1 > begin && lt(&v[end - 1], &v[end - 2])? {
+        end -= 1;
+    }
+    Ok(end - 1)
+}
+
+/// The end of the maximal weakly increasing prefix `[begin, i)`.
+fn weakly_increasing_prefix(
+    v: &[Value],
+    mut begin: usize,
+    end: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<usize> {
+    if begin == end {
+        return Ok(begin);
+    }
+    while begin + 1 != end && !lt(&v[begin + 1], &v[begin])? {
+        begin += 1;
+    }
+    Ok(begin + 1)
+}
+
+/// The start of the maximal weakly increasing suffix `[i, end)`.
+fn weakly_increasing_suffix(
+    v: &[Value],
+    begin: usize,
+    mut end: usize,
+    lt: &mut dyn FnMut(&Value, &Value) -> R<bool>,
+) -> R<usize> {
+    if begin == end {
+        return Ok(end);
+    }
+    while end - 1 > begin && !lt(&v[end - 1], &v[end - 2])? {
+        end -= 1;
+    }
+    Ok(end - 1)
 }
 
 fn next_component(s: &str) -> (&str, &str) {
