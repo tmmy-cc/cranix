@@ -1703,7 +1703,10 @@ mod tests {
             .unwrap();
         assert_eq!(dead, vec![gone.clone()]);
         assert!(store.is_valid(&temp));
-        // Once its owner is gone the file is stale and removed.
+        // Once its owner is gone the file is stale and removed. Closing alone
+        // does not unlock it while a process another test just forked holds a
+        // copy of the descriptor.
+        flock(&held, libc::LOCK_UN).unwrap();
         drop(held);
         let (dead, _) = store
             .collect_garbage_with(GcAction::DeleteDead, &none, &none, u64::MAX)
