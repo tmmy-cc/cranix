@@ -5,13 +5,17 @@ use std::rc::Rc;
 use cranix_eval::{Eval, Options, RenderOptions};
 use cranix_store::Store;
 
-fn eval() -> Rc<Eval> {
-    // A store per evaluation: the tests run at once, and one store's lock
-    // is held for its handle's lifetime.
+/// A store root of its own for each evaluation: the tests run at once, and
+/// one store's lock is held for its handle's lifetime, so sharing a root
+/// can deadlock.
+fn store_root() -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}-{n}", std::process::id()));
-    let store = Store::open_at(&root).expect("opening a temporary store");
+    std::env::temp_dir().join(format!("cranix-error-tests-{}-{n}", std::process::id()))
+}
+
+fn eval() -> Rc<Eval> {
+    let store = Store::open_at(&store_root()).expect("opening a temporary store");
     let opts = Options {
         search_path: Vec::new(),
         system: "x86_64-linux".into(),
@@ -375,7 +379,6 @@ fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
     let ev = eval();
     assert!(ev.eval_string(src, "/").is_ok());
     for d in Deprecation::ALL {
-        let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
         let opts = Options {
             search_path: Vec::new(),
             system: "x86_64-linux".into(),
@@ -387,7 +390,7 @@ fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
             literal_lints: Default::default(),
             max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
         };
-        let ev = Eval::new(Store::open_at(&root).unwrap(), opts);
+        let ev = Eval::new(Store::open_at(&store_root()).unwrap(), opts);
         let e = ev.eval_string(src, "/").err().expect("should be rejected");
         assert_eq!(e.msg, d.message(), "{}", d.name());
         assert_eq!(Deprecation::from_name(d.name()), Some(d));
@@ -398,7 +401,6 @@ fn deprecations_are_allowed_by_default_and_rejected_when_asked() {
 fn literal_lints_of_nix_2_35() {
     use cranix_eval::eval::Lint;
     use cranix_eval::parser::LiteralLint as L;
-    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
     let fatal = |l: L| {
         let opts = Options {
             search_path: Vec::new(),
@@ -411,7 +413,7 @@ fn literal_lints_of_nix_2_35() {
             literal_lints: [(l, Lint::Error)].into(),
             max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
         };
-        Eval::new(Store::open_at(&root).unwrap(), opts)
+        Eval::new(Store::open_at(&store_root()).unwrap(), opts)
     };
     let cases = [
         (
@@ -491,7 +493,6 @@ fn strings_with_nul_bytes_are_rejected() {
 /// An evaluator that treats the `rec-shadowing` deprecation as `lint`.
 fn rec_shadowing(lint: cranix_eval::eval::Lint) -> Rc<Eval> {
     use cranix_eval::eval::Deprecation;
-    let root = std::env::temp_dir().join(format!("cranix-error-tests-{}", std::process::id()));
     let opts = Options {
         search_path: Vec::new(),
         system: "x86_64-linux".into(),
@@ -503,7 +504,7 @@ fn rec_shadowing(lint: cranix_eval::eval::Lint) -> Rc<Eval> {
         literal_lints: Default::default(),
         max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
     };
-    Eval::new(Store::open_at(&root).unwrap(), opts)
+    Eval::new(Store::open_at(&store_root()).unwrap(), opts)
 }
 
 #[test]
