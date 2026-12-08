@@ -945,6 +945,35 @@ pub struct TarballResult {
     pub immutable_url: Option<String>,
 }
 
+/// Rejects a `file:` URL that cannot name a tarball, with Nix's reasons,
+/// before the cache or the downloader see it.
+fn check_local_tarball(u: &str) -> Result<()> {
+    let url = parse_url(u)?;
+    if url.scheme != "file" {
+        return Ok(());
+    }
+    let path = std::path::Path::new(&url.path);
+    if !path.is_absolute() {
+        return Err(format!(
+            "tarball '{u}' must use an absolute path. The 'file' scheme does not support relative paths."
+        ));
+    }
+    if !path.exists() {
+        return Err(format!("tarball \"{}\" does not exist.", url.path));
+    }
+    if path.is_dir() {
+        return Err(if path.join(".git").exists() {
+            format!(
+                "tarball \"{}\" is a git repository, not a tarball. Please use `git+file` as the scheme.",
+                url.path
+            )
+        } else {
+            format!("tarball \"{}\" is a directory, not a file.", url.path)
+        });
+    }
+    Ok(())
+}
+
 /// Downloads and unpacks a tarball into a store path named `source`,
 /// cached per URL with `tarball-ttl` and ETag revalidation.
 pub fn download_tarball(
@@ -952,6 +981,7 @@ pub fn download_tarball(
     u: &str,
     headers: &crate::download::Headers,
 ) -> Result<TarballResult> {
+    check_local_tarball(u)?;
     let mut key: Attrs = [("url".to_string(), Attr::from(u))].into();
     let cached = cache::lookup_path(store, "tarball", &key);
     let to_result = |v: &Attrs, sp: &StorePath| -> Result<TarballResult> {
@@ -1027,7 +1057,26 @@ impl std::fmt::Display for Input {
 
 #[cfg(test)]
 mod tests {
-    use super::Input;
+    use super::{Input, check_local_tarball};
+
+    #[test]
+    fn a_file_url_that_names_no_tarball_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("cranix-tarball-url-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        std::fs::write(dir.join("a.tar"), "x").unwrap();
+        let url = |p: &str| format!("file://{}/{p}", dir.display());
+        let error = |u: &str| check_local_tarball(u).unwrap_err();
+        for relative in ["file:./x.tar.gz", "file:x.tar.gz"] {
+            assert!(error(relative).contains("must use an absolute path"));
+        }
+        assert!(error(&url("nope.tar")).ends_with("does not exist."));
+        assert!(error(&url("plain")).ends_with("is a directory, not a file."));
+        assert!(error(&url("repo")).contains("is a git repository"));
+        assert!(check_local_tarball(&url("a.tar")).is_ok());
+        assert!(check_local_tarball("https://example.org/a.tar").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Found by the `flakeref` fuzz target: these parsed, then printed as
     /// JSON attributes that are no flake reference, since the bad hash
