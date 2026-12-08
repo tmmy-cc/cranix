@@ -116,6 +116,11 @@ def split_flags(flags):
         elif w in ("--arg", "--argstr"):
             glob += [w, words[i + 1], words[i + 2]]
             i += 3
+        elif w == "--impure":
+            # A flag of the command, not of the CLI: Nix 2.35 rejects
+            # `nix --impure eval` too.
+            args.append(w)
+            i += 1
         elif w in ("-I", "--extra-experimental-features", "--max-call-depth", "--option"):
             n = 3 if w == "--option" else 2
             glob += words[i : i + n]

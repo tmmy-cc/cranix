@@ -16,6 +16,24 @@ sys.path.insert(0, here)
 import known  # noqa: E402
 
 cranix = os.environ.get("CRANIX", os.path.join(here, "..", "target", "debug", "cranix"))
+# The reference of tests/reference-nix-version: `$NIX_REF` names its bin
+# directory, which is otherwise found on `PATH`. A `nix-instantiate` of
+# another release compares the wrong behaviour, and silently.
+reference = os.environ.get("NIX_REF") or None
+if reference and os.path.isdir(reference):
+    reference = os.path.join(reference, "nix-instantiate")
+if reference is None:
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        exe = os.path.join(d, "nix-instantiate")
+        if os.access(exe, os.X_OK):
+            with open(os.path.join(here, "reference-nix-version")) as f:
+                want = f.read().strip()
+            p = subprocess.run([exe, "--version"], capture_output=True, text=True)
+            if p.returncode == 0 and want in p.stdout:
+                reference = exe
+                break
+if reference is None:
+    sys.exit("no nix-instantiate of the reference version on PATH; set NIX_REF to its bin directory")
 
 
 def run(cmd):
@@ -31,7 +49,7 @@ def main():
         flags = []
         if e.startswith("# features:"):
             flags = ["--extra-experimental-features", e.split("\n", 1)[0].split(":", 1)[1].strip()]
-        want, wp = run(["nix-instantiate", *flags, "--eval", "--strict", "--json", "-E", e])
+        want, wp = run([reference, *flags, "--eval", "--strict", "--json", "-E", e])
         got, gp = run([cranix, *flags, "eval", "--json", "--expr", e])
         if want == got:
             passed += 1

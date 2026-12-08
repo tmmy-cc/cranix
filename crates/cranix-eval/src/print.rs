@@ -201,7 +201,10 @@ impl<'a> Printer<'a> {
             Value::Int(n) => write!(out, "{n}").unwrap(),
             Value::Float(f) => out.push_str(&fmt_float(*f)),
             Value::Str(s) => nix_string(&s.s, out),
-            Value::Path(p) => out.push_str(p),
+            Value::Path(p) => match crate::parser::shown_form(p) {
+                Some(shown) => out.push_str(&shown),
+                None => out.push_str(p),
+            },
             Value::Lambda(_) => out.push_str("<LAMBDA>"),
             Value::PrimOp(p) if p.args.is_empty() => out.push_str("<PRIMOP>"),
             Value::PrimOp(_) => out.push_str("<PRIMOP-APP>"),
@@ -327,6 +330,17 @@ fn json_float(f: f64) -> String {
 
 /// `builtins.toJSON`; path values are copied to the store.
 pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<()> {
+    to_json_at(ev, v, out, ctx, 1)
+}
+
+/// [`to_json`] at a nesting `depth`. Nix bounds the recursion of its JSON
+/// writer by `max-call-depth` rather than by the C++ stack, since a lazily
+/// produced structure can be infinitely deep without a call: `let f = n:
+/// { inner = f (n + 1); }; in f 0`.
+fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: usize) -> R<()> {
+    if depth > ev.opts.max_call_depth {
+        return err("stack overflow; max-call-depth exceeded");
+    }
     let v = ev.force(v)?;
     match &v {
         Value::Null => out.push_str("null"),
@@ -358,7 +372,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 if i > 0 {
                     out.push(',');
                 }
-                to_json(ev, &x.get(), out, ctx)?;
+                to_json_at(ev, &x.get(), out, ctx, depth + 1)?;
             }
             out.push(']');
         }
@@ -376,7 +390,8 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 return Ok(());
             }
             if let Some(p) = a.get(&ev.syms.out_path) {
-                return to_json(ev, &p, out, ctx);
+                // Nix re-enters `printValueAsJSON`, which counts a level.
+                return to_json_at(ev, &p, out, ctx, depth + 1);
             }
             out.push('{');
             for (i, (k, x)) in a.iter().enumerate() {
@@ -386,7 +401,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
                 check_no_nul(k.as_str())?;
                 json_string(k.as_str(), out);
                 out.push(':');
-                to_json(ev, &x.get(), out, ctx).map_err(|mut e| {
+                to_json_at(ev, &x.get(), out, ctx, depth + 1).map_err(|mut e| {
                     e.trace.push(format!("while evaluating attribute '{k}'"));
                     e
                 })?;
