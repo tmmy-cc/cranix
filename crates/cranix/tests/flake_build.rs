@@ -28,10 +28,26 @@ impl Scratch {
         let script = format!(
             "/bin/mkdir -p $out/bin; printf '#!/bin/sh\\necho hello from {name}\\n' > $out/bin/hello; /bin/chmod +x $out/bin/hello"
         );
+        // The name holds this directory, so a copy the host already has is
+        // not the output of this test's derivation: a chroot store reads
+        // what the host holds, and would otherwise stand in for a build.
+        let stamp: String = p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
         fs::write(
             p.join("flake/flake.nix"),
             format!(
-                "{{ outputs = {{ self }}: {{ packages.{system}.default = derivation {{ name = \"hello\"; system = \"{system}\"; \
+                "{{ outputs = {{ self }}: {{ packages.{system}.default = derivation {{ name = \"hello-{stamp}\"; system = \"{system}\"; \
                  builder = \"/bin/sh\"; args = [ \"-c\" \"{script}\" ]; }} // {{ meta.mainProgram = \"hello\"; }}; }}; }}"
             ),
         )
@@ -77,7 +93,11 @@ fn text(o: &Output) -> (String, String) {
 #[test]
 fn run_explains_when_nothing_can_build() {
     let s = Scratch::new("nobuilder");
-    let o = s.cranix(&["run", "."]).output().unwrap();
+    // A chroot store keeps `/nix/store` below its root and so cannot run
+    // builders: with none named, cranix opens the store of the machine,
+    // and that one has a local builder.
+    let store = format!("local?root={}&store=/nix/store", s.0.join("d").display());
+    let o = s.cranix(&["--store", &store, "run", "."]).output().unwrap();
     let (_, err) = text(&o);
     assert!(!o.status.success());
     assert!(

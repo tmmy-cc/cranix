@@ -183,6 +183,58 @@ fn is_uri_char(c: u8) -> bool {
 }
 
 /// Removes `.`/`..` components and duplicate or trailing slashes.
+/// The root of the virtual paths a search path lookup yields, as Nix shows
+/// them: `<nix/some/path>` is a path below an accessor displayed as `<nix>`.
+/// A value is stored as the root, the label of its accessor, the path Nix
+/// prints for it, and the real path to read, each separated by NUL.
+pub const SEARCH_PATH_ROOT: &str = "/\u{0}<nix>";
+
+/// The real path of a search path value that has no file behind it. Nix's
+/// corepkgs accessor below `<nix>` holds no name but `fetchurl.nix`, so a
+/// lookup like `<nix/etc/passwd>` is a value that reads nothing — and must
+/// never fall through to the host's own `/etc/passwd`. It is empty, so no
+/// file operation on it can name a host path.
+pub const NO_FILE: &str = "";
+
+/// Whether a search path value's real path names a file: a value without
+/// one has no real path.
+pub fn has_file(real: &str) -> bool {
+    !real.is_empty()
+}
+
+/// A path of a search path lookup: shown as `<label...>`, printed as
+/// `shown`, and read from `real` when there is a file behind it.
+pub fn search_path_value(label: &str, shown: &str, real: &str) -> String {
+    format!("{SEARCH_PATH_ROOT}{label}\u{0}{shown}\u{0}{real}")
+}
+
+/// The form `printValue` and diagnostics show of `p`, as Nix's `showPath`
+/// does: `<nix/some/path>` for a search path value, nothing otherwise.
+pub fn shown_form(p: &str) -> Option<String> {
+    search_path_parts(p).map(|(label, shown, _)| format!("{label}{shown}>"))
+}
+
+/// [`search_path_value`] reversed: the accessor label, the path printed
+/// for the value, and the real path to read.
+pub fn search_path_parts(p: &str) -> Option<(&str, &str, &str)> {
+    let rest = p.strip_prefix(SEARCH_PATH_ROOT)?;
+    let mut it = rest.split('\u{0}');
+    Some((it.next()?, it.next()?, it.next()?))
+}
+
+/// What `toString` and the store see of `p`: the path printed for a search
+/// path value, any other path as itself.
+pub fn displayed_path(p: &str) -> &str {
+    search_path_parts(p).map_or(p, |(_, shown, _)| shown)
+}
+
+/// The file behind the path `p`, for `import`, `readFile` and the other
+/// readers: the real path of a search path value, any other path as
+/// itself.
+pub fn real_path(p: &str) -> &str {
+    search_path_parts(p).map_or(p, |(_, _, real)| real)
+}
+
 pub fn canon_path(p: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for c in p.split('/') {

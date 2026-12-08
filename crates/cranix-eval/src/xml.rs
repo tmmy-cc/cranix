@@ -98,7 +98,15 @@ impl Writer<'_> {
                 self.ctx.union(&s.ctx);
                 self.empty("string", &[("value", &s.s)]);
             }
-            Value::Path(p) => self.empty("path", &[("value", p)]),
+            // A search path value prints as the accessor shows it, `&lt;nix/...&gt;`,
+            // the way Nix does.
+            Value::Path(p) => match crate::parser::search_path_parts(p) {
+                Some((label, shown, _)) => {
+                    let shown = format!("{label}{shown}>");
+                    self.empty("path", &[("value", &shown)])
+                }
+                None => self.empty("path", &[("value", p)]),
+            },
             Value::Null => self.empty("null", &[]),
             Value::Float(f) => self.empty("float", &[("value", &fmt_float(*f))]),
             Value::List(l) => {

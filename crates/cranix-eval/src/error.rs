@@ -430,7 +430,10 @@ impl Eval {
                 write!(out, "«{} bytes elided»", s.s.len() - cut).unwrap();
             }
             Value::Str(s) => nix_string(&s.s, out),
-            Value::Path(p) => out.push_str(p),
+            Value::Path(p) => match crate::parser::shown_form(p) {
+                Some(shown) => out.push_str(&shown),
+                None => out.push_str(p),
+            },
             Value::Lambda(c) => {
                 out.push_str("«lambda ");
                 if let Some(n) = &c.def.name {

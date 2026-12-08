@@ -403,16 +403,17 @@ impl Eval {
     }
 
     pub fn import(&self, path: &str) -> R<Value> {
-        let path = self.import_path(path);
+        let path = self.import_path(path)?;
+        let name = self.path_display(&path);
         // Files reached through symlinks share one cache entry, as in Nix.
-        let key = std::fs::canonicalize(self.store.resolve(&path))
+        let key = std::fs::canonicalize(self.store.resolve(crate::parser::real_path(&path)))
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.clone());
         if let Some(v) = self.import_cache.borrow().get(&key) {
             return Ok(v.clone());
         }
         let (src, dir) = self.import_source(&path)?;
-        let e = self.parse(&src, &path, &dir)?;
+        let e = self.parse(&src, &name, &dir)?;
         let v = self.eval(e, &self.base_env().clone())?;
         self.import_cache.borrow_mut().insert(key, v.clone());
         Ok(v)
@@ -421,10 +422,11 @@ impl Eval {
     /// Evaluates the file at `path` with the attributes of `scope` as
     /// variables in front of the builtins.
     pub fn scoped_import(&self, path: &str, scope: &Attrs) -> R<Value> {
-        let path = self.import_path(path);
+        let path = self.import_path(path)?;
+        let name = self.path_display(&path);
         let (src, dir) = self.import_source(&path)?;
         let names: Vec<Sym> = scope.iter().map(|(k, _)| k.clone()).collect();
-        let e = self.parse_scoped(&src, &path, &dir, &names)?;
+        let e = self.parse_scoped(&src, &name, &dir, &names)?;
         let env = Env::new(
             Some(self.base_env().clone()),
             scope.iter().map(|(_, v)| v.get()).collect(),
@@ -432,17 +434,37 @@ impl Eval {
         self.eval(e, &env)
     }
 
-    fn import_path(&self, path: &str) -> String {
+    /// The file to import: a directory names its `default.nix`. A search
+    /// path value is reported as the accessor shows it and is never read
+    /// from the host.
+    fn import_path(&self, path: &str) -> R<String> {
+        if let Some((label, shown, real)) = crate::parser::search_path_parts(path) {
+            if real == "/__corepkgs__" {
+                // The accessor root is a directory, and has no default.nix.
+                let file = format!("{label}{}/default.nix>", shown.trim_end_matches('/'));
+                return err(format!("file '{file}' does not exist"));
+            }
+            if !crate::parser::has_file(real) {
+                return err(format!(
+                    "path '{}' does not exist",
+                    crate::parser::shown_form(path)
+                        .unwrap_or_else(|| crate::parser::displayed_path(path).to_string())
+                ));
+            }
+            return Ok(path.to_string());
+        }
         let path = canon_path(path);
         if self.store.resolve(&path).is_dir() {
-            format!("{path}/default.nix")
+            Ok(format!("{path}/default.nix"))
         } else {
-            path
+            Ok(path)
         }
     }
 
     /// The text of a file to import and the directory it is in.
     fn import_source(&self, path: &str) -> R<(String, String)> {
+        // A search path value reads the file behind it.
+        let path = crate::parser::real_path(path);
         let src = match path
             .strip_prefix("/__corepkgs__/")
             .and_then(crate::builtins::corepkg)
@@ -1346,7 +1368,7 @@ impl Eval {
                     ctx.insert(CtxElem::Opaque(s.as_str().into()));
                     Ok(s)
                 } else {
-                    Ok(p.to_string())
+                    Ok(crate::parser::displayed_path(p).to_string())
                 }
             }
             Value::Attrs(a) => {
@@ -1388,10 +1410,16 @@ impl Eval {
         }
     }
 
-    /// Coerces to a path string, requiring an absolute path.
-    pub fn coerce_to_path(&self, v: &Value, ctx: &mut Context) -> R<String> {
+    /// Coerces to a path string, requiring an absolute path. A search path
+    /// value keeps its accessor form, so readers and messages can show
+    /// `<nix/...>` and find the file behind it.
+    pub fn coerce_to_path_value(&self, v: &Value, ctx: &mut Context) -> R<String> {
+        let v = self.force(v)?;
+        if let Value::Path(p) = &v {
+            return Ok(p.to_string());
+        }
         let s = self.coerce_to_string(
-            v,
+            &v,
             &CoerceOpts {
                 more: false,
                 copy: false,
@@ -1404,20 +1432,117 @@ impl Eval {
         Ok(s)
     }
 
+    /// Coerces to the real path of a value, requiring an absolute path.
+    /// Readers open the file this names; a search path value without one
+    /// cannot be read.
+    pub fn coerce_to_path(&self, v: &Value, ctx: &mut Context) -> R<String> {
+        let p = self.coerce_to_path_value(v, ctx)?;
+        let real = crate::parser::real_path(&p);
+        if !crate::parser::has_file(real) {
+            return err(format!("path '{}' does not exist", self.path_display(&p)));
+        }
+        Ok(real.to_string())
+    }
+
+    /// The form a path is shown as in messages: `<nix/...>` for a search
+    /// path value, the path itself otherwise.
+    pub fn path_display(&self, p: &str) -> String {
+        crate::parser::shown_form(p).unwrap_or_else(|| crate::parser::displayed_path(p).to_string())
+    }
+
     pub fn copy_path_to_store(&self, p: &str) -> R<StorePath> {
         if let Some(sp) = self.path_cache.borrow().get(p) {
             return Ok(sp.clone());
         }
-        let name = p.rsplit('/').next().unwrap_or("source");
-        let real = self.store.resolve(p);
-        let sp = self
-            .store
-            .add_path(&real, name, FileIngestion::Recursive, None)
-            .or_else(|e| err(format!("copying '{p}' to the store: {e}")))?;
+        let shown = crate::parser::displayed_path(p);
+        let display = self.path_display(p);
+        let name = shown.rsplit('/').next().unwrap_or("source");
+        let name = if name.is_empty() { "source" } else { name };
+        let real = crate::parser::real_path(p);
+        let sp = if !crate::parser::has_file(real) {
+            return err(format!("path '{display}' does not exist"));
+        } else if real == "/__corepkgs__" {
+            // The accessor root: a directory holding its one file.
+            let dir = self.scratch_dir("cranix-corepkgs")?;
+            let core = crate::builtins::corepkg("fetchurl.nix").unwrap_or_default();
+            let sp = std::fs::write(dir.join("fetchurl.nix"), core)
+                .map_err(|e| format!("copying '{display}' to the store: {e}"))
+                .and_then(|()| {
+                    self.store
+                        .add_path(&dir, name, FileIngestion::Recursive, None)
+                        .map_err(|e| format!("copying '{display}' to the store: {e}"))
+                });
+            let _ = std::fs::remove_dir_all(&dir);
+            sp.or_else(err)?
+        } else if let Some(core) = real
+            .strip_prefix("/__corepkgs__/")
+            .and_then(crate::builtins::corepkg)
+        {
+            // A corepkg is a memory file: copy it like any other file, from
+            // a scratch file, since the store copies from the file system.
+            let tmp = self.scratch_file("cranix-corepkg", core.as_bytes())?;
+            let r = self
+                .store
+                .add_path(&tmp, name, FileIngestion::Recursive, None);
+            let _ = std::fs::remove_file(&tmp);
+            r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
+        } else {
+            let path = self.store.resolve(real);
+            self.store
+                .add_path(&path, name, FileIngestion::Recursive, None)
+                .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
+        };
         self.path_cache
             .borrow_mut()
             .insert(p.to_string(), sp.clone());
         Ok(sp)
+    }
+
+    /// A new, empty scratch directory under the temporary directory.
+    pub(crate) fn scratch_dir(&self, prefix: &str) -> R<std::path::PathBuf> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SCRATCH: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "{prefix}-{}-{}",
+                std::process::id(),
+                SCRATCH.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Ok(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return err(format!("creating '{}': {e}", p.display())),
+            }
+        }
+    }
+
+    /// A new scratch file holding `bytes`, created so that no pre-existing
+    /// link or file is written through.
+    pub(crate) fn scratch_file(&self, prefix: &str, bytes: &[u8]) -> R<std::path::PathBuf> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SCRATCH: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "{prefix}-{}-{}",
+                std::process::id(),
+                SCRATCH.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&p)
+            {
+                Ok(mut f) => match f.write_all(bytes) {
+                    Ok(()) => return Ok(p),
+                    Err(e) => return err(format!("writing '{}': {e}", p.display())),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return err(format!("creating '{}': {e}", p.display())),
+            }
+        }
     }
 
     // ---- operators ----
@@ -1518,7 +1643,11 @@ impl Eval {
                         "a string that refers to a store path cannot be appended to a path",
                     );
                 }
-                Ok(Value::Path(canon_path(&format!("{p}{s}")).into()))
+                // Nix concatenates the path as its accessor shows it and
+                // drops the accessor, so `<nix/fetchurl.nix> + "x"` is a
+                // plain `/fetchurl.nixx`, not a search path value.
+                let base = crate::parser::displayed_path(p);
+                Ok(Value::Path(canon_path(&format!("{base}{s}")).into()))
             }
             _ => {
                 let mut ctx = Context::new();
@@ -1660,7 +1789,9 @@ impl Eval {
                 Ok(num(&a).partial_cmp(&num(&b)).unwrap_or(Ordering::Equal))
             }
             (Value::Str(x), Value::Str(y)) => Ok(x.s.as_bytes().cmp(y.s.as_bytes())),
-            (Value::Path(x), Value::Path(y)) => Ok(x.as_bytes().cmp(y.as_bytes())),
+            (Value::Path(x), Value::Path(y)) => Ok(crate::parser::displayed_path(x)
+                .as_bytes()
+                .cmp(crate::parser::displayed_path(y).as_bytes())),
             (Value::List(x), Value::List(y)) => {
                 for (p, q) in x.iter().zip(y.iter()) {
                     if self.eq_member(&p.get(), &q.get())? {
