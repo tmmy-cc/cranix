@@ -147,6 +147,26 @@ fn persist_wal(conn: &Connection) {
     }
 }
 
+/// Takes the `flock` `op` by trying until it succeeds, or gives up and
+/// returns `false` once `enough` holds. Waiting inside `flock` is not an
+/// option for `big-lock`: macOS wakes only one waiter on release, so a
+/// shared lock queued behind another one sleeps until that one is gone,
+/// which for an open database is when its process ends.
+fn poll_lock(lock: &fs::File, op: i32, enough: impl Fn() -> bool) -> std::io::Result<bool> {
+    loop {
+        if enough() {
+            return Ok(false);
+        }
+        match flock(lock, op | libc::LOCK_NB) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Creates the database in `db_dir` with Nix's schema. The
 /// exclusive `big-lock` keeps two processes from doing it at once; the
 /// `schema` file, written last, marks it done.
@@ -159,9 +179,14 @@ fn init(db_dir: &Path) -> Result<()> {
         .write(true)
         .open(&lock_path)
         .map_err(|e| format!("opening '{}': {e}", lock_path.display()))?;
-    flock(&lock, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+    // Whoever created the database holds a shared lock for as long as it
+    // has it open, so waiting for the exclusive lock must end as soon as
+    // the schema is there.
     let schema = db_dir.join("schema");
-    if schema.exists() {
+    let locked = poll_lock(&lock, libc::LOCK_EX, || schema.exists())
+        .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+    // It may also have been created between the check and the lock.
+    if !locked || schema.exists() {
         return Ok(());
     }
     let db_file = db_dir.join("db.sqlite");
@@ -204,7 +229,8 @@ fn big_lock(db_dir: &Path) -> Result<fs::File> {
             fs::File::open(&lock_path)
         })
         .map_err(|e| format!("opening '{}': {e}", lock_path.display()))?;
-    flock(&lock, libc::LOCK_SH).map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+    poll_lock(&lock, libc::LOCK_SH, || false)
+        .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
     Ok(lock)
 }
 
@@ -1193,6 +1219,56 @@ mod tests {
     use super::*;
     use crate::Store;
     use crate::gc_roots::GcAction;
+
+    /// Handles queued behind the database's creator all get their shared
+    /// lock when it lets go, although macOS wakes only one `flock` waiter
+    /// and the others would sleep until that one closes its database.
+    #[test]
+    fn handles_queued_behind_the_creator_all_open() {
+        let dir = std::env::temp_dir().join(format!("cranix-lock-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let creator = std::fs::File::create(dir.join("big-lock")).unwrap();
+        flock(&creator, libc::LOCK_EX).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..3 {
+            let (dir, tx) = (dir.clone(), tx.clone());
+            std::thread::spawn(move || tx.send(big_lock(&dir)).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        flock(&creator, libc::LOCK_UN).unwrap();
+        // Each handle is kept, as an open database keeps its lock.
+        let held: Vec<_> = (0..3)
+            .map(|n| {
+                rx.recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| panic!("only {n} of 3 handles got the lock"))
+            })
+            .collect();
+        assert!(held.iter().all(Result::is_ok));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A first open that loses the race to create the database must not
+    /// wait for the winner to close it: the winner holds its shared lock
+    /// as long as it lives.
+    #[test]
+    fn init_does_not_wait_for_handles_on_a_created_database() {
+        let dir = std::env::temp_dir().join(format!("cranix-init-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The winner: its lock is held before the schema is there.
+        let winner = big_lock(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let loser = {
+            let dir = dir.clone();
+            std::thread::spawn(move || tx.send(init(&dir)).unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::write(dir.join("schema"), SCHEMA_VERSION).unwrap();
+        let r = rx.recv_timeout(Duration::from_secs(30));
+        drop(winner);
+        loser.join().unwrap();
+        assert_eq!(r.expect("init waits for the shared lock"), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A database cranix created keeps its WAL files, so a reader that
     /// may not write the directory can open it read-only.
