@@ -121,6 +121,16 @@ pub(crate) fn flock(f: &fs::File, op: i32) -> io::Result<()> {
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Keeps other writers of the store object at `real` out, in this process
+/// and in others, as Nix does with `<path>.lock`. A writer checks again
+/// that the path is invalid once it holds this: replacing a valid path
+/// takes it away from its readers.
+fn lock_for_writing(real: &Path) -> Result<(nar_import::PathLock, build::OutputLock)> {
+    // In the order a build takes them.
+    let path = nar_import::PathLock::take(real.to_string_lossy().into_owned());
+    Ok((path, build::OutputLock::take(real)?))
+}
+
 fn io_err(ctx: impl std::fmt::Display) -> impl FnOnce(io::Error) -> String {
     move |e| format!("{ctx}: {e}")
 }
@@ -662,6 +672,10 @@ impl Store {
             return Ok(p);
         }
         let real = self.real_path(&p);
+        let _lock = lock_for_writing(&real)?;
+        if self.is_valid(&p) {
+            return Ok(p);
+        }
         fsutil::remove_all(&real)?;
         fsutil::write_atomic(&real, contents)?;
         canonicalise(&real)?;
@@ -792,6 +806,10 @@ impl Store {
             return Ok(p);
         }
         let real = self.real_path(&p);
+        let _lock = lock_for_writing(&real)?;
+        if self.is_valid(&p) {
+            return Ok(p);
+        }
         fsutil::remove_all(&real)?;
         let tmp = self
             .real
