@@ -216,13 +216,14 @@ fn read_flake(
     resolved: FlakeRef,
     locked: FlakeRef,
     sp: StorePath,
+    subdir: &str,
     lock_root: &InputPath,
 ) -> R<Flake> {
     let root = ev.store.dir.print(&sp);
-    let dir = if resolved.subdir.is_empty() {
+    let dir = if subdir.is_empty() {
         root.clone()
     } else {
-        cranix_fetchers::input::canon(&format!("{root}/{}", resolved.subdir))
+        cranix_fetchers::input::canon(&format!("{root}/{subdir}"))
     };
     let file = format!("{dir}/flake.nix");
     if !ev.store.resolve(&file).exists() {
@@ -335,7 +336,8 @@ fn get_flake_inner(
     lock_root: &InputPath,
 ) -> R<Flake> {
     let (sp, resolved, locked) = fetch_or_substitute_tree(ev, r, allow_lookup, cache)?;
-    read_flake(ev, r.clone(), resolved, locked, sp, lock_root)
+    let subdir = resolved.subdir.clone();
+    read_flake(ev, r.clone(), resolved, locked, sp, &subdir, lock_root)
 }
 
 pub fn get_flake(ev: &Eval, r: &FlakeRef, allow_lookup: bool) -> R<Flake> {
@@ -372,6 +374,9 @@ pub struct LockedFlake {
     pub lock_file: LockFile,
     /// Where each node fetched while locking lives (logical paths).
     pub node_paths: Vec<(Rc<Node>, String)>,
+    /// The root was a path value already in the store: its source info is
+    /// the store path itself, with no fetched attributes.
+    pub direct_path: bool,
 }
 
 impl LockedFlake {
@@ -654,6 +659,18 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
         .unwrap_or_else(|| cranix_fetchers::settings().use_registries);
     let mut cache = FlakeCache::new();
     let mut flake = get_flake_inner(ev, top, use_registries, &mut cache, &Vec::new())?;
+    lock_flake_of(ev, top, &mut flake, use_registries, cache, flags)
+}
+
+/// Locks a flake whose source tree has already been read.
+fn lock_flake_of(
+    ev: &Eval,
+    top: &FlakeRef,
+    flake: &mut Flake,
+    use_registries: bool,
+    cache: FlakeCache,
+    flags: &LockFlags,
+) -> R<LockedFlake> {
     let r: R<LockedFlake> = (|| {
         let old = read_lock_file(
             ev,
@@ -772,7 +789,7 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
                         }
                         // The source changed; the root keeps the tree it
                         // was locked from, as in Nix.
-                        flake =
+                        *flake =
                             get_flake_inner(ev, top, use_registries, &mut Vec::new(), &Vec::new())?;
                     }
                 } else {
@@ -793,6 +810,7 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
             flake: flake.clone(),
             lock_file: new,
             node_paths: locker.node_paths,
+            direct_path: false,
         })
     })();
     let locked = flake.locked_ref.to_string();
@@ -837,16 +855,25 @@ pub fn call_flake(ev: &Eval, lf: &LockedFlake) -> R<Value> {
             .to_store_path(path)
             .ok_or(())
             .or_else(|_| err(format!("'{path}' is not in the store")))?;
-        let (input, dirty) = match &node.locked {
-            Some(l) => (&l.locked.input, false),
-            None => (&lf.flake.locked_ref.input, lf.flake.force_dirty),
-        };
-        let si = crate::fetch::emit_tree_attrs(ev, &sp, input, false, dirty)?;
         let key = keys
             .iter()
             .find(|(n, _)| Rc::ptr_eq(n, node))
             .map(|(_, k)| k.clone())
             .unwrap();
+        let si = if lf.direct_path && key == "root" {
+            // A path value already in the store: Nix shows just its path,
+            // with none of the attributes a fetched input carries.
+            Value::attrs(Attrs::from_unsorted(vec![(
+                Sym::new("outPath"),
+                crate::fetch::store_path_value(ev, &sp),
+            )]))
+        } else {
+            let (input, dirty) = match &node.locked {
+                Some(l) => (&l.locked.input, false),
+                None => (&lf.flake.locked_ref.input, lf.flake.force_dirty),
+            };
+            crate::fetch::emit_tree_attrs(ev, &sp, input, false, dirty)?
+        };
         let o = Value::attrs(Attrs::from_unsorted(vec![
             (Sym::new("sourceInfo"), si),
             (Sym::new("dir"), Value::str(sub.trim_start_matches('/'))),
@@ -859,21 +886,88 @@ pub fn call_flake(ev: &Eval, lf: &LockedFlake) -> R<Value> {
     ev.call(&f2, Value::attrs(Attrs::from_unsorted(overrides)))
 }
 
+/// The path a path value names, with symlinked ancestors such as `/tmp`
+/// resolved as Nix's `realisePath` does, also below a path that does not
+/// exist.
+fn resolve_path_value(p: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(p);
+    for a in path.ancestors() {
+        if let Ok(c) = std::fs::canonicalize(a) {
+            return match path.strip_prefix(a) {
+                Ok(rest) if !rest.as_os_str().is_empty() => c.join(rest),
+                _ => c,
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Locks a flake whose root is a path value: `root` is a store path and
+/// `subdir` names a directory in it, so nothing is fetched or copied.
+fn lock_flake_at_path(ev: &Eval, root: &str, subdir: &str, flags: &LockFlags) -> R<LockedFlake> {
+    let (sp, _) = ev
+        .store
+        .dir
+        .to_store_path(root)
+        .ok_or(())
+        .or_else(|_| err(format!("path '{root}' is not in the Nix store")))?;
+    // Nix names a flake given as a path value `flake:get-flake`.
+    let r = lift(flakeref::parse("flake:get-flake", None, false, true))?;
+    let mut flake = read_flake(ev, r.clone(), r.clone(), r.clone(), sp, subdir, &Vec::new())?;
+    let use_registries = flags
+        .use_registries
+        .unwrap_or_else(|| cranix_fetchers::settings().use_registries);
+    let mut lf = lock_flake_of(ev, &r, &mut flake, use_registries, FlakeCache::new(), flags)?;
+    lf.direct_path = true;
+    Ok(lf)
+}
+
+fn get_flake_flags(ev: &Eval) -> LockFlags {
+    LockFlags {
+        update_lock_file: false,
+        write_lock_file: false,
+        use_registries: Some(!ev.opts.pure && cranix_fetchers::settings().use_registries),
+        allow_unlocked: !ev.opts.pure,
+        ..Default::default()
+    }
+}
+
 pub fn prim_get_flake(ev: &Eval, a: &[Value]) -> R<Value> {
-    let s = ev.force_plain_str(&a[0])?;
+    let arg = ev.force(&a[0])?;
+    let flags = get_flake_flags(ev);
+    if let Value::Path(p) = &arg {
+        // A path value is a flake root: it must hold a flake.nix and
+        // already be in the store. It is locked where it is, so its
+        // source info is the store path and nothing is copied.
+        let named = crate::parser::real_path(p);
+        // A store path may exist only in the store cranix evaluates into,
+        // so it is looked up there and not resolved on the host.
+        let root = if ev.store.dir.is_in_store(named) {
+            named.to_string()
+        } else {
+            resolve_path_value(named).to_string_lossy().into_owned()
+        };
+        if !ev.store.resolve(&format!("{root}/flake.nix")).is_file() {
+            return err(format!("path '{root}/flake.nix' does not exist"));
+        }
+        let (sp, rest) = ev
+            .store
+            .dir
+            .to_store_path(&root)
+            .ok_or(())
+            .or_else(|_| err(format!("path '{root}' is not in the Nix store")))?;
+        let subdir = rest.trim_start_matches('/');
+        let root = ev.store.dir.print(&sp);
+        let lf = lock_flake_at_path(ev, &root, subdir, &flags)?;
+        return call_flake(ev, &lf);
+    }
+    let s = ev.force_plain_str(&arg)?;
     let r = lift(flakeref::parse(&s, None, true, true))?;
     if ev.opts.pure && !r.input.is_locked() {
         return err(format!(
             "cannot call 'getFlake' on unlocked flake reference '{s}' (use --impure to override)"
         ));
     }
-    let flags = LockFlags {
-        update_lock_file: false,
-        write_lock_file: false,
-        use_registries: Some(!ev.opts.pure && cranix_fetchers::settings().use_registries),
-        allow_unlocked: !ev.opts.pure,
-        ..Default::default()
-    };
     let lf = lock_flake(ev, &r, &flags)?;
     call_flake(ev, &lf)
 }
