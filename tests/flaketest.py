@@ -258,6 +258,35 @@ def write_flake(path, text):
         f.write(text)
 
 
+def flakeref_dir_tests(tmp):
+    """`dir` stays a flake reference attribute for every kind of reference."""
+    refs = [
+        f"path:{tmp}?dir=sub",
+        f"{tmp}?dir=sub",
+        f"git+file://{tmp}?dir=sub",
+        "github:o/r?dir=sub",
+        "github:o/r/main?dir=a/b",
+        "tarball+https://example.org/a.tar.gz?dir=s",
+    ]
+    expr = os.path.join(tmp, "flakeref-dir.nix")
+    with open(expr, "w") as f:
+        f.write("builtins.listToAttrs (map (r: { name = r; value = builtins.parseFlakeRef r; }) [\n")
+        for r in refs:
+            f.write(f'  "{r}"\n')
+        f.write("])\n")
+    compare_eval("parseFlakeRef-dir", expr, tmp)
+    # A path inside a git repository becomes a git input with `dir`.
+    repo = os.path.join(tmp, "dirrepo")
+    flake = "{ outputs = _: { }; }\n"
+    git_repo(repo, {"flake.nix": flake, "sub/flake.nix": flake})
+    for ref in (f"{repo}?dir=sub", f"{repo}/sub"):
+        outs = []
+        for tool in ("nix", cranix):
+            r, p = run([tool, "flake", "metadata", "--json", ref], tmp)
+            outs.append(json.loads(r)["original"] if r else p.stderr[-300:])
+        check(f"flake metadata original {ref[len(repo):]}", outs[0], outs[1])
+
+
 def flake_tests(tmp):
     dep = os.path.join(tmp, "dep")
     git_repo(dep, {"flake.nix": """{
@@ -643,6 +672,7 @@ def main():
         tmp = os.path.realpath(tmp)
         fetcher_tests(tmp)
         hg_tests(tmp)
+        flakeref_dir_tests(tmp)
         flake_tests(tmp)
         show_tests(tmp)
         check_tests(tmp)

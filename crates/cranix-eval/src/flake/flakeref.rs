@@ -106,9 +106,10 @@ pub fn parse_with_fragment(
     }
     if let Ok(mut pu) = parse_url(u) {
         let frag = std::mem::take(&mut pu.fragment);
+        // `dir` belongs to the flake reference, not to the input.
+        let dir = pu.query.remove("dir").unwrap_or_default();
         let mut i = Input::from_parsed_url(&pu, is_flake)?;
         i.parent = base_dir.map(String::from);
-        let dir = pu.query.get("dir").cloned().unwrap_or_default();
         return Ok((FlakeRef::new(i, dir), frag));
     }
     parse_path(u, base_dir, allow_missing, is_flake)
@@ -235,7 +236,7 @@ fn parse_path(
                     if exists(&format!("{root}/.git/shallow")) {
                         pu.query.insert("shallow".into(), "1".into());
                     }
-                    let dir = pu.query.get("dir").cloned().unwrap_or_default();
+                    let dir = pu.query.remove("dir").unwrap_or_default();
                     return Ok((
                         FlakeRef::new(Input::from_parsed_url(&pu, false)?, dir),
                         fragment,
@@ -254,15 +255,13 @@ fn parse_path(
         if !path.starts_with('/') {
             return Err(format!("flake reference '{u}' is not an absolute path"));
         }
-        path = canon(&format!(
-            "{path}/{}",
-            query.get("dir").map_or("", |s| s.as_str())
-        ));
+        path = canon(&path);
     }
     let mut a = Attrs::new();
     a.insert("type".into(), "path".into());
     a.insert("path".into(), Attr::Str(path));
-    Ok((FlakeRef::new(Input::from_attrs(a)?, ""), fragment))
+    let dir = query.get("dir").cloned().unwrap_or_default();
+    Ok((FlakeRef::new(Input::from_attrs(a)?, dir), fragment))
 }
 
 impl std::fmt::Display for FlakeRef {
