@@ -65,7 +65,9 @@ commands:
   repl [FILE | FLAKE]                            read expressions and print their values
   flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
   registry list|add|remove|resolve [ARGS...]     manage the flake registry
-  show-derivation DRV                            print a derivation as JSON
+  show-derivation [-r] DRV...                    print derivations as JSON (-r: and those they need)
+  derivation show [-r] DRV... | add              print derivations as JSON, or add one read as JSON
+                                                 from standard input (format 4 only) and print its path
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
   hash path --mode nar|flat|git PATH   hash a tree as a NAR, a flat file or a Git object
@@ -631,6 +633,7 @@ fn run() -> Result<(), String> {
         "instantiate" => cmd_instantiate(&cli, &args, false),
         "build" => cmd_instantiate(&cli, &args, true),
         "show-derivation" => cmd_show_derivation(&cli, &args, json),
+        "derivation" => cmd_derivation(&cli, &args, json),
         "realisation" => {
             // As Nix 2.35, whose alias the command is.
             eprintln!("warning: 'realisation' is a deprecated alias for 'store build-trace'");
@@ -1534,15 +1537,353 @@ fn check_reproducible(
 
 fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
     let store = open_store(cli)?;
-    let mut drvs = serde_json::Map::new();
+    let mut recursive = false;
+    let mut roots = Vec::new();
     for a in args {
-        let p = store.dir.parse(a)?;
+        match a.as_str() {
+            "-r" | "--recursive" => recursive = true,
+            _ => roots.push(store.dir.parse(a)?),
+        }
+    }
+    // With `--recursive`, the derivations the given ones need too.
+    let mut drvs = serde_json::Map::new();
+    let mut todo = roots;
+    while let Some(p) = todo.pop() {
+        if drvs.contains_key(p.base_name()) {
+            continue;
+        }
         let d = store.read_derivation(&p)?;
+        if recursive {
+            todo.extend(d.input_drvs.keys().cloned());
+        }
         drvs.insert(p.base_name().into(), derivation_json(&d));
     }
     let out = serde_json::json!({ "derivations": drvs, "version": 4 });
     print_json(json, &out);
     Ok(())
+}
+
+/// `derivation show` and `derivation add`, as Nix 2.35 has them.
+fn cmd_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
+    let usage = "usage: cranix derivation show [-r] DRV... | add";
+    match args.split_first() {
+        Some((sub, rest)) if sub == "show" => cmd_show_derivation(cli, rest, json),
+        Some((sub, rest)) if sub == "add" && rest.is_empty() => {
+            let store = open_store(cli)?;
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|e| format!("reading standard input: {e}"))?;
+            let j: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("[json.exception.parse_error] {e}"))?;
+            let d = derivation_from_json(cli, &store, &j)?;
+            let p = store
+                .add_text(
+                    &format!("{}.drv", d.name),
+                    d.to_aterm(&store.dir).as_bytes(),
+                    &d.references(),
+                )
+                .map_err(|e| e.to_string())?;
+            println!("{}", store.dir.print(&p));
+            Ok(())
+        }
+        _ => Err(usage.into()),
+    }
+}
+
+/// The type of a JSON value as nlohmann names it, for Nix's messages.
+fn json_type(v: &serde_json::Value) -> &'static str {
+    use serde_json::Value as J;
+    match v {
+        J::Null => "null",
+        J::Bool(_) => "boolean",
+        J::Number(_) => "number",
+        J::String(_) => "string",
+        J::Array(_) => "array",
+        J::Object(_) => "object",
+    }
+}
+
+fn json_type_error(v: &serde_json::Value, want: &str) -> String {
+    format!(
+        "Expected JSON value to be of type '{want}' but it is of type '{}': {v}",
+        json_type(v)
+    )
+}
+
+/// The inverse of [`derivation_json`]: a derivation read from the JSON
+/// format 4 of Nix 2.35, which is the only format accepted. What Nix checks
+/// of it is checked here, in its order: the shape of the outputs, their
+/// kinds, the experimental features they need, and the output paths and
+/// environment variables that follow from the derivation.
+fn derivation_from_json(
+    cli: &Cli,
+    store: &cranix_store::Store,
+    j: &serde_json::Value,
+) -> Result<cranix_core::Derivation, String> {
+    use cranix_core::derivation::{Output, OutputKind};
+    use serde_json::Value as J;
+    let sd = &store.dir;
+    let obj = j.as_object().ok_or_else(|| json_type_error(j, "object"))?;
+    let key = |o: &serde_json::Map<String, J>, k: &str, whole: &J| -> Result<J, String> {
+        o.get(k).cloned().ok_or_else(|| {
+            format!("Expected JSON object to contain key '{k}' but it doesn't: {whole}")
+        })
+    };
+    let string = |v: &J| -> Result<String, String> {
+        v.as_str()
+            .map(String::from)
+            .ok_or_else(|| json_type_error(v, "string"))
+    };
+    let feature = |name: &str, what: &str| -> Result<(), String> {
+        if cli.settings.experimental_features.contains(name) {
+            Ok(())
+        } else {
+            Err(format!(
+                "experimental Nix feature '{name}' is disabled{what}; add '--extra-experimental-features {name}' to enable it"
+            ))
+        }
+    };
+    let mut d = cranix_core::Derivation {
+        name: string(&key(obj, "name", j)?)?,
+        ..Default::default()
+    };
+    let version = key(obj, "version", j)?;
+    if !version.is_u64() {
+        return Err(format!(
+            "Expected JSON value to be an unsigned integral number but it is of type '{}': {version}",
+            json_type(&version)
+        ));
+    }
+    if version.as_u64() != Some(4) {
+        return Err(format!(
+            "Unsupported derivation JSON format version {version}, only format version 4 is currently supported."
+        ));
+    }
+    let outputs = key(obj, "outputs", j)?;
+    let outputs = outputs
+        .as_object()
+        .ok_or_else(|| json_type_error(&outputs, "object"))?;
+    let base = |b: &str| cranix_core::StorePath::from_base_name(b);
+    // The outputs, by the keys each kind has.
+    let check_algo = |algo: &str| -> Result<(), String> {
+        if cranix_core::hash::HashAlgo::parse(algo).is_none() {
+            return Err(format!(
+                "unknown hash algorithm '{algo}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
+            ));
+        }
+        Ok(())
+    };
+    let mut kinds = BTreeSet::new();
+    for (name, o) in outputs {
+        let oo = o.as_object().ok_or_else(|| json_type_error(o, "object"))?;
+        let mut keys: Vec<&str> = oo.keys().map(String::as_str).collect();
+        keys.sort();
+        let method_prefix = |m: &J| -> Result<&'static str, String> {
+            match string(m)?.as_str() {
+                "flat" => Ok(""),
+                "nar" => Ok("r:"),
+                "text" => {
+                    feature(
+                        "dynamic-derivations",
+                        " (text-hashed derivation output in JSON)",
+                    )?;
+                    Ok("text:")
+                }
+                "git" => {
+                    feature("git-hashing", "")?;
+                    Ok("git:")
+                }
+                m => Err(format!(
+                    "Unknown file ingestion method '{m}', expect `flat`, `nar`, or `git`"
+                )),
+            }
+        };
+        let mut out = Output::default();
+        match keys.as_slice() {
+            [] => {}
+            ["path"] => out.path = Some(base(&string(&oo["path"])?)?),
+            ["hash", "method"] => {
+                let prefix = method_prefix(&oo["method"])?;
+                let text = string(&oo["hash"])?;
+                let Some((algo, _)) = text.split_once('-') else {
+                    return Err(format!("hash '{text}' is not SRI"));
+                };
+                check_algo(algo)?;
+                let h = cranix_core::hash::Hash::parse(&text, None)?;
+                out.hash_algo = format!("{prefix}{}", h.algo.name());
+                out.hash = h.to_base16();
+            }
+            ["hashAlgo", "method"] | ["hashAlgo", "impure", "method"] => {
+                let impure = keys.contains(&"impure");
+                if impure {
+                    feature("impure-derivations", "")?;
+                } else {
+                    feature("ca-derivations", "")?;
+                }
+                let prefix = method_prefix(&oo["method"])?;
+                let algo = string(&oo["hashAlgo"])?;
+                check_algo(&algo)?;
+                out.hash_algo = format!("{prefix}{algo}");
+                if impure {
+                    out.hash = "impure".into();
+                }
+            }
+            _ => return Err("invalid JSON for derivation output".into()),
+        }
+        kinds.insert(out.kind() as u8);
+        d.outputs.insert(name.clone(), out);
+    }
+    if d.outputs.is_empty() {
+        return Err("must have at least one output".into());
+    }
+    if kinds.len() > 1 {
+        return Err("can't mix derivation output types".into());
+    }
+    if d.outputs.values().any(|o| o.kind() == OutputKind::Fixed)
+        && (d.outputs.len() != 1 || !d.outputs.contains_key("out"))
+    {
+        return Err("single fixed output must be named \"out\"".into());
+    }
+    let mut algos = d
+        .outputs
+        .values()
+        .filter(|o| o.kind() == OutputKind::Floating)
+        .filter_map(|o| o.method_algo().map(|(_, a)| a));
+    if let Some(first) = algos.next()
+        && algos.any(|a| a != first)
+    {
+        return Err("all floating outputs must use the same hash algorithm".into());
+    }
+    d.platform = string(&key(obj, "system", j)?)?;
+    d.builder = string(&key(obj, "builder", j)?)?;
+    let args = key(obj, "args", j)?;
+    for a in args
+        .as_array()
+        .ok_or_else(|| json_type_error(&args, "array"))?
+    {
+        d.args.push(string(a)?);
+    }
+    let env = key(obj, "env", j)?;
+    for (k, v) in env
+        .as_object()
+        .ok_or_else(|| json_type_error(&env, "object"))?
+    {
+        if k == "__json" {
+            return Err("Cannot have an environment variable named '__json'. This key is reserved for encoding structured attrs".into());
+        }
+        d.env.insert(k.clone(), string(v)?);
+    }
+    if let Some(sa) = obj.get("structuredAttrs") {
+        if !sa.is_object() {
+            return Err(format!(
+                "[json.exception.type_error.302] type must be object, but is {}",
+                json_type(sa)
+            ));
+        }
+        d.env.insert("__json".into(), sa.to_string());
+    }
+    let inputs = key(obj, "inputs", j)?;
+    let inputs_obj = inputs
+        .as_object()
+        .ok_or_else(|| json_type_error(&inputs, "object"))?;
+    let srcs = key(inputs_obj, "srcs", &inputs)?;
+    for src in srcs
+        .as_array()
+        .ok_or_else(|| json_type_error(&srcs, "array"))?
+    {
+        d.input_srcs.insert(base(&string(src)?)?);
+    }
+    let drvs = key(inputs_obj, "drvs", &inputs)?;
+    for (drv, v) in drvs
+        .as_object()
+        .ok_or_else(|| json_type_error(&drvs, "object"))?
+    {
+        let vo = v.as_object().ok_or_else(|| json_type_error(v, "object"))?;
+        let outs = key(vo, "outputs", v)?;
+        let dynamic = key(vo, "dynamicOutputs", v)?;
+        let dynamic = dynamic
+            .as_object()
+            .ok_or_else(|| json_type_error(&dynamic, "object"))?;
+        if let Some(name) = dynamic.keys().next() {
+            feature(
+                "dynamic-derivations",
+                &format!(" (dynamic output '{name}' in JSON)"),
+            )?;
+            return Err("dynamic derivations are not supported".into());
+        }
+        let mut set = BTreeSet::new();
+        for o in outs
+            .as_array()
+            .ok_or_else(|| json_type_error(&outs, "array"))?
+        {
+            set.insert(string(o)?);
+        }
+        d.input_drvs.insert(base(drv)?, set);
+    }
+    // What follows from the derivation: the paths of its outputs and the
+    // environment variables that name them. The hash of an input-addressed
+    // derivation covers the environment as it is given.
+    let mut expected = d.clone();
+    let input_addressed = d
+        .outputs
+        .values()
+        .all(|o| matches!(o.kind(), OutputKind::InputAddressed | OutputKind::Deferred));
+    let mut drv_hash = |p: &cranix_core::StorePath| store.drv_hash(p).map_err(|e| e.to_string());
+    if input_addressed {
+        for o in expected.outputs.values_mut() {
+            o.path = None;
+        }
+        let h = expected.hash_modulo(sd, true, &mut drv_hash)?;
+        if !h.deferred {
+            for name in d.outputs.keys() {
+                let p = sd.make_output_path(name, &h.hash, &d.name)?;
+                expected.env.insert(name.clone(), sd.print(&p));
+                expected.outputs.get_mut(name).unwrap().path = Some(p);
+            }
+        }
+    } else {
+        expected.fill_output_paths(sd, &mut drv_hash)?;
+    }
+    for (name, o) in d.outputs.iter_mut() {
+        let want = expected.outputs[name].path.as_ref();
+        // The paths of fixed and deferred outputs are not in the JSON, but
+        // are in the file.
+        if o.path.is_none() && matches!(o.kind(), OutputKind::Fixed | OutputKind::Deferred) {
+            o.path = want.cloned();
+        }
+        if let (Some(got), Some(want)) = (&o.path, want)
+            && got != want
+        {
+            return Err(format!(
+                "derivation has incorrect output '{}', should be '{}'",
+                sd.print(got),
+                sd.print(want)
+            ));
+        }
+    }
+    // Floating and impure outputs have no environment variables to check.
+    let names: Vec<String> =
+        if input_addressed || d.outputs.values().any(|o| o.kind() == OutputKind::Fixed) {
+            d.outputs.keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
+    for name in names {
+        let want = expected.env.get(&name).cloned().unwrap_or_default();
+        let got = d.env.get(&name).cloned().unwrap_or_default();
+        if want.is_empty() {
+            continue;
+        }
+        if got.is_empty() {
+            // An empty value is what the hash masks: Nix writes the path.
+            d.env.insert(name, want);
+        } else if want != got {
+            return Err(format!(
+                "derivation has incorrect environment variable '{name}', should be '{want}' but is actually '{got}'"
+            ));
+        }
+    }
+    Ok(d)
 }
 
 /// A derivation in the JSON format 4 of Nix 2.35: store paths by base

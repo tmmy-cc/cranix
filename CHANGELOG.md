@@ -41,6 +41,11 @@ reads them.
 
 ### Added
 
+- `derivation show` and `derivation add`, as in Nix 2.35.6: `show` prints
+  derivations in the JSON format 4 (`-r` adds the ones they need, also for
+  `show-derivation`), and `add` reads one from standard input, accepting
+  format 4 alone and checking the output paths of an input-addressed
+  derivation.
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
   also copy the valid outputs of the derivations in the closure, as in Nix.
 - `store add --mode git` and `hash path --mode git` ingest Git objects

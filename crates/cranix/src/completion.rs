@@ -495,7 +495,30 @@ pub const COMMANDS: &[Cmd] = &[
         args: None,
         flake: true,
     },
-    c!("show-derivation", &[], Some(StorePath)),
+    c!(
+        "show-derivation",
+        &[o!(
+            &["-r", "--recursive"],
+            &[],
+            "also print the derivations the given ones need"
+        )],
+        Some(StorePath)
+    ),
+    group!(
+        "derivation",
+        &[
+            c!(
+                "show",
+                &[o!(
+                    &["-r", "--recursive"],
+                    &[],
+                    "also print the derivations the given ones need"
+                )],
+                Some(StorePath)
+            ),
+            c!("add", &[], None),
+        ]
+    ),
     c!(
         "show-config",
         &[

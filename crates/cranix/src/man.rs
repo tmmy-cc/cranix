@@ -61,6 +61,15 @@ const ABOUT: &[(&str, &str)] = &[
         "create a flake in a new directory from a template",
     ),
     ("show-derivation", "print a derivation as JSON"),
+    ("derivation", "work with store derivations"),
+    (
+        "derivation show",
+        "print derivations as JSON, with the ones they need",
+    ),
+    (
+        "derivation add",
+        "add a derivation read as JSON from standard input",
+    ),
     (
         "show-config",
         "print the settings in effect (config show, as Nix before 2.20 spells it)",
