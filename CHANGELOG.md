@@ -41,6 +41,9 @@ reads them.
 
 ### Added
 
+- `store path-info` prints what Nix 2.35.6 does without `--json`: the path,
+  with tab-separated columns for `-s`, `-S`, `-h` and `--sigs`, and takes
+  `--all` and `--stdin`.
 - `derivation show` and `derivation add`, as in Nix 2.35.6: `show` prints
   derivations in the JSON format 4 (`-r` adds the ones they need, also for
   `show-derivation`), and `add` reads one from standard input, accepting

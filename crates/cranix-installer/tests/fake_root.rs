@@ -448,10 +448,11 @@ fn closure_is_registered() {
         &format!("local?root={}", root.display()),
         "store",
         "path-info",
+        "-s",
         PKG,
     ]))
     .unwrap();
-    assert!(info.contains(&format!("NarSize: {size}")), "{info}");
+    assert!(info.contains(&format!("\t{size:11}")), "{info}");
     let (ok, o) = installer(&root, &["uninstall", "--platform", "linux"]);
     assert!(ok, "{o}");
     assert_eq!(snapshot(&root), before);

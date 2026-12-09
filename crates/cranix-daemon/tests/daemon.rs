@@ -274,10 +274,10 @@ fn a_chroot_store_is_the_local_store_below_the_root() {
     let added = run(&["store", "add", root.join("hello").to_str().unwrap()]);
     let under = root.join(&added[1..]);
     assert!(under.exists(), "{added} is not below the root");
-    let info = run(&["store", "path-info", &added]);
-    assert!(info.contains("NarSize: 120"), "{info}");
-    let info = run(&["store", "path-info", under.to_str().unwrap()]);
-    assert!(info.contains("NarSize: 120"), "{info}");
+    let info = run(&["store", "path-info", "-s", &added]);
+    assert!(info.contains("\t        120"), "{info}");
+    let info = run(&["store", "path-info", "-s", under.to_str().unwrap()]);
+    assert!(info.contains("\t        120"), "{info}");
 
     // The host's store has no such path.
     let o = Command::new(&cranix)

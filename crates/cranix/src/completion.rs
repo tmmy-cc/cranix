@@ -698,7 +698,16 @@ pub const COMMANDS: &[Cmd] = &[
                         &["-S", "--closure-size"],
                         &[],
                         "print the size of the closures of the paths"
-                    )
+                    ),
+                    o!(&["-s", "--size"], &[], "print the NAR size of each path"),
+                    o!(
+                        &["-h", "--human-readable"],
+                        &[],
+                        "print sizes in KiB, MiB and larger units"
+                    ),
+                    o!(&["--sigs"], &[], "print the signatures"),
+                    o!(&["--all"], &[], "print every valid path of the store"),
+                    o!(&["--stdin"], &[], "read the paths from standard input")
                 ],
                 Some(StorePath)
             ),
