@@ -501,13 +501,13 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
             c @ ("bundle" | "search" | "why-depends" | "edit" | "log" | "store-delete") => {
                 return Err(unsupported(&format!("nix {c}"), ""));
             }
-            "derivation" if args.get(i + 1).map(String::as_str) == Some("show") => {
-                rename(&mut args, &["show-derivation"], 2)
+            // `derivation show` and `derivation add` are cranix's own.
+            "derivation" if matches!(args.get(i + 1).map(String::as_str), Some("show" | "add")) => {
             }
             "derivation" => {
                 return Err(unsupported(
                     "nix derivation",
-                    "use 'nix derivation show DRV'",
+                    "use 'nix derivation show DRV' or 'nix derivation add'",
                 ));
             }
             "path-info" => rename(&mut args, &["store", "path-info"], 1),
@@ -1249,8 +1249,12 @@ mod tests {
     #[test]
     fn nix_command() {
         assert_eq!(
-            plan_of("nix", &["derivation", "show", "/d.drv"]),
-            cranix(&["show-derivation", "/d.drv"])
+            plan_of("nix", &["derivation", "show", "-r", "/d.drv"]),
+            cranix(&["derivation", "show", "-r", "/d.drv"])
+        );
+        assert_eq!(
+            plan_of("nix", &["derivation", "add"]),
+            cranix(&["derivation", "add"])
         );
         assert_eq!(
             plan_of(
