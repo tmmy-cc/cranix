@@ -1103,8 +1103,7 @@ impl Store {
         }
         let state = self
             .nix_state_dir()
-            .unwrap_or(self.state_dir())
-            .to_path_buf();
+            .unwrap_or_else(|| self.state_dir().to_path_buf());
         // As in Nix, a `uid-range` build gets 65536 auto-allocated uids,
         // which only a user namespace can map.
         let uid_range = required_features(drv).contains("uid-range");

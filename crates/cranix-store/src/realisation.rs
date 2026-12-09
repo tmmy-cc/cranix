@@ -248,17 +248,17 @@ impl Store {
         for k in &self.signing_keys.0 {
             r.sign(k.as_ref())?;
         }
-        self.nix.register_realisation(&r)
+        self.nix().register_realisation(&r)
     }
 
     /// The recorded realisations whose output is one of `paths`.
     pub fn realisations_of(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<Realisation>> {
-        self.nix.realisations_of(paths)
+        self.nix().realisations_of(paths)
     }
 
     /// The realisation of `id`, if one is recorded.
     pub fn query_realisation(&self, id: &DrvOutput) -> Result<Option<Realisation>> {
-        self.nix.query_realisation(id)
+        self.nix().query_realisation(id)
     }
 
     /// `hashDerivationModulo(drv, maskOutputs = false)` of the `.drv` file

@@ -613,27 +613,27 @@ impl Store {
 
     /// Signatures recorded for a valid path.
     pub fn query_sigs(&self, p: &StorePath) -> Result<Vec<String>> {
-        Ok(self.nix.query(p)?.map(|r| r.sigs).unwrap_or_default())
+        Ok(self.nix().query(p)?.map(|r| r.sigs).unwrap_or_default())
     }
 
     /// Records the signatures in `sigs` that `p` does not have yet.
     pub fn add_signatures(&self, p: &StorePath, sigs: &[String]) -> Result<()> {
-        self.nix.add_signatures(p, sigs)
+        self.nix().add_signatures(p, sigs)
     }
 
     fn mark_substituted(&self, p: &StorePath) -> Result<()> {
-        self.nix.mark_substituted(p)
+        self.nix().mark_substituted(p)
     }
 
     /// Whether `p` was built or added here (Nix's "ultimate" trust), as
     /// opposed to fetched from a substituter.
     pub fn is_ultimate(&self, p: &StorePath) -> Result<bool> {
-        Ok(self.nix.query(p)?.is_some_and(|r| r.ultimate))
+        Ok(self.nix().query(p)?.is_some_and(|r| r.ultimate))
     }
 
     /// When `p` was registered, in seconds since the epoch.
     pub fn registration_time(&self, p: &StorePath) -> Option<u64> {
-        self.nix.query(p).ok()?.map(|r| r.registration_time)
+        self.nix().query(p).ok()?.map(|r| r.registration_time)
     }
 
     /// Signs `p` with each of `keys`.
