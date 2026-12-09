@@ -16,6 +16,7 @@ reads them.
 ### Changed
 
 - `scopedImport {}` no longer panics when the imported file uses a builtin
+- `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
 - **Target version:** cranix follows Nix 2.35.6. `nix --version` prints
   `nix (cranix, compatible with Nix 2.35) 2.35.6`, `cranix --version`
   names 2.35.6, `builtins.nixVersion` is `2.35.6`, the daemon reports it
