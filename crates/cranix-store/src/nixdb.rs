@@ -239,7 +239,7 @@ impl NixDb {
     /// holds it. Every handle on the store shares the database.
     pub(crate) fn attach(&self, store: &Store) {
         if self.store.get().is_none() {
-            let _ = self.store.set(std::sync::Arc::new(store.handle()));
+            let _ = self.store.set(std::sync::Arc::new(store.borrowed_handle()));
         }
     }
 

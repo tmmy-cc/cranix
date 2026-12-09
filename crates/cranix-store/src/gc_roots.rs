@@ -125,7 +125,7 @@ impl Store {
         let session = if self.unrestrained_gc {
             None
         } else {
-            Some(self.nix.start_gc()?)
+            Some(self.nix().start_gc()?)
         };
         let mut roots = self.roots()?;
         roots.extend(extra_roots.iter().cloned());

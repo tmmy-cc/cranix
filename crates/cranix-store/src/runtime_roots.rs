@@ -186,7 +186,7 @@ impl Store {
     /// The socket of `nix store roots-daemon`:
     /// `<state>/gc-roots-socket/socket` in Nix's state directory.
     pub fn roots_socket(&self) -> std::path::PathBuf {
-        self.nix.state().join("gc-roots-socket/socket")
+        self.nix().state().join("gc-roots-socket/socket")
     }
 
     /// `use-roots-daemon`: ask `nix store roots-daemon` for runtime roots

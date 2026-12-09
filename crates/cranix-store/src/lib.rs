@@ -84,7 +84,7 @@ pub struct Store {
     /// Nix's GC roots, honoured as well for the system store.
     nix_gcroots: Option<PathBuf>,
     /// Nix's database, `var/nix/db` beside the store directory.
-    nix: Arc<nixdb::NixDb>,
+    nix: NixRef,
     /// `use-roots-daemon`: runtime roots come from `nix store
     /// roots-daemon`, when the `local-overlay-store` feature (the value)
     /// is enabled.
@@ -95,6 +95,15 @@ pub struct Store {
     /// For tests: the collector ignores the temporary roots this process
     /// registers, which would otherwise keep what a test collects alive.
     unrestrained_gc: bool,
+}
+
+/// The Nix database of a store. The handle the database itself keeps on its
+/// store holds it weakly: a strong reference both ways would keep every
+/// database, with its locks and descriptors, until the process ends.
+#[derive(Debug)]
+enum NixRef {
+    Owned(Arc<nixdb::NixDb>),
+    Borrowed(std::sync::Weak<nixdb::NixDb>),
 }
 
 /// Secret keys, printed by their names only.
@@ -266,7 +275,7 @@ impl Store {
             drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),
             nix_gcroots,
-            nix: Arc::clone(&nix),
+            nix: NixRef::Owned(Arc::clone(&nix)),
             use_roots_daemon: None,
             resolved: Default::default(),
             unrestrained_gc: false,
@@ -284,6 +293,23 @@ impl Store {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The database. A borrowed reference is only followed while the
+    /// database it names is in use, as the handle kept by that database, or
+    /// a host database read beside it, is.
+    pub(crate) fn nix(&self) -> Arc<nixdb::NixDb> {
+        match &self.nix {
+            NixRef::Owned(n) => Arc::clone(n),
+            NixRef::Borrowed(w) => w.upgrade().expect("the database outlives its own handle"),
+        }
+    }
+
+    /// [`Self::handle`] for the database to keep: it does not own it.
+    pub(crate) fn borrowed_handle(&self) -> Store {
+        let mut h = self.handle();
+        h.nix = NixRef::Borrowed(Arc::downgrade(&self.nix()));
+        h
+    }
+
     /// A handle on the same store: what signing keys, substituters and the
     /// databases are shared through.
     pub(crate) fn handle(&self) -> Store {
@@ -297,7 +323,7 @@ impl Store {
             drv_hashes: Arc::clone(&self.drv_hashes),
             signing_keys: self.signing_keys.clone(),
             nix_gcroots: self.nix_gcroots.clone(),
-            nix: Arc::clone(&self.nix),
+            nix: NixRef::Owned(self.nix()),
             use_roots_daemon: self.use_roots_daemon,
             resolved: Arc::clone(&self.resolved),
             unrestrained_gc: self.unrestrained_gc,
@@ -336,7 +362,7 @@ impl Store {
             drv_hashes: Default::default(),
             signing_keys: SigningKeys::default(),
             nix_gcroots: Some(db.state().join("gcroots")),
-            nix: Arc::clone(&db),
+            nix: NixRef::Owned(Arc::clone(&db)),
             use_roots_daemon: None,
             resolved: Default::default(),
             unrestrained_gc: false,
@@ -452,34 +478,34 @@ impl Store {
     }
 
     /// The state directory of Nix (`…/var/nix`).
-    pub fn nix_state_dir(&self) -> Option<&Path> {
-        Some(self.nix.state())
+    pub fn nix_state_dir(&self) -> Option<PathBuf> {
+        Some(self.nix().state().to_path_buf())
     }
 
     pub fn is_valid(&self, p: &StorePath) -> bool {
-        self.nix.is_valid(p).unwrap_or(false)
+        self.nix().is_valid(p).unwrap_or(false)
     }
 
     /// Keeps `p` from being collected by Nix while this handle lives,
     /// before it is created or used.
     pub fn add_temp_root(&self, p: &StorePath) -> Result<()> {
-        self.nix.add_temp_root(p)
+        self.nix().add_temp_root(p)
     }
 
     /// Undoes [`Store::add_temp_root`] for `paths`, or for every path
     /// when `None`, once nothing in this process works on them.
     pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
-        self.nix.release_temp_roots(paths)
+        self.nix().release_temp_roots(paths)
     }
 
     pub fn query_info(&self, p: &StorePath) -> Result<Option<PathInfo>> {
-        Ok(self.nix.query(p)?.map(|r| r.info))
+        Ok(self.nix().query(p)?.map(|r| r.info))
     }
 
     pub fn register(&self, info: &PathInfo) -> Result<()> {
-        self.nix.add_temp_root(&info.path)?;
+        self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
-        self.nix
+        self.nix()
             // As Nix: only a derivation's own outputs are listed, under its
             // own id. Registering an output would otherwise claim it is a
             // derivation producing its deriver's outputs.
@@ -524,9 +550,9 @@ impl Store {
                     continue;
                 };
                 if expanded {
-                    self.nix.register(&row.info, &Default::default())?;
+                    self.nix().register(&row.info, &Default::default())?;
                     if !row.sigs.is_empty() {
-                        self.nix.add_signatures(&p, &row.sigs)?;
+                        self.nix().add_signatures(&p, &row.sigs)?;
                     }
                     done.insert(p);
                     continue;
@@ -583,7 +609,7 @@ impl Store {
 
     /// Forgets that `p` is valid.
     fn unregister(&self, p: &StorePath) -> Result<()> {
-        self.nix.unregister(p)
+        self.nix().unregister(p)
     }
 
     /// The store path tree `p` lies in, when it is a registered one, with
@@ -880,7 +906,7 @@ impl Store {
     }
 
     pub fn valid_paths(&self) -> Result<Vec<StorePath>> {
-        self.nix.valid_paths()
+        self.nix().valid_paths()
     }
 
     /// Registers `link` (e.g. a `result` symlink) as an indirect GC root.
@@ -888,7 +914,7 @@ impl Store {
     /// `gcroots/auto/<nix32 SHA-1 of the link>`.
     pub fn add_indirect_root(&self, link: &Path) -> Result<()> {
         let abs = std::path::absolute(link).map_err(io_err("resolving root"))?;
-        let auto = self.nix.state().join("gcroots/auto");
+        let auto = self.nix().state().join("gcroots/auto");
         fs::create_dir_all(&auto).map_err(io_err(format!("creating '{}'", auto.display())))?;
         let root =
             auto.join(Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32());
