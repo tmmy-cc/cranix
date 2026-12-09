@@ -520,10 +520,12 @@ impl Store {
             );
             copy.progress(0, ni.nar_size, 0, 0);
             match self.fetch_one(cache, ni) {
-                Ok(()) => {
+                Ok(true) => {
                     copy.progress(ni.nar_size, ni.nar_size, 0, 0);
                     fetched.lock().unwrap().push((*p).clone())
                 }
+                // Someone else made it valid meanwhile.
+                Ok(false) => copy.progress(ni.nar_size, ni.nar_size, 0, 0),
                 Err(e) => log_message(logger, &format!("error: {e}")),
             }
         });
@@ -562,7 +564,7 @@ impl Store {
             }
         }
         // Downloaded objects whose closure is incomplete are not kept.
-        for p in &pending {
+        for p in pending.iter().filter(|p| !self.is_valid(p)) {
             let _ = fsutil::remove_all(&self.real_path(p));
         }
         Ok(requested
@@ -571,9 +573,15 @@ impl Store {
             .collect())
     }
 
-    fn fetch_one(&self, cache: &BinaryCache, ni: &NarInfo) -> Result<()> {
+    /// Downloads one path; false when it was valid already once locked.
+    fn fetch_one(&self, cache: &BinaryCache, ni: &NarInfo) -> Result<bool> {
         self.add_temp_root(&ni.path)?;
         let real = self.real_path(&ni.path);
+        // Another process may be adding or collecting this path.
+        let _lock = crate::lock_for_writing(&real)?;
+        if self.is_valid(&ni.path) {
+            return Ok(false);
+        }
         let tmp = real.with_file_name(format!(
             ".tmp-subst-{}-{}",
             std::process::id(),
@@ -583,7 +591,8 @@ impl Store {
         cache.fetch_nar(&self.dir, ni, &tmp)?;
         fsutil::remove_all(&real)?;
         fs::rename(&tmp, &real).map_err(|e| format!("moving '{}' into the store: {e}", ni.path))?;
-        canonicalise(&real)
+        canonicalise(&real)?;
+        Ok(true)
     }
 
     /// Makes `p` valid, substituting it if needed.
