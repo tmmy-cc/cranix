@@ -33,7 +33,14 @@ impl EvalCache {
         what: &str,
         frag: &str,
     ) -> Option<EvalCache> {
-        if impure || !ev.opts.pure || !cli.settings.eval_cache || locked.flake.force_dirty {
+        // A profile is of an evaluation that runs, which a cached result
+        // skips.
+        if impure
+            || !ev.opts.pure
+            || !cli.settings.eval_cache
+            || cli.settings.eval_profiler != "disabled"
+            || locked.flake.force_dirty
+        {
             return None;
         }
         let fp = locked.fingerprint(&ev.store)?;

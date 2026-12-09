@@ -1689,7 +1689,9 @@ fn completion_cli(before: &[String]) -> Option<crate::Cli> {
         }
     }
     // Completion only reads: it must not wait for a lock or the network
-    // more than a normal command would, and never writes lock files.
+    // more than a normal command would, and never writes lock files, or a
+    // profile.
+    settings.eval_profiler = "disabled".into();
     Some(crate::Cli {
         store,
         remote,

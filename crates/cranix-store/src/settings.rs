@@ -132,6 +132,9 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("download-speed", Value),
         ("env-keep-derivations", Bool),
         ("eval-cache", Bool),
+        ("eval-profile-file", Value),
+        ("eval-profiler", Value),
+        ("eval-profiler-frequency", Value),
         ("eval-system", Value),
         ("deprecation-errors", List),
         ("deprecation-warnings", List),
@@ -320,6 +323,13 @@ pub struct Settings {
     pub literal_lints: BTreeMap<String, String>,
     /// `max-call-depth`: how deep function calls may nest.
     pub max_call_depth: usize,
+    /// `eval-profiler`: `disabled` or `flamegraph`.
+    pub eval_profiler: String,
+    /// `eval-profile-file`: where the profile is written.
+    pub eval_profile_file: String,
+    /// `eval-profiler-frequency`: samples per second; 0 samples after
+    /// every function call.
+    pub eval_profiler_frequency: u64,
     /// `use-xdg-base-directories`: keep the profile link and `nix-env`'s
     /// default expression in `$XDG_STATE_HOME/nix`.
     pub use_xdg_base_directories: bool,
@@ -382,6 +392,9 @@ impl Default for Settings {
             deprecation_errors: Vec::new(),
             literal_lints: BTreeMap::new(),
             max_call_depth: 10_000,
+            eval_profiler: "disabled".into(),
+            eval_profile_file: "nix.profile".into(),
+            eval_profiler_frequency: 99,
             use_xdg_base_directories: false,
             env_keep_derivations: false,
             builders: format!("@{}", nix_conf_dir().join("machines").display()),
@@ -511,6 +524,15 @@ impl Settings {
                 self.literal_lints.insert(base.to_string(), v.to_string());
             }
             "max-call-depth" => self.max_call_depth = parse_int(name, value)?,
+            "eval-profiler" => {
+                let v = value.trim();
+                if !matches!(v, "disabled" | "flamegraph") {
+                    return Err(format!("option 'eval-profiler' has invalid value '{v}'"));
+                }
+                self.eval_profiler = v.to_string();
+            }
+            "eval-profile-file" => self.eval_profile_file = value.to_string(),
+            "eval-profiler-frequency" => self.eval_profiler_frequency = parse_int(name, value)?,
             "experimental-features" => {
                 if !extra {
                     self.experimental_features.clear();
@@ -618,6 +640,9 @@ impl Settings {
             "substitute" => self.substitute.to_string(),
             "max-substitution-jobs" => self.max_substitution_jobs.to_string(),
             "max-call-depth" => self.max_call_depth.to_string(),
+            "eval-profiler" => self.eval_profiler.clone(),
+            "eval-profile-file" => self.eval_profile_file.clone(),
+            "eval-profiler-frequency" => self.eval_profiler_frequency.to_string(),
             "narinfo-cache-positive-ttl" => self.narinfo_cache_positive_ttl.to_string(),
             "narinfo-cache-negative-ttl" => self.narinfo_cache_negative_ttl.to_string(),
             "netrc-file" => self.netrc_file.clone(),

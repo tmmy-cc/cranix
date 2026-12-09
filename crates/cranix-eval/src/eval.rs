@@ -13,6 +13,7 @@ use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
 pub use crate::parser::Deprecation;
 use crate::parser::{Parser, canon_path};
+use crate::profiler::Func;
 use crate::value::*;
 
 pub use crate::error::{ErrKind, EvalError, Frame, R, err, err_at, err_hint, err_kind};
@@ -93,6 +94,10 @@ pub struct Eval {
     /// Resolved search path entries; `None` when resolving failed.
     search_resolved: RefCell<HashMap<String, Option<String>>>,
     depth: Cell<usize>,
+    /// The evaluation profiler, when `eval-profiler` turns it on, and the
+    /// file its profile goes to.
+    profiler: RefCell<Option<(crate::profiler::Profiler, std::fs::File)>>,
+    profiling: Cell<bool>,
     /// Steps (thunks forced, functions called) left before evaluation
     /// fails; unlimited unless [`Eval::limit`] sets it.
     steps_left: Cell<u64>,
@@ -138,6 +143,8 @@ impl Eval {
             regex_cache: RefCell::new(HashMap::new()),
             search_resolved: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
+            profiler: RefCell::new(None),
+            profiling: Cell::new(false),
             steps_left: Cell::new(u64::MAX),
             stop: Cell::new(None),
         });
@@ -1086,7 +1093,10 @@ impl Eval {
                     let mut args = Vec::with_capacity(app.op.arity);
                     args.extend(app.args.iter().cloned());
                     args.push(arg);
-                    self.with_frame((app.op.f)(self, &args), || {
+                    self.profile_enter(Func::Primop(app.op.name, site));
+                    let r = (app.op.f)(self, &args);
+                    self.profile_leave();
+                    self.with_frame(r, || {
                         Frame::new(format!("while calling the '{}' builtin", app.op.name), site)
                     })
                 } else {
@@ -1138,9 +1148,56 @@ impl Eval {
         self.count_step()?;
         crate::stack::check()?;
         self.depth.set(d + 1);
+        self.profile_enter(Func::Lambda(c.def, site));
         let r = self.call_lambda_inner(c, arg, site);
+        self.profile_leave();
         self.depth.set(d);
         r
+    }
+
+    /// Profiles this evaluation, writing the profile to `file` when the
+    /// evaluator is dropped; `hz` is the sampling rate. The file is
+    /// created now, so that a file that cannot be written is reported
+    /// before the evaluation starts.
+    pub fn start_profiler(&self, hz: u64, file: &str) -> Result<(), String> {
+        let out = std::fs::File::create(file).map_err(|e| {
+            let e = e.to_string();
+            let why = e.split(" (os error").next().unwrap_or(&e);
+            format!("opening file \"{file}\": {why}")
+        })?;
+        *self.profiler.borrow_mut() = Some((crate::profiler::Profiler::new(hz), out));
+        self.profiling.set(true);
+        Ok(())
+    }
+
+    fn profile_enter(&self, f: Func) {
+        if self.profiling.get()
+            && let Some((p, _)) = self.profiler.borrow_mut().as_mut()
+        {
+            // A frame is named by where the function is called from, or
+            // by where it is defined when there is no call site.
+            p.enter(f, |f| match f {
+                Func::Primop(name, site) => match site {
+                    Some(s) => format!("{}:primop {name}", self.fmt_pos(s)),
+                    None => format!("primop {name}"),
+                },
+                Func::Lambda(def, site) => {
+                    let pos = self.fmt_pos(site.unwrap_or(def.pos));
+                    match &def.name {
+                        Some(n) => format!("{pos}:{n}"),
+                        None => pos,
+                    }
+                }
+            });
+        }
+    }
+
+    fn profile_leave(&self) {
+        if self.profiling.get()
+            && let Some((p, _)) = self.profiler.borrow_mut().as_mut()
+        {
+            p.leave();
+        }
     }
 
     /// An error in matching the argument of a call to the function `def`:
@@ -1891,5 +1948,15 @@ fn op_name(op: BinOp) -> &'static str {
         BinOp::Update => "the update (//) operator",
         BinOp::Concat => "the list concatenation (++) operator",
         _ => "an operator",
+    }
+}
+
+impl Drop for Eval {
+    fn drop(&mut self) {
+        if let Some((p, mut file)) = self.profiler.get_mut().take()
+            && let Err(e) = std::io::Write::write_all(&mut file, p.folded().as_bytes())
+        {
+            eprintln!("error: writing the evaluation profile: {e}");
+        }
     }
 }
