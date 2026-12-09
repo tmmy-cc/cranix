@@ -1667,23 +1667,51 @@ fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
 }
 
 /// Nix's lock on an output path, `<out>.lock`, held while the output is
-/// built. The builder inherits it where it can, so that a builder whose
-/// parent was killed keeps the output locked until it exits; the next build
-/// of the output waits for it instead of building into the same directory.
+/// built or written. The builder inherits it where it can, so that a builder
+/// whose parent was killed keeps the output locked until it exits; the next
+/// build of the output waits for it instead of building into the same
+/// directory.
+///
+/// A thread that holds the lock of a path may take it again, as a remote
+/// build does when it copies an output back into the path its build holds
+/// the lock of: the second take holds nothing of its own.
 pub(crate) struct OutputLock {
+    held: Option<Held>,
+    /// The bookkeeping of a held lock is this thread's, so the lock stays
+    /// on it.
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+/// Whether this thread holds the lock of `out`.
+pub(crate) fn holds_output_lock(out: &Path) -> bool {
+    HELD.with(|h| h.borrow().iter().any(|p| p == out))
+}
+
+/// What a lock that was really taken holds.
+struct Held {
     file: fs::File,
-    path: PathBuf,
+    /// `<out>.lock`.
+    lock_path: PathBuf,
+    out: PathBuf,
 }
 
 thread_local! {
     /// Descriptors of the output locks this thread holds, which its builder
     /// inherits.
     static INHERITED: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The paths whose lock this thread holds.
+    static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl OutputLock {
     pub(crate) fn take(out: &Path) -> Result<OutputLock> {
         use std::os::unix::fs::MetadataExt;
+        if holds_output_lock(out) {
+            return Ok(OutputLock {
+                held: None,
+                _thread: std::marker::PhantomData,
+            });
+        }
         let mut path = out.as_os_str().to_owned();
         path.push(".lock");
         let path = PathBuf::from(path);
@@ -1703,19 +1731,55 @@ impl OutputLock {
                 (Ok(a), Ok(b)) => a.ino() == b.ino() && a.dev() == b.dev(),
                 _ => false,
             };
-            if same {
-                INHERITED.with(|v| v.borrow_mut().push(file.as_raw_fd()));
-                return Ok(OutputLock { file, path });
+            if !same {
+                continue;
             }
+            // Nix marks a lock file it removed by writing `d` into it, and
+            // takes a file that holds anything to be stale: so does this,
+            // and removes one that is left, which only a failed removal
+            // can do. A collector may have removed it already.
+            if file.metadata().is_ok_and(|m| m.len() != 0) {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!("removing the stale '{}': {e}", path.display()));
+                    }
+                }
+                continue;
+            }
+            INHERITED.with(|v| v.borrow_mut().push(file.as_raw_fd()));
+            HELD.with(|h| h.borrow_mut().push(out.to_path_buf()));
+            return Ok(OutputLock {
+                held: Some(Held {
+                    file,
+                    lock_path: path,
+                    out: out.to_path_buf(),
+                }),
+                _thread: std::marker::PhantomData,
+            });
         }
     }
 }
 
 impl Drop for OutputLock {
     fn drop(&mut self) {
-        let fd = self.file.as_raw_fd();
+        let Some(mut h) = self.held.take() else {
+            return;
+        };
+        let fd = h.file.as_raw_fd();
         INHERITED.with(|v| v.borrow_mut().retain(|&f| f != fd));
-        let _ = fs::remove_file(&self.path);
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if let Some(i) = held.iter().rposition(|p| *p == h.out) {
+                held.remove(i);
+            }
+        });
+        // As Nix does: remove the file, then mark the one a waiter may
+        // already have open, which it takes to be stale.
+        use std::io::Write;
+        let _ = fs::remove_file(&h.lock_path);
+        let _ = h.file.write_all(b"d");
     }
 }
 
@@ -1904,5 +1968,69 @@ mod attrs_sh_tests {
                 + "declare stdenv='/nix/store/x-stdenv'\n"
                 + "declare yes=1\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod output_lock_tests {
+    use super::OutputLock;
+    use std::io::Read;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("cranix-out-lock-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("out")
+    }
+
+    /// A thread that holds the lock of a path can take it again, as a
+    /// remote build does when it copies an output back into the path its
+    /// build holds the lock of.
+    #[test]
+    fn a_thread_holding_a_lock_can_take_it_again() {
+        let out = scratch("again");
+        let outer = OutputLock::take(&out).unwrap();
+        let inner = OutputLock::take(&out).unwrap();
+        drop(inner);
+        // The outer lock is still held: another thread cannot take it.
+        let o = out.clone();
+        let other = std::thread::spawn(move || {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(format!("{}.lock", o.display()))
+                .unwrap();
+            crate::flock(&f, libc::LOCK_EX | libc::LOCK_NB).is_err()
+        });
+        assert!(other.join().unwrap(), "the inner drop released the lock");
+        drop(outer);
+        assert!(!std::path::Path::new(&format!("{}.lock", out.display())).exists());
+    }
+
+    /// Nix marks a lock file it is about to remove by writing `d` into it,
+    /// and takes a file that holds anything to be stale.
+    #[test]
+    fn a_released_lock_file_is_marked_stale_as_nix_does() {
+        let out = scratch("stale");
+        let lock = OutputLock::take(&out).unwrap();
+        let mut seen = std::fs::File::open(format!("{}.lock", out.display())).unwrap();
+        drop(lock);
+        let mut text = String::new();
+        seen.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "d");
+    }
+
+    /// A file that is marked stale and was not removed, because its removal
+    /// failed, does not make a taker wait forever.
+    #[test]
+    fn a_stale_lock_file_is_replaced() {
+        let out = scratch("left");
+        std::fs::write(format!("{}.lock", out.display()), "d").unwrap();
+        let lock = OutputLock::take(&out).unwrap();
+        let mut text = String::new();
+        std::fs::File::open(format!("{}.lock", out.display()))
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "", "the lock file the taker holds is a fresh one");
+        drop(lock);
     }
 }

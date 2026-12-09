@@ -226,6 +226,13 @@ impl Store {
             let fin = method
                 .make_path(&self.dir, &hash, &path_name, &others, self_ref)
                 .map_err(|e| format!("output '{name}' of '{}': {e}", self.dir.print(drv_path)))?;
+            // The final path is written like any other object: nobody may
+            // replace it while this moves the output there and registers it.
+            let _final_lock = if &fin != scratch {
+                Some(crate::lock_for_writing(&self.real_path(&fin))?)
+            } else {
+                None
+            };
             if &fin != scratch {
                 if self_ref {
                     self.rewrite_path(&real, &[(old.clone(), fin.hash_part().to_string())].into())?;
