@@ -427,10 +427,16 @@ impl Eval {
         let (src, dir) = self.import_source(&path)?;
         let names: Vec<Sym> = scope.iter().map(|(k, _)| k.clone()).collect();
         let e = self.parse_scoped(&src, &name, &dir, &names)?;
-        let env = Env::new(
-            Some(self.base_env().clone()),
-            scope.iter().map(|(_, v)| v.get()).collect(),
-        );
+        // An empty scope adds no compile-time scope (see `parse_scoped`),
+        // so it must not add an environment either.
+        let env = if names.is_empty() {
+            self.base_env().clone()
+        } else {
+            Env::new(
+                Some(self.base_env().clone()),
+                scope.iter().map(|(_, v)| v.get()).collect(),
+            )
+        };
         self.eval(e, &env)
     }
 
