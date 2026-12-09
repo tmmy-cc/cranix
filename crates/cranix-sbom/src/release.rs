@@ -368,11 +368,16 @@ mod tests {
         (root, s)
     }
 
+    /// Distinct for every call: the clock alone gives parallel tests the
+    /// same value when it is coarse.
     fn rand_suffix() -> u128 {
-        std::time::SystemTime::now()
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos();
+        t << 16 | u128::from(n)
     }
 
     #[test]
