@@ -134,9 +134,16 @@ pub type Result<T> = std::result::Result<T, String>;
 /// and in others, as Nix does with `<path>.lock`. A writer checks again
 /// that the path is invalid once it holds this: replacing a valid path
 /// takes it away from its readers.
-fn lock_for_writing(real: &Path) -> Result<(nar_import::PathLock, build::OutputLock)> {
-    // In the order a build takes them.
-    let path = nar_import::PathLock::take(real.to_string_lossy().into_owned());
+///
+/// A thread that holds the output lock already, as a build does that copies
+/// an output back from a remote builder, takes no in-process lock: another
+/// writer holds that one while it waits for the output lock, and the two
+/// would wait for each other.
+pub(crate) fn lock_for_writing(
+    real: &Path,
+) -> Result<(Option<nar_import::PathLock>, build::OutputLock)> {
+    let path = (!build::holds_output_lock(real))
+        .then(|| nar_import::PathLock::take(real.to_string_lossy().into_owned()));
     Ok((path, build::OutputLock::take(real)?))
 }
 

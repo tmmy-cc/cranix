@@ -64,6 +64,12 @@ impl Store {
             .collect();
         keys.sort();
         let _locks: Vec<PathLock> = keys.into_iter().map(PathLock::take).collect();
+        // Others, in this process and in others, wait while the registered
+        // outputs are not at their paths.
+        let _out_locks = outputs
+            .iter()
+            .map(|(_, p)| crate::build::OutputLock::take(&self.real_path(p)))
+            .collect::<Result<Vec<_>>>()?;
 
         let inputs = self.input_closure(&drv, &HashMap::new())?;
         let mut opts = opts.clone();

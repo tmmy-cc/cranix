@@ -57,7 +57,7 @@ impl Store {
     /// when the stream's hash or size differ from the declared ones. The
     /// stream is read to its end even when the path is already valid.
     pub fn import_nar(&self, info: &PathInfo, nar: impl Read) -> Result<()> {
-        let _lock = PathLock::take(self.real_path(&info.path).to_string_lossy().into_owned());
+        let _lock = crate::lock_for_writing(&self.real_path(&info.path))?;
         let mut src = Hashing {
             inner: nar,
             hasher: Hasher::new(HashAlgo::Sha256),
@@ -211,6 +211,109 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An import waits for another process that holds `<path>.lock`, as the
+    /// writers of Nix do, instead of replacing what that one is writing.
+    #[test]
+    fn import_waits_for_the_lock_of_its_path() {
+        let root = std::env::temp_dir().join(format!("cranix-import-lock-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let store = Store::open_at(&root).unwrap();
+        let mut nar_bytes = Vec::new();
+        nar::dump_bytes(b"locked\n", false, &mut nar_bytes).unwrap();
+        let h = Hash::sha256(b"locked\n");
+        let path = store
+            .dir
+            .make_fixed_output_path(FileIngestion::Flat, &h, "locked", &BTreeSet::new(), false)
+            .unwrap();
+        let info = PathInfo {
+            path: path.clone(),
+            nar_hash: Hash::sha256(&nar_bytes),
+            nar_size: nar_bytes.len() as u64,
+            references: BTreeSet::new(),
+            deriver: None,
+            ca: Some(format!("fixed:sha256:{}", h.to_nix32())),
+        };
+        // Another thread takes the lock, as a process of its own would.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let real = store.real_path(&path);
+        let holder = std::thread::spawn(move || {
+            let lock = crate::build::OutputLock::take(&real).unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(lock);
+        });
+        locked_rx.recv().unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                store.import_nar(&info, &nar_bytes[..]).unwrap();
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(
+                !done.load(std::sync::atomic::Ordering::SeqCst),
+                "the import did not wait for the lock"
+            );
+            release_tx.send(()).unwrap();
+        });
+        holder.join().unwrap();
+        assert!(store.is_valid(&path));
+        drop(store);
+        fsutil::remove_all(&root).unwrap();
+    }
+
+    /// A build that holds the lock of an output and copies it back from a
+    /// remote builder must not wait for an import of the same path that
+    /// started first and waits for that lock.
+    #[test]
+    fn a_remote_copy_back_does_not_deadlock_with_another_import() {
+        let root = std::env::temp_dir().join(format!("cranix-import-cycle-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let store = Store::open_at(&root).unwrap();
+        let mut nar_bytes = Vec::new();
+        nar::dump_bytes(b"cycle\n", false, &mut nar_bytes).unwrap();
+        let h = Hash::sha256(b"cycle\n");
+        let path = store
+            .dir
+            .make_fixed_output_path(FileIngestion::Flat, &h, "cycle", &BTreeSet::new(), false)
+            .unwrap();
+        let info = PathInfo {
+            path: path.clone(),
+            nar_hash: Hash::sha256(&nar_bytes),
+            nar_size: nar_bytes.len() as u64,
+            references: BTreeSet::new(),
+            deriver: None,
+            ca: Some(format!("fixed:sha256:{}", h.to_nix32())),
+        };
+        let real = store.real_path(&path);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            // The build: it holds the output lock, then copies back.
+            let build = s.spawn(|| {
+                let _lock = crate::build::OutputLock::take(&real).unwrap();
+                // The other import starts, and waits for this lock.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                store.import_nar(&info, &nar_bytes[..]).unwrap();
+                done_tx.send(()).unwrap();
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            s.spawn(|| store.import_nar(&info, &nar_bytes[..]).unwrap());
+            if done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_err()
+            {
+                // The threads wait for each other for good: leave them, so
+                // that the test fails instead of hanging.
+                std::process::exit(99);
+            }
+            build.join().unwrap();
+        });
+        assert!(store.is_valid(&path));
+        drop(store);
+        fsutil::remove_all(&root).unwrap();
+    }
 
     #[test]
     fn import_checks_hash() {
