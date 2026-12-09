@@ -76,7 +76,7 @@ commands:
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | verify | gc [--dry-run] | ls
   store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
-  store path-info [--json [--json-format N]] [-r] [-S | --closure-size] PATH...
+  store path-info [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--all] [--stdin] [PATH...]
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
@@ -306,6 +306,8 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             "--relaxed-sandbox" => cli.settings.set("sandbox", "relaxed")?,
             // Nix's verbosity flags; cranix has one log level.
             "--quiet" | "--verbose" => {}
+            // `-h` is `--human-readable` of `store path-info`.
+            "-h" if cli.rest.iter().any(|r| r == "path-info") => cli.rest.push(a),
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -2877,6 +2879,19 @@ struct PathInfoArgs {
     json_format: Option<u8>,
     recursive: bool,
     closure_size: bool,
+    /// `-s`: print the NAR size of each path.
+    size: bool,
+    /// `-h`: print sizes in KiB, MiB, ...
+    human: bool,
+    /// `--sigs`: print the signatures.
+    sigs: bool,
+    /// `--all`: every valid path of the store.
+    all: bool,
+    /// `--stdin`: read the paths from standard input.
+    stdin: bool,
+    /// Width of the longest path printed, which pads the path before the
+    /// columns.
+    width: usize,
     paths: Vec<String>,
 }
 
@@ -2886,6 +2901,12 @@ fn parse_path_info_args(args: &[String]) -> Result<PathInfoArgs, String> {
         json_format: None,
         recursive: false,
         closure_size: false,
+        size: false,
+        human: false,
+        sigs: false,
+        all: false,
+        stdin: false,
+        width: 0,
         paths: Vec::new(),
     };
     let mut it = args.iter();
@@ -2907,9 +2928,38 @@ fn parse_path_info_args(args: &[String]) -> Result<PathInfoArgs, String> {
             }
             "-r" | "--recursive" => a.recursive = true,
             "-S" | "--closure-size" => a.closure_size = true,
+            "-s" | "--size" => a.size = true,
+            "-h" | "--human-readable" => a.human = true,
+            "--sigs" => a.sigs = true,
+            "--all" => a.all = true,
+            "--stdin" => a.stdin = true,
+            // Short flags may be combined, as `-sSh`.
+            f if f.len() > 2
+                && f.starts_with('-')
+                && !f.starts_with("--")
+                && f[1..].chars().all(|c| "rsSh".contains(c)) =>
+            {
+                for c in f[1..].chars() {
+                    match c {
+                        'r' => a.recursive = true,
+                        's' => a.size = true,
+                        'S' => a.closure_size = true,
+                        _ => a.human = true,
+                    }
+                }
+            }
             f if f.starts_with('-') => return Err(format!("path-info: unknown flag '{f}'")),
             p => a.paths.push(p.to_string()),
         }
+    }
+    if a.stdin {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .map_err(|e| format!("reading standard input: {e}"))?;
+        a.paths.extend(text.split_whitespace().map(String::from));
+    }
+    if a.all && !a.paths.is_empty() {
+        return Err("'--all' does not expect arguments".into());
     }
     Ok(a)
 }
@@ -3036,31 +3086,58 @@ fn path_info_json(
     m
 }
 
+/// A size as Nix prints it with `-h`: in KiB or a larger unit.
+fn padded_human_size(bytes: u64) -> String {
+    let mut v = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while v >= 1024.0 && unit < 7 {
+        v /= 1024.0;
+        unit += 1;
+    }
+    format!("{v:6.1} {}iB", "KMGTPEZY".as_bytes()[unit] as char)
+}
+
+/// `nix path-info` without `--json`: the path, then the columns the flags
+/// ask for, separated by tabs.
 fn print_path_info_text(
     out: &mut impl Write,
+    a: &PathInfoArgs,
     dir: &cranix_core::StoreDir,
     info: &cranix_store::PathInfo,
     sigs: &[String],
+    ultimate: bool,
     closure_size: Option<u64>,
 ) {
-    writeln!(out, "{}", dir.print(&info.path)).ok();
-    writeln!(out, "  NarHash: {}", info.nar_hash.to_sri()).ok();
-    writeln!(out, "  NarSize: {}", info.nar_size).ok();
+    let size = |n: u64| {
+        if a.human {
+            padded_human_size(n)
+        } else {
+            format!("{n:11}")
+        }
+    };
+    let printed = dir.print(&info.path);
+    write!(out, "{printed}").ok();
+    if a.size || a.closure_size || a.sigs {
+        write!(out, "{:1$}", "", a.width.saturating_sub(printed.len())).ok();
+    }
+    if a.size {
+        write!(out, "\t{}", size(info.nar_size)).ok();
+    }
     if let Some(n) = closure_size {
-        writeln!(out, "  ClosureSize: {n}").ok();
+        write!(out, "\t{}", size(n)).ok();
     }
-    for r in &info.references {
-        writeln!(out, "  Reference: {}", dir.print(r)).ok();
+    if a.sigs {
+        let mut parts = Vec::new();
+        if ultimate {
+            parts.push("ultimate".to_string());
+        }
+        if let Some(ca) = &info.ca {
+            parts.push(format!("ca:{ca}"));
+        }
+        parts.extend(sigs.iter().cloned());
+        write!(out, "\t{}", parts.join(" ")).ok();
     }
-    if let Some(d) = &info.deriver {
-        writeln!(out, "  Deriver: {}", dir.print(d)).ok();
-    }
-    if let Some(ca) = &info.ca {
-        writeln!(out, "  CA: {ca}").ok();
-    }
-    for s in sigs {
-        writeln!(out, "  Signature: {s}").ok();
-    }
+    writeln!(out).ok();
 }
 
 fn cmd_path_info(
@@ -3069,20 +3146,29 @@ fn cmd_path_info(
     args: &[String],
     json_pretty: &JsonPretty,
 ) -> Result<(), String> {
-    let a = parse_path_info_args(args)?;
-    let mut roots = Vec::new();
+    let mut a = parse_path_info_args(args)?;
+    // Nix collects the paths in a set: sorted, without duplicates.
+    let mut roots = BTreeSet::new();
+    if a.all {
+        roots.extend(store.valid_paths()?);
+    }
     for p in &a.paths {
         let sp = parse_store_path(&store.dir, p)?;
         if !store.is_valid(&sp) {
             return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
         }
-        roots.push(sp);
+        roots.insert(sp);
     }
     let paths: Vec<StorePath> = if a.recursive {
         store.closure(roots)?.into_iter().collect()
     } else {
-        roots
+        roots.into_iter().collect()
     };
+    a.width = paths
+        .iter()
+        .map(|p| store.dir.print(p).len())
+        .max()
+        .unwrap_or(0);
     let mut json = serde_json::Map::new();
     let mut out = std::io::stdout().lock();
     for p in &paths {
@@ -3113,7 +3199,15 @@ fn cmd_path_info(
             m.insert("ultimate".into(), store.is_ultimate(p)?.into());
             json.insert(store.dir.print(p), m.into());
         } else {
-            print_path_info_text(&mut out, &store.dir, &info, &sigs, closure_size);
+            print_path_info_text(
+                &mut out,
+                &a,
+                &store.dir,
+                &info,
+                &sigs,
+                store.is_ultimate(p)?,
+                closure_size,
+            );
         }
     }
     if a.json {
@@ -3274,18 +3368,21 @@ fn cmd_cache_path_info(
     args: &[String],
     json_pretty: &JsonPretty,
 ) -> Result<(), String> {
-    let a = parse_path_info_args(args)?;
+    let mut a = parse_path_info_args(args)?;
+    if a.all {
+        return Err("'--all' is not supported by a binary cache".into());
+    }
     let cache = open_cache(url, &cli.settings)?;
     let dir = cranix_core::StoreDir::new(cache.info()?.store_dir);
     let mut infos = NarInfos::new();
-    let mut roots = Vec::new();
+    let mut roots = BTreeSet::new();
     for p in &a.paths {
         let sp = match dir.to_store_path(p) {
             Some((sp, _)) => sp,
             None => StorePath::from_base_name(p)?,
         };
         cache_info(&cache, &dir, &sp, &mut infos)?;
-        roots.push(sp);
+        roots.insert(sp);
     }
     let paths: Vec<StorePath> = if a.recursive {
         let mut all = BTreeSet::new();
@@ -3294,8 +3391,9 @@ fn cmd_cache_path_info(
         }
         all.into_iter().collect()
     } else {
-        roots
+        roots.into_iter().collect()
     };
+    a.width = paths.iter().map(|p| dir.print(p).len()).max().unwrap_or(0);
     let mut json = serde_json::Map::new();
     let mut out = std::io::stdout().lock();
     for p in &paths {
@@ -3342,7 +3440,15 @@ fn cmd_cache_path_info(
             m.insert("url".into(), J::String(ni.url.clone()));
             json.insert(dir.print(p), m.into());
         } else {
-            print_path_info_text(&mut out, &dir, &info, &ni.sigs, sizes.map(|s| s.0));
+            print_path_info_text(
+                &mut out,
+                &a,
+                &dir,
+                &info,
+                &ni.sigs,
+                false,
+                sizes.map(|s| s.0),
+            );
         }
     }
     if a.json {
