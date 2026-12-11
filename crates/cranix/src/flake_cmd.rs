@@ -425,6 +425,94 @@ fn input_tree(node: &Rc<Node>, prefix: &str, out: &mut String, visited: &mut Vec
     }
 }
 
+/// Rejects what the command does not take: flags other than `flags`, and
+/// more than one argument.
+fn check_args(args: &[String], flags: &[&str]) -> Result<(), String> {
+    let mut positional = 0;
+    for a in args {
+        if a.starts_with('-') {
+            if !flags.contains(&a.as_str()) {
+                return Err(format!("unrecognised flag '{a}'"));
+            }
+        } else {
+            positional += 1;
+            if positional > 1 {
+                return Err(format!("unexpected argument '{a}'"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `--out-link LINK` (or `-o LINK`) and the arguments without it.
+fn take_out_link(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = Vec::new();
+    let mut link = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out-link" | "-o" => {
+                link = Some(
+                    it.next()
+                        .ok_or_else(|| format!("flag '{a}' requires an argument"))?
+                        .clone(),
+                )
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    Ok((rest, link))
+}
+
+/// The URL to clone an input from and the branch to check out.
+fn clone_source(input: &cranix_fetchers::Input) -> Result<(String, Option<String>), String> {
+    let get = |k: &str| {
+        cranix_fetchers::attrs::get_str(&input.attrs, k)
+            .ok()
+            .flatten()
+    };
+    let branch = get("ref").map(|r| {
+        r.strip_prefix("refs/heads/")
+            .or_else(|| r.strip_prefix("refs/tags/"))
+            .unwrap_or(&r)
+            .to_string()
+    });
+    let url = match input.ty().as_str() {
+        "git" => {
+            if get("rev").is_some() {
+                return Err("cloning a specific revision is not implemented".into());
+            }
+            get("url").ok_or("the Git input has no 'url'")?
+        }
+        t @ ("github" | "gitlab" | "sourcehut") => {
+            if get("rev").is_some() && branch.is_none() {
+                return Err(format!(
+                    "Git input '{input}' has a commit hash but no branch/tag name"
+                ));
+            }
+            let owner = get("owner").ok_or("the input has no 'owner'")?;
+            let repo = get("repo").ok_or("the input has no 'repo'")?;
+            let host = get("host");
+            match t {
+                "github" => format!(
+                    "https://{}/{owner}/{repo}.git",
+                    host.as_deref().unwrap_or("github.com")
+                ),
+                "gitlab" => format!(
+                    "https://{}/{owner}/{repo}.git",
+                    host.as_deref().unwrap_or("gitlab.com")
+                ),
+                _ => format!(
+                    "https://{}/{owner}/{repo}",
+                    host.as_deref().unwrap_or("git.sr.ht")
+                ),
+            }
+        }
+        t => return Err(format!("cannot clone input of type '{t}'")),
+    };
+    Ok((url, branch))
+}
+
 /// The inputs of `node`, fetched, as `flake archive --json` lists them.
 fn archive_inputs(
     ev: &Eval,
@@ -1046,6 +1134,11 @@ pub fn cmd_flake(
     let r: R<()> = (|| {
         match sub.as_str() {
             "metadata" | "info" => {
+                if sub == "info" {
+                    eprintln!(
+                        "warning: 'nix flake info' is a deprecated alias for 'nix flake metadata'"
+                    );
+                }
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
                 if has("--json") {
@@ -1077,6 +1170,105 @@ pub fn cmd_flake(
                         "{}",
                         serde_json::json!({"path": ev.store.dir.print(&lf.flake.store_path), "inputs": inputs})
                     );
+                }
+            }
+            // `flake prefetch REF`: downloads the tree of a flake reference
+            // into the store and says where it is and what it hashes to.
+            "prefetch" => {
+                let (rest, link) = take_out_link(&args).or_else(err)?;
+                check_args(&rest, &["--json"]).or_else(err)?;
+                let r = flake_ref_arg(&rest).or_else(err)?;
+                let resolved = r.resolve(&ev.store).or_else(err)?;
+                let (path, locked) = resolved.fetch_tree(&ev.store).or_else(err)?;
+                let hash = locked
+                    .input
+                    .get_nar_hash()
+                    .ok()
+                    .flatten()
+                    .map(|h| h.to_sri())
+                    .unwrap_or_default();
+                let printed = ev.store.dir.print(&path);
+                // The hash is printed on its own.
+                let mut locked = locked;
+                locked.input.attrs.remove("narHash");
+                if has("--json") {
+                    crate::print_json(
+                        json_pretty,
+                        &serde_json::json!({
+                            "hash": hash,
+                            "locked": cranix_fetchers::attrs::to_json(&locked.to_attrs()),
+                            "original": cranix_fetchers::attrs::to_json(&resolved.to_attrs()),
+                            "storePath": printed,
+                        }),
+                    );
+                } else {
+                    eprintln!("Downloaded '{locked}' to '{printed}' (hash '{hash}').");
+                }
+                if let Some(link) = link {
+                    let link = crate::profiles::absolute(Path::new(&link)).or_else(err)?;
+                    let _ = std::fs::remove_file(&link);
+                    std::os::unix::fs::symlink(&printed, &link)
+                        .or_else(|e| err(format!("creating '{}': {e}", link.display())))?;
+                    ev.store.add_indirect_root(&link).or_else(err)?;
+                }
+            }
+            // `flake prefetch-inputs`: fetches every locked input into the
+            // store.
+            "prefetch-inputs" => {
+                let r = flake_ref_arg(&positional).or_else(err)?;
+                let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
+                archive_inputs(&ev, &lf.lock_file.root).or_else(err)?;
+            }
+            // `flake clone REF --dest DIR`: a Git clone of the repository
+            // the flake lives in.
+            "clone" => {
+                let mut dest = None;
+                let mut rest = Vec::new();
+                let mut it = args.iter();
+                while let Some(a) = it.next() {
+                    match a.as_str() {
+                        "--dest" | "-f" => match it.next() {
+                            Some(d) => dest = Some(d.clone()),
+                            None => return err(format!("flag '{a}' requires an argument")),
+                        },
+                        _ => rest.push(a.clone()),
+                    }
+                }
+                let Some(dest) = dest else {
+                    return err("missing flag '--dest'");
+                };
+                check_args(&rest, &[]).or_else(err)?;
+                let r = flake_ref_arg(&rest).or_else(err)?;
+                let resolved = r.resolve(&ev.store).or_else(err)?;
+                // A directory is copied.
+                if resolved.input.ty() == "path"
+                    && let Some(src) =
+                        cranix_fetchers::attrs::get_str(&resolved.input.attrs, "path")
+                            .ok()
+                            .flatten()
+                {
+                    if Path::new(&dest).exists() {
+                        return err(format!("cannot clone into existing path \"{dest}\""));
+                    }
+                    let status = std::process::Command::new("cp")
+                        .args(["-R", &src, &dest])
+                        .status()
+                        .or_else(|e| err(format!("running cp: {e}")))?;
+                    if !status.success() {
+                        return err(format!("program 'cp' {status}"));
+                    }
+                    return Ok(());
+                }
+                let (url, branch) = clone_source(&resolved.input).or_else(err)?;
+                let mut cmd = std::process::Command::new("git");
+                cmd.arg("clone").arg(&url);
+                if let Some(b) = branch {
+                    cmd.args(["--branch", &b]);
+                }
+                cmd.arg(&dest);
+                let status = cmd.status().or_else(|e| err(format!("running git: {e}")))?;
+                if !status.success() {
+                    return err(format!("program 'git' {status}"));
                 }
             }
             "lock" => {
