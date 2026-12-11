@@ -803,7 +803,8 @@ mod tests {
                 let cmd = cmd.trim().trim_matches('"');
                 let cmd = cmd.split('"').next().unwrap();
                 // `env` is an alias that the nix-env page names.
-                if cmd.starts_with('-') || cmd == "env" {
+                // Hidden commands, such as `__dump-language`, have none.
+                if cmd.starts_with('-') || cmd.starts_with("__") || cmd == "env" {
                     continue;
                 }
                 assert!(

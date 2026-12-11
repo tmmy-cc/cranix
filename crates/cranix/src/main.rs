@@ -677,6 +677,12 @@ fn run() -> Result<(), String> {
         "profile" => profile_cmd::cmd_profile(&cli, &args, json),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         "repl" => repl::cmd_repl(&cli, &args),
+        // Nix's hidden command: the documentation of the language, which
+        // the manual is generated from.
+        "__dump-language" => {
+            print!("{}", include_str!("language.json"));
+            Ok(())
+        }
         c => Err(format!("unknown command '{c}'\n{USAGE}")),
     }
 }

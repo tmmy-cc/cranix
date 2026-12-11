@@ -15,6 +15,7 @@ reads them.
 
 ### Changed
 
+- `__dump-language` prints the documentation of the built-ins and constants of the language as JSON, as Nix 2.35.6 does
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - `scopedImport {}` no longer panics when the imported file uses a builtin
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
