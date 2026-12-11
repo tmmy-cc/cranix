@@ -545,6 +545,7 @@ fn conf_page() -> String {
     for n in Settings::all_names() {
         let values = match (n, Settings::kind(n)) {
             ("sandbox", _) => "true, false or relaxed".to_string(),
+            ("eval-profiler", _) => "disabled or flamegraph".to_string(),
             (_, Some(Kind::Bool)) => "true or false".into(),
             (_, Some(Kind::List)) => "a list separated by white space".into(),
             _ => "a string".into(),

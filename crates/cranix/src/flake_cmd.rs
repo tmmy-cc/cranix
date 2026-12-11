@@ -102,6 +102,7 @@ pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
             max_call_depth: crate::max_call_depth(&cli.settings),
         },
     );
+    crate::start_eval_profiler(&ev, cli)?;
     Ok(ev)
 }
 

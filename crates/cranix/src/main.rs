@@ -797,7 +797,20 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
         literal_lints: literal_lints(&cli.settings),
         max_call_depth: max_call_depth(&cli.settings),
     };
-    Ok(Eval::new(store, opts))
+    let ev = Eval::new(store, opts);
+    start_eval_profiler(&ev, cli)?;
+    Ok(ev)
+}
+
+/// Turns the profiler on when `eval-profiler` asks for it.
+pub(crate) fn start_eval_profiler(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    if cli.settings.eval_profiler == "flamegraph" {
+        ev.start_profiler(
+            cli.settings.eval_profiler_frequency,
+            &cli.settings.eval_profile_file,
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether `NO_COLOR` is set to a non-empty value (<https://no-color.org>).
