@@ -98,6 +98,10 @@ const ABOUT: &[(&str, &str)] = &[
     ("store", "work with the store"),
     ("store add", "add a file or directory to the store"),
     (
+        "store info",
+        "print the URL, version and trust of the store",
+    ),
+    (
         "store path-info",
         "print information about store paths, locally or in a binary cache",
     ),

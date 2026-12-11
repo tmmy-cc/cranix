@@ -75,6 +75,7 @@ commands:
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | verify | gc [--dry-run] | ls
+  store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
   store path-info [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--all] [--stdin] [PATH...]
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
@@ -140,7 +141,7 @@ global options:
                     (/etc/nix), ~/.config/nix/nix.conf ($XDG_CONFIG_HOME,
                     $NIX_USER_CONF_FILES), ~/.config/cranix/cranix.conf,
                     $CRANIX_CONFIG, $NIX_CONFIG and then the command line
-  --store URL       for 'store path-info', read a binary cache (file://, https://, s3://BUCKET,
+  --store URL       for 'store path-info' and 'store info', read a binary cache (file://, https://, s3://BUCKET,
                     gitlab://HOST/GROUP/PROJECT or github://OWNER/REPO)
 
 flake options (eval, build, run, shell, develop, flake):
@@ -2364,7 +2365,10 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         return cmd_cache_path_info(cli, &u, &args[1..], json_pretty);
     }
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
-        return cmd_store_info(cli);
+        if args[0] == "ping" {
+            eprintln!("warning: 'ping' is a deprecated alias for 'info'");
+        }
+        return cmd_store_info(cli, &args[1..], json_pretty);
     }
     if args.first().map(String::as_str) == Some("roots-daemon") {
         return cmd_roots_daemon(cli);
@@ -3282,8 +3286,6 @@ fn cache_closure(
 }
 
 /// `store path-info --store URL`: reads narinfos from a binary cache.
-/// `store info` (`store ping`): checks that the store can be reached and
-/// prints its URL, as Nix does.
 /// `nix store roots-daemon`: serves the runtime roots of the local store
 /// on `gc-roots-socket/socket` in Nix's state directory, or the socket
 /// systemd passes, to a collector with `use-roots-daemon` that cannot read
@@ -3356,28 +3358,88 @@ fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
     }
 }
 
-fn cmd_store_info(cli: &Cli) -> Result<(), String> {
+/// `store info`: the URL of the store, the version of the Nix behind it
+/// and whether the user is trusted, as Nix prints them. `--paths` is
+/// cranix's: it names the directories of a local store too, which are easy
+/// to confuse: Nix's database holds the paths, cranix's holds its own
+/// state, and a chroot store keeps Nix's below its root.
+fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
+    let mut json = false;
+    let mut paths = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            "--paths" => paths = true,
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
+            a => return Err(format!("unexpected argument '{a}'")),
+        }
+    }
+    if paths && json {
+        return Err("'--paths' cannot be combined with '--json'".into());
+    }
+    // What the store says of itself: its version, and whether the user is
+    // trusted, where it can tell.
+    let mut version: Option<String> = None;
+    let mut trusted: Option<bool> = None;
     let url = if let Some(u) = store_url(cli) {
         open_cache(&u, &cli.settings)?.info()?;
+        // Only a binary cache on this machine knows its user.
+        if u.starts_with("file://") {
+            trusted = Some(true);
+        }
         redact_url(&u)
     } else if let Some(u) = &cli.remote {
-        remote::eval_store(u)?;
-        u.to_string()
+        let default_socket = matches!(
+            &u.kind,
+            cranix_daemon::client::UriKind::Unix(p)
+                if p == Path::new(cranix_daemon::client::DEFAULT_SOCKET)
+        );
+        if let cranix_daemon::client::UriKind::Ssh { .. } = u.kind {
+            remote::Session::open(u)?;
+        } else {
+            let c = cranix_daemon::client::Connection::open(u)?;
+            version = c.daemon_version.clone();
+            trusted = c.trusted;
+        }
+        if default_socket {
+            "daemon".to_string()
+        } else {
+            u.to_string()
+        }
     } else {
         let store = open_local_store(cli)?;
-        // The two databases a store can have are easy to confuse: Nix's
-        // holds the paths, cranix's holds its own state, and a chroot store
-        // keeps Nix's below its root.
-        println!("Store directory: {}", store.dir.as_str());
-        println!("Real directory: {}", store.real_dir().display());
-        println!("State directory: {}", store.state_dir().display());
-        match store.nix_state_dir() {
-            Some(d) => println!("Nix database directory: {}", d.join("db").display()),
-            None => println!("Nix database directory: (none)"),
+        if paths {
+            println!("Store directory: {}", store.dir.as_str());
+            println!("Real directory: {}", store.real_dir().display());
+            println!("State directory: {}", store.state_dir().display());
+            match store.nix_state_dir() {
+                Some(d) => println!("Nix database directory: {}", d.join("db").display()),
+                None => println!("Nix database directory: (none)"),
+            }
         }
+        version = Some(multicall::NIX_VERSION.to_string());
+        trusted = Some(true);
         "local".to_string()
     };
-    println!("Store URL: {url}");
+    if json {
+        let mut m = serde_json::Map::new();
+        m.insert("url".into(), url.into());
+        if let Some(v) = version {
+            m.insert("version".into(), v.into());
+        }
+        if let Some(t) = trusted {
+            m.insert("trusted".into(), t.into());
+        }
+        print_json(json_pretty, &serde_json::Value::Object(m));
+    } else {
+        println!("Store URL: {url}");
+        if let Some(v) = version {
+            println!("Version: {v}");
+        }
+        if let Some(t) = trusted {
+            println!("Trusted: {}", u8::from(t));
+        }
+    }
     Ok(())
 }
 

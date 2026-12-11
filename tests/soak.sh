@@ -385,7 +385,7 @@ direct store verify --check-contents > "$report/verify.txt" 2>&1 || {
       deltas "$s/var/nix/db/db.sqlite"
     fi
     echo "what each command opens:"
-    echo "-- direct store info"; direct store info 2>&1 | head -6
+    echo "-- direct store info"; direct store info --paths 2>&1 | head -6
     echo "-- daemon store info"; "$CRANIX" --store daemon store info 2>&1 | head -6
     echo "the first failing path, recorded against what is on disk:"
     one=$(sed -n "s/^path '\([^']*\)' \(was modified\|is missing from the store\).*/\1/p" "$report/verify.txt" | head -1)
