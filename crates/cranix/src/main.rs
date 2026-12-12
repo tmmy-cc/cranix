@@ -81,6 +81,7 @@ commands:
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
   store optimise   hard-link identical files of the store
+  store copy-sigs (-s | --substituter) URL [-r] [--all] [PATH...]   add the signatures binary caches have
   store prefetch-file [--json] [--name NAME] [--executable] [--expected-hash HASH] [--hash-type sha256] URL   download a file into the store
   store dump-path PATH   print the NAR of a store path
   store path-from-hash-part HASH   print the valid path with that hash part
@@ -2464,6 +2465,9 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             }
         };
     }
+    if args.first().map(String::as_str) == Some("copy-sigs") {
+        return cmd_copy_sigs(cli, &args[1..]);
+    }
     if args.first().map(String::as_str) == Some("prefetch-file") {
         return cmd_prefetch_file(cli, &args[1..], json_pretty);
     }
@@ -3414,6 +3418,108 @@ fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
             default_root().join("nix/var/nix").join(socket),
         ),
     }
+}
+
+/// `store copy-sigs -s URL [-r] [--all] PATH...`: adds the signatures that
+/// binary caches have for paths of the store.
+fn cmd_copy_sigs(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let mut urls = Vec::new();
+    let mut recursive = false;
+    let mut all = false;
+    let mut paths = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-s" | "--substituter" => urls.push(
+                it.next()
+                    .ok_or_else(|| format!("flag '{a}' requires an argument"))?
+                    .clone(),
+            ),
+            "-r" | "--recursive" => recursive = true,
+            "--all" => all = true,
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
+            p => paths.push(p.to_string()),
+        }
+    }
+    if urls.is_empty() {
+        return Err("you must specify at least one substituter using '-s'".into());
+    }
+    if cli.remote.is_some() {
+        return Err("'store copy-sigs' does not support a daemon store".into());
+    }
+    if all && !paths.is_empty() {
+        return Err("'--all' does not expect arguments".into());
+    }
+    if !all && paths.is_empty() {
+        return Err("more arguments are required".into());
+    }
+    let store = open_local_store(cli)?;
+    let mut roots = BTreeSet::new();
+    if all {
+        roots.extend(store.valid_paths()?);
+    }
+    for p in &paths {
+        let sp = parse_store_path(&store.dir, p)?;
+        if !store.is_valid(&sp) {
+            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
+        }
+        roots.insert(sp);
+    }
+    let targets: BTreeSet<StorePath> = if recursive {
+        store.closure(roots)?
+    } else {
+        roots
+    };
+    let caches = urls
+        .iter()
+        .map(|u| {
+            let c = open_cache(u, &cli.settings)?;
+            let prefix = c.info()?.store_dir;
+            if prefix != store.dir.as_str() {
+                return Err(format!(
+                    "binary cache '{u}' is for Nix stores with prefix '{prefix}', not '{}'",
+                    store.dir.as_str()
+                ));
+            }
+            Ok((c, store.dir.clone()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut imported = 0;
+    for p in &targets {
+        let Some(info) = store.query_info(p)? else {
+            continue;
+        };
+        let mut have: BTreeSet<String> = store.query_sigs(p)?.into_iter().collect();
+        let mut added = Vec::new();
+        for (cache, dir) in &caches {
+            // A path the cache lacks is skipped; a cache that fails is not.
+            let ni = match cache.query_narinfo(dir, p.hash_part())? {
+                Some(ni) => ni,
+                None => continue,
+            };
+            // A signature covers the hash, the size and the references:
+            // it is of this very object or of none.
+            if ni.path != *p
+                || ni.nar_hash != info.nar_hash
+                || ni.nar_size != info.nar_size
+                || ni.references.iter().collect::<BTreeSet<_>>()
+                    != info.references.iter().collect::<BTreeSet<_>>()
+            {
+                continue;
+            }
+            for s in ni.sigs {
+                if have.insert(s.clone()) {
+                    added.push(s);
+                }
+            }
+        }
+        if !added.is_empty() {
+            store.add_signatures(p, &added)?;
+            imported += added.len();
+        }
+    }
+    eprintln!("imported {imported} signatures");
+    Ok(())
 }
 
 /// The name of the store path for a download: the last non-empty segment of

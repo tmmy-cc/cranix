@@ -705,6 +705,23 @@ pub const COMMANDS: &[Cmd] = &[
             c!("cat", &[], Some(File)),
             c!("optimise", &[], None),
             c!(
+                "copy-sigs",
+                &[
+                    o!(
+                        &["-s", "--substituter"],
+                        &[Any],
+                        "a binary cache to take signatures from"
+                    ),
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "act on the closures of the paths"
+                    ),
+                    o!(&["--all"], &[], "act on every path of the store"),
+                ],
+                Some(File)
+            ),
+            c!(
                 "prefetch-file",
                 &[
                     o!(&["--json"], &[], "print the result as JSON"),
