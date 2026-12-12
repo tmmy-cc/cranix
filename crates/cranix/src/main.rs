@@ -77,9 +77,10 @@ commands:
   hash convert HASH [--to base16|nix32|base64|sri]
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
-  store closure PATH... | verify | gc [--dry-run] | ls
+  store closure PATH... | gc [--dry-run] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
+  store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [PATH...]   check that paths are there and unchanged
   store optimise   hard-link identical files of the store
   store copy-sigs (-s | --substituter) URL [-r] [--all] [PATH...]   add the signatures binary caches have
   store prefetch-file [--json] [--name NAME] [--executable] [--expected-hash HASH] [--hash-type sha256] URL   download a file into the store
@@ -2604,22 +2605,85 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                 writeln!(out, "{}", store.dir.print(&p)).ok();
             }
         }
+        // `store verify [-r] [--all] [--no-contents] [--no-trust] PATH...`:
+        // as Nix prints it, on standard error. Trust is not checked, so
+        // `--no-trust` changes nothing.
         Some("verify") => {
-            let (gone, bad) = store.verify_all_split()?;
-            for p in &gone {
-                eprintln!("path '{}' is missing from the store", store.dir.print(p));
+            if cli.remote.is_some() {
+                return Err("'store verify' does not support a daemon store".into());
             }
-            for p in &bad {
-                eprintln!(
-                    "path '{}' was modified! expected hash differs",
-                    store.dir.print(p)
-                );
+            let mut recursive = false;
+            let mut all = false;
+            let mut contents = true;
+            let mut paths = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "-r" | "--recursive" => recursive = true,
+                    "--all" => all = true,
+                    "--no-contents" => contents = false,
+                    // The contents are checked by default; trust is not
+                    // checked, so these two flags and the signature count
+                    // and the stores they name change nothing.
+                    "--check-contents" | "--no-trust" => {}
+                    "-n" | "--sigs-needed" | "-s" | "--substituter" => {
+                        it.next()
+                            .ok_or_else(|| format!("flag '{a}' requires an argument"))?;
+                    }
+                    f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
+                    p => {
+                        let sp = parse(&p.to_string())?;
+                        if !store.is_valid(&sp) {
+                            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
+                        }
+                        paths.push(sp)
+                    }
+                }
             }
-            if !gone.is_empty() || !bad.is_empty() {
-                return Err(format!(
-                    "{} paths failed verification",
-                    gone.len() + bad.len()
-                ));
+            if all && !paths.is_empty() {
+                return Err("'--all' does not expect arguments".into());
+            }
+            let targets: Vec<StorePath> = if all || paths.is_empty() {
+                store.valid_paths()?
+            } else if recursive {
+                store.closure(paths)?.into_iter().collect()
+            } else {
+                let set: BTreeSet<StorePath> = paths.into_iter().collect();
+                set.into_iter().collect()
+            };
+            // As Nix's exit status: 1 for a modified path, 4 for one that
+            // could not be checked.
+            let mut status = 0;
+            // Nix announces the paths while its threads hash them, so the
+            // announcements come before what they find.
+            for p in &targets {
+                eprintln!("checking '{}'...", store.dir.print(p));
+            }
+            for (p, verdict) in store.verify_paths(&targets, contents)? {
+                let shown = store.dir.print(&p);
+                let hash = |h: &Hash| format!("{}:{}", h.algo, h.to_nix32());
+                match verdict {
+                    cranix_store::Verdict::Intact => {}
+                    cranix_store::Verdict::Missing => {
+                        eprintln!("path '{shown}' is missing from the store");
+                        status |= 4;
+                    }
+                    cranix_store::Verdict::Modified { expected, got } => {
+                        eprintln!(
+                            "path '{shown}' was modified! expected hash '{}', got '{}'",
+                            hash(&expected),
+                            hash(&got)
+                        );
+                        status |= 1;
+                    }
+                    cranix_store::Verdict::Unreadable(e) => {
+                        eprintln!("error: {e}");
+                        status |= 4;
+                    }
+                }
+            }
+            if status != 0 {
+                std::process::exit(status);
             }
         }
         Some("gc") => {

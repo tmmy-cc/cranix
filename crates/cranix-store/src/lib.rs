@@ -35,7 +35,7 @@ pub mod signer;
 pub mod substitute;
 pub mod upload;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,19 @@ use cranix_core::{Derivation, DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::canonicalise;
 pub use missing::Missing;
+
+/// What checking a valid path found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// All as recorded.
+    Intact,
+    /// The files of the path are gone.
+    Missing,
+    /// The contents hash to something else than recorded.
+    Modified { expected: Hash, got: Hash },
+    /// The contents could not be read.
+    Unreadable(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathInfo {
@@ -1029,6 +1042,49 @@ impl Store {
         let mut bad = bad.into_inner().unwrap();
         bad.sort();
         Ok((gone, bad))
+    }
+
+    /// Checks valid paths one by one, on all cores: whether they are there
+    /// and, with `check_contents`, whether their contents still hash to
+    /// what was recorded. In the order of `paths`.
+    pub fn verify_paths(
+        &self,
+        paths: &[StorePath],
+        check_contents: bool,
+    ) -> Result<Vec<(StorePath, Verdict)>> {
+        let mut todo = Vec::new();
+        for p in paths {
+            // A path that stopped being valid meanwhile, to a collector,
+            // is not checked.
+            if let Some(info) = self.query_info(p)? {
+                todo.push((p.clone(), self.real_path(p), info.nar_hash, info.nar_size));
+            }
+        }
+        let done = std::sync::Mutex::new(BTreeMap::new());
+        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
+        substitute::parallel(&todo, jobs * 2, |(p, real, hash, size)| {
+            // Without the contents nothing is read, as in Nix.
+            let verdict = if !check_contents {
+                Verdict::Intact
+            } else if real.symlink_metadata().is_err() {
+                Verdict::Missing
+            } else {
+                match Store::nar_hash(real) {
+                    Ok((h, n)) if h == *hash && n == *size => Verdict::Intact,
+                    Ok((h, _)) => Verdict::Modified {
+                        expected: hash.clone(),
+                        got: h,
+                    },
+                    Err(e) => Verdict::Unreadable(e),
+                }
+            };
+            done.lock().unwrap().insert(p.clone(), verdict);
+        });
+        let mut done = done.into_inner().unwrap();
+        Ok(paths
+            .iter()
+            .filter_map(|p| done.remove(p).map(|v| (p.clone(), v)))
+            .collect())
     }
 
     pub fn log_path(&self, drv: &StorePath) -> PathBuf {

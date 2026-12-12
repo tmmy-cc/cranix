@@ -15,6 +15,7 @@ reads them.
 
 ### Changed
 
+- `store verify` takes paths, `-r`, `--all` and `--no-contents`, prints `checking '…'...` for each path and the expected and the actual hash of a modified path, as Nix does, and exits 1 for a modified path and 4 for one that cannot be checked, as Nix does; trust is not checked, so `--no-trust`, `--check-contents`, `-n` and `-s` are accepted and change nothing; a daemon store is refused
 - `store optimise` hard-links identical files of the store under `.links`, as Nix does, and the daemon answers `OptimiseStore` with it
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
