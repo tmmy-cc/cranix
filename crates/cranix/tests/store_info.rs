@@ -22,33 +22,56 @@ fn store_info_reaches_local_store_and_binary_cache() {
             .env("NIX_CONF_DIR", root.join("etc"))
             .env_remove("NIX_CONFIG")
             .env_remove("CRANIX_CONFIG")
-            .args(["--store", store, "store", sub])
+            .args(["--store", store, "store"])
+            .args(sub.split(' '))
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
     };
     let local = root.join("store");
-    // A local store names the directories it opened: the two databases a
-    // store can have are easy to confuse, so `info` reports where each is.
-    let info = run(local.to_str().unwrap(), "info");
-    assert!(info.ends_with("Store URL: local\n"), "{info}");
+    let local_s = local.to_str().unwrap();
+    // As Nix prints it: URL, version and trust.
+    let info = run(local_s, "info");
+    let lines: Vec<&str> = info.lines().collect();
+    assert_eq!(lines.len(), 3, "{info}");
+    assert_eq!(lines[0], "Store URL: local");
+    assert!(lines[1].starts_with("Version: 2."), "{info}");
+    assert_eq!(lines[2], "Trusted: 1");
+    let json: serde_json::Value = serde_json::from_str(&run(local_s, "info --json")).unwrap();
+    assert_eq!(json["url"], "local");
+    assert_eq!(json["trusted"], true);
+    assert!(json["version"].as_str().unwrap().starts_with("2."));
+    // cranix's own flag names the directories it opened.
+    let paths = run(local_s, "info --paths");
     assert!(
-        info.contains(&format!(
+        paths.contains(&format!(
             "Store directory: {}",
             local.join("store").display()
         )),
-        "{info}"
+        "{paths}"
     );
     assert!(
-        info.contains(&format!(
+        paths.contains(&format!(
             "Nix database directory: {}/var/nix/db",
             local.display()
         )),
-        "{info}"
+        "{paths}"
     );
+    // A binary cache has no version; `ping` is the old name.
     let cache = format!("file://{}", root.join("cache").display());
-    assert_eq!(run(&cache, "ping"), format!("Store URL: {cache}\n"));
+    assert_eq!(
+        run(&cache, "ping"),
+        format!("Store URL: {cache}\nTrusted: 1\n")
+    );
+    // `--paths` is for text.
+    let o = Command::new(CRANIX)
+        .args(["--store", local_s, "store", "info", "--paths", "--json"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let json: serde_json::Value = serde_json::from_str(&run(&cache, "info --json")).unwrap();
+    assert_eq!(json, serde_json::json!({ "url": cache, "trusted": true }));
     let _ = fs::remove_dir_all(&root);
 }
 

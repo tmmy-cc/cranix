@@ -120,7 +120,7 @@ pub const GLOBAL_OPTS: &[Opt] = &[
     o!(
         &["--store"],
         &[File],
-        "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info a binary cache URL"
+        "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info and store info a binary cache URL"
     ),
     o!(
         &["--builders"],
@@ -679,6 +679,14 @@ pub const COMMANDS: &[Cmd] = &[
                     ),
                 ],
                 Some(File)
+            ),
+            c!(
+                "info",
+                &[
+                    o!(&["--json"], &[], "print the information as JSON"),
+                    o!(&["--paths"], &[], "name the directories of a local store"),
+                ],
+                None
             ),
             c!(
                 "path-info",
