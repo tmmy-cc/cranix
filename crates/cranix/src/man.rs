@@ -106,6 +106,15 @@ const ABOUT: &[(&str, &str)] = &[
     ("nar restore", "unpack a NAR archive from standard input"),
     ("store", "work with the store"),
     ("store add", "add a file or directory to the store"),
+    ("store cat", "print a file of the store"),
+    (
+        "store dump-path",
+        "print the NAR serialisation of a store path",
+    ),
+    (
+        "store path-from-hash-part",
+        "print the valid store path with a hash part",
+    ),
     (
         "store info",
         "print the URL, version and trust of the store",

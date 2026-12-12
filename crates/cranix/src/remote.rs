@@ -183,6 +183,11 @@ impl Session {
         self.conn.query_path_info(p)
     }
 
+    /// The valid path with the hash part `hash` on the daemon.
+    pub fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>, String> {
+        self.conn.query_path_from_hash_part(hash)
+    }
+
     /// Writes the NAR of `p` on the daemon to `out`.
     pub fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<(), String> {
         self.conn.nar_from_path(p, out)

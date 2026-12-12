@@ -79,6 +79,10 @@ commands:
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | verify | gc [--dry-run] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
+  store cat PATH   print a file of the store
+  store dump-path PATH   print the NAR of a store path
+  store path-from-hash-part HASH   print the valid path with that hash part
+  store add-path | add-file [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
   store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
   store path-info [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--all] [--stdin] [PATH...]
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
@@ -2376,6 +2380,22 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
     if args.first().map(String::as_str) == Some("roots-daemon") {
         return cmd_roots_daemon(cli);
     }
+    // The old names of `store add`, without a deprecation warning, as in
+    // Nix: `add-file` ingests the file itself, not as a NAR.
+    match args.first().map(String::as_str) {
+        Some("add-path") => {
+            return cmd_store(
+                cli,
+                &[&["add".to_string()], &args[1..]].concat(),
+                json_pretty,
+            );
+        }
+        Some("add-file") => {
+            let flat = ["add", "--mode", "flat"].map(String::from);
+            return cmd_store(cli, &[&flat[..], &args[1..]].concat(), json_pretty);
+        }
+        _ => {}
+    }
     // Nix 2.35's name for `nix realisation`.
     if args.first().map(String::as_str) == Some("build-trace") {
         return cmd_realisation(cli, &args[1..], json_pretty);
@@ -2414,6 +2434,12 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
     // hold: it works with the store's own path names only.
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
+    }
+    if matches!(
+        args.first().map(String::as_str),
+        Some("cat" | "dump-path" | "path-from-hash-part")
+    ) {
+        return cmd_store_object(cli, args);
     }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
@@ -3361,6 +3387,149 @@ fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
     }
 }
 
+/// `store cat PATH`, `store dump-path PATH` and `store path-from-hash-part
+/// HASH`, on the local store or on a daemon.
+fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let sub = args[0].as_str();
+    let arg = match &args[1..] {
+        [a] => a,
+        [] => return Err("more arguments are required".into()),
+        [_, b, ..] => return Err(format!("unexpected argument '{b}'")),
+    };
+    let mut out = std::io::stdout().lock();
+    if sub == "path-from-hash-part" {
+        if arg.len() != 32 {
+            return Err("invalid hash part".into());
+        }
+        let (dir, found) = match &cli.remote {
+            Some(u) => {
+                let mut sess = remote::Session::open(u)?;
+                (sess.store_dir()?, sess.query_path_from_hash_part(arg)?)
+            }
+            None => {
+                let store = open_local_store(cli)?;
+                let found = store
+                    .valid_paths()?
+                    .into_iter()
+                    .find(|p| p.hash_part() == arg.as_str());
+                (store.dir.clone(), found)
+            }
+        };
+        return match found {
+            Some(p) => writeln!(out, "{}", dir.print(&p)).map_err(|e| e.to_string()),
+            None => Err(format!("there is no store path corresponding to '{arg}'")),
+        };
+    }
+    // `cat` and `dump-path`: a valid path of the store, which a daemon
+    // serves as a NAR.
+    let remote = cli.remote.as_ref().map(remote::Session::open).transpose()?;
+    let (dir, mut remote) = match remote {
+        Some(mut s) => (s.store_dir()?, Some(s)),
+        None => (open_local_store(cli)?.dir.clone(), None),
+    };
+    let (sp, rest) = dir
+        .to_store_path(arg)
+        .ok_or_else(|| format!("path '{arg}' is not in the Nix store"))?;
+    let shown = dir.print(&sp);
+    let not_valid = || format!("path '{shown}' is not a valid store path");
+    match (&mut remote, sub) {
+        (Some(sess), _) => {
+            if sess.query_path_info(&sp)?.is_none() {
+                return Err(not_valid());
+            }
+            if sub == "dump-path" {
+                return sess.nar_from_path(&sp, &mut out);
+            }
+            // The file is read from the NAR, unpacked on the side.
+            let mut nar = Vec::new();
+            sess.nar_from_path(&sp, &mut nar)?;
+            let tmp = private_temp_dir()?;
+            let obj = tmp.join("obj");
+            let r = nar::restore(std::io::Cursor::new(nar), &obj)
+                .map_err(|e| format!("unpacking '{shown}': {e}"))
+                .and_then(|_| cat_in_object(&obj, &shown, rest));
+            let _ = std::fs::remove_dir_all(&tmp);
+            out.write_all(&r?).map_err(|e| e.to_string())
+        }
+        (None, _) => {
+            let store = open_local_store(cli)?;
+            if !store.is_valid(&sp) {
+                return Err(not_valid());
+            }
+            // Only this store's own directory: a path it lacks is not
+            // looked for elsewhere.
+            let obj = store.real_dir().join(sp.to_string());
+            if sub == "dump-path" {
+                nar::dump(&obj, &mut out).map_err(|e| format!("{arg}: {e}"))
+            } else {
+                out.write_all(&cat_in_object(&obj, &shown, rest)?)
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// A new directory only this user can use, which does not exist yet when
+/// it is made.
+fn private_temp_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    for i in 0..100u32 {
+        let dir =
+            std::env::temp_dir().join(format!("cranix-cat-{}-{nanos:x}-{i}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("creating '{}': {e}", dir.display())),
+        }
+    }
+    Err("cannot make a temporary directory".into())
+}
+
+/// The contents of the regular file `rest` of the store object at `obj`.
+/// `..` does not leave the object and a symlink is followed nowhere but
+/// at the end, where it is no regular file, as in Nix.
+fn cat_in_object(obj: &Path, shown: &str, rest: &str) -> Result<Vec<u8>, String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in rest.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    // The object itself may be a symlink, which a file below it would
+    // follow out of the store.
+    if !parts.is_empty() && std::fs::symlink_metadata(obj).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!("file '{shown}' is a symlink"));
+    }
+    let mut file = obj.to_path_buf();
+    let mut rel = String::new();
+    for (i, c) in parts.iter().enumerate() {
+        file.push(c);
+        rel.push('/');
+        rel.push_str(c);
+        let md = std::fs::symlink_metadata(&file)
+            .map_err(|_| format!("path '{shown}{rel}' does not exist"))?;
+        if md.file_type().is_symlink() && i + 1 < parts.len() {
+            return Err(format!(
+                "path '{shown}{rel}' (or its ancestor) is a symlink"
+            ));
+        }
+    }
+    let at = if rel.is_empty() { "/" } else { rel.as_str() };
+    let md = std::fs::symlink_metadata(&file).map_err(|e| format!("reading '{at}': {e}"))?;
+    if !md.is_file() || rest.ends_with('/') {
+        return Err(format!("path '{at}' is not a regular file"));
+    }
+    std::fs::read(&file).map_err(|e| format!("reading '{at}': {e}"))
+}
+
 /// `store info`: the URL of the store, the version of the Nix behind it
 /// and whether the user is trusted, as Nix prints them. `--paths` is
 /// cranix's: it names the directories of a local store too, which are easy
@@ -3825,5 +3994,21 @@ mod tests {
         assert_eq!(local_store_url("/nix"), None);
         assert_eq!(local_store_url("localhost"), None);
         assert!(parse_bool_param("use-roots-daemon", "yes").is_err());
+    }
+
+    /// A store object that is a symlink is not followed to read a file
+    /// below it.
+    #[test]
+    fn cat_does_not_follow_the_object_symlink() {
+        let dir = std::env::temp_dir().join(format!("cranix-cat-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::write(dir.join("real/f"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("lk")).unwrap();
+        assert_eq!(cat_in_object(&dir.join("real"), "obj", "/f").unwrap(), b"x");
+        let e = cat_in_object(&dir.join("lk"), "obj", "/f").unwrap_err();
+        assert_eq!(e, "file 'obj' is a symlink");
+        assert!(cat_in_object(&dir.join("real"), "obj", "/../../x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
