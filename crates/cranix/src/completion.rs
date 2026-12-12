@@ -703,6 +703,35 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(File)
             ),
             c!("cat", &[], Some(File)),
+            c!(
+                "verify",
+                &[
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "act on the closures of the paths"
+                    ),
+                    o!(&["--all"], &[], "act on every path of the store"),
+                    o!(&["--no-contents"], &[], "do not hash the contents"),
+                    o!(
+                        &["--check-contents"],
+                        &[],
+                        "accepted; the contents are checked by default"
+                    ),
+                    o!(
+                        &["-n", "--sigs-needed"],
+                        &[Any],
+                        "accepted; trust is not checked"
+                    ),
+                    o!(
+                        &["-s", "--substituter"],
+                        &[Any],
+                        "accepted; trust is not checked"
+                    ),
+                    o!(&["--no-trust"], &[], "accepted; trust is not checked"),
+                ],
+                Some(File)
+            ),
             c!("optimise", &[], None),
             c!(
                 "prefetch-file",
