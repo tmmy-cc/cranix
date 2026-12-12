@@ -733,6 +733,7 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(File)
             ),
             c!("optimise", &[], None),
+            c!("diff-closures", &[], Some(File)),
             c!(
                 "copy-sigs",
                 &[

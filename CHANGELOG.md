@@ -18,6 +18,7 @@ reads them.
 - `store verify` takes paths, `-r`, `--all` and `--no-contents`, prints `checking '…'...` for each path and the expected and the actual hash of a modified path, as Nix does, and exits 1 for a modified path and 4 for one that cannot be checked, as Nix does; trust is not checked, so `--no-trust`, `--check-contents`, `-n` and `-s` are accepted and change nothing; a daemon store is refused
 - `store optimise` hard-links identical files of the store under `.links`, as Nix does, and the daemon answers `OptimiseStore` with it
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
+- `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
 - `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
 - The old names `commit-lockfile-summary`, `build-compress-log`, `binary-caches-parallel-connections`, `build-impersonate-linux-26`, `build-keep-log` and `substitution-max-jobs` of Nix settings are accepted
