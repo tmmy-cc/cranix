@@ -80,6 +80,7 @@ commands:
   store closure PATH... | verify | gc [--dry-run] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
+  store optimise   hard-link identical files of the store
   store prefetch-file [--json] [--name NAME] [--executable] [--expected-hash HASH] [--hash-type sha256] URL   download a file into the store
   store dump-path PATH   print the NAR of a store path
   store path-from-hash-part HASH   print the valid path with that hash part
@@ -2442,6 +2443,27 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
     ) {
         return cmd_store_object(cli, args);
     }
+    if args.first().map(String::as_str) == Some("optimise") {
+        if let Some(a) = args.get(1) {
+            return Err(if a.starts_with('-') {
+                format!("unrecognised flag '{a}'")
+            } else {
+                format!("unexpected argument '{a}'")
+            });
+        }
+        return match &cli.remote {
+            Some(u) => remote::Session::open(u)?.optimise_store(),
+            None => {
+                let o = open_local_store(cli)?.optimise_store()?;
+                eprintln!(
+                    "{} freed by hard-linking {} files",
+                    cranix_store::optimise::show_bytes(o.freed),
+                    o.files
+                );
+                Ok(())
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("prefetch-file") {
         return cmd_prefetch_file(cli, &args[1..], json_pretty);
     }
@@ -2601,7 +2623,10 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             let (dead, freed) = collect_garbage(cli, &store, dry)?;
             if !dry {
                 // After the paths, as Nix prints it.
-                eprintln!("note: hard linking is currently saving 0.0 KiB");
+                eprintln!(
+                    "note: hard linking is currently saving {}",
+                    cranix_store::optimise::show_bytes(store.hard_link_savings())
+                );
             }
             if dry {
                 println!("{} store paths would be deleted", dead.len());

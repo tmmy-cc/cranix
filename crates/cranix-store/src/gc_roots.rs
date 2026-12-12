@@ -94,7 +94,15 @@ impl Store {
         } else {
             None
         };
-        let r = self.gc_locked(action, specific, extra_roots, max_freed);
+        let mut r = self.gc_locked(action, specific, extra_roots, max_freed);
+        // As Nix does, after a collection that deletes: the files of
+        // `.links` that nothing links to any more.
+        if matches!(action, GcAction::DeleteDead | GcAction::DeleteSpecific)
+            && let Ok((_, freed)) = &mut r
+            && let Ok(more) = self.remove_unused_links()
+        {
+            *freed += more;
+        }
         if deleting {
             flock(&self.lock, libc::LOCK_SH).map_err(|e| format!("locking the store: {e}"))?;
         }

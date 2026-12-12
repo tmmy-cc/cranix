@@ -183,6 +183,11 @@ impl Session {
         self.conn.query_path_info(p)
     }
 
+    /// Has the daemon hard-link the identical files of its store.
+    pub fn optimise_store(&mut self) -> Result<(), String> {
+        self.conn.optimise_store()
+    }
+
     /// The valid path with the hash part `hash` on the daemon.
     pub fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>, String> {
         self.conn.query_path_from_hash_part(hash)

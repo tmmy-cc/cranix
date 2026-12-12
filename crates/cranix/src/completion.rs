@@ -703,6 +703,7 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(File)
             ),
             c!("cat", &[], Some(File)),
+            c!("optimise", &[], None),
             c!(
                 "prefetch-file",
                 &[

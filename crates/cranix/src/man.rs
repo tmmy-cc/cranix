@@ -108,6 +108,10 @@ const ABOUT: &[(&str, &str)] = &[
     ("store add", "add a file or directory to the store"),
     ("store cat", "print a file of the store"),
     (
+        "store optimise",
+        "replace identical files of the store by hard links",
+    ),
+    (
         "store prefetch-file",
         "download a file into the store and print its hash",
     ),
