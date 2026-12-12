@@ -24,7 +24,7 @@ use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::build::BuildOptions;
 
-pub const DEFAULT_CACHE: &str = "https://cache.nixos.org";
+pub const DEFAULT_CACHE: &str = "https://cache.nixos.org/";
 pub const DEFAULT_CACHE_KEY: &str =
     "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
 
@@ -54,6 +54,78 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "filetransfer-retry-delay-rate-limited" => "5000",
         "filetransfer-retry-jitter" => "true",
         "filetransfer-retry-max-delay" => "60000",
+        "abort-on-warn" => "false",
+        "accept-flake-config" => "false",
+        "allow-dirty-locks" => "false",
+        "allow-import-from-derivation" => "true",
+        "allow-symlinked-store" => "false",
+        "allow-unsafe-native-code-during-evaluation" => "false",
+        "allowed-uris" => "",
+        "always-allow-substitutes" => "false",
+        "auto-optimise-store" => "false",
+        "build-dir" => "",
+        "build-hook" => "nix __build-remote",
+        "build-poll-interval" => "5",
+        "builders-use-substitutes" => "false",
+        "commit-lock-file-summary" => "",
+        "compress-build-log" => "true",
+        "connect-timeout" => "15",
+        "debugger-on-trace" => "false",
+        "debugger-on-warn" => "false",
+        "diff-hook" => "",
+        "download-buffer-size" => "1048576",
+        "download-speed" => "0",
+        "eval-attrset-update-layer-rhs-threshold" => "16",
+        "eval-system" => "",
+        "extra-platforms" => "",
+        "fallback" => "false",
+        "fsync-metadata" => "true",
+        "gc-reserved-space" => "8388608",
+        "hashed-mirrors" => "",
+        "http-connections" => "25",
+        "http2" => "true",
+        "ignore-try" => "false",
+        "impersonate-linux-26" => "false",
+        "impure-env" => "",
+        "keep-build-log" => "true",
+        "keep-derivations" => "true",
+        "keep-env-derivations" => "false",
+        "keep-going" => "false",
+        "keep-outputs" => "false",
+        "log-lines" => "25",
+        "max-build-log-size" => "0",
+        "max-free" => "9223372036854775807",
+        "min-free" => "0",
+        "min-free-check-interval" => "5",
+        "nar-buffer-size" => "33554432",
+        "nix-path" => "",
+        "nix-shell-always-looks-for-shell-nix" => "true",
+        "nix-shell-shebang-arguments-relative-to-script" => "true",
+        "plugin-files" => "",
+        "post-build-hook" => "",
+        "pre-build-hook" => "",
+        "preallocate-contents" => "false",
+        "print-missing" => "true",
+        "pure-eval" => "false",
+        "require-drop-supplementary-groups" => "false",
+        "restrict-eval" => "false",
+        "run-diff-hook" => "false",
+        "show-trace" => "false",
+        "ssl-cert-file" => "/etc/ssl/certs/ca-certificates.crt",
+        "stalled-download-timeout" => "300",
+        "store" => "auto",
+        "sync-before-registering" => "false",
+        "trace-function-calls" => "false",
+        "trace-verbose" => "false",
+        "trust-tarballs-from-git-forges" => "true",
+        "upgrade-nix-store-path-url" => {
+            "https://github.com/NixOS/nixpkgs/raw/master/nixos/modules/installer/tools/nix-fallback-paths.nix"
+        }
+        "use-case-hack" => "true",
+        "use-sqlite-wal" => "true",
+        "user-agent-suffix" => "",
+        "warn-large-path-threshold" => "0",
+        "warn-short-path-literals" => "false",
         _ => return None,
     })
 }
@@ -73,9 +145,11 @@ pub fn validate(name: &str, value: &str) -> Result<()> {
 const NIX_SETTINGS: &[(&str, Kind)] = {
     use Kind::*;
     &[
+        ("abort-on-warn", Bool),
         ("accept-flake-config", Bool),
         ("access-tokens", List),
         ("allow-dirty", Bool),
+        ("allow-dirty-locks", Bool),
         ("allow-import-from-derivation", Bool),
         ("allow-new-privileges", Bool),
         ("allow-symlinked-store", Bool),
@@ -115,8 +189,10 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("cores", Value),
         ("darwin-log-sandbox-violations", Bool),
         ("debugger-on-trace", Bool),
+        ("debugger-on-warn", Bool),
         ("diff-hook", Value),
         ("download-attempts", Value),
+        ("eval-attrset-update-layer-rhs-threshold", Value),
         ("external-builders", Value),
         ("filetransfer-retry-attempts", Value),
         ("filetransfer-retry-delay", Value),
@@ -178,6 +254,8 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("narinfo-cache-positive-ttl", Value),
         ("netrc-file", Value),
         ("nix-path", List),
+        ("nix-shell-always-looks-for-shell-nix", Bool),
+        ("nix-shell-shebang-arguments-relative-to-script", Bool),
         ("pkcs11-module", Value),
         ("pkcs11-pin-file", Value),
         ("plugin-files", List),
@@ -218,6 +296,7 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("timeout", Value),
         ("trace-function-calls", Bool),
         ("trace-verbose", Bool),
+        ("trust-tarballs-from-git-forges", Bool),
         ("trusted-binary-caches", List),
         ("trusted-public-keys", List),
         ("trusted-substituters", List),
@@ -238,6 +317,8 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("use-xdg-base-directories", Bool),
         ("user-agent-suffix", Value),
         ("warn-dirty", Bool),
+        ("warn-large-path-threshold", Value),
+        ("warn-short-path-literals", Bool),
     ]
 };
 
@@ -702,6 +783,7 @@ impl Settings {
             "allow-new-privileges" => b.allow_new_privileges.to_string(),
             "use-cgroups" => b.use_cgroups.to_string(),
             "max-jobs" => b.jobs.to_string(),
+            "extra-platforms" => list(&b.extra_platforms),
             "cores" => b.cores.to_string(),
             _ => {
                 if let Some(v) = b.accepted.get(name) {
