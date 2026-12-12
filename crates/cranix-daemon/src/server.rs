@@ -1000,7 +1000,13 @@ impl Conn<'_> {
                         .and_then(|()| reply_u64(1))
                 }
             }
-            Op::OptimiseStore => reply_u64(1),
+            Op::OptimiseStore => {
+                if !self.trusted {
+                    Err("you are not privileged to optimise the store".into())
+                } else {
+                    self.store().optimise_store().and_then(|_| reply_u64(1))
+                }
+            }
             Op::VerifyStore => {
                 let check = self.r.read_bool()?;
                 let _repair = self.r.read_bool()?;

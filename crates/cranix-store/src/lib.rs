@@ -22,6 +22,7 @@ mod nar_import;
 pub mod narinfo_cache;
 pub mod nix_roots;
 mod nixdb;
+pub mod optimise;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
@@ -973,7 +974,14 @@ impl Store {
         } else {
             gc_roots::GcAction::DeleteDead
         };
-        let r = self.gc_locked(action, &none, &none, u64::MAX);
+        let mut r = self.gc_locked(action, &none, &none, u64::MAX);
+        // The files of `.links` that nothing links to any more go too.
+        if !dry_run
+            && let Ok((_, freed)) = &mut r
+            && let Ok(more) = self.remove_unused_links()
+        {
+            *freed += more;
+        }
         flock(&self.lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         r
     }

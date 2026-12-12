@@ -446,6 +446,12 @@ impl Connection {
         proto::read_paths(r, &sd).map_err(ioe("reading reply"))
     }
 
+    /// Asks the daemon to hard-link identical files of its store.
+    pub fn optimise_store(&mut self) -> Result<()> {
+        let r = self.simple(Op::OptimiseStore, |_, _| Ok(()))?;
+        r.read_u64().map(|_| ()).map_err(ioe("reading reply"))
+    }
+
     /// The valid path with the hash part `hash`, if there is one.
     pub fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>> {
         let sd = self.sd.clone();

@@ -31,6 +31,10 @@ pub trait RemoteStore: Send {
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>>;
     /// Registers a GC root on the remote side where the protocol allows.
     fn add_indirect_root(&mut self, link: &str) -> Result<()>;
+    /// Hard-links identical files of the store, where the protocol can.
+    fn optimise_store(&mut self) -> Result<()> {
+        Err("this store cannot be optimised".into())
+    }
     /// The valid path with the hash part `hash`, where the protocol can
     /// say.
     fn query_path_from_hash_part(&mut self, _hash: &str) -> Result<Option<StorePath>> {
@@ -92,6 +96,9 @@ impl RemoteStore for Connection {
     }
     fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>> {
         Connection::query_path_from_hash_part(self, hash)
+    }
+    fn optimise_store(&mut self) -> Result<()> {
+        Connection::optimise_store(self)
     }
     fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()> {
         self.add_multiple_to_store(infos, nar_of, false)
