@@ -116,6 +116,10 @@ const ABOUT: &[(&str, &str)] = &[
         "add the signatures that binary caches have for store paths",
     ),
     (
+        "store diff-closures",
+        "show what packages and versions differ between two closures",
+    ),
+    (
         "store prefetch-file",
         "download a file into the store and print its hash",
     ),

@@ -82,6 +82,7 @@ commands:
   store cat PATH   print a file of the store
   store optimise   hard-link identical files of the store
   store copy-sigs (-s | --substituter) URL [-r] [--all] [PATH...]   add the signatures binary caches have
+  store diff-closures BEFORE AFTER   the packages and versions that differ between two closures
   store prefetch-file [--json] [--name NAME] [--executable] [--expected-hash HASH] [--hash-type sha256] URL   download a file into the store
   store dump-path PATH   print the NAR of a store path
   store path-from-hash-part HASH   print the valid path with that hash part
@@ -2468,6 +2469,9 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
     if args.first().map(String::as_str) == Some("copy-sigs") {
         return cmd_copy_sigs(cli, &args[1..]);
     }
+    if args.first().map(String::as_str) == Some("diff-closures") {
+        return cmd_diff_closures(cli, &args[1..]);
+    }
     if args.first().map(String::as_str) == Some("prefetch-file") {
         return cmd_prefetch_file(cli, &args[1..], json_pretty);
     }
@@ -3522,6 +3526,158 @@ fn cmd_copy_sigs(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// What `store diff-closures` needs to know of a path: the paths it refers
+/// to and its size.
+type PathLookup<'a> = dyn FnMut(&StorePath) -> Result<Option<(Vec<StorePath>, u64)>, String> + 'a;
+
+/// The packages of a closure: name, then version, then the paths and their
+/// sizes, where the name is that of the store path without its output name
+/// and version.
+fn closure_packages(
+    lookup: &mut PathLookup<'_>,
+    dir: &cranix_core::StoreDir,
+    root: &StorePath,
+) -> Result<BTreeMap<String, BTreeMap<String, Vec<u64>>>, String> {
+    // The output name is stripped, though it cannot be told from a
+    // version suffix such as "unstable".
+    static OUTPUT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let output = OUTPUT.get_or_init(|| regex::Regex::new(r"^(.*)-([a-z]+|lib32|lib64)$").unwrap());
+    let mut groups: BTreeMap<String, BTreeMap<String, Vec<u64>>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![root.clone()];
+    while let Some(p) = todo.pop() {
+        if !seen.insert(p.clone()) {
+            continue;
+        }
+        let (refs, size) = lookup(&p)?.ok_or_else(|| {
+            if p == *root {
+                format!(
+                    "path '{}' is required, but there is no substituter that can build it",
+                    dir.print(&p)
+                )
+            } else {
+                format!("path '{}' is not valid", dir.print(&p))
+            }
+        })?;
+        todo.extend(refs);
+        let full = p.name().to_string();
+        let name = match output.captures(&full) {
+            Some(c) => c[1].to_string(),
+            None => full,
+        };
+        let b = name.as_bytes();
+        let split = (0..b.len())
+            .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()));
+        let (n, v) = match split {
+            Some(i) => (&name[..i], &name[i + 1..]),
+            None => (name.as_str(), ""),
+        };
+        groups
+            .entry(n.to_string())
+            .or_default()
+            .entry(v.to_string())
+            .or_default()
+            .push(size);
+    }
+    Ok(groups)
+}
+
+/// A size change as Nix renders it: in KiB, or the next unit once it is
+/// more than 1024 of them, whole units deciding.
+fn render_size(value: i64) -> String {
+    const PREFIXES: [char; 8] = ['K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
+    let mut whole = value.unsigned_abs() / 1024;
+    let mut power = 0;
+    while whole > 1024 && power + 1 < PREFIXES.len() {
+        whole /= 1024;
+        power += 1;
+    }
+    let shown = value as f64 / 1024f64.powi(power as i32 + 1);
+    format!("{shown:.1} {}iB", PREFIXES[power])
+}
+
+/// `store diff-closures BEFORE AFTER`: the packages and versions that
+/// differ between two closures, and size changes of 8 KiB or more.
+fn cmd_diff_closures(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let [before, after] = args else {
+        return Err(match args.len() {
+            0 | 1 => "more arguments are required".to_string(),
+            _ => format!("unexpected argument '{}'", args[2]),
+        });
+    };
+    let packages = |arg: &String| -> Result<_, String> {
+        match &cli.remote {
+            Some(u) => {
+                let mut sess = remote::Session::open(u)?;
+                let dir = sess.store_dir()?;
+                let root = parse_store_path(&dir, arg)?;
+                let mut lookup = |p: &StorePath| {
+                    Ok(sess
+                        .query_path_info(p)?
+                        .map(|i| (i.references.iter().cloned().collect(), i.nar_size)))
+                };
+                closure_packages(&mut lookup, &dir, &root)
+            }
+            None => {
+                let store = open_local_store(cli)?;
+                let root = parse_store_path(&store.dir, arg)?;
+                let mut lookup = |p: &StorePath| {
+                    Ok(store
+                        .query_info(p)?
+                        .map(|i| (i.references.iter().cloned().collect(), i.nar_size)))
+                };
+                closure_packages(&mut lookup, &store.dir, &root)
+            }
+        }
+    };
+    let before = packages(before)?;
+    let after = packages(after)?;
+    let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    let empty = BTreeMap::new();
+    let total = |versions: &BTreeMap<String, Vec<u64>>| -> i64 {
+        versions.values().flatten().map(|s| *s as i64).sum()
+    };
+    // An empty version is shown as ε, after which the versions are sorted.
+    let show = |versions: &BTreeSet<&String>| -> String {
+        if versions.is_empty() {
+            "∅".to_string()
+        } else {
+            versions
+                .iter()
+                .map(|v| if v.is_empty() { "ε" } else { v.as_str() })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let mut out = std::io::stdout().lock();
+    for name in names {
+        let b = before.get(name).unwrap_or(&empty);
+        let a = after.get(name).unwrap_or(&empty);
+        let delta = total(a) - total(b);
+        let show_delta = delta.abs() >= 8 * 1024;
+        let removed: BTreeSet<&String> = b.keys().filter(|v| !a.contains_key(*v)).collect();
+        let added: BTreeSet<&String> = a.keys().filter(|v| !b.contains_key(*v)).collect();
+        if !show_delta && removed.is_empty() && added.is_empty() {
+            continue;
+        }
+        let mut items = Vec::new();
+        if !removed.is_empty() || !added.is_empty() {
+            items.push(format!("{} → {}", show(&removed), show(&added)));
+        }
+        if show_delta {
+            items.push(format!(
+                "\x1b[{}m{}\x1b[0m",
+                if delta > 0 { "31;1" } else { "32;1" },
+                render_size(delta)
+            ));
+        }
+        writeln!(out, "{name}: {}", items.join(", ")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// The name of the store path for a download: the last non-empty segment of
 /// the URL's path, percent-decoded, as Nix takes it.
 fn prefetch_file_name(url: &str) -> Result<String, String> {
@@ -4298,5 +4454,54 @@ mod tests {
                 .contains("cannot figure out file name")
         );
         assert!(n("http://127.0.0.1:8765").is_err());
+    }
+
+    /// Sizes change unit when more than 1024 whole units of the smaller one.
+    #[test]
+    fn diff_closures_sizes_are_rendered_as_nix_does() {
+        assert_eq!(render_size(1_048_576), "1024.0 KiB");
+        assert_eq!(render_size(-1_048_576), "-1024.0 KiB");
+        assert_eq!(render_size(1_049_592), "1025.0 KiB");
+        assert_eq!(render_size(1_049_600), "1.0 MiB");
+        assert_eq!(render_size(-10_000), "-9.8 KiB");
+        assert_eq!(render_size(3 << 30), "3.0 GiB");
+    }
+
+    /// The closure follows references; a name's versions and sizes group.
+    #[test]
+    fn diff_closures_groups_a_closure() {
+        let dir = cranix_core::StoreDir::default();
+        let p = |n: &str| StorePath::from_base_name(&format!("{}-{n}", "a".repeat(32))).unwrap();
+        let q = |h: char, n: &str| {
+            StorePath::from_base_name(&format!("{}-{n}", h.to_string().repeat(32))).unwrap()
+        };
+        let top = p("top-1");
+        let dev = q('b', "foo-1.0-dev");
+        let lib = q('c', "foo-2.0");
+        let bare = q('d', "foo");
+        let (t, d, l, b) = (top.clone(), dev.clone(), lib.clone(), bare.clone());
+        let mut lookup = move |x: &StorePath| -> Result<Option<(Vec<StorePath>, u64)>, String> {
+            Ok(if *x == t {
+                Some((vec![d.clone(), l.clone(), b.clone()], 10))
+            } else if *x == d {
+                Some((vec![], 100))
+            } else if *x == l {
+                Some((vec![t.clone()], 1000))
+            } else if *x == b {
+                Some((vec![], 5))
+            } else {
+                None
+            })
+        };
+        let g = closure_packages(&mut lookup, &dir, &top).unwrap();
+        assert_eq!(g["top"]["1"], [10]);
+        assert_eq!(g["foo"].keys().collect::<Vec<_>>(), ["", "1.0", "2.0"]);
+        assert_eq!(g["foo"]["2.0"], [1000]);
+        let missing = q('f', "nope");
+        let e = closure_packages(&mut lookup, &dir, &missing).unwrap_err();
+        assert!(
+            e.contains("is required, but there is no substituter"),
+            "{e}"
+        );
     }
 }

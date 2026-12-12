@@ -704,6 +704,7 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             c!("cat", &[], Some(File)),
             c!("optimise", &[], None),
+            c!("diff-closures", &[], Some(File)),
             c!(
                 "copy-sigs",
                 &[
