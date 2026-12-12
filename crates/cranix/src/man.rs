@@ -585,6 +585,7 @@ const HOST_DEFAULTS: &[&str] = &[
     "cores",
     "max-jobs",
     "extra-platforms",
+    "ssl-cert-file",
     "build-dir",
     "sandbox-build-dir",
     "build-users-group",
