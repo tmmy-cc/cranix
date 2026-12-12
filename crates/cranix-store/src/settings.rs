@@ -165,12 +165,16 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("bash-prompt-suffix", Value),
         ("binary-cache-public-keys", List),
         ("binary-caches", List),
+        ("binary-caches-parallel-connections", Value),
         ("build-chroot-dirs", List),
+        ("build-compress-log", Bool),
         ("build-cores", Value),
         ("build-dir", Value),
         ("build-extra-platforms", List),
         ("build-fallback", Bool),
         ("build-hook", List),
+        ("build-impersonate-linux-26", Bool),
+        ("build-keep-log", Bool),
         ("build-max-jobs", Value),
         ("build-max-log-size", Value),
         ("build-max-silent-time", Value),
@@ -184,6 +188,7 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("builders", Value),
         ("builders-use-substitutes", Bool),
         ("commit-lock-file-summary", Value),
+        ("commit-lockfile-summary", Value),
         ("compress-build-log", Bool),
         ("connect-timeout", Value),
         ("cores", Value),
@@ -203,6 +208,7 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("http3", Bool),
         ("json-log-path", Value),
         ("narinfo-cache-meta-ttl", Value),
+        ("substitution-max-jobs", Value),
         ("trace-import-from-derivation", Bool),
         ("download-buffer-size", Value),
         ("download-speed", Value),
@@ -508,6 +514,21 @@ pub fn parse_bool(name: &str, v: &str) -> Result<bool> {
     }
 }
 
+/// The setting an old name of Nix stands for. None of the aliases is a
+/// list, so `extra-` forms are left as they are, and warned about under
+/// the name that was written.
+fn canonical_alias(name: &str) -> &str {
+    match name {
+        "commit-lockfile-summary" => "commit-lock-file-summary",
+        "build-compress-log" => "compress-build-log",
+        "binary-caches-parallel-connections" => "http-connections",
+        "build-impersonate-linux-26" => "impersonate-linux-26",
+        "build-keep-log" => "keep-build-log",
+        "substitution-max-jobs" => "max-substitution-jobs",
+        n => n,
+    }
+}
+
 fn parse_int<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
     v.parse()
         .map_err(|_| format!("setting '{name}' has invalid value '{v}'"))
@@ -557,6 +578,7 @@ impl Settings {
 
     /// Applies one setting. Unknown names produce a warning, like Nix.
     pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
+        let name = canonical_alias(name);
         if !self.apply(name, value)? {
             // A name of its own first: `extra-platforms` is a setting, not
             // an addition to `platforms`.
@@ -1227,5 +1249,23 @@ mod tests {
             s.get("trusted-substituters").unwrap(),
             "https://a.example https://b.example"
         );
+    }
+
+    #[test]
+    fn old_names_of_nix_settings_set_the_current_setting() {
+        let mut s = Settings::default();
+        s.apply_text("substitution-max-jobs = 3\n", Path::new("/"))
+            .unwrap();
+        assert_eq!(s.get("max-substitution-jobs").unwrap(), "3");
+        // Each of them is a setting of its own too, for `--NAME`.
+        for n in [
+            "commit-lockfile-summary",
+            "build-compress-log",
+            "binary-caches-parallel-connections",
+            "build-impersonate-linux-26",
+            "build-keep-log",
+        ] {
+            assert!(Settings::kind(n).is_some(), "{n}");
+        }
     }
 }
