@@ -15,6 +15,7 @@ reads them.
 
 ### Changed
 
+- `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
 - The old names `commit-lockfile-summary`, `build-compress-log`, `binary-caches-parallel-connections`, `build-impersonate-linux-26`, `build-keep-log` and `substitution-max-jobs` of Nix settings are accepted
 - `__dump-language` prints the documentation of the built-ins and constants of the language as JSON, as Nix 2.35.6 does
 - `store info` prints what Nix 2.35.6 does: `Store URL`, `Version` and `Trusted`, or the same as JSON with `--json`; `store ping` warns that it is the old name. The directories of a local store it printed before are behind `--paths`

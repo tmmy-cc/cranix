@@ -73,7 +73,7 @@ fn check(complete: impl Fn(&str) -> Vec<String>) {
     };
     assert_eq!(has("cranix fla", &["flake"]), ["flake"]);
     has("cranix flake ", &["lock", "show", "update"]);
-    assert_eq!(has("cranix store path", &["path-info"]), ["path-info"]);
+    assert_eq!(has("cranix store path-i", &["path-info"]), ["path-info"]);
     has(
         "cranix key ",
         &["generate-secret", "convert-secret-to-public"],

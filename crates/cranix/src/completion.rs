@@ -702,6 +702,9 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(File)
             ),
+            c!("cat", &[], Some(File)),
+            c!("dump-path", &[], Some(File)),
+            c!("path-from-hash-part", &[], None),
             c!(
                 "info",
                 &[
@@ -1922,7 +1925,7 @@ mod tests {
     fn commands_and_subcommands() {
         assert_eq!(cands("fl"), ["flake"]);
         assert!(cands("flake l").contains(&"lock".to_string()));
-        assert_eq!(cands("store path"), ["path-info"]);
+        assert_eq!(cands("store path"), ["path-from-hash-part", "path-info"]);
         assert_eq!(cands("key gen"), ["generate-secret"]);
         assert_eq!(cands("realisation "), ["info"]);
         assert_eq!(cands("--store /x st"), ["store"]);

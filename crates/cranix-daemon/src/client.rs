@@ -446,6 +446,13 @@ impl Connection {
         proto::read_paths(r, &sd).map_err(ioe("reading reply"))
     }
 
+    /// The valid path with the hash part `hash`, if there is one.
+    pub fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>> {
+        let sd = self.sd.clone();
+        let r = self.simple(Op::QueryPathFromHashPart, |w, _| w.write_str(hash))?;
+        proto::read_opt_path(r, &sd).map_err(ioe("reading reply"))
+    }
+
     pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         let v = self.version;
         let sd = self.sd.clone();
