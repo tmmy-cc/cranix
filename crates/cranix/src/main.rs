@@ -80,6 +80,7 @@ commands:
   store closure PATH... | verify | gc [--dry-run] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
+  store prefetch-file [--json] [--name NAME] [--executable] [--expected-hash HASH] [--hash-type sha256] URL   download a file into the store
   store dump-path PATH   print the NAR of a store path
   store path-from-hash-part HASH   print the valid path with that hash part
   store add-path | add-file [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
@@ -2441,6 +2442,9 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
     ) {
         return cmd_store_object(cli, args);
     }
+    if args.first().map(String::as_str) == Some("prefetch-file") {
+        return cmd_prefetch_file(cli, &args[1..], json_pretty);
+    }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
     let mut out = std::io::stdout().lock();
@@ -3387,6 +3391,143 @@ fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
     }
 }
 
+/// The name of the store path for a download: the last non-empty segment of
+/// the URL's path, percent-decoded, as Nix takes it.
+fn prefetch_file_name(url: &str) -> Result<String, String> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let path = path.split_once('/').map_or("", |(_, p)| p);
+    match path.rsplit('/').find(|c| !c.is_empty()) {
+        Some(c) => cranix_fetchers::url::percent_decode(c),
+        None => Err(format!("cannot figure out file name for '{url}'")),
+    }
+}
+
+/// `store prefetch-file URL`: downloads a file into the store as a fixed
+/// output and prints where it is and what it hashes to.
+fn cmd_prefetch_file(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
+    let mut json = false;
+    let mut executable = false;
+    let mut name = None;
+    let mut expected = None;
+    let mut url = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |f: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("flag '{f}' requires an argument"))
+        };
+        match a.as_str() {
+            "--json" => json = true,
+            "--executable" => executable = true,
+            "--name" => name = Some(value("--name")?),
+            "--expected-hash" => expected = Some(value("--expected-hash")?),
+            "--hash-type" => {
+                let t = value("--hash-type")?;
+                if t != "sha256" {
+                    return Err(format!(
+                        "'--hash-type {t}' is not supported: cranix stores fixed outputs with sha256"
+                    ));
+                }
+            }
+            "--unpack" => return Err("'--unpack' is not supported by 'store prefetch-file'".into()),
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
+            u if url.is_none() => url = Some(u.to_string()),
+            u => return Err(format!("unexpected argument '{u}'")),
+        }
+    }
+    let url = url.ok_or("more arguments are required")?;
+    let name = match name {
+        Some(n) => n,
+        None => prefetch_file_name(&url)?,
+    };
+    let method = if executable {
+        FileIngestion::Recursive
+    } else {
+        FileIngestion::Flat
+    };
+    let store = open_store(cli)?;
+    let want = expected
+        .as_deref()
+        .map(|e| Hash::parse(e, Some(HashAlgo::Sha256)))
+        .transpose()?;
+    // A name that cannot be a store path name is refused before anything
+    // is downloaded.
+    store
+        .dir
+        .make_fixed_output_path(method, &Hash::sha256(b""), &name, &BTreeSet::new(), false)?;
+    // With the hash known, the path is known, and a valid one is not
+    // downloaded again. On a daemon store it is the daemon that is asked.
+    let known = match &want {
+        Some(h) => {
+            let sp = store
+                .dir
+                .make_fixed_output_path(method, h, &name, &BTreeSet::new(), false)?;
+            let valid = match &cli.remote {
+                Some(u) => remote::Session::open(u)?.query_path_info(&sp)?.is_some(),
+                None => store.is_valid(&sp),
+            };
+            valid.then_some((sp, h.clone()))
+        }
+        None => None,
+    };
+    let (sp, hash) = match known {
+        Some(k) => k,
+        None => {
+            let tmp = private_temp_dir("cranix-prefetch")?;
+            let r = (|| {
+                let file = tmp.join("file");
+                cranix_fetchers::download::download(&url, &Default::default(), None, &file)?;
+                // With --executable the file is a NAR, whose hash is the
+                // one shown.
+                let mut sink = HashSink::new(HashAlgo::Sha256);
+                if executable {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                        .map_err(|e| e.to_string())?;
+                    nar::dump(&file, &mut sink).map_err(|e| e.to_string())?;
+                } else {
+                    let mut f = std::fs::File::open(&file)
+                        .map_err(|e| format!("reading the download: {e}"))?;
+                    std::io::copy(&mut f, &mut sink).map_err(|e| e.to_string())?;
+                }
+                let hash = sink.finish().0;
+                if let Some(w) = &want
+                    && *w != hash
+                {
+                    return Err(format!(
+                        "hash mismatch for '{url}'\n         specified: {}\n            got:    {}",
+                        w.to_sri(),
+                        hash.to_sri()
+                    ));
+                }
+                let sp = store.add_path(&file, &name, method, None)?;
+                // With a daemon store the path belongs in the daemon's.
+                if let Some(u) = &cli.remote {
+                    remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;
+                }
+                Ok((sp, hash))
+            })();
+            let _ = std::fs::remove_dir_all(&tmp);
+            r?
+        }
+    };
+    let shown = store.dir.print(&sp);
+    if json {
+        print_json(
+            json_pretty,
+            &serde_json::json!({ "hash": hash.to_sri(), "storePath": shown }),
+        );
+    } else {
+        eprintln!(
+            "Downloaded '{url}' to '{shown}' (hash '{}').",
+            hash.to_sri()
+        );
+    }
+    Ok(())
+}
+
 /// `store cat PATH`, `store dump-path PATH` and `store path-from-hash-part
 /// HASH`, on the local store or on a daemon.
 fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -3443,7 +3584,7 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
             // The file is read from the NAR, unpacked on the side.
             let mut nar = Vec::new();
             sess.nar_from_path(&sp, &mut nar)?;
-            let tmp = private_temp_dir()?;
+            let tmp = private_temp_dir("cranix-cat")?;
             let obj = tmp.join("obj");
             let r = nar::restore(std::io::Cursor::new(nar), &obj)
                 .map_err(|e| format!("unpacking '{shown}': {e}"))
@@ -3471,14 +3612,14 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
 
 /// A new directory only this user can use, which does not exist yet when
 /// it is made.
-fn private_temp_dir() -> Result<PathBuf, String> {
+fn private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     for i in 0..100u32 {
         let dir =
-            std::env::temp_dir().join(format!("cranix-cat-{}-{nanos:x}-{i}", std::process::id()));
+            std::env::temp_dir().join(format!("{prefix}-{}-{nanos:x}-{i}", std::process::id()));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -4010,5 +4151,21 @@ mod tests {
         assert_eq!(e, "file 'obj' is a symlink");
         assert!(cat_in_object(&dir.join("real"), "obj", "/../../x").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The name of a download is the last non-empty segment of the path.
+    #[test]
+    fn prefetch_file_names() {
+        let n = |u: &str| prefetch_file_name(u);
+        assert_eq!(n("file:///tmp/pfile.txt").unwrap(), "pfile.txt");
+        assert_eq!(n("http://h/a/b.tar.gz?x=1#f").unwrap(), "b.tar.gz");
+        assert_eq!(n("http://h/sub/").unwrap(), "sub");
+        assert_eq!(n("http://h/a%2Etxt").unwrap(), "a.txt");
+        assert!(
+            n("http://h/")
+                .unwrap_err()
+                .contains("cannot figure out file name")
+        );
+        assert!(n("http://127.0.0.1:8765").is_err());
     }
 }

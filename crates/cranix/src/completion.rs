@@ -703,6 +703,21 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(File)
             ),
             c!("cat", &[], Some(File)),
+            c!(
+                "prefetch-file",
+                &[
+                    o!(&["--json"], &[], "print the result as JSON"),
+                    o!(&["--name"], &[Any], "the name of the store path"),
+                    o!(
+                        &["--executable"],
+                        &[],
+                        "make the file executable, which makes the hash a NAR hash"
+                    ),
+                    o!(&["--expected-hash"], &[Any], "the hash the file must have"),
+                    o!(&["--hash-type"], &[Any], "the hash algorithm, only sha256"),
+                ],
+                None
+            ),
             c!("dump-path", &[], Some(File)),
             c!("path-from-hash-part", &[], None),
             c!(

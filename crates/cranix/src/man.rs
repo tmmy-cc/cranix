@@ -108,6 +108,10 @@ const ABOUT: &[(&str, &str)] = &[
     ("store add", "add a file or directory to the store"),
     ("store cat", "print a file of the store"),
     (
+        "store prefetch-file",
+        "download a file into the store and print its hash",
+    ),
+    (
         "store dump-path",
         "print the NAR serialisation of a store path",
     ),
@@ -860,6 +864,8 @@ mod tests {
             "--force",
             // `git clone --branch` and `cp -R`, of `flake clone`.
             "--branch",
+            // Refused by `store prefetch-file`.
+            "--unpack",
             "-R",
             "--rcfile",
             // `nix-instantiate --eval --raw`, which cranix's eval takes.
