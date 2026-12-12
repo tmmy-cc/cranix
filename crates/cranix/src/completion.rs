@@ -442,6 +442,28 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(Installable)
             ),
             fc!(
+                "prefetch",
+                &[
+                    o!(&["--json"], &[], "print the result as JSON"),
+                    o!(
+                        &["-o", "--out-link"],
+                        &[Any],
+                        "link the downloaded tree under this name"
+                    ),
+                ],
+                Some(Installable)
+            ),
+            fc!("prefetch-inputs", &[], Some(Installable)),
+            fc!(
+                "clone",
+                &[o!(
+                    &["-f", "--dest"],
+                    &[Any],
+                    "clone the repository to this directory"
+                )],
+                Some(Installable)
+            ),
+            fc!(
                 "show",
                 &[
                     o!(&["--json"], &[], "print the outputs as JSON"),

@@ -64,6 +64,9 @@ commands:
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
   repl [FILE | FLAKE]                            read expressions and print their values
   flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
+  flake prefetch [--json] [-o | --out-link LINK] FLAKEREF   download the tree of a flake reference into the store
+  flake prefetch-inputs [FLAKE]   fetch the inputs of a flake into the store
+  flake clone FLAKEREF (-f | --dest) DIR   clone the repository of a flake
   registry list|add|remove|resolve [ARGS...]     manage the flake registry
   show-derivation [-r] DRV...                    print derivations as JSON (-r: and those they need)
   derivation show [-r] DRV... | add              print derivations as JSON, or add one read as JSON

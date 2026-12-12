@@ -50,6 +50,15 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     ("flake show", "print the outputs of a flake"),
     ("flake lock", "create or complete the lock file of a flake"),
+    (
+        "flake prefetch",
+        "download the tree of a flake reference into the store",
+    ),
+    (
+        "flake prefetch-inputs",
+        "fetch the inputs of a flake into the store",
+    ),
+    ("flake clone", "clone the repository of a flake"),
     ("flake update", "update the inputs of a flake's lock file"),
     ("flake check", "evaluate and build the checks of a flake"),
     (
@@ -840,6 +849,9 @@ mod tests {
             "-q",
             "--intent-to-add",
             "--force",
+            // `git clone --branch` and `cp -R`, of `flake clone`.
+            "--branch",
+            "-R",
             "--rcfile",
             // `nix-instantiate --eval --raw`, which cranix's eval takes.
             "--no-trailing-newline",
