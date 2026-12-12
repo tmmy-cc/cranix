@@ -112,6 +112,10 @@ const ABOUT: &[(&str, &str)] = &[
         "replace identical files of the store by hard links",
     ),
     (
+        "store copy-sigs",
+        "add the signatures that binary caches have for store paths",
+    ),
+    (
         "store prefetch-file",
         "download a file into the store and print its hash",
     ),

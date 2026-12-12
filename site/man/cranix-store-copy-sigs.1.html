@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>cranix-store-copy-sigs(1): add the signatures that binary caches have for store paths</title>
+    <meta name="description" content="cranix-store-copy-sigs(1): add the signatures that binary caches have for store paths">
+    <link rel="canonical" href="https://cranix.cc/man/cranix-store-copy-sigs.1.html">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <div class="container site-header-inner">
+            <a class="brand" href="../" aria-label="cranix home">
+                <img class="logo" src="../favicon.svg" alt="" width="36" height="36">
+                cranix
+            </a>
+            <nav class="site-nav" aria-label="Main">
+                <a href="../#manual">Manual</a>
+                <a href="../#releases">Releases</a>
+                <a class="button button-primary button-small" href="https://github.com/tmmy-cc/cranix">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main" class="container man-page">
+        <table class="head">
+          <tr>
+            <td class="head-ltitle">CRANIX-STORE-COPY-SIGS(1)</td>
+            <td class="head-vol">cranix manual</td>
+            <td class="head-rtitle">CRANIX-STORE-COPY-SIGS(1)</td>
+          </tr>
+        </table>
+        <div class="manual-text">
+        <section class="Sh">
+        <h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
+        <p class="Pp">cranix-store-copy-sigs - add the signatures that binary caches
+            have for store paths</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="SYNOPSIS"><a class="permalink" href="#SYNOPSIS">SYNOPSIS</a></h1>
+        <p class="Pp"><b>cranix</b> [<i>global options</i>] <b>store copy-sigs</b>
+            [<i>options</i>] [<i>PATH</i>...]</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
+        <p class="Pp">Add the signatures that binary caches have for store paths.</p>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
+        <dl class="Bl-tag">
+          <dt id="s"><a class="permalink" href="#s"><b>-s</b>, <b>--substituter</b>
+            <i>VALUE</i></a></dt>
+          <dd>A binary cache to take signatures from.</dd>
+          <dt id="r"><a class="permalink" href="#r"><b>-r</b>,
+            <b>--recursive</b></a></dt>
+          <dd>Act on the closures of the paths.</dd>
+          <dt id="all"><a class="permalink" href="#all"><b>--all</b></a></dt>
+          <dd>Act on every path of the store.</dd>
+        </dl>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="GLOBAL_OPTIONS"><a class="permalink" href="#GLOBAL_OPTIONS">GLOBAL
+          OPTIONS</a></h1>
+        <dl class="Bl-tag">
+          <dt id="store"><a class="permalink" href="#store"><b>--store</b>
+            <i>PATH</i></a></dt>
+          <dd>Use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://,
+              ssh://), or for store path-info and store info a binary cache URL.</dd>
+          <dt id="builders"><a class="permalink" href="#builders"><b>--builders</b>
+            <i>VALUE</i></a></dt>
+          <dd>Remote builders in Nix's machines format, or @FILE.</dd>
+          <dt id="I"><a class="permalink" href="#I"><b>-I</b> <i>PATH</i></a></dt>
+          <dd>Add [PREFIX=]PATH to the search path.</dd>
+          <dt id="arg"><a class="permalink" href="#arg"><b>--arg</b> <i>VALUE</i>
+            <i>VALUE</i></a></dt>
+          <dd>Pass the expression VALUE as argument NAME to auto-called functions.</dd>
+          <dt id="argstr"><a class="permalink" href="#argstr"><b>--argstr</b>
+            <i>VALUE</i> <i>VALUE</i></a></dt>
+          <dd>Pass the string VALUE as argument NAME to auto-called functions.</dd>
+          <dt id="system"><a class="permalink" href="#system"><b>--system</b>
+            <i>x86_64-linux|aarch64-linux|x86_64-darwin|aarch64-darwin</i></a></dt>
+          <dd>The value of builtins.currentSystem.</dd>
+          <dt id="pure"><a class="permalink" href="#pure"><b>--pure</b></a></dt>
+          <dd>Restrict impure builtins.</dd>
+          <dt id="show"><a class="permalink" href="#show"><b>--show-trace</b></a></dt>
+          <dd>Show the full trace of evaluation errors.</dd>
+          <dt id="log"><a class="permalink" href="#log"><b>--log-format</b>
+            <i>raw|tree|internal-json</i></a></dt>
+          <dd>How builds report progress: raw lines, a live tree on a terminal, or Nix's
+              internal-json activity messages.</dd>
+          <dt id="option"><a class="permalink" href="#option"><b>--option</b>
+            <i>NAME</i> <i>VALUE</i></a></dt>
+          <dd>Set a setting; see cranix-conf(5).</dd>
+          <dt id="relaxed"><a class="permalink" href="#relaxed"><b>--relaxed-sandbox</b></a></dt>
+          <dd>Set sandbox to relaxed.</dd>
+          <dt id="quiet"><a class="permalink" href="#quiet"><b>--quiet</b></a></dt>
+          <dd>Accepted for Nix; cranix has one log level.</dd>
+          <dt id="verbose"><a class="permalink" href="#verbose"><b>--verbose</b></a></dt>
+          <dd>Accepted for Nix; cranix has one log level.</dd>
+          <dt id="pretty"><a class="permalink" href="#pretty"><b>--pretty</b></a></dt>
+          <dd>Print multi-line, indented JSON, as on a terminal by default.</dd>
+          <dt id="no"><a class="permalink" href="#no"><b>--no-pretty</b></a></dt>
+          <dd>Print JSON on a single line, even on a terminal.</dd>
+          <dt id="h"><a class="permalink" href="#h"><b>-h</b>, <b>--help</b></a></dt>
+          <dd>Print the usage.</dd>
+          <dt id="version"><a class="permalink" href="#version"><b>--version</b></a></dt>
+          <dd>Print the version.</dd>
+        </dl>
+        </section>
+        <section class="Sh">
+        <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+          ALSO</a></h1>
+        <p class="Pp"><a href="cranix.1.html"><b>cranix</b>(1)</a>, <a href="cranix-conf.5.html"><b>cranix-conf</b>(5)</a></p>
+        </section>
+        </div>
+        <table class="foot">
+          <tr>
+            <td class="foot-date">2026-11-28</td>
+            <td class="foot-os">cranix 0.2.0</td>
+          </tr>
+        </table>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-grid">
+            <div>
+                <p>cranix · LGPL-2.1-or-later</p>
+            </div>
+            <ul class="footer-links">
+                <li><a href="https://github.com/tmmy-cc/cranix">GitHub</a></li>
+                <li><a href="../#manual">Manual</a></li>
+                <li><a href="../#releases">Releases</a></li>
+                <li><a href="../imprint.html" hreflang="de">Imprint (Impressum)</a></li>
+                <li><a href="../privacy.html" hreflang="de">Privacy (Datenschutz)</a></li>
+            </ul>
+        </div>
+    </footer>
+</body>
+</html>
