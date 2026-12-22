@@ -16,6 +16,7 @@ reads them.
 ### Changed
 
 - `store make-content-addressed [--json] PATH...` of Nix 2.35.6, for the local store; self-references are hashed with their positions as Nix 2.35 does
+- Builds run in `build-dir`, which defaults to `builds` below the state directory instead of `$TMPDIR` or `/tmp`, in a directory named `nix-<pid>-<n>` without the derivation name, as in Nix 2.30 and 2.32; with build users it and its parents must be neither world-writable nor symlinks
 - `store verify` takes paths, `-r`, `--all` and `--no-contents`, prints `checking '…'...` for each path and the expected and the actual hash of a modified path, as Nix does, and exits 1 for a modified path and 4 for one that cannot be checked, as Nix does; trust is not checked, so `--no-trust`, `--check-contents`, `-n` and `-s` are accepted and change nothing; a daemon store is refused
 - `store optimise` hard-links identical files of the store under `.links`, as Nix does, and the daemon answers `OptimiseStore` with it
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)

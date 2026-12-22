@@ -790,6 +790,7 @@ impl Settings {
             "sandbox-paths" => list(&b.sandbox_paths),
             "sandbox-fallback" => b.sandbox_fallback.to_string(),
             "sandbox-build-dir" => b.sandbox_build_dir.clone(),
+            "build-dir" => b.build_dir.clone(),
             "sandbox-dev-shm-size" => b.sandbox_dev_shm_size.clone(),
             "allowed-impure-host-deps" => list(&b.allowed_impure_host_deps),
             "darwin-log-sandbox-violations" => b.darwin_log_sandbox_violations.to_string(),
