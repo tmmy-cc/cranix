@@ -276,6 +276,122 @@ impl Store {
         Ok(result)
     }
 
+    /// Rewrites the closure of `roots` to content-addressed form, as
+    /// `nix store make-content-addressed` does: each path, after the paths
+    /// it refers to, with its references and its own hash part replaced,
+    /// is stored again under the path its NAR contents determine. Returns
+    /// the old and the new path of every path of the closure.
+    pub fn make_content_addressed(
+        &self,
+        roots: &BTreeSet<StorePath>,
+        mut progress: impl FnMut(&StorePath, Option<&StorePath>),
+    ) -> Result<BTreeMap<StorePath, StorePath>> {
+        let closure = self.closure(roots.iter().cloned())?;
+        let mut rewrites: BTreeMap<String, String> = BTreeMap::new();
+        let mut done: BTreeMap<StorePath, StorePath> = BTreeMap::new();
+        for old in self.topo_sort(&closure)? {
+            let info = self
+                .query_info(&old)?
+                .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(&old)))?;
+            let tmp = self
+                .real_path(&old)
+                .with_extension(format!("ca-{}", std::process::id()));
+            fsutil::remove_all(&tmp)?;
+            let result = (|| -> Result<StorePath> {
+                fsutil::copy_tree(&self.real_path(&old), &tmp, &mut None)?;
+                let mine: BTreeMap<String, String> = info
+                    .references
+                    .iter()
+                    .filter_map(|r| {
+                        done.get(r)
+                            .filter(|n| *n != r)
+                            .map(|n| (self.dir.print(r), self.dir.print(n)))
+                    })
+                    .collect();
+                // The recorded outputs of an input-addressed derivation
+                // would be wrong once its inputs change.
+                if old.name().ends_with(".drv")
+                    && !mine.is_empty()
+                    && let Ok(drv) = self.read_derivation(&old)
+                    && let Some((name, _)) = drv.outputs.iter().find(|(_, o)| {
+                        o.kind() == cranix_core::derivation::OutputKind::InputAddressed
+                    })
+                {
+                    return Err(format!(
+                        "derivation '{}' has an input-addressed output '{name}' that would no longer match its inputs",
+                        self.dir.print(&old)
+                    ));
+                }
+                if !mine.is_empty() {
+                    self.rewrite_path(&tmp, &mine)?;
+                }
+                let hash = hash_modulo(
+                    &tmp,
+                    FileIngestion::Recursive,
+                    HashAlgo::Sha256,
+                    old.hash_part(),
+                )?;
+                let mut self_ref = false;
+                let mut others = BTreeSet::new();
+                for r in &info.references {
+                    if *r == old {
+                        self_ref = true;
+                    } else if let Some(h) = rewrites.get(r.hash_part()) {
+                        others.insert(StorePath::from_base_name(&format!("{h}-{}", r.name()))?);
+                    } else {
+                        others.insert(r.clone());
+                    }
+                }
+                let fin = cranix_core::derivation::CaMethod::Nar.make_path(
+                    &self.dir,
+                    &hash,
+                    old.name(),
+                    &others,
+                    self_ref,
+                )?;
+                if self_ref {
+                    self.rewrite_path(
+                        &tmp,
+                        &[(old.hash_part().to_string(), fin.hash_part().to_string())].into(),
+                    )?;
+                }
+                let _lock = crate::lock_for_writing(&self.real_path(&fin))?;
+                self.add_temp_root(&fin)?;
+                if !self.is_valid(&fin) {
+                    let dest = self.real_path(&fin);
+                    fsutil::remove_all(&dest)?;
+                    if tmp.is_dir() && !tmp.is_symlink() {
+                        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    fs::rename(&tmp, &dest)
+                        .map_err(|e| format!("moving to '{}': {e}", dest.display()))?;
+                    canonicalise(&dest)?;
+                    let (nar_hash, nar_size) = Store::nar_hash(&dest)?;
+                    let mut references = others;
+                    if self_ref {
+                        references.insert(fin.clone());
+                    }
+                    self.register(&PathInfo {
+                        path: fin.clone(),
+                        nar_hash,
+                        nar_size,
+                        references,
+                        deriver: None,
+                        ca: Some(cranix_core::derivation::CaMethod::Nar.content_address(&hash)),
+                    })?;
+                }
+                Ok(fin)
+            })();
+            let _ = fsutil::remove_all(&tmp);
+            let fin = result?;
+            rewrites.insert(old.hash_part().to_string(), fin.hash_part().to_string());
+            progress(&old, Some(&fin));
+            done.insert(old, fin);
+        }
+        Ok(done)
+    }
+
     /// Replaces the given equal-length strings throughout the file system
     /// object at `real` (contents, names and symlink targets).
     fn rewrite_path(&self, real: &Path, rewrites: &BTreeMap<String, String>) -> Result<()> {

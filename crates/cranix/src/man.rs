@@ -108,6 +108,10 @@ const ABOUT: &[(&str, &str)] = &[
     ("store add", "add a file or directory to the store"),
     ("store cat", "print a file of the store"),
     (
+        "store make-content-addressed",
+        "rewrite the closure of store paths to content-addressed form",
+    ),
+    (
         "store verify",
         "check that store paths are there and have not been modified",
     ),

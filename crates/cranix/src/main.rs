@@ -80,6 +80,7 @@ commands:
   store closure PATH... | gc [--dry-run] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
+  store make-content-addressed [--json] PATH...   rewrite the closure to content-addressed form
   store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [PATH...]   check that paths are there and unchanged
   store optimise   hard-link identical files of the store
   store copy-sigs (-s | --substituter) URL [-r] [--all] [PATH...]   add the signatures binary caches have
@@ -2467,6 +2468,9 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             }
         };
     }
+    if args.first().map(String::as_str) == Some("make-content-addressed") {
+        return cmd_make_content_addressed(cli, &args[1..], json_pretty);
+    }
     if args.first().map(String::as_str) == Some("copy-sigs") {
         return cmd_copy_sigs(cli, &args[1..]);
     }
@@ -3738,6 +3742,67 @@ fn cmd_diff_closures(cli: &Cli, args: &[String]) -> Result<(), String> {
             ));
         }
         writeln!(out, "{name}: {}", items.join(", ")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// `store make-content-addressed PATH...`: the closure of the paths, stored
+/// again under content-addressed paths.
+fn cmd_make_content_addressed(
+    cli: &Cli,
+    args: &[String],
+    json_pretty: &JsonPretty,
+) -> Result<(), String> {
+    let mut json = false;
+    let mut paths = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
+            p => paths.push(p.to_string()),
+        }
+    }
+    if paths.is_empty() {
+        return Err("more arguments are required".into());
+    }
+    if cli.remote.is_some() {
+        return Err("'store make-content-addressed' does not support a daemon store".into());
+    }
+    let store = open_local_store(cli)?;
+    let mut roots = BTreeSet::new();
+    for p in &paths {
+        let sp = parse_store_path(&store.dir, p)?;
+        if !store.is_valid(&sp) {
+            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
+        }
+        roots.insert(sp);
+    }
+    let done = store.make_content_addressed(&roots, |old, new| {
+        if let Some(new) = new {
+            eprintln!(
+                "rewriting '{}' to '{}'",
+                store.dir.print(old),
+                store.dir.print(new)
+            );
+        }
+    })?;
+    if json {
+        let m: serde_json::Map<String, serde_json::Value> = done
+            .iter()
+            .filter(|(o, _)| roots.contains(*o))
+            .map(|(o, n)| (store.dir.print(o), store.dir.print(n).into()))
+            .collect();
+        print_json(json_pretty, &serde_json::json!({ "rewrites": m }));
+    } else {
+        for (o, n) in &done {
+            if roots.contains(o) {
+                eprintln!(
+                    "rewrote '{}' to '{}'",
+                    store.dir.print(o),
+                    store.dir.print(n)
+                );
+            }
+        }
     }
     Ok(())
 }
