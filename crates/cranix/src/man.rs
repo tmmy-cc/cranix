@@ -884,6 +884,8 @@ mod tests {
             "--force",
             // `git clone --branch` and `cp -R`, of `flake clone`.
             "--branch",
+            // Set by the `nix-build` wrapper: its paths are files.
+            "--legacy-file",
             // Refused by `store prefetch-file`.
             "--unpack",
             "-R",

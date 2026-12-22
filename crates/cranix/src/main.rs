@@ -1367,7 +1367,10 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         (Some(f), true) => derived_path(f),
         _ => None,
     };
+    // `nix-build FILE` evaluates a file in the store too; only `nix build`
+    // takes a valid store path as already built.
     if build
+        && !t.flags.contains("--legacy-file")
         && derived.is_none()
         && t.expr.is_none()
         && t.attrs.is_empty()

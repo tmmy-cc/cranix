@@ -19,6 +19,7 @@ reads them.
 - Builds run in `build-dir`, which defaults to `builds` below the state directory instead of `$TMPDIR` or `/tmp`, in a directory named `nix-<pid>-<n>` without the derivation name, as in Nix 2.30 and 2.32; with build users it and its parents must be neither world-writable nor symlinks
 - `store verify` takes paths, `-r`, `--all` and `--no-contents`, prints `checking '…'...` for each path and the expected and the actual hash of a modified path, as Nix does, and exits 1 for a modified path and 4 for one that cannot be checked, as Nix does; trust is not checked, so `--no-trust`, `--check-contents`, `-n` and `-s` are accepted and change nothing; a daemon store is refused
 - `store optimise` hard-links identical files of the store under `.links`, as Nix does, and the daemon answers `OptimiseStore` with it
+- `nix-build FILE` evaluates a Nix file that is in the store and registered, as Nix does, instead of taking the path as already built
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
 - `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
