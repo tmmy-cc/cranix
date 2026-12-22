@@ -59,6 +59,7 @@ reads them.
 
 ### Added
 
+- `examples/nixos` is a small `nixos-26.11` system with its own lock file, and the weekly workflow `example-sbom.yml` makes its CycloneDX and SPDX SBOMs and a CVE report, uploads them and proposes them for `examples/sbom` when the nixpkgs revision changes
 - `store path-info` prints what Nix 2.35.6 does without `--json`: the path,
   with tab-separated columns for `-s`, `-S`, `-h` and `--sigs`, and takes
   `--all` and `--stdin`.

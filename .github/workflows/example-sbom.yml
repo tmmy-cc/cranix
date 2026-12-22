@@ -1,0 +1,130 @@
+name: example SBOM
+
+# Weekly: updates examples/nixos to the newest nixos-26.11 revision, makes
+# the CycloneDX and SPDX documents of the example system with `cranix
+# sbom`, scans the CycloneDX one with `cranix vuln-scan` against a fresh
+# vulnerability database and writes the findings as a report. The job
+# summary names the nixpkgs revision and counts the components and the
+# findings by severity; the three documents are the workflow artifact
+# `example-sbom`.
+#
+# Findings are report content: exit code 2 of vuln-scan does not fail the
+# run. A tool error, or a missing or stale database (exit code 3), does.
+#
+# When the revision differs from the one examples/sbom was made for, the
+# run opens a pull request that commits the three documents and the new
+# examples/nixos/flake.lock, so the example can be browsed in the
+# repository. A pull request made with GITHUB_TOKEN starts no checks of
+# its own; close and reopen it to run them.
+on:
+  schedule:
+    - cron: "43 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: example-sbom
+
+jobs:
+  example:
+    name: SBOM and CVE report of examples/nixos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: example-sbom
+      - name: build cranix
+        run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
+      - name: update the example to the newest nixos-26.11
+        run: nix flake update --flake ./examples/nixos
+      - id: rev
+        name: the revision that is evaluated
+        run: |
+          rev=$(jq -r '.nodes.nixpkgs.locked.rev' examples/nixos/flake.lock)
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+      - name: SBOMs of the system
+        run: |
+          mkdir out
+          target=./examples/nixos#nixosConfigurations.example
+          cranix=./cranix/bin/cranix
+          # Substituted and built through the runner's daemon; the build
+          # time dependencies describe the system when that fails.
+          if nix build "$target.config.system.build.toplevel" --no-link --print-build-logs; then
+            mode=
+          else
+            echo "::warning::the system could not be built; the SBOMs describe its build time dependencies"
+            mode=--build-time
+          fi
+          "$cranix" --store daemon sbom "$target" $mode --format cyclonedx -o out/example.cdx.json
+          "$cranix" --store daemon sbom "$target" $mode --format spdx -o out/example.spdx.json
+          ls -l out
+      - name: update the vulnerability database and scan
+        run: |
+          cranix=./cranix/bin/cranix
+          "$cranix" vuln-db update
+          # The database is made fresh on every run; a failed update fails the step.
+          set +e
+          "$cranix" vuln-scan out/example.cdx.json --report out/example-cves.json --max-db-age 7d
+          rc=$?
+          set -e
+          # 2: findings remain, which the report holds. 3: no or a stale database.
+          if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+            echo "vuln-scan exited with $rc" >&2
+            exit "$rc"
+          fi
+      - name: summary
+        env:
+          REV: ${{ steps.rev.outputs.rev }}
+        run: |
+          {
+            echo "## Example system SBOM"
+            echo
+            echo "nixpkgs revision: \`$REV\` (nixos-26.11)"
+            echo
+            echo "components: $(jq '.components | length' out/example.cdx.json)"
+            echo
+            echo "| severity | findings |"
+            echo "|---|---:|"
+            jq -r 'if (.findings | length) == 0 then "| none | 0 |" else (.findings | group_by(.severity) | map("| \(.[0].severity) | \(length) |") | .[]) end' out/example-cves.json
+            echo
+            echo "vulnerability database updated: $(jq -r '.database.updated | todate' out/example-cves.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: example-sbom
+          path: out/
+          if-no-files-found: error
+      - name: pull request when the revision changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ steps.rev.outputs.rev }}
+        run: |
+          mkdir -p examples/sbom
+          cp out/example.cdx.json out/example.spdx.json out/example-cves.json examples/sbom/
+          printf '%s\n' "$REV" > examples/sbom/nixpkgs-revision
+          # Only a new revision is worth a pull request; a new database
+          # alone changes the report on every run.
+          if [ "$(git show HEAD:examples/sbom/nixpkgs-revision 2>/dev/null)" = "$REV" ]; then
+            echo "same nixpkgs revision as the committed example"
+            exit 0
+          fi
+          branch=example-sbom-${REV:0:12}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add examples
+          git commit -m "chore(examples): SBOM and CVE report of nixos-26.11 ${REV:0:12}" \
+            -m "- Update examples/nixos to nixpkgs $REV and regenerate the CycloneDX and SPDX documents and the CVE report"
+          git push --force origin "$branch"
+          if [ "$(gh pr list --head "$branch" --state open --json number -q length)" = 0 ]; then
+            # Fails when the repository does not let Actions create pull
+            # requests (Settings, Actions, General), as it should.
+            gh pr create --base "${{ github.event.repository.default_branch || github.ref_name }}" --head "$branch" \
+              --title "chore(examples): SBOM and CVE report of nixos-26.11 ${REV:0:12}" \
+              --body "The weekly run of .github/workflows/example-sbom.yml evaluated nixpkgs \`$REV\`."
+          fi
