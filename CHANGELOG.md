@@ -23,6 +23,7 @@ reads them.
 - `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
 - `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
+- Two processes substituting the same path no longer replace each other's files: contents that match the narinfo and are in place already are kept; the downloads of an incomplete closure stay in the store, unregistered, instead of being removed under another process, until the path is substituted again
 - The old names `commit-lockfile-summary`, `build-compress-log`, `binary-caches-parallel-connections`, `build-impersonate-linux-26`, `build-keep-log` and `substitution-max-jobs` of Nix settings are accepted
 - `__dump-language` prints the documentation of the built-ins and constants of the language as JSON, as Nix 2.35.6 does
 - `store info` prints what Nix 2.35.6 does: `Store URL`, `Version` and `Trusted`, or the same as JSON with `--json`; `store ping` warns that it is the old name. The directories of a local store it printed before are behind `--paths`
