@@ -165,6 +165,14 @@ impl Store {
         let restored = restore();
         let diffs = compared?;
         restored?;
+        // Nix runs the hook for a check build too, once nothing differs.
+        if diffs.is_empty() {
+            let outs = outputs
+                .iter()
+                .map(|(n, p)| ((*n).clone(), p.clone()))
+                .collect();
+            self.run_post_build_hook(drv_path, &outs, &opts)?;
+        }
         Ok(diffs)
     }
 }
