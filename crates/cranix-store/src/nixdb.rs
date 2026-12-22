@@ -1100,9 +1100,11 @@ impl NixDb {
             .map_err(|e| format!("listening on '{}': {e}", sock.display()))?;
         let roots = Arc::new(Mutex::new(BTreeSet::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let pending: Arc<Pending> = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
         let thread = {
             let (roots, stop, dir) = (roots.clone(), stop.clone(), self.dir.clone());
-            std::thread::spawn(move || serve_gc_socket(listener, &dir, &roots, &stop))
+            let pending = pending.clone();
+            std::thread::spawn(move || serve_gc_socket(listener, &dir, &roots, &pending, &stop))
         };
         // Roots recorded before the lock was taken.
         roots.lock().unwrap().extend(self.temp_roots()?);
@@ -1110,6 +1112,7 @@ impl NixDb {
             _lock: lock,
             sock,
             roots,
+            pending,
             stop,
             thread: Some(thread),
         })
@@ -1149,12 +1152,18 @@ impl Drop for TempLink {
     }
 }
 
+/// The hash part of the path the collector is deleting, which a client
+/// that asks to root it must wait out: the client would otherwise write the
+/// path while it is being removed.
+type Pending = (Mutex<Option<String>>, std::sync::Condvar);
+
 /// Answers clients that add temporary roots during a collection: one path
 /// per line, each acknowledged with `1`.
 fn serve_gc_socket(
     listener: UnixListener,
     dir: &StoreDir,
     roots: &Mutex<BTreeSet<StorePath>>,
+    pending: &Pending,
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::Relaxed) {
@@ -1170,7 +1179,18 @@ fn serve_gc_socket(
                         continue;
                     }
                     if let Some((p, _)) = dir.to_store_path(&String::from_utf8_lossy(&buf)) {
+                        let hash = p.hash_part().to_string();
                         roots.lock().unwrap().insert(p);
+                        // Not answered while the path is being deleted.
+                        let mut cur = pending.0.lock().unwrap();
+                        while cur.as_deref() == Some(hash.as_str()) && !stop.load(Ordering::Relaxed)
+                        {
+                            cur = pending
+                                .1
+                                .wait_timeout(cur, Duration::from_millis(50))
+                                .unwrap()
+                                .0;
+                        }
                     }
                     buf.clear();
                     if s.write_all(b"1").is_err() {
@@ -1193,11 +1213,35 @@ pub(crate) struct GcSession {
     _lock: fs::File,
     sock: PathBuf,
     roots: Arc<Mutex<BTreeSet<StorePath>>>,
+    pending: Arc<Pending>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl GcSession {
+    /// Announces that the path with this hash part is about to be deleted.
+    /// False when a client roots it: it is not to be deleted. After true,
+    /// [`GcSession::end_removal`] must follow.
+    pub fn begin_removal(&self, hash_part: &str) -> bool {
+        *self.pending.0.lock().unwrap() = Some(hash_part.to_string());
+        let rooted = self
+            .roots
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.hash_part() == hash_part);
+        if rooted {
+            self.end_removal();
+        }
+        !rooted
+    }
+
+    /// The deletion is over: clients waiting for it are answered.
+    pub fn end_removal(&self) {
+        *self.pending.0.lock().unwrap() = None;
+        self.pending.1.notify_all();
+    }
+
     /// The temporary roots known so far.
     pub fn roots(&self) -> BTreeSet<StorePath> {
         self.roots.lock().unwrap().clone()

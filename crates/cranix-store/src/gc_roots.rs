@@ -223,10 +223,83 @@ impl Store {
                 // write would land and then be undone by the removal below,
                 // leaving a row with no file. This way the worst case is a
                 // file with no row, which the next collection removes.
-                fsutil::remove_all(&self.real_path(&p))?;
-                self.unregister(&p)?;
+                if let Some(s) = &session
+                    && !s.begin_removal(p.hash_part())
+                {
+                    continue;
+                }
+                let removed =
+                    fsutil::remove_all(&self.real_path(&p)).and_then(|()| self.unregister(&p));
+                if let Some(s) = &session {
+                    s.end_removal();
+                }
+                removed?;
             }
             out.push(p);
+        }
+        // A full collection also removes what the store directory holds
+        // that no row describes: leftovers of builds and imports that were
+        // cut short, and downloads of closures that were never completed.
+        // Other cranix processes are shut out while collecting. Nix
+        // processes are respected as Nix does: roots count by their hash
+        // part, whatever suffix the entry has, an entry with a lock file
+        // beside it is being written, and the roots are read again right
+        // before each removal.
+        if matches!(action, GcAction::DeleteDead | GcAction::ReturnDead) {
+            let valid: BTreeSet<StorePath> = self.valid_paths()?.into_iter().collect();
+            let hash_parts = |set: &BTreeSet<StorePath>| -> BTreeSet<String> {
+                set.iter().map(|p| p.hash_part().to_string()).collect()
+            };
+            let mut known = hash_parts(&valid);
+            known.extend(hash_parts(&live));
+            known.extend(hash_parts(&late.1));
+            let rd = std::fs::read_dir(self.real_dir())
+                .map_err(|e| format!("reading '{}': {e}", self.real_dir().display()))?;
+            let mut stray = Vec::new();
+            for e in rd.flatten() {
+                let Ok(name) = e.file_name().into_string() else {
+                    continue;
+                };
+                if [".lock", ".chroot", ".check"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+                    || self.real_dir().join(format!("{name}.lock")).exists()
+                {
+                    continue;
+                }
+                if let Ok(p) = StorePath::from_base_name(&name)
+                    && !known.contains(p.hash_part())
+                {
+                    stray.push(p);
+                }
+            }
+            for p in stray {
+                if action == GcAction::DeleteDead && freed >= limit {
+                    break;
+                }
+                let real = self.real_path(&p);
+                let size = tree_size(&real);
+                if action == GcAction::DeleteDead {
+                    // Clients that root the path meanwhile wait for the
+                    // removal, so none writes it as it goes.
+                    if let Some(s) = &session
+                        && !s.begin_removal(p.hash_part())
+                    {
+                        continue;
+                    }
+                    let removed = fsutil::remove_all(&real);
+                    if let Some(s) = &session {
+                        s.end_removal();
+                    }
+                    // A leftover that cannot be removed is no reason to
+                    // give up the paths that were.
+                    if removed.is_err() {
+                        continue;
+                    }
+                }
+                freed += size;
+                out.push(p);
+            }
         }
         out.sort();
         Ok((out, freed))
@@ -287,5 +360,19 @@ impl Store {
         // leftovers anyway.
         out.extend(paths.into_iter().filter(|p| referrers[p] > 0));
         Ok(out)
+    }
+}
+
+/// The bytes the files below `p` take, as far as they can be read.
+fn tree_size(p: &std::path::Path) -> u64 {
+    let Ok(md) = fs::symlink_metadata(p) else {
+        return 0;
+    };
+    if md.is_dir() {
+        fs::read_dir(p)
+            .map(|rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
+            .unwrap_or(0)
+    } else {
+        md.len()
     }
 }
