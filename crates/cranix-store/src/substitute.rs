@@ -563,10 +563,12 @@ impl Store {
                 pending.remove(&p);
             }
         }
-        // Downloaded objects whose closure is incomplete are not kept.
-        for p in pending.iter().filter(|p| !self.is_valid(p)) {
-            let _ = fsutil::remove_all(&self.real_path(p));
-        }
+        // Downloaded objects whose closure is incomplete stay unregistered:
+        // another process may be about to register the same files, and
+        // removing them would leave its path valid with nothing behind it.
+        // The next substitution of the path keeps or replaces them. The
+        // collector only looks at registered paths, so until then they
+        // take up space.
         Ok(requested
             .into_iter()
             .filter(|p| !self.is_valid(p))
@@ -581,6 +583,17 @@ impl Store {
         let _lock = crate::lock_for_writing(&real)?;
         if self.is_valid(&ni.path) {
             return Ok(false);
+        }
+        // Another substituter may have put the very same contents in place
+        // and not registered them yet: they stay, as replacing them would
+        // take the path away from whoever is about to register it.
+        if real.symlink_metadata().is_ok()
+            && Store::nar_hash(&real).is_ok_and(|(h, n)| h == ni.nar_hash && n == ni.nar_size)
+        {
+            // A process that stopped after the rename may not have
+            // canonicalised them.
+            canonicalise(&real)?;
+            return Ok(true);
         }
         let tmp = real.with_file_name(format!(
             ".tmp-subst-{}-{}",
@@ -752,6 +765,54 @@ mod tests {
         assert_eq!(dst.query_sigs(&b).unwrap().len(), 1);
         assert_eq!(fs::read(dst.real_path(&a)).unwrap(), b"leaf");
         assert!(plain.is_valid(&a) && plain.is_valid(&b));
+        fsutil::remove_all(&root).unwrap();
+    }
+
+    /// Contents that another substituter placed and has not registered yet
+    /// are kept, not replaced.
+    #[test]
+    fn identical_unregistered_contents_stay_in_place() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("cranix-subst-keep-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let src = Store::open_chroot(&root.join("src")).unwrap();
+        let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
+        let key = SecretKey::from_seed("test-1", &[9; 32]);
+        let cache_url = format!("file://{}/cache", root.display());
+        let cache = BinaryCache::open(&cache_url).unwrap();
+        cache.init_for_writing(&src.dir).unwrap();
+        let info = PathInfo {
+            ca: None,
+            ..src.query_info(&a).unwrap().unwrap()
+        };
+        cache
+            .add_path(
+                &src.dir,
+                &src.real_path(&a),
+                &info,
+                &[],
+                &[key.clone().signer()],
+            )
+            .unwrap();
+        let plain = Store::open_chroot(&root.join("dst")).unwrap();
+        let dst = plain.with_substituters(Substituters::new(
+            vec![BinaryCache::open(&cache_url).unwrap()],
+            vec![key.to_public()],
+            true,
+            4,
+        ));
+        // Another process put the same file there, not registered yet.
+        fs::copy(src.real_path(&a), dst.real_path(&a)).unwrap();
+        canonicalise(&dst.real_path(&a)).unwrap();
+        let before = fs::metadata(dst.real_path(&a)).unwrap().ino();
+        assert!(!dst.is_valid(&a));
+        assert!(
+            dst.substitute_paths(std::slice::from_ref(&a))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(dst.is_valid(&a) && dst.verify(&a).unwrap());
+        assert_eq!(fs::metadata(dst.real_path(&a)).unwrap().ino(), before);
         fsutil::remove_all(&root).unwrap();
     }
 
