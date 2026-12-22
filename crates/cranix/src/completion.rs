@@ -704,6 +704,11 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             c!("cat", &[], Some(File)),
             c!(
+                "make-content-addressed",
+                &[o!(&["--json"], &[], "print the rewrites as JSON")],
+                Some(File)
+            ),
+            c!(
                 "verify",
                 &[
                     o!(
