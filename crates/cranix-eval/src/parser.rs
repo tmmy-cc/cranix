@@ -637,12 +637,14 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 self.next()?;
                 let body = self.expr()?;
-                Ok(Ast::Lambda {
-                    arg: Some(Sym::new(&name)),
-                    formals: None,
-                    body: Box::new(body),
+                Ok(Ast::Lambda(
+                    Box::new(LambdaNode {
+                        arg: Some(Sym::new(&name)),
+                        formals: None,
+                        body,
+                    }),
                     pos,
-                })
+                ))
             }
             (Tok::Id(name), Tok::Sym("@")) => {
                 self.next()?;
@@ -658,12 +660,14 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(":")?;
                 let body = self.expr()?;
-                Ok(Ast::Lambda {
-                    arg: Some(arg),
-                    formals: Some(Box::new(formals)),
-                    body: Box::new(body),
+                Ok(Ast::Lambda(
+                    Box::new(LambdaNode {
+                        arg: Some(arg),
+                        formals: Some(Box::new(formals)),
+                        body,
+                    }),
                     pos,
-                })
+                ))
             }
             (Tok::Sym("{"), _) if self.looks_like_formals()? => {
                 self.next()?;
@@ -690,12 +694,14 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(":")?;
                 let body = self.expr()?;
-                Ok(Ast::Lambda {
-                    arg,
-                    formals: Some(Box::new(formals)),
-                    body: Box::new(body),
+                Ok(Ast::Lambda(
+                    Box::new(LambdaNode {
+                        arg,
+                        formals: Some(Box::new(formals)),
+                        body,
+                    }),
                     pos,
-                })
+                ))
             }
             (Tok::Kw("if"), _) => {
                 self.next()?;
@@ -704,7 +710,14 @@ impl<'a> Parser<'a> {
                 let t = self.expr()?;
                 self.expect("else")?;
                 let e = self.expr()?;
-                Ok(Ast::If(Box::new(c), Box::new(t), Box::new(e), pos))
+                Ok(Ast::If(
+                    Box::new(IfNode {
+                        cond: c,
+                        then: t,
+                        otherwise: e,
+                    }),
+                    pos,
+                ))
             }
             (Tok::Kw("assert"), _) => {
                 self.next()?;
@@ -726,14 +739,20 @@ impl<'a> Parser<'a> {
                 self.deprecated.push((Deprecation::AncientLet, start));
                 let b = self.bindings("}")?;
                 self.expect("}")?;
-                Ok(Ast::LegacyLet(b, pos))
+                Ok(Ast::LegacyLet(b.into(), pos))
             }
             (Tok::Kw("let"), _) => {
                 self.next()?;
                 let b = self.bindings("in")?;
                 self.expect("in")?;
                 let body = self.expr()?;
-                Ok(Ast::Let(b, Box::new(body), pos))
+                Ok(Ast::Let(
+                    Box::new(LetNode {
+                        bindings: b.into(),
+                        body,
+                    }),
+                    pos,
+                ))
             }
             _ => self.binop(0),
         }
@@ -922,7 +941,10 @@ impl<'a> Parser<'a> {
                 let parts = self.no_nul(at + 1, parts)?;
                 match static_string(&parts) {
                     Some(s) => Ok(AttrName::Static(Sym::new(&s))),
-                    None => Ok(AttrName::Dynamic(Box::new(Ast::Str(parts, self.mkpos(at))))),
+                    None => Ok(AttrName::Dynamic(Box::new(Ast::Str(
+                        parts.into(),
+                        self.mkpos(at),
+                    )))),
                 }
             }
             Tok::Interp => {
@@ -978,7 +1000,7 @@ impl<'a> Parser<'a> {
             self.next()?;
             if assoc == 'q' {
                 let path = self.attrpath()?;
-                lhs = Ast::HasAttr(Box::new(lhs), path);
+                lhs = Ast::HasAttr(Box::new(lhs), path.into());
                 continue;
             }
             let rhs = self.nested(|p| p.binop(if assoc == 'r' { prec } else { prec + 1 }))?;
@@ -1039,7 +1061,13 @@ impl<'a> Parser<'a> {
         if args.is_empty() {
             Ok(f)
         } else {
-            Ok(Ast::App(Box::new(f), args, self.mkpos(at)))
+            Ok(Ast::App(
+                Box::new(AppNode {
+                    fun: f,
+                    args: args.into(),
+                }),
+                self.mkpos(at),
+            ))
         }
     }
 
@@ -1052,7 +1080,13 @@ impl<'a> Parser<'a> {
             if self.is("or")? {
                 let (_, or_at) = self.next()?;
                 let or = Ast::Var(Sym::new("or"), self.mkpos(or_at));
-                return Ok(Ast::App(Box::new(e), vec![or], self.mkpos(at)));
+                return Ok(Ast::App(
+                    Box::new(AppNode {
+                        fun: e,
+                        args: Box::new([or]),
+                    }),
+                    self.mkpos(at),
+                ));
             }
             return Ok(e);
         }
@@ -1060,11 +1094,18 @@ impl<'a> Parser<'a> {
         let path = self.attrpath()?;
         let def = if self.is("or")? {
             self.next()?;
-            Some(Box::new(self.select()?))
+            Some(self.select()?)
         } else {
             None
         };
-        Ok(Ast::Select(Box::new(e), path, def, self.mkpos(at)))
+        Ok(Ast::Select(
+            Box::new(SelectNode {
+                expr: e,
+                path: path.into(),
+                default: def,
+            }),
+            self.mkpos(at),
+        ))
     }
 
     fn resolve_path(&self, raw: &str) -> String {
@@ -1095,11 +1136,11 @@ impl<'a> Parser<'a> {
                     .push((LiteralLint::HomePath, format!("~{p}"), at));
                 Ast::Path(canon_path(&format!("{}{}", self.home, p)))
             }
-            Tok::SPath(p) => Ast::SearchPath(p, pos),
+            Tok::SPath(p) => Ast::SearchPath(p.into(), pos),
             Tok::Uri(u) => {
                 self.deprecated.push((Deprecation::UrlLiterals, at));
                 self.lints.push((LiteralLint::Url, u.clone(), at));
-                Ast::Str(vec![StrPart::Lit(u)], pos)
+                Ast::Str(Box::new([StrPart::Lit(u)]), pos)
             }
             Tok::PathStart(p) => {
                 let mut prefix = match p.strip_prefix('~') {
@@ -1135,15 +1176,15 @@ impl<'a> Parser<'a> {
                     }
                     break;
                 }
-                Ast::PathInterp(parts, pos)
+                Ast::PathInterp(parts.into(), pos)
             }
             Tok::DQuote => {
                 let parts = self.string_body()?;
-                Ast::Str(self.no_nul(at + 1, parts)?, pos)
+                Ast::Str(self.no_nul(at + 1, parts)?.into(), pos)
             }
             Tok::IndOpen => {
                 let parts = self.ind_string_body()?;
-                Ast::Str(self.no_nul(at + 2, parts)?, pos)
+                Ast::Str(self.no_nul(at + 2, parts)?.into(), pos)
             }
             Tok::Sym("(") => {
                 let e = self.expr()?;
@@ -1163,7 +1204,7 @@ impl<'a> Parser<'a> {
                 self.expect("}")?;
                 Ast::Attrs {
                     rec: false,
-                    bindings: b,
+                    bindings: b.into(),
                     pos,
                 }
             }
@@ -1173,7 +1214,7 @@ impl<'a> Parser<'a> {
                 self.expect("}")?;
                 Ast::Attrs {
                     rec: true,
-                    bindings: b,
+                    bindings: b.into(),
                     pos,
                 }
             }
@@ -1182,7 +1223,7 @@ impl<'a> Parser<'a> {
                 self.expect("{")?;
                 let b = self.bindings("}")?;
                 self.expect("}")?;
-                Ast::LegacyLet(b, pos)
+                Ast::LegacyLet(b.into(), pos)
             }
             t => {
                 return self.err(

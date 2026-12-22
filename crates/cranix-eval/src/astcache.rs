@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use cranix_core::hash::Hash;
 
-use crate::ast::{Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
+use crate::ast::{self, Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
 use crate::value::Sym;
 
 const FORMAT: u32 = 1;
@@ -173,7 +173,7 @@ impl Enc {
         self.u(p.offset as u64);
     }
 
-    fn opt(&mut self, a: &Option<Box<Ast>>) {
+    fn opt(&mut self, a: Option<&Ast>) {
         match a {
             Some(a) => {
                 self.b(1);
@@ -281,11 +281,11 @@ impl Enc {
                 self.b(7);
                 self.pos(*pos);
             }
-            Ast::Select(e, path, def, pos) => {
+            Ast::Select(node, pos) => {
                 self.b(8);
-                self.ast(e);
-                self.names(path);
-                self.opt(def);
+                self.ast(&node.expr);
+                self.names(&node.path);
+                self.opt(node.default.as_ref());
                 self.pos(*pos);
             }
             Ast::HasAttr(e, path) => {
@@ -306,12 +306,8 @@ impl Enc {
                     self.ast(i);
                 }
             }
-            Ast::Lambda {
-                arg,
-                formals,
-                body,
-                pos,
-            } => {
+            Ast::Lambda(node, pos) => {
+                let ast::LambdaNode { arg, formals, body } = &**node;
                 self.b(12);
                 match arg {
                     Some(a) => {
@@ -341,19 +337,19 @@ impl Enc {
                 self.ast(body);
                 self.pos(*pos);
             }
-            Ast::App(f, args, pos) => {
+            Ast::App(node, pos) => {
                 self.b(13);
-                self.ast(f);
-                self.u(args.len() as u64);
-                for a in args {
+                self.ast(&node.fun);
+                self.u(node.args.len() as u64);
+                for a in node.args.iter() {
                     self.ast(a);
                 }
                 self.pos(*pos);
             }
-            Ast::Let(bs, body, pos) => {
+            Ast::Let(node, pos) => {
                 self.b(14);
-                self.bindings(bs);
-                self.ast(body);
+                self.bindings(&node.bindings);
+                self.ast(&node.body);
                 self.pos(*pos);
             }
             Ast::LegacyLet(bs, pos) => {
@@ -367,11 +363,11 @@ impl Enc {
                 self.ast(b);
                 self.pos(*pos);
             }
-            Ast::If(c, t, e, pos) => {
+            Ast::If(node, pos) => {
                 self.b(17);
-                self.ast(c);
-                self.ast(t);
-                self.ast(e);
+                self.ast(&node.cond);
+                self.ast(&node.then);
+                self.ast(&node.otherwise);
                 self.pos(*pos);
             }
             Ast::Assert(c, b, pos) => {
@@ -575,16 +571,16 @@ impl Dec<'_> {
             1 => Ast::Float(f64::from_bits(u64::from_le_bytes(self.bytes8()?))),
             2 => {
                 let p = self.parts()?;
-                Ast::Str(p, self.pos()?)
+                Ast::Str(p.into(), self.pos()?)
             }
             3 => Ast::Path(self.s()?),
             4 => {
                 let p = self.parts()?;
-                Ast::PathInterp(p, self.pos()?)
+                Ast::PathInterp(p.into(), self.pos()?)
             }
             5 => {
                 let s = self.s()?;
-                Ast::SearchPath(s, self.pos()?)
+                Ast::SearchPath(s.into(), self.pos()?)
             }
             6 => {
                 let s = self.sym()?;
@@ -592,25 +588,32 @@ impl Dec<'_> {
             }
             7 => Ast::CurPos(self.pos()?),
             8 => {
-                let e = self.boxed()?;
-                let path = self.names()?;
-                let def = match self.b()? {
+                let expr = self.ast()?;
+                let path = self.names()?.into();
+                let default = match self.b()? {
                     0 => None,
-                    1 => Some(self.boxed()?),
+                    1 => Some(self.ast()?),
                     _ => return None,
                 };
-                Ast::Select(e, path, def, self.pos()?)
+                Ast::Select(
+                    Box::new(ast::SelectNode {
+                        expr,
+                        path,
+                        default,
+                    }),
+                    self.pos()?,
+                )
             }
             9 => {
                 let e = self.boxed()?;
-                Ast::HasAttr(e, self.names()?)
+                Ast::HasAttr(e, self.names()?.into())
             }
             10 => {
                 let rec = self.b()? != 0;
                 let bindings = self.bindings()?;
                 Ast::Attrs {
                     rec,
-                    bindings,
+                    bindings: bindings.into(),
                     pos: self.pos()?,
                 }
             }
@@ -652,31 +655,45 @@ impl Dec<'_> {
                     }
                     _ => return None,
                 };
-                let body = self.boxed()?;
-                Ast::Lambda {
-                    arg,
-                    formals: formals.map(Box::new),
-                    body,
-                    pos: self.pos()?,
-                }
+                let body = self.ast()?;
+                Ast::Lambda(
+                    Box::new(ast::LambdaNode {
+                        arg,
+                        formals: formals.map(Box::new),
+                        body,
+                    }),
+                    self.pos()?,
+                )
             }
             13 => {
-                let f = self.boxed()?;
+                let fun = self.ast()?;
                 let n = self.len()?;
                 let mut args = Vec::with_capacity(n);
                 for _ in 0..n {
                     args.push(self.ast()?);
                 }
-                Ast::App(f, args, self.pos()?)
+                Ast::App(
+                    Box::new(ast::AppNode {
+                        fun,
+                        args: args.into(),
+                    }),
+                    self.pos()?,
+                )
             }
             14 => {
                 let bs = self.bindings()?;
-                let body = self.boxed()?;
-                Ast::Let(bs, body, self.pos()?)
+                let body = self.ast()?;
+                Ast::Let(
+                    Box::new(ast::LetNode {
+                        bindings: bs.into(),
+                        body,
+                    }),
+                    self.pos()?,
+                )
             }
             15 => {
                 let bs = self.bindings()?;
-                Ast::LegacyLet(bs, self.pos()?)
+                Ast::LegacyLet(bs.into(), self.pos()?)
             }
             16 => {
                 let a = self.boxed()?;
@@ -684,10 +701,17 @@ impl Dec<'_> {
                 Ast::With(a, b, self.pos()?)
             }
             17 => {
-                let c = self.boxed()?;
-                let t = self.boxed()?;
-                let e = self.boxed()?;
-                Ast::If(c, t, e, self.pos()?)
+                let cond = self.ast()?;
+                let then = self.ast()?;
+                let otherwise = self.ast()?;
+                Ast::If(
+                    Box::new(ast::IfNode {
+                        cond,
+                        then,
+                        otherwise,
+                    }),
+                    self.pos()?,
+                )
             }
             18 => {
                 let c = self.boxed()?;

@@ -276,7 +276,7 @@ impl Tree {
             // A recursive set stays recursive, and what merges into it can
             // refer to its attributes.
             Node::Leaf(Ast::Attrs { rec, bindings, .. }, p) => {
-                let mut t = Tree::from_bindings(bindings)?;
+                let mut t = Tree::from_bindings(bindings.into_vec())?;
                 t.rec = rec;
                 (t, p)
             }
@@ -291,7 +291,7 @@ impl Tree {
                     ..
                 },
                 _,
-            ) => Tree::from_bindings(bindings)?,
+            ) => Tree::from_bindings(bindings.into_vec())?,
             node => {
                 let mut e = dup(&name, pos, None, &node);
                 e.prev = Some(prev_pos);
@@ -477,13 +477,13 @@ impl Compiler {
         Ok(match ast {
             Ast::Int(n) => leak(Expr::Const(Value::Int(n))),
             Ast::Float(f) => leak(Expr::Const(Value::Float(f))),
-            Ast::Str(parts, pos) => self.concat(parts, false, pos)?,
+            Ast::Str(parts, pos) => self.concat(parts.into_vec(), false, pos)?,
             Ast::Path(p) => leak(Expr::Const(Value::Path(p.into()))),
-            Ast::PathInterp(parts, pos) => self.concat(parts, true, pos)?,
+            Ast::PathInterp(parts, pos) => self.concat(parts.into_vec(), true, pos)?,
             Ast::SearchPath(p, pos) => {
                 let f = leak(self.resolve(&Sym::new("__findFile"), 0, pos)?);
                 let np = leak(self.resolve(&Sym::new("__nixPath"), 0, pos)?);
-                let s = leak(Expr::Const(Value::str(p)));
+                let s = leak(Expr::Const(Value::str(p.into_string())));
                 leak(Expr::App {
                     f,
                     args: Box::new([np, s]),
@@ -492,11 +492,16 @@ impl Compiler {
             }
             Ast::Var(n, pos) => leak(self.resolve(&n, 0, pos)?),
             Ast::CurPos(pos) => leak(Expr::CurPos(pos)),
-            Ast::Select(e, path, def, pos) => {
-                let e = self.expr(*e, None)?;
-                let path = self.keys(path)?;
+            Ast::Select(node, pos) => {
+                let ast::SelectNode {
+                    expr,
+                    path,
+                    default: def,
+                } = *node;
+                let e = self.expr(expr, None)?;
+                let path = self.keys(path.into_vec())?;
                 let default = match def {
-                    Some(d) => Some(self.expr(*d, None)?),
+                    Some(d) => Some(self.expr(d, None)?),
                     None => None,
                 };
                 leak(Expr::Select {
@@ -508,7 +513,7 @@ impl Compiler {
             }
             Ast::HasAttr(e, path) => {
                 let e = self.expr(*e, None)?;
-                let path = self.keys(path)?;
+                let path = self.keys(path.into_vec())?;
                 leak(Expr::HasAttr { e, path })
             }
             Ast::Attrs {
@@ -516,7 +521,7 @@ impl Compiler {
                 bindings,
                 pos: _,
             } => {
-                let tree = Tree::from_bindings(bindings)?;
+                let tree = Tree::from_bindings(bindings.into_vec())?;
                 if rec {
                     self.rec_attrs(tree)?
                 } else {
@@ -530,12 +535,8 @@ impl Compiler {
                     .collect::<R<_>>()?;
                 leak(Expr::List(items))
             }
-            Ast::Lambda {
-                arg,
-                formals,
-                body,
-                pos,
-            } => {
+            Ast::Lambda(node, pos) => {
+                let ast::LambdaNode { arg, formals, body } = *node;
                 let mut names: Vec<Sym> = Vec::new();
                 if let Some(f) = &formals {
                     names.extend(f.entries.iter().map(|(s, _)| s.clone()));
@@ -574,7 +575,7 @@ impl Compiler {
                     }
                     None => None,
                 };
-                let body = self.expr(*body, None);
+                let body = self.expr(body, None);
                 self.pop();
                 let def = leak(LambdaDef {
                     name: name.cloned(),
@@ -586,16 +587,19 @@ impl Compiler {
                 });
                 leak(Expr::Lambda(def))
             }
-            Ast::App(f, args, pos) => {
-                let f = self.expr(*f, None)?;
+            Ast::App(node, pos) => {
+                let ast::AppNode { fun, args } = *node;
+                let f = self.expr(fun, None)?;
                 let args = args
+                    .into_vec()
                     .into_iter()
                     .map(|a| self.expr(a, None))
                     .collect::<R<_>>()?;
                 leak(Expr::App { f, args, pos })
             }
-            Ast::Let(bindings, body, pos) => {
-                let tree = Tree::from_bindings(bindings)?;
+            Ast::Let(node, pos) => {
+                let ast::LetNode { bindings, body } = *node;
+                let tree = Tree::from_bindings(bindings.into_vec())?;
                 if !tree.dynamics.is_empty() {
                     return Err(CompileError::new(
                         pos,
@@ -603,13 +607,13 @@ impl Compiler {
                     ));
                 }
                 let (slots, _statics) = self.rec_scope(tree, false)?;
-                let body = self.expr(*body, None);
+                let body = self.expr(body, None);
                 self.pop();
                 leak(Expr::Let { slots, body: body? })
             }
             Ast::LegacyLet(bindings, pos) => {
                 // `let { a = 1; body = a; }` evaluates to the `body` attribute.
-                let tree = Tree::from_bindings(bindings)?;
+                let tree = Tree::from_bindings(bindings.into_vec())?;
                 let attrs = self.rec_attrs(tree)?;
                 leak(Expr::Select {
                     e: attrs,
@@ -629,10 +633,15 @@ impl Compiler {
                 self.pop();
                 leak(Expr::With { attrs, body: body? })
             }
-            Ast::If(c, t, e, pos) => {
-                let c = self.expr(*c, None)?;
-                let t = self.expr(*t, None)?;
-                let e = self.expr(*e, None)?;
+            Ast::If(node, pos) => {
+                let ast::IfNode {
+                    cond,
+                    then,
+                    otherwise,
+                } = *node;
+                let c = self.expr(cond, None)?;
+                let t = self.expr(then, None)?;
+                let e = self.expr(otherwise, None)?;
                 leak(Expr::If { c, t, e, pos })
             }
             Ast::Assert(c, b, pos) => {
