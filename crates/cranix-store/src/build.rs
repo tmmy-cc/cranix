@@ -46,6 +46,9 @@ pub struct BuildOptions {
     pub sandbox_fallback: bool,
     /// Where the build directory appears inside the Linux sandbox.
     pub sandbox_build_dir: String,
+    /// `build-dir`: where builds get their directory; empty for the
+    /// `builds` directory below the state directory, as Nix 2.30 has it.
+    pub build_dir: String,
     pub sandbox_dev_shm_size: String,
     /// Prefixes a derivation's `__impureHostDeps` must lie under.
     pub allowed_impure_host_deps: Vec<String>,
@@ -244,6 +247,7 @@ impl Default for BuildOptions {
                 .unwrap_or_default(),
             sandbox_fallback: true,
             sandbox_build_dir: "/build".into(),
+            build_dir: String::new(),
             sandbox_dev_shm_size: "50%".into(),
             allowed_impure_host_deps: if cfg!(target_os = "macos") {
                 ["/System/Library", "/usr/lib", "/dev", "/bin/sh"]
@@ -336,6 +340,14 @@ impl BuildOptions {
                     ));
                 }
                 self.sandbox_build_dir = value.trim_end_matches('/').to_string();
+            }
+            "build-dir" => {
+                if !value.is_empty() && !value.starts_with('/') {
+                    return Err(format!(
+                        "option 'build-dir' must be an absolute path, not '{value}'"
+                    ));
+                }
+                self.build_dir = value.to_string();
             }
             "sandbox-dev-shm-size" => self.sandbox_dev_shm_size = value.to_string(),
             "darwin-log-sandbox-violations" => {
@@ -1133,20 +1145,34 @@ impl Store {
         }
 
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        // `$TMPDIR` or /tmp, as Nix picks it. Without `$TMPDIR`, `temp_dir`
-        // on macOS is the caller's per-user directory, which a build user
-        // cannot enter when the daemon runs as root under launchd.
-        let tmp = std::env::var_os("TMPDIR")
-            .filter(|d| !d.is_empty())
-            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-        let top = tmp.join(format!(
-            "cranix-build-{}-{}-{}",
-            drv.name,
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fsutil::remove_all(&top)?;
-        fs::create_dir_all(&top).map_err(|e| format!("creating build directory: {e}"))?;
+        // As in Nix 2.30 and later: `build-dir`, or `builds` below the
+        // state directory, and a name without the derivation's.
+        let tmp = if opts.build_dir.is_empty() {
+            state.join("builds")
+        } else {
+            PathBuf::from(&opts.build_dir)
+        };
+        fs::create_dir_all(&tmp)
+            .map_err(|e| format!("creating build directory '{}': {e}", tmp.display()))?;
+        if user.is_some() {
+            check_not_world_writable(&tmp)?;
+        }
+        // A name nobody uses yet, as `createTempDir` finds one: nothing is
+        // removed, and the directory is private to the builder's owner.
+        let top = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            loop {
+                let top = tmp.join(format!("nix-{}-{n}", std::process::id()));
+                match fs::DirBuilder::new().mode(0o700).create(&top) {
+                    Ok(()) => break top,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => return Err(format!("creating build directory: {e}")),
+                }
+            }
+        };
         // The macOS sandbox matches paths after resolving symlinks.
         let top = top
             .canonicalize()
@@ -2032,5 +2058,27 @@ mod output_lock_tests {
             .unwrap();
         assert_eq!(text, "", "the lock file the taker holds is a fresh one");
         drop(lock);
+    }
+}
+
+/// Nix's `checkNotWorldWritable`: the directory and every ancestor must be
+/// neither world-writable nor a symlink, or another user could replace what
+/// a build user works in.
+fn check_not_world_writable(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut p = dir.to_path_buf();
+    loop {
+        let md = fs::symlink_metadata(&p)
+            .map_err(|e| format!("getting status of '{}': {e}", p.display()))?;
+        if md.file_type().is_symlink() || md.permissions().mode() & 0o002 != 0 {
+            return Err(format!(
+                "path '{}' is world-writable or a symlink, which is not allowed for security",
+                p.display()
+            ));
+        }
+        match p.parent() {
+            Some(parent) if parent != p => p = parent.to_path_buf(),
+            _ => return Ok(()),
+        }
     }
 }

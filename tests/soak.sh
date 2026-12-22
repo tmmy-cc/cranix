@@ -28,7 +28,7 @@
 # By default it runs its own daemon on a scratch store. SOAK_SYSTEM=1 uses
 # the machine's daemon and /nix instead (the NixOS VM variant): then the
 # daemon's substituters must include file://$SOAK_CACHE with require-sigs
-# off, and SOAK_BUILD_DIR is the daemon's TMPDIR.
+# off, and SOAK_BUILD_DIR is the daemon's build-dir.
 set -eu
 
 duration=${1:-${SOAK_SECONDS:-300}}
@@ -160,7 +160,7 @@ direct store gc > /dev/null 2>&1
 
 if [ -z "$system" ]; then
   printf 'substituters = file://%s\nrequire-sigs = false\n' "$cache" >> "$tmp/etc/nix.conf"
-  TMPDIR=$build_dir "$CRANIX" --store "$s" daemon --socket "$sock_dir/d" > "$report/daemon.log" 2>&1 &
+  NIX_CONFIG="build-dir = $build_dir" TMPDIR=$build_dir "$CRANIX" --store "$s" daemon --socket "$sock_dir/d" > "$report/daemon.log" 2>&1 &
   daemon=$!
   i=0
   while [ ! -S "$sock_dir/d" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done

@@ -26,10 +26,11 @@ pkgs.testers.runNixOSTest {
       substituters = pkgs.lib.mkForce [ "file:///var/cache/soak" ];
       require-sigs = false;
     };
-    # The daemon's build directories, counted by the test.
-    systemd.services.nix-daemon.environment.TMPDIR = "/var/tmp/soak-build";
+    # The daemon's build directories, counted by the test: none of their
+    # parents may be world-writable, so not below /var/tmp.
+    systemd.services.nix-daemon.environment.NIX_CONFIG = "build-dir = /var/lib/soak-build";
     systemd.tmpfiles.rules = [
-      "d /var/tmp/soak-build 0755 root root -"
+      "d /var/lib/soak-build 0755 root root -"
       "d /var/cache/soak 0755 root root -"
     ];
     virtualisation.writableStore = true;
@@ -47,7 +48,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("sockets.target")
     machine.succeed("nix --version | grep -q cranix")
     status, out = machine.execute(
-        "SOAK_SYSTEM=1 SOAK_CACHE=/var/cache/soak SOAK_BUILD_DIR=/var/tmp/soak-build"
+        "SOAK_SYSTEM=1 SOAK_CACHE=/var/cache/soak SOAK_BUILD_DIR=/var/lib/soak-build"
         " SOAK_CLIENTS=${toString clients} SOAK_REPORT=/tmp/soak CRANIX=${pkgs.cranix}/bin/cranix"
         " sh ${../tests/soak.sh} ${toString seconds} 2>&1",
         timeout=${toString seconds} + 1800,

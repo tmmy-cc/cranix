@@ -17,6 +17,7 @@ pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 const DEFAULTS: &str = r#"
 (define TMPDIR (param "_GLOBAL_TMP_DIR"))
+(define BUILD_DIR (param "_BUILD_DIR"))
 
 ; Disallow creating setuid/setgid binaries, since that would allow breaking
 ; build user isolation.
@@ -43,6 +44,9 @@ const DEFAULTS: &str = r#"
 ; allowing them more broadly would make it possible to escape the sandbox.
 (allow file* process-exec network-outbound network-inbound
        (literal "/tmp") (subpath TMPDIR))
+
+; The directory of the build itself, which no longer lies below it.
+(allow file* process-exec network-outbound network-inbound (subpath BUILD_DIR))
 
 ; Some packages read the system version.
 (allow file-read*
@@ -259,7 +263,18 @@ impl Profile {
         top: &Path,
         opts: &BuildOptions,
     ) -> Result<Profile> {
-        let text = generate(spec, store_dir, outputs, opts.darwin_log_sandbox_violations)?;
+        let mut text = generate(spec, store_dir, outputs, opts.darwin_log_sandbox_violations)?;
+        // The ancestors of the build directory can be looked at, so that
+        // realpath() works there, as for the paths of the sandbox.
+        let mut parents = String::new();
+        for a in top.ancestors().skip(1).filter(|a| *a != Path::new("/")) {
+            let _ = writeln!(parents, "\t(literal {})", quote(&a.to_string_lossy()));
+        }
+        if !parents.is_empty() {
+            text.push_str(&format!(
+                "\n(allow file-read* (literal \"/\")\n{parents})\n"
+            ));
+        }
         let file = top.join(".sandbox.sb");
         fs::write(&file, text).map_err(|e| format!("writing sandbox profile: {e}"))?;
 
@@ -272,6 +287,8 @@ impl Profile {
         let mut params = vec![
             "-D".to_string(),
             format!("_GLOBAL_TMP_DIR={}", tmp.trim_end_matches('/')),
+            "-D".to_string(),
+            format!("_BUILD_DIR={}", top.to_string_lossy().trim_end_matches('/')),
         ];
         if spec.local_networking {
             params.extend(["-D".to_string(), "_ALLOW_LOCAL_NETWORKING=1".to_string()]);
