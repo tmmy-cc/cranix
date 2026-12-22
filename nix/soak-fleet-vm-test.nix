@@ -31,6 +31,10 @@ let
     imports = [ nixosModule ];
     services.cranix.enable = true;
     virtualisation.writableStore = true;
+    # These files are in the system closure, so they are registered and
+    # rooted by /run/current-system: the garbage collection of the test
+    # removes store entries that nothing registers, as Nix's does.
+    system.extraDependencies = [ "${../tests/soak-fleet.sh}" ];
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
     # Build logs stay in /nix/var/log, as in Nix, a few files a round: over

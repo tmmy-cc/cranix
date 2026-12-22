@@ -72,6 +72,13 @@ pkgs.testers.runNixOSTest {
     # Lets `store verify --check-contents` hash the store on two cores.
     virtualisation.cores = 2;
     virtualisation.writableStore = true;
+    # These files are in the system closure, so they are registered and
+    # rooted by /run/current-system: the garbage collection of the test
+    # removes store entries that nothing registers, as Nix's does.
+    system.extraDependencies = [
+      bundle
+      drv
+    ];
     virtualisation.additionalPaths = [ referenceNix ];
     environment.systemPackages = [
       pkgs.shadow
@@ -93,6 +100,13 @@ pkgs.testers.runNixOSTest {
     # Lets `store verify --check-contents` hash the store on two cores.
     virtualisation.cores = 2;
     virtualisation.writableStore = true;
+    # These files are in the system closure, so they are registered and
+    # rooted by /run/current-system: the garbage collection of the test
+    # removes store entries that nothing registers, as Nix's does.
+    system.extraDependencies = [
+      bundle
+      drv
+    ];
     environment.systemPackages = [ pkgs.shadow ];
   };
 

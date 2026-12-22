@@ -17,7 +17,6 @@ reads them.
 
 - `store make-content-addressed [--json] PATH...` of Nix 2.35.6, for the local store; self-references are hashed with their positions as Nix 2.35 does
 - Builds run in `build-dir`, which defaults to `builds` below the state directory instead of `$TMPDIR` or `/tmp`, in a directory named `nix-<pid>-<n>` without the derivation name, as in Nix 2.30 and 2.32; with build users it and its parents must be neither world-writable nor symlinks
-- A full garbage collection removes the entries of the store directory that no database row describes (leftovers of cut-short builds, imports and downloads); entries with a lock file beside them, lock and `.chroot` files and anything a Nix client holds a temporary root for are kept, and a dry run lists them
 - `store verify` takes paths, `-r`, `--all` and `--no-contents`, prints `checking '…'...` for each path and the expected and the actual hash of a modified path, as Nix does, and exits 1 for a modified path and 4 for one that cannot be checked, as Nix does; trust is not checked, so `--no-trust`, `--check-contents`, `-n` and `-s` are accepted and change nothing; a daemon store is refused
 - `store optimise` hard-links identical files of the store under `.links`, as Nix does, and the daemon answers `OptimiseStore` with it
 - `nix-build FILE` evaluates a Nix file that is in the store and registered, as Nix does, instead of taking the path as already built
@@ -30,6 +29,7 @@ reads them.
 - `__dump-language` prints the documentation of the built-ins and constants of the language as JSON, as Nix 2.35.6 does
 - `store info` prints what Nix 2.35.6 does: `Store URL`, `Version` and `Trusted`, or the same as JSON with `--json`; `store ping` warns that it is the old name. The directories of a local store it printed before are behind `--paths`
 - `config show` lists every setting of Nix 2.35.6 with its default, among them `abort-on-warn`, `allow-dirty-locks`, `debugger-on-warn`, `eval-attrset-update-layer-rhs-threshold`, `trust-tarballs-from-git-forges` and `warn-large-path-threshold`, which `nix.conf` can set; the default `substituters` is `https://cache.nixos.org/`
+- A full garbage collection removes the entries of the store directory that no database row describes (leftovers of cut-short builds, imports and downloads); entries with a lock file beside them, lock and `.chroot` files and anything a Nix client holds a temporary root for are kept, and a dry run lists them
 - `flake prefetch` (with `--json` and `--out-link`), `flake prefetch-inputs` and `flake clone` of Nix 2.35.6; `flake info` warns that it is the old name of `flake metadata`
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - `scopedImport {}` no longer panics when the imported file uses a builtin
