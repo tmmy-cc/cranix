@@ -50,6 +50,7 @@ reads them.
 - The documented and measured comparison with Nix in
   [docs/comparison.md](docs/comparison.md) and on the site is re-taken
   against Nix 2.35.6.
+- Syntax-tree nodes are 32 bytes instead of 48 (selections, calls, lets, ifs and lambdas keep their parts in a node of their own, lists of parts are boxed slices), which lowers the peak memory of evaluating a big nixpkgs set by about 5% when the syntax tree is parsed and 1.5% when it comes from the cache
 - `max-call-depth` is a setting with Nix's default of 10000 function calls,
   replacing the fixed limit of 100000, and `cranix config show` reports it.
   Expressions that recurse 10000 to 100000 calls deep and evaluated before
