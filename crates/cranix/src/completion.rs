@@ -360,6 +360,11 @@ pub const COMMANDS: &[Cmd] = &[
                 "keep the build directory of a failed build"
             ),
             o!(
+                &["-k", "--keep-going"],
+                &[],
+                "after a failed build, go on with those that do not need it"
+            ),
+            o!(
                 &["--check"],
                 &[],
                 "build the derivations again and fail if an output differs"
