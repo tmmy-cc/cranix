@@ -1,7 +1,8 @@
 //! Ends the builds that run when another one fails.
 
 use std::collections::{BTreeMap, HashMap};
-use std::process::{Command, ExitStatus};
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
 use cranix_core::StorePath;
@@ -77,16 +78,25 @@ impl Cancel {
         s.cancelled
     }
 
-    /// Runs `cmd`, which `cancel` ends. It stays in the process group of
-    /// this process, so that an interrupt from the terminal reaches it.
-    pub(crate) fn status(&self, cmd: &mut Command) -> std::io::Result<ExitStatus> {
-        let mut child = cmd.spawn()?;
+    /// Runs `cmd`, which `cancel` ends, and collects its standard error. It
+    /// stays in the process group of this process, so that an interrupt from
+    /// the terminal reaches it.
+    pub(crate) fn output(&self, cmd: &mut Command) -> std::io::Result<Output> {
+        let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
         let pid = child.id() as libc::pid_t;
         self.add(pid);
+        let mut stderr = Vec::new();
+        let read = child.stderr.take().map(|mut e| e.read_to_end(&mut stderr));
         let exited = crate::build::wait_exited(pid);
         self.remove(pid);
         exited?;
-        child.wait()
+        let status = child.wait()?;
+        read.transpose()?;
+        Ok(Output {
+            status,
+            stdout: Vec::new(),
+            stderr,
+        })
     }
 }
 

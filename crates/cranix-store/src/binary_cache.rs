@@ -383,21 +383,25 @@ impl BinaryCache {
             }
         };
         let layout = Layout::from_params(&params)?;
+        let http = HttpClient::default().retry_params(&params)?;
         Ok(BinaryCache {
             url: base,
             location,
             params,
             layout,
-            http: HttpClient::default(),
+            http,
             disk: None,
             info: OnceLock::new(),
         })
     }
 
     /// Makes HTTP requests with `http`, which carries for example the
-    /// credentials for this cache.
+    /// credentials for this cache. The `retry-*` parameters of the cache's
+    /// URL stay in force.
     pub fn with_http(mut self, http: HttpClient) -> BinaryCache {
-        self.http = http;
+        self.http = http
+            .retry_params(&self.params)
+            .expect("`open` checked the parameters");
         self
     }
 

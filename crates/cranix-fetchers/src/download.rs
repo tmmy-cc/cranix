@@ -8,7 +8,8 @@ use std::process::Command;
 
 use cranix_core::hash::{Hash, HashAlgo};
 use cranix_core::{FileIngestion, StorePath};
-use cranix_store::Store;
+use cranix_store::retry::Retry;
+use cranix_store::{Store, http};
 
 use crate::attrs::{self, Attr, Attrs};
 use crate::{Result, cache};
@@ -39,18 +40,17 @@ pub fn download(
         "--location",
         "--fail",
         "--compressed",
-        "--retry",
-        "2",
     ]);
-    cmd.args([
-        "--user-agent",
-        &format!("curl/8 Nix/{}", cranix_core::NIX_VERSION),
-    ]);
+    cmd.args(["--user-agent", &http::user_agent()]);
     cmd.arg("--dump-header")
         .arg(&hdr_file)
         .arg("--output")
         .arg(dest);
-    cmd.args(["--write-out", "%{http_code} %{url_effective}"]);
+    // The part before `%{stderr}` goes to standard output.
+    cmd.arg(http::REPORT[0]).arg(format!(
+        "%{{http_code}} %{{url_effective}}{}",
+        http::REPORT[1]
+    ));
     for (k, v) in headers {
         cmd.arg("--header").arg(format!("{k}: {v}"));
     }
@@ -58,16 +58,16 @@ pub fn download(
         cmd.arg("--header").arg(format!("If-None-Match: {e}"));
     }
     cmd.arg("--").arg(url);
-    let out = cmd.output().map_err(|e| format!("running curl: {e}"))?;
+    let out = Retry::configured().run("download", url, || {
+        let out = cmd.output().map_err(|e| format!("running curl: {e}"))?;
+        Ok(match out.status.success() {
+            true => Ok(out),
+            false => Err(http::failure(out.status, &out.stderr)),
+        })
+    });
     let hdrs = std::fs::read_to_string(&hdr_file).unwrap_or_default();
     let _ = std::fs::remove_file(&hdr_file);
-    if !out.status.success() {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "unable to download '{url}': {}",
-            msg.trim().trim_start_matches("curl: ")
-        ));
-    }
+    let out = out?;
     let w = String::from_utf8_lossy(&out.stdout);
     let (code, effective) = w.split_once(' ').unwrap_or((&w, url));
     let mut urls = vec![url.to_string()];

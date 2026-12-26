@@ -228,7 +228,8 @@ has the parameter `trusted=true`. Cache URLs take Nix's parameters
 (`https://host/cache?priority=10&trusted=true`). `builtins.storePath` substitutes
 missing paths the same way. Caches hold `/nix/store` paths, so substitution
 applies to the default chroot store. HTTP requests are retried on
-connection errors, 408, 429 and 5xx (`download-attempts`), and take
+connection errors, 408, 429 and most 5xx (the `filetransfer-retry-*`
+settings, or `retry-*` parameters of the cache URL), and take
 credentials from `netrc-file` (default `~/.config/cranix/netrc`). Lookups,
 including misses, are remembered per cache under the store's
 `narinfo-cache` directory for `narinfo-cache-positive-ttl` (30 days) and

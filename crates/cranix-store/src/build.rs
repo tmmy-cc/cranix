@@ -1822,24 +1822,25 @@ impl Store {
         };
         log.info(&format!("downloading '{url}'"));
         let mut cmd = Command::new("curl");
-        cmd.args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
-        .arg(&dest)
-        .arg(url);
-        let st = match &opts.cancel {
-            Some(c) => c.status(&mut cmd),
-            None => cmd.status(),
-        }
-        .map_err(|e| format!("running curl: {e}"))?;
-        opts.check_cancelled()?;
-        if !st.success() {
-            return Err(format!("downloading '{url}' failed ({st})"));
-        }
+        cmd.args(["--fail", "--location", "--silent", "--show-error"])
+            .args(["--user-agent", &crate::http::user_agent()])
+            .args(crate::http::REPORT)
+            .arg("--output")
+            .arg(&dest)
+            .arg(url);
+        let cancelled = || opts.check_cancelled();
+        crate::retry::Retry::configured().run_unless(cancelled, "download", url, || {
+            let out = match &opts.cancel {
+                Some(c) => c.output(&mut cmd),
+                None => cmd.output(),
+            }
+            .map_err(|e| format!("running curl: {e}"))?;
+            opts.check_cancelled()?;
+            Ok(match out.status.success() {
+                true => Ok(()),
+                false => Err(crate::http::failure(out.status, &out.stderr)),
+            })
+        })?;
         if unpack {
             let r = unpack_nar(url, &dest, &real);
             let _ = fs::remove_file(&dest);
