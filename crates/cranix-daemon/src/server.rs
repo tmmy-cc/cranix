@@ -1607,14 +1607,14 @@ impl Conn<'_> {
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let s = self.store();
         let mut before = BTreeMap::new();
+        let mut present_before = BTreeMap::new();
         for t in targets {
             match t {
                 DerivedPath::Built { drv, .. } => {
                     let d = s.read_derivation(drv)?;
-                    before.insert(
-                        drv.clone(),
-                        self.present_outputs(drv, &d).len() == d.outputs.len(),
-                    );
+                    let present = self.present_outputs(drv, &d);
+                    before.insert(drv.clone(), present.len() == d.outputs.len());
+                    present_before.insert(drv.clone(), present);
                 }
                 DerivedPath::Opaque(p) => {
                     before.insert(p.clone(), s.is_valid(p));
@@ -1626,6 +1626,18 @@ impl Conn<'_> {
             .drvs_of(targets)
             .and_then(|d| self.realise(&d, Some(failures.clone())));
         let failures = std::mem::take(&mut *failures.lock().unwrap());
+        // The message of a build that failed `wanted` outputs of `drv`. All
+        // outputs are valid when only the post-build hook failed; it does not
+        // concern outputs that were valid before the build.
+        let failure = |drv: &StorePath,
+                       d: &Derivation,
+                       present: &BTreeMap<String, StorePath>,
+                       wanted: &[&String]| {
+            let e = failures.failed.get(drv)?;
+            let missing = wanted.iter().any(|n| !present.contains_key(*n));
+            let new = wanted.iter().any(|n| !present_before[drv].contains_key(*n));
+            (missing || (new && present.len() == d.outputs.len())).then_some(e)
+        };
         let mut told = BTreeSet::new();
         let mut cancelled = Vec::new();
         // The derivations whose own results tell of their failure.
@@ -1636,11 +1648,12 @@ impl Conn<'_> {
             {
                 let d = s.read_derivation(drv)?;
                 let present = self.present_outputs(drv, &d);
-                let wanted = |n: &String| outputs.as_ref().is_none_or(|o| o.contains(n));
-                if d.outputs
+                let wanted: Vec<&String> = d
+                    .outputs
                     .keys()
-                    .any(|n| wanted(n) && !present.contains_key(n))
-                {
+                    .filter(|n| outputs.as_ref().is_none_or(|o| o.contains(*n)))
+                    .collect();
+                if failure(drv, &d, &present, &wanted).is_some() {
                     shown.insert(drv.clone());
                 }
             }
@@ -1702,7 +1715,12 @@ impl Conn<'_> {
                         .keys()
                         .filter(|n| outputs.as_ref().is_none_or(|o| o.contains(*n)))
                         .collect();
-                    if wanted.iter().all(|n| present.contains_key(*n)) {
+                    if let Some(e) = failure(&front_path, &d, &present, &wanted) {
+                        BuildResult {
+                            status: BuildStatus::PermanentFailure,
+                            ..BuildResult::failure(e.clone())
+                        }
+                    } else if wanted.iter().all(|n| present.contains_key(*n)) {
                         let built_here = wanted
                             .iter()
                             .any(|n| s.is_ultimate(&present[*n]).unwrap_or(false));
@@ -1727,11 +1745,6 @@ impl Conn<'_> {
                             res.built_outputs.insert(n.clone(), r);
                         }
                         res
-                    } else if let Some(e) = failures.failed.get(&front_path) {
-                        BuildResult {
-                            status: BuildStatus::PermanentFailure,
-                            ..BuildResult::failure(e.clone())
-                        }
                     } else if let Some(by) = failures.blocked.get(&front_path) {
                         let mut msg = format!(
                             "Cannot build '{}'.\nReason: {} {} failed.",
