@@ -88,6 +88,7 @@
             mandoc
             nix
             cargo-llvm-cov
+            zstd
             # For the direnv branch of tests/dropin.sh.
             direnv
             nix-direnv
