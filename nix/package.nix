@@ -4,7 +4,9 @@
   rustPlatform,
   makeWrapper,
   installShellFiles,
+  brotli,
   busybox-sandbox-shell,
+  bzip2,
   curl,
   git,
   gnutar,
@@ -12,6 +14,7 @@
   openssh,
   unzip,
   xz,
+  zstd,
   symlinkJoin,
 }:
 
@@ -26,6 +29,8 @@ let
   nixVersion = "2.35.6";
 
   runtimeTools = [
+    brotli
+    bzip2
     curl
     git
     gnutar
@@ -33,6 +38,7 @@ let
     openssh
     unzip
     xz
+    zstd
   ];
 
   # The Nix names of the cranix binary, which dispatches on the name it is
