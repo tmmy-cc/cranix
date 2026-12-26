@@ -1337,6 +1337,12 @@ fn build_store_path(cli: &Cli, t: &Target, f: &str) -> Result<bool, String> {
         return Ok(false);
     }
     let s = store.dir.print(&sp);
+    if t.flags.contains("--dry-run") {
+        if t.flags.contains("--json") {
+            println!("{}", serde_json::json!([s]));
+        }
+        return Ok(true);
+    }
     if !t.flags.contains("--no-link") {
         let link = t
             .opts
@@ -1444,12 +1450,12 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     opts.keep_failed |= t.flags.contains("-K") || t.flags.contains("--keep-failed");
     let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
     show_graph(&ev.store, &paths);
+    if t.flags.contains("--dry-run") {
+        return dry_run(cli, &ev.store, &drvs, &opts, t.flags.contains("--json"));
+    }
     let check = t.flags.contains("--check") || t.flags.contains("--rebuild");
     if check && cli.remote.is_some() {
         return Err("build --check rebuilds in a local store; pass --store DIR".into());
-    }
-    if t.flags.contains("--dry-run") {
-        return dry_run(cli, &ev.store, &drvs, &opts, t.flags.contains("--json"));
     }
     let (res, mut session) = match installable
         .as_ref()
@@ -1595,10 +1601,8 @@ fn dry_run(
     if json {
         let mut built: Built = Vec::new();
         for (d, out) in drvs {
-            let path = store.read_derivation(d)?.outputs.get(out).and_then(|o| {
-                let p = o.path.as_ref()?;
-                Some(store.dir.print(p))
-            });
+            let path = store.output_path(d, &store.read_derivation(d)?, out)?;
+            let path = path.map(|p| store.dir.print(&p));
             match built.iter_mut().find(|(b, _)| *b == d) {
                 Some((_, outs)) => outs.push((out, path)),
                 None => built.push((d, vec![(out, path)])),

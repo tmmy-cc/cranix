@@ -54,5 +54,20 @@ in { plain = d { name = "plain"; };
     assert!(left());
     let (_, err) = run("nix-build", &["--dry-run", "x.nix", "-A", "plain"]);
     assert_eq!(err, "");
+
+    // A path that is there needs nothing, and the link stays as it is.
+    fs::remove_file(root.join("result")).unwrap();
+    let path = built.split('"').rev().nth(1).unwrap();
+    let (out, err) = run("cranix", &["build", "--dry-run", path]);
+    assert_eq!((out.as_str(), err.as_str()), ("", ""));
+    let (out, _) = run("cranix", &["build", "--dry-run", "--json", path]);
+    assert_eq!(out, format!("[\"{path}\"]\n"));
+    assert!(!left());
+
+    // The path of a content-addressed output is known once it was built.
+    let args = ["build", "--no-link", "--json", "x.nix", "-A", "floating"];
+    let (built, _) = run("cranix", &args);
+    let (planned, _) = run("cranix", &[&args[..], &["--dry-run"]].concat());
+    assert_eq!(planned, built);
     let _ = fs::remove_dir_all(&root);
 }
