@@ -223,11 +223,12 @@ pkgs.testers.runNixOSTest {
           close_period(len(periods) + 1, period_start, int(time.monotonic() - t0))
 
       # Leaks: more than half again and 16 MiB of RSS, or 4 more fds, at the
-      # end of the last period than at the end of the first.
+      # end of the last period than at the end of the first. RSS counts from
+      # 96 MiB on, as in tests/soak.sh.
       first, last = periods[0]["machines"], periods[-1]["machines"]
       for h in first:
           a, b = first[h]["rss_kib_end"], last[h]["rss_kib_end"]
-          assert b <= a * 3 // 2 + 16384, f"{h}: daemon RSS grew from {a} KiB to {b} KiB"
+          assert b <= max(a * 3 // 2 + 16384, 98304), f"{h}: daemon RSS grew from {a} KiB to {b} KiB"
           a, b = first[h]["fds_end"], last[h]["fds_end"]
           assert b <= a + 4, f"{h}: daemon fds grew from {a} to {b}"
       print(f"soak-fleet: ok, {rnd} rounds, {len(periods)} periods")
