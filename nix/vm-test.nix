@@ -138,6 +138,19 @@ pkgs.testers.runNixOSTest {
       pkgs.coreutils
       pkgs.util-linux
     ];
+    # These files are in the system closure, so they are registered and
+    # rooted by /run/current-system: the garbage collection of the test
+    # removes store entries that nothing registers, as Nix's does.
+    system.extraDependencies = [
+      drv
+      whoami
+      failing
+      leftover
+      slow
+      userns
+      uidRange
+      uidRangeFailing
+    ];
   };
 
   # Builds with auto-allocated uids, which `uid-range` builds need.

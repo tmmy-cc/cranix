@@ -30,6 +30,7 @@ reads them.
 - `__dump-language` prints the documentation of the built-ins and constants of the language as JSON, as Nix 2.35.6 does
 - `store info` prints what Nix 2.35.6 does: `Store URL`, `Version` and `Trusted`, or the same as JSON with `--json`; `store ping` warns that it is the old name. The directories of a local store it printed before are behind `--paths`
 - `config show` lists every setting of Nix 2.35.6 with its default, among them `abort-on-warn`, `allow-dirty-locks`, `debugger-on-warn`, `eval-attrset-update-layer-rhs-threshold`, `trust-tarballs-from-git-forges` and `warn-large-path-threshold`, which `nix.conf` can set; the default `substituters` is `https://cache.nixos.org/`
+- A full garbage collection removes the entries of the store directory that no database row describes (leftovers of cut-short builds, imports and downloads); entries with a lock file beside them, lock and `.chroot` files and anything a Nix client holds a temporary root for are kept, and a dry run lists them
 - `flake prefetch` (with `--json` and `--out-link`), `flake prefetch-inputs` and `flake clone` of Nix 2.35.6; `flake info` warns that it is the old name of `flake metadata`
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI

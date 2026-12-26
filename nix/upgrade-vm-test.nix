@@ -40,6 +40,10 @@ pkgs.testers.runNixOSTest {
     # which fails on the test disk.
     boot.loader.grub.enable = false;
     environment.systemPackages = [ pkgs.sqlite ];
+    # These files are in the system closure, so they are registered and
+    # rooted by /run/current-system: the garbage collection of the test
+    # removes store entries that nothing registers, as Nix's does.
+    system.extraDependencies = [ drv ];
   };
 
   testScript = ''
