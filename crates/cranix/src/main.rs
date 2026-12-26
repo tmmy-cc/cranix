@@ -762,7 +762,10 @@ fn serve(cli: &Cli, args: &[String]) -> Result<(), String> {
 }
 
 struct Target {
+    /// The last positional argument.
     file: Option<String>,
+    /// Every positional argument.
+    files: Vec<String>,
     expr: Option<String>,
     /// The `-A` attributes, in the order they were given.
     attrs: Vec<String>,
@@ -773,6 +776,7 @@ struct Target {
 fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String> {
     let mut t = Target {
         file: None,
+        files: Vec::new(),
         expr: None,
         attrs: Vec::new(),
         flags: BTreeSet::new(),
@@ -796,7 +800,10 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
             f if f.starts_with('-') => {
                 t.flags.insert(f.to_string());
             }
-            f => t.file = Some(f.to_string()),
+            f => {
+                t.file = Some(f.to_string());
+                t.files.push(f.to_string());
+            }
         }
     }
     Ok(t)
@@ -1363,15 +1370,19 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if !build && t.flags.contains("--parse") {
         return cmd_parse(cli, &t);
     }
-    let derived = match (&t.file, t.expr.is_none() && t.attrs.is_empty()) {
-        (Some(f), true) => derived_path(f),
-        _ => None,
-    };
+    // Derivations given by store path, which are built together.
+    let last_is_derived = t.file.as_deref().and_then(derived_path).is_some();
+    let derived: Vec<(String, Option<String>)> =
+        if last_is_derived && t.expr.is_none() && t.attrs.is_empty() {
+            t.files.iter().filter_map(|f| derived_path(f)).collect()
+        } else {
+            Vec::new()
+        };
     // `nix-build FILE` evaluates a file in the store too; only `nix build`
     // takes a valid store path as already built.
     if build
         && !t.flags.contains("--legacy-file")
-        && derived.is_none()
+        && derived.is_empty()
         && t.expr.is_none()
         && t.attrs.is_empty()
         && let Some(f) = &t.file
@@ -1382,25 +1393,27 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     let installable = t
         .file
         .clone()
-        .filter(|f| derived.is_none() && t.expr.is_none() && flake_cmd::is_installable(f));
+        .filter(|f| derived.is_empty() && t.expr.is_none() && flake_cmd::is_installable(f));
     let ev = match &installable {
         Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
         None => new_eval(cli)?,
     };
     let mut drvs = Vec::new();
-    if let Some((d, outs)) = &derived {
-        let p = ev.store.dir.parse(d)?;
-        let names: Vec<String> = match outs {
-            Some(o) if o != "*" => o.split(',').map(String::from).collect(),
-            _ => ev
-                .store
-                .read_derivation(&p)?
-                .outputs
-                .keys()
-                .cloned()
-                .collect(),
-        };
-        drvs.extend(names.into_iter().map(|o| (p.clone(), o)));
+    if !derived.is_empty() {
+        for (d, outs) in &derived {
+            let p = ev.store.dir.parse(d)?;
+            let names: Vec<String> = match outs {
+                Some(o) if o != "*" => o.split(',').map(String::from).collect(),
+                _ => ev
+                    .store
+                    .read_derivation(&p)?
+                    .outputs
+                    .keys()
+                    .cloned()
+                    .collect(),
+            };
+            drvs.extend(names.into_iter().map(|o| (p.clone(), o)));
+        }
     } else {
         let r = match &installable {
             Some(spec) => cached_installable_drvs(&ev, cli, &flags, spec, &mut drvs),
@@ -1485,7 +1498,14 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     let json = t.flags.contains("--json");
     // As Nix's `--json`: each derivation with the outputs built of it.
     let mut built: Vec<(&StorePath, Vec<(&String, String)>)> = Vec::new();
-    for (i, (d, out)) in drvs.iter().enumerate() {
+    // As nix-build, the links are numbered by derivation: `result`,
+    // `result-dev`, `result-2`.
+    let mut linked: Vec<&StorePath> = Vec::new();
+    for (d, out) in &drvs {
+        let i = linked.iter().position(|l| *l == d).unwrap_or_else(|| {
+            linked.push(d);
+            linked.len() - 1
+        });
         let p = res[d]
             .get(out)
             .ok_or_else(|| format!("derivation has no output '{out}'"))?;
