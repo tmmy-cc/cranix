@@ -124,5 +124,13 @@ fn content_addressed_outputs_of_another_store() {
         err.contains("did not report the path of its output 'out'"),
         "{err}"
     );
+
+    // An output the derivation does not have.
+    let args = ["--store", &ng, "instantiate", "x.nix", "-A", "plain"];
+    let drv = text(cranix(&root, "cranix", &args)).0;
+    let target = format!("{}^nope", drv.trim());
+    let args = ["--store", &ng, "build", "--no-link", &target];
+    let err = String::from_utf8(cranix(&root, "cranix", &args).stderr).unwrap();
+    assert!(err.contains("derivation has no output 'nope'"), "{err}");
     let _ = fs::remove_dir_all(&root);
 }
