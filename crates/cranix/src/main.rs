@@ -1515,14 +1515,16 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
             linked.push(d);
             linked.len() - 1
         });
-        let p = res[d].get(out).ok_or_else(|| match &cli.remote {
-            Some(_) => format!(
-                "'{}' was built, but the store did not report the path of its output '{out}'; \
+        let p = res[d]
+            .get(out)
+            .ok_or_else(|| match ev.store.read_derivation(d) {
+                Ok(drv) if cli.remote.is_some() && drv.outputs.contains_key(out) => format!(
+                    "'{}' was built, but the store did not report the path of its output '{out}'; \
                      ssh:// stores do not report paths that depend on the build, use ssh-ng://",
-                ev.store.dir.print(d)
-            ),
-            None => format!("derivation has no output '{out}'"),
-        })?;
+                    ev.store.dir.print(d)
+                ),
+                _ => format!("derivation has no output '{out}'"),
+            })?;
         let s = ev.store.dir.print(p);
         if json {
             match built.iter_mut().find(|(b, _)| *b == d) {
