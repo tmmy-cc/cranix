@@ -792,6 +792,7 @@ impl Settings {
             "sandbox-build-dir" => b.sandbox_build_dir.clone(),
             "build-dir" => b.build_dir.clone(),
             "sandbox-dev-shm-size" => b.sandbox_dev_shm_size.clone(),
+            "post-build-hook" => b.post_build_hook.clone(),
             "allowed-impure-host-deps" => list(&b.allowed_impure_host_deps),
             "darwin-log-sandbox-violations" => b.darwin_log_sandbox_violations.to_string(),
             "system-features" => list(&b.system_features),

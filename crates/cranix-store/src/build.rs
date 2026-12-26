@@ -49,6 +49,8 @@ pub struct BuildOptions {
     /// `build-dir`: where builds get their directory; empty for the
     /// `builds` directory below the state directory, as Nix 2.30 has it.
     pub build_dir: String,
+    /// `post-build-hook`: a program run after each successful build.
+    pub post_build_hook: String,
     pub sandbox_dev_shm_size: String,
     /// Prefixes a derivation's `__impureHostDeps` must lie under.
     pub allowed_impure_host_deps: Vec<String>,
@@ -248,6 +250,7 @@ impl Default for BuildOptions {
             sandbox_fallback: true,
             sandbox_build_dir: "/build".into(),
             build_dir: String::new(),
+            post_build_hook: String::new(),
             sandbox_dev_shm_size: "50%".into(),
             allowed_impure_host_deps: if cfg!(target_os = "macos") {
                 ["/System/Library", "/usr/lib", "/dev", "/bin/sh"]
@@ -349,6 +352,7 @@ impl BuildOptions {
                 }
                 self.build_dir = value.to_string();
             }
+            "post-build-hook" => self.post_build_hook = value.to_string(),
             "sandbox-dev-shm-size" => self.sandbox_dev_shm_size = value.to_string(),
             "darwin-log-sandbox-violations" => {
                 self.darwin_log_sandbox_violations = parse_bool(name, value)?
@@ -791,6 +795,61 @@ impl Store {
         Ok(())
     }
 
+    /// Runs `post-build-hook` for a derivation that was just built, as Nix
+    /// does: with `DRV_PATH` and `OUT_PATHS` in the environment, its output
+    /// logged, and a failure failing the build.
+    pub(crate) fn run_post_build_hook(
+        &self,
+        drv_path: &StorePath,
+        outputs: &BTreeMap<String, StorePath>,
+        opts: &BuildOptions,
+    ) -> Result<()> {
+        if opts.post_build_hook.is_empty() {
+            return Ok(());
+        }
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{Command, Stdio};
+        let hook = &opts.post_build_hook;
+        let out_paths = outputs
+            .values()
+            .map(|p| self.dir.print(p))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (reader, writer) =
+            std::io::pipe().map_err(|e| format!("running post-build-hook '{hook}': {e}"))?;
+        let child = Command::new(hook)
+            .env("DRV_PATH", self.dir.print(drv_path))
+            .env("OUT_PATHS", out_paths)
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+            .stderr(writer)
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            // Nix's child process fails to exec and exits with 1.
+            Err(e) => {
+                log_message(opts.logger.as_ref(), &format!("executing \"{hook}\": {e}"));
+                return Err(format!("program \"{hook}\" failed with exit code 1"));
+            }
+        };
+        for line in BufReader::new(reader).lines().map_while(|l| l.ok()) {
+            log_message(opts.logger.as_ref(), &line);
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if status.success() {
+            return Ok(());
+        }
+        let why = match (status.code(), status.signal()) {
+            (Some(c), _) => format!("failed with exit code {c}"),
+            (_, Some(s)) => format!("failed due to signal {s}"),
+            _ => "failed".into(),
+        };
+        Err(format!("program \"{hook}\" {why}"))
+    }
+
     /// Runs the builder of `drv` and registers its outputs. Returns the
     /// output paths. `progress` follows the build message.
     pub(crate) fn build_derivation(
@@ -846,7 +905,11 @@ impl Store {
             let _slot = match &opts.hook {
                 Some(h) if !drv.builder.starts_with("builtin:") => {
                     match h.build(self, drv_path, drv, opts, &log)? {
-                        HookOutcome::Built => return self.output_paths(drv_path, drv),
+                        HookOutcome::Built => {
+                            let outs = self.output_paths(drv_path, drv)?;
+                            self.run_post_build_hook(drv_path, &outs, opts)?;
+                            return Ok(outs);
+                        }
                         HookOutcome::Local(slot) => slot,
                     }
                 }
@@ -898,6 +961,7 @@ impl Store {
                     ))?;
                 }
             }
+            self.run_post_build_hook(drv_path, &result, opts)?;
             Ok(result)
         })();
         if let Err(e) = &r {
