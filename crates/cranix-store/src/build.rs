@@ -250,7 +250,8 @@ pub trait BuildHook: Send + Sync + std::fmt::Debug {
 }
 
 pub enum HookOutcome {
-    Built,
+    /// Built elsewhere, with the path of each output, now in this store.
+    Built(BTreeMap<String, StorePath>),
     Local(Option<Box<dyn std::any::Any + Send>>),
 }
 
@@ -747,7 +748,8 @@ impl Store {
             local_running: Default::default(),
             ..opts.clone()
         };
-        let slots = opts.jobs + opts.hook.as_ref().map_or(0, |h| h.slots());
+        let remote = opts.hook.as_ref().map_or(0, |h| h.slots());
+        let slots = opts.jobs.saturating_add(remote);
 
         std::thread::scope(|scope| {
             for _ in 0..slots.max(1).min(total) {
@@ -959,6 +961,18 @@ impl Store {
             &format!("building '{drv_s}'{progress}"),
         );
         let _activity = Activity(&log);
+        let realised = |result: &BTreeMap<String, StorePath>| -> Result<()> {
+            if opts.ca_derivations && !drv.is_impure() {
+                for (name, p) in result {
+                    let id = crate::realisation::DrvOutput::new(drv_path.clone(), name.clone());
+                    self.register_realisation(&crate::realisation::Realisation::new(
+                        id,
+                        p.clone(),
+                    ))?;
+                }
+            }
+            Ok(())
+        };
         let r = (|| -> Result<BTreeMap<String, StorePath>> {
             for (_, p) in &outputs {
                 self.add_temp_root(p)?;
@@ -967,10 +981,10 @@ impl Store {
 
             let _slot = match &opts.hook {
                 Some(h) => match h.build(self, drv_path, drv, opts, &log)? {
-                    HookOutcome::Built => {
-                        let outs = self.output_paths(drv_path, drv)?;
-                        self.run_post_build_hook(drv_path, &outs, opts)?;
-                        return Ok(outs);
+                    HookOutcome::Built(result) => {
+                        realised(&result)?;
+                        self.run_post_build_hook(drv_path, &result, opts)?;
+                        return Ok(result);
                     }
                     HookOutcome::Local(slot) => slot,
                 },
@@ -1010,15 +1024,7 @@ impl Store {
             } else {
                 self.register_input_addressed(drv_path, drv, &outputs, &candidates)?
             };
-            if opts.ca_derivations && !drv.is_impure() {
-                for (name, p) in &result {
-                    let id = crate::realisation::DrvOutput::new(drv_path.clone(), name.clone());
-                    self.register_realisation(&crate::realisation::Realisation::new(
-                        id,
-                        p.clone(),
-                    ))?;
-                }
-            }
+            realised(&result)?;
             self.run_post_build_hook(drv_path, &result, opts)?;
             Ok(result)
         })();
