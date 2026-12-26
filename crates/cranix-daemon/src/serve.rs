@@ -14,7 +14,7 @@ use cranix_store::build::BuildOptions;
 use cranix_store::{PathInfo, Store};
 
 use crate::client::{LogOptions, StoreUri, UriKind, ssh_command};
-use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Realisation};
+use crate::proto::{self, BuildResult, BuildStatus, DerivedPath};
 use crate::wire::{ReadExt, WriteExt, bad, copy_nar};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -88,6 +88,7 @@ pub fn read_info(
 
 pub fn write_build_result(
     w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
     res: &BuildResult,
     version: u64,
 ) -> io::Result<()> {
@@ -99,33 +100,19 @@ pub fn write_build_result(
         w.write_u64(res.start_time)?;
         w.write_u64(res.stop_time)?;
     }
-    if minor(version) >= 6 {
-        let sd = StoreDir::new("/nix/store");
-        w.write_u64(res.built_outputs.len() as u64)?;
-        if proto::has(version, proto::FEATURE_REALISATION_WITH_PATH) {
-            // Nix 2.35 keys the outputs by name and sends the paths.
-            for (name, r) in &res.built_outputs {
-                w.write_str(name)?;
-                r.write_unkeyed(w, &sd)?;
-            }
-        } else {
-            for (name, r) in &res.built_outputs {
-                // Before Nix 2.35 the id is `<hash modulo>!<output>`; cranix
-                // keeps the output name alone.
-                let id = if r.id.contains('!') {
-                    r.id.clone()
-                } else {
-                    format!("{}!{name}", r.id)
-                };
-                w.write_str(&id)?;
-                w.write_str(&r.to_json())?;
-            }
-        }
+    if minor(version) >= 8 {
+        proto::write_built_outputs(w, sd, &res.built_outputs)?;
+    } else if minor(version) >= 6 {
+        proto::write_built_outputs_json(w, &res.built_outputs)?;
     }
     Ok(())
 }
 
-pub fn read_build_result(r: &mut (impl Read + ?Sized), version: u64) -> io::Result<BuildResult> {
+pub fn read_build_result(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+    version: u64,
+) -> io::Result<BuildResult> {
     let mut res = BuildResult::new(BuildStatus::from_u64(r.read_u64()?));
     res.error_msg = r.read_string()?;
     if minor(version) >= 3 {
@@ -134,26 +121,10 @@ pub fn read_build_result(r: &mut (impl Read + ?Sized), version: u64) -> io::Resu
         res.start_time = r.read_u64()?;
         res.stop_time = r.read_u64()?;
     }
-    if minor(version) >= 6 {
-        let n = r.read_u64()?;
-        let sd = StoreDir::new("/nix/store");
-        for _ in 0..n {
-            if proto::has(version, proto::FEATURE_REALISATION_WITH_PATH) {
-                let name = r.read_string()?;
-                let real = Realisation::read_unkeyed(r, &sd, &name)?;
-                res.built_outputs.insert(name, real);
-            } else {
-                let id = r.read_string()?;
-                let real = Realisation::from_json(&r.read_string()?)?;
-                // Before Nix 2.35 the id was `<hash modulo>!<output>`; the
-                // JSON names the output as well.
-                let name = id
-                    .rsplit_once('!')
-                    .map(|(_, o)| o.to_string())
-                    .unwrap_or_else(|| real.output().to_string());
-                res.built_outputs.insert(name, real);
-            }
-        }
+    if minor(version) >= 8 {
+        res.built_outputs = proto::read_built_outputs(r, sd)?;
+    } else if minor(version) >= 6 {
+        res.built_outputs = proto::read_built_outputs_json(r)?;
     }
     Ok(res)
 }
@@ -434,7 +405,7 @@ impl ServeConnection {
             proto::write_basic_derivation(w, sd, drv)?;
             write_build_options(w, v, keep)?;
             w.flush()?;
-            read_build_result(r, v)
+            read_build_result(r, sd, v)
         })
     }
 
@@ -628,7 +599,7 @@ fn serve_loop(
                 let keep_failed = read_build_options(r, v)?;
                 let opts = serve_build_options(opts, keep_failed);
                 let res = crate::server::build_basic_result(store, &drv_path, &drv, &opts);
-                write_build_result(w, &res, v)?;
+                write_build_result(w, sd, &res, v)?;
             }
             cmd::QUERY_CLOSURE => {
                 let include_outputs = r.read_bool()?;

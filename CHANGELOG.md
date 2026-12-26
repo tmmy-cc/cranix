@@ -21,6 +21,7 @@ reads them.
 - `store optimise` hard-links identical files of the store under `.links`, as Nix does, and the daemon answers `OptimiseStore` with it
 - `nix-build FILE` evaluates a Nix file that is in the store and registered, as Nix does, instead of taking the path as already built
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
+- Builds between cranix and Nix 2.35 over `ssh://` work again, in both directions, as do `nix build` of Nix 2.34 and older through the cranix daemon and cranix builds through their daemons: the build results were sent and read in the layout of another version. A cranix of an earlier commit and this one do not understand each other's build results over `ssh://`
 - `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
 - `nix-store --realise` with several derivations, and `build` with several derivation paths, build them together, so that they run in parallel and spread over remote builders; `build` took only the last path before. The `result` links are numbered by derivation, as `nix-build` does
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
