@@ -48,6 +48,13 @@ impl Env {
                 "affected": [{ "package": { "ecosystem": "crates.io", "name": "serde" }, "versions": ["1.0.200"] }]
             }),
         );
+        self.write(
+            "osv/GHSA-2.json",
+            &json!({
+                "id": "GHSA-bbbb", "summary": "a duplicate", "withdrawn": "2024-02-01T00:00:00Z",
+                "affected": [{ "package": { "ecosystem": "PyPI", "name": "requests" }, "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }] }] }]
+            }),
+        );
         let cve = |id: &str, score: f64, criteria: &str, extra: serde_json::Value| {
             let mut m = json!({ "vulnerable": true, "criteria": criteria });
             m.as_object_mut()
