@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::build::BuildOptions;
+use crate::retry::Retry;
 
 pub const DEFAULT_CACHE: &str = "https://cache.nixos.org/";
 pub const DEFAULT_CACHE_KEY: &str =
@@ -48,11 +49,6 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "narinfo-cache-meta-ttl" => "604800",
         "http3" => "false",
         "trace-import-from-derivation" => "false",
-        "filetransfer-retry-attempts" => "5",
-        "filetransfer-retry-delay" => "100",
-        "filetransfer-retry-delay-rate-limited" => "5000",
-        "filetransfer-retry-jitter" => "true",
-        "filetransfer-retry-max-delay" => "60000",
         "abort-on-warn" => "false",
         "accept-flake-config" => "false",
         "allow-dirty-locks" => "false",
@@ -396,8 +392,8 @@ pub struct Settings {
     pub narinfo_cache_negative_ttl: u64,
     /// Credentials for HTTP caches, used when the file exists.
     pub netrc_file: String,
-    /// How many times an HTTP request is tried before giving up.
-    pub download_attempts: u32,
+    /// The `filetransfer-retry-*` settings.
+    pub retry: Retry,
     pub experimental_features: BTreeSet<String>,
     /// cranix only: deprecated language constructs to warn about and to
     /// reject, by their Lix names (`url-literals`, `cur-pos`, …).
@@ -472,7 +468,7 @@ impl Default for Settings {
             narinfo_cache_positive_ttl: crate::narinfo_cache::DEFAULT_POSITIVE_TTL,
             narinfo_cache_negative_ttl: crate::narinfo_cache::DEFAULT_NEGATIVE_TTL,
             netrc_file: config_dir().join("netrc").to_string_lossy().into_owned(),
-            download_attempts: 5,
+            retry: Retry::default(),
             experimental_features: BTreeSet::new(),
             deprecation_warnings: Vec::new(),
             deprecation_errors: Vec::new(),
@@ -528,9 +524,23 @@ fn canonical_alias(name: &str) -> &str {
     }
 }
 
-fn parse_int<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
-    v.parse()
-        .map_err(|_| format!("setting '{name}' has invalid value '{v}'"))
+/// Parses an integer, which may end with a unit as in Nix: `K`, `M`, `G` or
+/// `T`, each 1024 times the one before.
+pub(crate) fn parse_int<T: TryFrom<u64>>(name: &str, v: &str) -> Result<T> {
+    let shift = match v.chars().last().map(|c| c.to_ascii_uppercase()) {
+        Some('K') => 10,
+        Some('M') => 20,
+        Some('G') => 30,
+        Some('T') => 40,
+        _ => 0,
+    };
+    let digits = if shift == 0 { v } else { &v[..v.len() - 1] };
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(1 << shift))
+        .and_then(|n| T::try_from(n).ok())
+        .ok_or_else(|| format!("setting '{name}' has invalid value '{v}'"))
 }
 
 fn words(v: &str) -> Vec<String> {
@@ -686,8 +696,14 @@ impl Settings {
             "eval-cache" => self.eval_cache = parse_bool(name, value)?,
             // Nix 2.35's name; download-attempts stays an alias.
             "download-attempts" | "filetransfer-retry-attempts" => {
-                self.download_attempts = parse_int(name, value)?
+                self.retry.attempts = parse_int(name, value)?
             }
+            "filetransfer-retry-delay" => self.retry.delay = parse_int(name, value)?,
+            "filetransfer-retry-delay-rate-limited" => {
+                self.retry.delay_rate_limited = parse_int(name, value)?
+            }
+            "filetransfer-retry-max-delay" => self.retry.max_delay = parse_int(name, value)?,
+            "filetransfer-retry-jitter" => self.retry.jitter = parse_bool(name, value)?,
             "builders" => self.builders = value.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories = parse_bool(name, value)?,
             "env-keep-derivations" => self.env_keep_derivations = parse_bool(name, value)?,
@@ -770,9 +786,11 @@ impl Settings {
             "upload-exclude-names" => list(&self.upload_exclude_names),
             "upload-exclude-local" => self.upload_exclude_local.to_string(),
             "eval-cache" => self.eval_cache.to_string(),
-            "download-attempts" | "filetransfer-retry-attempts" => {
-                self.download_attempts.to_string()
-            }
+            "download-attempts" | "filetransfer-retry-attempts" => self.retry.attempts.to_string(),
+            "filetransfer-retry-delay" => self.retry.delay.to_string(),
+            "filetransfer-retry-delay-rate-limited" => self.retry.delay_rate_limited.to_string(),
+            "filetransfer-retry-max-delay" => self.retry.max_delay.to_string(),
+            "filetransfer-retry-jitter" => self.retry.jitter.to_string(),
             "builders" => self.builders.clone(),
             "system" => b.system.clone(),
             "tarball-ttl" => self.fetch.tarball_ttl.to_string(),
@@ -1093,7 +1111,7 @@ mod tests {
         assert_eq!(
             (
                 s.narinfo_cache_negative_ttl,
-                s.download_attempts,
+                s.retry.attempts,
                 s.netrc_file.as_str()
             ),
             (0, 2, "/n")
@@ -1108,7 +1126,12 @@ mod tests {
         // Nix 2.35's name of download-attempts.
         s.apply_text("filetransfer-retry-attempts = 7\n", &dir)
             .unwrap();
-        assert_eq!(s.download_attempts, 7);
+        assert_eq!(s.retry.attempts, 7);
+        s.apply_text("filetransfer-retry-max-delay = 60k\n", &dir)
+            .unwrap();
+        assert_eq!(s.retry.max_delay, 60 << 10);
+        assert!(s.set("tarball-ttl", "1X").is_err());
+        assert!(s.set("filetransfer-retry-delay", "9T").is_err());
         assert_eq!(s.get("download-attempts").as_deref(), Some("7"));
         fs::remove_dir_all(&dir).unwrap();
     }

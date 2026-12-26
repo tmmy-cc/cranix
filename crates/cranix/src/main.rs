@@ -353,6 +353,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         }
     }
     cranix_fetchers::set_settings(|f| *f = cli.settings.fetch.clone());
+    cli.settings.retry.configure();
     Ok(cli)
 }
 

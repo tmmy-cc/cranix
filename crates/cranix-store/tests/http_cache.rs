@@ -3,6 +3,7 @@
 mod cache_server;
 
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -113,7 +114,7 @@ fn upload_and_substitute_over_http() {
         .unwrap();
     server.state.lock().unwrap().fail_puts = Some("/nar/".into());
     let err = upload(&cache, &src, &c, &key).unwrap_err();
-    assert!(err.contains("HTTP status 500"), "{err}");
+    assert!(err.contains("HTTP error 500"), "{err}");
     assert!(
         !root
             .join("served")
@@ -127,8 +128,40 @@ fn upload_and_substitute_over_http() {
     assert!(cache.get_file("nix-cache-info").unwrap().is_some());
     server.state.lock().unwrap().unavailable = 10;
     let err = cache.get_file("nix-cache-info").unwrap_err();
-    assert!(err.contains("HTTP status 503"), "{err}");
+    assert!(err.contains("HTTP error 503"), "{err}");
     server.state.lock().unwrap().unavailable = 0;
+
+    // So is a response that breaks off, which is no success.
+    server.state.lock().unwrap().truncated = 2;
+    let info = cache.get_file("nix-cache-info").unwrap().unwrap();
+    assert!(info.starts_with(b"StoreDir: ") && info.ends_with(b"\n"));
+    server.state.lock().unwrap().truncated = 10;
+    cache.get_file("nix-cache-info").unwrap_err();
+    server.state.lock().unwrap().truncated = 0;
+
+    // Headers that exceed a pipe's buffer do not block a download.
+    server.state.lock().unwrap().headers = 200;
+    let mut text = String::new();
+    client()
+        .open(&format!("{}/nix-cache-info", server.url))
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.starts_with("StoreDir: "), "{text}");
+    server.state.lock().unwrap().headers = 0;
+
+    // The URL of a cache decides how often its requests are tried.
+    let twice = BinaryCache::open(&format!("{}?retry-attempts=2", server.url))
+        .unwrap()
+        .with_http(client());
+    server.state.lock().unwrap().unavailable = 10;
+    twice.get_file("nix-cache-info").unwrap_err();
+    assert_eq!(server.state.lock().unwrap().unavailable, 8);
+    server.state.lock().unwrap().unavailable = 0;
+    let err = BinaryCache::open(&format!("{}?retry-attempts=x", server.url))
+        .err()
+        .unwrap();
+    assert!(err.contains("retry-attempts"), "{err}");
 
     // Substitute the closure of `b` into a fresh store.
     server.clear_log();

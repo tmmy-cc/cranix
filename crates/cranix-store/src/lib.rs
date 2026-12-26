@@ -27,6 +27,7 @@ pub mod optimise;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
+pub mod retry;
 pub mod runtime_roots;
 pub mod s3;
 pub mod sandbox;

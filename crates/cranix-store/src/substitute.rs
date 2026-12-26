@@ -138,7 +138,7 @@ pub fn open_cache(url: &str, s: &Settings) -> Result<BinaryCache> {
 pub fn http_client(s: &Settings) -> HttpClient {
     HttpClient::new()
         .netrc_file(Some(s.netrc_file.clone().into()))
-        .attempts(s.download_attempts)
+        .retry(s.retry)
 }
 
 /// Parses `trusted-public-keys`, warning about malformed entries.
