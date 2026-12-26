@@ -37,6 +37,7 @@ reads them.
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI
 - `external-builders`: helper programs build derivations for systems this machine is not, with the experimental feature of the same name. They get the JSON description of the build that Nix gives them; the setting was accepted and ignored before
+- `.zip` archives are unpacked on Linux systems without `bsdtar`, with the `unzip` of the package; cranix ran GNU tar, which cannot read them. `lastModified` of a `.zip` archive is the time of its newest entry, as in Nix; it was the time of the download
 - `scopedImport {}` no longer panics when the imported file uses a builtin
 - `builtins.fromTOML` bounds the nesting of dotted keys and table headers at 2048 levels as it does for arrays and inline tables, so a key of thousands of parts is an error instead of a stack overflow
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
