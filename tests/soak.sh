@@ -328,8 +328,12 @@ awk -F, -v out="$report/trend.txt" '
   }' "$report/samples.csv"
 cat "$report/trend.txt"
 set -- $(sed -n 's/^rss_kib warmup \([0-9]*\) end \([0-9]*\).*/\1 \2/p' "$report/trend.txt")
-# More than half again and 16 MiB over the warm-up is a leak.
-[ "$2" -le $(($1 * 3 / 2 + 16384)) ] || fail "daemon RSS grew from $1 KiB to $2 KiB"
+# More than half again and 16 MiB over the warm-up is a leak. The daemon
+# settles at 60 to 80 MiB, which a run of minutes may still be climbing to,
+# so growth counts from 96 MiB on.
+limit=$(($1 * 3 / 2 + 16384))
+[ $limit -ge 98304 ] || limit=98304
+[ "$2" -le $limit ] || fail "daemon RSS grew from $1 KiB to $2 KiB"
 set -- $(sed -n 's/^fds warmup \([0-9]*\) end \([0-9]*\).*/\1 \2/p' "$report/trend.txt")
 [ "$2" -le $(($1 + 4)) ] || fail "daemon fds grew from $1 to $2"
 set -- $(sed -n 's/^threads warmup \([0-9]*\) end \([0-9]*\).*/\1 \2/p' "$report/trend.txt")
