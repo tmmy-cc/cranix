@@ -524,6 +524,40 @@ impl Store {
         Ok(self.nix().query(p)?.map(|r| r.info))
     }
 
+    /// The references of the valid path `p`, which a chroot store may read
+    /// from the host's store.
+    pub fn references_here_or_on_host(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        if let Some(info) = self.query_info(p)? {
+            return Ok(info.references);
+        }
+        if self.can_build() {
+            return Ok(BTreeSet::new());
+        }
+        let row = match self.host_database()? {
+            Some(host) => host.query(p)?,
+            None => None,
+        };
+        Ok(row.map(|r| r.info.references).unwrap_or_default())
+    }
+
+    /// The Nix database of the host's store at the location of this one.
+    fn host_database(&self) -> Result<Option<nixdb::NixDb>> {
+        let Some(top) = Path::new(self.dir.as_str()).parent() else {
+            return Ok(None);
+        };
+        let state = top.join("var/nix");
+        let schema = state.join("db/schema");
+        if !schema
+            .try_exists()
+            .map_err(io_err(format!("reading '{}'", schema.display())))?
+        {
+            return Ok(None);
+        }
+        let host = nixdb::NixDb::open_read_only(&state, &self.dir)?;
+        host.attach(self);
+        Ok(Some(host))
+    }
+
     pub fn register(&self, info: &PathInfo) -> Result<()> {
         self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
@@ -553,14 +587,9 @@ impl Store {
         if missing.is_empty() {
             return Ok(());
         }
-        let host_state = Path::new(self.dir.as_str())
-            .parent()
-            .map(|top| top.join("var/nix"));
-        let Some(host_state) = host_state.filter(|s| s.join("db/schema").exists()) else {
+        let Some(host) = self.host_database()? else {
             return Ok(());
         };
-        let host = nixdb::NixDb::open_read_only(&host_state, &self.dir)?;
-        host.attach(self);
         let mut done = BTreeSet::new();
         for root in missing {
             let mut stack = vec![(root, false)];
@@ -749,6 +778,16 @@ impl Store {
         name: &str,
         filter: Option<nar::Filter<'_>>,
     ) -> Result<(StorePath, Hash, u64)> {
+        self.compute_path_with_references(src, name, filter, &BTreeSet::new())
+    }
+
+    fn compute_path_with_references(
+        &self,
+        src: &Path,
+        name: &str,
+        filter: Option<nar::Filter<'_>>,
+        refs: &BTreeSet<StorePath>,
+    ) -> Result<(StorePath, Hash, u64)> {
         // A link to a store path is hashed as the tree `src` names: its
         // NAR is the NAR of that tree, and the tree may not be there (Nix
         // 2.35 hashes fetched sources without copying them).
@@ -773,7 +812,7 @@ impl Store {
                 FileIngestion::Recursive,
                 &nar_hash,
                 name,
-                &BTreeSet::new(),
+                refs,
                 false,
             )?;
             return Ok((p, nar_hash, nar_size));
@@ -782,13 +821,9 @@ impl Store {
         nar::dump_filtered(src, &mut sink, filter)
             .map_err(io_err(format!("archiving '{}'", src.display())))?;
         let (h, size) = sink.finish();
-        let p = self.dir.make_fixed_output_path(
-            FileIngestion::Recursive,
-            &h,
-            name,
-            &BTreeSet::new(),
-            false,
-        )?;
+        let p = self
+            .dir
+            .make_fixed_output_path(FileIngestion::Recursive, &h, name, refs, false)?;
         Ok((p, h, size))
     }
 
@@ -799,7 +834,19 @@ impl Store {
         src: &Path,
         name: &str,
         method: FileIngestion,
+        filter: Option<nar::Filter<'_>>,
+    ) -> Result<StorePath> {
+        self.add_path_with_references(src, name, method, filter, &BTreeSet::new())
+    }
+
+    /// [`Store::add_path`] of a copy that refers to `refs`.
+    pub fn add_path_with_references(
+        &self,
+        src: &Path,
+        name: &str,
+        method: FileIngestion,
         mut filter: Option<nar::Filter<'_>>,
+        refs: &BTreeSet<StorePath>,
     ) -> Result<StorePath> {
         if method == FileIngestion::Git {
             if filter.is_some() {
@@ -809,10 +856,11 @@ impl Store {
         }
         let (p, nar_hash, nar_size, ca) = match method {
             FileIngestion::Recursive => {
-                let (p, h, size) = self.compute_path(
+                let (p, h, size) = self.compute_path_with_references(
                     src,
                     name,
                     filter.as_mut().map(|f| &mut **f as nar::Filter<'_>),
+                    refs,
                 )?;
                 let ca = format!("fixed:r:sha256:{}", h.to_nix32());
                 (p, h, size, ca)
@@ -820,13 +868,9 @@ impl Store {
             FileIngestion::Flat => {
                 let data = fs::read(src).map_err(io_err(format!("reading '{}'", src.display())))?;
                 let h = Hash::sha256(&data);
-                let p = self.dir.make_fixed_output_path(
-                    FileIngestion::Flat,
-                    &h,
-                    name,
-                    &BTreeSet::new(),
-                    false,
-                )?;
+                let p =
+                    self.dir
+                        .make_fixed_output_path(FileIngestion::Flat, &h, name, refs, false)?;
                 let mut sink = HashSink::new(HashAlgo::Sha256);
                 nar::dump_bytes(&data, false, &mut sink).map_err(|e| e.to_string())?;
                 let (nh, ns) = sink.finish();
@@ -836,21 +880,27 @@ impl Store {
                 unreachable!("Git is added by add_git")
             }
         };
-        self.add_computed(src, p, nar_hash, nar_size, ca, method, &mut filter)
+        let info = PathInfo {
+            path: p,
+            nar_hash,
+            nar_size,
+            references: refs.clone(),
+            deriver: None,
+            ca: Some(ca),
+        };
+        self.add_computed(src, info, method, &mut filter)
     }
 
-    /// Copies `src` into the store at the path an add computed, with the
-    /// NAR hash and size it recorded and its content address.
+    /// Copies `src` into the store as the path an add computed, and registers
+    /// `info`, which describes it.
     fn add_computed(
         &self,
         src: &Path,
-        p: StorePath,
-        nar_hash: Hash,
-        nar_size: u64,
-        ca: String,
+        info: PathInfo,
         method: FileIngestion,
         filter: &mut Option<nar::Filter<'_>>,
     ) -> Result<StorePath> {
+        let p = info.path.clone();
         self.add_temp_root(&p)?;
         if self.is_valid(&p) {
             return Ok(p);
@@ -869,20 +919,18 @@ impl Store {
             FileIngestion::Recursive | FileIngestion::Git => fsutil::copy_tree(src, &tmp, filter)?,
             FileIngestion::Flat => {
                 fs::copy(src, &tmp).map_err(io_err("copying into store"))?;
+                // Only the contents are hashed: the copy is never
+                // executable.
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))
+                    .map_err(io_err("copying into store"))?;
             }
         }
         // Directories are renamed while still writable (macOS requires
         // that to update their `..` entry), then made read-only in place.
         fs::rename(&tmp, &real).map_err(io_err("moving into store"))?;
         canonicalise(&real)?;
-        self.register(&PathInfo {
-            path: p.clone(),
-            nar_hash,
-            nar_size,
-            references: BTreeSet::new(),
-            deriver: None,
-            ca: Some(ca),
-        })?;
+        self.register(&info)?;
         Ok(p)
     }
 
@@ -900,15 +948,15 @@ impl Store {
         )?;
         let (nar_hash, nar_size) = Store::nar_hash(src)?;
         let ca = format!("fixed:git:{}:{}", h.algo, h.to_nix32());
-        self.add_computed(
-            src,
-            p,
+        let info = PathInfo {
+            path: p,
             nar_hash,
             nar_size,
-            ca,
-            FileIngestion::Git,
-            &mut None,
-        )
+            references: BTreeSet::new(),
+            deriver: None,
+            ca: Some(ca),
+        };
+        self.add_computed(src, info, FileIngestion::Git, &mut None)
     }
 
     /// All paths reachable from `roots` through references.
