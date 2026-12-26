@@ -22,6 +22,7 @@ reads them.
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
 - `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
+- `builtins.path` and `builtins.filterSource` apply their filter to a path that is itself in the store; the filter was never called there and the whole path was taken, which gave NixOS systems with a manual, installer images and `nixos-install-tools` other store paths than Nix. Both also follow a symbolic link given as the path, as Nix does, where they added the link itself
 - `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
 - Two processes substituting the same path no longer replace each other's files: contents that match the narinfo and are in place already are kept; the downloads of an incomplete closure stay in the store, unregistered, instead of being removed under another process, until the path is substituted again
 - The old names `commit-lockfile-summary`, `build-compress-log`, `binary-caches-parallel-connections`, `build-impersonate-linux-26`, `build-keep-log` and `substitution-max-jobs` of Nix settings are accepted

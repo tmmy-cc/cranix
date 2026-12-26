@@ -756,11 +756,13 @@ impl Store {
                 .query_info(&root)?
                 .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(&root)))?;
             // Nix hashes the tree as it is fetched, so the hash comes from
-            // the narinfo of the path, wherever the contents are.
-            let (nar_hash, nar_size) = if sub.is_empty() {
+            // the narinfo of the path, wherever the contents are. A filter
+            // leaves entries out, so it needs an archive of its own.
+            let (nar_hash, nar_size) = if sub.is_empty() && filter.is_none() {
                 (info.nar_hash, info.nar_size)
             } else {
-                // An entry of the tree: its NAR is archived as usual.
+                // An entry or a filtered copy of the tree is archived as
+                // usual.
                 let mut sink = HashSink::new(HashAlgo::Sha256);
                 nar::dump_filtered(src, &mut sink, filter)
                     .map_err(io_err(format!("archiving '{}'", src.display())))?;

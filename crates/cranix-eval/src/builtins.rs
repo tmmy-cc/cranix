@@ -1418,6 +1418,7 @@ fn add_value_to_store(
     method: FileIngestion,
 ) -> R<Value> {
     let real = crate::parser::real_path(p);
+    let shown = crate::parser::displayed_path(p);
     if !crate::parser::has_file(real) {
         return err(format!("path '{}' does not exist", reader_name(p)));
     }
@@ -1425,7 +1426,7 @@ fn add_value_to_store(
         let dir = ev.scratch_dir("cranix-corepkgs")?;
         let core = corepkg("fetchurl.nix").unwrap_or_default();
         let r = match std::fs::write(dir.join("fetchurl.nix"), core) {
-            Ok(()) => add_path_source(ev, p, &dir, name, filter, method),
+            Ok(()) => add_path_source(ev, p, shown, &dir, name, filter, method),
             Err(e) => err(format!("copying '{}': {e}", reader_name(p))),
         };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1433,24 +1434,64 @@ fn add_value_to_store(
     }
     if let Some(core) = real.strip_prefix("/__corepkgs__/").and_then(corepkg) {
         let tmp = ev.scratch_file("cranix-corepkg", core.as_bytes())?;
-        let r = add_path_source(ev, p, &tmp, name, filter, method);
+        let r = add_path_source(ev, p, shown, &tmp, name, filter, method);
         let _ = std::fs::remove_file(&tmp);
         return r;
     }
-    let host = ev.store.resolve(&canon_path(real));
-    add_path_source(ev, p, &host, name, filter, method)
+    // As Nix, a symbolic link is followed: the tree it names is added, and
+    // the filter sees the paths of that tree.
+    let target = resolve_symlinks(ev, &canon_path(real))?;
+    let host = ev.store.resolve(&target);
+    let base = if shown == real { &target } else { shown };
+    add_path_source(ev, p, base, &host, name, filter, method)
 }
 
+/// `path` with every symbolic link in it followed, inside the store too.
+/// From an entry that does not exist on, the rest is taken as it is.
+fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
+    let mut todo: Vec<String> = path.rsplit('/').map(str::to_string).collect();
+    let mut done = String::new();
+    let mut followed = 0;
+    while let Some(part) = todo.pop() {
+        match part.as_str() {
+            "" | "." => continue,
+            ".." => {
+                done.truncate(done.rfind('/').unwrap_or(0));
+                continue;
+            }
+            _ => {}
+        }
+        let next = format!("{done}/{part}");
+        let host = ev.store.resolve(&next);
+        match std::fs::read_link(&host) {
+            Ok(to) => {
+                followed += 1;
+                if followed > 1024 {
+                    return err(format!("infinite symlink recursion in path '{path}'"));
+                }
+                if to.is_absolute() {
+                    done.clear();
+                }
+                todo.extend(to.to_string_lossy().rsplit('/').map(str::to_string));
+            }
+            Err(_) => done = next,
+        }
+    }
+    Ok(if done.is_empty() { "/".into() } else { done })
+}
+
+/// Adds `real` to the store for the path value `p`; the filter sees its
+/// entries below `logical_base`.
 fn add_path_source(
     ev: &Eval,
     p: &str,
+    logical_base: &str,
     real: &std::path::Path,
     name: &str,
     filter: Option<Value>,
     method: FileIngestion,
 ) -> R<Value> {
     let real_prefix = real.to_string_lossy().into_owned();
-    let logical_base = crate::parser::displayed_path(p).to_string();
     let failure: RefCell<Option<Box<crate::eval::EvalError>>> = RefCell::new(None);
     let filter = match filter {
         Some(f) => Some(ev.force_fn(&f)?),
