@@ -86,11 +86,12 @@ struct Parser<'a> {
     /// Dates and times become `{ _type = "timestamp"; value = …; }`, as
     /// with Nix's `parse-toml-timestamps` experimental feature.
     timestamps: bool,
-    /// How many arrays and inline tables enclose the current value.
+    /// How many tables and arrays enclose the current value.
     depth: usize,
 }
 
-/// How deeply arrays and inline tables may nest.
+/// How deeply tables and arrays may nest, whether by brackets, dotted keys
+/// or table headers.
 pub const MAX_TOML_DEPTH: usize = 2048;
 
 pub fn from_toml(src: &str) -> R<Value> {
@@ -203,7 +204,9 @@ impl Parser<'_> {
                     let array = self.at("[[");
                     self.i += if array { 2 } else { 1 };
                     self.ws();
+                    self.depth = 0;
                     let key = self.key()?;
+                    self.enter(key.len())?;
                     self.ws();
                     if array {
                         if !self.at("]]") {
@@ -235,8 +238,23 @@ impl Parser<'_> {
         self.ws();
         self.expect(b'=', "'=' after a key")?;
         self.ws();
+        // Each part of the key but the last is a table around the value.
+        self.enter(key.len() - 1)?;
         let v = self.value()?;
+        self.depth -= key.len() - 1;
         insert_dotted(table, &key, v)
+    }
+
+    /// Goes `levels` tables or arrays deeper. Bounded like fromJSON, so that
+    /// nesting cannot exhaust the stack.
+    fn enter(&mut self, levels: usize) -> R<()> {
+        if self.depth + levels > MAX_TOML_DEPTH {
+            return err(format!(
+                "tables and arrays nested deeper than {MAX_TOML_DEPTH} levels"
+            ));
+        }
+        self.depth += levels;
+        Ok(())
     }
 
     /// A possibly dotted key.
@@ -281,13 +299,7 @@ impl Parser<'_> {
 
     fn value(&mut self) -> R<Node> {
         if matches!(self.peek(), Some(b'[' | b'{')) {
-            // Bounded like fromJSON, so that nesting cannot exhaust the stack.
-            if self.depth == MAX_TOML_DEPTH {
-                return err(format!(
-                    "arrays and inline tables nested deeper than {MAX_TOML_DEPTH} levels"
-                ));
-            }
-            self.depth += 1;
+            self.enter(1)?;
             let v = self.nested();
             self.depth -= 1;
             return v;
@@ -799,6 +811,21 @@ mod tests {
         // The fuzzer's crash: unclosed arrays far deeper than the bound.
         let deeper = format!("1={}", "[".repeat(13145));
         assert!(from_toml(&deeper).is_err());
+
+        // Dotted keys and table headers nest without brackets.
+        let dotted = |n: usize| vec!["a"; n].join(".");
+        assert!(from_toml(&format!("{} = 1", dotted(n + 1))).is_ok());
+        assert!(from_toml(&format!("{} = 1", dotted(n + 2))).is_err());
+        assert!(from_toml(&format!("{} = 1", dotted(22000))).is_err());
+        assert!(from_toml(&format!("[{}]", dotted(n))).is_ok());
+        assert!(from_toml(&format!("[{}]", dotted(n + 1))).is_err());
+        assert!(from_toml(&format!("[[{}]]", dotted(22000))).is_err());
+        // The bound covers all three together.
+        let half = dotted(n / 2);
+        assert!(from_toml(&format!("[{half}]\n{half} = [1]")).is_ok());
+        assert!(from_toml(&format!("[{half}]\n{half} = [[1]]")).is_err());
+        // A header starts at the root again.
+        assert!(from_toml(&format!("[{half}]\n[{}]\nb = 1", dotted(n))).is_ok());
     }
 }
 

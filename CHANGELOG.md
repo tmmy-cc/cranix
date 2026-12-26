@@ -34,6 +34,7 @@ reads them.
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI
 - `scopedImport {}` no longer panics when the imported file uses a builtin
+- `builtins.fromTOML` bounds the nesting of dotted keys and table headers at 2048 levels as it does for arrays and inline tables, so a key of thousands of parts is an error instead of a stack overflow
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
 - `post-build-hook` runs after each local build with `DRV_PATH` and `OUT_PATHS`, its output goes to the build log, and a failing hook fails the build (it was accepted but never run); it also runs for `--check` builds that find no difference, but not for outputs another process built meanwhile. Unlike Nix 2.35 it runs in the build's own thread, `NIX_CONFIG` is passed on as it is, and a client's `post-build-hook` is not applied by the daemon
 - **Target version:** cranix follows Nix 2.35.6. `nix --version` prints
