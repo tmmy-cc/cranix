@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
+use cranix_store::cancel::Failures;
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
 use cranix_store::settings::Settings;
@@ -851,7 +852,7 @@ impl Conn<'_> {
             }
             Op::SetOptions => {
                 self.opts.keep_failed = self.r.read_bool()?;
-                self.r.read_u64()?; // keepGoing
+                self.opts.keep_going = self.r.read_bool()?;
                 self.r.read_u64()?; // tryFallback
                 self.r.read_u64()?; // verbosity
                 let jobs = self.r.read_u64()?;
@@ -1490,9 +1491,11 @@ impl Conn<'_> {
     fn realise(
         &self,
         drvs: &[StorePath],
+        failures: Option<Arc<Mutex<Failures>>>,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let _g = self.d.gc.read().unwrap();
         let mut opts = self.build_opts();
+        opts.failures = failures;
         if !self.substitute {
             opts.substitute = false;
         }
@@ -1546,7 +1549,7 @@ impl Conn<'_> {
         targets: &[DerivedPath],
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let drvs = self.drvs_of(targets)?;
-        self.realise(&drvs)
+        self.realise(&drvs, None)
     }
 
     /// Holds the outputs of `targets` with the connection (`BuildPaths`
@@ -1620,7 +1623,30 @@ impl Conn<'_> {
                 }
             }
         }
-        let all = self.build_targets(targets);
+        let failures = Arc::new(Mutex::new(Failures::default()));
+        let all = self
+            .drvs_of(targets)
+            .and_then(|d| self.realise(&d, Some(failures.clone())));
+        let failures = std::mem::take(&mut *failures.lock().unwrap());
+        let mut told = BTreeSet::new();
+        let mut cancelled = Vec::new();
+        // The derivations whose own results tell of their failure.
+        let mut shown = BTreeSet::new();
+        for t in targets {
+            if let DerivedPath::Built { drv, outputs } = t
+                && failures.failed.contains_key(drv)
+            {
+                let d = s.read_derivation(drv)?;
+                let present = self.present_outputs(drv, &d);
+                let wanted = |n: &String| outputs.as_ref().is_none_or(|o| o.contains(n));
+                if d.outputs
+                    .keys()
+                    .any(|n| wanted(n) && !present.contains_key(n))
+                {
+                    shown.insert(drv.clone());
+                }
+            }
+        }
         let mut out = Vec::new();
         for t in targets {
             let res = match t {
@@ -1703,6 +1729,46 @@ impl Conn<'_> {
                             res.built_outputs.insert(n.clone(), r);
                         }
                         res
+                    } else if let Some(e) = failures.failed.get(&front_path) {
+                        BuildResult {
+                            status: BuildStatus::PermanentFailure,
+                            ..BuildResult::failure(e.clone())
+                        }
+                    } else if let Some(by) = failures.blocked.get(&front_path) {
+                        let mut msg = format!(
+                            "Cannot build '{}'.\nReason: {} {} failed.",
+                            s.dir.print(&front_path),
+                            by.len(),
+                            if by.len() == 1 {
+                                "dependency"
+                            } else {
+                                "dependencies"
+                            }
+                        );
+                        // Nothing else tells the client about a failure of a
+                        // derivation it did not name.
+                        let mut todo = by.clone();
+                        while let Some(p) = todo.pop() {
+                            if !told.insert(p.clone()) {
+                                continue;
+                            }
+                            todo.extend(failures.blocked.get(&p).into_iter().flatten().cloned());
+                            if let Some(e) = failures.failed.get(&p)
+                                && !shown.contains(&p)
+                            {
+                                msg.push('\n');
+                                msg.push_str(e);
+                            }
+                        }
+                        BuildResult {
+                            status: BuildStatus::DependencyFailed,
+                            ..BuildResult::failure(msg)
+                        }
+                    } else if !failures.failed.is_empty() {
+                        // Another failure ended this build, or kept it from
+                        // starting. As in Nix, it has no result.
+                        cancelled.push(t);
+                        continue;
                     } else {
                         let msg = all
                             .as_ref()
@@ -1717,6 +1783,19 @@ impl Conn<'_> {
                 }
             };
             out.push((t.clone(), res));
+        }
+        // The outputs wanted of the derivation that failed may be valid from
+        // before. Then these results have to tell of the failure.
+        if out.iter().all(|(_, r)| r.status.success())
+            && let Err(e) = &all
+        {
+            out.extend(cancelled.into_iter().map(|t| {
+                let res = BuildResult {
+                    status: BuildStatus::MiscFailure,
+                    ..BuildResult::failure(e.clone())
+                };
+                (t.clone(), res)
+            }));
         }
         Ok(out)
     }

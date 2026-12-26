@@ -285,7 +285,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             for a in args {
                 v.push(match a.as_str() {
                     "--no-out-link" => "--no-link".into(),
-                    "-k" | "--keep-going" | "-Q" | "--no-build-output" => continue,
+                    "-Q" | "--no-build-output" => continue,
                     _ => a,
                 });
             }
@@ -587,6 +587,7 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
         "--serve" => c(&["--serve"], rest),
         "-r" | "--realise" => {
             let mut root = None;
+            let mut keep_going = false;
             let mut paths = Vec::new();
             let mut it = rest.into_iter();
             while let Some(a) = it.next() {
@@ -594,15 +595,20 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                     "--add-root" => {
                         root = Some(it.next().ok_or("--add-root requires an argument")?)
                     }
-                    "--indirect" | "-k" | "--keep-going" => {}
+                    "--indirect" => {}
+                    "-k" | "--keep-going" => keep_going = true,
                     _ if a.starts_with('-') => {
                         return Err(unsupported(&format!("nix-store --realise {a}"), ""));
                     }
                     _ => paths.push(a),
                 }
             }
+            let mut store = store.to_vec();
+            if keep_going {
+                store.extend(s(&["--option", "keep-going", "true"]));
+            }
             Ok(Plan::Native(Native::Realise {
-                store: store.to_vec(),
+                store,
                 paths,
                 root,
                 ssh,
@@ -1381,6 +1387,7 @@ mod tests {
                 "import <nixpkgs/nixos>",
                 "-A",
                 "system",
+                "-k",
                 "--no-link"
             ])
         );
