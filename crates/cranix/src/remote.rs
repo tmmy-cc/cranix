@@ -55,6 +55,22 @@ impl Session {
         })
     }
 
+    /// Copies the closures of `drvs` from `eval` and prints what building
+    /// them on the daemon would do.
+    pub fn show_missing(&mut self, eval: &Store, drvs: &[StorePath]) -> Result<(), String> {
+        self.copy_closure(eval, drvs)?;
+        let targets: Vec<DerivedPath> = drvs
+            .iter()
+            .map(|d| DerivedPath::Built {
+                drv: d.clone(),
+                outputs: None,
+            })
+            .collect();
+        let m = self.conn.query_missing(&targets)?;
+        crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m.build));
+        Ok(())
+    }
+
     /// Copies the closures of `drvs` from `eval` and builds them on the
     /// daemon. Returns each derivation's output paths.
     pub fn realise(

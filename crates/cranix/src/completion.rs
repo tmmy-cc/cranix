@@ -335,6 +335,11 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             o!(&["--no-link"], &[], "do not create symlinks to the outputs"),
             o!(
+                &["--dry-run"],
+                &[],
+                "print what would be built or fetched and stop"
+            ),
+            o!(
                 &["--json"],
                 &[],
                 "print the derivations and their outputs as JSON"
