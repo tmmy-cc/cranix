@@ -16,6 +16,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# The macOS jobs run on `cranix-macos-vm`: a self-hosted Mac that starts a
+# fresh macOS 15 VM for each job. Pull requests from forks use GitHub's
+# runners.
+
 jobs:
   lint:
     name: fmt and warnings
@@ -63,7 +67,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: aarch64-darwin
             runner: macos-15
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.system == 'aarch64-darwin' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || matrix.runner }}
     env:
       CRANIX: ${{ github.workspace }}/target/release/cranix
     steps:
@@ -72,6 +76,9 @@ jobs:
         with:
           cache-key: test
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Rust comes from the dev shell.
+          cmd-format: nix develop -c {0}
       - name: cargo test
         run: .github/dev cargo test --workspace --locked
       - name: cargo build --release
@@ -130,7 +137,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: aarch64-darwin
             runner: macos-15
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.system == 'aarch64-darwin' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nix
@@ -159,7 +166,7 @@ jobs:
   # without Nix.
   installer-bundle-darwin:
     name: installer bundle (aarch64-darwin)
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || 'macos-15' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nix
@@ -188,7 +195,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [install, upgrade]
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -209,7 +216,7 @@ jobs:
   nix-darwin:
     name: nix-darwin switch
     needs: installer-bundle-darwin
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

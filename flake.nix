@@ -84,6 +84,7 @@
             rustfmt
             rust-analyzer
             python3
+            git
             mandoc
             nix
             cargo-llvm-cov
