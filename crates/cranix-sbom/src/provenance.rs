@@ -62,19 +62,28 @@ fn internal_parameters(drv: &Derivation, opts: &BuildOptions) -> Value {
     paths.sort();
     let mut impure = opts.allowed_impure_host_deps.clone();
     impure.sort();
-    json!({
+    // An external builder isolates its builds itself: no sandbox settings
+    // apply to them.
+    let external = opts
+        .external_builder(&drv.platform)
+        .filter(|_| opts.external_builders_enabled && !drv.builder.starts_with("builtin:"));
+    let mut v = json!({
         "system": opts.system,
         "platform": drv.platform,
         "systemFeatures": features,
         "sandbox": {
-            "mode": opts.sandbox.name(),
+            "mode": external.map_or(opts.sandbox.name(), |_| "false"),
             "paths": paths,
             "fallback": opts.sandbox_fallback,
             "allowedImpureHostDeps": impure,
         },
         "timeout": opts.timeout,
         "maxSilentTime": opts.max_silent_time,
-    })
+    });
+    if let Some(b) = external {
+        v["externalBuilder"] = json!({ "program": b.program, "args": b.args });
+    }
+    v
 }
 
 /// One statement per output of `drv_path`, in output name order. Outputs

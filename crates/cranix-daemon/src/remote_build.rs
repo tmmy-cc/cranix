@@ -164,7 +164,13 @@ impl BuildHook for RemoteBuilders {
                     la.total_cmp(&lb)
                 });
             let Some(i) = free else {
-                if local_ok && st.local_running < inner.local_jobs {
+                // As in Nix, only a system this machine runs is built here
+                // while the machines for it are busy: an external builder is
+                // for systems without any.
+                if local_ok
+                    && opts.runs_platform(&drv.platform)
+                    && st.local_running < inner.local_jobs
+                {
                     return Ok(HookOutcome::Local(Some(self.local_slot(&mut st))));
                 }
                 drop(inner.cv.wait(st).unwrap());

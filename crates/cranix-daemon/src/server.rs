@@ -1436,6 +1436,7 @@ impl Conn<'_> {
                 let f: BTreeSet<&str> = value.split_whitespace().collect();
                 self.opts.ca_derivations |= f.contains("ca-derivations");
                 self.opts.impure_derivations |= f.contains("impure-derivations");
+                self.opts.external_builders_enabled |= f.contains("external-builders");
                 self.opts.cgroups_feature |= f.contains("cgroups");
                 self.opts.auto_allocate_uids_feature |= f.contains("auto-allocate-uids");
             }

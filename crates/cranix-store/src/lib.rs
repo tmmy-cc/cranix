@@ -14,6 +14,7 @@ pub mod buildenv;
 mod ca;
 pub mod cgroup;
 pub mod check;
+pub mod external_builder;
 mod fsutil;
 pub mod gc_roots;
 pub mod http;
