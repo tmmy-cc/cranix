@@ -54,7 +54,7 @@ commands:
   eval [FILE | --expr E | INSTALLABLE] [-A ATTR] [--json | --raw] [--lazy]
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
   instantiate --parse [FILE | - | --expr E]     check the syntax
-  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--json] [-j N] [-L] [--keep-failed] [--check]
+  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--dry-run] [--json] [-j N] [-L] [--keep-failed] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
@@ -1448,6 +1448,9 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if check && cli.remote.is_some() {
         return Err("build --check rebuilds in a local store; pass --store DIR".into());
     }
+    if t.flags.contains("--dry-run") {
+        return dry_run(cli, &ev.store, &drvs, &opts, t.flags.contains("--json"));
+    }
     let (res, mut session) = match installable
         .as_ref()
         .and_then(|_| flake_cmd::present_outputs(&ev, &paths))
@@ -1497,7 +1500,7 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     let no_link = t.flags.contains("--no-link");
     let json = t.flags.contains("--json");
     // As Nix's `--json`: each derivation with the outputs built of it.
-    let mut built: Vec<(&StorePath, Vec<(&String, String)>)> = Vec::new();
+    let mut built: Built = Vec::new();
     // As nix-build, the links are numbered by derivation: `result`,
     // `result-dev`, `result-2`.
     let mut linked: Vec<&StorePath> = Vec::new();
@@ -1512,8 +1515,8 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         let s = ev.store.dir.print(p);
         if json {
             match built.iter_mut().find(|(b, _)| *b == d) {
-                Some((_, outs)) => outs.push((out, s.clone())),
-                None => built.push((d, vec![(out, s.clone())])),
+                Some((_, outs)) => outs.push((out, Some(s.clone()))),
+                None => built.push((d, vec![(out, Some(s.clone()))])),
             }
         } else {
             println!("{s}");
@@ -1536,26 +1539,72 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         }
     }
     if json {
-        let mut s = String::from("[");
-        for (n, (d, outs)) in built.iter().enumerate() {
-            if n > 0 {
+        print_built(&ev.store.dir, &built);
+    }
+    Ok(())
+}
+
+/// Derivations with the outputs asked for and their paths, which are not
+/// known before the build for content-addressed derivations.
+type Built<'a> = Vec<(&'a StorePath, Vec<(&'a String, Option<String>)>)>;
+
+/// Prints `built` as the `--json` of Nix's `build`.
+fn print_built(sd: &StoreDir, built: &Built) {
+    let mut s = String::from("[");
+    for (n, (d, outs)) in built.iter().enumerate() {
+        if n > 0 {
+            s.push(',');
+        }
+        s.push_str("{\"drvPath\":");
+        print::json_string(&sd.print(d), &mut s);
+        s.push_str(",\"outputs\":{");
+        for (m, (name, path)) in outs.iter().enumerate() {
+            if m > 0 {
                 s.push(',');
             }
-            s.push_str("{\"drvPath\":");
-            print::json_string(&ev.store.dir.print(d), &mut s);
-            s.push_str(",\"outputs\":{");
-            for (m, (name, path)) in outs.iter().enumerate() {
-                if m > 0 {
-                    s.push(',');
-                }
-                print::json_string(name, &mut s);
-                s.push(':');
-                print::json_string(path, &mut s);
+            print::json_string(name, &mut s);
+            s.push(':');
+            match path {
+                Some(p) => print::json_string(p, &mut s),
+                None => s.push_str("null"),
             }
-            s.push_str("}}");
         }
-        s.push(']');
-        println!("{s}");
+        s.push_str("}}");
+    }
+    s.push(']');
+    println!("{s}");
+}
+
+/// `build --dry-run`: tells what building `drvs` would build and fetch.
+fn dry_run(
+    cli: &Cli,
+    store: &Store,
+    drvs: &[(StorePath, String)],
+    opts: &BuildOptions,
+    json: bool,
+) -> Result<(), String> {
+    let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
+    match &cli.remote {
+        Some(u) => remote::Session::open(u)?.show_missing(store, &paths)?,
+        None => {
+            let m = store.query_missing(&paths, &[], opts.substitute);
+            print_missing(&store.dir, &m, &store.build_order(&m.build));
+        }
+    }
+    progress::close();
+    if json {
+        let mut built: Built = Vec::new();
+        for (d, out) in drvs {
+            let path = store.read_derivation(d)?.outputs.get(out).and_then(|o| {
+                let p = o.path.as_ref()?;
+                Some(store.dir.print(p))
+            });
+            match built.iter_mut().find(|(b, _)| *b == d) {
+                Some((_, outs)) => outs.push((out, path)),
+                None => built.push((d, vec![(out, path)])),
+            }
+        }
+        print_built(&store.dir, &built);
     }
     Ok(())
 }
