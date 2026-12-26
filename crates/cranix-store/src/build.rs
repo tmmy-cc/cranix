@@ -868,6 +868,8 @@ impl Store {
         use std::io::{BufRead, BufReader};
         use std::os::unix::process::ExitStatusExt;
         use std::process::{Command, Stdio};
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        opts.check_cancelled()?;
         let hook = &opts.post_build_hook;
         let out_paths = outputs
             .values()
@@ -876,15 +878,20 @@ impl Store {
             .into_iter()
             .collect::<Vec<_>>()
             .join(" ");
-        let (reader, writer) =
-            std::io::pipe().map_err(|e| format!("running post-build-hook '{hook}': {e}"))?;
-        let child = Command::new(hook)
+        let fail = |e: std::io::Error| format!("running post-build-hook '{hook}': {e}");
+        let (log, writer) = log_pipe().map_err(fail)?;
+        let (stop, stop_w) = log_pipe().map_err(fail)?;
+        let mut cmd = Command::new(hook);
+        close_inherited(&mut cmd);
+        let child = cmd
             .env("DRV_PATH", self.dir.print(drv_path))
             .env("OUT_PATHS", out_paths)
             .stdin(Stdio::null())
-            .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+            .stdout(writer.try_clone().map_err(fail)?)
             .stderr(writer)
             .spawn();
+        // The command holds the write ends of the log pipe.
+        drop(cmd);
         let mut child = match child {
             Ok(c) => c,
             // Nix's child process fails to exec and exits with 1.
@@ -893,12 +900,43 @@ impl Store {
                 return Err(format!("program \"{hook}\" failed with exit code 1"));
             }
         };
-        for line in BufReader::new(reader).lines().map_while(|l| l.ok()) {
-            log_message(opts.logger.as_ref(), &line);
+        // It stays in the process group of this process, so that an interrupt
+        // from the terminal reaches it.
+        let pid = child.id() as libc::pid_t;
+        if let Some(c) = &opts.cancel {
+            c.add(pid);
         }
-        let status = child.wait().map_err(|e| e.to_string())?;
+        let reader = LogReader {
+            log,
+            stop,
+            rest: 1 << 16,
+        };
+        let (log_open, log_ended) = channel::<()>();
+        let (status, cancelled) = std::thread::scope(|s| {
+            s.spawn(move || {
+                let _log_open = log_open;
+                for line in BufReader::new(reader).split(b'\n').map_while(|l| l.ok()) {
+                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                    log_message(opts.logger.as_ref(), &String::from_utf8_lossy(line));
+                }
+            });
+            let exited = wait_exited(pid);
+            // The hook lasts until every process that has its log open is
+            // gone, unless it was ended.
+            while log_ended.recv_timeout(Duration::from_millis(100))
+                == Err(RecvTimeoutError::Timeout)
+                && opts.check_cancelled().is_ok()
+            {}
+            drop(stop_w);
+            let cancelled = opts.cancel.as_ref().is_some_and(|c| c.remove(pid));
+            (exited.and_then(|()| child.wait()), cancelled)
+        });
+        let status = status.map_err(fail)?;
         if status.success() {
             return Ok(());
+        }
+        if cancelled {
+            return Err(CANCELLED.into());
         }
         let why = match (status.code(), status.signal()) {
             (Some(c), _) => format!("failed with exit code {c}"),
@@ -1861,7 +1899,10 @@ impl Store {
         .arg(url);
         let st = match &opts.cancel {
             Some(c) => c.status(&mut cmd),
-            None => cmd.status(),
+            None => {
+                close_inherited(&mut cmd);
+                cmd.status()
+            }
         }
         .map_err(|e| format!("running curl: {e}"))?;
         opts.check_cancelled()?;
@@ -1977,6 +2018,22 @@ fn log_pipe() -> std::io::Result<(fs::File, fs::File)> {
         }
         Ok(files)
     }
+}
+
+/// Has the process of `cmd` close the descriptors it inherits, such as the
+/// log pipe of a build that starts meanwhile. On Linux they are closed on
+/// exec from the start.
+pub fn close_inherited(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: close_on_exec makes system calls only.
+    unsafe {
+        cmd.pre_exec(|| {
+            close_on_exec();
+            Ok(())
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cmd;
 }
 
 /// Has `exec` close every descriptor but the standard ones. A builder that

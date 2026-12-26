@@ -52,6 +52,7 @@ reads them.
 - Builds as root give the store directory to `build-users-group`, as in Nix; with a group other than the store's own they failed with `Permission denied`
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
 - `post-build-hook` runs after each local build with `DRV_PATH` and `OUT_PATHS`, its output goes to the build log, and a failing hook fails the build (it was accepted but never run); it also runs for `--check` builds that find no difference, but not for outputs another process built meanwhile. Unlike Nix 2.35 it runs in the build's own thread, `NIX_CONFIG` is passed on as it is, and a client's `post-build-hook` is not applied by the daemon
+- A daemon reports the failure of a `post-build-hook` for the derivation that was asked for (it reported success), a failed build ends the hooks that run, and on macOS a hook, `builtin:fetchurl` or the `ssh` of a remote builder no longer holds up an unrelated build whose log it inherited
 - **Target version:** cranix follows Nix 2.35.6. `nix --version` prints
   `nix (cranix, compatible with Nix 2.35) 2.35.6`, `cranix --version`
   names 2.35.6, `builtins.nixVersion` is `2.35.6`, the daemon reports it

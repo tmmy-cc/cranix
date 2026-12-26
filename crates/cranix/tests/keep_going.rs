@@ -98,6 +98,39 @@ fn a_failure_ends_the_running_builds() {
     assert!(env.built().is_empty(), "{:?}", env.built());
 }
 
+/// The hook that runs is ended too, although a process it leaves behind
+/// keeps its output open. What it ran for stays built.
+#[test]
+fn a_failure_ends_the_running_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("hook");
+    let hook = env.root.join("hook.sh");
+    let (ran, done) = (env.root.join("ran"), env.root.join("done"));
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho > {}\nsleep 30\necho > {}\n",
+            ran.display(),
+            done.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = hook.to_str().unwrap();
+    let args = ["build", "--no-link", "--option", "post-build-hook", hook];
+    let (out, took) = env.build("cranix", &args, 0, &["bad", "slow"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(took < Duration::from_secs(20), "{took:?}\n{err}");
+    assert!(ran.exists() && !done.exists(), "{err}");
+    assert!(err.contains("-bad.drv' failed"), "{err}");
+    assert!(
+        !err.contains("hook.sh") && !err.contains("cancelled"),
+        "{err}"
+    );
+    assert_eq!(env.built(), ["slow"]);
+}
+
 #[test]
 fn keep_going_builds_what_does_not_need_the_failure() {
     for (arg0, args) in [

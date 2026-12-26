@@ -1096,6 +1096,41 @@ fn results_tell_failures_apart() {
     assert!(failed[0].1.error_msg.contains("-half.drv"), "{res:?}");
 }
 
+/// The outputs of a derivation whose post-build hook failed are valid. The
+/// result tells of the failure all the same, until they are asked for again.
+#[test]
+fn results_tell_of_a_failed_hook() {
+    let root = scratch("hook-failures");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let ok = write_drv(&store, "ok", "echo > $out", &[]);
+    let mut config = DaemonConfig::default();
+    config.build.post_build_hook = "/usr/bin/false".into();
+    if !Path::new("/usr/bin/false").exists() {
+        config.build.post_build_hook = root.join("missing").display().to_string();
+    }
+    let daemon = Arc::new(Daemon::new(
+        Store::open_at(&root.join("s")).unwrap(),
+        config,
+    ));
+    let target = [DerivedPath::Built {
+        drv: ok,
+        outputs: None,
+    }];
+    let build = || {
+        connect(&daemon, true)
+            .build_paths_with_results(&target)
+            .unwrap()
+    };
+    let res = build();
+    assert_eq!(res[0].1.status, BuildStatus::PermanentFailure, "{res:?}");
+    assert!(
+        res[0].1.error_msg.contains("failed with exit code 1"),
+        "{res:?}"
+    );
+    let res = build();
+    assert_eq!(res[0].1.status, BuildStatus::AlreadyValid, "{res:?}");
+}
+
 /// A daemon registers a build's outputs before a manifest that references
 /// them: a derivation built through the daemon is valid when the manifest
 /// is added next, which needs that invariant to register.

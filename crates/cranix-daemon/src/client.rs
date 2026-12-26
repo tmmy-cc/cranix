@@ -205,10 +205,12 @@ pub(crate) fn ssh_command(
             line.push(shell_quote(s));
         }
         let mut c = Command::new("sh");
+        cranix_store::build::close_inherited(&mut c);
         c.arg("-c").arg(line.join(" "));
         return Ok(c);
     }
     let mut c = Command::new("ssh");
+    cranix_store::build::close_inherited(&mut c);
     c.arg("-x").arg("-a");
     if let Ok(opts) = std::env::var("NIX_SSHOPTS") {
         c.args(opts.split_whitespace());
