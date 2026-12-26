@@ -30,6 +30,7 @@ reads them.
 - `builtins.path` and `builtins.filterSource` keep the references of a store path they copy, build a derivation output given as the path first if the store can build, and name the copy of a path that ends in `/`, `/.` or `/..` as Nix does; each gave another store path or an error before. `builtins.path` checks `sha256` with `recursive = false` too, does not read the source if the expected path is in the store, and refuses unknown arguments
 - a file added with flat hashing is never executable, so that `store verify` finds it unmodified
 - `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
+- A build no longer waits now and then for an unrelated one that inherited its log
 - Two processes substituting the same path no longer replace each other's files: contents that match the narinfo and are in place already are kept; the downloads of an incomplete closure stay in the store, unregistered, instead of being removed under another process, until the path is substituted again
 - The old names `commit-lockfile-summary`, `build-compress-log`, `binary-caches-parallel-connections`, `build-impersonate-linux-26`, `build-keep-log` and `substitution-max-jobs` of Nix settings are accepted
 - `__dump-language` prints the documentation of the built-ins and constants of the language as JSON, as Nix 2.35.6 does

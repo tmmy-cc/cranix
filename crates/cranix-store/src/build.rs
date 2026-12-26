@@ -1605,6 +1605,8 @@ impl Store {
         // SAFETY: the closure makes only async-signal-safe calls.
         unsafe {
             cmd.pre_exec(move || {
+                #[cfg(target_os = "macos")]
+                close_on_exec();
                 for &fd in &inherited {
                     libc::fcntl(fd, libc::F_SETFD, 0);
                 }
@@ -1934,21 +1936,65 @@ impl Read for LogReader {
     }
 }
 
-/// A pipe whose ends are closed on exec.
+/// A pipe whose ends are closed on exec. Another thread may fork while it
+/// is made: Linux sets the flag in the same call, and elsewhere builders
+/// run [`close_on_exec`].
 fn log_pipe() -> std::io::Result<(fs::File, fs::File)> {
     use std::os::fd::FromRawFd;
     let mut fds = [0; 2];
     // SAFETY: `fds` has room for both descriptors, which are owned by the
     // returned files.
     unsafe {
-        if libc::pipe(fds.as_mut_ptr()) != 0 {
+        #[cfg(target_os = "linux")]
+        let r = libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC);
+        #[cfg(not(target_os = "linux"))]
+        let r = libc::pipe(fds.as_mut_ptr());
+        if r != 0 {
             return Err(std::io::Error::last_os_error());
         }
         let files = (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]));
+        #[cfg(not(target_os = "linux"))]
         for fd in fds {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
         Ok(files)
+    }
+}
+
+/// Has `exec` close every descriptor but the standard ones. A builder that
+/// keeps the log pipe of another build would hold up the end of that build.
+/// For use between `fork` and `exec`: it makes system calls only.
+#[cfg(target_os = "macos")]
+pub(crate) fn close_on_exec() {
+    const MAX: usize = 4096;
+    const NONE: libc::proc_fdinfo = libc::proc_fdinfo {
+        proc_fd: 0,
+        proc_fdtype: 0,
+    };
+    let mut fds = [NONE; MAX];
+    let size = std::mem::size_of_val(&fds) as libc::c_int;
+    let set = |fd| {
+        if fd > 2 {
+            // SAFETY: fcntl on a number that is no descriptor only fails.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+    };
+    // SAFETY: the buffer has room for `size` bytes.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if n > 0 && n < size {
+        let n = n as usize / std::mem::size_of::<libc::proc_fdinfo>();
+        fds[..n].iter().for_each(|f| set(f.proc_fd));
+    } else {
+        // SAFETY: getdtablesize has no preconditions.
+        (3..unsafe { libc::getdtablesize() }).for_each(set);
     }
 }
 
@@ -2310,6 +2356,38 @@ mod attrs_sh_tests {
 mod output_lock_tests {
     use super::{LogReader, OutputLock, log_pipe};
     use std::io::{Read, Write};
+
+    /// Descriptors another thread opened without the flag stay out of a
+    /// child that runs `close_on_exec`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn builders_inherit_only_the_standard_descriptors() {
+        use std::os::unix::process::CommandExt;
+        let mut fds = [0; 2];
+        // SAFETY: `fds` has room for both descriptors.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let run = |sweep: bool| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", &format!("true 2>/dev/null >&{}", fds[1])]);
+            if sweep {
+                // SAFETY: close_on_exec makes system calls only.
+                unsafe {
+                    c.pre_exec(|| {
+                        super::close_on_exec();
+                        Ok(())
+                    })
+                };
+            }
+            c.status().unwrap().success()
+        };
+        assert!(run(false));
+        assert!(!run(true));
+        // SAFETY: the test owns both descriptors.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("cranix-out-lock-{name}-{}", std::process::id()));
