@@ -1,0 +1,117 @@
+//! Which settings of the user leave the client for a daemon.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
+
+fn cranix(root: &Path) -> Command {
+    let mut c = Command::new(CRANIX);
+    c.env_remove("CRANIX_CONFIG")
+        .env("HOME", root)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("NIX_CONF_DIR", root.join("etc"))
+        .env("NIX_CONFIG", "substituters =\nsandbox = false");
+    c
+}
+
+struct Stop(Child);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A daemon of this machine gets the user's settings. A machine reached
+/// with ssh does not, since they may hold passwords.
+#[test]
+fn only_a_local_daemon_gets_the_settings() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("cranix-dset-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("bin")).unwrap();
+    let ssh = root.join("bin/ssh");
+    let mut f = fs::File::create(&ssh).unwrap();
+    write!(
+        f,
+        "#!/bin/sh\ncase \"$*\" in *'-O check'*) exit 0;; esac\ntee -a {root}/wire | NIX_CONFIG='sandbox = false\nsubstituters =' CRANIX_STORE={root}/s exec {CRANIX} daemon --stdio\n",
+        root = root.display()
+    )
+    .unwrap();
+    drop(f);
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("sleep"))
+        .find(|p| p.exists())
+        .expect("sleep in PATH");
+    fs::write(
+        root.join("x.nix"),
+        r#"{ t }: derivation { name = "slow-${t}"; system = builtins.currentSystem;
+          builder = "/bin/sh"; args = [ "-c" "@sleep@ 4; echo > $out" ]; }"#
+            .replace("@sleep@", &sleep.display().to_string()),
+    )
+    .unwrap();
+    let socket = root.join("sock");
+    let _daemon = Stop(
+        cranix(&root)
+            .env("CRANIX_STORE", root.join("s"))
+            .args(["daemon", "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..500 {
+        if UnixStream::connect(&socket).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let build = |uri: String, tag: &str| {
+        cranix(&root)
+            .env("PATH", &path)
+            .env(
+                "NIX_CONFIG",
+                "substituters =\ntimeout = 1\nnetrc-file = /secret-netrc\nextra-substituters = file:///secret-cache",
+            )
+            .args(["--store", &uri, "build", "--no-link"])
+            .arg(root.join("x.nix"))
+            .args(["--argstr", "t", tag])
+            .output()
+            .unwrap()
+    };
+    let store = root.join("s/store");
+    let o = build(
+        format!("unix://{}?store={}", socket.display(), store.display()),
+        "local",
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("timed out"), "{err}");
+
+    let o = build(format!("ssh-ng://host?store={}", store.display()), "ssh");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    let wire = fs::read(root.join("wire")).unwrap();
+    let has = |s: &str| wire.windows(s.len()).any(|w| w == s.as_bytes());
+    assert!(has("slow-ssh"));
+    for s in ["secret-netrc", "secret-cache", "timeout"] {
+        assert!(!has(s), "the other machine got '{s}'");
+    }
+    let _ = fs::remove_dir_all(&root);
+}

@@ -1414,10 +1414,11 @@ impl Conn<'_> {
         Ok(())
     }
 
-    /// Applies one setting a client sends with `SetOptions`. The build
-    /// limits apply to every client; trusted clients may also enable the
-    /// experimental features the builder uses. The daemon's own settings
-    /// decide everything else, such as the sandbox and the build users. Returns `false` for a setting ignored because
+    /// Applies one setting a client sends with `SetOptions`, for its
+    /// connection. The build limits apply to every client; trusted clients
+    /// may also enable the experimental features the builder uses. The
+    /// daemon's own settings decide everything else, such as the sandbox
+    /// and the build users. Returns `false` for a setting ignored because
     /// the client is untrusted, which Nix would apply for a trusted one.
     fn client_setting(&mut self, name: &str, value: &str) -> bool {
         let num = || value.parse::<u64>().ok();
@@ -1440,7 +1441,7 @@ impl Conn<'_> {
                 self.opts.auto_allocate_uids_feature |= f.contains("auto-allocate-uids");
             }
             // Nix lets untrusted clients turn off remote builders.
-            "builders" if value.is_empty() => {}
+            "builders" if value.is_empty() => self.opts.hook = None,
             _ => return self.trusted,
         }
         true

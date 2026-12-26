@@ -39,8 +39,9 @@ let
 
   # Prints the supplementary groups of the builder.
   groups = pkgs.writeText "groups.nix" ''
+    { tag ? "check" }:
     derivation {
-      name = "groups-check";
+      name = "groups-''${tag}";
       system = builtins.currentSystem;
       builder = "/bin/sh";
       args = [ "-c" "while read key rest; do if [ $key = Groups: ]; then echo $rest > $out; fi; done < /proc/self/status" ];
@@ -145,6 +146,7 @@ pkgs.testers.runNixOSTest {
       gid = 4242;
       members = map (n: "nixbld${toString n}") (pkgs.lib.range 1 4);
     };
+    users.groups.other-builders.members = [ "nixbld4" ];
     # Lets `nix-store --verify --check-contents` hash the store on two cores.
     virtualisation.cores = 2;
     virtualisation.writableStore = true;
@@ -214,6 +216,14 @@ pkgs.testers.runNixOSTest {
         out = machine.succeed("nix-build ${groups} --no-out-link --option sandbox false").strip().splitlines()[-1]
         found = machine.succeed(f"cat {out}").split()
         assert found == ["4242"], f"the build ran with the groups {found}"
+
+    with subtest("the store directory belongs to the group of the build users"):
+        machine.succeed("nix-build ${groups} --argstr tag group --no-out-link --option sandbox false --option build-users-group other-builders")
+        owner = machine.succeed("stat -c %U:%G:%a /nix/store").strip()
+        assert owner == "root:other-builders:1775", f"the store is {owner}"
+        machine.succeed("nix-build ${groups} --argstr tag back --no-out-link --option sandbox false")
+        owner = machine.succeed("stat -c %U:%G:%a /nix/store").strip()
+        assert owner == "root:nixbld:1775", f"the store is {owner}"
 
     with subtest("a kept failed build directory belongs to the daemon's user"):
         failure = machine.fail("nix-build ${failing} --no-out-link --keep-failed 2>&1")

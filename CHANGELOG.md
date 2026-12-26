@@ -48,6 +48,9 @@ reads them.
 - builds outside the Linux sandbox keep the supplementary groups of their build user, such as `kvm`, as in Nix
 - `scopedImport {}` no longer panics when the imported file uses a builtin
 - `builtins.fromTOML` bounds the nesting of dotted keys and table headers at 2048 levels as it does for arrays and inline tables, so a key of thousands of parts is an error instead of a stack overflow
+- cranix sends a daemon of the same machine the settings of the user, among them `timeout` and `max-silent-time`, as Nix does; they were lost
+- An empty `builders` setting of a client turns off the daemon's remote builders for its builds, as in Nix
+- Builds as root give the store directory to `build-users-group`, as in Nix; with a group other than the store's own they failed with `Permission denied`
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
 - `post-build-hook` runs after each local build with `DRV_PATH` and `OUT_PATHS`, its output goes to the build log, and a failing hook fails the build (it was accepted but never run); it also runs for `--check` builds that find no difference, but not for outputs another process built meanwhile. Unlike Nix 2.35 it runs in the build's own thread, `NIX_CONFIG` is passed on as it is, and a client's `post-build-hook` is not applied by the daemon
 - **Target version:** cranix follows Nix 2.35.6. `nix --version` prints

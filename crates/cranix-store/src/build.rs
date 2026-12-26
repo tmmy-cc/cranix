@@ -116,6 +116,9 @@ pub struct BuildOptions {
     /// Settings Nix has but cranix only parses, with the value they hold.
     /// `config show` reports them and they change nothing yet.
     pub accepted: std::collections::BTreeMap<String, String>,
+    /// The settings of the user for a daemon that builds in place of this
+    /// process, by name.
+    pub overrides: Vec<(String, String)>,
 }
 
 /// Receives the activity of builds: one `start`, the builder's output
@@ -309,6 +312,7 @@ impl Default for BuildOptions {
             substitute: true,
             upload: None,
             accepted: Default::default(),
+            overrides: Vec::new(),
         }
     }
 }
@@ -1261,7 +1265,7 @@ impl Store {
         if uid_range && !opts.auto_allocate_uids {
             return Err(uid_range_error.into());
         }
-        let user = build_users::acquire(opts, ids, user_namespace, &state)?;
+        let user = build_users::acquire(opts, ids, user_namespace, &self.real, &state)?;
         if uid_range && user.as_ref().is_none_or(|u| u.count < ids) {
             return Err(uid_range_error.into());
         }
