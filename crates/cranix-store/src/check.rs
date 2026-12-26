@@ -75,6 +75,9 @@ impl Store {
         let mut opts = opts.clone();
         opts.upload = None;
         opts.hook = None;
+        if let Some(e) = opts.refusal(&drv_s, &drv) {
+            return Err(e);
+        }
         let log = BuildLog::start(
             &opts,
             &drv_s,
