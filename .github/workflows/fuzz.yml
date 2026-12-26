@@ -3,7 +3,9 @@
 name: fuzz
 
 on:
+  # Drafts are skipped; marking one as ready starts the jobs.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -15,8 +17,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Only the last push of a pull request is of interest.
+  group: fuzz-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   fuzz:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 120 }}
     strategy:

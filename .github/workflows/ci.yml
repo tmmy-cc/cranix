@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # Drafts are skipped; marking one as ready starts the jobs.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +24,7 @@ env:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: fmt and warnings
     runs-on: ubuntu-24.04
     steps:
@@ -42,6 +45,7 @@ jobs:
         run: RUSTFLAGS="-D warnings" .github/dev cargo check --workspace --all-targets --locked
 
   clippy:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: clippy
     runs-on: ubuntu-24.04
     steps:
@@ -56,6 +60,7 @@ jobs:
         run: .github/dev cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: tests (${{ matrix.system }})
     strategy:
       fail-fast: false
@@ -126,6 +131,7 @@ jobs:
           echo "skipping docs/nitrokey.md: it needs a Nitrokey plugged in"
 
   nix:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: nix (${{ matrix.system }})
     strategy:
       fail-fast: false
@@ -165,6 +171,7 @@ jobs:
   # The release bundle for the macOS installer jobs, which run on a runner
   # without Nix.
   installer-bundle-darwin:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: installer bundle (aarch64-darwin)
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || 'macos-15' }}
     steps:
@@ -189,6 +196,7 @@ jobs:
   # hooks, and an upgrade of a Nix 2.35.6 install, each uninstalled again.
   # Both build as the _nixbld users (#86).
   macos-installer:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: macOS installer (${{ matrix.mode }})
     needs: installer-bundle-darwin
     strategy:
@@ -214,6 +222,7 @@ jobs:
   # with darwin-rebuild on cranix under the Nix names
   # (tests/darwin-switch.sh), installed from the bundle as above.
   nix-darwin:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: nix-darwin switch
     needs: installer-bundle-darwin
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'cranix-macos-vm' || 'macos-15' }}
@@ -233,6 +242,7 @@ jobs:
   # as nix.package (nix/nixpkgs-tests.nix), on the KVM runner. The slower
   # ones run nightly in nixos-tests.yml.
   nixos-tests:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: NixOS tests (${{ matrix.group }})
     strategy:
       fail-fast: false

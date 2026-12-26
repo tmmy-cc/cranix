@@ -24,6 +24,8 @@ issues track what is planned. Comment on an issue before larger work.
   the [README](README.md#testing) describes the test suites.
 * Write commit messages as [Conventional Commits](https://www.conventionalcommits.org/),
   for example `fix(store): …`.
+* CI skips draft pull requests and starts when one is marked as ready for
+  review. Keep a pull request a draft until it is about to be merged.
 * Changes to the website in `site/` should keep working without
   JavaScript and pass `tests/site-links.py`.
 * The manual pages in `site/man/`, and the manual and release notes
