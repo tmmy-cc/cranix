@@ -184,7 +184,8 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
             let r = (|| {
                 for eco in &ecosystems {
-                    let url = format!("https://osv-vuln-data.storage.googleapis.com/{eco}/all.zip");
+                    let url =
+                        format!("https://osv-vulnerabilities.storage.googleapis.com/{eco}/all.zip");
                     let f = tmp.join(format!("{eco}.zip"));
                     download(&http, &url, &f)?;
                     vuln::import_osv(osv_records(&f)?, &mut osv);
