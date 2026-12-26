@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use cranix_core::hash::Hash;
 use cranix_core::{StoreDir, StorePath};
-use cranix_daemon::client::{ClientOptions, LogOptions, StoreUri};
+use cranix_daemon::client::{ClientOptions, LogOptions, StoreUri, UriKind};
 use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::remote_store::RemoteStore;
@@ -46,12 +46,15 @@ pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
 /// A connection to the store named by `--store`.
 pub struct Session {
     conn: Box<dyn RemoteStore>,
+    /// Whether the store is a daemon of this machine.
+    local: bool,
 }
 
 impl Session {
     pub fn open(uri: &StoreUri) -> Result<Session, String> {
         Ok(Session {
             conn: cranix_daemon::remote_store::open(uri)?,
+            local: matches!(uri.kind, UriKind::Unix(_)),
         })
     }
 
@@ -85,7 +88,7 @@ impl Session {
             activities: opts.logger.clone(),
             ..Default::default()
         });
-        let copts = ClientOptions {
+        let mut copts = ClientOptions {
             keep_failed: opts.keep_failed,
             keep_going: opts.keep_going,
             max_jobs: opts.jobs as u64,
@@ -93,6 +96,13 @@ impl Session {
             verbose_build: opts.print_logs,
             ..Default::default()
         };
+        // As in Nix, another machine does not get the settings, which may
+        // hold passwords in the URLs of substituters.
+        if self.local {
+            copts.max_silent_time = opts.max_silent_time;
+            copts.use_substitutes = opts.substitute;
+            copts.overrides = opts.overrides.clone();
+        }
         c.set_options(&copts)?;
 
         self.copy_closure(eval, drvs)?;

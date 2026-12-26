@@ -356,8 +356,43 @@ impl Default for FetchSettings {
     }
 }
 
+/// The settings a client sends to a daemon when the user sets them. The
+/// ones the protocol has fields for, such as `cores`, are left out.
+const DAEMON_SETTINGS: &[&str] = &[
+    "allow-new-privileges",
+    "allowed-impure-host-deps",
+    "auto-allocate-uids",
+    "build-dir",
+    "build-users-group",
+    "builders",
+    "darwin-log-sandbox-violations",
+    "external-builders",
+    "extra-platforms",
+    "filter-syscalls",
+    "id-count",
+    "max-substitution-jobs",
+    "narinfo-cache-negative-ttl",
+    "narinfo-cache-positive-ttl",
+    "netrc-file",
+    "require-sigs",
+    "sandbox",
+    "sandbox-build-dir",
+    "sandbox-dev-shm-size",
+    "sandbox-fallback",
+    "sandbox-paths",
+    "start-id",
+    "substituters",
+    "system-features",
+    "timeout",
+    "trusted-public-keys",
+    "use-cgroups",
+];
+
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// The names among [`DAEMON_SETTINGS`] set outside the system's
+    /// `nix.conf`, which a daemon reads itself.
+    pub overridden: BTreeSet<&'static str>,
     pub substituters: Vec<String>,
     /// `trusted-substituters`: caches daemon clients may choose with
     /// `substituters` in addition to the daemon's own.
@@ -453,6 +488,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            overridden: BTreeSet::new(),
             substituters: vec![DEFAULT_CACHE.into()],
             trusted_substituters: Vec::new(),
             trusted_public_keys: vec![DEFAULT_CACHE_KEY.into()],
@@ -585,6 +621,22 @@ impl Settings {
             if !known {
                 warn_unknown(name);
             }
+        }
+        // `extra-platforms` has a name of its own.
+        let find = |n: &str| {
+            let n = match n {
+                "binary-cache-public-keys" => "trusted-public-keys",
+                "binary-caches" => "substituters",
+                "build-chroot-dirs" | "build-sandbox-paths" => "sandbox-paths",
+                "build-extra-platforms" => "extra-platforms",
+                "build-timeout" => "timeout",
+                "build-use-chroot" | "build-use-sandbox" => "sandbox",
+                n => n,
+            };
+            DAEMON_SETTINGS.iter().find(|s| **s == n)
+        };
+        if let Some(n) = find(name).or_else(|| find(name.strip_prefix("extra-")?)) {
+            self.overridden.insert(n);
         }
         Ok(())
     }
@@ -907,6 +959,9 @@ impl Settings {
         let mut s = Settings::default();
         for f in files {
             s.apply_file(f)?;
+            if *f == nix_conf_dir().join("nix.conf") {
+                s.overridden.clear();
+            }
         }
         for t in texts {
             s.apply_text(t, Path::new("/"))?;
@@ -957,6 +1012,11 @@ impl Settings {
     pub fn build_options(&self) -> BuildOptions {
         let mut b = self.build.clone();
         b.upload = crate::upload::UploadTarget::from_settings(self);
+        b.overrides = self
+            .overridden
+            .iter()
+            .filter_map(|n| Some((n.to_string(), self.get(n)?)))
+            .collect();
         b
     }
 }
@@ -1040,6 +1100,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_daemon_gets_the_settings_of_the_user() {
+        let mut s = Settings::default();
+        assert!(s.build_options().overrides.is_empty());
+        for (k, v) in [
+            ("build-use-sandbox", "relaxed"),
+            ("extra-platforms", "x-y"),
+            ("extra-system-features", "kvm2"),
+            ("access-tokens", "github.com=secret"),
+            ("cores", "3"),
+        ] {
+            s.set(k, v).unwrap();
+        }
+        let o = s.build_options().overrides;
+        let names: Vec<&str> = o.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["extra-platforms", "sandbox", "system-features"]);
+        assert_eq!(o[1].1, "relaxed");
+        assert!(o[2].1.ends_with(" kvm2"), "{o:?}");
     }
 
     #[test]

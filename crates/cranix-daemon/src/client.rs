@@ -411,7 +411,7 @@ impl Connection {
             w.write_bool(false)?; // tryFallback
             w.write_u64(opts.verbosity)?;
             w.write_u64(opts.max_jobs)?;
-            w.write_u64(0)?; // maxSilentTime
+            w.write_u64(opts.max_silent_time)?;
             w.write_bool(true)?; // obsolete useBuildHook
             w.write_u64(if opts.verbose_build { 0 } else { 7 })?;
             w.write_u64(0)?; // obsolete logType
@@ -799,6 +799,7 @@ pub struct ClientOptions {
     pub keep_going: bool,
     pub verbosity: u64,
     pub max_jobs: u64,
+    pub max_silent_time: u64,
     pub cores: u64,
     pub verbose_build: bool,
     pub use_substitutes: bool,
@@ -812,6 +813,7 @@ impl Default for ClientOptions {
             keep_going: false,
             verbosity: 3,
             max_jobs: 1,
+            max_silent_time: 0,
             cores: 0,
             verbose_build: false,
             use_substitutes: true,
