@@ -312,6 +312,10 @@ pub fn import_osv(
     index: &mut BTreeMap<String, Vec<Value>>,
 ) {
     for r in records {
+        // A withdrawn record stays in OSV's data.
+        if !r["withdrawn"].is_null() {
+            continue;
+        }
         let (sev, score) = osv_severity(&r);
         for a in r["affected"].as_array().into_iter().flatten() {
             let (Some(eco), Some(name)) = (
