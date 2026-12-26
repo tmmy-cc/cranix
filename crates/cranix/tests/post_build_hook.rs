@@ -68,7 +68,7 @@ fn the_hook_sees_the_paths_and_its_output_is_logged() {
     let env = Env::new("ok");
     let seen = env.root.join("seen");
     let hook = env.hook(&format!(
-        "echo \"$DRV_PATH $OUT_PATHS\" > {}\necho from-the-hook\necho and-stderr >&2",
+        "echo \"$DRV_PATH $OUT_PATHS\" > {}\nprintf 'from-the-hook\\r\\n'\necho and-stderr >&2",
         seen.display()
     ));
     let o = env.build(&hook, "pbh-ok");
@@ -80,7 +80,7 @@ fn the_hook_sees_the_paths_and_its_output_is_logged() {
     assert!(parts.next().unwrap().ends_with("-pbh-ok.drv"), "{line}");
     assert_eq!(parts.next().unwrap(), out);
     assert!(
-        err.contains("from-the-hook") && err.contains("and-stderr"),
+        err.contains("from-the-hook\n") && err.contains("and-stderr"),
         "{err}"
     );
 }
