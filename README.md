@@ -472,6 +472,17 @@ Nix's patch levels and distribution patches are invisible: a package
 patched against a CVE still matches until a VEX statement says `fixed`.
 NVD ranges written for another versioning scheme compare loosely.
 
+**Example.** [`examples/nixos`](examples/nixos) is a small NixOS system on
+`nixos-26.11` with a lock file of its own. The weekly workflow
+[`example-sbom.yml`](.github/workflows/example-sbom.yml) updates it, runs
+`cranix sbom` for it in CycloneDX and SPDX form and `cranix vuln-scan`
+against a fresh database, writes the revision and the findings by severity
+in its job summary, uploads the three documents as the artifact
+`example-sbom` and opens a pull request that commits them to
+`examples/sbom` when the revision changed (the first run adds the
+directory). The documents are deterministic: two runs on one revision give
+identical files (about 2.4 MB CycloneDX and 4 MB SPDX for 1500 components).
+
 **Hardware and remote signing.** Every place that signs (`store sign`,
 `copy --to`, upload while building, `cache serve --sign`, `provenance`,
 realisations and OCI manifests) takes a key file, a PKCS#11 key whose
