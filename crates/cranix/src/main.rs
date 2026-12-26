@@ -1590,18 +1590,27 @@ fn dry_run(
     json: bool,
 ) -> Result<(), String> {
     let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
-    match &cli.remote {
-        Some(u) => remote::Session::open(u)?.show_missing(store, &paths)?,
+    let mut session = match &cli.remote {
+        Some(u) => {
+            let mut s = remote::Session::open(u)?;
+            s.show_missing(store, &paths)?;
+            Some(s)
+        }
         None => {
             let m = store.query_missing(&paths, &[], opts.substitute);
             print_missing(&store.dir, &m, &store.build_order(&m.build));
+            None
         }
-    }
+    };
     progress::close();
     if json {
         let mut built: Built = Vec::new();
         for (d, out) in drvs {
-            let path = store.output_path(d, &store.read_derivation(d)?, out)?;
+            let drv = store.read_derivation(d)?;
+            let path = match &mut session {
+                Some(s) => s.output_path(d, &drv, out)?,
+                None => store.output_path(d, &drv, out)?,
+            };
             let path = path.map(|p| store.dir.print(&p));
             match built.iter_mut().find(|(b, _)| *b == d) {
                 Some((_, outs)) => outs.push((out, path)),
