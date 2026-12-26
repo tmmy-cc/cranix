@@ -22,6 +22,7 @@ reads them.
 - `nix-build FILE` evaluates a Nix file that is in the store and registered, as Nix does, instead of taking the path as already built
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
 - `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
+- `nix-store --realise` with several derivations, and `build` with several derivation paths, build them together, so that they run in parallel and spread over remote builders; `build` took only the last path before. The `result` links are numbered by derivation, as `nix-build` does
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
 - `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
 - Two processes substituting the same path no longer replace each other's files: contents that match the narinfo and are in place already are kept; the downloads of an incomplete closure stay in the store, unregistered, instead of being removed under another process, until the path is substituted again

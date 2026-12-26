@@ -744,6 +744,38 @@ fn capture(args: &[String]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The paths of the outputs `spec` (`DRV^*`, `DRV^a,b` or `DRV!a,b`) names,
+/// from what `build --json` printed.
+fn built_outputs(built: &[serde_json::Value], spec: &str) -> Result<Vec<String>, String> {
+    let (drv, names) = spec.split_once(['!', '^']).unwrap_or((spec, "*"));
+    let outputs = built
+        .iter()
+        .find(|b| b["drvPath"] == drv)
+        .and_then(|b| b["outputs"].as_object())
+        .ok_or_else(|| format!("'{drv}' was not built"))?;
+    let mut names: Vec<&str> = match names {
+        "*" => outputs.keys().map(String::as_str).collect(),
+        n => return n.split(',').map(|n| output_path(outputs, drv, n)).collect(),
+    };
+    names.sort_unstable();
+    names
+        .into_iter()
+        .map(|n| output_path(outputs, drv, n))
+        .collect()
+}
+
+fn output_path(
+    outputs: &serde_json::Map<String, serde_json::Value>,
+    drv: &str,
+    name: &str,
+) -> Result<String, String> {
+    outputs
+        .get(name)
+        .and_then(|p| p.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("derivation '{drv}' has no output '{name}'"))
+}
+
 /// A command running this binary as `cranix`: the executable may be found
 /// by the Nix name it was called by, which would dispatch again.
 fn self_cmd() -> Result<std::process::Command, String> {
@@ -960,18 +992,29 @@ pub fn run_native(n: Native) -> Result<(), String> {
             // Derivations are built, other paths must be valid (or
             // substitutable); each resulting path is printed and, with
             // `--add-root`, linked from the root and its numbered siblings.
+            let is_drv = |p: &str| p.split(['!', '^']).next().unwrap_or(p).ends_with(".drv");
+            let spec = |p: &String| {
+                if p.contains(['!', '^']) {
+                    p.clone()
+                } else {
+                    format!("{p}^*")
+                }
+            };
+            // The derivations are built together, so that they run in
+            // parallel, and once: an impure one is never valid already.
+            let drvs: Vec<String> = paths.iter().filter(|p| is_drv(p)).map(spec).collect();
+            let built = if drvs.is_empty() {
+                Vec::new()
+            } else {
+                let json =
+                    capture(&[store.clone(), s(&["build", "--no-link", "--json"]), drvs].concat())?;
+                serde_json::from_str::<Vec<serde_json::Value>>(&json)
+                    .map_err(|e| format!("reading the built outputs: {e}"))?
+            };
             let mut out = Vec::new();
             for p in &paths {
-                let drv = p.split(['!', '^']).next().unwrap_or(p).ends_with(".drv");
-                if drv {
-                    let spec = if p.contains(['!', '^']) {
-                        p.clone()
-                    } else {
-                        format!("{p}^*")
-                    };
-                    let built =
-                        capture(&[store.clone(), s(&["build", "--no-link"]), vec![spec]].concat())?;
-                    out.extend(built.lines().map(str::to_string));
+                if is_drv(p) {
+                    out.extend(built_outputs(&built, &spec(p))?);
                 } else {
                     let ensure = capture(
                         &[store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat(),
