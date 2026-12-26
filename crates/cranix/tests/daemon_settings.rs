@@ -104,6 +104,21 @@ fn only_a_local_daemon_gets_the_settings() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("timed out"), "{err}");
 
+    // `max-jobs` reaches it as well.
+    let o = cranix(&root)
+        .args(["--store"])
+        .arg(format!(
+            "unix://{}?store={}",
+            socket.display(),
+            store.display()
+        ))
+        .args(["build", "--no-link", "-j0", "--argstr", "t", "none"])
+        .arg(root.join("x.nix"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("local builds are disabled"), "{err}");
+
     let o = build(format!("ssh-ng://host?store={}", store.display()), "ssh");
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{err}");

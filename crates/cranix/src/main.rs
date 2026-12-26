@@ -318,6 +318,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.settings.set(&n, &v)?;
             }
             "--relaxed-sandbox" => cli.settings.set("sandbox", "relaxed")?,
+            // `-j4`, the short form of `--max-jobs 4`.
+            f if f.starts_with("-j") && f[2..].starts_with(|c: char| c.is_ascii_digit()) => {
+                cli.settings.set("max-jobs", &f[2..])?
+            }
             // Nix's verbosity flags; cranix has one log level.
             "--quiet" | "--verbose" => {}
             // `-h` is `--human-readable` of `store path-info`.

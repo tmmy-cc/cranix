@@ -17,16 +17,13 @@ use cranix_store::Store;
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::Settings;
 
-/// Installs remote builders from `spec` into `opts`, raising the number of
-/// concurrent builds by the machines' job slots.
+/// Installs remote builders from `spec` into `opts`.
 pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), String> {
     let machines = cranix_daemon::machines::parse(spec, &opts.system)?;
     if machines.is_empty() {
         return Ok(());
     }
-    let hook = RemoteBuilders::new(machines, opts.jobs);
-    opts.jobs = hook.total_slots().max(1);
-    opts.hook = Some(Arc::new(hook));
+    opts.hook = Some(Arc::new(RemoteBuilders::new(machines)));
     Ok(())
 }
 

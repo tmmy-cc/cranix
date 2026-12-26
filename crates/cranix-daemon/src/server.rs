@@ -897,12 +897,11 @@ impl Conn<'_> {
                         self.log(&format!("warning: {w}"))?;
                     }
                 }
-                if jobs > 0 {
-                    self.opts.jobs = jobs as usize;
-                }
-                if cores > 0 {
-                    self.opts.cores = cores as usize;
-                }
+                self.opts.jobs = jobs as usize;
+                self.opts.cores = match cores {
+                    0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+                    n => n as usize,
+                };
                 reply_none()
             }
             Op::QueryMissing => {

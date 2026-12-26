@@ -706,9 +706,9 @@ fn remote_build_through_cranix_daemon() {
     );
 
     let spec = format!("unix://{} {} - 2", sock.display(), host_system());
-    let hook = RemoteBuilders::new(machines::parse(&spec, &host_system()).unwrap(), 1);
+    let hook = RemoteBuilders::new(machines::parse(&spec, &host_system()).unwrap());
     let opts = BuildOptions {
-        jobs: hook.total_slots(),
+        jobs: 1,
         hook: Some(Arc::new(hook)),
         ..Default::default()
     };
@@ -725,20 +725,52 @@ fn remote_build_through_cranix_daemon() {
     assert_eq!(info.deriver.as_ref(), Some(&top));
     assert!(local.verify(out).unwrap());
 
-    // With no machine able to take it and no local slot, building fails
-    // with an explanation.
+    // The machine takes builtin builders too, and builds when `max-jobs` is 0.
+    std::fs::write(root.join("file"), "fetched").unwrap();
+    let mut fetch = Derivation {
+        name: "fetch".into(),
+        platform: "builtin".into(),
+        builder: "builtin:fetchurl".into(),
+        ..Default::default()
+    };
+    let url = format!("file://{}", root.join("file").display());
+    fetch.env.insert("url".into(), url);
+    fetch.outputs.insert(
+        "out".into(),
+        Output {
+            hash_algo: "sha256".into(),
+            hash: cranix_core::Hash::sha256(b"fetched")
+                .encode(cranix_core::hash::Encoding::Base16, false),
+            ..Default::default()
+        },
+    );
+    fetch
+        .fill_output_paths(&sd, &mut |_| unreachable!())
+        .unwrap();
+    let text = fetch.to_aterm(&sd);
+    let fetch_drv = local
+        .add_text("fetch.drv", text.as_bytes(), &Default::default())
+        .unwrap();
+    let opts = BuildOptions { jobs: 0, ..opts };
+    let res = local
+        .realise(std::slice::from_ref(&fetch_drv), &opts)
+        .unwrap();
+    let out = local.real_path(&res[&fetch_drv]["out"]);
+    assert_eq!(std::fs::read_to_string(out).unwrap(), "fetched");
+
+    // With no machine able to take it and a store that cannot build, it
+    // fails with an explanation.
     let other = write_drv(&local, "other", "echo > $out", &[]);
     let hook = RemoteBuilders::new(
         machines::parse("unix:///nonexistent riscv64-linux", &host_system()).unwrap(),
-        0,
     );
     let opts = BuildOptions {
-        jobs: 1,
+        jobs: 0,
         hook: Some(Arc::new(hook)),
         ..Default::default()
     };
     let e = local.realise(&[other], &opts).unwrap_err();
-    assert!(e.contains("max-jobs = 0"), "{e}");
+    assert!(e.contains("cannot build in this store"), "{e}");
     let _ = std::fs::remove_file(&sock);
 }
 
@@ -789,10 +821,10 @@ fn daemon_and_remote_builds_upload_their_outputs() {
     let dep = write_drv(&local, "dep", "echo dep > $out", &[]);
     let top = write_drv(&local, "top", "echo $dep > $out", &[(dep.clone(), "out")]);
     let spec = format!("unix://{} {} - 2", sock.display(), host_system());
-    let hook = RemoteBuilders::new(machines::parse(&spec, &host_system()).unwrap(), 1);
+    let hook = RemoteBuilders::new(machines::parse(&spec, &host_system()).unwrap());
     // The local store uploads the outputs remote builders return.
     let opts = BuildOptions {
-        jobs: hook.total_slots(),
+        jobs: 1,
         hook: Some(Arc::new(hook)),
         upload: upload_to(&root.join("local-cache")),
         ..Default::default()
@@ -1297,7 +1329,10 @@ fn reference_graphs_reach_the_builder() {
     let structured = write_drv_env(
         &store,
         "structured",
-        &copy.replace("$F", "$NIX_ATTRS_JSON_FILE"),
+        &copy.replace("$F", "$NIX_ATTRS_JSON_FILE").replace(
+            "printf",
+            "out=${l#*'\"out\":\"'}; out=${out%%'\"'*}; printf",
+        ),
         &[(mid.clone(), "out")],
         &[("__json", &json)],
     );
