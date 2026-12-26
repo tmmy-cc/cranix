@@ -31,6 +31,7 @@ reads them.
 - `flake prefetch` (with `--json` and `--out-link`), `flake prefetch-inputs` and `flake clone` of Nix 2.35.6; `flake info` warns that it is the old name of `flake metadata`
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - `scopedImport {}` no longer panics when the imported file uses a builtin
+- `builtins.fromTOML` bounds the nesting of dotted keys and table headers at 2048 levels as it does for arrays and inline tables, so a key of thousands of parts is an error instead of a stack overflow
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
 - **Target version:** cranix follows Nix 2.35.6. `nix --version` prints
   `nix (cranix, compatible with Nix 2.35) 2.35.6`, `cranix --version`
