@@ -152,13 +152,6 @@ impl Session {
                         outs.entry(n.clone()).or_insert_with(|| p.clone());
                     }
                 }
-                if let Some(n) = drv_text.outputs.keys().find(|n| !outs.contains_key(*n)) {
-                    return Err(format!(
-                        "'{}' was built, but the store did not report the path of its output '{n}'; \
-                         ssh:// stores do not report the paths of content-addressed outputs, use ssh-ng://",
-                        self.conn.store_dir().print(&drv)
-                    ));
-                }
             }
             out.insert(drv, outs);
         }
