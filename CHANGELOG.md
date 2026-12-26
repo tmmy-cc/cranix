@@ -54,6 +54,7 @@ reads them.
   protocol features of 2.35.6; the daemon serves clients from protocol
   1.23 up, so a Nix 2.24 client can use a cranix daemon, and cranix can
   use a Nix 2.24 daemon.
+- The query for the realisations a daemon knows sends the derivation path and the output name as Nix 2.35 reads them; the daemon could not read it and closed the connection. `build --dry-run --json` asks the daemon for the paths of content-addressed outputs built before, and building a content-addressed derivation on an `ssh://` store says that the store does not report the path
 - `nix --version` names 2.35.6 from a single value in the source, used by
   the daemon handshake, the REPL banner and the downloader's user agent as
   well.

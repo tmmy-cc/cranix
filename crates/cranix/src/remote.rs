@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cranix_core::hash::Hash;
-use cranix_core::{StoreDir, StorePath};
+use cranix_core::{Derivation, StoreDir, StorePath};
 use cranix_daemon::client::{ClientOptions, LogOptions, StoreUri};
 use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
@@ -71,6 +71,21 @@ impl Session {
         Ok(())
     }
 
+    /// The path of output `out` of `drv`: the one the derivation fixes, or
+    /// the one the store knows from an earlier build.
+    pub fn output_path(
+        &mut self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        out: &str,
+    ) -> Result<Option<StorePath>, String> {
+        if let Some(p) = drv.outputs.get(out).and_then(|o| o.path.clone()) {
+            return Ok(Some(p));
+        }
+        let found = self.conn.query_realisations(drv_path, &[out.to_string()])?;
+        Ok(found.into_iter().next().map(|(_, r)| r.out_path))
+    }
+
     /// Copies the closures of `drvs` from `eval` and builds them on the
     /// daemon. Returns each derivation's output paths.
     pub fn realise(
@@ -123,9 +138,8 @@ impl Session {
                 .into_iter()
                 .map(|(n, r)| (n, r.out_path))
                 .collect();
-            // The serve protocol of Nix 2.35 reports the outputs it built;
-            // one older than 2.8 reports none, so the derivation names
-            // them, or the realisations the build registered.
+            // `BuildPaths` of the serve protocol reports no outputs, so the
+            // realisations the build registered or the derivation name them.
             if outs.is_empty() {
                 let drv_text = eval.read_derivation(&drv)?;
                 let names: Vec<String> = drv_text.outputs.keys().cloned().collect();

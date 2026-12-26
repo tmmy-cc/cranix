@@ -664,33 +664,27 @@ impl Connection {
     }
 
     /// `QueryRealisation`: the realisations of `drv`'s outputs, by output
-    /// name.
+    /// name. A daemon without `realisation-with-path-not-hash` identifies
+    /// a derivation by a hash; none are asked for there, as in Nix 2.35.
     pub fn query_realisations(
         &mut self,
         drv: &StorePath,
         outputs: &[String],
     ) -> Result<Vec<(String, proto::Realisation)>> {
         let mut out = Vec::new();
+        if !proto::has(self.version, proto::FEATURE_REALISATION_WITH_PATH) {
+            return Ok(out);
+        }
         let sd = self.sd.clone();
         for o in outputs {
-            let v = self.version;
             let r = self.simple(Op::QueryRealisation, |w, _| {
-                w.write_str(&format!("{}^", drv.base_name()))?;
+                proto::write_path(w, &sd, drv)?;
                 w.write_str(o)
             })?;
-            if proto::has(v, proto::FEATURE_REALISATION_WITH_PATH) {
-                let e = ioe("reading realisation");
-                if r.read_u64().map_err(&e)? == 0 {
-                    continue;
-                }
+            let e = ioe("reading realisation");
+            if r.read_u64().map_err(&e)? != 0 {
                 let real = proto::Realisation::read_unkeyed(r, &sd, o).map_err(&e)?;
                 out.push((o.clone(), real));
-            } else {
-                let e = ioe("reading realisations");
-                let json = r.read_strings().map_err(&e)?;
-                if let Some(j) = json.first() {
-                    out.push((o.clone(), proto::Realisation::from_json(j).map_err(&e)?));
-                }
             }
         }
         Ok(out)
