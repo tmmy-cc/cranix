@@ -48,7 +48,6 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "narinfo-cache-meta-ttl" => "604800",
         "http3" => "false",
         "trace-import-from-derivation" => "false",
-        "external-builders" => "[]",
         "filetransfer-retry-attempts" => "5",
         "filetransfer-retry-delay" => "100",
         "filetransfer-retry-delay-rate-limited" => "5000",
@@ -707,6 +706,8 @@ impl Settings {
     fn sync_features(&mut self) {
         self.build.ca_derivations = self.experimental_features.contains("ca-derivations");
         self.build.impure_derivations = self.experimental_features.contains("impure-derivations");
+        self.build.external_builders_enabled =
+            self.experimental_features.contains("external-builders");
         self.build.cgroups_feature = self.experimental_features.contains("cgroups");
         self.build.auto_allocate_uids_feature =
             self.experimental_features.contains("auto-allocate-uids");
@@ -791,6 +792,7 @@ impl Settings {
             "sandbox-fallback" => b.sandbox_fallback.to_string(),
             "sandbox-build-dir" => b.sandbox_build_dir.clone(),
             "build-dir" => b.build_dir.clone(),
+            "external-builders" => crate::external_builder::show(&b.external_builders),
             "sandbox-dev-shm-size" => b.sandbox_dev_shm_size.clone(),
             "post-build-hook" => b.post_build_hook.clone(),
             "allowed-impure-host-deps" => list(&b.allowed_impure_host_deps),

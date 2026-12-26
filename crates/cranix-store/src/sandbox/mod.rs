@@ -453,6 +453,29 @@ impl Sandbox {
         }
     }
 
+    /// A command running a program of `external-builders` in `dir`, with
+    /// the description of the build, `file`, as its last argument.
+    pub fn external_command(
+        &self,
+        program: &str,
+        args: &[String],
+        file: &Path,
+        dir: &Path,
+        join: Option<RawFd>,
+    ) -> Command {
+        // `PATH` is not searched, as in Nix.
+        let mut c = match program.contains('/') {
+            true => Command::new(program),
+            false => Command::new(dir.join(program)),
+        };
+        #[cfg(target_os = "linux")]
+        set_cgroup(&mut c, join);
+        #[cfg(not(target_os = "linux"))]
+        let _ = join;
+        c.args(args).arg(file).current_dir(dir);
+        c
+    }
+
     #[cfg(target_os = "linux")]
     fn command_for(
         &self,

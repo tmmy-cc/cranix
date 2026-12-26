@@ -29,10 +29,11 @@ narinfo, without the `sha256:` prefix and in base 16.
 | `system` | The `system` setting of the machine that realised the output. |
 | `platform` | The derivation's `system`. |
 | `systemFeatures` | The `system-features` setting, sorted. |
-| `sandbox.mode` | The `sandbox` setting: `true`, `false` or `relaxed`. |
+| `sandbox.mode` | The `sandbox` setting: `true`, `false` or `relaxed`; `false` with an external builder. |
 | `sandbox.paths` | The `sandbox-paths` setting, sorted. |
 | `sandbox.fallback` | The `sandbox-fallback` setting. |
 | `sandbox.allowedImpureHostDeps` | The `allowed-impure-host-deps` setting, sorted. |
+| `externalBuilder` | The `program` and `args` of the entry of `external-builders` for the platform, if there is one and the experimental feature is enabled. The arguments are published with the statement, so they must hold no secrets. |
 | `timeout` | The `timeout` setting in seconds; 0 for no limit. |
 | `maxSilentTime` | The `max-silent-time` setting in seconds; 0 for no limit. |
 

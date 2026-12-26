@@ -19,6 +19,7 @@ use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::build_users::{self, BuildUser};
 use crate::cgroup::{self, Cgroup, CpuTimes};
+use crate::external_builder::{self, ExternalBuilder};
 use crate::nar_import::PathLock;
 use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::upload::Uploads;
@@ -51,6 +52,10 @@ pub struct BuildOptions {
     pub build_dir: String,
     /// `post-build-hook`: a program run after each successful build.
     pub post_build_hook: String,
+    /// `external-builders`: programs that build for other systems.
+    pub external_builders: Vec<ExternalBuilder>,
+    /// Whether the experimental feature `external-builders` is enabled.
+    pub external_builders_enabled: bool,
     pub sandbox_dev_shm_size: String,
     /// Prefixes a derivation's `__impureHostDeps` must lie under.
     pub allowed_impure_host_deps: Vec<String>,
@@ -251,6 +256,8 @@ impl Default for BuildOptions {
             sandbox_build_dir: "/build".into(),
             build_dir: String::new(),
             post_build_hook: String::new(),
+            external_builders: Vec::new(),
+            external_builders_enabled: false,
             sandbox_dev_shm_size: "50%".into(),
             allowed_impure_host_deps: if cfg!(target_os = "macos") {
                 ["/System/Library", "/usr/lib", "/dev", "/bin/sh"]
@@ -353,6 +360,7 @@ impl BuildOptions {
                 self.build_dir = value.to_string();
             }
             "post-build-hook" => self.post_build_hook = value.to_string(),
+            "external-builders" => self.external_builders = external_builder::parse(value)?,
             "sandbox-dev-shm-size" => self.sandbox_dev_shm_size = value.to_string(),
             "darwin-log-sandbox-violations" => {
                 self.darwin_log_sandbox_violations = parse_bool(name, value)?
@@ -1173,8 +1181,23 @@ impl Store {
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
     ) -> Result<()> {
-        let spec = sandbox::plan(self, drv_path, drv, inputs, opts)?;
-        if spec.is_none() {
+        let external = opts.external_builder(&drv.platform);
+        if external.is_some() {
+            if !opts.external_builders_enabled {
+                return Err(disabled_feature("external-builders"));
+            }
+            if required_features(drv).contains("recursive-nix") {
+                return Err(
+                    "'recursive-nix' is not supported yet by external derivation builders".into(),
+                );
+            }
+        }
+        // An external builder isolates the build itself.
+        let spec = match external {
+            Some(_) => None,
+            None => sandbox::plan(self, drv_path, drv, inputs, opts)?,
+        };
+        if spec.is_none() && external.is_none() {
             check_home_dir(Path::new(HOME_DIR))?;
         }
         let state = self
@@ -1324,8 +1347,23 @@ impl Store {
         user: Option<&BuildUser>,
         cg: Option<&Cgroup>,
     ) -> Result<()> {
-        // The build directory as the builder sees it.
-        let tmp = sb.build_dir(top_s);
+        let external = opts.external_builder(&drv.platform);
+        // An external builder gets the files of the build in a directory
+        // below the one that holds its description, and shows it to the
+        // builder as `/build`.
+        let (work, tmp) = match external {
+            Some(_) => {
+                use std::os::unix::fs::DirBuilderExt;
+                let work = top.join("build");
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&work)
+                    .map_err(|e| format!("creating build directory: {e}"))?;
+                (work, "/build".to_string())
+            }
+            // The build directory as the builder sees it.
+            None => (top.to_path_buf(), sb.build_dir(top_s)),
+        };
 
         let mut env: BTreeMap<String, String> = BTreeMap::new();
         env.insert("PATH".into(), "/path-not-set".into());
@@ -1342,7 +1380,7 @@ impl Store {
             let v = &rewrite_strings(v, rewrites);
             if pass_as_file.contains(k.as_str()) {
                 let f = format!(".attr-{}", Hash::sha256(k.as_bytes()).to_nix32());
-                fs::write(top.join(&f), v).map_err(|e| format!("writing {f}: {e}"))?;
+                fs::write(work.join(&f), v).map_err(|e| format!("writing {f}: {e}"))?;
                 env.insert(format!("{k}Path"), format!("{tmp}/{f}"));
             } else {
                 env.insert(k.clone(), v.clone());
@@ -1376,9 +1414,9 @@ impl Store {
                     o.insert(name, self.path_infos_json(&closure)?);
                 }
             }
-            fs::write(top.join(".attrs.json"), v.to_string())
+            fs::write(work.join(".attrs.json"), v.to_string())
                 .map_err(|e| format!("writing .attrs.json: {e}"))?;
-            fs::write(top.join(".attrs.sh"), attrs_sh(&v))
+            fs::write(work.join(".attrs.sh"), attrs_sh(&v))
                 .map_err(|e| format!("writing .attrs.sh: {e}"))?;
             env.insert("NIX_ATTRS_JSON_FILE".into(), format!("{tmp}/.attrs.json"));
             env.insert("NIX_ATTRS_SH_FILE".into(), format!("{tmp}/.attrs.sh"));
@@ -1415,7 +1453,7 @@ impl Store {
                     ));
                 }
                 let closure = self.export_references([path], inputs)?;
-                fs::write(top.join(name), self.validity_registration(&closure)?)
+                fs::write(work.join(name), self.validity_registration(&closure)?)
                     .map_err(|e| format!("writing {name}: {e}"))?;
             }
         }
@@ -1471,15 +1509,49 @@ impl Store {
             ),
             None => None,
         };
-        let mut cmd = sb.command(
-            &drv.builder,
-            &args,
-            top,
-            &drv.platform,
-            opts.filter_syscalls,
-            opts.allow_new_privileges,
-            join.as_ref().map(|f| f.as_raw_fd()),
-        );
+        let join_fd = join.as_ref().map(|f| f.as_raw_fd());
+        let mut cmd = match external {
+            None => {
+                let mut cmd = sb.command(
+                    &drv.builder,
+                    &args,
+                    top,
+                    &drv.platform,
+                    opts.filter_syscalls,
+                    opts.allow_new_privileges,
+                    join_fd,
+                );
+                cmd.env_clear().envs(&env);
+                cmd
+            }
+            Some(b) => {
+                let file = top.join("build.json");
+                let build = external_builder::Build {
+                    builder: &drv.builder,
+                    args: &args,
+                    env: &env,
+                    top_tmp_dir: top_s,
+                    tmp_dir: &work.to_string_lossy(),
+                    tmp_dir_in_sandbox: &tmp,
+                    store_dir: self.dir.as_str(),
+                    real_store_dir: &self.real_dir().to_string_lossy(),
+                    system: &drv.platform,
+                    input_paths: inputs.iter().map(|p| self.dir.print(p)).collect(),
+                    // `outputs` follows the order of the derivation's.
+                    outputs: drv
+                        .outputs
+                        .keys()
+                        .zip(outputs)
+                        .map(|(n, p)| (n.clone(), self.dir.print(p).into()))
+                        .collect(),
+                };
+                fs::write(&file, build.to_json())
+                    .map_err(|e| format!("writing {}: {e}", file.display()))?;
+                // It runs on this machine, with the environment of the
+                // process that starts it.
+                sb.external_command(&b.program, &b.args, &file, &work, join_fd)
+            }
+        };
         let inherited = INHERITED.with(|v| v.borrow().clone());
         // SAFETY: the closure makes only async-signal-safe calls.
         unsafe {
@@ -1507,8 +1579,6 @@ impl Store {
             }
         }
         let spawned = cmd
-            .env_clear()
-            .envs(&env)
             .stdin(Stdio::null())
             .stdout(out_w)
             .stderr(out_w2)
@@ -1525,7 +1595,7 @@ impl Store {
                 let _ = log.lock().unwrap().write_all(&msg);
                 let what = format!(
                     "executing builder '{}' of '{}': {e}",
-                    drv.builder,
+                    external.map_or(&drv.builder, |b| &b.program),
                     self.dir.print(drv_path)
                 );
                 return Err(failure(what));
@@ -1544,9 +1614,16 @@ impl Store {
             let log = &log;
             let last_output = &last_output;
             move || {
+                // An external builder tells Nix with a line of its own that
+                // it is ready to build.
+                let mut waits_for_ready = external.is_some();
                 for line in BufReader::new(r).split(b'\n') {
                     let Ok(line) = line else { break };
                     last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    if waits_for_ready && line.starts_with(b"\x02") {
+                        waits_for_ready = false;
+                        continue;
+                    }
                     let mut l = log.lock().unwrap();
                     let _ = l.write_all(&line);
                     let _ = l.write_all(b"\n");
@@ -1914,18 +1991,36 @@ fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
         None
     };
     match missing {
-        Some(f) => Err(format!(
-            "experimental Nix feature '{f}' is disabled; add '--extra-experimental-features {f}' to enable it"
-        )),
+        Some(f) => Err(disabled_feature(f)),
         None => Ok(()),
     }
 }
 
+fn disabled_feature(f: &str) -> String {
+    format!(
+        "experimental Nix feature '{f}' is disabled; add '--extra-experimental-features {f}' to enable it"
+    )
+}
+
 impl BuildOptions {
-    /// Whether this machine builds derivations for `want`: its own system
-    /// or one of `extra-platforms`.
+    /// Whether this machine builds derivations for `want`: its own system,
+    /// one of `extra-platforms` or one with an external builder.
     pub fn can_build_platform(&self, want: &str) -> bool {
+        self.runs_platform(want) || self.external_builder(want).is_some()
+    }
+
+    /// Whether programs for `want` run on this machine: its own system or
+    /// one of `extra-platforms`.
+    pub fn runs_platform(&self, want: &str) -> bool {
         platform_compatible(want, &self.system) || self.extra_platforms.iter().any(|p| p == want)
+    }
+
+    /// The first of `external-builders` for `system`. As in Nix it is
+    /// preferred to building on this machine directly.
+    pub fn external_builder(&self, system: &str) -> Option<&ExternalBuilder> {
+        self.external_builders
+            .iter()
+            .find(|b| b.systems.contains(system))
     }
 }
 
