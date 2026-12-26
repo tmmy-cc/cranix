@@ -2,7 +2,7 @@
 //! setting, copies the input closure there, builds with `BuildDerivation`
 //! and copies the outputs back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -175,7 +175,7 @@ impl BuildHook for RemoteBuilders {
             let _slot = MachineSlot(Arc::clone(inner), i);
             let m = &inner.machines[i];
             match build_on(m, store, drv_path, drv, opts, log) {
-                Ok(()) => return Ok(HookOutcome::Built),
+                Ok(outputs) => return Ok(HookOutcome::Built(outputs)),
                 Err(Failure::Build(e)) => return Err(e),
                 Err(Failure::Machine(e)) => {
                     log.info(&format!(
@@ -190,6 +190,7 @@ impl BuildHook for RemoteBuilders {
     }
 }
 
+/// Builds `drv` on `m` and copies its outputs back. Returns their paths.
 fn build_on(
     m: &Machine,
     store: &Store,
@@ -197,7 +198,7 @@ fn build_on(
     drv: &Derivation,
     opts: &BuildOptions,
     log: &BuildLog,
-) -> Result<(), Failure> {
+) -> Result<BTreeMap<String, StorePath>, Failure> {
     let sd = &store.dir;
     let fail = Failure::Machine;
     let uri = m.store_uri().map_err(fail)?;
@@ -267,9 +268,19 @@ fn build_on(
         )));
     }
 
+    let mut outputs = BTreeMap::new();
     let mut fetched = Vec::new();
     for (name, o) in &drv.outputs {
-        let Some(p) = &o.path else { continue };
+        // The machine tells the paths only the build determines.
+        let built = res.built_outputs.get(name).map(|r| &r.out_path);
+        let p = o.path.as_ref().or(built).ok_or_else(|| {
+            Failure::Build(format!(
+                "remote builder '{}' did not report the path of output '{name}' of '{}'",
+                m.uri,
+                sd.print(drv_path)
+            ))
+        })?;
+        outputs.insert(name.clone(), p.clone());
         if store.is_valid(p) {
             continue;
         }
@@ -311,7 +322,7 @@ fn build_on(
             ))
         })?;
     }
-    Ok(())
+    Ok(outputs)
 }
 
 /// Orders the outputs fetched from a builder so that each comes after the

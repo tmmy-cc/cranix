@@ -29,6 +29,7 @@ reads them.
 - A derivation that requires system features this machine lacks, or any derivation with `max-jobs = 0`, is refused with the reasons Nix gives; `-j4` without a space sets it, as `-j 4` does; the daemon follows a client's `max-jobs = 0` and `cores = 0`; `max-jobs` no longer grows by the jobs of remote builders, and builtin builders such as `builtin:fetchurl` go to remote builders too, as in Nix
 - Builders get the environment Nix gives them: `NIX_OUTPUT_CHECKED` in fixed-output derivations, an empty value for variables of `impureEnvVars` that are not set, and with structured attributes neither the outputs nor other attributes as variables
 - `store cat`, `store dump-path` and `store path-from-hash-part` of Nix 2.35.6, and `store add-path` and `store add-file` as the old names of `store add`
+- Remote builders build content-addressed and impure derivations; their outputs failed as not realised after the build
 - A build no longer waits now and then for an unrelated one that inherited its log
 - Two processes substituting the same path no longer replace each other's files: contents that match the narinfo and are in place already are kept; the downloads of an incomplete closure stay in the store, unregistered, instead of being removed under another process, until the path is substituted again
 - The old names `commit-lockfile-summary`, `build-compress-log`, `binary-caches-parallel-connections`, `build-impersonate-linux-26`, `build-keep-log` and `substitution-max-jobs` of Nix settings are accepted

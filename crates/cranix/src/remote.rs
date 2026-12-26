@@ -88,7 +88,11 @@ impl Session {
         let mut copts = ClientOptions {
             keep_failed: opts.keep_failed,
             keep_going: opts.keep_going,
-            max_jobs: opts.jobs as u64,
+            // `max-jobs = 0` keeps builds off this machine alone.
+            max_jobs: match self.local {
+                true => opts.jobs as u64,
+                false => opts.jobs.max(1) as u64,
+            },
             cores: opts.cores as u64,
             verbose_build: opts.print_logs,
             ..Default::default()
