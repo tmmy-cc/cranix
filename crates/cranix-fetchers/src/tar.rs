@@ -8,9 +8,11 @@
 
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::ops::RangeInclusive;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 
@@ -69,29 +71,64 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
 }
 
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
-    let bsdtar = ["/usr/bin/bsdtar", "/usr/bin/tar", "bsdtar"]
+    // The `tar` of macOS is bsdtar, which reads zip files.
+    let bsdtar = ["/usr/bin/bsdtar", "/usr/bin/tar"]
         .into_iter()
-        .find(|t| !t.starts_with('/') || Path::new(t).exists());
-    let st = match bsdtar {
-        Some(t) => Command::new(t)
-            .arg("-xf")
-            .arg(archive)
-            .arg("-C")
-            .arg(dest)
-            .status(),
-        None => Command::new("unzip")
-            .arg("-q")
-            .arg(archive)
-            .arg("-d")
-            .arg(dest)
-            .status(),
-    }
-    .map_err(|e| format!("extracting '{}': {e}", archive.display()))?;
+        .take(if cfg!(target_os = "macos") { 2 } else { 1 })
+        .find(|t| Path::new(t).exists());
+    unpack_zip_with(bsdtar, archive, dest)
+}
+
+/// Extracts with `bsdtar`, or with `unzip` if there is none.
+fn unpack_zip_with(bsdtar: Option<&str>, archive: &Path, dest: &Path) -> Result<u64> {
+    let mut cmd = match bsdtar {
+        Some(t) => {
+            let mut c = Command::new(t);
+            c.arg("-xf").arg(archive).arg("-C").arg(dest);
+            c
+        }
+        None => {
+            let mut c = Command::new("unzip");
+            // The names are written as they are in the archive: `-^` keeps
+            // control characters, and a UTF-8 locale all others.
+            c.args(["-q", "-o", "-^"]).arg(archive).arg("-d").arg(dest);
+            c.env("LC_ALL", "C.UTF-8");
+            c
+        }
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    };
+    let start = now();
+    let st = cmd
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("extracting '{}': {e}", archive.display()))?;
     if !st.success() {
         return Err(format!("extracting '{}' failed", archive.display()));
     }
+    let end = now();
     normalise_modes(dest);
-    Ok(crate::storeutil::max_mtime(dest))
+    Ok(newest_entry(dest, start..=end).unwrap_or(end))
+}
+
+/// The newest modification time below `dir` that is outside of `extraction`,
+/// the time the extraction took: directories without an entry in the archive
+/// have a time in it.
+fn newest_entry(dir: &Path, extraction: RangeInclusive<u64>) -> Option<u64> {
+    let mut newest = None;
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let Ok(md) = fs::symlink_metadata(e.path()) {
+            let t = md.mtime().max(0) as u64;
+            newest = newest.max((!extraction.contains(&t)).then_some(t));
+            if md.is_dir() {
+                newest = newest.max(newest_entry(&e.path(), extraction.clone()));
+            }
+        }
+    }
+    newest
 }
 
 fn normalise_modes(p: &Path) {
@@ -388,4 +425,66 @@ pub fn singleton_root(dest: &Path) -> PathBuf {
         }
     }
     dest.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A zip file of `a/run`, which is executable, and `a/text`.
+    const ZIP: &[u8] = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\xa3 C*\x83\x16\xdc\x8c\x01\
+        \x00\x00\x00\x01\x00\x00\x00\x05\x00\x00\x00a/runxPK\x03\x04\x14\
+        \x00\x00\x00\x00\x00\xa3 C*\xac*\x93\xd8\x02\x00\x00\x00\x02\x00\
+        \x00\x00\x06\x00\x00\x00a/texthiPK\x01\x02\x14\x03\x14\x00\x00\
+        \x00\x00\x00\xa3 C*\x83\x16\xdc\x8c\x01\x00\x00\x00\x01\x00\x00\
+        \x00\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xed\x81\x00\
+        \x00\x00\x00a/runPK\x01\x02\x14\x03\x14\x00\x00\x00\x00\x00\xa3 \
+        C*\xac*\x93\xd8\x02\x00\x00\x00\x02\x00\x00\x00\x06\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\xa4\x81$\x00\x00\x00a/textPK\
+        \x05\x06\x00\x00\x00\x00\x02\x00\x02\x00g\x00\x00\x00J\x00\x00\
+        \x00\x00\x00";
+
+    fn check(name: &str, unpack: impl Fn(&Path, &Path) -> Result<u64>) {
+        let dir = std::env::temp_dir().join(format!("cx-zip-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (archive, dest) = (dir.join("z.zip"), dir.join("out"));
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(&archive, ZIP).unwrap();
+        // The entries are from February 2001 in local time.
+        let modified = unpack(&archive, &dest).unwrap();
+        assert!((981_000_000..981_300_000).contains(&modified), "{modified}");
+        assert_eq!(fs::read(dest.join("a/text")).unwrap(), b"hi");
+        let mode = |f| fs::metadata(dest.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("a/run"), mode("a/text")), (0o755, 0o644));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unpacks_zip() {
+        check("found", unpack);
+    }
+
+    #[test]
+    fn newest_entry_skips_the_extraction() {
+        let dir = std::env::temp_dir().join(format!("cx-newest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("d")).unwrap();
+        let set = |f: &str, t| {
+            let f = fs::File::create(dir.join(f)).unwrap();
+            f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(t))
+                .unwrap();
+        };
+        set("d/a", 100);
+        assert_eq!(newest_entry(&dir, 100..=u64::MAX), None);
+        assert_eq!(newest_entry(&dir, 101..=u64::MAX), Some(100));
+        // An entry with a time in the future counts.
+        set("d/b", 9_000_000_000);
+        assert_eq!(newest_entry(&dir, 101..=8_000_000_000), Some(9_000_000_000));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unpacks_zip_with_unzip() {
+        check("unzip", |a, d| unpack_zip_with(None, a, d));
+    }
 }
