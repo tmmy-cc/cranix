@@ -30,6 +30,7 @@ reads them.
 - `config show` lists every setting of Nix 2.35.6 with its default, among them `abort-on-warn`, `allow-dirty-locks`, `debugger-on-warn`, `eval-attrset-update-layer-rhs-threshold`, `trust-tarballs-from-git-forges` and `warn-large-path-threshold`, which `nix.conf` can set; the default `substituters` is `https://cache.nixos.org/`
 - `flake prefetch` (with `--json` and `--out-link`), `flake prefetch-inputs` and `flake clone` of Nix 2.35.6; `flake info` warns that it is the old name of `flake metadata`
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
+- The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI
 - `scopedImport {}` no longer panics when the imported file uses a builtin
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
 - **Target version:** cranix follows Nix 2.35.6. `nix --version` prints

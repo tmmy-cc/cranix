@@ -62,6 +62,14 @@ in
 pkgs.testers.runNixOSTest {
   name = "cranix-installer";
 
+  # Without KVM a boot may take longer than the 5 minutes the test driver
+  # gives the console its root shell runs on.
+  defaults =
+    { lib, ... }:
+    {
+      systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 1800;
+    };
+
   nodes.nixhost = {
     nix.enable = false;
     boot.nixStoreMountOpts = [
