@@ -10,7 +10,7 @@ use cranix_core::signing::SecretKey;
 use cranix_core::{Derivation, Output, StoreDir, StorePath, nar};
 use cranix_daemon::client::{ClientOptions, Connection};
 use cranix_daemon::machines;
-use cranix_daemon::proto::DerivedPath;
+use cranix_daemon::proto::{BuildStatus, DerivedPath};
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::server::{Daemon, DaemonConfig};
 use cranix_store::binary_cache::BinaryCache;
@@ -872,6 +872,100 @@ fn concurrent_clients_build_shared_derivations_once() {
         ["a", "b", "leaf", "top"],
         "every derivation is built exactly once"
     );
+}
+
+/// Each result carries the failure of its own derivation. One that never
+/// finished because of another's failure has no result.
+#[test]
+fn results_tell_failures_apart() {
+    let root = scratch("own-failures");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let bad = write_drv(&store, "bad", "exit 1", &[]);
+    let bad2 = write_drv(&store, "bad2", "exit 2", &[]);
+    let needs = write_drv(&store, "needs", "echo > $out", &[(bad.clone(), "out")]);
+    let ok = write_drv(&store, "ok", "echo > $out", &[]);
+    let after = write_drv(&store, "after", "echo > $out", &[(ok.clone(), "out")]);
+    let build = |keep_going: bool, drvs: &[&StorePath]| {
+        let mut config = DaemonConfig::default();
+        config.build.keep_going = keep_going;
+        config.build.jobs = 1;
+        let daemon = Arc::new(Daemon::new(
+            Store::open_at(&root.join("s")).unwrap(),
+            config,
+        ));
+        let targets: Vec<DerivedPath> = drvs
+            .iter()
+            .map(|d| DerivedPath::Built {
+                drv: (*d).clone(),
+                outputs: None,
+            })
+            .collect();
+        connect(&daemon, true)
+            .build_paths_with_results(&targets)
+            .unwrap()
+    };
+    let res = build(false, &[&bad, &needs]);
+    assert_eq!(res.len(), 2, "{res:?}");
+    assert_eq!(res[0].1.status, BuildStatus::PermanentFailure);
+    assert_eq!(res[1].1.status, BuildStatus::DependencyFailed);
+
+    let res = build(true, &[&needs, &bad2, &after]);
+    assert_eq!(res.len(), 3, "{res:?}");
+    assert_eq!(res[0].1.status, BuildStatus::DependencyFailed);
+    // Nobody asked for `bad`, so this is where its failure shows.
+    assert!(res[0].1.error_msg.contains("builder for"), "{res:?}");
+    let msg = &res[1].1.error_msg;
+    assert!(
+        msg.contains("-bad2.drv") && !msg.contains("-bad.drv"),
+        "{msg}"
+    );
+    assert!(res[2].1.status.success(), "{res:?}");
+
+    // `half` fails although the output that is wanted of it is there. The
+    // result of the build it ended has to tell of the failure.
+    let sd = store.dir.clone();
+    let mut d = Derivation {
+        name: "half".into(),
+        platform: host_system(),
+        builder: "/bin/sh".into(),
+        args: vec!["-c".into(), "exit 1".into()],
+        ..Default::default()
+    };
+    d.outputs.insert("out".into(), Output::default());
+    d.outputs.insert("dev".into(), Output::default());
+    d.fill_output_paths(&sd, &mut |_| unreachable!()).unwrap();
+    let half = store
+        .add_text("half.drv", d.to_aterm(&sd).as_bytes(), &d.references())
+        .unwrap();
+    let ok_drv = store.read_derivation(&ok).unwrap();
+    let ok_out = ok_drv.outputs["out"].path.clone().unwrap();
+    let dev = d.outputs["dev"].path.clone().unwrap();
+    std::fs::copy(store.real_path(&ok_out), store.real_path(&dev)).unwrap();
+    let info = store.query_info(&ok_out).unwrap().unwrap();
+    store.register(&PathInfo { path: dev, ..info }).unwrap();
+    let last = write_drv(&store, "last", "while :; do :; done", &[]);
+
+    let mut config = DaemonConfig::default();
+    config.build.jobs = 2;
+    let daemon = Arc::new(Daemon::new(
+        Store::open_at(&root.join("s")).unwrap(),
+        config,
+    ));
+    let res = connect(&daemon, true)
+        .build_paths_with_results(&[
+            DerivedPath::Built {
+                drv: half,
+                outputs: Some(["dev".to_string()].into()),
+            },
+            DerivedPath::Built {
+                drv: last,
+                outputs: None,
+            },
+        ])
+        .unwrap();
+    let failed: Vec<_> = res.iter().filter(|(_, r)| !r.status.success()).collect();
+    assert_eq!(failed.len(), 1, "{res:?}");
+    assert!(failed[0].1.error_msg.contains("-half.drv"), "{res:?}");
 }
 
 /// A daemon registers a build's outputs before a manifest that references

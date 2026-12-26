@@ -71,6 +71,7 @@ impl Session {
         });
         let copts = ClientOptions {
             keep_failed: opts.keep_failed,
+            keep_going: opts.keep_going,
             max_jobs: opts.jobs as u64,
             cores: opts.cores as u64,
             verbose_build: opts.print_logs,

@@ -54,7 +54,7 @@ commands:
   eval [FILE | --expr E | INSTALLABLE] [-A ATTR] [--json | --raw] [--lazy]
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
   instantiate --parse [FILE | - | --expr E]     check the syntax
-  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--json] [-j N] [-L] [--keep-failed] [--check]
+  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--json] [-j N] [-L] [--keep-failed] [--keep-going] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
@@ -1442,6 +1442,7 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     }
     opts.print_logs = t.flags.contains("-L") || t.flags.contains("--print-build-logs");
     opts.keep_failed |= t.flags.contains("-K") || t.flags.contains("--keep-failed");
+    opts.keep_going |= t.flags.contains("-k") || t.flags.contains("--keep-going");
     let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
     show_graph(&ev.store, &paths);
     let check = t.flags.contains("--check") || t.flags.contains("--rebuild");

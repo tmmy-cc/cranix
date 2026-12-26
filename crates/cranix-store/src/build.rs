@@ -18,6 +18,7 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::build_users::{self, BuildUser};
+use crate::cancel::{CANCELLED, Cancel, Failures};
 use crate::cgroup::{self, Cgroup, CpuTimes};
 use crate::external_builder::{self, ExternalBuilder};
 use crate::nar_import::PathLock;
@@ -34,6 +35,14 @@ pub struct BuildOptions {
     /// Stream build logs to stderr.
     pub print_logs: bool,
     pub keep_failed: bool,
+    /// Whether a failed build leaves the others running and those that do
+    /// not need it still start.
+    pub keep_going: bool,
+    /// Set while a realisation without `keep_going` runs.
+    pub cancel: Option<Arc<Cancel>>,
+    /// Where a realisation notes the builds that fail, if the caller wants
+    /// to tell them apart.
+    pub failures: Option<Arc<Mutex<Failures>>>,
     pub system: String,
     /// `extra-platforms`: systems this machine builds besides `system`,
     /// such as those `boot.binfmt.emulatedSystems` adds.
@@ -245,6 +254,9 @@ impl Default for BuildOptions {
             cores: n,
             print_logs: false,
             keep_failed: false,
+            keep_going: false,
+            cancel: None,
+            failures: None,
             system: host_system(),
             extra_platforms: Vec::new(),
             system_features: default_system_features(),
@@ -370,6 +382,7 @@ impl BuildOptions {
                 self.max_silent_time = parse_num(name, value)?
             }
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
+            "keep-going" => self.keep_going = parse_bool(name, value)?,
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
             "start-id" => self.start_id = parse_num(name, value)?,
@@ -713,6 +726,13 @@ impl Store {
         report(0, 0, 0);
         let state = Mutex::new(s);
         let cv = Condvar::new();
+        // As in Nix, a failure ends the builds that run, unless
+        // `keep-going` is set.
+        let cancel = Arc::new(Cancel::default());
+        let opts = &BuildOptions {
+            cancel: (!opts.keep_going).then(|| cancel.clone()),
+            ..opts.clone()
+        };
 
         std::thread::scope(|scope| {
             for _ in 0..opts.jobs.max(1).min(total) {
@@ -721,7 +741,7 @@ impl Store {
                         let next = {
                             let mut g = state.lock().unwrap();
                             loop {
-                                if !g.failures.is_empty() {
+                                if !g.failures.is_empty() && !opts.keep_going {
                                     break None;
                                 }
                                 if let Some(p) = g.ready.pop_front() {
@@ -751,6 +771,7 @@ impl Store {
                         );
                         match &r {
                             Ok(()) => report(1, -1, 0),
+                            Err(e) if e == CANCELLED => report(0, -1, 0),
                             Err(_) => report(0, -1, 1),
                         }
                         let mut g = state.lock().unwrap();
@@ -766,7 +787,16 @@ impl Store {
                                     }
                                 }
                             }
-                            Err(e) => g.failures.push(e),
+                            Err(e) if e == CANCELLED => {}
+                            Err(e) => {
+                                if let Some(f) = &opts.failures {
+                                    f.lock().unwrap().failed.insert(p.clone(), e.clone());
+                                }
+                                g.failures.push(e);
+                                if !opts.keep_going {
+                                    cancel.cancel();
+                                }
+                            }
                         }
                         cv.notify_all();
                     }
@@ -774,6 +804,9 @@ impl Store {
             }
         });
         let s = state.into_inner().unwrap();
+        if let Some(f) = &opts.failures {
+            f.lock().unwrap().block(&s.dependents);
+        }
         if s.failures.is_empty() {
             Ok(())
         } else {
@@ -896,6 +929,7 @@ impl Store {
         if !self.missing_outputs(drv_path, drv)? {
             return self.output_paths(drv_path, drv);
         }
+        opts.check_cancelled()?;
         let drv_s = self.dir.print(drv_path);
         let log = BuildLog::start(
             opts,
@@ -923,6 +957,8 @@ impl Store {
                 }
                 _ => None,
             };
+            // It may have waited for a slot.
+            opts.check_cancelled()?;
             if !self.can_build() {
                 return Err(self.cannot_build());
             }
@@ -935,7 +971,7 @@ impl Store {
 
             if let Some(b) = drv.builder.strip_prefix("builtin:") {
                 match b {
-                    "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, &log)?,
+                    "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, opts, &log)?,
                     "buildenv" => crate::buildenv::run(drv, &self.real_path(&outputs[0].1))?,
                     _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
                 }
@@ -972,7 +1008,9 @@ impl Store {
             self.run_post_build_hook(drv_path, &result, opts)?;
             Ok(result)
         })();
-        if let Err(e) = &r {
+        if let Err(e) = &r
+            && e != CANCELLED
+        {
             log.failed(e);
         }
         r
@@ -1496,6 +1534,8 @@ impl Store {
         // One pipe carries stdout and stderr, so their lines interleave in
         // order, and messages from setting up the sandbox reach the log
         // even when the builder never starts.
+        let (stop_r, stop_w) = log_pipe().map_err(|e| format!("creating a pipe: {e}"))?;
+        let mut stop_w = Some(stop_w);
         let (out_r, out_w) = log_pipe().map_err(|e| format!("creating log pipe: {e}"))?;
         let out_w2 = out_w
             .try_clone()
@@ -1602,6 +1642,12 @@ impl Store {
             }
         };
         let pgid = child.id() as libc::pid_t;
+        if let Some(c) = &opts.cancel {
+            c.add(-pgid);
+        }
+        let mut cancelled = false;
+        let log_ended = Mutex::new(false);
+        let log_cv = Condvar::new();
 
         let start = Instant::now();
         // Milliseconds since `start` at the last line of output.
@@ -1611,12 +1657,18 @@ impl Store {
         let timed_out: Mutex<Option<String>> = Mutex::new(None);
 
         let pump = |r: fs::File| {
+            let (log_ended, log_cv) = (&log_ended, &log_cv);
             let log = &log;
             let last_output = &last_output;
             move || {
                 // An external builder tells Nix with a line of its own that
                 // it is ready to build.
                 let mut waits_for_ready = external.is_some();
+                let r = LogReader {
+                    log: r,
+                    stop: stop_r,
+                    rest: 1 << 16,
+                };
                 for line in BufReader::new(r).split(b'\n') {
                     let Ok(line) = line else { break };
                     last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -1630,6 +1682,8 @@ impl Store {
                     drop(l);
                     build_log.line(&String::from_utf8_lossy(&line));
                 }
+                *log_ended.lock().unwrap() = true;
+                log_cv.notify_all();
             }
         };
         let watchdog = || {
@@ -1676,13 +1730,37 @@ impl Store {
         let status = std::thread::scope(|s| {
             s.spawn(pump(out_r));
             s.spawn(watchdog);
-            // Processes the builder left behind are killed with it, before
-            // the builder is reaped so its process group still exists.
-            let r = wait_exited(pgid).and_then(|()| {
+            // As in Nix, the build lasts until every process that has its log
+            // open is gone, also those the builder leaves behind. The builder
+            // is reaped last, so that its process group exists until then.
+            let exited = wait_exited(pgid);
+            let mut done = log_ended.lock().unwrap();
+            while exited.is_ok() && !*done {
+                let is_cancelled = opts.cancel.as_ref().is_some_and(|c| c.is_cancelled());
+                if is_cancelled || timed_out.lock().unwrap().is_some() {
+                    // Processes that left the group are not waited for.
+                    if let Some(u) = user {
+                        u.kill_processes();
+                    }
+                    break;
+                }
+                done = log_cv
+                    .wait_timeout(done, Duration::from_millis(100))
+                    .unwrap()
+                    .0;
+            }
+            drop(done);
+            stop_w.take();
+            if let Some(c) = &opts.cancel {
+                cancelled = c.remove(-pgid);
+            }
+            let r = exited.and_then(|()| {
                 kill_group(pgid);
                 if let Some(cg) = cg {
                     cg.kill();
                 }
+                // The number of the group is free once the builder is reaped.
+                *finished.lock().unwrap() = true;
                 child.wait()
             });
             *finished.lock().unwrap() = true;
@@ -1691,7 +1769,8 @@ impl Store {
         })
         .map_err(|e| format!("waiting for builder: {e}"))?;
 
-        // Processes that left the build's process group die too.
+        drop(stop_w);
+        // Those that closed the log die now.
         if let Some(u) = user {
             u.kill_processes();
         }
@@ -1700,6 +1779,17 @@ impl Store {
                 "building of '{}' {why}",
                 self.dir.print(drv_path)
             )));
+        }
+        // Even a builder that succeeded may have left a process that was
+        // killed while it wrote the outputs.
+        if cancelled {
+            if opts.keep_failed {
+                build_log.info(&format!(
+                    "note: keeping build directory '{top_s}' of the cancelled build of '{}'",
+                    self.dir.print(drv_path)
+                ));
+            }
+            return Err(CANCELLED.into());
         }
         if !status.success() {
             return Err(failure(format!(
@@ -1714,6 +1804,7 @@ impl Store {
         &self,
         drv: &Derivation,
         out: &StorePath,
+        opts: &BuildOptions,
         log: &BuildLog,
     ) -> Result<()> {
         let url = drv
@@ -1730,18 +1821,22 @@ impl Store {
             real.clone()
         };
         log.info(&format!("downloading '{url}'"));
-        let st = Command::new("curl")
-            .args([
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--output",
-            ])
-            .arg(&dest)
-            .arg(url)
-            .status()
-            .map_err(|e| format!("running curl: {e}"))?;
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--output",
+        ])
+        .arg(&dest)
+        .arg(url);
+        let st = match &opts.cancel {
+            Some(c) => c.status(&mut cmd),
+            None => cmd.status(),
+        }
+        .map_err(|e| format!("running curl: {e}"))?;
+        opts.check_cancelled()?;
         if !st.success() {
             return Err(format!("downloading '{url}' failed ({st})"));
         }
@@ -1792,6 +1887,45 @@ fn unpack_nar(url: &str, file: &Path, dest: &Path) -> Result<()> {
     }
 }
 
+/// The log pipe of a builder. It ends when every process that has it open
+/// is gone or, for a builder that was ended, when `stop` is closed.
+struct LogReader {
+    log: fs::File,
+    stop: fs::File,
+    /// How much is still read after `stop` is closed.
+    rest: usize,
+}
+
+impl Read for LogReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let poll = |f: &fs::File| libc::pollfd {
+                fd: f.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut fds = [poll(&self.log), poll(&self.stop)];
+            // SAFETY: `fds` holds two descriptors that `self` keeps open.
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            let stopped = fds[1].revents != 0;
+            if fds[0].revents == 0 || (stopped && self.rest == 0) {
+                return Ok(0);
+            }
+            let n = self.log.read(buf)?;
+            if stopped {
+                self.rest = self.rest.saturating_sub(n);
+            }
+            return Ok(n);
+        }
+    }
+}
+
 /// A pipe whose ends are closed on exec.
 fn log_pipe() -> std::io::Result<(fs::File, fs::File)> {
     use std::os::fd::FromRawFd;
@@ -1811,7 +1945,7 @@ fn log_pipe() -> std::io::Result<(fs::File, fs::File)> {
 }
 
 /// Waits until `pid` has exited, leaving it unreaped.
-fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
+pub(crate) fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
     loop {
         // SAFETY: `info` is a valid out-pointer for waitid.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -1950,7 +2084,7 @@ impl Drop for OutputLock {
     }
 }
 
-fn kill_group(pgid: libc::pid_t) {
+pub(crate) fn kill_group(pgid: libc::pid_t) {
     // SAFETY: kill has no memory-safety preconditions.
     unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
@@ -2007,6 +2141,14 @@ impl BuildOptions {
     /// one of `extra-platforms` or one with an external builder.
     pub fn can_build_platform(&self, want: &str) -> bool {
         self.runs_platform(want) || self.external_builder(want).is_some()
+    }
+
+    /// Fails once the realisation this belongs to ends its builds.
+    pub fn check_cancelled(&self) -> Result<()> {
+        match &self.cancel {
+            Some(c) if c.is_cancelled() => Err(CANCELLED.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Whether programs for `want` run on this machine: its own system or
@@ -2158,8 +2300,8 @@ mod attrs_sh_tests {
 
 #[cfg(test)]
 mod output_lock_tests {
-    use super::OutputLock;
-    use std::io::Read;
+    use super::{LogReader, OutputLock, log_pipe};
+    use std::io::{Read, Write};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("cranix-out-lock-{name}-{}", std::process::id()));
@@ -2201,6 +2343,23 @@ mod output_lock_tests {
         let mut text = String::new();
         seen.read_to_string(&mut text).unwrap();
         assert_eq!(text, "d");
+    }
+
+    /// A process that left the build's process group may hold the log open.
+    #[test]
+    fn the_log_of_an_ended_builder_is_not_waited_for() {
+        let (log, mut held) = log_pipe().unwrap();
+        let (stop, end) = log_pipe().unwrap();
+        held.write_all(b"last words").unwrap();
+        drop(end);
+        let mut r = LogReader {
+            log,
+            stop,
+            rest: 1 << 16,
+        };
+        let mut s = String::new();
+        r.read_to_string(&mut s).unwrap();
+        assert_eq!(s, "last words");
     }
 
     /// A file that is marked stale and was not removed, because its removal
