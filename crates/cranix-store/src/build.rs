@@ -1730,21 +1730,20 @@ impl Store {
             real.clone()
         };
         log.info(&format!("downloading '{url}'"));
-        let st = Command::new("curl")
-            .args([
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--output",
-            ])
+        let mut cmd = Command::new("curl");
+        cmd.args(["--fail", "--location", "--silent", "--show-error"])
+            .args(["--user-agent", &crate::http::user_agent()])
+            .args(crate::http::REPORT)
+            .arg("--output")
             .arg(&dest)
-            .arg(url)
-            .status()
-            .map_err(|e| format!("running curl: {e}"))?;
-        if !st.success() {
-            return Err(format!("downloading '{url}' failed ({st})"));
-        }
+            .arg(url);
+        crate::retry::Retry::configured().run("download", url, || {
+            let out = cmd.output().map_err(|e| format!("running curl: {e}"))?;
+            Ok(match out.status.success() {
+                true => Ok(()),
+                false => Err(crate::http::failure(out.status, &out.stderr)),
+            })
+        })?;
         if unpack {
             let r = unpack_nar(url, &dest, &real);
             let _ = fs::remove_file(&dest);

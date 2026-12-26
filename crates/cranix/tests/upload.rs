@@ -250,7 +250,7 @@ fn failed_uploads_warn_or_fail_the_build() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(
-        err.contains("HTTP status 500") && !err.contains("TESTTOKEN"),
+        err.contains("HTTP error 500") && !err.contains("TESTTOKEN"),
         "{err}"
     );
     remove(&root);
