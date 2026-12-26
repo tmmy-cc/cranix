@@ -277,7 +277,8 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         "nix-build" => {
             // nix-build shows the build output unless -Q is given.
             let quiet = args.iter().any(|a| a == "-Q" || a == "--no-build-output");
-            let mut v = vec!["build".to_string()];
+            // Its paths are files to evaluate, also those in the store.
+            let mut v = vec!["build".to_string(), "--legacy-file".to_string()];
             if !quiet {
                 v.push("-L".into());
             }
@@ -1216,11 +1217,11 @@ mod tests {
         };
         assert_eq!(
             plan("nix-build", &s(&["x.nix"]), &e),
-            cranix(&["--store", "/nix", "build", "-L", "x.nix"])
+            cranix(&["--store", "/nix", "build", "--legacy-file", "-L", "x.nix"])
         );
         assert_eq!(
             plan("nix-build", &s(&["-Q", "x.nix"]), &e),
-            cranix(&["--store", "/nix", "build", "x.nix"])
+            cranix(&["--store", "/nix", "build", "--legacy-file", "x.nix"])
         );
         let e = Env {
             cranix_store: None,
@@ -1331,6 +1332,7 @@ mod tests {
             ),
             cranix(&[
                 "build",
+                "--legacy-file",
                 "-L",
                 "--expr",
                 "import <nixpkgs/nixos>",
