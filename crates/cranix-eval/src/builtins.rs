@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use cranix_core::FileIngestion;
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
+use cranix_core::{FileIngestion, StorePath};
 
 use crate::eval::{CoerceOpts, ErrKind, Eval, Options, R, err, err_kind};
 use crate::parser::{NO_FILE, canon_path, search_path_value};
@@ -351,14 +351,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("filterSource", 2, |ev, a| {
         let mut ctx = Context::new();
         let p = ev.coerce_to_path_value(&a[1], &mut ctx)?;
-        let shown = crate::parser::displayed_path(&p);
-        let name = shown
-            .rsplit('/')
-            .next()
-            .filter(|n| !n.is_empty())
-            .unwrap_or("source")
-            .to_string();
-        add_value_to_store(ev, &p, &name, Some(a[0].clone()), FileIngestion::Recursive)
+        ev.force_fn(&a[0])?;
+        let name = path_name(&p);
+        let method = FileIngestion::Recursive;
+        add_value_to_store(ev, &p, &ctx, &name, Some(a[0].clone()), method, None)
     }),
     prim!("findFile", 2, |ev, a| find_file(
         ev,
@@ -644,22 +640,33 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("path", 1, |ev, a| {
         let args = ev.force_attrs(&a[0])?;
+        for (k, _) in args.iter() {
+            if !matches!(
+                k.as_str(),
+                "path" | "name" | "filter" | "recursive" | "sha256"
+            ) {
+                return err(format!(
+                    "unsupported argument '{}' to 'builtins.path'",
+                    k.as_str()
+                ));
+            }
+        }
         let mut ctx = Context::new();
-        let p = match args.get_str("path") {
-            Some(p) => ev.coerce_to_path_value(&p, &mut ctx)?,
-            None => return err("'path' required in builtins.path"),
+        let Some(p) = args.get_str("path") else {
+            return err(
+                "missing required 'path' attribute in the first argument to 'builtins.path'",
+            );
         };
-        let shown = crate::parser::displayed_path(&p);
+        let p = ev.coerce_to_path_value(&p, &mut ctx)?;
         let name = match args.get_str("name") {
             Some(n) => ev.force_plain_str(&n)?,
-            None => shown
-                .rsplit('/')
-                .next()
-                .filter(|n| !n.is_empty())
-                .unwrap_or("source")
-                .to_string(),
+            None => String::new(),
         };
+        let name = if name.is_empty() { path_name(&p) } else { name };
         let filter = args.get_str("filter");
+        if let Some(f) = &filter {
+            ev.force_fn(f)?;
+        }
         let recursive = match args.get_str("recursive") {
             Some(r) => ev.force_bool(&r)?,
             None => true,
@@ -669,23 +676,18 @@ pub static PRIMOPS: &[PrimOp] = &[
         } else {
             FileIngestion::Flat
         };
-        let r = add_value_to_store(ev, &p, &name, filter, method)?;
-        if let Some(h) = args.get_str("sha256") {
-            let want =
-                Hash::parse(&ev.force_plain_str(&h)?, Some(HashAlgo::Sha256)).or_else(err)?;
-            let s = ev.force_str(&r)?;
-            let sp = ev.store.dir.parse(&s.s).or_else(err)?;
-            let info = ev.store.query_info(&sp).or_else(err)?.unwrap();
-            if recursive && info.nar_hash != want {
-                return err(format!(
-                    "hash mismatch in builtins.path for '{}': expected {}, got {}",
-                    ev.path_display(&p),
-                    want.to_sri(),
-                    info.nar_hash.to_sri()
-                ));
+        let expected = match args.get_str("sha256") {
+            Some(h) => {
+                let h = ev.force_plain_str(&h)?;
+                Some(if h.is_empty() {
+                    crate::derivation::empty_hash(HashAlgo::Sha256)
+                } else {
+                    Hash::parse(&h, Some(HashAlgo::Sha256)).or_else(err)?
+                })
             }
-        }
-        Ok(r)
+            None => None,
+        };
+        add_value_to_store(ev, &p, &ctx, &name, filter, method, expected)
     }),
     prim!("pathExists", 1, |ev, a| {
         let mut ctx = Context::new();
@@ -1305,6 +1307,12 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
     }
     let mut ctx = Context::new();
     let p = ev.coerce_to_path(&v, &mut ctx)?;
+    realise_in(ev, &ctx, p)
+}
+
+/// Builds the derivation outputs in `ctx`, and gives `p` with the paths of
+/// those that were unknown until now.
+fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
     let drvs: Vec<_> = ctx
         .iter()
         .filter_map(|c| match c {
@@ -1408,15 +1416,80 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
     )
 }
 
-/// Adds the file or directory `p` names to the store, creating a scratch
-/// source for a corepkg memory file or the accessor root first.
+/// The last component of the path value `p`, or `source` for the root.
+fn path_name(p: &str) -> String {
+    canon_path(crate::parser::displayed_path(p))
+        .rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("source")
+        .to_string()
+}
+
+/// Adds the file or directory the path value `p`, coerced with the context
+/// `ctx`, names to the store. With `expected`, the hash of the result, it
+/// is read only if that result is not in the store.
 fn add_value_to_store(
+    ev: &Eval,
+    p: &str,
+    ctx: &Context,
+    name: &str,
+    filter: Option<Value>,
+    method: FileIngestion,
+    expected: Option<Hash>,
+) -> R<Value> {
+    let mut p = std::borrow::Cow::Borrowed(p);
+    // As in Nix, a store path in a string with context is built, and its
+    // copy keeps the references.
+    let mut refs = BTreeSet::new();
+    if !ctx.is_empty() && ev.store.dir.is_in_store(&canon_path(&p)) {
+        // A store that cannot build reads the outputs of the host's store.
+        if ev.store.can_build() || !ev.store.resolve(&canon_path(&p)).exists() {
+            p = realise_in(ev, ctx, p.into_owned())?.into();
+        }
+        if let Some((root, _)) = ev.store.dir.to_store_path(&canon_path(&p)) {
+            refs = ev.store.references_here_or_on_host(&root).or_else(err)?;
+        }
+    }
+    let expected = match expected {
+        Some(h) => Some(
+            ev.store
+                .dir
+                .make_fixed_output_path(method, &h, name, &refs, false)
+                .or_else(err)?,
+        ),
+        None => None,
+    };
+    let sp = match &expected {
+        Some(e) if ev.store.is_valid(e) => {
+            ev.store.add_temp_root(e).or_else(err)?;
+            e.clone()
+        }
+        _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
+    };
+    if expected.is_some_and(|e| e != sp) {
+        return err(format!(
+            "store path mismatch in (possibly filtered) path added from '{}'",
+            ev.path_display(&p)
+        ));
+    }
+    let s = ev.store.dir.print(&sp);
+    Ok(Value::str_ctx(
+        s.clone(),
+        [CtxElem::Opaque(s.as_str().into())].into(),
+    ))
+}
+
+/// Copies what `p` names to the store, creating a scratch source for a
+/// corepkg memory file or the accessor root first.
+fn copy_value_to_store(
     ev: &Eval,
     p: &str,
     name: &str,
     filter: Option<Value>,
     method: FileIngestion,
-) -> R<Value> {
+    refs: &BTreeSet<StorePath>,
+) -> R<StorePath> {
     let real = crate::parser::real_path(p);
     let shown = crate::parser::displayed_path(p);
     if !crate::parser::has_file(real) {
@@ -1426,7 +1499,7 @@ fn add_value_to_store(
         let dir = ev.scratch_dir("cranix-corepkgs")?;
         let core = corepkg("fetchurl.nix").unwrap_or_default();
         let r = match std::fs::write(dir.join("fetchurl.nix"), core) {
-            Ok(()) => add_path_source(ev, p, shown, &dir, name, filter, method),
+            Ok(()) => add_path_source(ev, p, shown, &dir, name, filter, method, refs),
             Err(e) => err(format!("copying '{}': {e}", reader_name(p))),
         };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1434,7 +1507,7 @@ fn add_value_to_store(
     }
     if let Some(core) = real.strip_prefix("/__corepkgs__/").and_then(corepkg) {
         let tmp = ev.scratch_file("cranix-corepkg", core.as_bytes())?;
-        let r = add_path_source(ev, p, shown, &tmp, name, filter, method);
+        let r = add_path_source(ev, p, shown, &tmp, name, filter, method, refs);
         let _ = std::fs::remove_file(&tmp);
         return r;
     }
@@ -1443,7 +1516,7 @@ fn add_value_to_store(
     let target = resolve_symlinks(ev, &canon_path(real))?;
     let host = ev.store.resolve(&target);
     let base = if shown == real { &target } else { shown };
-    add_path_source(ev, p, base, &host, name, filter, method)
+    add_path_source(ev, p, base, &host, name, filter, method, refs)
 }
 
 /// `path` with every symbolic link in it followed, inside the store too.
@@ -1482,6 +1555,7 @@ fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
 
 /// Adds `real` to the store for the path value `p`; the filter sees its
 /// entries below `logical_base`.
+#[allow(clippy::too_many_arguments)]
 fn add_path_source(
     ev: &Eval,
     p: &str,
@@ -1490,7 +1564,8 @@ fn add_path_source(
     name: &str,
     filter: Option<Value>,
     method: FileIngestion,
-) -> R<Value> {
+    refs: &BTreeSet<StorePath>,
+) -> R<StorePath> {
     let real_prefix = real.to_string_lossy().into_owned();
     let failure: RefCell<Option<Box<crate::eval::EvalError>>> = RefCell::new(None);
     let filter = match filter {
@@ -1513,7 +1588,7 @@ fn add_path_source(
             }
         }
     };
-    let r = ev.store.add_path(
+    let r = ev.store.add_path_with_references(
         real,
         name,
         method,
@@ -1522,16 +1597,12 @@ fn add_path_source(
         } else {
             None
         },
+        refs,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
-    let sp = r.or_else(|e| err(format!("adding '{}' to the store: {e}", ev.path_display(p))))?;
-    let s = ev.store.dir.print(&sp);
-    Ok(Value::str_ctx(
-        s.clone(),
-        [CtxElem::Opaque(s.as_str().into())].into(),
-    ))
+    r.or_else(|e| err(format!("adding '{}' to the store: {e}", ev.path_display(p))))
 }
 
 fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {

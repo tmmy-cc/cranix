@@ -234,12 +234,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             ),
         };
         let hash = if h.is_empty() {
-            let a = algo.unwrap_or(HashAlgo::Sha256);
-            eprintln!(
-                "warning: found empty hash, assuming '{}'",
-                Hash::from_bytes(a, &vec![0; a.size()]).to_sri()
-            );
-            Hash::from_bytes(a, &vec![0; a.size()])
+            empty_hash(algo.unwrap_or(HashAlgo::Sha256))
         } else {
             Hash::parse(&h, algo).or_else(|e| err(format!("invalid outputHash: {e}")))?
         };
@@ -377,4 +372,11 @@ fn drv_closure(ev: &Eval, p: &StorePath) -> R<BTreeSet<StorePath>> {
         }
     }
     Ok(seen)
+}
+
+/// What an empty hash stands for: all zeros, with a warning.
+pub(crate) fn empty_hash(algo: HashAlgo) -> Hash {
+    let h = Hash::from_bytes(algo, &vec![0; algo.size()]);
+    eprintln!("warning: found empty hash, assuming '{}'", h.to_sri());
+    h
 }
