@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use cranix_core::{Derivation, StorePath};
 use cranix_store::build::{BuildHook, BuildLog, BuildOptions, HookOutcome};
@@ -28,6 +29,17 @@ struct Inner {
     local_jobs: usize,
     state: Mutex<State>,
     cv: Condvar,
+}
+
+impl Inner {
+    /// Waits until a slot may be free. A build that was cancelled looks at
+    /// that from time to time.
+    fn wait<'a>(&self, st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.cv
+            .wait_timeout(st, Duration::from_millis(200))
+            .unwrap()
+            .0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +136,7 @@ impl BuildHook for RemoteBuilders {
         let prefer_local = local_ok && drv.env.get("preferLocalBuild").is_some_and(|v| v == "1");
         let mut errors = Vec::new();
         loop {
+            opts.check_cancelled()?;
             let mut st = inner.state.lock().unwrap();
             let candidates: Vec<usize> = (0..inner.machines.len())
                 .filter(|&i| !st.failed[i] && inner.machines[i].can_build(&drv.platform, &features))
@@ -132,7 +145,8 @@ impl BuildHook for RemoteBuilders {
                 if local_ok {
                     // Waits for a local slot like any other local build.
                     while st.local_running >= inner.local_jobs {
-                        st = inner.cv.wait(st).unwrap();
+                        st = inner.wait(st);
+                        opts.check_cancelled()?;
                     }
                     return Ok(HookOutcome::Local(Some(self.local_slot(&mut st))));
                 }
@@ -173,7 +187,7 @@ impl BuildHook for RemoteBuilders {
                 {
                     return Ok(HookOutcome::Local(Some(self.local_slot(&mut st))));
                 }
-                drop(inner.cv.wait(st).unwrap());
+                drop(inner.wait(st));
                 continue;
             };
             st.running[i] += 1;
