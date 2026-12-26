@@ -38,11 +38,23 @@ pub struct BuildUser {
     pub gid: u32,
     /// The number of uids and gids from `uid` and `gid` the build owns.
     pub count: u32,
+    /// The other groups the user is a member of, such as `kvm`, which
+    /// builds outside the Linux sandbox keep. As in Nix, on Linux only.
+    pub groups: Vec<libc::gid_t>,
     _lock: fs::File,
 }
 
-/// Looks up the members of `group`: its gid and each member's name and uid.
-fn group_members(group: &str) -> Result<(u32, Vec<(String, u32)>)> {
+/// An account of the user database.
+struct Account {
+    name: String,
+    uid: libc::uid_t,
+    /// The primary group.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    gid: libc::gid_t,
+}
+
+/// Looks up the gid of `group` and its members.
+fn group_members(group: &str) -> Result<(u32, Vec<Account>)> {
     let g = CString::new(group).map_err(|_| format!("invalid group name '{group}'"))?;
     let mut buf = vec![0 as libc::c_char; 1 << 16];
     // SAFETY: all-zero is a valid `group`, filled in by getgrnam_r.
@@ -64,31 +76,60 @@ fn group_members(group: &str) -> Result<(u32, Vec<(String, u32)>)> {
             p = p.add(1);
         }
     }
-    let mut members = Vec::new();
-    for n in names {
-        if let Some(uid) = user_uid(&n) {
-            members.push((n, uid));
-        }
-    }
+    let members = names.into_iter().filter_map(account).collect();
     Ok((gr.gr_gid, members))
 }
 
-fn user_uid(name: &str) -> Option<u32> {
-    let n = CString::new(name).ok()?;
+fn account(name: String) -> Option<Account> {
+    let n = CString::new(name.as_str()).ok()?;
     let mut buf = vec![0 as libc::c_char; 1 << 14];
     // SAFETY: all-zero is a valid `passwd`, filled in by getpwnam_r.
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
     let mut res = std::ptr::null_mut();
     // SAFETY: all pointers refer to live buffers of the stated sizes.
     let r = unsafe { libc::getpwnam_r(n.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut res) };
-    (r == 0 && !res.is_null()).then_some(pw.pw_uid)
+    (r == 0 && !res.is_null()).then_some(Account {
+        name,
+        uid: pw.pw_uid,
+        gid: pw.pw_gid,
+    })
+}
+
+/// The groups of `user`, with its primary group, besides `gid`.
+#[cfg(target_os = "linux")]
+fn supplementary_groups(user: &Account, gid: u32) -> Result<Vec<libc::gid_t>> {
+    let name = &user.name;
+    let n = CString::new(name.as_str()).map_err(|_| format!("invalid user name '{name}'"))?;
+    let mut groups: Vec<libc::gid_t> = vec![0; 32];
+    loop {
+        let mut len = groups.len() as libc::c_int;
+        // SAFETY: `groups` has room for `len` entries.
+        let r = unsafe { libc::getgrouplist(n.as_ptr(), user.gid, groups.as_mut_ptr(), &mut len) };
+        let len = len.max(0) as usize;
+        if r >= 0 {
+            groups.truncate(len);
+            groups.retain(|g| *g != gid);
+            return Ok(groups);
+        }
+        // `len` is now the number of groups there are.
+        if len <= groups.len() {
+            return Err(format!("listing the groups of the user '{name}'"));
+        }
+        groups.resize(len, 0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn supplementary_groups(_user: &Account, _gid: u32) -> Result<Vec<libc::gid_t>> {
+    Ok(Vec::new())
 }
 
 /// Tries to lock one of `members` with a lock file in `pool`.
-fn try_lock(pool: &Path, gid: u32, members: &[(String, u32)]) -> Result<Option<BuildUser>> {
+fn try_lock(pool: &Path, gid: u32, members: &[Account]) -> Result<Option<BuildUser>> {
     // SAFETY: geteuid cannot fail.
     let euid = unsafe { libc::geteuid() };
-    for (name, uid) in members {
+    for user in members {
+        let Account { name, uid, .. } = user;
         if *uid == euid {
             return Err(format!(
                 "the build user '{name}' of 'build-users-group' must not be the user the builds are started by"
@@ -108,6 +149,7 @@ fn try_lock(pool: &Path, gid: u32, members: &[(String, u32)]) -> Result<Option<B
                 uid: *uid,
                 gid,
                 count: 1,
+                groups: supplementary_groups(user, gid)?,
                 _lock: f,
             }));
         }
@@ -188,6 +230,7 @@ fn try_lock_slot(
             uid: first,
             gid,
             count: ids,
+            groups: Vec::new(),
             _lock: f,
         }));
     }
@@ -257,7 +300,40 @@ pub fn acquire(
     }
 }
 
+/// The groups, gid and uid a builder runs with.
+#[derive(Clone, Debug)]
+pub(crate) struct Identity {
+    groups: Vec<libc::gid_t>,
+    gid: libc::gid_t,
+    uid: libc::uid_t,
+}
+
+impl Identity {
+    /// Takes this identity, for good. For use between `fork` and `exec`: it
+    /// makes system calls only.
+    pub fn assume(&self) -> std::io::Result<()> {
+        // SAFETY: `groups` is a live buffer of its length.
+        let ok = unsafe {
+            libc::setgroups(self.groups.len() as _, self.groups.as_ptr()) == 0
+                && libc::setgid(self.gid) == 0
+                && libc::setuid(self.uid) == 0
+        };
+        match ok {
+            true => Ok(()),
+            false => Err(std::io::Error::last_os_error()),
+        }
+    }
+}
+
 impl BuildUser {
+    pub(crate) fn identity(&self) -> Identity {
+        Identity {
+            groups: self.groups.clone(),
+            gid: self.gid,
+            uid: self.uid,
+        }
+    }
+
     /// Kills every process of this user, such as ones a previous build
     /// left behind. A forked child does it with the user's uid, so
     /// `kill(-1)` reaches exactly its processes.

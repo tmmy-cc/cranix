@@ -37,6 +37,16 @@ let
     }
   '';
 
+  # Prints the supplementary groups of the builder.
+  groups = pkgs.writeText "groups.nix" ''
+    derivation {
+      name = "groups-check";
+      system = builtins.currentSystem;
+      builder = "/bin/sh";
+      args = [ "-c" "while read key rest; do if [ $key = Groups: ]; then echo $rest > $out; fi; done < /proc/self/status" ];
+    }
+  '';
+
   # Fails after writing a file into its build directory.
   failing = pkgs.writeText "failing.nix" ''
     derivation {
@@ -131,6 +141,10 @@ pkgs.testers.runNixOSTest {
       extra-experimental-features = [ "cgroups" ];
     };
     users.users.alice.isNormalUser = true;
+    users.groups.build-devices = {
+      gid = 4242;
+      members = map (n: "nixbld${toString n}") (pkgs.lib.range 1 4);
+    };
     # Lets `nix-store --verify --check-contents` hash the store on two cores.
     virtualisation.cores = 2;
     virtualisation.writableStore = true;
@@ -195,6 +209,11 @@ pkgs.testers.runNixOSTest {
         owner = machine.succeed(f"stat -c %u:%g:%a {out}").strip()
         assert owner == "0:0:444", f"output is {owner}"
         machine.succeed("test -z \"$(pgrep -u nixbld1,nixbld2,nixbld3,nixbld4 || true)\"")
+
+    with subtest("builds without the sandbox keep the groups of the build user"):
+        out = machine.succeed("nix-build ${groups} --no-out-link --option sandbox false").strip().splitlines()[-1]
+        found = machine.succeed(f"cat {out}").split()
+        assert found == ["4242"], f"the build ran with the groups {found}"
 
     with subtest("a kept failed build directory belongs to the daemon's user"):
         failure = machine.fail("nix-build ${failing} --no-out-link --keep-failed 2>&1")
