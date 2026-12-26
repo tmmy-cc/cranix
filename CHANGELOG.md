@@ -40,6 +40,7 @@ reads them.
 - A build lasts until the processes its builder leaves behind have closed the log, as in Nix; they were killed when the builder exited
 - `keep-going` and `build -k` go on with the builds that do not need a failed one; the setting and the flag of `nix-build` and `nix-store --realise` were ignored. Without it, a failed build ends the ones that run, as in Nix, where they ran to their end before
 - `external-builders`: helper programs build derivations for systems this machine is not, with the experimental feature of the same name. They get the JSON description of the build that Nix gives them; the setting was accepted and ignored before
+- builds outside the Linux sandbox keep the supplementary groups of their build user, such as `kvm`, as in Nix
 - `scopedImport {}` no longer panics when the imported file uses a builtin
 - `builtins.fromTOML` bounds the nesting of dotted keys and table headers at 2048 levels as it does for arrays and inline tables, so a key of thousands of parts is an error instead of a stack overflow
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
