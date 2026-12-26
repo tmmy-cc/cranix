@@ -5,7 +5,9 @@ name: coverage
 on:
   push:
     branches: [main]
+  # Drafts are skipped; marking one as ready starts the jobs.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/coverage.yml
   workflow_dispatch:
@@ -22,6 +24,7 @@ env:
 
 jobs:
   report:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: coverage report
     runs-on: ubuntu-24.04
     steps:
