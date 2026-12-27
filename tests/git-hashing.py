@@ -76,7 +76,7 @@ def main():
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="cranix-git-hashing-"))
     nix_env = dict(os.environ, NIX_CONFIG=f"extra-experimental-features = {features}")
     plain_env = dict(os.environ, NIX_CONFIG="")
-    ox_env = dict(os.environ, XDG_DATA_HOME=os.path.join(tmp, "xdg"))
+    ox_env = dict(os.environ, NIX_REMOTE="", XDG_DATA_HOME=os.path.join(tmp, "xdg"))
     ox = [cranix, "--extra-experimental-features", features]
     try:
         src = os.path.join(tmp, "src")
