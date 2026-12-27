@@ -1593,14 +1593,23 @@ impl Store {
             }
         };
         let inherited = INHERITED.with(|v| v.borrow().clone());
+        // The Linux sandbox takes the identity itself, inside the namespaces
+        // root creates.
+        let identity = user
+            .filter(|_| !sb.enters_as_root())
+            .map(BuildUser::identity);
         // SAFETY: the closure makes only async-signal-safe calls.
         unsafe {
             cmd.pre_exec(move || {
                 for &fd in &inherited {
                     libc::fcntl(fd, libc::F_SETFD, 0);
                 }
+                if let Some(i) = &identity {
+                    i.assume()?;
+                }
                 // A builder outside the Linux sandbox (which arranges this
-                // itself) dies with the thread that started it.
+                // itself) dies with the thread that started it. Changing the
+                // uid clears this, so it comes last.
                 #[cfg(target_os = "linux")]
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 Ok(())
@@ -1608,15 +1617,10 @@ impl Store {
         }
         if let Some(u) = user {
             // The build directory, with the files written above, belongs
-            // to the build user. `Command` drops the supplementary groups
-            // along with root's uid and gid before `exec`; the Linux
-            // sandbox does both itself, inside the namespaces root creates.
+            // to the build user.
             u.give(top)?;
             fs::set_permissions(top, fs::Permissions::from_mode(0o700))
                 .map_err(|e| format!("setting permissions of build directory: {e}"))?;
-            if !sb.enters_as_root() {
-                cmd.uid(u.uid).gid(u.gid);
-            }
         }
         let spawned = cmd
             .stdin(Stdio::null())
