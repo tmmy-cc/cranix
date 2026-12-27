@@ -567,12 +567,10 @@ pub fn install_interrupt_handler() {
     use std::os::fd::IntoRawFd;
     use std::sync::atomic::Ordering;
 
-    /// Set in the byte of a signal that came while an evaluation of the
-    /// repl ran.
-    const COLLECTED: u8 = 0x80;
+    use cranix_store::interrupt::MARK;
+
     extern "C" fn on_signal(sig: libc::c_int) {
-        let collected = cranix_store::interrupt::note();
-        let byte = sig as u8 | if collected { COLLECTED } else { 0 };
+        let byte = sig as u8 | cranix_store::interrupt::note();
         // SAFETY: write is safe in a signal handler and reads one byte.
         unsafe { libc::write(SIGNALS.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
     }
@@ -585,8 +583,7 @@ pub fn install_interrupt_handler() {
         .spawn(move || {
             let mut sig = [0];
             while signals.read_exact(&mut sig).is_ok() {
-                let collected = sig[0] & COLLECTED != 0;
-                on_interrupt(libc::c_int::from(sig[0] & !COLLECTED), collected);
+                on_interrupt(libc::c_int::from(sig[0] & !MARK), sig[0] & MARK);
             }
         });
     if started.is_err() {
@@ -605,10 +602,10 @@ pub fn install_interrupt_handler() {
     }
 }
 
-fn on_interrupt(sig: libc::c_int, collected: bool) {
+fn on_interrupt(sig: libc::c_int, noted: u8) {
     use cranix_store::interrupt;
     use std::sync::atomic::Ordering;
-    if interrupt::stop(collected) {
+    if interrupt::stop(noted) {
         return;
     }
     let end = move || {

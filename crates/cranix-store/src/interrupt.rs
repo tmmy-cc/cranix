@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 pub const MESSAGE: &str = "interrupted by the user";
 
 static HANDLED: AtomicBool = AtomicBool::new(false);
-static COLLECTING: AtomicBool = AtomicBool::new(false);
+/// The number of the [`Collect`] that exists, or 0.
+static COLLECTING: AtomicUsize = AtomicUsize::new(0);
+static COLLECTS: AtomicUsize = AtomicUsize::new(0);
 static BUILDING: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// How many builds are at a point where the store is not as it was.
@@ -33,14 +35,15 @@ pub struct Collect(());
 impl Collect {
     pub fn start() -> Collect {
         forget();
-        COLLECTING.store(true, Ordering::SeqCst);
+        let n = COLLECTS.fetch_add(1, Ordering::SeqCst) + 1;
+        COLLECTING.store(n, Ordering::SeqCst);
         Collect(())
     }
 }
 
 impl Drop for Collect {
     fn drop(&mut self) {
-        COLLECTING.store(false, Ordering::SeqCst);
+        COLLECTING.store(0, Ordering::SeqCst);
         forget();
     }
 }
@@ -120,30 +123,43 @@ pub fn handle() {
 
 /// Whether [`stop`] ends builds.
 pub(crate) fn is_handled() -> bool {
-    HANDLED.load(Ordering::SeqCst) || COLLECTING.load(Ordering::SeqCst)
+    HANDLED.load(Ordering::SeqCst) || mark() != 0
 }
 
-/// Has what waits or evaluates fail, and returns whether [`Collect`] exists.
-/// It is called in the signal handler, before the end of a program that got
-/// the same signal can be taken for a failure of its own.
-pub fn note() -> bool {
+/// The bits of [`note`], which leave room for the number of a signal.
+pub const MARK: u8 = COLLECTED | ODD;
+const COLLECTED: u8 = 0x80;
+const ODD: u8 = 0x40;
+
+/// Which [`Collect`] exists: tells one evaluation from the next.
+fn mark() -> u8 {
+    match COLLECTING.load(Ordering::SeqCst) {
+        0 => 0,
+        n if n % 2 == 1 => COLLECTED | ODD,
+        _ => COLLECTED,
+    }
+}
+
+/// Has what waits or evaluates fail, and returns the mark of the
+/// [`Collect`] that exists, for [`stop`]. It is called in the signal
+/// handler, before the end of a program that got the same signal can be
+/// taken for a failure of its own.
+pub fn note() -> u8 {
     PENDING.store(true, Ordering::SeqCst);
-    COLLECTING.load(Ordering::SeqCst)
+    mark()
 }
 
-/// Ends the builders that run. `collected` is what [`note`] returned.
-/// Returns whether the program goes on afterwards. It does not at another
-/// interrupt of a build that does not end.
-pub fn stop(collected: bool) -> bool {
-    if collected && !COLLECTING.load(Ordering::SeqCst) {
+/// Ends the builders that run. `noted` is what [`note`] returned. Returns
+/// whether the program goes on afterwards. It does not at another interrupt
+/// of a build that does not end.
+pub fn stop(noted: u8) -> bool {
+    if noted != 0 && noted != mark() {
         // What the signal was for has ended by now.
         return true;
     }
-    PENDING.store(true, Ordering::SeqCst);
     crate::cancel::cancel_all();
     let since = *SINCE.lock().unwrap().get_or_insert_with(Instant::now);
-    COLLECTING.load(Ordering::SeqCst)
-        && !(is_building() && since.elapsed() > Duration::from_secs(1))
+    noted != 0 && !(is_building() && since.elapsed() > Duration::from_secs(1))
 }
 
 /// Sends `signal` to the programs that do the work of this one.
