@@ -37,7 +37,14 @@ pub trait RemoteStore: Send {
         Ok(BTreeSet::new())
     }
     /// Adds paths given in dependency order.
-    fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()>;
+    /// With `check_sigs` they have to be content-addressed or signed by a
+    /// key the store trusts, where the protocol can say so.
+    fn add_paths(
+        &mut self,
+        infos: &[(PathInfo, Registered)],
+        nar_of: &NarOf<'_>,
+        check_sigs: bool,
+    ) -> Result<()>;
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()>;
     fn build_derivation(&mut self, drv_path: &StorePath, drv: &Derivation) -> Result<BuildResult>;
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>>;
@@ -121,8 +128,13 @@ impl RemoteStore for Connection {
     fn optimise_store(&mut self) -> Result<()> {
         Connection::optimise_store(self)
     }
-    fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()> {
-        self.add_multiple_to_store(infos, nar_of, false)
+    fn add_paths(
+        &mut self,
+        infos: &[(PathInfo, Registered)],
+        nar_of: &NarOf<'_>,
+        check_sigs: bool,
+    ) -> Result<()> {
+        self.add_multiple_to_store(infos, nar_of, check_sigs)
     }
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()> {
         Connection::nar_from_path(self, p, out)
@@ -172,7 +184,12 @@ impl RemoteStore for ServeConnection {
     fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
         ServeConnection::query_registered(self, p)
     }
-    fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()> {
+    fn add_paths(
+        &mut self,
+        infos: &[(PathInfo, Registered)],
+        nar_of: &NarOf<'_>,
+        _check_sigs: bool,
+    ) -> Result<()> {
         ServeConnection::add_paths(self, infos, nar_of)
     }
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()> {

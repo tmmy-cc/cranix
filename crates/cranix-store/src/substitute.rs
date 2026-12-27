@@ -636,16 +636,19 @@ impl Store {
             }
             for p in ready {
                 let ni = &plan[&p].1;
-                self.register(&PathInfo {
+                let info = PathInfo {
                     path: p.clone(),
                     nar_hash: ni.nar_hash.clone(),
                     nar_size: ni.nar_size,
                     references: ni.references.clone(),
                     deriver: ni.deriver.clone(),
                     ca: ni.ca.clone(),
-                })?;
-                self.add_signatures(&p, &ni.sigs)?;
-                self.mark_substituted(&p)?;
+                };
+                let reg = crate::Registered {
+                    sigs: ni.sigs.clone(),
+                    ..Default::default()
+                };
+                self.register_as(&info, &reg)?;
                 pending.remove(&p);
             }
         }
@@ -744,12 +747,8 @@ impl Store {
         self.nix().add_signatures(p, sigs)
     }
 
-    fn mark_substituted(&self, p: &StorePath) -> Result<()> {
-        self.nix().mark_substituted(p)
-    }
-
-    /// Whether `p` was built or added here (Nix's "ultimate" trust), as
-    /// opposed to fetched from a substituter.
+    /// Whether `p` was built here (Nix's "ultimate" trust), as opposed to
+    /// fetched from a substituter or added.
     pub fn is_ultimate(&self, p: &StorePath) -> Result<bool> {
         Ok(self.nix().query(p)?.is_some_and(|r| r.ultimate))
     }

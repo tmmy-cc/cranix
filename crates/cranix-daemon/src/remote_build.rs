@@ -240,18 +240,12 @@ fn build_on(
     let present = conn.query_valid_paths(&closure).map_err(fail)?;
     let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
     if !missing.is_empty() {
-        let order = store.topo_sort(&missing).map_err(fail)?;
-        let mut infos = Vec::new();
-        for p in &order {
-            infos.push(store.query_info(p).map_err(fail)?.ok_or_else(|| {
-                Failure::Machine(format!("input '{}' is not valid", sd.print(p)))
-            })?);
-        }
+        let infos = store.infos_to_send(&missing).map_err(fail)?;
         log.info(&format!("copying {} paths to '{}'", infos.len(), m.uri));
         let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
             cranix_core::nar::dump(&store.real_path(&info.path), w)
         };
-        conn.add_paths(&infos, &nar_of)
+        conn.add_paths(&infos, &nar_of, false)
             .map_err(|e| Failure::Machine(format!("copying inputs: {e}")))?;
     }
 
@@ -311,7 +305,12 @@ fn build_on(
             conn.nar_from_path(p, &mut f)?;
             f.flush().map_err(|e| e.to_string())?;
             drop(f);
-            store.import_nar(&info, fs::File::open(&tmp).map_err(|e| e.to_string())?)
+            let built = cranix_store::Registered {
+                ultimate: true,
+                ..Default::default()
+            };
+            let nar = fs::File::open(&tmp).map_err(|e| e.to_string())?;
+            store.import_from(&info, &built, nar)
         })();
         let _ = fs::remove_file(&tmp);
         r.map_err(|e| {

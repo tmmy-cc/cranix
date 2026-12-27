@@ -210,17 +210,11 @@ impl Session {
         let present = c.query_valid_paths(&closure)?;
         let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
         if !missing.is_empty() {
-            let mut infos = Vec::new();
-            for p in eval.topo_sort(&missing)? {
-                infos.push(
-                    eval.query_info(&p)?
-                        .ok_or_else(|| format!("path '{}' is not valid", eval.dir.print(&p)))?,
-                );
-            }
+            let infos = eval.infos_to_send(&missing)?;
             let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
                 cranix_core::nar::dump(&eval.real_path(&info.path), w)
             };
-            c.add_paths(&infos, &nar_of)?;
+            c.add_paths(&infos, &nar_of, false)?;
         }
         Ok(())
     }
@@ -284,7 +278,8 @@ impl Session {
     /// Adds `info.path` with the contents `nar` to the daemon's store.
     pub fn add_nar(&mut self, info: &cranix_store::PathInfo, nar: &[u8]) -> Result<(), String> {
         let nar_of = |_: &cranix_store::PathInfo, w: &mut dyn Write| w.write_all(nar);
-        self.conn.add_paths(std::slice::from_ref(info), &nar_of)
+        let infos = [(info.clone(), cranix_store::Registered::default())];
+        self.conn.add_paths(&infos, &nar_of, false)
     }
 
     /// Makes `p` valid on the daemon, substituting it where it is not

@@ -731,6 +731,7 @@ impl Connection {
     pub fn add_to_store_nar(
         &mut self,
         info: &PathInfo,
+        reg: &Registered,
         nar: &mut (dyn Read + Send),
         check_sigs: bool,
     ) -> Result<()> {
@@ -739,7 +740,7 @@ impl Connection {
         let w = self.start(Op::AddToStoreNar)?;
         (|| {
             proto::write_path(w, &sd, &info.path)?;
-            proto::write_path_info_unkeyed(w, &sd, info, v.max(1 << 8 | 16))?;
+            proto::write_registered(w, &sd, info, reg, v.max(1 << 8 | 16))?;
             w.write_bool(false)?; // repair
             w.write_bool(!check_sigs)
         })()
@@ -751,15 +752,15 @@ impl Connection {
     /// dependency order. Each NAR is produced by `nar_of`.
     pub fn add_multiple_to_store(
         &mut self,
-        paths: &[PathInfo],
+        paths: &[(PathInfo, Registered)],
         nar_of: &(dyn Fn(&PathInfo, &mut dyn Write) -> io::Result<()> + Sync),
         check_sigs: bool,
     ) -> Result<()> {
         if minor(self.version) < 32 {
-            for info in paths {
+            for (info, reg) in paths {
                 let mut buf = Vec::new();
                 nar_of(info, &mut buf).map_err(ioe("archiving path"))?;
-                self.add_to_store_nar(info, &mut &buf[..], check_sigs)?;
+                self.add_to_store_nar(info, reg, &mut &buf[..], check_sigs)?;
             }
             return Ok(());
         }
@@ -772,8 +773,9 @@ impl Connection {
         .map_err(ioe("sending request"))?;
         self.framed(|f| {
             f.write_u64(paths.len() as u64)?;
-            for info in paths {
-                proto::write_path_info(f, &sd, info, 1 << 8 | 16)?;
+            for (info, reg) in paths {
+                proto::write_path(f, &sd, &info.path)?;
+                proto::write_registered(f, &sd, info, reg, 1 << 8 | 16)?;
                 nar_of(info, f)?;
             }
             Ok(())

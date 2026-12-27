@@ -45,6 +45,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
+use cranix_core::narinfo::ca_matches_path;
+use cranix_core::signing::{PublicKey, fingerprint, verify_any};
 use cranix_core::{Derivation, DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
 pub use fsutil::canonicalise;
@@ -71,6 +73,23 @@ pub struct PathInfo {
     pub references: BTreeSet<StorePath>,
     pub deriver: Option<StorePath>,
     pub ca: Option<String>,
+}
+
+impl PathInfo {
+    /// Whether the path can be trusted with the signatures `sigs`: one is
+    /// by one of `keys`, or its name is derived from its content address.
+    pub fn is_trusted(&self, dir: &StoreDir, keys: &[PublicKey], sigs: &[String]) -> bool {
+        let ca = self.ca.as_deref();
+        ca.is_some_and(|ca| ca_matches_path(dir, &self.path, ca, &self.references))
+            || fingerprint(
+                dir,
+                &self.path,
+                &self.nar_hash,
+                self.nar_size,
+                &self.references,
+            )
+            .is_ok_and(|fp| verify_any(keys, fp.as_bytes(), sigs))
+    }
 }
 
 /// What a store records of a valid path besides its [`PathInfo`].
@@ -536,13 +555,27 @@ impl Store {
     }
 
     pub fn register(&self, info: &PathInfo) -> Result<()> {
+        self.register_as(info, &Registered::default())
+    }
+
+    /// [`Store::register`] for an output built here, which is `ultimate`.
+    pub(crate) fn register_built(&self, info: &PathInfo) -> Result<()> {
+        let reg = Registered {
+            ultimate: true,
+            ..Registered::default()
+        };
+        self.register_as(info, &reg)
+    }
+
+    /// [`Store::register`] with what another store recorded of the path.
+    pub(crate) fn register_as(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
         self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
         self.nix()
             // As Nix: only a derivation's own outputs are listed, under its
             // own id. Registering an output would otherwise claim it is a
             // derivation producing its deriver's outputs.
-            .register(info, &self.drv_outputs(&info.path))
+            .register(info, reg, &self.drv_outputs(&info.path))
     }
 
     /// A chroot store reads the objects it lacks from the host's store at
@@ -583,10 +616,11 @@ impl Store {
                     continue;
                 };
                 if expanded {
-                    self.nix().register(&row.info, &Default::default())?;
-                    if !row.sigs.is_empty() {
-                        self.nix().add_signatures(&p, &row.sigs)?;
-                    }
+                    let reg = Registered {
+                        sigs: row.sigs,
+                        ..Registered::default()
+                    };
+                    self.nix().register(&row.info, &reg, &Default::default())?;
                     done.insert(p);
                     continue;
                 }

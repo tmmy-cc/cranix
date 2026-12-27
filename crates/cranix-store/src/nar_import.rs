@@ -10,7 +10,7 @@ use std::sync::{Condvar, Mutex};
 use cranix_core::hash::{Hash, HashAlgo, Hasher};
 use cranix_core::{FileIngestion, StorePath, nar};
 
-use crate::{PathInfo, Result, Store, canonicalise, fsutil};
+use crate::{PathInfo, Registered, Result, Store, canonicalise, fsutil};
 
 /// Keys (paths being imported or built) held by some thread of this
 /// process; a second holder of the same key waits for the first one.
@@ -57,6 +57,22 @@ impl Store {
     /// when the stream's hash or size differ from the declared ones. The
     /// stream is read to its end even when the path is already valid.
     pub fn import_nar(&self, info: &PathInfo, nar: impl Read) -> Result<()> {
+        self.import(info, &Registered::default(), false, nar)
+    }
+
+    /// [`Store::import_nar`] for a path of another store, with what that
+    /// store recorded of it. A content address has to match the contents.
+    pub fn import_from(&self, info: &PathInfo, reg: &Registered, nar: impl Read) -> Result<()> {
+        self.import(info, reg, true, nar)
+    }
+
+    fn import(
+        &self,
+        info: &PathInfo,
+        reg: &Registered,
+        check_ca: bool,
+        nar: impl Read,
+    ) -> Result<()> {
         let _lock = crate::lock_for_writing(&self.real_path(&info.path))?;
         let mut src = Hashing {
             inner: nar,
@@ -102,7 +118,30 @@ impl Store {
         fsutil::remove_all(&real)?;
         std::fs::rename(&tmp, &real).map_err(|e| format!("moving into store: {e}"))?;
         canonicalise(&real)?;
-        self.register(info)
+        if check_ca
+            && info.ca.is_some()
+            && let Err(e) = self.check_content_address(info)
+        {
+            fsutil::remove_all(&real)?;
+            return Err(e);
+        }
+        self.register_as(info, reg)
+    }
+
+    /// The valid paths `ps`, references first, as they are sent to another
+    /// store: with their signatures and registration times.
+    pub fn infos_to_send(&self, ps: &BTreeSet<StorePath>) -> Result<Vec<(PathInfo, Registered)>> {
+        let of = |p: StorePath| {
+            let info = self
+                .query_info(&p)?
+                .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(&p)))?;
+            let reg = Registered {
+                ultimate: false,
+                ..self.query_registered(&p)?
+            };
+            Ok((info, reg))
+        };
+        self.topo_sort(ps)?.into_iter().map(of).collect()
     }
 
     /// Checks that a content-addressed path's name follows from its `CA`

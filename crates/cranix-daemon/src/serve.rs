@@ -391,7 +391,7 @@ impl ServeConnection {
 
     pub fn add_paths(
         &mut self,
-        infos: &[PathInfo],
+        infos: &[(PathInfo, Registered)],
         nar_of: &crate::remote_store::NarOf<'_>,
     ) -> Result<()> {
         if minor(self.version) < 5 {
@@ -401,17 +401,17 @@ impl ServeConnection {
                 minor(self.version)
             ));
         }
-        for info in infos {
+        for (info, reg) in infos {
             self.call(|w, r, sd, _| {
                 w.write_u64(cmd::ADD_TO_STORE_NAR)?;
                 proto::write_path(w, sd, &info.path)?;
                 proto::write_opt_path(w, sd, info.deriver.as_ref())?;
                 w.write_str(&info.nar_hash.to_base16())?;
                 proto::write_paths(w, sd, &info.references)?;
-                w.write_u64(0)?; // registration time
+                w.write_u64(reg.time)?;
                 w.write_u64(info.nar_size)?;
-                w.write_bool(false)?; // ultimate
-                w.write_u64(0)?; // signatures
+                w.write_bool(reg.ultimate)?;
+                w.write_strings(reg.sigs.iter().map(String::as_str))?;
                 w.write_str(info.ca.as_deref().unwrap_or(""))?;
                 nar_of(info, w)?;
                 w.flush()?;
@@ -661,12 +661,12 @@ fn serve_loop(
             cmd::ADD_TO_STORE_NAR => {
                 need_write("importing paths")?;
                 let p = proto::read_path(r, sd)?;
-                let info = proto::read_path_info_unkeyed(r, sd, p, 1 << 8 | 16)?;
+                let (info, reg) = proto::read_registered(r, sd, p, 1 << 8 | 16)?;
                 if info.nar_size == 0 {
                     return Err(other("the NAR size of the path is missing".into()));
                 }
                 let mut nar = (&mut *r).take(info.nar_size);
-                store.import_nar(&info, &mut nar).map_err(other)?;
+                store.import_from(&info, &reg, &mut nar).map_err(other)?;
                 io::copy(&mut nar, &mut io::sink())?;
                 w.write_u64(1)?;
             }

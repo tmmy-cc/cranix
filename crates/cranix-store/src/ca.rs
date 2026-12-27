@@ -287,7 +287,7 @@ impl Store {
                     references.insert(fin.clone());
                 }
                 let ca = Some(method.content_address(&hash));
-                self.register(&PathInfo {
+                self.register_built(&PathInfo {
                     path: fin.clone(),
                     nar_hash,
                     nar_size,
