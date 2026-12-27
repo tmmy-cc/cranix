@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::{Missing, PathInfo};
+use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::proto::{self, BuildResult, DerivedPath, Field, Op, minor};
 use crate::wire::{FramedWriter, ReadExt, WriteExt};
@@ -462,13 +462,32 @@ impl Connection {
     }
 
     pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
+        Ok(self.query_registered(p)?.map(|(info, _)| info))
+    }
+
+    pub fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>> {
+        let sd = self.sd.clone();
+        let r = self.simple(Op::QueryAllValidPaths, |_, _| Ok(()))?;
+        proto::read_paths(r, &sd).map_err(ioe("reading reply"))
+    }
+
+    /// The valid derivations that have `p` as an output.
+    pub fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        let sd = self.sd.clone();
+        let r = self.simple(Op::QueryValidDerivers, |w, sd| proto::write_path(w, sd, p))?;
+        proto::read_paths(r, &sd).map_err(ioe("reading reply"))
+    }
+
+    /// [`Connection::query_path_info`] with what the store recorded of the
+    /// path.
+    pub fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
         let v = self.version;
         let sd = self.sd.clone();
         let r = self.simple(Op::QueryPathInfo, |w, sd| proto::write_path(w, sd, p))?;
         if !r.read_bool().map_err(ioe("reading reply"))? {
             return Ok(None);
         }
-        proto::read_path_info_unkeyed(r, &sd, p.clone(), v)
+        proto::read_registered(r, &sd, p.clone(), v)
             .map(Some)
             .map_err(ioe("reading reply"))
     }

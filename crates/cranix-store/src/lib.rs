@@ -73,6 +73,15 @@ pub struct PathInfo {
     pub ca: Option<String>,
 }
 
+/// What a store records of a valid path besides its [`PathInfo`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registered {
+    /// In seconds since the epoch, 0 when it is not known.
+    pub time: u64,
+    pub ultimate: bool,
+    pub sigs: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct Store {
     pub dir: StoreDir,

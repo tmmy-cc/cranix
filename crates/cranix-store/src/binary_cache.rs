@@ -713,6 +713,24 @@ impl BinaryCache {
         }
     }
 
+    /// The paths of a cache in a directory; `None` for others, which cannot
+    /// list what they hold.
+    pub fn all_paths(&self, dir: &StoreDir) -> Result<Option<Vec<cranix_core::StorePath>>> {
+        let Some(root) = self.file_path("") else {
+            return Ok(None);
+        };
+        let fail = |e: io::Error| format!("reading '{}': {e}", root.display());
+        let mut out = Vec::new();
+        for e in fs::read_dir(&root).map_err(fail)? {
+            let name = e.map_err(fail)?.file_name();
+            let Some(hash) = name.to_str().and_then(|n| n.strip_suffix(".narinfo")) else {
+                continue;
+            };
+            out.extend(self.query_narinfo(dir, hash)?.map(|ni| ni.path));
+        }
+        Ok(Some(out))
+    }
+
     /// Downloads the NAR of `ni`, unpacks it to `dest` and checks the file
     /// and NAR hashes and sizes while streaming. `dest` is removed again
     /// when anything does not match.

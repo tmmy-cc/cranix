@@ -264,6 +264,16 @@ const EXPR_ONLY: Opt = o!(
     &[Any],
     "take packages from the expression VALUE; the arguments are attribute paths"
 );
+const INSTALLABLE_FILE: Opt = o!(
+    &["-f", "--file"],
+    &[File],
+    "take installables from the expression in a file; the arguments are attribute paths"
+);
+const INSTALLABLE_EXPR: Opt = o!(
+    &["--expr"],
+    &[Any],
+    "take installables from the expression VALUE; the arguments are attribute paths"
+);
 const EX_HOST: Opt = o!(
     &["--exclude-host"],
     &[Any],
@@ -539,14 +549,18 @@ pub const COMMANDS: &[Cmd] = &[
     group!(
         "derivation",
         &[
-            c!(
+            fc!(
                 "show",
-                &[o!(
-                    &["-r", "--recursive"],
-                    &[],
-                    "also print the derivations the given ones need"
-                )],
-                Some(StorePath)
+                &[
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    o!(
+                        &["-r", "--recursive"],
+                        &[],
+                        "also print the derivations the given ones need"
+                    )
+                ],
+                Some(Installable)
             ),
             c!("add", &[], None),
         ]
@@ -791,9 +805,16 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 None
             ),
-            c!(
+            fc!(
                 "path-info",
                 &[
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    o!(
+                        &["--derivation"],
+                        &[],
+                        "act on the derivations of the installables"
+                    ),
                     o!(&["--json"], &[], "print the information as JSON"),
                     o!(
                         &["--json-format"],
@@ -820,7 +841,7 @@ pub const COMMANDS: &[Cmd] = &[
                     o!(&["--all"], &[], "print every valid path of the store"),
                     o!(&["--stdin"], &[], "read the paths from standard input")
                 ],
-                Some(StorePath)
+                Some(Installable)
             ),
             c!(
                 "sign",

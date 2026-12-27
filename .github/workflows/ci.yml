@@ -102,6 +102,8 @@ jobs:
         run: CRANIX_EVAL=vm .github/dev python3 tests/langtest.py
       - name: difftest
         run: .github/dev python3 tests/difftest.py
+      - name: jsontest
+        run: .github/dev python3 tests/jsontest.py
       - name: flaketest
         run: .github/dev python3 tests/flaketest.py
       - name: catest

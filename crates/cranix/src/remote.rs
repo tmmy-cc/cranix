@@ -73,9 +73,7 @@ impl Session {
     /// Copies the closures of the derivations from `eval` and prints what
     /// building the outputs `wanted` on the daemon would do.
     pub fn show_missing(&mut self, eval: &Store, wanted: &Wanted) -> Result<(), String> {
-        self.copy_closure(eval, &drvs(wanted))?;
-        let targets = targets(wanted);
-        let m = self.conn.query_missing(&targets)?;
+        let m = self.missing(Some(eval), wanted, &[])?;
         crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m.build));
         Ok(())
     }
@@ -93,6 +91,28 @@ impl Session {
         }
         let found = self.conn.query_realisations(drv_path, &[out.to_string()])?;
         Ok(found.into_iter().next().map(|(_, r)| r.out_path))
+    }
+
+    /// Copies the closures of the derivations that `eval` has and asks what
+    /// building the outputs `wanted` and making the paths `opaque` valid
+    /// would do.
+    pub fn missing(
+        &mut self,
+        eval: Option<&Store>,
+        wanted: &Wanted,
+        opaque: &[StorePath],
+    ) -> Result<cranix_store::Missing, String> {
+        if let Some(eval) = eval {
+            let made: Vec<StorePath> = wanted
+                .drvs()
+                .filter(|d| eval.is_valid(d))
+                .cloned()
+                .collect();
+            self.copy_closure(eval, &made)?;
+        }
+        let mut targets = targets(wanted);
+        targets.extend(opaque.iter().cloned().map(DerivedPath::Opaque));
+        self.conn.query_missing(&targets)
     }
 
     /// Copies the closures of the derivations from `eval` and builds the
@@ -231,6 +251,23 @@ impl Session {
         p: &StorePath,
     ) -> Result<Option<cranix_store::PathInfo>, String> {
         self.conn.query_path_info(p)
+    }
+
+    /// [`Session::query_path_info`] with what the store recorded of the path.
+    pub fn query_registered(
+        &mut self,
+        p: &StorePath,
+    ) -> Result<Option<(cranix_store::PathInfo, cranix_store::Registered)>, String> {
+        self.conn.query_registered(p)
+    }
+
+    /// The valid derivations that have `p` as an output.
+    pub fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_valid_derivers(p)
+    }
+
+    pub fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_all_valid_paths()
     }
 
     /// Has the daemon hard-link the identical files of its store.

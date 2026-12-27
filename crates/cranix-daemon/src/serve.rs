@@ -12,7 +12,7 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
 use cranix_store::wanted::Wanted;
-use cranix_store::{PathInfo, Store};
+use cranix_store::{PathInfo, Registered, Store};
 
 use crate::client::{LogOptions, StoreUri, UriKind, ssh_command};
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath};
@@ -46,6 +46,7 @@ pub fn write_info(
     w: &mut (impl Write + ?Sized),
     sd: &StoreDir,
     info: &PathInfo,
+    sigs: &[String],
     version: u64,
 ) -> io::Result<()> {
     proto::write_opt_path(w, sd, info.deriver.as_ref())?;
@@ -55,7 +56,7 @@ pub fn write_info(
     if minor(version) >= 4 {
         w.write_str(&format!("sha256:{}", info.nar_hash.to_nix32()))?;
         w.write_str(info.ca.as_deref().unwrap_or(""))?;
-        w.write_u64(0)?; // signatures
+        w.write_strings(sigs.iter().map(String::as_str))?;
     }
     Ok(())
 }
@@ -65,7 +66,8 @@ pub fn read_info(
     sd: &StoreDir,
     path: StorePath,
     version: u64,
-) -> io::Result<PathInfo> {
+) -> io::Result<(PathInfo, Registered)> {
+    let mut reg = Registered::default();
     let deriver = proto::read_opt_path(r, sd)?;
     let references = proto::read_paths(r, sd)?;
     let _download_size = r.read_u64()?;
@@ -82,9 +84,9 @@ pub fn read_info(
         info.nar_hash = Hash::parse(&r.read_string()?, Some(HashAlgo::Sha256)).map_err(bad)?;
         let ca = r.read_string()?;
         info.ca = (!ca.is_empty()).then_some(ca);
-        r.read_strings()?;
+        reg.sigs = r.read_strings()?;
     }
-    Ok(info)
+    Ok((info, reg))
 }
 
 pub fn write_build_result(
@@ -337,6 +339,11 @@ impl ServeConnection {
     }
 
     pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
+        Ok(self.query_registered(p)?.map(|(info, _)| info))
+    }
+
+    /// [`ServeConnection::query_path_info`] with the signatures.
+    pub fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
         self.call(|w, r, sd, v| {
             w.write_u64(cmd::QUERY_PATH_INFOS)?;
             proto::write_paths(w, sd, [p])?;
@@ -523,7 +530,8 @@ fn serve_loop(
                 for p in proto::read_paths(r, sd)? {
                     if let Some(info) = store.query_info(&p).map_err(other)? {
                         proto::write_path(w, sd, &p)?;
-                        write_info(w, sd, &info, v)?;
+                        let sigs = store.query_sigs(&p).map_err(other)?;
+                        write_info(w, sd, &info, &sigs, v)?;
                     }
                 }
                 w.write_str("")?;

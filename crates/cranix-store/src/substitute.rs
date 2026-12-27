@@ -724,6 +724,21 @@ impl Store {
         Ok(self.nix().query(p)?.map(|r| r.sigs).unwrap_or_default())
     }
 
+    /// The valid derivations that have `p` as an output.
+    pub fn valid_derivers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        self.nix().valid_derivers(p)
+    }
+
+    /// When and how `p` was registered.
+    pub fn query_registered(&self, p: &StorePath) -> Result<crate::Registered> {
+        let r = self.nix().query(p)?;
+        Ok(r.map_or_else(Default::default, |r| crate::Registered {
+            time: r.registration_time,
+            ultimate: r.ultimate,
+            sigs: r.sigs,
+        }))
+    }
+
     /// Records the signatures in `sigs` that `p` does not have yet.
     pub fn add_signatures(&self, p: &StorePath, sigs: &[String]) -> Result<()> {
         self.nix().add_signatures(p, sigs)

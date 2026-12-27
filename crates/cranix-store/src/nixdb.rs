@@ -598,6 +598,22 @@ impl NixDb {
         Ok(v)
     }
 
+    /// The valid derivations that have `p` as an output.
+    pub fn valid_derivers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        let fail = |e| db_err("reading the derivers of a path")(e);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "select v.path from DerivationOutputs d join ValidPaths v on d.drv = v.id \
+                 where d.path = ?",
+            )
+            .map_err(fail)?;
+        let rows = stmt
+            .query_map([self.dir.print(p)], |r| r.get::<_, String>(0))
+            .map_err(fail)?;
+        rows.map(|r| self.parse_path(&r.map_err(fail)?)).collect()
+    }
+
     /// Forgets `p`. Its referrers other than itself must be gone already;
     /// its realisations go with it.
     pub fn unregister(&self, p: &StorePath) -> Result<()> {

@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 
 use cranix_core::hash::{Hash, HashAlgo};
 use cranix_core::{Derivation, Output, StoreDir, StorePath};
-use cranix_store::PathInfo;
+use cranix_store::{PathInfo, Registered};
 
 use crate::wire::{ReadExt, WriteExt, bad};
 
@@ -197,14 +197,25 @@ pub fn write_path_info_unkeyed(
     info: &PathInfo,
     version: u64,
 ) -> io::Result<()> {
+    write_registered(w, sd, info, &Registered::default(), version)
+}
+
+/// [`write_path_info_unkeyed`] with what the store recorded of the path.
+pub fn write_registered(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    info: &PathInfo,
+    reg: &Registered,
+    version: u64,
+) -> io::Result<()> {
     write_opt_path(w, sd, info.deriver.as_ref())?;
     w.write_str(&info.nar_hash.to_base16())?;
     write_paths(w, sd, &info.references)?;
-    w.write_u64(0)?;
+    w.write_u64(reg.time)?;
     w.write_u64(info.nar_size)?;
     if minor(version) >= 16 {
-        w.write_bool(false)?;
-        w.write_u64(0)?;
+        w.write_bool(reg.ultimate)?;
+        w.write_strings(reg.sigs.iter().map(String::as_str))?;
         w.write_str(info.ca.as_deref().unwrap_or(""))?;
     }
     Ok(())
@@ -216,28 +227,42 @@ pub fn read_path_info_unkeyed(
     path: StorePath,
     version: u64,
 ) -> io::Result<PathInfo> {
+    Ok(read_registered(r, sd, path, version)?.0)
+}
+
+/// [`read_path_info_unkeyed`] with what the store recorded of the path.
+pub fn read_registered(
+    r: &mut (impl Read + ?Sized),
+    sd: &StoreDir,
+    path: StorePath,
+    version: u64,
+) -> io::Result<(PathInfo, Registered)> {
     let deriver = read_opt_path(r, sd)?;
     let nar_hash = Hash::parse(&r.read_string()?, Some(HashAlgo::Sha256)).map_err(bad)?;
     let references = read_paths(r, sd)?;
-    let _registration_time = r.read_u64()?;
+    let mut reg = Registered {
+        time: r.read_u64()?,
+        ..Registered::default()
+    };
     let nar_size = r.read_u64()?;
     let mut ca = None;
     if minor(version) >= 16 {
-        let _ultimate = r.read_bool()?;
-        let _sigs = r.read_strings()?;
+        reg.ultimate = r.read_bool()?;
+        reg.sigs = r.read_strings()?;
         let s = r.read_string()?;
         if !s.is_empty() {
             ca = Some(s);
         }
     }
-    Ok(PathInfo {
+    let info = PathInfo {
         path,
         nar_hash,
         nar_size,
         references,
         deriver,
         ca,
-    })
+    };
+    Ok((info, reg))
 }
 
 pub fn write_path_info(
