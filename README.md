@@ -761,7 +761,7 @@ Flake evaluation is pure unless `--impure` is given; the lock flags of Nix
 `--override-flake`, `--recreate-lock-file`, `--commit-lock-file`,
 `--refresh`, …) are accepted. `eval`, `build` and `instantiate` of a flake
 installable, and a passing `flake check`, keep their results (the printed value, or the derivations to
-build) in an evaluation cache under `$XDG_CACHE_HOME/cranix/eval-cache-v1`,
+build) in an evaluation cache under `$XDG_CACHE_HOME/cranix/eval-cache-v2`,
 one JSON file per flake fingerprint, so a repeated command on the same
 locked flake only locks it; derivations a cached entry names must be valid
 in the store. Dirty trees, unlocked inputs and `--impure` get no cache, and

@@ -135,6 +135,7 @@ fn instantiate_finds_files_and_takes_build_flags() {
         &["-vv"],
         &["-j", "3"],
         &["-k", "-K", "-Q"],
+        &["-kKv"],
         &["--eval-store", "dummy://"],
     ] {
         let args = [&["--eval", "a.nix", "-A", "a"], flags].concat();
@@ -152,6 +153,15 @@ fn instantiate_finds_files_and_takes_build_flags() {
         .map(|l| std::path::Path::new(l).canonicalize().unwrap())
         .collect();
     assert_eq!(names, [np.clone(), np.join("default.nix")]);
+    assert_eq!(
+        run(&["--eval", "--find-file", "np", "np/default.nix"]).unwrap(),
+        found
+    );
+    assert_eq!(run(&["--find-file"]).unwrap(), "");
+    assert_eq!(
+        d.run("cranix", &["eval", "--file", "a.nix", "."]).unwrap(),
+        "{ a = 5; }\n"
+    );
     assert_eq!(
         run(&["--eval", "a.nix", "-A", "\"a"]).unwrap_err(),
         "error: missing closing quote in selection path '\"a'"

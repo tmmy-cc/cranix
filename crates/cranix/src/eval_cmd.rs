@@ -193,6 +193,7 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
         (_, [a]) => a.split_once('^').map_or(a.as_str(), |(a, _)| a),
         _ => "",
     };
+    let path = if path == "." { "" } else { path };
     let ev = crate::new_eval(cli)?;
     let text = (|| {
         let v = source.value(&ev)?;
@@ -216,6 +217,15 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     let (mut exprs, mut strict, mut location) = (false, false, true);
     let mut find = false;
     let (mut attrs, mut files) = (Vec::new(), Vec::new());
+    // `-kQ` stands for `-k -Q`.
+    let args: Vec<String> = (args.iter())
+        .flat_map(|a| match a.strip_prefix('-') {
+            Some(l) if l.len() > 1 && l.bytes().all(|c| c.is_ascii_alphabetic()) => {
+                l.chars().map(|c| format!("-{c}")).collect()
+            }
+            _ => vec![a.clone()],
+        })
+        .collect();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -233,13 +243,12 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--find-file" => find = true,
             // These concern builds and output that an evaluation lacks.
             "--read-write-mode" | "--readonly-mode" | "--dry-run" | "--indirect" | "--debug"
-            | "--vomit" | "--repair" | "--fallback" | "-k" | "--keep-going" | "-K"
-            | "--keep-failed" | "-Q" | "--no-build-output" => {}
+            | "-v" | "--eval" | "--eval-only" | "--repair" | "--fallback" | "-k"
+            | "--keep-going" | "-K" | "--keep-failed" | "-Q" | "--no-build-output" => {}
             "--add-root" | "-j" | "--eval-store" => {
                 it.next()
                     .ok_or_else(|| format!("'{a}' requires an argument"))?;
             }
-            f if f.len() > 1 && f.starts_with('-') && f[1..].bytes().all(|c| c == b'v') => {}
             "--impure" => {}
             f if f.starts_with('-') && f != "-" => {
                 return Err(format!("unrecognised flag '{f}'"));
@@ -254,7 +263,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     if files.contains(&"-") {
         files.retain(|f| *f != "-");
         files.insert(0, "-");
-    } else if files.is_empty() && !exprs {
+    } else if files.is_empty() && !exprs && !find {
         files.push("./default.nix");
     }
     let ev = crate::new_eval(cli)?;
