@@ -737,7 +737,11 @@ fn main() -> ExitCode {
             std::thread::park();
         },
         Ok(Err(e)) => {
-            progress::finish(Some(&e));
+            let text = match e.starts_with("error:") || e.starts_with("\u{1b}[") {
+                true => e,
+                false => format!("error: {e}"),
+            };
+            progress::finish(Some(&text));
             ExitCode::FAILURE
         }
         Err(_) => ExitCode::from(101),

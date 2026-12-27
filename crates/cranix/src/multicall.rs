@@ -873,6 +873,19 @@ fn capture(args: &[String]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// [`capture`] for work this command cannot do without: where cranix failed
+/// and said why, this ends with the same exit status.
+fn capture_or_end(args: &[String]) -> Result<String, String> {
+    let (status, out) = cranix_store::interrupt::output_of(self_cmd()?.args(args))?;
+    if status.success() {
+        return Ok(String::from_utf8_lossy(&out).trim().to_string());
+    }
+    match status.code() {
+        Some(code) if !cranix_store::interrupt::is_pending() => std::process::exit(code),
+        _ => Err(format!("'cranix {}' failed", args.join(" "))),
+    }
+}
+
 /// The paths of the outputs `spec` (`DRV^*`, `DRV^a,b` or `DRV!a,b`) names,
 /// from what `build --json` printed.
 fn built_outputs(built: &[serde_json::Value], spec: &str) -> Result<Vec<String>, String> {
@@ -1131,8 +1144,9 @@ pub fn run_native(n: Native) -> Result<(), String> {
             let built = if drvs.is_empty() {
                 Vec::new()
             } else {
-                let json =
-                    capture(&[store.clone(), s(&["build", "--no-link", "--json"]), drvs].concat())?;
+                let json = capture_or_end(
+                    &[store.clone(), s(&["build", "--no-link", "--json"]), drvs].concat(),
+                )?;
                 serde_json::from_str::<Vec<serde_json::Value>>(&json)
                     .map_err(|e| format!("reading the built outputs: {e}"))?
             };
@@ -1141,9 +1155,13 @@ pub fn run_native(n: Native) -> Result<(), String> {
                 if is_drv(p) {
                     out.extend(built_outputs(&built, &spec(p))?);
                 } else {
-                    let ensure = capture(
-                        &[store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat(),
-                    );
+                    let ensure = [store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat();
+                    // Its failure is one only if no other store has the path.
+                    let ensured = || {
+                        let mut cmd = self_cmd()?;
+                        cmd.args(&ensure).stderr(std::process::Stdio::null());
+                        cranix_store::interrupt::output_of(&mut cmd).map(|(s, _)| s.success())
+                    };
                     // As Nix, the ssh stores substitute after the caches.
                     let copied = || {
                         ssh.iter().any(|u| {
@@ -1163,10 +1181,8 @@ pub fn run_native(n: Native) -> Result<(), String> {
                             .is_ok()
                         })
                     };
-                    match ensure {
-                        Ok(_) => {}
-                        Err(_) if copied() => {}
-                        Err(e) => return Err(format!("path '{p}' is not valid: {e}")),
+                    if ssh.is_empty() || !(ensured()? || copied()) {
+                        capture_or_end(&ensure)?;
                     }
                     out.push(p.clone());
                 }

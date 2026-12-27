@@ -126,6 +126,7 @@ reads them.
 - `nix-instantiate --eval`, `nix-env -q`, `flake check --no-build` and `eval --read-only` evaluate without writing derivations and files to the store, as in Nix; `nix-instantiate --eval --read-write-mode` writes them
 - `nix-env -q` takes `--drv-path`, `--system`, `--description`, `--no-name`, `--compare-versions`, `--prebuilt-only`, `--system-filter`, `--xml` and `-A ATTR`, and reports unknown options and names that match nothing; it took options it did not know for names of packages and printed nothing
 - `flake check` ends with `all checks passed!`, which `--quiet` leaves out, and `-v` is accepted by every command
+- Every error starts with `error:`, as in Nix, and `nix-store -r` reports a path that nothing has once, after it asked the `ssh` stores too, and ends with the exit status of the failed build
 - `NIX_STORE_DIR` names the store directory, and with `NIX_STATE_DIR` cranix keeps its own files there if it cannot write to `/nix/var`
 
 ### Added
