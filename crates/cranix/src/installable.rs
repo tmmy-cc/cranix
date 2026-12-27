@@ -15,6 +15,7 @@ use cranix_store::realisation::DrvOutput;
 use cranix_store::wanted::Wanted;
 use cranix_store::{Missing, PathInfo, Registered, Store};
 
+use crate::eval_cache::EvalCache;
 use crate::flake_cmd::{self, FlakeFlags};
 use crate::{Cli, remote, render_error};
 
@@ -55,6 +56,24 @@ pub fn take_source(args: &mut Vec<String>) -> Result<Source, String> {
     }
     *args = rest;
     Ok(s)
+}
+
+/// The installables that `--stdin` reads, with white space between them.
+pub fn from_stdin() -> Result<Vec<String>, String> {
+    let text = std::io::read_to_string(std::io::stdin())
+        .map_err(|e| format!("reading standard input: {e}"))?;
+    Ok(text.split_whitespace().map(String::from).collect())
+}
+
+/// Whether `a` only says how much is printed.
+pub fn is_verbosity(a: &str) -> bool {
+    a == "--debug"
+        || a.strip_prefix('-')
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c == b'v'))
+}
+
+pub fn unknown_flag(a: &str) -> String {
+    format!("unrecognised flag '{a}'\nTry 'cranix --help' for more information.")
 }
 
 /// What an installable stands for.
@@ -510,9 +529,9 @@ impl View {
 
 /// The outputs named after `^`: `None` when there is no `^`, `Some(None)`
 /// for all of them.
-type Outputs = Option<Option<BTreeSet<String>>>;
+pub type Outputs = Option<Option<BTreeSet<String>>>;
 
-fn split_outputs(s: &str) -> (&str, Outputs) {
+pub fn split_outputs(s: &str) -> (&str, Outputs) {
     let Some((prefix, outs)) = s.rsplit_once('^') else {
         return (s, None);
     };
@@ -550,6 +569,11 @@ fn store_path(dir: &StoreDir, s: &str) -> Option<StorePath> {
     None
 }
 
+/// Whether an installable is a store path or outputs of one.
+pub fn names_store_path(dir: &StoreDir, spec: &str) -> bool {
+    store_path(dir, spec.split('^').next().unwrap_or(spec)).is_some()
+}
+
 /// `p` without `.`, `..` and a slash at the end, going by its text alone.
 fn normal(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -576,71 +600,113 @@ pub fn resolve(
     if specs.is_empty() {
         specs.push(".".into());
     }
-    let from_value = source.file.is_some() || source.expr.is_some();
-    let mut items = Vec::new();
+    let mut ev = view.ev.take();
+    let items = items_of(cli, source, &specs, &view.dir, &mut ev)?;
+    view.ev = ev;
+    Ok((view, items.into_iter().flatten().collect()))
+}
+
+/// The items that each of `specs` names. `ev` is made when one has to be
+/// evaluated.
+pub fn items_of(
+    cli: &Cli,
+    source: &Source,
+    specs: &[String],
+    dir: &StoreDir,
+    ev: &mut Option<Rc<Eval>>,
+) -> Result<Vec<Vec<Item>>, String> {
+    let from_value = source.is_value();
     // The value of `--file` or `--expr`.
     let mut top = None;
-    for spec in &specs {
+    let mut all = Vec::new();
+    for spec in specs {
+        let mut items = Vec::new();
         let (prefix, outputs) = split_outputs(spec);
         if outputs.is_none() && spec.contains('^') {
             return Err(format!("invalid extended outputs specifier '{spec}'"));
         }
         let base = spec.split('^').next().unwrap_or(spec);
-        if !from_value && let Some(p) = store_path(&view.dir, base) {
-            items.push(match outputs {
+        if !from_value && let Some(p) = store_path(dir, base) {
+            all.push(vec![match outputs {
                 None => {
-                    let what = view.dir.print(&p);
+                    let what = dir.print(&p);
                     Item::Path(p, what)
                 }
                 Some(o) if p.name().ends_with(".drv") => Item::Built(p, o),
                 Some(_) => {
                     return Err(format!(
                         "error parsing derivation '{}': store path '{p}' is not a valid derivation path",
-                        view.dir.print(&p)
+                        dir.print(&p)
                     ));
                 }
-            });
+            }]);
             continue;
         }
-        let ev = match &view.ev {
+        let ev = match ev {
             Some(ev) => ev.clone(),
             None => {
-                let ev = eval_for(cli, source)?;
-                if ev.store.dir != view.dir {
+                let new = eval_for(cli, source)?;
+                if new.store.dir != *dir {
                     return Err(format!(
                         "cannot evaluate for the store directory '{}' with a store whose directory is '{}'",
-                        view.dir.as_str(),
-                        ev.store.dir.as_str()
+                        dir.as_str(),
+                        new.store.dir.as_str()
                     ));
                 }
-                view.ev = Some(ev.clone());
-                ev
+                *ev = Some(new.clone());
+                new
             }
         };
         let r = if from_value {
-            let v = match &top {
-                Some(v) => Ok(Value::clone(v)),
-                None => source_value(&ev, source),
-            };
-            v.and_then(|v| {
-                top = Some(v.clone());
-                let path = if prefix == "." { "" } else { prefix };
-                let v = crate::select_attr(&ev, cli, v, path)?;
-                let v = crate::auto_call(&ev, cli, v)?;
-                attr_items(&ev, prefix, &v, &outputs, &mut items)
-            })
+            source
+                .select(&ev, cli, &mut top, prefix)
+                .and_then(|v| attr_items(&ev, prefix, &v, &outputs, &mut items))
         } else {
-            flake_cmd::eval_installable(&ev, cli, &source.flags, prefix, flake_cmd::Kind::Build)
-                .and_then(|s| flake_items(&ev, prefix, &s, &outputs, &mut items))
+            flake_spec_items(&ev, cli, &source.flags, prefix, &outputs, &mut items)
         };
         r.map_err(|e| render_error(&ev, cli, &e))?;
+        all.push(items);
     }
-    Ok((view, items))
+    Ok(all)
+}
+
+/// The items of the flake installable `spec`: from the evaluation cache when
+/// it holds a derivation that is valid in the store.
+fn flake_spec_items(
+    ev: &Eval,
+    cli: &Cli,
+    flags: &FlakeFlags,
+    spec: &str,
+    outputs: &Outputs,
+    items: &mut Vec<Item>,
+) -> R<()> {
+    let inst = flake_cmd::lock_installable(ev, flags, spec)?;
+    let cache = EvalCache::open(cli, ev, flags.impure, &inst.locked, "item", &inst.frag);
+    let hit = cache.as_ref().and_then(|c| c.get()).and_then(|v| {
+        let d = ev.store.dir.parse(v.get(0)?.as_str()?).ok()?;
+        let outs: Option<BTreeSet<String>> = v
+            .get(1)?
+            .as_array()?
+            .iter()
+            .map(|o| Some(o.as_str()?.to_string()))
+            .collect();
+        ev.store.is_valid(&d).then_some((d, outs?))
+    });
+    if let Some((d, chosen)) = hit {
+        items.push(Item::Built(d, outputs.clone().unwrap_or(Some(chosen))));
+        return Ok(());
+    }
+    let sel = flake_cmd::eval_locked(ev, cli, &inst, flake_cmd::Kind::Build)?;
+    flake_items(ev, spec, &sel, outputs, items)?;
+    if let (Some(c), None, [Item::Built(d, Some(outs))]) = (&cache, outputs, &items[..]) {
+        c.put(serde_json::json!([ev.store.dir.print(d), outs]));
+    }
+    Ok(())
 }
 
 /// An evaluator for `source`. With a binary cache as the store, the local
 /// one takes what is evaluated.
-fn eval_for(cli: &Cli, source: &Source) -> Result<Rc<Eval>, String> {
+pub fn eval_for(cli: &Cli, source: &Source) -> Result<Rc<Eval>, String> {
     let here;
     let cli = match crate::store_url(cli) {
         Some(_) => {
@@ -652,13 +718,30 @@ fn eval_for(cli: &Cli, source: &Source) -> Result<Rc<Eval>, String> {
         }
         None => cli,
     };
-    match source.file.is_some() || source.expr.is_some() {
+    match source.is_value() {
         true => crate::new_eval(cli),
         false => flake_cmd::new_eval(cli, source.flags.impure),
     }
 }
 
 impl Source {
+    /// Whether the installables are attributes of a file or an expression.
+    pub fn is_value(&self) -> bool {
+        self.file.is_some() || self.expr.is_some()
+    }
+
+    /// The attribute `path` of the value, which `top` keeps between calls.
+    pub fn select(&self, ev: &Eval, cli: &Cli, top: &mut Option<Value>, path: &str) -> R<Value> {
+        let v = match top {
+            Some(v) => v.clone(),
+            None => source_value(ev, self)?,
+        };
+        *top = Some(v.clone());
+        let path = if path == "." { "" } else { path };
+        let v = crate::select_attr(ev, cli, v, path)?;
+        crate::auto_call(ev, cli, v)
+    }
+
     /// The value of the file or expression.
     pub fn value(&self, ev: &Eval) -> R<Value> {
         source_value(ev, self)
@@ -842,7 +925,7 @@ fn attr_items(ev: &Eval, what: &str, v: &Value, outputs: &Outputs, items: &mut V
         Ok(())
     };
     match &v {
-        Value::Attrs(a) if ev.is_derivation(a)? => add(a),
+        Value::Attrs(a) if ev.is_derivation(a)? => return add(a),
         Value::Attrs(a) => {
             for (_, x) in a.iter() {
                 if let Value::Attrs(b) = &ev.force(&x.get())?
@@ -851,7 +934,6 @@ fn attr_items(ev: &Eval, what: &str, v: &Value, outputs: &Outputs, items: &mut V
                     add(b)?;
                 }
             }
-            Ok(())
         }
         Value::List(l) => {
             for x in l.iter() {
@@ -861,8 +943,21 @@ fn attr_items(ev: &Eval, what: &str, v: &Value, outputs: &Outputs, items: &mut V
                     add(b)?;
                 }
             }
-            Ok(())
         }
-        _ => err("expression does not evaluate to a derivation (or a set or list of those)"),
+        _ => {
+            return err("expression does not evaluate to a derivation (or a set or list of those)");
+        }
     }
+    // In the order of the derivations' paths, each of them once.
+    let mut made: BTreeMap<StorePath, BTreeSet<String>> = BTreeMap::new();
+    let mut all = Vec::new();
+    for i in items.drain(..) {
+        match i {
+            Item::Built(d, Some(outs)) => made.entry(d).or_default().extend(outs),
+            i => all.push(i),
+        }
+    }
+    items.extend(made.into_iter().map(|(d, outs)| Item::Built(d, Some(outs))));
+    items.append(&mut all);
+    Ok(())
 }

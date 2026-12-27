@@ -99,6 +99,9 @@
           <dt id="override~2"><a class="permalink" href="#override~2"><b>--override-flake</b>
             <i>VALUE</i> <i>INSTALLABLE</i></a></dt>
           <dd>Resolve the flake reference VALUE to INSTALLABLE for this command.</dd>
+          <dt id="inputs"><a class="permalink" href="#inputs"><b>--inputs-from</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>Resolve the names of flakes to the inputs of the flake INSTALLABLE.</dd>
         </dl>
         </section>
         <section class="Sh">
@@ -121,6 +124,13 @@
           <dt id="argstr"><a class="permalink" href="#argstr"><b>--argstr</b>
             <i>VALUE</i> <i>VALUE</i></a></dt>
           <dd>Pass the string VALUE as argument NAME to auto-called functions.</dd>
+          <dt id="arg~2"><a class="permalink" href="#arg~2"><b>--arg-from-file</b>
+            <i>VALUE</i> <i>PATH</i></a></dt>
+          <dd>Pass the text of the file as argument NAME to auto-called functions.</dd>
+          <dt id="arg~3"><a class="permalink" href="#arg~3"><b>--arg-from-stdin</b>
+            <i>VALUE</i></a></dt>
+          <dd>Pass the text of standard input as argument NAME to auto-called
+            functions.</dd>
           <dt id="system"><a class="permalink" href="#system"><b>--system</b>
             <i>x86_64-linux|aarch64-linux|x86_64-darwin|aarch64-darwin</i></a></dt>
           <dd>The value of builtins.currentSystem.</dd>

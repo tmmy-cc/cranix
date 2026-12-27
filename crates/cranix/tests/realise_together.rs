@@ -145,5 +145,5 @@ fn links_are_numbered_by_derivation() {
     };
     assert!(target("result").ends_with("-two"));
     assert!(target("result-dev").ends_with("-two-dev"));
-    assert!(target("result-2").ends_with("-one"));
+    assert!(target("result-1").ends_with("-one"));
 }

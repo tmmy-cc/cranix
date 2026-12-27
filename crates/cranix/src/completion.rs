@@ -143,6 +143,16 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         "pass the string VALUE as argument NAME to auto-called functions"
     ),
     o!(
+        &["--arg-from-file"],
+        &[Any, File],
+        "pass the text of the file as argument NAME to auto-called functions"
+    ),
+    o!(
+        &["--arg-from-stdin"],
+        &[Any],
+        "pass the text of standard input as argument NAME to auto-called functions"
+    ),
+    o!(
         &["--system"],
         &[OneOf(SYSTEMS)],
         "the value of builtins.currentSystem"
@@ -245,6 +255,11 @@ pub const FLAKE_OPTS: &[Opt] = &[
         &[Any, Installable],
         "resolve the flake reference VALUE to INSTALLABLE for this command"
     ),
+    o!(
+        &["--inputs-from"],
+        &[Installable],
+        "resolve the names of flakes to the inputs of the flake INSTALLABLE"
+    ),
 ];
 
 const EXPR: Opt = o!(
@@ -256,6 +271,41 @@ const ATTR: Opt = o!(
     &["-A", "--attr"],
     &[Any],
     "select the attribute at this path of the value"
+);
+const STDIN: Opt = o!(
+    &["--stdin"],
+    &[],
+    "read more installables from standard input"
+);
+const SOURCE_FILE: Opt = o!(
+    &["-f", "--file"],
+    &[File],
+    "take the installables as attributes of the value of the file PATH"
+);
+const SOURCE_EXPR: Opt = o!(
+    &["--expr"],
+    &[Any],
+    "take the installables as attributes of the value of the expression"
+);
+const IGNORE_ENV: Opt = o!(
+    &["-i", "--ignore-env"],
+    &[],
+    "start with an empty environment"
+);
+const KEEP_VAR: Opt = o!(
+    &["-k", "--keep-env-var"],
+    &[Any],
+    "keep the environment variable, with --ignore-env"
+);
+const SET_VAR: Opt = o!(
+    &["-s", "--set-env-var"],
+    &[Any, Any],
+    "set the environment variable to the value"
+);
+const UNSET_VAR: Opt = o!(
+    &["-u", "--unset-env-var"],
+    &[Any],
+    "remove the environment variable"
 );
 const PROFILE: Opt = o!(&["--profile"], &[File], "the profile to act on");
 const PRIORITY: Opt = o!(
@@ -351,8 +401,16 @@ pub const COMMANDS: &[Cmd] = &[
     fc!(
         "build",
         &[
+            SOURCE_FILE,
             EXPR,
             ATTR,
+            STDIN,
+            PROFILE,
+            o!(
+                &["--print-out-paths"],
+                &[],
+                "print the paths of the outputs, as is the default"
+            ),
             o!(
                 &["-o", "--out-link"],
                 &[File],
@@ -422,26 +480,66 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         Some(Installable),
     ),
-    fc!("run", &[], Some(Installable)),
+    fc!(
+        "run",
+        &[
+            SOURCE_FILE,
+            SOURCE_EXPR,
+            IGNORE_ENV,
+            KEEP_VAR,
+            SET_VAR,
+            UNSET_VAR
+        ],
+        Some(Installable)
+    ),
     fc!(
         "shell",
-        &[o!(
-            &["-c", "--command"],
-            &[Any],
-            "run the command and its arguments in the shell"
-        )],
+        &[
+            o!(
+                &["-c", "--command"],
+                &[Any],
+                "run the command and its arguments in the shell"
+            ),
+            SOURCE_FILE,
+            SOURCE_EXPR,
+            STDIN,
+            IGNORE_ENV,
+            KEEP_VAR,
+            SET_VAR,
+            UNSET_VAR
+        ],
         Some(Installable)
     ),
     fc!(
         "develop",
-        &[o!(
-            &["-c", "--command"],
-            &[Any],
-            "run the command and its arguments in the shell"
-        )],
+        &[
+            o!(
+                &["-c", "--command"],
+                &[Any],
+                "run the command and its arguments in the shell"
+            ),
+            o!(&["--phase"], &[Any], "run this phase of the build"),
+            o!(&["--unpack"], &[], "run the unpack phase"),
+            o!(&["--configure"], &[], "run the configure phase"),
+            o!(&["--build"], &[], "run the build phase"),
+            o!(&["--check"], &[], "run the check phase"),
+            o!(&["--install"], &[], "run the install phase"),
+            o!(&["--installcheck"], &[], "run the installcheck phase"),
+            PROFILE,
+            SOURCE_FILE,
+            SOURCE_EXPR,
+            IGNORE_ENV,
+            KEEP_VAR,
+            SET_VAR,
+            UNSET_VAR
+        ],
         Some(Installable)
     ),
-    fc!("print-dev-env", &[PROFILE], Some(Installable)),
+    fc!(
+        "print-dev-env",
+        &[PROFILE, SOURCE_FILE, SOURCE_EXPR],
+        Some(Installable)
+    ),
     fc!(
         "repl",
         &[
@@ -1002,12 +1100,15 @@ pub const COMMANDS: &[Cmd] = &[
                 &[File],
                 "also link the first path under the name PATH"
             ),
+            SOURCE_FILE,
+            SOURCE_EXPR,
+            STDIN,
             EX_HOST,
             EX_NAME,
             EX_CLASS,
             EX_LOCAL,
         ],
-        Some(StorePath),
+        Some(Installable),
     ),
     group!(
         "cache",

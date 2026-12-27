@@ -59,6 +59,42 @@
           <dt id="c"><a class="permalink" href="#c"><b>-c</b>, <b>--command</b>
             <i>VALUE</i></a></dt>
           <dd>Run the command and its arguments in the shell.</dd>
+          <dt id="phase"><a class="permalink" href="#phase"><b>--phase</b>
+            <i>VALUE</i></a></dt>
+          <dd>Run this phase of the build.</dd>
+          <dt id="unpack"><a class="permalink" href="#unpack"><b>--unpack</b></a></dt>
+          <dd>Run the unpack phase.</dd>
+          <dt id="configure"><a class="permalink" href="#configure"><b>--configure</b></a></dt>
+          <dd>Run the configure phase.</dd>
+          <dt id="build"><a class="permalink" href="#build"><b>--build</b></a></dt>
+          <dd>Run the build phase.</dd>
+          <dt id="check"><a class="permalink" href="#check"><b>--check</b></a></dt>
+          <dd>Run the check phase.</dd>
+          <dt id="install"><a class="permalink" href="#install"><b>--install</b></a></dt>
+          <dd>Run the install phase.</dd>
+          <dt id="installcheck"><a class="permalink" href="#installcheck"><b>--installcheck</b></a></dt>
+          <dd>Run the installcheck phase.</dd>
+          <dt id="profile"><a class="permalink" href="#profile"><b>--profile</b>
+            <i>PATH</i></a></dt>
+          <dd>The profile to act on.</dd>
+          <dt id="f"><a class="permalink" href="#f"><b>-f</b>, <b>--file</b>
+            <i>PATH</i></a></dt>
+          <dd>Take the installables as attributes of the value of the file PATH.</dd>
+          <dt id="expr"><a class="permalink" href="#expr"><b>--expr</b>
+            <i>VALUE</i></a></dt>
+          <dd>Take the installables as attributes of the value of the expression.</dd>
+          <dt id="i"><a class="permalink" href="#i"><b>-i</b>,
+            <b>--ignore-env</b></a></dt>
+          <dd>Start with an empty environment.</dd>
+          <dt id="k"><a class="permalink" href="#k"><b>-k</b>, <b>--keep-env-var</b>
+            <i>VALUE</i></a></dt>
+          <dd>Keep the environment variable, with --ignore-env.</dd>
+          <dt id="s"><a class="permalink" href="#s"><b>-s</b>, <b>--set-env-var</b>
+            <i>VALUE</i> <i>VALUE</i></a></dt>
+          <dd>Set the environment variable to the value.</dd>
+          <dt id="u"><a class="permalink" href="#u"><b>-u</b>, <b>--unset-env-var</b>
+            <i>VALUE</i></a></dt>
+          <dd>Remove the environment variable.</dd>
         </dl>
         </section>
         <section class="Sh">
@@ -95,6 +131,9 @@
           <dt id="override~2"><a class="permalink" href="#override~2"><b>--override-flake</b>
             <i>VALUE</i> <i>INSTALLABLE</i></a></dt>
           <dd>Resolve the flake reference VALUE to INSTALLABLE for this command.</dd>
+          <dt id="inputs"><a class="permalink" href="#inputs"><b>--inputs-from</b>
+            <i>INSTALLABLE</i></a></dt>
+          <dd>Resolve the names of flakes to the inputs of the flake INSTALLABLE.</dd>
         </dl>
         </section>
         <section class="Sh">
@@ -117,6 +156,13 @@
           <dt id="argstr"><a class="permalink" href="#argstr"><b>--argstr</b>
             <i>VALUE</i> <i>VALUE</i></a></dt>
           <dd>Pass the string VALUE as argument NAME to auto-called functions.</dd>
+          <dt id="arg~2"><a class="permalink" href="#arg~2"><b>--arg-from-file</b>
+            <i>VALUE</i> <i>PATH</i></a></dt>
+          <dd>Pass the text of the file as argument NAME to auto-called functions.</dd>
+          <dt id="arg~3"><a class="permalink" href="#arg~3"><b>--arg-from-stdin</b>
+            <i>VALUE</i></a></dt>
+          <dd>Pass the text of standard input as argument NAME to auto-called
+            functions.</dd>
           <dt id="system"><a class="permalink" href="#system"><b>--system</b>
             <i>x86_64-linux|aarch64-linux|x86_64-darwin|aarch64-darwin</i></a></dt>
           <dd>The value of builtins.currentSystem.</dd>

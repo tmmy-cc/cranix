@@ -292,8 +292,8 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "build",
         &[
-            "The argument is a Nix file, a flake installable or a derivation path (DRV^OUT); --expr takes an expression instead, and -A selects an attribute. Outputs that the substituters have are fetched, the others built, locally or on the builders.",
-            "The store path of each output is printed. Unless --no-link is given, the outputs of the first derivation get the symlink result, those of the next ones result-2, result-3 and so on, with -OUT appended for outputs other than out; the symlinks are garbage collector roots.",
+            "The arguments are flake installables, store paths and derivation paths (DRV^OUT), attributes of the value of --file or --expr, or one Nix file, of which -A selects an attribute. Outputs that the substituters have are fetched, the others built, locally or on the builders.",
+            "The store path of each output is printed. Unless --no-link is given, the outputs of the first derivation get the symlink result, those of the next ones result-1, result-2 and so on (from result-2 with a Nix file), with -OUT appended for outputs other than out; the symlinks are garbage collector roots.",
         ],
     ),
     (
@@ -886,6 +886,13 @@ mod tests {
             "--branch",
             // Set by the `nix-build` wrapper: its paths are files.
             "--legacy-file",
+            "--legacy-shell",
+            // Set by the `nix` wrapper: the arguments of `build` are no files.
+            "--installables",
+            // Other names that Nix has.
+            "--ignore-environment",
+            "--keep",
+            "--unset",
             // Refused by `store prefetch-file`.
             "--unpack",
             "-R",
