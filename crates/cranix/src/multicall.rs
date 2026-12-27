@@ -193,12 +193,17 @@ fn unsupported(cmd: &str, hint: &str) -> String {
 /// The store options a command runs with: an explicit `--store` wins, then
 /// `$CRANIX_STORE`, then `$NIX_REMOTE`, the system store for root, and the
 /// daemon for other users when one listens. Returns them and the arguments without them.
-fn store_args(args: &[String], env: &Env) -> (Vec<String>, Vec<String>) {
+fn store_args(name: &str, args: &[String], env: &Env) -> (Vec<String>, Vec<String>) {
     let mut store = Vec::new();
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a == "--store" {
+        // What follows belongs to the program `run`, `shell` or `develop`
+        // starts.
+        if a == "--" || name == "nix" && (a == "-c" || a == "--command") {
+            rest.push(a.clone());
+            rest.extend(it.by_ref().cloned());
+        } else if a == "--store" {
             store.push(a.clone());
             if let Some(v) = it.next() {
                 // To Nix a path is a chroot store: its `/nix/store` paths
@@ -264,7 +269,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         v.extend(args.iter().cloned());
         return Ok(Plan::Cranix(v));
     }
-    let (store, args) = store_args(args, env);
+    let (store, args) = store_args(name, args, env);
     let parses = args.iter().any(|a| a == "--parse" || a == "--parse-only");
     // `--eval` looks its files up itself, next to expressions and others.
     let evals = args.iter().any(|a| a == "--eval" || a == "--eval-only");
@@ -341,6 +346,9 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             }
             if !v.iter().any(|a| a == "--to" || a == "--from") {
                 return Err("nix-copy-closure: give --to HOST or --from HOST".into());
+            }
+            if paths.is_empty() {
+                return Ok(Plan::Print(String::new()));
             }
             v.push("--no-check-sigs".into());
             v.extend(paths);
@@ -575,6 +583,8 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                 ));
             }
             "path-info" => rename(&mut args, &["store", "path-info"], 1),
+            // Its arguments are installables only.
+            "build" => rename(&mut args, &["build", "--installables"], 1),
             _ => {}
         }
     }
@@ -1073,7 +1083,12 @@ pub fn run_native(n: Native) -> Result<(), String> {
                 .next()
                 .ok_or("the expression is not a derivation")?
                 .to_string();
-            let mut v = [store, s(&["develop", "--impure"]), vec![drv]].concat();
+            let mut v = [
+                store,
+                s(&["develop", "--legacy-shell", "--impure"]),
+                vec![drv],
+            ]
+            .concat();
             if let Some(cmd) = run {
                 v.extend(s(&["-c", "sh", "-c"]));
                 v.push(cmd);
@@ -1364,7 +1379,7 @@ mod tests {
         };
         assert_eq!(
             plan("nix", &s(&["build", ".#a"]), &e),
-            cranix(&["--store", "daemon", "build", ".#a"])
+            cranix(&["--store", "daemon", "build", "--installables", ".#a"])
         );
         let e = Env {
             cranix_store: Some("/s".into()),

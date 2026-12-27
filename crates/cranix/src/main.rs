@@ -9,7 +9,7 @@ use std::rc::Rc;
 use cranix_core::hash::{Encoding, Hash, HashAlgo, HashSink};
 use cranix_core::{FileIngestion, OutputKind, StoreDir, StorePath, nar};
 use cranix_eval::value::{Attrs, Sym};
-use cranix_eval::{Eval, Options, RenderOptions, Value, print};
+use cranix_eval::{Eval, Options, RenderOptions, Value};
 use cranix_store::Store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::build::{BuildOptions, default_root};
@@ -18,6 +18,7 @@ use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{Substituters, open_cache};
 use cranix_store::wanted::Wanted;
 
+mod build_cmd;
 mod cache_serve;
 mod completion;
 mod config_cmd;
@@ -65,11 +66,15 @@ commands:
        [--apply FUNCTION] [--lazy]               evaluate and print a value
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
   instantiate --parse [FILE... | - | --expr E]  print the parsed expression
-  build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--dry-run] [--json] [-j N] [-L] [--keep-failed] [--keep-going] [--check]
+  build [FILE | INSTALLABLE... | (-f FILE | --expr E) [ATTR...]] [-A ATTR] [-o LINK | --no-link] [--profile PATH]
+        [--dry-run] [--json] [--print-out-paths] [-j N] [-L] [--keep-failed] [--keep-going] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
-  run INSTALLABLE [-- ARGS]                      build and run a flake app or package
+  run [INSTALLABLE] [ARGS] [-- ARGS]             build and run a flake app or package
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
-  develop [INSTALLABLE] [-c CMD ARGS]            shell with a derivation's build environment
+  develop [INSTALLABLE] [-c CMD ARGS | --phase PHASE]   shell with a derivation's build environment
+        [--unpack | --configure | --build | --check | --install | --installcheck]   run one phase
+  run|shell|develop [-f FILE | --expr E] [-i | --ignore-env] [-k | --keep-env-var VAR]
+        [-s | --set-env-var VAR VALUE] [-u | --unset-env-var VAR]   change the environment
   print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
   fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
@@ -155,6 +160,7 @@ global options:
   -I, --include [PREFIX=]PATH  add to the search path (also read from
                     $NIX_PATH)
   --arg NAME EXPR, --argstr NAME STRING   arguments for auto-called functions
+  --arg-from-file NAME PATH, --arg-from-stdin NAME   the same, with the text of a file or of standard input
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
   --show-trace      show the full trace of evaluation errors
@@ -177,10 +183,11 @@ global options:
 flake options (eval, build, run, shell, develop, flake):
   --impure, --no-write-lock-file, --no-update-lock-file, --recreate-lock-file,
   --commit-lock-file, --update-input PATH, --override-input PATH REF,
-  --override-flake FROM TO, --no-registries, --refresh
+  --override-flake FROM TO, --inputs-from FLAKE, --no-registries, --refresh
 
 installables are flake references with an optional attribute path, e.g.
   .#hello, nixpkgs#hello, github:NixOS/nixpkgs/nixos-24.05#hello
+or store paths, or attributes of the value of --file or --expr; --stdin reads more of them
 ";
 
 #[derive(Clone)]
@@ -326,6 +333,18 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             "--argstr" => {
                 let n = val("--argstr")?;
                 let s = val("--argstr")?;
+                cli.args.push((n, ArgVal::Str(s)));
+            }
+            "--arg-from-file" => {
+                let n = val("--arg-from-file")?;
+                let f = val("--arg-from-file")?;
+                let s = std::fs::read_to_string(&f).map_err(|e| format!("reading '{f}': {e}"))?;
+                cli.args.push((n, ArgVal::Str(s)));
+            }
+            "--arg-from-stdin" => {
+                let n = val("--arg-from-stdin")?;
+                let s = std::io::read_to_string(std::io::stdin())
+                    .map_err(|e| format!("reading standard input: {e}"))?;
                 cli.args.push((n, ArgVal::Str(s)));
             }
             "--pure" => cli.pure = true,
@@ -715,7 +734,9 @@ fn run() -> Result<(), String> {
         match multicall::plan(name, &argv, &multicall::Env::current())? {
             multicall::Plan::Cranix(a) => argv = a,
             multicall::Plan::Print(s) => {
-                println!("{s}");
+                if !s.is_empty() {
+                    println!("{s}");
+                }
                 return Ok(());
             }
             multicall::Plan::Native(n) => return multicall::run_native(n),
@@ -739,7 +760,7 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
     match cmd.as_str() {
         "eval" => eval_cmd::cmd_eval(&cli, &args, json),
         "instantiate" => cmd_instantiate(&cli, &args, false),
-        "build" => cmd_instantiate(&cli, &args, true),
+        "build" => build_cmd::cmd_build(&cli, &args),
         "show-derivation" => cmd_show_derivation(&cli, &args, json),
         "derivation" => cmd_derivation(&cli, &args, json),
         "realisation" => {
@@ -1284,100 +1305,6 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
     Ok(())
 }
 
-/// The derivations of a flake installable, from the evaluation cache when
-/// it holds them and every one is valid in the store.
-fn cached_installable_drvs(
-    ev: &Eval,
-    cli: &Cli,
-    flags: &flake_cmd::FlakeFlags,
-    spec: &str,
-    drvs: &mut Vec<(StorePath, String)>,
-) -> cranix_eval::R<()> {
-    let inst = flake_cmd::lock_installable(ev, flags, spec)?;
-    let cache =
-        eval_cache::EvalCache::open(cli, ev, flags.impure, &inst.locked, "drvs", &inst.frag);
-    if let Some(serde_json::Value::Array(items)) = cache.as_ref().and_then(|c| c.get()) {
-        let hit: Option<Vec<(StorePath, String)>> = items
-            .iter()
-            .map(|i| {
-                let d = ev
-                    .store
-                    .dir
-                    .parse(i.get(0)?.as_str()?)
-                    .ok()
-                    .filter(|d| ev.store.is_valid(d))?;
-                Some((d, i.get(1)?.as_str()?.to_string()))
-            })
-            .collect();
-        if let Some(hit) = hit.filter(|h| !h.is_empty()) {
-            *drvs = hit;
-            return Ok(());
-        }
-    }
-    let sel = flake_cmd::eval_locked(ev, cli, &inst, flake_cmd::Kind::Build)?;
-    collect_drvs(ev, &sel.value, drvs)?;
-    if let Some(c) = &cache {
-        c.put(
-            drvs.iter()
-                .map(|(d, o)| serde_json::json!([ev.store.dir.print(d), o]))
-                .collect(),
-        );
-    }
-    Ok(())
-}
-
-/// `build PATH` of a store path, or of a link to one, as Nix treats a
-/// store path installable: it is valid already, so only the out link is
-/// made. Returns whether `f` was one.
-fn build_store_path(cli: &Cli, t: &Target, f: &str) -> Result<bool, String> {
-    let store = open_local_store(cli)?;
-    let mut p = PathBuf::from(f);
-    for _ in 0..40 {
-        if store.dir.is_in_store(&p.to_string_lossy()) {
-            break;
-        }
-        match std::fs::read_link(&p) {
-            Ok(t) => {
-                p = if t.is_absolute() {
-                    t
-                } else {
-                    p.parent().unwrap_or(Path::new("/")).join(t)
-                }
-            }
-            Err(_) => return Ok(false),
-        }
-    }
-    let Ok(sp) = store.dir.parse(&p.to_string_lossy()) else {
-        return Ok(false);
-    };
-    if !store.is_valid(&sp) {
-        return Ok(false);
-    }
-    let s = store.dir.print(&sp);
-    if t.flags.contains("--dry-run") {
-        if t.flags.contains("--json") {
-            println!("{}", serde_json::json!([s]));
-        }
-        return Ok(true);
-    }
-    if !t.flags.contains("--no-link") {
-        let link = t
-            .opts
-            .iter()
-            .find(|(k, _)| k == "-o" || k == "--out-link")
-            .map(|(_, v)| v.clone())
-            .unwrap_or("result".into());
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(&s, &link).map_err(|e| format!("creating '{link}': {e}"))?;
-        store.add_indirect_root(Path::new(&link))?;
-    }
-    println!("{s}");
-    Ok(true)
-}
-
-/// A derivation given by its store path, as `DRV`, `DRV^OUT,…`, `DRV^*`
-/// or Nix's older `DRV!OUT`: the `.drv` path and the outputs, all of them
-/// when none are named. Building one builds the outputs, not the file.
 fn derived_path(f: &str) -> Option<(String, Option<String>)> {
     let (d, outs) = match f.split_once('^').or_else(|| f.split_once('!')) {
         Some((d, o)) => (d, Some(o.to_string())),
@@ -1386,6 +1313,7 @@ fn derived_path(f: &str) -> Option<(String, Option<String>)> {
     (d.starts_with('/') && d.ends_with(".drv")).then(|| (d.to_string(), outs))
 }
 
+/// `instantiate`, and `build` of files as `nix-build` takes them.
 fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
@@ -1401,18 +1329,6 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         } else {
             Vec::new()
         };
-    // `nix-build FILE` evaluates a file in the store too; only `nix build`
-    // takes a valid store path as already built.
-    if build
-        && !t.flags.contains("--legacy-file")
-        && derived.is_empty()
-        && t.expr.is_none()
-        && t.attrs.is_empty()
-        && let Some(f) = &t.file
-        && build_store_path(cli, &t, f)?
-    {
-        return Ok(());
-    }
     let installable = t
         .file
         .clone()
@@ -1439,7 +1355,10 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         }
     } else {
         let r = match &installable {
-            Some(spec) => cached_installable_drvs(&ev, cli, &flags, spec, &mut drvs),
+            Some(spec) => {
+                flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
+                    .and_then(|s| collect_drvs(&ev, &s.value, &mut drvs))
+            }
             None => eval_targets(&ev, cli, &t).and_then(|vs| {
                 for v in vs {
                     collect_drvs(&ev, &v, &mut drvs)?;
@@ -1455,201 +1374,7 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         }
         return Ok(());
     }
-    let mut opts = build_options(cli);
-    for (k, v) in &t.opts {
-        match k.as_str() {
-            "-j" | "--max-jobs" => opts.jobs = v.parse().map_err(|_| "invalid -j value")?,
-            "--cores" => opts.cores = v.parse().map_err(|_| "invalid --cores value")?,
-            _ => {}
-        }
-    }
-    opts.print_logs = t.flags.contains("-L") || t.flags.contains("--print-build-logs");
-    opts.keep_failed |= t.flags.contains("-K") || t.flags.contains("--keep-failed");
-    opts.keep_going |= t.flags.contains("-k") || t.flags.contains("--keep-going");
-    let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
-    show_graph(&ev.store, &paths);
-    if t.flags.contains("--dry-run") {
-        return dry_run(cli, &ev.store, &drvs, &opts, t.flags.contains("--json"));
-    }
-    let check = t.flags.contains("--check") || t.flags.contains("--rebuild");
-    // A check rebuilds all outputs and compares them.
-    let wanted = match check {
-        true => Wanted::all(&paths),
-        false => drvs.iter().collect(),
-    };
-    if check && cli.remote.is_some() {
-        return Err("build --check rebuilds in a local store; pass --store DIR".into());
-    }
-    let (res, mut session) = match installable
-        .as_ref()
-        .and_then(|_| flake_cmd::present_outputs(&ev, &wanted))
-    {
-        Some(r) => (r, None),
-        None => match &cli.remote {
-            Some(u) => {
-                let mut s = remote::Session::open(u)?;
-                (s.realise(&ev.store, &wanted, &opts)?, Some(s))
-            }
-            None => {
-                remote::configure_builders(&mut opts, &cli.settings.builders)?;
-                let m = ev.store.query_missing(&wanted, &[], opts.substitute);
-                print_missing(&ev.store.dir, &m, &ev.store.build_order(&m.build));
-                (ev.store.realise_outputs(&wanted, &opts)?, None)
-            }
-        },
-    };
-    if check {
-        check_reproducible(&ev.store, &paths, &opts)?;
-    }
-    progress::close();
-    // Nix's build registers the resolved form of each derivation it builds
-    // along with its realisations; this is what `nix store build-trace`
-    // reads, so keep those of the derivations the build used.
-    let mut used = BTreeSet::new();
-    for d in &paths {
-        let mut todo = vec![d.clone()];
-        while let Some(d) = todo.pop() {
-            if !used.insert(d.clone()) {
-                continue;
-            }
-            if let Ok(drv) = ev.store.read_derivation(&d) {
-                todo.extend(drv.input_drvs.keys().cloned());
-            }
-        }
-    }
-    for d in &used {
-        let _ = ev.store.register_resolved(d);
-    }
-    let link_base = t
-        .opts
-        .iter()
-        .find(|(k, _)| k == "-o" || k == "--out-link")
-        .map(|(_, v)| v.clone())
-        .unwrap_or("result".into());
-    let no_link = t.flags.contains("--no-link");
-    let json = t.flags.contains("--json");
-    // As Nix's `--json`: each derivation with the outputs built of it.
-    let mut built: Built = Vec::new();
-    // As nix-build, the links are numbered by derivation: `result`,
-    // `result-dev`, `result-2`.
-    let mut linked: Vec<&StorePath> = Vec::new();
-    for (d, out) in &drvs {
-        let i = linked.iter().position(|l| *l == d).unwrap_or_else(|| {
-            linked.push(d);
-            linked.len() - 1
-        });
-        let p = res[d]
-            .get(out)
-            .ok_or_else(|| match ev.store.read_derivation(d) {
-                Ok(drv) if cli.remote.is_some() && drv.outputs.contains_key(out) => format!(
-                    "'{}' was built, but the store did not report the path of its output '{out}'; \
-                     ssh:// stores do not report paths that depend on the build, use ssh-ng://",
-                    ev.store.dir.print(d)
-                ),
-                _ => format!("derivation has no output '{out}'"),
-            })?;
-        let s = ev.store.dir.print(p);
-        if json {
-            match built.iter_mut().find(|(b, _)| *b == d) {
-                Some((_, outs)) => outs.push((out, Some(s.clone()))),
-                None => built.push((d, vec![(out, Some(s.clone()))])),
-            }
-        } else {
-            println!("{s}");
-        }
-        if !no_link {
-            let mut link = if i == 0 {
-                link_base.clone()
-            } else {
-                format!("{link_base}-{}", i + 1)
-            };
-            if out != "out" {
-                link = format!("{link}-{out}");
-            }
-            let _ = std::fs::remove_file(&link);
-            std::os::unix::fs::symlink(&s, &link).map_err(|e| format!("creating '{link}': {e}"))?;
-            match &mut session {
-                Some(sess) => sess.add_indirect_root(Path::new(&link))?,
-                None => ev.store.add_indirect_root(Path::new(&link))?,
-            }
-        }
-    }
-    if json {
-        print_built(&ev.store.dir, &built);
-    }
-    Ok(())
-}
-
-/// Derivations with the outputs asked for and their paths, which are not
-/// known before the build for content-addressed derivations.
-type Built<'a> = Vec<(&'a StorePath, Vec<(&'a String, Option<String>)>)>;
-
-/// Prints `built` as the `--json` of Nix's `build`.
-fn print_built(sd: &StoreDir, built: &Built) {
-    let mut s = String::from("[");
-    for (n, (d, outs)) in built.iter().enumerate() {
-        if n > 0 {
-            s.push(',');
-        }
-        s.push_str("{\"drvPath\":");
-        print::json_string(&sd.print(d), &mut s);
-        s.push_str(",\"outputs\":{");
-        for (m, (name, path)) in outs.iter().enumerate() {
-            if m > 0 {
-                s.push(',');
-            }
-            print::json_string(name, &mut s);
-            s.push(':');
-            match path {
-                Some(p) => print::json_string(p, &mut s),
-                None => s.push_str("null"),
-            }
-        }
-        s.push_str("}}");
-    }
-    s.push(']');
-    println!("{s}");
-}
-
-/// `build --dry-run`: tells what building `drvs` would build and fetch.
-fn dry_run(
-    cli: &Cli,
-    store: &Store,
-    drvs: &[(StorePath, String)],
-    opts: &BuildOptions,
-    json: bool,
-) -> Result<(), String> {
-    let wanted: Wanted = drvs.iter().collect();
-    let mut session = match &cli.remote {
-        Some(u) => {
-            let mut s = remote::Session::open(u)?;
-            s.show_missing(store, &wanted)?;
-            Some(s)
-        }
-        None => {
-            let m = store.query_missing(&wanted, &[], opts.substitute);
-            print_missing(&store.dir, &m, &store.build_order(&m.build));
-            None
-        }
-    };
-    progress::close();
-    if json {
-        let mut built: Built = Vec::new();
-        for (d, out) in drvs {
-            let drv = store.read_derivation(d)?;
-            let path = match &mut session {
-                Some(s) => s.output_path(d, &drv, out)?,
-                None => store.output_path(d, &drv, out)?,
-            };
-            let path = path.map(|p| store.dir.print(&p));
-            match built.iter_mut().find(|(b, _)| *b == d) {
-                Some((_, outs)) => outs.push((out, path)),
-                None => built.push((d, vec![(out, path)])),
-            }
-        }
-        print_built(&store.dir, &built);
-    }
-    Ok(())
+    build_cmd::build_file(cli, &ev, &t, drvs, installable.is_some())
 }
 
 /// Rebuilds each of `drvs` and fails with the files that differ from the

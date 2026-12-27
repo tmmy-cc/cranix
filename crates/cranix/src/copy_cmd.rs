@@ -17,12 +17,13 @@ use cranix_store::select::{Filter, Reason, Selection, Selector};
 use cranix_store::substitute::{Substituters, default_keys, open_cache};
 use cranix_store::{PathInfo, Registered, Store};
 
-use crate::{Cli, open_local_store, parse_store_path};
+use crate::installable::{self, Item, Source};
+use crate::{Cli, flake_cmd, open_local_store, parse_store_path};
 
 const USAGE: &str = "usage: cranix copy (--to URL | --to-nars DIR) [--dry-run] [--type TYPES] [--exclude-host GLOB]...
                    [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] [--include-outputs]
-                   [--no-check-sigs] [--profile PATH] [--out-link LINK] PATH...
-       cranix copy --from URL [--no-check-sigs] [--profile PATH] [--out-link LINK] PATH...";
+                   [--no-check-sigs] [--profile PATH] [--out-link LINK] [--file FILE | --expr E] INSTALLABLE...
+       cranix copy --from URL [--no-check-sigs] [--profile PATH] [--out-link LINK] [--file FILE | --expr E] INSTALLABLE...";
 
 pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut to = None;
@@ -35,6 +36,9 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut filter = Filter::default();
     let mut check_sigs = cli.settings.require_sigs;
     let mut paths = Vec::new();
+    let mut stdin = false;
+    let mut args = args.to_vec();
+    let source = installable::take_source(&mut args)?;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |flag: &str| {
@@ -56,15 +60,39 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--exclude-name" => filter.names.push(value("--exclude-name")?),
             "--exclude-class" => filter.add_classes(&value("--exclude-class")?)?,
             "--exclude-local" => filter.local = true,
+            "--stdin" => stdin = true,
+            f if installable::is_verbosity(f) => {}
             f if f.starts_with('-') => return Err(format!("copy: unknown flag '{f}'\n{USAGE}")),
             p => paths.push(p.to_string()),
         }
+    }
+    if stdin {
+        paths.extend(installable::from_stdin()?);
+    } else if paths.is_empty() && (to.is_some() || to_nars.is_some() || from.is_some()) {
+        paths.push(".".into());
+    }
+    let dir = cranix_core::StoreDir::default();
+    let plain = |p: &String| {
+        parse_store_path(&dir, p).is_ok()
+            || p.starts_with('/')
+                && !p.contains(['^', '#'])
+                && !Path::new(p).join("flake.nix").exists()
+    };
+    if source.is_value() || !paths.iter().all(plain) {
+        paths = installed_paths(cli, &source, &paths, from.is_some())?;
     }
     let mut store = open_local_store(cli)?;
     let mut roots: Vec<StorePath> = paths
         .iter()
         .map(|p| parse_store_path(&store.dir, p))
         .collect::<Result<_, _>>()?;
+    // The daemon has the paths; its store is copied from through this one.
+    if from.is_none()
+        && let Some(daemon) = &cli.remote
+        && roots.iter().any(|p| !store.is_valid(p))
+    {
+        copy_from_ssh(&store, &roots, daemon, None)?;
+    }
     if include_outputs {
         if from.is_some() {
             return Err("copy: --include-outputs applies to --to".into());
@@ -282,6 +310,45 @@ fn at_root(root: &Path) -> Params {
     Params::from([("root".into(), root.to_string_lossy().into_owned())])
 }
 
+/// The store paths of the installables `specs`: those of a store that is
+/// copied from are not made here.
+fn installed_paths(
+    cli: &Cli,
+    source: &Source,
+    specs: &[String],
+    from: bool,
+) -> Result<Vec<String>, String> {
+    let ev = installable::eval_for(cli, source)?;
+    if !from {
+        return flake_cmd::realise_installables(&ev, cli, source, specs);
+    }
+    let dir = ev.store.dir.clone();
+    let mut out = Vec::new();
+    for i in installable::items_of(cli, source, specs, &dir, &mut Some(ev.clone()))?
+        .into_iter()
+        .flatten()
+    {
+        let (d, outs) = match i {
+            Item::Path(p, _) => {
+                out.push(dir.print(&p));
+                continue;
+            }
+            Item::Built(d, outs) => (d, outs),
+        };
+        let drv = ev.store.read_derivation(&d)?;
+        for o in outs.unwrap_or_else(|| drv.outputs.keys().cloned().collect()) {
+            let p = ev.store.output_path(&d, &drv, &o)?.ok_or_else(|| {
+                format!(
+                    "the path of output '{o}' of '{}' is not known before it is built",
+                    dir.print(&d)
+                )
+            })?;
+            out.push(dir.print(&p));
+        }
+    }
+    Ok(out)
+}
+
 /// The paths a profile or an out link would point at: the ones asked for,
 /// with a derivation standing for its output.
 fn top_paths(store: &Store, paths: &[String]) -> Result<Vec<StorePath>, String> {
@@ -320,12 +387,7 @@ fn link_result(
     }
     if let Some(link) = out_link {
         let link = crate::profiles::absolute(std::path::Path::new(link))?;
-        if let Some(d) = link.parent() {
-            fs::create_dir_all(d).map_err(|e| format!("creating '{}': {e}", d.display()))?;
-        }
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(top, &link)
-            .map_err(|e| format!("creating '{}': {e}", link.display()))?;
+        flake_cmd::place_link(&link, top)?;
         store.add_indirect_root(&link)?;
     }
     Ok(())
