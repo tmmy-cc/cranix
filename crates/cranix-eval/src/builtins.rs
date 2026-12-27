@@ -483,7 +483,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     ))),
     prim!("hashFile", 2, |ev, a| {
         let algo = parse_algo(&ev.force_plain_str(&a[0])?)?;
-        let p = ev.coerce_to_path_value(&a[1], &mut Context::new())?;
+        let mut ctx = Context::new();
+        let p = ev.coerce_to_path_value(&a[1], &mut ctx)?;
+        let p = realise_context(ev, p.to_string(), &ctx)?;
         let data = read_file(ev, &p)?;
         Ok(Value::str(Hash::digest(algo, &data).to_base16()))
     }),
@@ -692,6 +694,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("pathExists", 1, |ev, a| {
         let mut ctx = Context::new();
         let p = ev.coerce_to_path_value(&a[0], &mut ctx)?;
+        let p = realise_context(ev, p.to_string(), &ctx)?;
         // A trailing `/` or `/.` asks whether the path is a directory.
         if let Some((_, shown, real)) = crate::parser::search_path_parts(&p) {
             let must_be_dir = shown.ends_with('/') || shown.ends_with("/.");
@@ -1018,6 +1021,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("trace", 2, |ev, a| {
         let v = ev.force(&a[0])?;
+        cranix_fetchers::count_message();
         match &v {
             Value::Str(s) => eprintln!("trace: {}", s.s),
             _ => eprintln!("trace: {}", crate::print::print_value(ev, &v, false)?),
@@ -1027,6 +1031,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("traceVerbose", 2, |ev, a| {
         if ev.opts.trace_verbose {
             let v = ev.force(&a[0])?;
+            cranix_fetchers::count_message();
             eprintln!("trace: {}", crate::print::print_value(ev, &v, false)?);
         }
         ev.force(&a[1])
@@ -1088,6 +1093,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("warn", 2, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;
+        cranix_fetchers::count_message();
         eprintln!("evaluation warning: {s}");
         ev.force(&a[1])
     }),
@@ -1307,12 +1313,12 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
     }
     let mut ctx = Context::new();
     let p = ev.coerce_to_path(&v, &mut ctx)?;
-    realise_in(ev, &ctx, p)
+    realise_context(ev, p, &ctx)
 }
 
-/// Builds the derivation outputs in `ctx`, and gives `p` with the paths of
-/// those that were unknown until now.
-fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
+/// Builds the derivation outputs in the context `ctx` of the path `p`,
+/// which is about to be read, and returns the path of the built output.
+fn realise_context(ev: &Eval, p: String, ctx: &Context) -> R<String> {
     let mut first = None;
     let drvs: Vec<_> = ctx
         .iter()
@@ -1342,7 +1348,18 @@ fn realise_for_import(
     drvs: &[cranix_core::StorePath],
     first: &str,
 ) -> R<String> {
-    if !ev.allow_ifd.get() {
+    // Without permission to build, what is there already can be read.
+    let present = || {
+        drvs.iter().all(|d| {
+            ev.store.read_derivation(d).is_ok_and(|drv| {
+                drv.outputs.keys().all(|o| {
+                    matches!(ev.store.output_path(d, &drv, o), Ok(Some(p)) if ev.store.is_valid(&p))
+                })
+            })
+        })
+    };
+    let allowed = ev.allow_ifd.get() || ev.present_ifd.get() && present();
+    if !allowed {
         return err_kind(
             ErrKind::Ifd,
             format!(
@@ -1389,7 +1406,10 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
         let Some(p) = e.get_str("path") else { continue };
         let entry = match ev.force(&p)? {
             Value::Path(p) => p.to_string(),
-            _ => ev.force_plain_str(&p)?,
+            _ => {
+                let s = ev.force_str(&p)?;
+                realise_context(ev, s.s.clone(), &s.ctx)?
+            }
         };
         let rest = if prefix.is_empty() {
             Some(format!("/{name}"))
@@ -1477,7 +1497,7 @@ fn add_value_to_store(
     if !ctx.is_empty() && ev.store.dir.is_in_store(&canon_path(&p)) {
         // A store that cannot build reads the outputs of the host's store.
         if ev.store.can_build() || !ev.store.resolve(&canon_path(&p)).exists() {
-            p = realise_in(ev, ctx, p.into_owned())?.into();
+            p = realise_context(ev, p.into_owned(), ctx)?.into();
         }
         if let Some((root, _)) = ev.store.dir.to_store_path(&canon_path(&p)) {
             refs = ev.store.references_here_or_on_host(&root).or_else(err)?;

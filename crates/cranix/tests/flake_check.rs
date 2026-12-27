@@ -112,6 +112,22 @@ fn outputs_of_the_wrong_form_are_refused() {
             "nixosConfigurations.x.config.system.build.toplevel = 1;",
             "'config.system.build.toplevel' is not a derivation",
         ),
+        (
+            "templates.x = { path = ./.; description = \"${mk \"d\" \"\"}\"; };",
+            "is not allowed to refer to a store path",
+        ),
+        (
+            "defaultTemplate = { path = \"/etc\"; description = \"d\"; };",
+            "refers to a non-existent path '/etc'",
+        ),
+        (
+            "packages.SYS.a = mk \"a\" \"\" // { name = throw \"no name\"; };",
+            "no name",
+        ),
+        (
+            "hydraJobs = let j = { a = j; }; in j;",
+            "max-call-depth exceeded",
+        ),
     ] {
         s.outputs(outputs);
         let (ok, _, e) = s.run(&["check", "--no-build"]);
@@ -119,7 +135,8 @@ fn outputs_of_the_wrong_form_are_refused() {
     }
     s.outputs(
         "overlays.x = final: prev: { }; templates.x = { path = ./.; description = \"d\"; }; \
-         packages.SYS.a = mk \"a\" \"\"; hydraJobs.a.b = mk \"b\" \"\"; lib = 1;",
+         packages.SYS.a = mk \"a\" \"\"; hydraJobs.a.b = mk \"b\" \"\"; lib = 1; \
+         nixosConfigurations.a = { x ? 1 }: { config.system.build.toplevel = mk \"t\" \"\"; };",
     );
     let (ok, _, e) = s.run(&["check", "--no-build"]);
     assert!(ok, "{e}");
@@ -239,4 +256,59 @@ fn archive_copies_the_flake_and_its_inputs() {
         })
         .count();
     assert_eq!(infos, 2);
+}
+
+const IFD: &str = "import (mk \"i\" \"echo 1 > $out\")";
+
+#[test]
+fn hydra_jobs_import_from_derivations_only_when_told() {
+    let s = Scratch::new(
+        "hydra-ifd",
+        &format!("hydraJobs.j = mk \"j-${{toString ({IFD})}}\" \"\";"),
+    );
+    let (ok, _, e) = s.run(&["check", "--allow-import-from-derivation"]);
+    assert!(ok, "{e}");
+    // The pass above is that of another setting.
+    let (ok, _, e) = s.run(&["check"]);
+    assert!(!ok && e.contains("'allow-import-from-derivation'"), "{e}");
+}
+
+#[test]
+fn an_import_that_is_built_is_read_without_building() {
+    let s = Scratch::new(
+        "present-ifd",
+        &format!("checks.SYS.a = mk \"a-${{toString ({IFD})}}\" \"echo > $out\";"),
+    );
+    let (ok, _, e) = s.run(&["check", "--no-build"]);
+    assert!(!ok && e.contains("'allow-import-from-derivation'"), "{e}");
+    let (ok, _, e) = s.run(&["check"]);
+    assert!(ok, "{e}");
+    let (ok, _, e) = s.run(&["check", "--no-build"]);
+    assert!(ok, "{e}");
+}
+
+#[test]
+fn warnings_of_the_evaluation_are_printed_every_time() {
+    let s = Scratch::new(
+        "warnings",
+        "checks.SYS.a = builtins.warn \"look\" (mk \"a\" \"echo > $out\");",
+    );
+    for _ in 0..2 {
+        let (ok, _, e) = s.run(&["check"]);
+        assert!(ok && e.contains("evaluation warning: look"), "{e}");
+    }
+}
+
+#[test]
+fn builtins_build_the_paths_they_read() {
+    let s = Scratch::new(
+        "read-ifd",
+        "checks.SYS = let i = n: mk n \"echo hello > $out\"; in \
+         assert builtins.pathExists \"${i \"p\"}\"; \
+         assert builtins.stringLength (builtins.hashFile \"sha256\" \"${i \"h\"}\") == 64; \
+         assert builtins.readFile (builtins.path { path = \"${i \"q\"}\"; name = \"c\"; }) == \"hello\\n\"; \
+         assert builtins.readFile (builtins.filterSource (_: _: true) \"${i \"f\"}\") == \"hello\\n\"; { };",
+    );
+    let (ok, _, e) = s.run(&["check"]);
+    assert!(ok, "{e}");
 }

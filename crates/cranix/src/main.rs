@@ -832,7 +832,6 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     Ok(ev)
 }
 
-/// Turns the profiler on when `eval-profiler` asks for it.
 /// The value `name` was given in a configuration or on the command line,
 /// for a setting that has no field of its own.
 pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> {
@@ -851,6 +850,7 @@ fn configure_ifd(ev: &Eval, cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// Turns the profiler on when `eval-profiler` asks for it.
 pub(crate) fn start_eval_profiler(ev: &Eval, cli: &Cli) -> Result<(), String> {
     configure_ifd(ev, cli)?;
     if cli.settings.eval_profiler == "flamegraph" {

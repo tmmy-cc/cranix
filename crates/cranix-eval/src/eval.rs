@@ -96,6 +96,8 @@ pub struct Eval {
     /// Whether a derivation may be built because its output is read
     /// (`allow-import-from-derivation`).
     pub allow_ifd: Cell<bool>,
+    /// Whether outputs that are there may be read all the same.
+    pub present_ifd: Cell<bool>,
     /// Warns of every such build (`trace-import-from-derivation`).
     pub trace_ifd: Cell<bool>,
     depth: Cell<usize>,
@@ -148,6 +150,7 @@ impl Eval {
             regex_cache: RefCell::new(HashMap::new()),
             search_resolved: RefCell::new(HashMap::new()),
             allow_ifd: Cell::new(true),
+            present_ifd: Cell::new(false),
             trace_ifd: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),

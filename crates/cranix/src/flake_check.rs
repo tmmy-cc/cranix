@@ -8,7 +8,7 @@ use cranix_core::StorePath;
 use cranix_eval::ast::Pos;
 use cranix_eval::error::{ErrKind, Frame};
 use cranix_eval::eval::err;
-use cranix_eval::value::{Attrs, Context, Sym, Value};
+use cranix_eval::value::{Attrs, Context, CtxElem, Sym, Value};
 use cranix_eval::{Eval, R};
 
 /// What a flake was found to hold.
@@ -139,13 +139,28 @@ impl Checker<'_> {
         Ok(out)
     }
 
-    /// The string at `name` of `a`, or an error that says where it is.
+    /// The string at `name` of `a`, or an error that says where it is. Only
+    /// a `program` may refer to store paths.
     fn string(&self, a: &Attrs, name: &str) -> R<Option<()>> {
         let Some(v) = a.get_str(name) else {
             return Ok(None);
         };
-        match self.ev.force_str(&v) {
-            Ok(_) => Ok(Some(())),
+        let r = self.ev.force_str(&v).and_then(|s| {
+            let refers = s.ctx.iter().next().map(|c| match c {
+                CtxElem::Opaque(p) => p.to_string(),
+                CtxElem::DrvDeep(p) => p.to_string(),
+                CtxElem::Built { drv, .. } => drv.to_string(),
+            });
+            match refers.filter(|_| name != "program") {
+                Some(p) => err(format!(
+                    "the string '{}' is not allowed to refer to a store path (such as '{p}')",
+                    s.s
+                )),
+                None => Ok(()),
+            }
+        });
+        match r {
+            Ok(()) => Ok(Some(())),
             Err(mut e) => {
                 if e.pos.is_none() && e.trace.iter().next().is_none() {
                     e.pos = a.position(&Sym::new(name));
@@ -169,6 +184,14 @@ impl Checker<'_> {
             let is_drv = matches!(&v, Value::Attrs(a) if self.ev.is_derivation(a)?);
             if !is_drv {
                 return err(format!("flake attribute '{path}' is not a derivation"));
+            }
+            let Value::Attrs(a) = &v else { unreachable!() };
+            match a.get_str("name") {
+                Some(n) => self.ev.force_str(&n)?,
+                None => return err("derivation name missing"),
+            };
+            if a.get_str("drvPath").is_none() {
+                return Ok(None);
             }
             // This evaluates everything the derivation depends on.
             Ok(crate::flake_cmd::drvs_of(self.ev, &v)?
@@ -233,6 +256,9 @@ impl Checker<'_> {
     }
 
     fn hydra_jobs(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        if path.matches('.').count() > self.ev.opts.max_call_depth {
+            return err("stack overflow; max-call-depth exceeded");
+        }
         let r = (|| {
             let a = self.ev.force_attrs(v)?;
             if self.ev.is_derivation(&a)? {
@@ -253,11 +279,35 @@ impl Checker<'_> {
         self.report(r, what, pos).map(|_| ())
     }
 
+    /// `v`, called with the defaults of its arguments if it is a function
+    /// of a set.
+    fn auto_call(&self, v: &Value) -> R<Value> {
+        let v = self.ev.force(v)?;
+        let functor = match &v {
+            Value::Attrs(a) => a.get_str("__functor"),
+            _ => None,
+        };
+        if let Some(f) = functor {
+            let f = self.ev.call(&f, v.clone())?;
+            return self.auto_call(&f);
+        }
+        match &v {
+            Value::Lambda(c) if c.def.formals.is_some() => {
+                let r = self
+                    .ev
+                    .call(&v, Value::attrs(Attrs::from_unsorted(Vec::new())))?;
+                self.ev.force(&r)
+            }
+            _ => Ok(v),
+        }
+    }
+
     fn nixos_configuration(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
         let r = (|| {
             let mut v = v.clone();
             for k in ["config", "system", "build", "toplevel"] {
-                let a = self.ev.force_attrs(&v)?;
+                let called = self.auto_call(&v)?;
+                let a = self.ev.force_attrs(&called)?;
                 v = match a.get(&Sym::new(k)) {
                     Some(x) => x,
                     None => {
@@ -267,7 +317,7 @@ impl Checker<'_> {
                     }
                 };
             }
-            match self.ev.force(&v)? {
+            match self.auto_call(&v)? {
                 Value::Attrs(a) if self.ev.is_derivation(&a)? => Ok(()),
                 _ => err("attribute 'config.system.build.toplevel' is not a derivation"),
             }
@@ -283,13 +333,10 @@ impl Checker<'_> {
                 return err(format!("template '{path}' lacks attribute 'path'"));
             };
             let p = self.ev.coerce_to_path(&p, &mut Context::new())?;
-            if self
-                .ev
-                .store
-                .resolve(cranix_eval::parser::real_path(&p))
-                .symlink_metadata()
-                .is_err()
-            {
+            let real = cranix_eval::parser::real_path(&p);
+            // Without --impure only the store can be read.
+            let hidden = self.ev.opts.pure && self.ev.store.dir.to_store_path(real).is_none();
+            if hidden || self.ev.store.resolve(real).symlink_metadata().is_err() {
                 return err(format!(
                     "template '{path}' refers to a non-existent path '{p}'"
                 ));
@@ -320,6 +367,7 @@ impl Checker<'_> {
     fn output(&mut self, name: &str, v: &Value, pos: Option<Pos>) -> R<()> {
         if let Some(default) = self.default_ifd {
             self.ev.allow_ifd.set(default && name != "hydraJobs");
+            self.ev.present_ifd.set(name != "hydraJobs");
         }
         self.ev.force(v)?;
         if let Some(new) = replacement(name) {

@@ -4,8 +4,8 @@
 //! stored in one JSON file per locked flake under
 //! `$XDG_CACHE_HOME/cranix/eval-cache-v1` (or `~/.cache/cranix/...`), named
 //! by the flake's fingerprint. Within a file, an entry is keyed by the
-//! command kind, output mode, system, store directory and attribute
-//! fragment. A flake without a fingerprint (a dirty tree or an unlocked
+//! command kind, output mode, system, store directory, the settings that
+//! change what an evaluation gives, and the attribute fragment. A flake without a fingerprint (a dirty tree or an unlocked
 //! input) and impure evaluation get no cache; the `eval-cache` setting
 //! (`--no-eval-cache`) turns it off.
 
@@ -50,8 +50,19 @@ impl EvalCache {
                 PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache")
             }
         };
+        let o = &ev.opts;
+        let settings = format!(
+            "{:?} {:?} {:?} {} {} {} {:?}",
+            o.experimental_features,
+            o.deprecations,
+            o.literal_lints,
+            o.max_call_depth,
+            ev.allow_ifd.get(),
+            ev.trace_ifd.get(),
+            cli.settings.build.accepted.get("abort-on-warn"),
+        );
         let key = format!(
-            "{what}\u{0}{}\u{0}{}\u{0}{frag}",
+            "{what}\u{0}{}\u{0}{}\u{0}{settings}\u{0}{frag}",
             cli.system(),
             ev.store.dir.as_str()
         );

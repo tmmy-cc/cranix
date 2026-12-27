@@ -1070,13 +1070,9 @@ fn check_flake(
     let lf = flake::lock_flake(ev, r, &flags.lock)?;
     // A check that passed for this locked flake is cached with what it
     // found, like other evaluations.
-    let kind = match (o.all_systems, ev.allow_ifd.get()) {
-        (false, true) => "check",
-        (true, true) => "check-all-systems",
-        (false, false) => "check-no-ifd",
-        (true, false) => "check-all-systems-no-ifd",
-    };
-    let cache = crate::eval_cache::EvalCache::open(cli, ev, flags.impure, &lf, kind, "v2");
+    // Hydra jobs may import from derivations only when the setting is given.
+    let kind = format!("check {} {}", o.all_systems, default_ifd.is_some());
+    let cache = crate::eval_cache::EvalCache::open(cli, ev, flags.impure, &lf, &kind, "v3");
     let cached = cache.as_ref().and_then(|c| c.get()).and_then(|v| {
         let found: Checked = Checked::from_json(ev, &v)?;
         let valid = found.checks.keys().all(|d| ev.store.is_valid(d));
@@ -1097,8 +1093,11 @@ fn check_flake(
                 default_ifd,
                 found: Checked::default(),
             };
+            let before = cranix_fetchers::messages();
             let found = checker.run(&flake::call_flake(ev, &lf)?)?;
-            if let Some(c) = cache.as_ref().filter(|_| !found.failed) {
+            // What the evaluation itself printed has to appear every time.
+            let silent = cranix_fetchers::messages() - before == found.warnings.len();
+            if let Some(c) = cache.as_ref().filter(|_| silent && !found.failed) {
                 c.put(found.to_json(ev));
             }
             found
