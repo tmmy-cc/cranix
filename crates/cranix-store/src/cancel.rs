@@ -80,18 +80,7 @@ impl Cancel {
     /// Runs `cmd`, which `cancel` ends. It stays in the process group of
     /// this process, so that an interrupt from the terminal reaches it.
     pub(crate) fn status(&self, cmd: &mut Command) -> std::io::Result<ExitStatus> {
-        // The log of a build that runs meanwhile must not stay open in it.
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: close_on_exec makes system calls only.
-            unsafe {
-                cmd.pre_exec(|| {
-                    crate::build::close_on_exec();
-                    Ok(())
-                })
-            };
-        }
+        crate::build::close_inherited(cmd);
         let mut child = cmd.spawn()?;
         let pid = child.id() as libc::pid_t;
         self.add(pid);
