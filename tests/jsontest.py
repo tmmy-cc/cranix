@@ -72,9 +72,12 @@ def write(name, text):
 
 
 def run(exe, *args, stdin=""):
-    p = subprocess.run(
-        [exe, *args], input=stdin, capture_output=True, text=True, env=env, cwd=root, timeout=120
-    )
+    try:
+        p = subprocess.run(
+            [exe, *args], input=stdin, capture_output=True, text=True, env=env, cwd=root, timeout=120
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout of {exe}"
     return p.returncode, p.stdout, p.stderr
 
 

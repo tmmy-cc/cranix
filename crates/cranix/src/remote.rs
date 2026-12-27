@@ -266,6 +266,16 @@ impl Session {
         self.conn.query_valid_derivers(p)
     }
 
+    /// The path the store records for output `output` of `drv`.
+    pub fn query_realisation(
+        &mut self,
+        drv: &StorePath,
+        output: &str,
+    ) -> Result<Option<StorePath>, String> {
+        let found = self.conn.query_realisations(drv, &[output.to_string()])?;
+        Ok(found.into_iter().next().map(|(_, r)| r.out_path))
+    }
+
     pub fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>, String> {
         self.conn.query_all_valid_paths()
     }

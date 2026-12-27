@@ -72,7 +72,7 @@ commands:
   flake clone FLAKEREF (-f | --dest) DIR   clone the repository of a flake
   registry list|add|remove|resolve [ARGS...]     manage the flake registry
   show-derivation [-r] [INSTALLABLE...]          print derivations as JSON (-r: and those they need)
-  derivation show [-r] [INSTALLABLE...] | add    print derivations as JSON, or add one read as JSON
+  derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add   print derivations as JSON, or add one read as JSON
                                                  from standard input (format 4 only) and print its path
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
@@ -93,7 +93,7 @@ commands:
   store path-from-hash-part HASH   print the valid path with that hash part
   store add-path | add-file [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
   store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
-  store path-info [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--derivation] [--all | --stdin] [INSTALLABLE...]
+  store path-info [-f FILE | --expr E] [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--derivation] [--all | --stdin] [INSTALLABLE...]
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
@@ -1071,6 +1071,12 @@ fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> 
 
 fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     let v = ev.force(&v)?;
+    if let Value::Attrs(a) = &v
+        && let Some(f) = a.get_str("__functor")
+    {
+        let f = ev.call(&f, v.clone())?;
+        return auto_call(ev, cli, f);
+    }
     let Value::Lambda(c) = &v else { return Ok(v) };
     let Some(formals) = &c.def.formals else {
         return Ok(v);
@@ -1720,7 +1726,7 @@ fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<
 
 /// `derivation show` and `derivation add`, as Nix 2.35 has them.
 fn cmd_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
-    let usage = "usage: cranix derivation show [-r] [INSTALLABLE...] | add";
+    let usage = "usage: cranix derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add";
     match args.split_first() {
         Some((sub, rest)) if sub == "show" => cmd_show_derivation(cli, rest, json),
         Some((sub, rest)) if sub == "add" && rest.is_empty() => {
