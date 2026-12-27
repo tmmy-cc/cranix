@@ -1022,6 +1022,7 @@ const DROP_DEPTH: usize = 1000;
 enum Deferred {
     Thunk(ThunkState),
     Env(DeadEnv),
+    Map((Value, Rc<Attrs>)),
 }
 
 thread_local! {
@@ -1123,6 +1124,12 @@ impl ThunkRef {
     pub fn as_ptr(&self) -> *const Thunk {
         // SAFETY: the box lives while this reference does.
         unsafe { &raw const (*self.0.as_ptr()).thunk }
+    }
+
+    /// Whether this is the only reference.
+    pub(crate) fn is_unique(&self) -> bool {
+        // SAFETY: the box lives while this reference does.
+        unsafe { self.0.as_ref().refs.get() == 1 }
     }
 
     pub fn ptr_eq(a: &ThunkRef, b: &ThunkRef) -> bool {
@@ -1256,7 +1263,9 @@ impl Clone for MapRef {
 impl Drop for MapRef {
     fn drop(&mut self) {
         // SAFETY: gives back the count that `new` took over.
-        drop(unsafe { Rc::from_raw(self.raw()) });
+        if let Some(call) = Rc::into_inner(unsafe { Rc::from_raw(self.raw()) }) {
+            drop_bounded(Deferred::Map(call));
+        }
     }
 }
 
@@ -1293,13 +1302,21 @@ impl Value {
         }
     }
 
+    /// What the variable that this waits for is for all its places.
+    pub(crate) fn variable(&self) -> Option<Value> {
+        let Value::Lazy(code, env) = self else {
+            return None;
+        };
+        match code.expr() {
+            Expr::Local { up, idx } => env.variable(*up, *idx),
+            _ => None,
+        }
+    }
+
     /// This value for more than one place. A variable that waits is the thunk
     /// of the variable, so that all its places are the same one.
     pub fn shared(self) -> Value {
-        if let Value::Lazy(code, env) = &self
-            && let Expr::Local { up, idx } = code.expr()
-            && let Some(v) = env.variable(*up, *idx)
-        {
+        if let Some(v) = self.variable() {
             return v;
         }
         match self {
@@ -1348,7 +1365,11 @@ impl Value {
     /// copy stored elsewhere does not keep the thunk alive.
     pub fn unthunked(self) -> Value {
         match &self {
-            Value::Thunk(t) => t.peek().unwrap_or(self),
+            // The thunk tells printing that its places are one list.
+            Value::Thunk(t) => match t.peek() {
+                None | Some(Value::List(_)) => self,
+                Some(v) => v,
+            },
             _ => self,
         }
     }

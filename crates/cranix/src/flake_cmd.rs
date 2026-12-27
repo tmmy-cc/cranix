@@ -1737,7 +1737,8 @@ pub fn eval_installable_text(
         // What the evaluation itself printed has to appear every time, and
         // an error that was printed in place of a value may not last.
         let silent = cranix_fetchers::messages() == before && !s.contains("«error: ");
-        if let Some(c) = cache.as_ref().filter(|_| silent) {
+        // A read-only evaluation leaves out store paths that `s` may name.
+        if let Some(c) = cache.as_ref().filter(|_| silent && !output.read_only) {
             c.put(serde_json::Value::String(s.clone()));
         }
         Ok(s)

@@ -1684,6 +1684,10 @@ fn split_path(part: StrPart) -> Vec<StrPart> {
 
 /// Source text of the condition of the `assert` keyword at `offset`.
 pub fn assert_condition(src: &str, offset: usize) -> Option<String> {
+    // The file may have changed since it was parsed.
+    if !src.is_char_boundary(offset) {
+        return None;
+    }
     let mut p = Parser::new(src, 0, "/");
     p.pos = offset;
     if p.next().ok()?.0 != Tok::Kw("assert") {

@@ -56,6 +56,16 @@ fn eval_prints_functions_and_failures_in_place() {
         ("[ (throw \"no\") 1 ]", "[ «error: no» 1 ]"),
         ("let a = { b = a; }; in a", "{ b = «repeated»; }"),
         ("-0.0", "0"),
+        // All places of a variable are one list, a value made from it is
+        // another.
+        (
+            "rec { a = [ e ]; b = if true then e else 0; e = [ 1 ]; }",
+            "{ a = [ [ 1 ] ]; b = [ 1 ]; e = «repeated»; }",
+        ),
+        (
+            "let l = [ 1 ]; in { a = l; b = [ l ]; }",
+            "{ a = [ 1 ]; b = [ «repeated» ]; }",
+        ),
     ] {
         let got = d.run("cranix", &["eval", "--expr", e]).unwrap();
         assert_eq!(got.trim_end(), want, "{e}");

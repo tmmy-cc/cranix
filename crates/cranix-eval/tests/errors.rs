@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use cranix_eval::value::Value;
 use cranix_eval::{Eval, Options, RenderOptions};
 use cranix_store::Store;
 
@@ -15,11 +16,19 @@ fn store_root() -> std::path::PathBuf {
 }
 
 fn eval() -> Rc<Eval> {
+    eval_with(true)
+}
+
+fn eval_impure() -> Rc<Eval> {
+    eval_with(false)
+}
+
+fn eval_with(pure: bool) -> Rc<Eval> {
     let store = Store::open_at(&store_root()).expect("opening a temporary store");
     let opts = Options {
         search_path: Vec::new(),
         system: "x86_64-linux".into(),
-        pure: true,
+        pure,
         trace_verbose: false,
         experimental_features: Default::default(),
         resolve_search: None,
@@ -802,4 +811,40 @@ fn a_double_slash_goes_on_only_in_a_path() {
     for e in ["s//./c/${b}", "s//${b}", "//a${b}", "~//a${b}"] {
         assert!(path(e).is_err(), "{e}");
     }
+}
+
+/// The text of a file is read again for messages, when it may have changed.
+#[test]
+fn a_file_may_change_after_it_was_parsed() {
+    let dir = store_root();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.canonicalize().unwrap().join("f.nix");
+    for text in ["1", "", "ä # and more text than before, in one line"] {
+        std::fs::write(&file, "x:\n# a comment\nassert x == 2; 1").unwrap();
+        let ev = eval_impure();
+        let f = ev.eval_string(file.to_str().unwrap(), "/").unwrap();
+        let import = ev.eval_string("import", "/").unwrap();
+        let f = ev.call(&import, f).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let e = ev.call(&f, Value::Int(1)).err().expect("a failure");
+        let shown = ev.render_error(
+            &e,
+            &RenderOptions {
+                show_trace: true,
+                color: false,
+            },
+        );
+        assert!(shown.contains("failed"), "{shown}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Sets that `mapAttrs` maps again and again are dropped without recursion.
+#[test]
+fn a_long_chain_of_maps_is_dropped() {
+    let src = "builtins.length (builtins.attrNames (builtins.foldl' \
+        (s: _: builtins.mapAttrs (_: v: v) s) { a = 1; } \
+        (builtins.genList (x: x) 200000)))";
+    let ev = eval();
+    assert!(matches!(ev.eval_string(src, "/"), Ok(Value::Int(1))));
 }

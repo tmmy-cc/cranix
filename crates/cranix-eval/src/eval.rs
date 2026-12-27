@@ -100,13 +100,19 @@ impl Source {
     }
 }
 
+/// Where the lines of a text start, and how long it is.
+struct LineStarts {
+    starts: Vec<u32>,
+    len: u32,
+}
+
 pub struct Eval {
     pub store: Store,
     pub opts: Options,
     pub files: RefCell<Vec<(String, Source)>>,
     /// Where the lines of a file start, by its number, once a position in it
     /// was asked for.
-    line_starts: RefCell<HashMap<u32, Vec<u32>>>,
+    line_starts: RefCell<HashMap<u32, LineStarts>>,
     pub syms: Syms,
     globals: Vec<Sym>,
     base_env: OnceCell<Env>,
@@ -264,15 +270,20 @@ impl Eval {
             return ("«unknown»".into(), 0, 0);
         };
         let mut cache = self.line_starts.borrow_mut();
-        let starts = cache.entry(pos.file).or_insert_with(|| {
+        let lines = cache.entry(pos.file).or_insert_with(|| {
             let src = src.text();
             let breaks = src.bytes().enumerate().filter(|(_, c)| *c == b'\n');
-            std::iter::once(0)
-                .chain(breaks.map(|(i, _)| i as u32 + 1))
-                .collect()
+            LineStarts {
+                starts: std::iter::once(0)
+                    .chain(breaks.map(|(i, _)| i as u32 + 1))
+                    .collect(),
+                len: src.len() as u32,
+            }
         });
-        let line = starts.partition_point(|s| *s <= pos.offset);
-        let col = pos.offset - starts[line - 1] + 1;
+        // A file that was changed meanwhile may be shorter.
+        let offset = pos.offset.min(lines.len);
+        let line = lines.starts.partition_point(|s| *s <= offset);
+        let col = offset - lines.starts[line - 1] + 1;
         (name.clone(), line, col as usize)
     }
 
@@ -545,7 +556,9 @@ impl Eval {
         let file = self.files.borrow().len();
         let e = self.parse(&src, &name, &dir)?;
         drop(src);
+        // A pipe gives its text once.
         if !key.starts_with("/__corepkgs__/")
+            && std::fs::metadata(&key).is_ok_and(|m| m.is_file())
             && let Some((_, src)) = self.files.borrow_mut().get_mut(file)
         {
             *src = Source::File(key.as_str().into());
@@ -725,7 +738,13 @@ impl Eval {
                     let now = match (&r, shared) {
                         (Ok(v), Some(t)) => {
                             t.put(ThunkState::Done(v.clone()));
-                            v.clone()
+                            match v {
+                                Value::List(_) => Value::Thunk(t),
+                                v => v.clone(),
+                            }
+                        }
+                        (Ok(v @ Value::List(_)), None) => {
+                            waiting.variable().unwrap_or_else(|| v.clone())
                         }
                         (Ok(v), None) => v.clone(),
                         (Err(_), Some(t)) => {
@@ -742,6 +761,10 @@ impl Eval {
                 v => return Ok(v.clone()),
             };
             let r = self.force_thunk(&v)?;
+            // The thunk tells printing that its places are one list.
+            if matches!(r, Value::List(_)) && !v.is_unique() {
+                return Ok(r);
+            }
             drop(std::ptr::replace(at, r.clone()));
             Ok(r)
         }

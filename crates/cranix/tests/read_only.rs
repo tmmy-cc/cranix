@@ -147,3 +147,17 @@ fn the_environment_names_the_store_and_its_state() {
     assert_eq!(written(&store), ["text"]);
     assert!(d.0.join("state/db/db.sqlite").exists());
 }
+
+/// The evaluation cache of a flake keeps no path that was not written.
+#[test]
+fn a_read_only_result_is_not_cached() {
+    let d = Dir::new("cache");
+    let flake = r#"{ outputs = _: { text = builtins.toFile "ro-text" "T"; }; }"#;
+    std::fs::write(d.0.join("flake/flake.nix"), flake).unwrap();
+    let raw = ["eval", "--raw", "path:./flake#text"];
+    let (path, files) = d.run("s", "cranix", &[&raw[..], &["--read-only"]].concat());
+    assert!(files.is_empty(), "{files:?}");
+    let (same, files) = d.run("s", "cranix", &raw);
+    assert_eq!(same, path);
+    assert_eq!(files, ["text"]);
+}
