@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::Result;
 use crate::binary_cache::redact_url;
+use crate::interrupt;
 
 #[derive(Clone, Debug)]
 pub struct HttpClient {
@@ -194,7 +195,9 @@ impl HttpClient {
     fn run(&self, what: &str, args: &[&str], url: &str) -> Result<Response> {
         let mut delay = self.retry_delay;
         for attempt in 1..=self.attempts {
+            interrupt::check()?;
             let (resp, err) = self.run_once(args, url)?;
+            interrupt::check()?;
             if !is_transient(resp.status) {
                 return Ok(resp);
             }

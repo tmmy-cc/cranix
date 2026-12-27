@@ -4,13 +4,14 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Read};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use cranix_core::hash::{Hash, HashAlgo, Hasher};
-use cranix_core::{FileIngestion, StorePath, nar};
+use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
-use crate::{PathInfo, Result, Store, canonicalise, fsutil};
+use crate::{PathInfo, Registered, Result, Store, canonicalise, fsutil};
 
 /// Keys (paths being imported or built) held by some thread of this
 /// process; a second holder of the same key waits for the first one.
@@ -52,11 +53,89 @@ impl<R: Read> Read for Hashing<R> {
     }
 }
 
+/// Fails unless a regular file is at `at`, which stands for `p`.
+fn regular(at: &Path, p: &StorePath) -> Result<()> {
+    match std::fs::symlink_metadata(at) {
+        Ok(m) if m.is_file() => Ok(()),
+        Ok(_) => Err(format!("path '{p}' is not a regular file")),
+        Err(e) => Err(format!("reading '{}': {e}", at.display())),
+    }
+}
+
+pub(crate) fn read_file(at: &Path, p: &StorePath) -> Result<Vec<u8>> {
+    regular(at, p)?;
+    std::fs::read(at).map_err(|e| format!("reading '{}': {e}", at.display()))
+}
+
+/// What a sender tells of a path in the form Nix stores it. Signatures and
+/// content addresses that Nix could not read back are refused.
+fn canonical(info: &PathInfo, reg: &Registered) -> Result<(PathInfo, Registered)> {
+    let mut info = info.clone();
+    if let Some(ca) = &info.ca {
+        let bad = || format!("path '{}' has the bad content address '{ca}'", info.path);
+        let (method, hash) = ["text:", "fixed:r:", "fixed:git:", "fixed:"]
+            .iter()
+            .find_map(|m| Some((m, ca.strip_prefix(m)?)))
+            .ok_or_else(bad)?;
+        // `sha256:DIGEST`; the form `sha256-DIGEST` is not one of these.
+        if !hash.contains(':') {
+            return Err(bad());
+        }
+        let h = Hash::parse(hash, None).map_err(|_| bad())?;
+        info.ca = Some(format!("{method}{}:{}", h.algo, h.to_nix32()));
+    }
+    let mut reg = reg.clone();
+    for s in &reg.sigs {
+        cranix_core::signing::check_form(s)?;
+    }
+    reg.sigs.sort();
+    reg.sigs.dedup();
+    if i64::try_from(reg.time).is_err() {
+        return Err(format!(
+            "path '{}' has the bad registration time {}",
+            info.path, reg.time
+        ));
+    }
+    Ok((info, reg))
+}
+
 impl Store {
     /// Unpacks `nar` as `info.path` and registers it with `info`, failing
     /// when the stream's hash or size differ from the declared ones. The
     /// stream is read to its end even when the path is already valid.
     pub fn import_nar(&self, info: &PathInfo, nar: impl Read) -> Result<()> {
+        self.import(info, &Registered::default(), false, nar)
+    }
+
+    /// [`Store::import_nar`] for a path of another store, with what that
+    /// store recorded of it. A content address has to match the contents.
+    pub fn import_from(&self, info: &PathInfo, reg: &Registered, nar: impl Read) -> Result<()> {
+        self.import(info, reg, true, nar)
+    }
+
+    fn import(
+        &self,
+        info: &PathInfo,
+        reg: &Registered,
+        check_ca: bool,
+        nar: impl Read,
+    ) -> Result<()> {
+        let mut nar = nar;
+        let r = self.import_checked(info, reg, check_ca, &mut nar);
+        if r.is_err() {
+            let _ = io::copy(&mut nar, &mut io::sink());
+        }
+        r
+    }
+
+    fn import_checked(
+        &self,
+        info: &PathInfo,
+        reg: &Registered,
+        check_ca: bool,
+        nar: &mut dyn Read,
+    ) -> Result<()> {
+        let (info, reg) = &canonical(info, reg)?;
         let _lock = crate::lock_for_writing(&self.real_path(&info.path))?;
         let mut src = Hashing {
             inner: nar,
@@ -78,8 +157,7 @@ impl Store {
             info.path.hash_part()
         ));
         fsutil::remove_all(&tmp)?;
-        let unpacked = nar::restore(&mut src, &tmp)
-            .and_then(|()| io::copy(&mut src, &mut io::sink()).map(|_| ()));
+        let unpacked = nar::restore_whole(&mut src, &tmp);
         if let Err(e) = unpacked {
             let _ = fsutil::remove_all(&tmp);
             return Err(format!(
@@ -99,27 +177,59 @@ impl Store {
                 src.size
             ));
         }
+        // Nothing is moved into place before it is known to be right.
+        let checked = match check_ca && info.ca.is_some() {
+            true => self.check_content_address_at(info, &tmp),
+            false => Ok(()),
+        }
+        .and_then(|()| match info.path.is_derivation() {
+            true => self.check_output_paths(&info.path, &read_file(&tmp, &info.path)?),
+            false => Ok(()),
+        });
+        if let Err(e) = checked {
+            fsutil::remove_all(&tmp)?;
+            return Err(e);
+        }
         fsutil::remove_all(&real)?;
         std::fs::rename(&tmp, &real).map_err(|e| format!("moving into store: {e}"))?;
         canonicalise(&real)?;
-        self.register(info)
+        self.register_checked(info, reg)
+    }
+
+    /// The valid paths `ps`, references first, as they are sent to another
+    /// store: with their signatures and registration times.
+    pub fn infos_to_send(&self, ps: &BTreeSet<StorePath>) -> Result<Vec<(PathInfo, Registered)>> {
+        let of = |p: StorePath| {
+            let info = self
+                .query_info(&p)?
+                .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(&p)))?;
+            let reg = Registered {
+                ultimate: false,
+                ..self.query_registered(&p)?
+            };
+            Ok((info, reg))
+        };
+        self.topo_sort(ps)?.into_iter().map(of).collect()
     }
 
     /// Checks that a content-addressed path's name follows from its `CA`
     /// field and contents; paths without one are reported as unverifiable.
     pub fn check_content_address(&self, info: &PathInfo) -> Result<()> {
+        self.check_content_address_at(info, &self.real_path(&info.path))
+    }
+
+    /// [`Store::check_content_address`] with the contents at `real`.
+    fn check_content_address_at(&self, info: &PathInfo, real: &Path) -> Result<()> {
         let ca = info.ca.as_deref().ok_or_else(|| {
             format!(
                 "path '{}' is not content-addressed",
                 self.dir.print(&info.path)
             )
         })?;
-        let real = self.real_path(&info.path);
         let parse = |s: &str| Hash::parse(s, None);
         let expected = if let Some(h) = ca.strip_prefix("text:") {
             let h = parse(h)?;
-            let data =
-                std::fs::read(&real).map_err(|e| format!("reading '{}': {e}", real.display()))?;
+            let data = read_file(real, &info.path)?;
             if Hash::digest(h.algo, &data) != h {
                 return Err(format!(
                     "content of '{}' does not match its content address",
@@ -136,23 +246,12 @@ impl Store {
             } else {
                 (FileIngestion::Flat, parse(rest)?)
             };
-            let got = match method {
-                FileIngestion::Flat => Hash::digest(
-                    h.algo,
-                    &std::fs::read(&real)
-                        .map_err(|e| format!("reading '{}': {e}", real.display()))?,
-                ),
-                FileIngestion::Recursive => {
-                    let mut sink = cranix_core::hash::HashSink::new(h.algo);
-                    nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
-                    sink.finish().0
-                }
-                FileIngestion::Git => {
-                    cranix_core::git::dump_hash(&real, h.algo)
-                        .map_err(|e| e.to_string())?
-                        .1
-                }
-            };
+            if method == FileIngestion::Flat {
+                regular(real, &info.path)?;
+            }
+            // References of the path to itself count as they did when its
+            // name was not known yet.
+            let got = crate::ca::hash_modulo(real, method, h.algo, info.path.hash_part())?;
             if got != h {
                 return Err(format!(
                     "content of '{}' does not match its content address",
@@ -172,6 +271,58 @@ impl Store {
                 self.dir.print(&info.path),
                 self.dir.print(&expected)
             ));
+        }
+        Ok(())
+    }
+
+    /// Fails unless the output paths that the derivation `text` names, in
+    /// its outputs and its environment, are the ones that follow from it:
+    /// Nix's `checkInvariants`. Whoever builds it could otherwise put
+    /// anything in the place of any path.
+    pub fn check_output_paths(&self, path: &StorePath, text: &[u8]) -> Result<()> {
+        let what = |e: String| format!("while checking derivation '{}': {e}", self.dir.print(path));
+        let name = path.name().strip_suffix(".drv").unwrap_or(path.name());
+        let text = std::str::from_utf8(text).map_err(|e| what(e.to_string()))?;
+        let d = Derivation::parse(&self.dir, name, text).map_err(&what)?;
+        let expected = d
+            .expected_output_paths(&self.dir, &mut |p| self.drv_hash(p))
+            .map_err(&what)?;
+        for (name, want) in expected {
+            let got = d.outputs[&name].path.as_ref();
+            let Some(want) = want else {
+                match got {
+                    Some(p) => {
+                        return Err(what(format!(
+                            "derivation has incorrect output '{}', should be deferred",
+                            self.dir.print(p)
+                        )));
+                    }
+                    None => continue,
+                }
+            };
+            // Nix only warns of a path that is left out.
+            let Some(got) = got else { continue };
+            if *got != want {
+                return Err(what(format!(
+                    "derivation has incorrect output '{}', should be '{}'",
+                    self.dir.print(got),
+                    self.dir.print(&want)
+                )));
+            }
+            let want = self.dir.print(&want);
+            match d.env.get(&name) {
+                Some(v) if *v == want => {}
+                Some(v) => {
+                    return Err(what(format!(
+                        "derivation has incorrect environment variable '{name}', should be '{want}' but is actually '{v}'"
+                    )));
+                }
+                None => {
+                    return Err(what(format!(
+                        "derivation has missing environment variable '{name}', should be '{want}' but is not present"
+                    )));
+                }
+            }
         }
         Ok(())
     }

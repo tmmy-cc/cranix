@@ -733,7 +733,8 @@ filters of `copy`),
 `realisation info`,
 `hash path|file|convert`, `nar dump|restore`, and
 `store add|path-info|sign|closure|ls|verify|gc|serve` (`path-info --json -r
---closure-size`, also against a cache with `--store URL`), `copy --to URL` and
+--closure-size`, for store paths, flake outputs, `--file` and `--expr`, also
+against a daemon or a cache with `--store URL`), `copy --to URL` and
 `copy --from URL` for `file://`, `http(s)://`, `s3://`, `gitlab://` and `github://`
 caches (uploads with `PUT`; filters, `--dry-run` and `--to-nars`), `cache serve`, and
 `key generate-secret|convert-secret-to-public`, `config show [NAME]`, and
@@ -760,7 +761,7 @@ Flake evaluation is pure unless `--impure` is given; the lock flags of Nix
 `--override-flake`, `--recreate-lock-file`, `--commit-lock-file`,
 `--refresh`, …) are accepted. `eval`, `build` and `instantiate` of a flake
 installable, and a passing `flake check`, keep their results (the printed value, or the derivations to
-build) in an evaluation cache under `$XDG_CACHE_HOME/cranix/eval-cache-v1`,
+build) in an evaluation cache under `$XDG_CACHE_HOME/cranix/eval-cache-v2`,
 one JSON file per flake fingerprint, so a repeated command on the same
 locked flake only locks it; derivations a cached entry names must be valid
 in the store. Dirty trees, unlocked inputs and `--impure` get no cache, and
@@ -920,7 +921,7 @@ such as close names for a missing attribute or an undefined variable.
 variables, attribute paths (`pkgs.hel<Tab>`) and commands with Tab, keeps
 its history in `$XDG_STATE_HOME/cranix/repl-history` (default
 `~/.local/state`), and shows Nix 2.35.6's documentation of builtins with
-`:doc map`. Piped input is read as before. It has no debugger.
+`:doc map`, and the `/** … */` comment of a function or attribute. Piped input is read as before. It has no debugger.
 
 Deprecated constructs that Lix warns about, and the `rec { }` shadowing
 that cranix lints, are accepted silently, as in Nix. The settings `deprecation-warnings` and `deprecation-errors` (in

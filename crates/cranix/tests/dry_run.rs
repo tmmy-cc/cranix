@@ -131,6 +131,6 @@ fn content_addressed_outputs_of_another_store() {
     let target = format!("{}^nope", drv.trim());
     let args = ["--store", &ng, "build", "--no-link", &target];
     let err = String::from_utf8(cranix(&root, "cranix", &args).stderr).unwrap();
-    assert!(err.contains("derivation has no output 'nope'"), "{err}");
+    assert!(err.contains("does not have wanted outputs 'nope'"), "{err}");
     let _ = fs::remove_dir_all(&root);
 }

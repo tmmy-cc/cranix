@@ -186,6 +186,11 @@ impl Eval {
         self.base_env.get().unwrap()
     }
 
+    /// The names that are in scope everywhere.
+    pub fn global_names(&self) -> impl Iterator<Item = &str> {
+        self.globals.iter().map(Sym::as_str)
+    }
+
     pub fn global(&self, name: &str) -> Option<Value> {
         let i = self.globals.iter().position(|s| s.as_str() == name)?;
         Some(self.base_env().slot(i))
@@ -285,8 +290,19 @@ impl Eval {
         src: &str,
         file_name: &str,
         base_dir: &str,
-        scope: &[Sym],
+        scope: &[&[Sym]],
     ) -> R<&'static Expr> {
+        let ast = self.syntax_tree(src, file_name, base_dir)?;
+        self.compile(ast, scope)
+    }
+
+    /// The syntax tree of `src`.
+    pub(crate) fn syntax_tree(
+        &self,
+        src: &str,
+        file_name: &str,
+        base_dir: &str,
+    ) -> R<crate::ast::Ast> {
         let file = {
             let mut files = self.files.borrow_mut();
             files.push((file_name.to_string(), src.into()));
@@ -301,7 +317,7 @@ impl Eval {
             crate::astcache::AstCache::key(src, base_dir, &home)
         });
         let cached = cache.zip(key.as_deref()).and_then(|(c, k)| c.load(k, file));
-        let ast = match cached {
+        Ok(match cached {
             Some(ast) => ast,
             None => {
                 let mut parser = Parser::new(src, file, base_dir);
@@ -355,27 +371,34 @@ impl Eval {
                 }
                 ast
             }
-        };
+        })
+    }
+
+    /// Resolves the variables of `ast`, with the names `scope` in a scope in
+    /// front of the globals.
+    pub(crate) fn compile(&self, ast: crate::ast::Ast, scope: &[&[Sym]]) -> R<&'static Expr> {
         let mut compiler = Compiler::new(&self.globals).lint_rec_shadowing(
             self.opts
                 .deprecations
                 .contains_key(&Deprecation::RecShadowing),
         );
-        if !scope.is_empty() {
-            compiler = compiler.with_scope(scope.iter().cloned());
+        for names in scope.iter().filter(|s| !s.is_empty()) {
+            compiler = compiler.with_scope(names.iter().cloned());
         }
-        let e = compiler.compile(ast).map_err(|e| {
-            let msg = match e.prev {
-                Some(p) => format!("{} at {}", e.msg, self.fmt_pos(p)),
-                None => e.msg,
-            };
-            let mut err = EvalError::new(ErrKind::Other, msg);
-            err.pos = Some(e.pos);
-            err.hint = e.hint;
-            Box::new(err)
-        })?;
+        let e = compiler.compile(ast).map_err(|e| self.compile_error(e))?;
         self.report_deprecated(&compiler.deprecated.take())?;
         Ok(if self.vm { crate::vm::lower(e) } else { e })
+    }
+
+    fn compile_error(&self, e: crate::compile::CompileError) -> Box<EvalError> {
+        let msg = match e.prev {
+            Some(p) => format!("{} at {}", e.msg, self.fmt_pos(p)),
+            None => e.msg,
+        };
+        let mut err = EvalError::new(ErrKind::Other, msg);
+        err.pos = Some(e.pos);
+        err.hint = e.hint;
+        Box::new(err)
     }
 
     /// Warns about, or fails on, the deprecated constructs `found`, as
@@ -409,6 +432,13 @@ impl Eval {
         self.eval(e, &self.base_env().clone())
     }
 
+    /// Forgets the files imported so far, so that the next import reads them
+    /// again.
+    pub fn reset_file_cache(&self) {
+        self.import_cache.borrow_mut().clear();
+        self.path_cache.borrow_mut().clear();
+    }
+
     pub fn import(&self, path: &str) -> R<Value> {
         let path = self.import_path(path)?;
         let name = self.path_display(&path);
@@ -433,7 +463,7 @@ impl Eval {
         let name = self.path_display(&path);
         let (src, dir) = self.import_source(&path)?;
         let names: Vec<Sym> = scope.iter().map(|(k, _)| k.clone()).collect();
-        let e = self.parse_scoped(&src, &name, &dir, &names)?;
+        let e = self.parse_scoped(&src, &name, &dir, &[&names])?;
         // An empty scope adds no compile-time scope (see `parse_scoped`),
         // so it must not add an environment either.
         let env = if names.is_empty() {
@@ -485,7 +515,10 @@ impl Eval {
             Some(s) => s.to_string(),
             None => {
                 let real = self.store.resolve(path);
-                std::fs::read_to_string(&real).or_else(|e| err(format!("reading '{path}': {e}")))?
+                std::fs::read_to_string(&real).or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => err(format!("path '{path}' does not exist")),
+                    _ => err(format!("reading '{path}': {e}")),
+                })?
             }
         };
         let dir = match path.rfind('/') {
@@ -566,8 +599,10 @@ impl Eval {
         if n == u64::MAX {
             return Ok(());
         }
-        if n == 0 || self.stop.get().is_some_and(|f| f()) {
-            self.steps_left.set(0);
+        if self.stop.get().is_some_and(|f| f()) {
+            return crate::error::err_kind(ErrKind::Interrupted, cranix_store::interrupt::MESSAGE);
+        }
+        if n == 0 {
             return err("evaluation limit reached");
         }
         self.steps_left.set(n - 1);
@@ -946,7 +981,8 @@ impl Eval {
                 .map(Value::Int)
                 .ok_or(())
                 .or_else(|_| err_at(pos, format!("integer overflow in negating {n}"))),
-            Value::Float(f) => Ok(Value::Float(-f)),
+            // `0 - f` in Nix, so there is no negative zero.
+            Value::Float(f) => Ok(Value::Float(0.0 - f)),
             v => err_at(
                 pos,
                 format!("cannot negate {}: {}", v.describe(), self.preview(&v)),
@@ -1006,6 +1042,8 @@ impl Eval {
     /// code is not from a file (`--expr`, stdin, the REPL).
     pub fn pos_value(&self, pos: Pos) -> Value {
         let (file, line, col) = self.pos_info(pos);
+        // Nix's own files have a path, unlike other text.
+        let file = file.strip_prefix("«nix-internal»").unwrap_or(&file);
         if file.starts_with('«') {
             return Value::Null;
         }
@@ -1143,7 +1181,10 @@ impl Eval {
     fn call_lambda(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
         let d = self.depth.get();
         if d >= self.opts.max_call_depth {
-            return err("stack overflow; max-call-depth exceeded");
+            return crate::error::err_kind(
+                crate::error::ErrKind::Overflow,
+                "stack overflow; max-call-depth exceeded",
+            );
         }
         self.count_step()?;
         crate::stack::check()?;
@@ -1551,6 +1592,9 @@ impl Eval {
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
             let path = self.store.resolve(real);
+            if path.symlink_metadata().is_err() {
+                return err(format!("path '{display}' does not exist"));
+            }
             self.store
                 .add_path(&path, name, FileIngestion::Recursive, None)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?

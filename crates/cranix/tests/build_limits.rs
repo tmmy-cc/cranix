@@ -27,6 +27,8 @@ in {
   known = d { name = "known"; requiredSystemFeatures = [ "one" ]; };
   unknown = d { name = "unknown"; requiredSystemFeatures = [ "two" "one" ]; };
   structured = d { name = "structured"; __structuredAttrs = true; requiredSystemFeatures = [ "two" ]; };
+  text = d { name = "text"; __structuredAttrs = true; requiredSystemFeatures = "two"; };
+  number = d { name = "number"; __structuredAttrs = true; impureEnvVars = [ 1 ]; };
   floating = d { name = "floating"; requiredSystemFeatures = [ "two" ]; __contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256"; };
   other = d { name = "other"; system = "riscv64-plan9"; requiredSystemFeatures = [ "two" ]; };
   checked = d ({ name = "checked"; impureEnvVars = [ "CX_SET" "CX_UNSET" ]; args = [ "-c" ''echo "$NIX_OUTPUT_CHECKED ''${CX_SET-none} ''${CX_UNSET-none}" > $out'' ]; } // fixed "1 set \n");
@@ -96,6 +98,33 @@ fn missing_system_features_are_refused() {
             "{err}"
         );
         assert!(!err.contains("\nbuilding '"), "{err}");
+    }
+    for (attr, name, error) in [
+        (
+            "text",
+            "requiredSystemFeatures",
+            "'array' but it is of type 'string': \"two\"",
+        ),
+        (
+            "number",
+            "impureEnvVars",
+            "'string' but it is of type 'number': 1",
+        ),
+    ] {
+        let err = e.build(attr, &[]).unwrap_err();
+        let want = format!(
+            "… while parsing attribute \"{name}\"\n\n       error: Expected JSON value to be of type {error}"
+        );
+        assert!(err.contains(&want), "{err}");
+        // A machine that might build it is not asked either.
+        let err = e
+            .build(
+                attr,
+                &["--option", "builders", "unix:///nonexistent - - 1 1 two"],
+            )
+            .unwrap_err();
+        assert!(err.contains(&want), "{err}");
+        assert!(!err.contains("nonexistent"), "{err}");
     }
     let err = e.build("other", &[]).unwrap_err();
     assert!(

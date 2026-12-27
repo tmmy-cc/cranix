@@ -152,7 +152,9 @@ pub fn download_file(
     let etag = cached
         .as_ref()
         .and_then(|c| attrs::get_str(&c.0, "etag").ok().flatten());
-    let res = match download(url, headers, etag.as_deref(), &dest) {
+    let downloaded = download(url, headers, etag.as_deref(), &dest);
+    cranix_store::interrupt::check()?;
+    let res = match downloaded {
         Ok(r) => r,
         Err(e) => match &cached {
             Some(c) => {

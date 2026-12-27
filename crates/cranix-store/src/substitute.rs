@@ -17,9 +17,11 @@ use crate::activity::{Act, act};
 use crate::binary_cache::BinaryCache;
 use crate::build::{BuildLogger, log_message};
 use crate::http::HttpClient;
+use crate::interrupt;
 use crate::narinfo_cache::{self, NarinfoCache};
 use crate::realisation::DrvOutput;
 use crate::settings::Settings;
+use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil};
 
 /// The most lookups remembered in memory: more than one operation's
@@ -39,6 +41,25 @@ pub struct Substituters {
     /// `nix-cache-info` is deferred until a lookup needs it.
     order: OnceLock<Vec<usize>>,
     lookups: Mutex<HashMap<StorePath, Option<(usize, NarInfo)>>>,
+}
+
+/// What is known of closures in the substituters.
+#[derive(Default)]
+pub(crate) struct Closures {
+    /// Valid in the store already.
+    valid: BTreeSet<StorePath>,
+    /// Paths that a substituter has.
+    found: BTreeMap<StorePath, NarInfo>,
+    /// Paths that no substituter has, or not with their closure.
+    broken: BTreeSet<StorePath>,
+    /// The ones [`Store::extend_plan`] has returned.
+    planned: BTreeSet<StorePath>,
+}
+
+impl Closures {
+    fn known(&self, p: &StorePath) -> bool {
+        self.valid.contains(p) || self.found.contains_key(p) || self.broken.contains(p)
+    }
 }
 
 impl Substituters {
@@ -72,7 +93,7 @@ impl Substituters {
         if !s.substitute {
             return Ok(Substituters::new(
                 Vec::new(),
-                trusted_keys(&s.trusted_public_keys),
+                default_keys(s),
                 s.require_sigs,
                 1,
             ));
@@ -86,7 +107,7 @@ impl Substituters {
         }
         Ok(Substituters::new(
             caches,
-            trusted_keys(&s.trusted_public_keys),
+            default_keys(s),
             s.require_sigs,
             s.max_substitution_jobs,
         )
@@ -154,6 +175,19 @@ pub fn trusted_keys(keys: &[String]) -> Vec<PublicKey> {
         .collect()
 }
 
+/// The keys whose signatures count: `trusted-public-keys` and the public
+/// halves of the `secret-key-files` that can be read.
+pub fn default_keys(s: &Settings) -> Vec<PublicKey> {
+    let mut keys = trusted_keys(&s.trusted_public_keys);
+    for f in &s.secret_key_files {
+        let key = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| cranix_core::signing::SecretKey::parse(&t).ok());
+        keys.extend(key.map(|k| k.to_public()));
+    }
+    keys
+}
+
 /// Runs `f` on each item with up to `jobs` threads.
 pub(crate) fn parallel<T: Sync>(items: &[T], jobs: usize, f: impl Fn(&T) + Sync) {
     let next = Mutex::new(0usize);
@@ -215,24 +249,35 @@ impl Store {
         &self.subst
     }
 
+    /// None after an interrupt, which a later operation does not remember.
     fn cache_order(&self) -> &[usize] {
-        self.subst.order.get_or_init(|| {
-            let mut v = Vec::new();
-            for (i, c) in self.subst.caches.iter().enumerate() {
-                match c.info() {
-                    Ok(info) if info.store_dir == self.dir.as_str() => v.push((info.priority, i)),
-                    Ok(info) => eprintln!(
-                        "warning: ignoring substituter '{}': it holds paths of '{}', not '{}'",
-                        c.shown(),
-                        info.store_dir,
-                        self.dir.as_str()
-                    ),
-                    Err(e) => eprintln!("warning: ignoring substituter '{}': {e}", c.shown()),
-                }
+        if let Some(order) = self.subst.order.get() {
+            return order;
+        }
+        let order = self.find_cache_order();
+        match interrupt::is_pending() {
+            true => &[],
+            false => self.subst.order.get_or_init(|| order),
+        }
+    }
+
+    fn find_cache_order(&self) -> Vec<usize> {
+        let mut v = Vec::new();
+        for (i, c) in self.subst.caches.iter().enumerate() {
+            match c.info() {
+                _ if interrupt::is_pending() => break,
+                Ok(info) if info.store_dir == self.dir.as_str() => v.push((info.priority, i)),
+                Ok(info) => eprintln!(
+                    "warning: ignoring substituter '{}': it holds paths of '{}', not '{}'",
+                    c.shown(),
+                    info.store_dir,
+                    self.dir.as_str()
+                ),
+                Err(e) => eprintln!("warning: ignoring substituter '{}': {e}", c.shown()),
             }
-            v.sort();
-            v.into_iter().map(|(_, i)| i).collect()
-        })
+        }
+        v.sort();
+        v.into_iter().map(|(_, i)| i).collect()
     }
 
     /// The first cache, by priority, offering a trusted copy of `p`.
@@ -244,6 +289,7 @@ impl Store {
         for &i in self.cache_order() {
             let c = &self.subst.caches[i];
             match c.query_narinfo(&self.dir, p.hash_part()) {
+                _ if interrupt::is_pending() => return None,
                 Ok(Some(ni)) if ni.path != *p => {
                     eprintln!(
                         "warning: substituter '{}' returned the narinfo of '{}' for '{p}'",
@@ -269,6 +315,10 @@ impl Store {
                 Ok(None) => {}
                 Err(e) => eprintln!("warning: {e}"),
             }
+        }
+        // The caches were not all asked then.
+        if interrupt::is_pending() {
+            return found;
         }
         let mut lookups = self.subst.lookups.lock().unwrap();
         // A memo for one operation's closure, not a cache for the life of a
@@ -362,7 +412,70 @@ impl Store {
         Some(plan)
     }
 
-    /// Fetches the realisations of `drv`'s outputs that have no static path
+    /// The paths that [`Store::substitution_plan`] would add to what the
+    /// earlier calls with `seen` returned; every path is looked at once.
+    pub(crate) fn extend_plan(
+        &self,
+        seen: &mut Closures,
+        paths: &[StorePath],
+    ) -> Option<Vec<(StorePath, NarInfo)>> {
+        self.explore(seen, paths);
+        if paths.iter().any(|p| seen.broken.contains(p)) {
+            return None;
+        }
+        let mut new = Vec::new();
+        let mut todo = paths.to_vec();
+        while let Some(p) = todo.pop() {
+            if let Some(ni) = seen.found.get(&p)
+                && seen.planned.insert(p.clone())
+            {
+                todo.extend(ni.references.iter().cloned());
+                new.push((p, ni.clone()));
+            }
+        }
+        Some(new)
+    }
+
+    /// Looks at the closures of `paths` as far as `seen` lacks them.
+    fn explore(&self, seen: &mut Closures, paths: &[StorePath]) {
+        let mut referrers: BTreeMap<StorePath, Vec<StorePath>> = BTreeMap::new();
+        let mut broken = Vec::new();
+        let mut frontier: BTreeSet<StorePath> = paths.iter().cloned().collect();
+        while !frontier.is_empty() {
+            frontier.retain(|p| !seen.known(p));
+            let (valid, missing): (Vec<_>, Vec<_>) =
+                frontier.into_iter().partition(|p| self.is_valid(p));
+            seen.valid.extend(valid);
+            let mut infos = self.substitutable_infos(&missing);
+            frontier = BTreeSet::new();
+            for p in missing {
+                let Some(ni) = infos.remove(&p) else {
+                    seen.broken.insert(p.clone());
+                    broken.push(p);
+                    continue;
+                };
+                for r in ni.references.iter().filter(|r| **r != p) {
+                    if seen.broken.contains(r) {
+                        broken.push(r.clone());
+                    }
+                    referrers.entry(r.clone()).or_default().push(p.clone());
+                    frontier.insert(r.clone());
+                }
+                seen.found.insert(p, ni);
+            }
+        }
+        // What refers to a path that cannot be fetched cannot be either.
+        while let Some(p) = broken.pop() {
+            for r in referrers.remove(&p).unwrap_or_default() {
+                if seen.broken.insert(r.clone()) {
+                    broken.push(r);
+                }
+            }
+        }
+    }
+
+    /// Fetches the realisations of the outputs `wanted` of `drv` that have no
+    /// static path
     /// from the caches, with the paths they name. Realisations need a
     /// signature by a trusted key when `require-sigs` is set. Returns
     /// whether every output of `drv` is known afterwards.
@@ -370,20 +483,24 @@ impl Store {
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
+        wanted: &Wanted,
         logger: Option<&Arc<dyn BuildLogger>>,
     ) -> Result<bool> {
         if self.subst.is_empty() {
             return Ok(false);
         }
         let h = self.static_output_hash(drv)?;
-        for (name, o) in &drv.outputs {
-            if o.path.is_some() || self.query_output_realisation(drv_path, name)?.is_some() {
+        for name in wanted.of(drv_path, drv) {
+            if drv.outputs[name].path.is_some()
+                || self.query_output_realisation(drv_path, name)?.is_some()
+            {
                 continue;
             }
             let id = DrvOutput::new(drv_path.clone(), name.clone());
             let legacy = format!("sha256:{}!{name}", h.to_base16());
             let mut found = None;
             for &i in self.cache_order() {
+                interrupt::check()?;
                 let c = &self.subst.caches[i];
                 // A cache of cranix before 2.35 files the build trace under
                 // the hash modulo; Nix reads such caches for the caches it
@@ -396,6 +513,7 @@ impl Store {
                 {
                     looked = Ok(Some((id.clone(), r)));
                 }
+                interrupt::check()?;
                 match looked {
                     Ok(Some((asked, r))) if r.id != asked => {
                         log_message(
@@ -550,16 +668,19 @@ impl Store {
             }
             for p in ready {
                 let ni = &plan[&p].1;
-                self.register(&PathInfo {
+                let info = PathInfo {
                     path: p.clone(),
                     nar_hash: ni.nar_hash.clone(),
                     nar_size: ni.nar_size,
                     references: ni.references.clone(),
                     deriver: ni.deriver.clone(),
                     ca: ni.ca.clone(),
-                })?;
-                self.add_signatures(&p, &ni.sigs)?;
-                self.mark_substituted(&p)?;
+                };
+                let reg = crate::Registered {
+                    sigs: ni.sigs.clone(),
+                    ..Default::default()
+                };
+                self.register_as(&info, &reg)?;
                 pending.remove(&p);
             }
         }
@@ -638,17 +759,28 @@ impl Store {
         Ok(self.nix().query(p)?.map(|r| r.sigs).unwrap_or_default())
     }
 
+    /// The valid derivations that have `p` as an output.
+    pub fn valid_derivers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        self.nix().valid_derivers(p)
+    }
+
+    /// When and how `p` was registered.
+    pub fn query_registered(&self, p: &StorePath) -> Result<crate::Registered> {
+        let r = self.nix().query(p)?;
+        Ok(r.map_or_else(Default::default, |r| crate::Registered {
+            time: r.registration_time,
+            ultimate: r.ultimate,
+            sigs: r.sigs,
+        }))
+    }
+
     /// Records the signatures in `sigs` that `p` does not have yet.
     pub fn add_signatures(&self, p: &StorePath, sigs: &[String]) -> Result<()> {
         self.nix().add_signatures(p, sigs)
     }
 
-    fn mark_substituted(&self, p: &StorePath) -> Result<()> {
-        self.nix().mark_substituted(p)
-    }
-
-    /// Whether `p` was built or added here (Nix's "ultimate" trust), as
-    /// opposed to fetched from a substituter.
+    /// Whether `p` was built here (Nix's "ultimate" trust), as opposed to
+    /// fetched from a substituter or added.
     pub fn is_ultimate(&self, p: &StorePath) -> Result<bool> {
         Ok(self.nix().query(p)?.is_some_and(|r| r.ultimate))
     }

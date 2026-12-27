@@ -86,6 +86,29 @@ impl Output {
         }
     }
 
+    /// Fails for fields that no derivation has: a path that is only known
+    /// after the build, or a hash algorithm that does not exist.
+    pub fn check(&self) -> Result<(), String> {
+        if self.hash_algo.is_empty() {
+            return match self.hash.is_empty() {
+                true => Ok(()),
+                false => Err("derivation output has a hash without an algorithm".into()),
+            };
+        }
+        if self.method_algo().is_none() {
+            return Err(format!("unknown hash algorithm '{}'", self.hash_algo));
+        }
+        match (self.kind(), &self.path) {
+            (OutputKind::Floating, Some(_)) => {
+                Err("content-addressing derivation output should not specify output path".into())
+            }
+            (OutputKind::Impure, Some(_)) => {
+                Err("impure derivation output should not specify output path".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The method and hash algorithm of a content-addressed output, from
     /// its `hashAlgo` field (`r:sha256`, `text:sha256`, `sha1`, ...).
     pub fn method_algo(&self) -> Option<(CaMethod, HashAlgo)> {
@@ -184,15 +207,7 @@ impl CaMethod {
                 }
                 sd.make_text_path(name, hash, refs)
             }
-            m => {
-                let sha256_nar = m == CaMethod::Nar && hash.algo == HashAlgo::Sha256;
-                if !sha256_nar && (self_ref || !refs.is_empty()) {
-                    return Err(format!(
-                        "'{name}' refers to store paths, which only content hashed as a SHA-256 NAR or as text may do"
-                    ));
-                }
-                sd.make_fixed_output_path(m.ingestion(), hash, name, refs, self_ref)
-            }
+            m => sd.make_fixed_output_path(m.ingestion(), hash, name, refs, self_ref),
         }
     }
 }
@@ -415,6 +430,48 @@ impl Derivation {
         self.set_input_addressed_paths(sd, &h.hash)
     }
 
+    /// The path each output with a static one has to have, and `None` for
+    /// those that are only known once the inputs are built. Floating and
+    /// impure outputs are left out.
+    pub fn expected_output_paths(
+        &self,
+        sd: &StoreDir,
+        input_hash: &mut dyn FnMut(&StorePath) -> Result<DrvHash, String>,
+    ) -> Result<BTreeMap<String, Option<StorePath>>, String> {
+        let input_addressed =
+            |o: &Output| matches!(o.kind(), OutputKind::InputAddressed | OutputKind::Deferred);
+        let mut out = BTreeMap::new();
+        if self.outputs.values().any(input_addressed) {
+            if !self.outputs.values().all(input_addressed) {
+                return Err("can't mix derivation output types".into());
+            }
+            let mut masked = self.clone();
+            for o in masked.outputs.values_mut() {
+                o.path = None;
+            }
+            let h = masked.hash_modulo(sd, true, input_hash)?;
+            for name in self.outputs.keys() {
+                let p = match h.deferred {
+                    true => None,
+                    false => Some(sd.make_output_path(name, &h.hash, &self.name)?),
+                };
+                out.insert(name.clone(), p);
+            }
+            return Ok(out);
+        }
+        for (name, o) in &self.outputs {
+            if o.kind() == OutputKind::Fixed {
+                if self.outputs.len() != 1 || name != "out" {
+                    return Err("only one fixed output, named 'out', is allowed".into());
+                }
+                let (method, hash) = o.fixed().ok_or("invalid fixed-output hash")?;
+                let p = method.make_path(sd, &hash, &self.name, &BTreeSet::new(), false)?;
+                out.insert(name.clone(), Some(p));
+            }
+        }
+        Ok(out)
+    }
+
     fn set_input_addressed_paths(&mut self, sd: &StoreDir, h: &Hash) -> Result<(), String> {
         let names: Vec<String> = self.outputs.keys().cloned().collect();
         for name in names {
@@ -489,14 +546,13 @@ impl Derivation {
             } else {
                 Some(sd.parse(&path)?)
             };
-            d.outputs.insert(
-                name,
-                Output {
-                    path,
-                    hash_algo,
-                    hash,
-                },
-            );
+            let output = Output {
+                path,
+                hash_algo,
+                hash,
+            };
+            output.check()?;
+            d.outputs.insert(name, output);
             Ok(())
         })?;
         p.lit(",")?;

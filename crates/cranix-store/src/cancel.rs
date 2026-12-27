@@ -1,10 +1,18 @@
-//! Ends the builds that run when another one fails.
+//! Ends the builds that run when another one fails, at an interrupt and when
+//! the client they run for has gone.
 
 use std::collections::{BTreeMap, HashMap};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::{Command, ExitStatus};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cranix_core::StorePath;
+
+use crate::Result;
+use crate::build::BuildOptions;
+use crate::interrupt;
 
 /// What became of the builds of a realisation that have no outputs.
 #[derive(Debug, Default)]
@@ -46,6 +54,33 @@ struct State {
     cancelled: bool,
     /// What `kill` takes: a process, or a process group when negative.
     targets: Vec<libc::pid_t>,
+    /// Connections to machines that build.
+    connections: Vec<Arc<OwnedFd>>,
+}
+
+/// The builds that an interrupt ends.
+static ACTIVE: Mutex<Vec<Arc<Cancel>>> = Mutex::new(Vec::new());
+
+/// Kills the builders of all builds that run.
+pub(crate) fn cancel_all() {
+    ACTIVE.lock().unwrap().iter().for_each(|c| c.cancel());
+}
+
+/// Has [`cancel_all`] reach a build until it is dropped.
+struct Active(Arc<Cancel>);
+
+impl Active {
+    fn new(cancel: Arc<Cancel>) -> Active {
+        ACTIVE.lock().unwrap().push(cancel.clone());
+        Active(cancel)
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let mut active = ACTIVE.lock().unwrap();
+        active.retain(|c| !Arc::ptr_eq(c, &self.0));
+    }
 }
 
 impl Cancel {
@@ -54,6 +89,7 @@ impl Cancel {
         let mut s = self.0.lock().unwrap();
         s.cancelled = true;
         s.targets.iter().copied().for_each(kill);
+        s.connections.iter().for_each(|c| shut_down(c));
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -61,7 +97,7 @@ impl Cancel {
     }
 
     /// Has `cancel` kill `target`.
-    pub(crate) fn add(&self, target: libc::pid_t) {
+    pub fn add(&self, target: libc::pid_t) {
         let mut s = self.0.lock().unwrap();
         s.targets.push(target);
         if s.cancelled {
@@ -71,10 +107,24 @@ impl Cancel {
 
     /// Forgets `target`, before the process is reaped and the number can
     /// name another one. Returns whether it was killed here.
-    pub(crate) fn remove(&self, target: libc::pid_t) -> bool {
+    pub fn remove(&self, target: libc::pid_t) -> bool {
         let mut s = self.0.lock().unwrap();
         s.targets.retain(|x| *x != target);
         s.cancelled
+    }
+
+    /// Has `cancel` shut down the socket `connection`.
+    pub fn add_connection(&self, connection: Arc<OwnedFd>) {
+        let mut s = self.0.lock().unwrap();
+        if s.cancelled {
+            shut_down(&connection);
+        }
+        s.connections.push(connection);
+    }
+
+    pub fn remove_connection(&self, connection: &Arc<OwnedFd>) {
+        let mut s = self.0.lock().unwrap();
+        s.connections.retain(|c| !Arc::ptr_eq(c, connection));
     }
 
     /// Runs `cmd`, which `cancel` ends. It stays in the process group of
@@ -94,4 +144,81 @@ impl Cancel {
 fn kill(target: libc::pid_t) {
     // SAFETY: kill has no memory-safety preconditions.
     unsafe { libc::kill(target, libc::SIGKILL) };
+}
+
+fn shut_down(connection: &OwnedFd) {
+    // SAFETY: shutdown has no memory-safety preconditions.
+    unsafe { libc::shutdown(connection.as_raw_fd(), libc::SHUT_RDWR) };
+}
+
+/// The client that builds run for, by the connection to it.
+#[derive(Clone, Debug)]
+pub struct Client(pub Arc<OwnedFd>);
+
+impl Client {
+    /// Whether the other end of the connection is closed.
+    pub fn is_gone(&self) -> bool {
+        let mut p = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            // macOS reports it only if it is asked for.
+            events: libc::POLLHUP,
+            revents: 0,
+        };
+        // SAFETY: `p` is one valid pollfd.
+        let n = unsafe { libc::poll(&mut p, 1, 0) };
+        n > 0 && p.revents & (libc::POLLHUP | libc::POLLERR) != 0
+    }
+}
+
+/// Runs `build` with options that end its builders at an interrupt, or once
+/// the client is gone; `on_stop` is called after that. The result is then
+/// that error, whatever `build` returned.
+pub(crate) fn until_stopped<T>(
+    opts: &BuildOptions,
+    on_stop: &(dyn Fn() + Sync),
+    build: impl FnOnce(&BuildOptions) -> Result<T>,
+) -> Result<T> {
+    let cancel = Arc::new(Cancel::default());
+    let opts = &BuildOptions {
+        cancel: Some(cancel.clone()),
+        ..opts.clone()
+    };
+    if !interrupt::is_handled() && opts.client.is_none() {
+        return build(opts);
+    }
+    let is_stopped =
+        || interrupt::is_pending() || opts.client.as_ref().is_some_and(Client::is_gone);
+    let building = interrupt::Building::start();
+    let active = Active::new(cancel.clone());
+    let ended = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            while !ended.load(Ordering::SeqCst) {
+                if is_stopped() {
+                    cancel.cancel();
+                    on_stop();
+                    return;
+                }
+                std::thread::park_timeout(Duration::from_millis(20));
+            }
+        });
+        let _end = End(&ended, watcher.thread().clone());
+        build(opts)
+    });
+    drop(active);
+    drop(building);
+    match is_stopped() {
+        true => Err(interrupt::MESSAGE.into()),
+        false => result,
+    }
+}
+
+/// Ends the watcher when it is dropped, also by a panic.
+struct End<'a>(&'a AtomicBool, std::thread::Thread);
+
+impl Drop for End<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+        self.1.unpark();
+    }
 }
