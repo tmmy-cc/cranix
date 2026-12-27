@@ -265,7 +265,9 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         return Ok(Plan::Cranix(v));
     }
     let (store, args) = store_args(args, env);
-    let args = if matches!(name, "nix-build" | "nix-instantiate") {
+    // `--eval` looks its files up itself, next to expressions and others.
+    let eval = |a: &String| a == "--eval" || a == "--eval-only";
+    let args = if matches!(name, "nix-build" | "nix-instantiate") && !args.iter().any(eval) {
         lookup_files(args)
     } else {
         args
@@ -274,33 +276,15 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
     match name {
         "nix" => nix(&store, args),
         "nix-instantiate" => {
-            if let Some(i) = args.iter().position(|a| a == "--find-file") {
-                let name = args.get(i + 1).ok_or("--find-file requires an argument")?;
-                let mut rest: Vec<String> = args[..i].to_vec();
-                rest.extend(args[i + 2..].iter().cloned());
-                return Ok(cranix(
-                    [
-                        s(&["eval", "--raw", "--expr"]),
-                        vec![format!("toString <{name}>")],
-                        rest,
-                    ]
-                    .concat(),
-                ));
+            if args.iter().any(|a| a == "--find-file") {
+                return Ok(cranix([s(&["eval", "--instantiate"]), args].concat()));
             }
-            if args.iter().any(|a| a == "--eval") {
-                // `--eval --raw` prints a string as it is, without the
-                // newline that `eval --raw` adds.
-                let raw = args.iter().any(|a| a == "--raw");
+            if args.iter().any(|a| a == "--eval" || a == "--eval-only") {
                 let rest = args
                     .into_iter()
-                    .filter(|a| a != "--eval" && a != "--strict" && a != "--raw")
+                    .filter(|a| a != "--eval" && a != "--eval-only")
                     .collect::<Vec<_>>();
-                let mut v = vec!["eval".to_string()];
-                if raw {
-                    v.push("--no-trailing-newline".into());
-                    v.push("--raw".into());
-                }
-                return Ok(cranix([v, rest].concat()));
+                return Ok(cranix([s(&["eval", "--instantiate"]), rest].concat()));
             }
             Ok(cranix([vec!["instantiate".to_string()], args].concat()))
         }
@@ -347,6 +331,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             if !v.iter().any(|a| a == "--to" || a == "--from") {
                 return Err("nix-copy-closure: give --to HOST or --from HOST".into());
             }
+            v.push("--no-check-sigs".into());
             v.extend(paths);
             Ok(Plan::Cranix([store, v].concat()))
         }
@@ -583,6 +568,17 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
         }
     }
     Ok(Plan::Cranix([store.to_vec(), args].concat()))
+}
+
+/// Whether the store URL `url` has the parameter `trusted`, with which Nix
+/// substitutes paths without checking their signatures.
+fn is_trusted_store(url: &str) -> bool {
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    query.split('&').any(|p| {
+        p.split_once('=').is_some_and(|(name, value)| {
+            name == "trusted" && cranix_store::settings::parse_bool(name, value).unwrap_or(false)
+        })
+    })
 }
 
 /// The settings, the ssh stores among the substituters and the other
@@ -847,15 +843,11 @@ fn write_channels(ch: &[(String, String)]) -> Result<(), String> {
 
 /// Runs cranix with `args` and returns its standard output.
 fn capture(args: &[String]) -> Result<String, String> {
-    let out = self_cmd()?
-        .args(args)
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    let (status, out) = cranix_store::interrupt::output_of(self_cmd()?.args(args))?;
+    if !status.success() {
         return Err(format!("'cranix {}' failed", args.join(" ")));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// The paths of the outputs `spec` (`DRV^*`, `DRV^a,b` or `DRV!a,b`) names,
@@ -900,14 +892,10 @@ fn self_cmd() -> Result<std::process::Command, String> {
     Ok(c)
 }
 
-/// Runs cranix with `args` with this process's output.
+/// Runs cranix with `args` in this process. An `exec` could lose a signal
+/// that comes at that moment.
 pub fn run_cranix(args: &[String]) -> Result<(), String> {
-    let st = self_cmd()?.args(args).status().map_err(|e| e.to_string())?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(format!("'cranix {}' failed", args.join(" ")))
-    }
+    crate::run_command(args.to_vec())
 }
 
 /// The profiles `nix-collect-garbage -d` prunes: the user's and, for root,
@@ -1135,11 +1123,16 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     // As Nix, the ssh stores substitute after the caches.
                     let copied = || {
                         ssh.iter().any(|u| {
+                            let unsigned = match is_trusted_store(u) {
+                                true => s(&["--no-check-sigs"]),
+                                false => Vec::new(),
+                            };
                             capture(
                                 &[
                                     store.clone(),
                                     s(&["copy", "--from"]),
                                     vec![u.clone(), p.clone()],
+                                    unsigned,
                                 ]
                                 .concat(),
                             )
@@ -1445,7 +1438,7 @@ mod tests {
         // `nix-instantiate --eval --raw` prints strings as they are.
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--raw", "-E", "\"x\""]),
-            cranix(&["eval", "--no-trailing-newline", "--raw", "-E", "\"x\""])
+            cranix(&["eval", "--instantiate", "--raw", "-E", "\"x\""])
         );
         // direnv's `use flake`.
         assert_eq!(
@@ -1473,11 +1466,11 @@ mod tests {
     fn legacy_commands() {
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--strict", "-E", "1"]),
-            cranix(&["eval", "-E", "1"])
+            cranix(&["eval", "--instantiate", "--strict", "-E", "1"])
         );
         assert_eq!(
             plan_of("nix-instantiate", &["--find-file", "nixpkgs"]),
-            cranix(&["eval", "--raw", "--expr", "toString <nixpkgs>"])
+            cranix(&["eval", "--instantiate", "--find-file", "nixpkgs"])
         );
         assert_eq!(
             plan_of(
@@ -1506,14 +1499,21 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
-            cranix(&["copy", "--to", "ssh://root@h", "/p"])
+            cranix(&["copy", "--to", "ssh://root@h", "--no-check-sigs", "/p"])
         );
         assert_eq!(
             plan_of(
                 "nix-copy-closure",
                 &["--to", "h", "--include-outputs", "/p.drv"]
             ),
-            cranix(&["copy", "--to", "ssh://h", "--include-outputs", "/p.drv"])
+            cranix(&[
+                "copy",
+                "--to",
+                "ssh://h",
+                "--include-outputs",
+                "--no-check-sigs",
+                "/p.drv"
+            ])
         );
         assert_eq!(
             plan_of("nix-store", &["--check-validity", "/p"]),
@@ -1590,6 +1590,16 @@ mod tests {
             plan_of("nix-shell", &["shell.nix", "-A", "x"]).unwrap(),
             Plan::Native(Native::ShellFile { .. })
         ));
+
+        for (url, trusted) in [
+            ("ssh://root@h?trusted=1", true),
+            ("ssh-ng://h?compress=true&trusted=true", true),
+            ("ssh://h?trusted=false", false),
+            ("ssh://h?compress=1", false),
+            ("ssh://trusted=1", false),
+        ] {
+            assert_eq!(is_trusted_store(url), trusted, "{url}");
+        }
     }
 
     #[test]

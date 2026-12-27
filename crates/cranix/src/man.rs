@@ -145,7 +145,7 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     (
         "store path-info",
-        "print information about store paths, locally or in a binary cache",
+        "print information about store paths, in the local store, a daemon or a binary cache",
     ),
     (
         "store sign",
@@ -890,8 +890,13 @@ mod tests {
             "--unpack",
             "-R",
             "--rcfile",
-            // `nix-instantiate --eval --raw`, which cranix's eval takes.
-            "--no-trailing-newline",
+            // Set for `nix-instantiate --eval`, with its own options.
+            "--instantiate",
+            "--xml",
+            "--no-location",
+            "--strict",
+            "--indirect",
+            "--read-write-mode",
         ];
         let mut missing = Vec::new();
         for src in sources {

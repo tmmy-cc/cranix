@@ -16,6 +16,7 @@ use cranix_daemon::server::{Daemon, DaemonConfig};
 use cranix_store::Store;
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::Settings;
+use cranix_store::wanted::Wanted;
 
 /// Installs remote builders from `spec` into `opts`.
 pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), String> {
@@ -40,6 +41,20 @@ pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
     Store::open(sd, root.join("store"), root.join("var"))
 }
 
+fn drvs(wanted: &Wanted) -> Vec<StorePath> {
+    wanted.drvs().cloned().collect()
+}
+
+fn targets(wanted: &Wanted) -> Vec<DerivedPath> {
+    wanted
+        .iter()
+        .map(|(d, outputs)| DerivedPath::Built {
+            drv: d.clone(),
+            outputs: outputs.cloned(),
+        })
+        .collect()
+}
+
 /// A connection to the store named by `--store`.
 pub struct Session {
     conn: Box<dyn RemoteStore>,
@@ -55,18 +70,10 @@ impl Session {
         })
     }
 
-    /// Copies the closures of `drvs` from `eval` and prints what building
-    /// them on the daemon would do.
-    pub fn show_missing(&mut self, eval: &Store, drvs: &[StorePath]) -> Result<(), String> {
-        self.copy_closure(eval, drvs)?;
-        let targets: Vec<DerivedPath> = drvs
-            .iter()
-            .map(|d| DerivedPath::Built {
-                drv: d.clone(),
-                outputs: None,
-            })
-            .collect();
-        let m = self.conn.query_missing(&targets)?;
+    /// Copies the closures of the derivations from `eval` and prints what
+    /// building the outputs `wanted` on the daemon would do.
+    pub fn show_missing(&mut self, eval: &Store, wanted: &Wanted) -> Result<(), String> {
+        let m = self.missing(Some(eval), wanted, &[])?;
         crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m.build));
         Ok(())
     }
@@ -86,12 +93,34 @@ impl Session {
         Ok(found.into_iter().next().map(|(_, r)| r.out_path))
     }
 
-    /// Copies the closures of `drvs` from `eval` and builds them on the
-    /// daemon. Returns each derivation's output paths.
+    /// Copies the closures of the derivations that `eval` has and asks what
+    /// building the outputs `wanted` and making the paths `opaque` valid
+    /// would do.
+    pub fn missing(
+        &mut self,
+        eval: Option<&Store>,
+        wanted: &Wanted,
+        opaque: &[StorePath],
+    ) -> Result<cranix_store::Missing, String> {
+        if let Some(eval) = eval {
+            let made: Vec<StorePath> = wanted
+                .drvs()
+                .filter(|d| eval.is_valid(d))
+                .cloned()
+                .collect();
+            self.copy_closure(eval, &made)?;
+        }
+        let mut targets = targets(wanted);
+        targets.extend(opaque.iter().cloned().map(DerivedPath::Opaque));
+        self.conn.query_missing(&targets)
+    }
+
+    /// Copies the closures of the derivations from `eval` and builds the
+    /// outputs `wanted` on the daemon. Returns their paths.
     pub fn realise(
         &mut self,
         eval: &Store,
-        drvs: &[StorePath],
+        wanted: &Wanted,
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
         let c = &mut self.conn;
@@ -121,16 +150,10 @@ impl Session {
         }
         c.set_options(&copts)?;
 
-        self.copy_closure(eval, drvs)?;
+        self.copy_closure(eval, &drvs(wanted))?;
         let c = &mut self.conn;
 
-        let targets: Vec<DerivedPath> = drvs
-            .iter()
-            .map(|d| DerivedPath::Built {
-                drv: d.clone(),
-                outputs: None,
-            })
-            .collect();
+        let targets = targets(wanted);
         let m = c.query_missing(&targets)?;
         let order = eval.build_order(&m.build);
         crate::print_missing(c.store_dir(), &m, &order);
@@ -154,13 +177,18 @@ impl Session {
             // realisations the build registered or the derivation name them.
             if outs.is_empty() {
                 let drv_text = eval.read_derivation(&drv)?;
-                let names: Vec<String> = drv_text.outputs.keys().cloned().collect();
+                let names: Vec<String> = drv_text
+                    .outputs
+                    .keys()
+                    .filter(|n| wanted.wants(&drv, n))
+                    .cloned()
+                    .collect();
                 for (n, r) in self.conn.query_realisations(&drv, &names)? {
                     outs.insert(n, r.out_path);
                 }
                 // Last resort: the output paths the derivation fixes.
-                for (n, o) in &drv_text.outputs {
-                    if let Some(p) = &o.path {
+                for n in &names {
+                    if let Some(p) = &drv_text.outputs[n].path {
                         outs.entry(n.clone()).or_insert_with(|| p.clone());
                     }
                 }
@@ -196,17 +224,11 @@ impl Session {
         let present = c.query_valid_paths(&closure)?;
         let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
         if !missing.is_empty() {
-            let mut infos = Vec::new();
-            for p in eval.topo_sort(&missing)? {
-                infos.push(
-                    eval.query_info(&p)?
-                        .ok_or_else(|| format!("path '{}' is not valid", eval.dir.print(&p)))?,
-                );
-            }
+            let infos = eval.infos_to_send(&missing)?;
             let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
                 cranix_core::nar::dump(&eval.real_path(&info.path), w)
             };
-            c.add_paths(&infos, &nar_of)?;
+            c.add_paths(&infos, &nar_of, false)?;
         }
         Ok(())
     }
@@ -223,6 +245,33 @@ impl Session {
         p: &StorePath,
     ) -> Result<Option<cranix_store::PathInfo>, String> {
         self.conn.query_path_info(p)
+    }
+
+    /// [`Session::query_path_info`] with what the store recorded of the path.
+    pub fn query_registered(
+        &mut self,
+        p: &StorePath,
+    ) -> Result<Option<(cranix_store::PathInfo, cranix_store::Registered)>, String> {
+        self.conn.query_registered(p)
+    }
+
+    /// The valid derivations that have `p` as an output.
+    pub fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_valid_derivers(p)
+    }
+
+    /// The path the store records for output `output` of `drv`.
+    pub fn query_realisation(
+        &mut self,
+        drv: &StorePath,
+        output: &str,
+    ) -> Result<Option<StorePath>, String> {
+        let found = self.conn.query_realisations(drv, &[output.to_string()])?;
+        Ok(found.into_iter().next().map(|(_, r)| r.out_path))
+    }
+
+    pub fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_all_valid_paths()
     }
 
     /// Has the daemon hard-link the identical files of its store.
@@ -243,7 +292,8 @@ impl Session {
     /// Adds `info.path` with the contents `nar` to the daemon's store.
     pub fn add_nar(&mut self, info: &cranix_store::PathInfo, nar: &[u8]) -> Result<(), String> {
         let nar_of = |_: &cranix_store::PathInfo, w: &mut dyn Write| w.write_all(nar);
-        self.conn.add_paths(std::slice::from_ref(info), &nar_of)
+        let infos = [(info.clone(), cranix_store::Registered::default())];
+        self.conn.add_paths(&infos, &nar_of, false)
     }
 
     /// Makes `p` valid on the daemon, substituting it where it is not
@@ -283,6 +333,7 @@ pub fn cmd_serve(store: Store, args: &[String], settings: &Settings) -> Result<(
     }
     let mut opts = settings.build_options();
     configure_builders(&mut opts, &settings.builders)?;
+    opts.client = Some(cranix_daemon::server::client_of(&std::io::stdin())?);
     cranix_daemon::serve::serve(
         &store,
         std::io::stdin().lock(),

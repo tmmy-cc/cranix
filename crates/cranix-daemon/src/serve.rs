@@ -11,10 +11,13 @@ use std::sync::{Arc, Mutex};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
-use cranix_store::{PathInfo, Store};
+use cranix_store::cancel::Cancel;
+use cranix_store::wanted::Wanted;
+use cranix_store::{PathInfo, Registered, Store};
 
 use crate::client::{LogOptions, StoreUri, UriKind, ssh_command};
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath};
+use crate::remote_store::{CutBy, Link};
 use crate::wire::{ReadExt, WriteExt, bad, copy_nar};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -45,6 +48,7 @@ pub fn write_info(
     w: &mut (impl Write + ?Sized),
     sd: &StoreDir,
     info: &PathInfo,
+    sigs: &[String],
     version: u64,
 ) -> io::Result<()> {
     proto::write_opt_path(w, sd, info.deriver.as_ref())?;
@@ -54,7 +58,7 @@ pub fn write_info(
     if minor(version) >= 4 {
         w.write_str(&format!("sha256:{}", info.nar_hash.to_nix32()))?;
         w.write_str(info.ca.as_deref().unwrap_or(""))?;
-        w.write_u64(0)?; // signatures
+        w.write_strings(sigs.iter().map(String::as_str))?;
     }
     Ok(())
 }
@@ -64,7 +68,8 @@ pub fn read_info(
     sd: &StoreDir,
     path: StorePath,
     version: u64,
-) -> io::Result<PathInfo> {
+) -> io::Result<(PathInfo, Registered)> {
+    let mut reg = Registered::default();
     let deriver = proto::read_opt_path(r, sd)?;
     let references = proto::read_paths(r, sd)?;
     let _download_size = r.read_u64()?;
@@ -81,9 +86,9 @@ pub fn read_info(
         info.nar_hash = Hash::parse(&r.read_string()?, Some(HashAlgo::Sha256)).map_err(bad)?;
         let ca = r.read_string()?;
         info.ca = (!ca.is_empty()).then_some(ca);
-        r.read_strings()?;
+        reg.sigs = r.read_strings()?;
     }
-    Ok(info)
+    Ok((info, reg))
 }
 
 pub fn write_build_result(
@@ -197,6 +202,10 @@ impl Drop for ServeConnection {
 
 impl ServeConnection {
     pub fn open(uri: &StoreUri) -> Result<ServeConnection> {
+        ServeConnection::open_until(uri, None)
+    }
+
+    pub(crate) fn open_until(uri: &StoreUri, cancel: Option<&Cancel>) -> Result<ServeConnection> {
         let UriKind::Ssh { host, port } = &uri.kind else {
             return Err(format!("'{uri}' is not an ssh:// store"));
         };
@@ -224,8 +233,16 @@ impl ServeConnection {
             uri.to_string(),
         );
         conn.child = Some(child);
+        let _cut = cancel.map(|cancel| CutBy::new(cancel, conn.link()));
         conn.handshake()?;
         Ok(conn)
+    }
+
+    pub(crate) fn link(&self) -> Link {
+        match &self.child {
+            Some(c) => Link::Program(c.id() as libc::pid_t),
+            None => Link::Other,
+        }
     }
 
     /// Wraps a duplex stream; `stderr`, when given, is the remote side's
@@ -336,6 +353,11 @@ impl ServeConnection {
     }
 
     pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
+        Ok(self.query_registered(p)?.map(|(info, _)| info))
+    }
+
+    /// [`ServeConnection::query_path_info`] with the signatures.
+    pub fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
         self.call(|w, r, sd, v| {
             w.write_u64(cmd::QUERY_PATH_INFOS)?;
             proto::write_paths(w, sd, [p])?;
@@ -354,7 +376,7 @@ impl ServeConnection {
 
     pub fn add_paths(
         &mut self,
-        infos: &[PathInfo],
+        infos: &[(PathInfo, Registered)],
         nar_of: &crate::remote_store::NarOf<'_>,
     ) -> Result<()> {
         if minor(self.version) < 5 {
@@ -364,17 +386,17 @@ impl ServeConnection {
                 minor(self.version)
             ));
         }
-        for info in infos {
+        for (info, reg) in infos {
             self.call(|w, r, sd, _| {
                 w.write_u64(cmd::ADD_TO_STORE_NAR)?;
                 proto::write_path(w, sd, &info.path)?;
                 proto::write_opt_path(w, sd, info.deriver.as_ref())?;
                 w.write_str(&info.nar_hash.to_base16())?;
                 proto::write_paths(w, sd, &info.references)?;
-                w.write_u64(0)?; // registration time
+                w.write_u64(reg.time)?;
                 w.write_u64(info.nar_size)?;
-                w.write_bool(false)?; // ultimate
-                w.write_u64(0)?; // signatures
+                w.write_bool(reg.ultimate)?;
+                w.write_strings(reg.sigs.iter().map(String::as_str))?;
                 w.write_str(info.ca.as_deref().unwrap_or(""))?;
                 nar_of(info, w)?;
                 w.flush()?;
@@ -522,7 +544,8 @@ fn serve_loop(
                 for p in proto::read_paths(r, sd)? {
                     if let Some(info) = store.query_info(&p).map_err(other)? {
                         proto::write_path(w, sd, &p)?;
-                        write_info(w, sd, &info, v)?;
+                        let sigs = store.query_sigs(&p).map_err(other)?;
+                        write_info(w, sd, &info, &sigs, v)?;
                     }
                 }
                 w.write_str("")?;
@@ -566,20 +589,20 @@ fn serve_loop(
                     .map_err(other)?;
                 let keep_failed = read_build_options(r, v)?;
                 let opts = serve_build_options(opts, keep_failed);
-                let drvs: Vec<StorePath> = targets
-                    .iter()
-                    .filter_map(|t| match t {
-                        DerivedPath::Built { drv, .. } => Some(drv.clone()),
-                        DerivedPath::Opaque(_) => None,
-                    })
-                    .collect();
+                let mut wanted = Wanted::default();
+                for t in &targets {
+                    if let DerivedPath::Built { drv, outputs } = t {
+                        wanted.add(drv, outputs.as_ref());
+                    }
+                }
                 let missing = targets.iter().find_map(|t| match t {
                     DerivedPath::Opaque(p) if !store.is_valid(p) => {
                         Some(format!("path '{}' is not valid", sd.print(p)))
                     }
                     _ => None,
                 });
-                match missing.map_or_else(|| store.realise(&drvs, &opts).map(|_| ()), Err) {
+                match missing.map_or_else(|| store.realise_outputs(&wanted, &opts).map(|_| ()), Err)
+                {
                     Ok(()) => w.write_u64(0)?,
                     Err(e) => {
                         w.write_u64(1)?;
@@ -623,12 +646,12 @@ fn serve_loop(
             cmd::ADD_TO_STORE_NAR => {
                 need_write("importing paths")?;
                 let p = proto::read_path(r, sd)?;
-                let info = proto::read_path_info_unkeyed(r, sd, p, 1 << 8 | 16)?;
+                let (info, reg) = proto::read_registered(r, sd, p, 1 << 8 | 16)?;
                 if info.nar_size == 0 {
                     return Err(other("the NAR size of the path is missing".into()));
                 }
                 let mut nar = (&mut *r).take(info.nar_size);
-                store.import_nar(&info, &mut nar).map_err(other)?;
+                store.import_from(&info, &reg, &mut nar).map_err(other)?;
                 io::copy(&mut nar, &mut io::sink())?;
                 w.write_u64(1)?;
             }

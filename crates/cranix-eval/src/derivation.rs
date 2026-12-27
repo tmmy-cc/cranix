@@ -163,6 +163,14 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                     outputs =
                         parse_outputs(l.iter().map(|o| ev.force_plain_str(o)).collect::<R<_>>()?)?;
                 }
+                "allowedReferences"
+                | "allowedRequisites"
+                | "disallowedReferences"
+                | "disallowedRequisites"
+                | "maxSize"
+                | "maxClosureSize" => cranix_fetchers::warn(format!(
+                    "In a derivation named '{name}', 'structuredAttrs' disables the effect of the derivation attribute '{key}'; use 'outputChecks.<output>.{key}' instead"
+                )),
                 _ => {}
             }
         } else {

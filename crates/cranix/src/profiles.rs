@@ -538,7 +538,7 @@ pub fn fetch_from_remote(
     match &cli.remote {
         Some(u) => {
             let roots: Vec<StorePath> = refs.iter().cloned().collect();
-            crate::copy_cmd::copy_from_ssh(store, &roots, u)
+            crate::copy_cmd::copy_from_ssh(store, &roots, u, None)
         }
         None => Ok(()),
     }
@@ -598,7 +598,11 @@ pub fn build_user_env(
         Some(u) => {
             let mut s = remote::Session::open(u)?;
             (
-                s.realise(store, std::slice::from_ref(&drv_path), &opts)?,
+                s.realise(
+                    store,
+                    &cranix_store::wanted::Wanted::all(std::slice::from_ref(&drv_path)),
+                    &opts,
+                )?,
                 Some(s),
             )
         }

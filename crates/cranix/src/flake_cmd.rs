@@ -11,8 +11,9 @@ use cranix_eval::eval::err;
 use cranix_eval::flake::lockfile::{Edge, Node, parse_input_path, print_input_path};
 use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
-use cranix_eval::{Eval, Options, R, Value, print};
+use cranix_eval::{Eval, Options, R, Value};
 use cranix_fetchers::Attr;
+use cranix_store::wanted::Wanted;
 
 use crate::Cli;
 
@@ -112,6 +113,7 @@ pub enum Kind {
     Build,
     Run,
     Develop,
+    Repl,
 }
 
 fn defaults(kind: Kind, sys: &str) -> (Vec<String>, Vec<String>) {
@@ -122,6 +124,8 @@ fn defaults(kind: Kind, sys: &str) -> (Vec<String>, Vec<String>) {
     ];
     match kind {
         Kind::Eval | Kind::Build => (pkg_default, pkgs),
+        // All outputs of the flake.
+        Kind::Repl => (vec![String::new()], pkgs),
         Kind::Run => {
             let mut d = vec![format!("apps.{sys}.default"), format!("defaultApp.{sys}")];
             d.extend(pkg_default);
@@ -154,7 +158,7 @@ pub fn parse_attr_path(s: &str) -> Vec<String> {
             c => cur.push(c),
         }
     }
-    if !cur.is_empty() || !out.is_empty() {
+    if !cur.is_empty() {
         out.push(cur);
     }
     out
@@ -256,17 +260,24 @@ pub fn drvs_of(ev: &Eval, v: &Value) -> R<Vec<(StorePath, String)>> {
     Ok(out)
 }
 
-/// The outputs of `drvs` when every one of them is already present in
-/// this store or the host store.
+/// The paths of the outputs `wanted` when every one of them is already
+/// present in this store or the host store.
 pub fn present_outputs(
     ev: &Eval,
-    drvs: &[StorePath],
+    wanted: &Wanted,
 ) -> Option<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
     let mut res = BTreeMap::new();
-    for d in drvs {
+    for (d, names) in wanted.iter() {
         let drv = ev.store.read_derivation(d).ok()?;
+        if names
+            .into_iter()
+            .flatten()
+            .any(|n| !drv.outputs.contains_key(n))
+        {
+            return None;
+        }
         let mut outs = BTreeMap::new();
-        for (name, o) in &drv.outputs {
+        for (name, o) in drv.outputs.iter().filter(|(n, _)| wanted.wants(d, n)) {
             let p = o.path.clone()?;
             if !ev.store.is_valid(&p) && !ev.store.resolve(&ev.store.dir.print(&p)).exists() {
                 return None;
@@ -302,7 +313,7 @@ fn realise_opt(
             .ok_or_else(|| format!("derivation has no output '{o}'"))?;
         let s = ev.store.dir.print(&out);
         if !ev.store.is_valid(&out) && !ev.store.resolve(&s).exists() {
-            missing.push(d.clone());
+            missing.push((d.clone(), o.clone()));
         }
         paths.push(s);
     }
@@ -325,21 +336,22 @@ enum BuildError {
 /// Builds `missing`: through the store `--store` names when it is a
 /// daemon, else in this store, which substitutes what it can and hands
 /// builds to the configured remote builders.
-fn build_missing(ev: &Eval, cli: &Cli, missing: &[StorePath]) -> Result<(), BuildError> {
+fn build_missing(ev: &Eval, cli: &Cli, missing: &[(StorePath, String)]) -> Result<(), BuildError> {
+    let wanted: Wanted = missing.iter().collect();
     let mut opts = crate::build_options(cli);
     if let Some(u) = &cli.remote {
         let mut session = crate::remote::Session::open(u).map_err(BuildError::Failed)?;
         session
-            .realise(&ev.store, missing, &opts)
+            .realise(&ev.store, &wanted, &opts)
             .map_err(BuildError::Failed)?;
         return Ok(());
     }
     crate::remote::configure_builders(&mut opts, &cli.settings.builders)
         .map_err(BuildError::Failed)?;
-    let res = ev.store.realise(missing, &opts);
+    let res = ev.store.realise_outputs(&wanted, &opts);
     if res.is_err() && !ev.store.can_build() && opts.hook.is_none() {
-        let names: Vec<String> = missing
-            .iter()
+        let names: Vec<String> = wanted
+            .drvs()
             .map(|d| format!("'{}'", ev.store.dir.print(d)))
             .collect();
         return Err(BuildError::Impossible(format!(
@@ -1440,65 +1452,35 @@ pub fn eval_installable_text(
     cli: &Cli,
     spec: &str,
     flags: &FlakeFlags,
-    json: bool,
-    raw: bool,
-    pretty: bool,
+    output: &crate::eval_cmd::Output,
 ) -> Result<String, String> {
     let ev = new_eval(cli, flags.impure)?;
     let r = (|| -> R<String> {
         let inst = lock_installable(&ev, flags, spec)?;
-        let mode = if json {
-            "json"
-        } else if raw {
-            "raw"
-        } else {
-            "print"
-        };
-        let cache = crate::eval_cache::EvalCache::open(
-            cli,
-            &ev,
-            flags.impure,
-            &inst.locked,
-            &format!("eval-{mode}"),
-            &inst.frag,
-        );
+        let cache = output.cache_name().and_then(|name| {
+            crate::eval_cache::EvalCache::open(
+                cli,
+                &ev,
+                flags.impure,
+                &inst.locked,
+                name,
+                &inst.frag,
+            )
+        });
         if let Some(serde_json::Value::String(s)) = cache.as_ref().and_then(|c| c.get())
             && crate::eval_cache::drvs_valid(&ev, &s)
         {
             return Ok(s);
         }
-        let s = eval_value(&ev, cli, &inst, json, raw, pretty)?;
-        if let Some(c) = &cache {
+        let sel = eval_locked(&ev, cli, &inst, Kind::Eval)?;
+        let s = output.text(&ev, &sel.value)?;
+        // An error that was printed in place of a value may not last.
+        if let Some(c) = cache.as_ref().filter(|_| !s.contains("«error: ")) {
             c.put(serde_json::Value::String(s.clone()));
         }
         Ok(s)
     })();
     r.map_err(|e| e.to_string())
-}
-
-fn eval_value(
-    ev: &Eval,
-    cli: &Cli,
-    inst: &Installable,
-    json: bool,
-    raw: bool,
-    pretty: bool,
-) -> R<String> {
-    let sel = eval_locked(ev, cli, inst, Kind::Eval)?;
-    if json {
-        let mut s = String::new();
-        print::to_json(ev, &sel.value, &mut s, &mut Default::default())?;
-        // JSON on a terminal is pretty printed (Nix 2.29).
-        if pretty && let Ok(value) = serde_json::from_str::<serde_json::Value>(&s) {
-            s = crate::JsonPretty(true).render(&value);
-        }
-        Ok(s)
-    } else if raw {
-        Ok(ev.force_str(&sel.value)?.s.clone())
-    } else {
-        ev.deep_force(&sel.value)?;
-        print::print_value(ev, &sel.value, true)
-    }
 }
 
 fn main_program(ev: &Eval, v: &Value) -> R<String> {
@@ -1521,14 +1503,35 @@ fn main_program(ev: &Eval, v: &Value) -> R<String> {
     ev.force_plain_str(&(ev.force_attrs(&parsed)?.get_str("name").unwrap()))
 }
 
-fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-    let mut c = std::process::Command::new(prog);
-    c.args(args);
-    for (k, v) in env {
-        c.env(k, v);
+/// How a program is started: [`exec`] or [`run_and_wait`].
+pub type Start = fn(&str, &[String], &BTreeMap<String, String>) -> Result<(), String>;
+
+/// Runs `prog` and returns when it ends.
+pub fn run_and_wait(
+    prog: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let status = std::process::Command::new(prog)
+        .args(args)
+        .envs(env)
+        .status()
+        .map_err(|e| format!("unable to execute '{prog}': {e}"))?;
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(0), _) => Ok(()),
+        (Some(c), _) => Err(format!("program '{prog}' failed with exit code {c}")),
+        (_, s) => Err(format!(
+            "program '{prog}' failed due to signal {}",
+            s.unwrap_or_default()
+        )),
     }
-    let e = c.exec();
+}
+
+/// Replaces this process with `prog`.
+pub fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let e = std::process::Command::new(prog).args(args).envs(env).exec();
     Err(format!("unable to execute '{prog}': {e}"))
 }
 
@@ -1735,6 +1738,7 @@ pub fn run_shell(
     rc: &str,
     tmp: &std::path::Path,
     command: Option<Vec<String>>,
+    start: Start,
 ) -> Result<(), String> {
     // As `nix-shell`: the prompt settings, and the `$SHELL` of the
     // derivation's environment.
@@ -1744,7 +1748,7 @@ pub fn run_shell(
         .get("SHELL")
         .filter(|s| ev.store.resolve(s).exists())
         .map(|s| ev.store.resolve(s).to_string_lossy().into_owned());
-    run_shell_impl(&rc, tmp, command, bash)
+    run_shell_impl(&rc, tmp, command, bash, start)
 }
 
 /// `nix develop`: the derivation's environment with its inputs built and
@@ -1771,7 +1775,7 @@ fn develop(
                 .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
                 .unwrap_or_else(|| "bash".into())
         });
-    run_shell_impl(&rc, &tmp, command, Some(bash))
+    run_shell_impl(&rc, &tmp, command, Some(bash), exec)
 }
 
 /// The shell code that starts the environment of `drv`: the variables of
@@ -1830,6 +1834,7 @@ fn run_shell_impl(
     tmp: &Path,
     command: Option<Vec<String>>,
     bash: Option<String>,
+    start: Start,
 ) -> Result<(), String> {
     let rcfile = tmp.join("rc");
     std::fs::File::create(&rcfile)
@@ -1844,16 +1849,16 @@ fn run_shell_impl(
     );
     env.insert("SHELL".into(), bash.clone());
     if command.is_some() {
-        return exec(&bash, &[rcpath], &env);
+        return start(&bash, &[rcpath], &env);
     }
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
-        exec(&bash, &["--rcfile".into(), rcpath], &env)
+        start(&bash, &["--rcfile".into(), rcpath], &env)
     } else {
         // Commands piped in run in a non-interactive bash, which reads
         // `$BASH_ENV` instead of an rc file.
         env.insert("BASH_ENV".into(), rcpath);
-        exec(&bash, &[], &env)
+        start(&bash, &[], &env)
     }
 }
 

@@ -23,7 +23,7 @@ use cranix_core::{StoreDir, StorePath};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::realisation::{DrvOutput, Realisation};
-use crate::{PathInfo, Result, Store, flock};
+use crate::{PathInfo, Registered, Result, Store, flock};
 
 /// The `db/schema` version of Nix 2.24 and later, whose tables match.
 const SCHEMA_VERSION: &str = "10";
@@ -468,10 +468,16 @@ impl NixDb {
     }
 
     /// Records `info` as valid, as Nix's `registerValidPath`: an existing
-    /// row keeps its id and gets the new metadata. Every reference other
+    /// row keeps its id and gets the new metadata. A time of 0 in `reg`
+    /// stands for now. Every reference other
     /// than the path itself must be valid already. `outputs` are the
     /// output paths of a `.drv` file, for `DerivationOutputs`.
-    pub fn register(&self, info: &PathInfo, outputs: &BTreeMap<String, StorePath>) -> Result<()> {
+    pub fn register(
+        &self,
+        info: &PathInfo,
+        reg: &Registered,
+        outputs: &BTreeMap<String, StorePath>,
+    ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let path = self.dir.print(&info.path);
         let err = || format!("registering '{path}' in the Nix database");
@@ -483,6 +489,9 @@ impl NixDb {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
+        let time = if reg.time == 0 { now } else { reg.time as i64 };
+        let ultimate = reg.ultimate.then_some(1);
+        let sigs = reg.sigs.join(" ");
         let existing: Option<i64> = tx
             .query_row("select id from ValidPaths where path = ?", [&path], |r| {
                 r.get(0)
@@ -492,8 +501,8 @@ impl NixDb {
         let id = match existing {
             Some(id) => {
                 tx.execute(
-                    "update ValidPaths set narSize = ?, hash = ?, ultimate = 1, deriver = coalesce(?, deriver), ca = ? where id = ?",
-                    params![info.nar_size as i64, hash, deriver, info.ca, id],
+                    "update ValidPaths set narSize = ?, hash = ?, ultimate = ?, deriver = coalesce(?, deriver), sigs = ?, ca = ? where id = ?",
+                    params![info.nar_size as i64, hash, ultimate, deriver, sigs, info.ca, id],
                 )
                 .map_err(db_err(err()))?;
                 id
@@ -501,8 +510,8 @@ impl NixDb {
             None => {
                 let ca = info.ca.clone();
                 tx.execute(
-                    "insert into ValidPaths (path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca) values (?, ?, ?, ?, ?, 1, '', ?)",
-                    params![path, hash, now, deriver, info.nar_size as i64, ca],
+                    "insert into ValidPaths (path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![path, hash, time, deriver, info.nar_size as i64, ultimate, sigs, ca],
                 )
                 .map_err(db_err(err()))?;
                 tx.last_insert_rowid()
@@ -535,7 +544,15 @@ impl NixDb {
         tx.commit().map_err(db_err(err()))
     }
 
-    /// Adds the signatures in `sigs` that `p` lacks.
+    /// Records that `p` was built here.
+    pub fn mark_ultimate(&self, p: &StorePath) -> Result<()> {
+        let path = self.dir.print(p);
+        let conn = self.conn.lock().unwrap();
+        conn.execute("update ValidPaths set ultimate = 1 where path = ?", [&path])
+            .map_err(db_err(format!("updating '{path}' in the Nix database")))?;
+        Ok(())
+    }
+
     pub fn add_signatures(&self, p: &StorePath, sigs: &[String]) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let path = self.dir.print(p);
@@ -566,20 +583,6 @@ impl NixDb {
         tx.commit().map_err(db_err(err()))
     }
 
-    /// Marks `p` as fetched from a substituter (`ultimate` cleared).
-    pub fn mark_substituted(&self, p: &StorePath) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "update ValidPaths set ultimate = null where path = ?",
-            [self.dir.print(p)],
-        )
-        .map(|_| ())
-        .map_err(db_err(format!(
-            "updating '{}' in the Nix database",
-            self.dir.print(p)
-        )))
-    }
-
     pub fn valid_paths(&self) -> Result<Vec<StorePath>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
@@ -596,6 +599,22 @@ impl NixDb {
             .collect::<Vec<_>>();
         v.sort();
         Ok(v)
+    }
+
+    /// The valid derivations that have `p` as an output.
+    pub fn valid_derivers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        let fail = |e| db_err("reading the derivers of a path")(e);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "select v.path from DerivationOutputs d join ValidPaths v on d.drv = v.id \
+                 where d.path = ?",
+            )
+            .map_err(fail)?;
+        let rows = stmt
+            .query_map([self.dir.print(p)], |r| r.get::<_, String>(0))
+            .map_err(fail)?;
+        rows.map(|r| self.parse_path(&r.map_err(fail)?)).collect()
     }
 
     /// Forgets `p`. Its referrers other than itself must be gone already;
@@ -1433,7 +1452,7 @@ mod tests {
             store.query_sigs(&b).unwrap(),
             vec!["k:1".to_string(), "k:2".to_string()]
         );
-        assert!(store.is_ultimate(&b).unwrap());
+        assert!(!store.is_ultimate(&b).unwrap());
         assert!(store.registration_time(&b).unwrap() > 0);
 
         // A reference that is not valid is refused, as Nix does.

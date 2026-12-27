@@ -13,8 +13,23 @@ use cranix_core::store_path::output_path_name;
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::build::{BuildOptions, Built};
+use crate::output_checks::OutputChecks;
 use crate::realisation::{DrvOutput, Realisation};
+use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
+
+/// Fails unless the output at `real`, whose contents are hashed as those of
+/// a single file, is one. What a link names can change after the hash is
+/// taken.
+pub(crate) fn check_flat_output(real: &Path, path: &str) -> Result<()> {
+    let md = fs::symlink_metadata(real).map_err(|e| e.to_string())?;
+    if !md.is_file() || md.permissions().mode() & 0o100 != 0 {
+        return Err(format!(
+            "output path '{path}' should be a non-executable regular file since recursive hashing is not enabled (one of outputHashMode or the method is 'flat')"
+        ));
+    }
+    Ok(())
+}
 
 impl Store {
     /// The path an output with an unknown final path is built at, the same
@@ -33,15 +48,39 @@ impl Store {
         )
     }
 
+    /// The path a build uses in place of the valid output `path`, the same
+    /// as Nix's.
+    pub(crate) fn fallback_path(
+        &self,
+        drv_path: &StorePath,
+        path: &StorePath,
+    ) -> Result<StorePath> {
+        self.dir.make_store_path(
+            &format!("rewrite:{}:{}", drv_path.base_name(), path.base_name()),
+            &Hash::from_bytes(HashAlgo::Sha256, &[0; 32]),
+            path.name(),
+        )
+    }
+
     /// The output paths of `drv`: static ones, or those of its realisations.
     pub fn output_paths(
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
     ) -> Result<BTreeMap<String, StorePath>> {
+        self.wanted_paths(drv_path, drv, &Wanted::all(std::slice::from_ref(drv_path)))
+    }
+
+    /// The paths of the outputs `wanted` of `drv`.
+    pub(crate) fn wanted_paths(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        wanted: &Wanted,
+    ) -> Result<BTreeMap<String, StorePath>> {
         let mut out = BTreeMap::new();
-        for (name, o) in &drv.outputs {
-            let p = match &o.path {
+        for name in wanted.of(drv_path, drv) {
+            let p = match &drv.outputs[name].path {
                 Some(p) => p.clone(),
                 None => match self.query_output_realisation(drv_path, name)? {
                     Some(r) => r.out_path,
@@ -165,6 +204,7 @@ impl Store {
         outputs: &[(&String, StorePath)],
         candidates: &BTreeSet<StorePath>,
     ) -> Result<BTreeMap<String, StorePath>> {
+        let checks = OutputChecks::of(&self.dir.print(drv_path), drv)?;
         let mut refs_of: BTreeMap<String, BTreeSet<StorePath>> = BTreeMap::new();
         for (name, scratch) in outputs {
             let real = self.real_path(scratch);
@@ -176,8 +216,11 @@ impl Store {
                 ));
             }
             canonicalise(&real)?;
-            let found = refs::scan_path(&real, candidates)
-                .map_err(|e| format!("scanning references: {e}"))?;
+            let found = match checks.discards(name) {
+                true => BTreeSet::new(),
+                false => refs::scan_path(&real, candidates)
+                    .map_err(|e| format!("scanning references: {e}"))?,
+            };
             refs_of.insert((*name).clone(), found);
         }
         let scratch_of: BTreeMap<&str, &StorePath> =
@@ -198,13 +241,7 @@ impl Store {
                 .method_algo()
                 .ok_or_else(|| format!("output '{name}' has an invalid hash algorithm"))?;
             if method.ingestion() == FileIngestion::Flat {
-                let md = fs::symlink_metadata(&real).map_err(|e| e.to_string())?;
-                if !md.is_file() || md.permissions().mode() & 0o100 != 0 {
-                    return Err(format!(
-                        "output path '{}' should be a non-executable regular file since recursive hashing is not enabled (one of outputHashMode or the method is 'flat')",
-                        self.dir.print(scratch)
-                    ));
-                }
+                check_flat_output(&real, &self.dir.print(scratch))?;
             }
             if !rewrites.is_empty() {
                 self.rewrite_path(&real, &rewrites)?;
@@ -234,7 +271,7 @@ impl Store {
                 None
             };
             if &fin != scratch {
-                if self_ref {
+                if self_ref || checks.discards(&name) {
                     self.rewrite_path(&real, &[(old.clone(), fin.hash_part().to_string())].into())?;
                 }
                 let dest = self.real_path(&fin);
@@ -253,7 +290,13 @@ impl Store {
                 }
             }
             rewrites.insert(old, fin.hash_part().to_string());
-            if !self.is_valid(&fin) {
+            result.insert(name.clone(), fin.clone());
+            let paths = result.iter().map(|(n, p)| (n.as_str(), p)).collect();
+            let known = self.query_info(&fin)?;
+            let is_new = known.is_none();
+            let info = if let Some(info) = known {
+                info
+            } else {
                 let dest = self.real_path(&fin);
                 canonicalise(&dest)?;
                 let (nar_hash, nar_size) = Store::nar_hash(&dest)?;
@@ -262,16 +305,23 @@ impl Store {
                     references.insert(fin.clone());
                 }
                 let ca = Some(method.content_address(&hash));
-                self.register(&PathInfo {
+                PathInfo {
                     path: fin.clone(),
                     nar_hash,
                     nar_size,
                     references,
                     deriver: Some(drv_path.clone()),
                     ca,
-                })?;
+                }
+            };
+            // The outputs it refers to are registered by now.
+            let infos = [(name.as_str(), &info)].into();
+            self.check_output(drv_path, drv, &checks, &name, &infos, &paths)?;
+            if is_new {
+                self.register_built(&info)?;
+            } else {
+                self.nix().mark_ultimate(&fin)?;
             }
-            result.insert(name, fin);
         }
         Ok(result)
     }
@@ -394,7 +444,11 @@ impl Store {
 
     /// Replaces the given equal-length strings throughout the file system
     /// object at `real` (contents, names and symlink targets).
-    fn rewrite_path(&self, real: &Path, rewrites: &BTreeMap<String, String>) -> Result<()> {
+    pub(crate) fn rewrite_path(
+        &self,
+        real: &Path,
+        rewrites: &BTreeMap<String, String>,
+    ) -> Result<()> {
         let tmp = real.with_extension(format!("rewrite-{}", std::process::id()));
         {
             let f =
@@ -455,7 +509,12 @@ fn topo_order(
 /// the output was built. As in Nix 2.35 (`HashModuloSink`), the offsets
 /// of the replaced occurrences follow as `|<offset>`, so that contents
 /// that hold NUL bytes in place of a self-reference hash differently.
-fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str) -> Result<Hash> {
+pub(crate) fn hash_modulo(
+    real: &Path,
+    method: FileIngestion,
+    algo: HashAlgo,
+    modulus: &str,
+) -> Result<Hash> {
     let zeros = "\0".repeat(modulus.len());
     let rewrites = [(modulus.to_string(), zeros)].into();
     let mut w = RewritingWriter::new(&rewrites, HashSink::new(algo));

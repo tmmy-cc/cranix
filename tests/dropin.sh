@@ -155,7 +155,8 @@ p=$(nix-store --realise "$drv" --add-root "$tmp/shell-root")
 [ "$(readlink "$tmp/shell-root")" = "$p" ] || fail "nix-store --realise --add-root"
 nix-store --realise "$p" --add-root "$tmp/gcroots/new/root" > /dev/null || fail "nix-store --realise --add-root DIR/ROOT"
 [ "$(readlink "$tmp/gcroots/new/root")" = "$p" ] || fail "nix-store --add-root in a new directory"
-r=$(printf 'x = 20\nx + 22\n:t x\n' | nix repl)
+# As in Nix, results are coloured and followed by an empty line.
+r=$(printf 'x = 20\nx + 22\n:t x\n' | nix repl | sed "s/$(printf '\033')\[[0-9;]*m//g" | grep .)
 [ "$r" = "$(printf '42\nan integer')" ] || fail "nix repl: $r"
 h=$(echo hi > "$tmp/f" && nix-hash --flat --type sha256 --base32 "$tmp/f")
 [ -n "$h" ] || fail "nix-hash"

@@ -176,6 +176,8 @@ fn global_registry(store: &Store) -> Registry {
                 let _ = store.add_indirect_root(&link);
                 Registry::read(&p.to_string_lossy())
             }
+            // The next lookup asks for it again.
+            Err(_) if cranix_store::interrupt::is_pending() => return Registry::default(),
             Err(e) => {
                 crate::warn(format!("cannot fetch the global flake registry: {e}"));
                 Registry::default()

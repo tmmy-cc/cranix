@@ -2,11 +2,13 @@
 //! which paths it fetches from substituters and which it cannot obtain,
 //! and Nix's summary of that (`printMissing`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use cranix_core::{NarInfo, StoreDir, StorePath};
 
 use crate::Store;
+use crate::substitute::Closures;
+use crate::wanted::Wanted;
 
 /// The answer to a missing-paths query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,7 +22,7 @@ pub struct Missing {
 
 impl Missing {
     /// Adds the paths of a substitution plan and their sizes.
-    pub fn add_plan(&mut self, plan: BTreeMap<StorePath, NarInfo>) {
+    pub fn add_plan(&mut self, plan: impl IntoIterator<Item = (StorePath, NarInfo)>) {
         for (p, ni) in plan {
             if self.substitute.insert(p) {
                 self.download_size += ni.file_size.unwrap_or(0);
@@ -64,51 +66,65 @@ impl Missing {
 }
 
 impl Store {
-    /// What realising the outputs of `drvs` and the paths `opaque` would
-    /// do, substituting only when `substitute` is set.
+    /// What realising the outputs `wanted` and the paths `opaque` would do,
+    /// substituting only when `substitute` is set.
     pub fn query_missing(
         &self,
-        drvs: &[StorePath],
+        wanted: &Wanted,
         opaque: &[StorePath],
         substitute: bool,
     ) -> Missing {
         let mut m = Missing::default();
-        let mut todo: Vec<StorePath> = drvs.to_vec();
+        let mut closures = Closures::default();
+        // Each request is looked at on its own, as in Nix: what one needs
+        // may be in a cache while another needs a build of the derivation.
+        let mut todo: Vec<(StorePath, Option<BTreeSet<String>>)> = wanted
+            .iter()
+            .map(|(d, outs)| (d.clone(), outs.cloned()))
+            .collect();
+        let mut seen: BTreeSet<_> = todo.iter().cloned().collect();
         let mut want_subst: Vec<StorePath> = opaque
             .iter()
             .filter(|p| !self.is_valid(p))
             .cloned()
             .collect();
-        let mut seen = BTreeSet::new();
-        while let Some(p) = todo.pop() {
-            if !seen.insert(p.clone()) {
-                continue;
-            }
+        while let Some((p, outs)) = todo.pop() {
+            let mut wanted = Wanted::default();
+            wanted.add(&p, outs.as_ref());
             let Ok(d) = self.read_derivation(&p) else {
                 // A missing derivation may itself come from a cache.
                 want_subst.push(p);
                 continue;
             };
-            if !self.missing_outputs(&p, &d).unwrap_or(true) {
+            if !self.missing_wanted(&p, &d, &wanted).unwrap_or(true) {
                 continue;
             }
-            let static_outs: Option<Vec<StorePath>> =
-                d.outputs.values().map(|o| o.path.clone()).collect();
+            let static_outs: Option<Vec<StorePath>> = wanted
+                .of(&p, &d)
+                .map(|n| d.outputs[n].path.clone())
+                .collect();
             if let Some(outs) = static_outs.filter(|_| substitute)
-                && let Some(plan) = self.substitution_plan(&outs)
+                && let Some(plan) = self.extend_plan(&mut closures, &outs)
             {
                 m.add_plan(plan);
                 continue;
             }
-            m.build.insert(p);
-            todo.extend(d.input_drvs.keys().cloned());
+            if !m.build.insert(p) {
+                continue;
+            }
+            for (i, outs) in &d.input_drvs {
+                let request = (i.clone(), Some(outs.clone()));
+                if seen.insert(request.clone()) {
+                    todo.push(request);
+                }
+            }
             want_subst.extend(d.input_srcs.iter().filter(|q| !self.is_valid(q)).cloned());
         }
         for p in want_subst {
-            match self
-                .substitution_plan(std::slice::from_ref(&p))
-                .filter(|_| substitute)
-            {
+            let plan = substitute
+                .then(|| self.extend_plan(&mut closures, std::slice::from_ref(&p)))
+                .flatten();
+            match plan {
                 Some(plan) => m.add_plan(plan),
                 None => {
                     m.unknown.insert(p);
