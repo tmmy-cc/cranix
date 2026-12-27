@@ -206,8 +206,10 @@ fn restricted_evaluation_does_not_use_cached_results() {
             .unwrap()
     };
     assert!(run(&[]).status.success());
-    let o = run(&["--option", "restrict-eval", "true"]);
-    let err = String::from_utf8_lossy(&o.stderr).into_owned();
-    assert!(!o.status.success());
-    assert!(err.contains("is forbidden in restricted mode"), "{err}");
+    for on in ["true", "yes", "1"] {
+        let o = run(&["--option", "restrict-eval", on]);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success(), "{on}");
+        assert!(err.contains("is forbidden in restricted mode"), "{err}");
+    }
 }

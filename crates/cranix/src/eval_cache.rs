@@ -33,7 +33,9 @@ impl EvalCache {
         what: &str,
         frag: &str,
     ) -> Option<EvalCache> {
-        let restricted = cli.settings.get("restrict-eval").as_deref() == Some("true");
+        let restricted = crate::given_bool(cli, "restrict-eval")
+            .ok()?
+            .unwrap_or(false);
         // A profile is of an evaluation that runs, which a cached result
         // skips. A restricted evaluation is one that checks what it reads.
         if impure
