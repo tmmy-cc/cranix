@@ -596,8 +596,11 @@ fn a_lambda_reads_the_line_after_it() {
     let repl = Repl::new("lambda");
     let o = repl.run(":te false\nx:\nx + 1\n:q\n");
     assert!(o.status.success());
-    // The value is the lambda `x + 1`; the value printer prints it so.
-    assert_eq!(lines(&o.stdout), ["not showing error traces", "<LAMBDA>"]);
+    // The value is the lambda that starts on the line before.
+    assert_eq!(
+        lines(&o.stdout),
+        ["not showing error traces", "«lambda @ «string»:2:1»"]
+    );
 }
 
 #[test]

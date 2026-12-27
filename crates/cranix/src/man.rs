@@ -890,8 +890,13 @@ mod tests {
             "--unpack",
             "-R",
             "--rcfile",
-            // `nix-instantiate --eval --raw`, which cranix's eval takes.
-            "--no-trailing-newline",
+            // Set for `nix-instantiate --eval`, with its own options.
+            "--instantiate",
+            "--xml",
+            "--no-location",
+            "--strict",
+            "--indirect",
+            "--read-write-mode",
         ];
         let mut missing = Vec::new();
         for src in sources {

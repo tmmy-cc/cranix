@@ -1346,7 +1346,7 @@ mod tests {
                     max_items: 2
                 }
             ),
-            "{ a = 1; b = 2; «1 attributes elided» }"
+            "{ a = 1; b = 2; «1 attribute elided» }"
         );
         assert_eq!(
             pretty(

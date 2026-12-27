@@ -162,14 +162,14 @@ def case(cranix, suite, sdir, name, env):
             return (not parse_error, None, e)
         return (code != 0 and parse_error, matched, e or "evaluated")
     if name.startswith("eval-fail"):
-        code, out, err = run([cranix, *glob, "eval", *args, rel], cwd, env)
+        code, out, err = run([cranix, *glob, "eval", "--instantiate", "--strict", *args, rel], cwd, env)
         want = read("err.exp")
         matched = None if want is None else norm(first_error(err)) == first_error(want)
         return (code != 0, matched, norm(innermost_error(err)) or "evaluated")
     if name.startswith("identity-"):
         with open(path) as f:
             src = f.read().strip()
-        code, out, err = run([cranix, *glob, "eval", *args, rel], cwd, env)
+        code, out, err = run([cranix, *glob, "eval", "--instantiate", "--strict", *args, rel], cwd, env)
         return (code == 0 and out.strip() == src, None, norm(innermost_error(err)) or out.strip()[:200])
     # eval-okay
     if read("exp-disabled") is not None:
@@ -182,7 +182,8 @@ def case(cranix, suite, sdir, name, env):
     want = NIX_OUTPUT.get(f"{suite}/{name}", read("exp"))
     if want is None:
         return None
-    code, out, err = run([cranix, *glob, "eval", *args, rel], cwd, env)
+    # The expected output is that of `nix-instantiate --eval --strict`.
+    code, out, err = run([cranix, *glob, "eval", "--instantiate", "--strict", *args, rel], cwd, env)
     ok = code == 0 and norm(out).strip() == want.strip()
     return (ok, None, norm(innermost_error(err)) if code else f"got {norm(out).strip()[:200]}")
 

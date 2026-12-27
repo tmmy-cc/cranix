@@ -257,20 +257,12 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     .concat(),
                 ));
             }
-            if args.iter().any(|a| a == "--eval") {
-                // `--eval --raw` prints a string as it is, without the
-                // newline that `eval --raw` adds.
-                let raw = args.iter().any(|a| a == "--raw");
+            if args.iter().any(|a| a == "--eval" || a == "--eval-only") {
                 let rest = args
                     .into_iter()
-                    .filter(|a| a != "--eval" && a != "--strict" && a != "--raw")
+                    .filter(|a| a != "--eval" && a != "--eval-only")
                     .collect::<Vec<_>>();
-                let mut v = vec!["eval".to_string()];
-                if raw {
-                    v.push("--no-trailing-newline".into());
-                    v.push("--raw".into());
-                }
-                return Ok(cranix([v, rest].concat()));
+                return Ok(cranix([s(&["eval", "--instantiate"]), rest].concat()));
             }
             Ok(cranix([vec!["instantiate".to_string()], args].concat()))
         }
@@ -1341,7 +1333,7 @@ mod tests {
         // `nix-instantiate --eval --raw` prints strings as they are.
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--raw", "-E", "\"x\""]),
-            cranix(&["eval", "--no-trailing-newline", "--raw", "-E", "\"x\""])
+            cranix(&["eval", "--instantiate", "--raw", "-E", "\"x\""])
         );
         // direnv's `use flake`.
         assert_eq!(
@@ -1369,7 +1361,7 @@ mod tests {
     fn legacy_commands() {
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--strict", "-E", "1"]),
-            cranix(&["eval", "-E", "1"])
+            cranix(&["eval", "--instantiate", "--strict", "-E", "1"])
         );
         assert_eq!(
             plan_of("nix-instantiate", &["--find-file", "nixpkgs"]),

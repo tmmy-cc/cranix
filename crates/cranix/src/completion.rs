@@ -306,11 +306,26 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             EXPR,
             ATTR,
+            o!(
+                &["-f", "--file"],
+                &[Any],
+                "evaluate this file; the argument is an attribute path"
+            ),
             o!(&["--json"], &[], "print the value as JSON"),
             o!(
                 &["--raw"],
                 &[],
                 "print a string value as it is, without quotes or escapes"
+            ),
+            o!(
+                &["--apply"],
+                &[Any],
+                "apply this function to the value first"
+            ),
+            o!(
+                &["--write-to"],
+                &[Any],
+                "write a string, or a set of strings as a directory, to this path"
             ),
             o!(
                 &["--lazy"],

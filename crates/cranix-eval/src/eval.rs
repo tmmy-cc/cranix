@@ -485,7 +485,10 @@ impl Eval {
             Some(s) => s.to_string(),
             None => {
                 let real = self.store.resolve(path);
-                std::fs::read_to_string(&real).or_else(|e| err(format!("reading '{path}': {e}")))?
+                std::fs::read_to_string(&real).or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => err(format!("path '{path}' does not exist")),
+                    _ => err(format!("reading '{path}': {e}")),
+                })?
             }
         };
         let dir = match path.rfind('/') {
@@ -946,7 +949,8 @@ impl Eval {
                 .map(Value::Int)
                 .ok_or(())
                 .or_else(|_| err_at(pos, format!("integer overflow in negating {n}"))),
-            Value::Float(f) => Ok(Value::Float(-f)),
+            // `0 - f` in Nix, so there is no negative zero.
+            Value::Float(f) => Ok(Value::Float(0.0 - f)),
             v => err_at(
                 pos,
                 format!("cannot negate {}: {}", v.describe(), self.preview(&v)),
@@ -1551,6 +1555,9 @@ impl Eval {
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
             let path = self.store.resolve(real);
+            if path.symlink_metadata().is_err() {
+                return err(format!("path '{display}' does not exist"));
+            }
             self.store
                 .add_path(&path, name, FileIngestion::Recursive, None)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?

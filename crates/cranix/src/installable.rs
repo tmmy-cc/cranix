@@ -658,6 +658,13 @@ fn eval_for(cli: &Cli, source: &Source) -> Result<Rc<Eval>, String> {
     }
 }
 
+impl Source {
+    /// The value of the file or expression.
+    pub fn value(&self, ev: &Eval) -> R<Value> {
+        source_value(ev, self)
+    }
+}
+
 fn source_value(ev: &Eval, source: &Source) -> R<Value> {
     let v = match (&source.expr, &source.file) {
         (Some(e), _) => ev.eval_string(e, &crate::cwd())?,

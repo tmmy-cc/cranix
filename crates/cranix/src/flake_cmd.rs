@@ -11,7 +11,7 @@ use cranix_eval::eval::err;
 use cranix_eval::flake::lockfile::{Edge, Node, parse_input_path, print_input_path};
 use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
-use cranix_eval::{Eval, Options, R, Value, print};
+use cranix_eval::{Eval, Options, R, Value};
 use cranix_fetchers::Attr;
 use cranix_store::wanted::Wanted;
 
@@ -1449,65 +1449,35 @@ pub fn eval_installable_text(
     cli: &Cli,
     spec: &str,
     flags: &FlakeFlags,
-    json: bool,
-    raw: bool,
-    pretty: bool,
+    output: &crate::eval_cmd::Output,
 ) -> Result<String, String> {
     let ev = new_eval(cli, flags.impure)?;
     let r = (|| -> R<String> {
         let inst = lock_installable(&ev, flags, spec)?;
-        let mode = if json {
-            "json"
-        } else if raw {
-            "raw"
-        } else {
-            "print"
-        };
-        let cache = crate::eval_cache::EvalCache::open(
-            cli,
-            &ev,
-            flags.impure,
-            &inst.locked,
-            &format!("eval-{mode}"),
-            &inst.frag,
-        );
+        let cache = output.cache_name().and_then(|name| {
+            crate::eval_cache::EvalCache::open(
+                cli,
+                &ev,
+                flags.impure,
+                &inst.locked,
+                name,
+                &inst.frag,
+            )
+        });
         if let Some(serde_json::Value::String(s)) = cache.as_ref().and_then(|c| c.get())
             && crate::eval_cache::drvs_valid(&ev, &s)
         {
             return Ok(s);
         }
-        let s = eval_value(&ev, cli, &inst, json, raw, pretty)?;
-        if let Some(c) = &cache {
+        let sel = eval_locked(&ev, cli, &inst, Kind::Eval)?;
+        let s = output.text(&ev, &sel.value)?;
+        // An error that was printed in place of a value may not last.
+        if let Some(c) = cache.as_ref().filter(|_| !s.contains("«error: ")) {
             c.put(serde_json::Value::String(s.clone()));
         }
         Ok(s)
     })();
     r.map_err(|e| e.to_string())
-}
-
-fn eval_value(
-    ev: &Eval,
-    cli: &Cli,
-    inst: &Installable,
-    json: bool,
-    raw: bool,
-    pretty: bool,
-) -> R<String> {
-    let sel = eval_locked(ev, cli, inst, Kind::Eval)?;
-    if json {
-        let mut s = String::new();
-        print::to_json(ev, &sel.value, &mut s, &mut Default::default())?;
-        // JSON on a terminal is pretty printed (Nix 2.29).
-        if pretty && let Ok(value) = serde_json::from_str::<serde_json::Value>(&s) {
-            s = crate::JsonPretty(true).render(&value);
-        }
-        Ok(s)
-    } else if raw {
-        Ok(ev.force_str(&sel.value)?.s.clone())
-    } else {
-        ev.deep_force(&sel.value)?;
-        print::print_value(ev, &sel.value, true)
-    }
 }
 
 fn main_program(ev: &Eval, v: &Value) -> R<String> {

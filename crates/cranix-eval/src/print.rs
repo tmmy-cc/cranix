@@ -76,13 +76,30 @@ pub fn nix_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Prints a value in Nix syntax, as `nix-instantiate --eval` does. With
-/// `strict`, nested values are forced; otherwise unevaluated parts print as
-/// `«thunk»`. A set or list printed before prints as `«repeated»`; the
-/// value itself is a copy for Nix, so its own first nested occurrence still
-/// prints.
+/// How values without a syntax of their own print.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    /// As `nix eval` prints them: `«lambda f @ FILE:1:2»`, `«primop map»`,
+    /// `«thunk»`, and the message of an error in its place.
+    Value,
+    /// As `nix-instantiate --eval` does: `<LAMBDA>`, `<PRIMOP>`, `<CODE>`.
+    Ambiguous,
+}
+
+/// Prints a value as `nix eval` does. With `strict`, nested values are
+/// forced, one that fails prints as its error, and a derivation prints as
+/// the path of its `.drv` file; otherwise unevaluated parts print as
+/// `«thunk»`. A set or list printed before prints as `«repeated»`.
 pub fn print_value(ev: &Eval, v: &Value, strict: bool) -> R<String> {
     Printer::new(ev, strict, None).print(v)
+}
+
+/// Prints a value as `nix-instantiate --eval` does. Without `strict`, what
+/// is not evaluated prints as `<CODE>`.
+pub fn print_ambiguous(ev: &Eval, v: &Value, strict: bool) -> R<String> {
+    let mut p = Printer::new(ev, strict, None);
+    p.style = Style::Ambiguous;
+    p.print(v)
 }
 
 /// Limits of [`print_pretty`]: a non-empty set or list nested `max_depth`
@@ -114,11 +131,35 @@ pub fn print_pretty(ev: &Eval, v: &Value, strict: bool, limits: Limits) -> R<Str
     Printer::new(ev, strict, Some(limits)).print(v)
 }
 
+/// Prints `v` for an error message, forcing nothing and cut short.
+pub fn preview(ev: &Eval, v: &Value) -> String {
+    let mut p = Printer::new(ev, false, None);
+    p.limits = Limits {
+        max_depth: 10,
+        max_items: 10,
+    };
+    // Nothing is evaluated that could fail.
+    p.print(v).unwrap_or_default()
+}
+
+/// The longest string [`preview`] prints whole, in bytes.
+const MAX_PREVIEW_STRING: usize = 1024;
+
+fn elided(out: &mut String, n: usize, what: &str) {
+    let s = if n == 1 { "" } else { "s" };
+    write!(out, "«{n} {what}{s} elided»").unwrap();
+}
+
 struct Printer<'a> {
     ev: &'a Eval,
     strict: bool,
-    /// The limits when printing over several lines.
-    pretty: Option<Limits>,
+    style: Style,
+    /// Prints over several lines, each set and list cut on its own.
+    pretty: bool,
+    /// Where to cut. Unless `pretty`, the items count together.
+    limits: Limits,
+    items: usize,
+    attrs: usize,
     out: String,
     seen: HashSet<usize>,
 }
@@ -128,14 +169,18 @@ impl<'a> Printer<'a> {
         Printer {
             ev,
             strict,
-            pretty,
+            style: Style::Value,
+            pretty: pretty.is_some(),
+            limits: pretty.unwrap_or(Limits::NONE),
+            items: 0,
+            attrs: 0,
             out: String::new(),
             seen: HashSet::new(),
         }
     }
 
     fn print(mut self, v: &Value) -> R<String> {
-        self.value(v, true, 0)?;
+        self.value(v, 0)?;
         Ok(self.out)
     }
 
@@ -151,16 +196,32 @@ impl<'a> Printer<'a> {
         })
     }
 
+    /// The derivation file `a` prints as: `Some(None)` if it has none.
+    fn derivation(&self, a: &Attrs) -> R<Option<Option<String>>> {
+        let shown = self.style == Style::Value && (self.strict || self.pretty);
+        if !shown || !self.ev.is_derivation(a)? {
+            return Ok(None);
+        }
+        let Some(p) = a.get(&self.ev.syms.drv_path) else {
+            return Ok(Some(None));
+        };
+        let p = self.ev.force_str(&p)?;
+        match self.ev.store.dir.to_store_path(&p.s) {
+            Some((sp, _)) => Ok(Some(Some(self.ev.store.dir.print(&sp)))),
+            None => err(format!("path '{}' is not in the Nix store", p.s)),
+        }
+    }
+
     /// Whether the items go on lines of their own: when pretty printing
     /// and one of them prints as a non-empty set or list.
     fn spread(&self, items: impl Iterator<Item = Value>) -> R<bool> {
-        if self.pretty.is_none() {
+        if !self.pretty {
             return Ok(false);
         }
         for x in items {
             let nested = match self.resolve(&x)? {
                 Some(Value::List(l)) => !l.is_empty(),
-                Some(Value::Attrs(a)) => !a.is_empty() && !self.ev.is_derivation(&a)?,
+                Some(Value::Attrs(a)) => !a.is_empty() && self.derivation(&a)?.is_none(),
                 _ => false,
             };
             if nested {
@@ -182,7 +243,32 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn value(&mut self, v: &Value, top: bool, depth: usize) -> R<()> {
+    fn value(&mut self, v: &Value, depth: usize) -> R<()> {
+        // A lazily produced structure can be infinitely deep without a call.
+        if depth > self.ev.opts.max_call_depth {
+            return err("stack overflow; max-call-depth exceeded");
+        }
+        match self.value_at(v, depth) {
+            Err(e) if self.style == Style::Value && !e.msg.starts_with("stack overflow") => {
+                write!(self.out, "«error: {}»", e.msg).unwrap();
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn value_at(&mut self, v: &Value, depth: usize) -> R<()> {
+        let top = depth == 0;
+        let thunk = match self.style {
+            Style::Value => "«thunk»",
+            Style::Ambiguous => "<CODE>",
+        };
+        // A function written in a set or list is evaluated with it here, and
+        // on its first use in Nix.
+        if !self.strict && !self.pretty && !top && matches!(v, Value::Lambda(_)) {
+            self.out.push_str(thunk);
+            return Ok(());
+        }
         // A value is repeated when the same slot, a thunk here, comes again,
         // as Nix compares the addresses of its values.
         let slot = match v {
@@ -190,25 +276,53 @@ impl<'a> Printer<'a> {
             _ => None,
         };
         let Some(v) = self.resolve(v)? else {
-            self.out.push_str("«thunk»");
+            let busy = matches!(v, Value::Thunk(t) if t.is_blackhole());
+            self.out.push_str(match busy {
+                true => "«potential infinite recursion»",
+                false => thunk,
+            });
             return Ok(());
         };
-        let limits = self.pretty.unwrap_or(Limits::NONE);
+        let limits = self.limits;
+        let cut = limits.max_items != usize::MAX && !self.pretty;
         let out = &mut self.out;
         match &v {
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Value::Int(n) => write!(out, "{n}").unwrap(),
             Value::Float(f) => out.push_str(&fmt_float(*f)),
+            Value::Str(s) if cut && s.s.len() > MAX_PREVIEW_STRING => {
+                let mut end = MAX_PREVIEW_STRING;
+                while !s.s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                nix_string(&s.s[..end], out);
+                out.push(' ');
+                elided(out, s.s.len() - end, "byte");
+            }
             Value::Str(s) => nix_string(&s.s, out),
             Value::Path(p) => match crate::parser::shown_form(p) {
                 Some(shown) => out.push_str(&shown),
                 None => out.push_str(p),
             },
-            Value::Lambda(_) => out.push_str("<LAMBDA>"),
-            Value::PrimOp(p) if p.args.is_empty() => out.push_str("<PRIMOP>"),
-            Value::PrimOp(_) => out.push_str("<PRIMOP-APP>"),
-            Value::Thunk(_) => out.push_str("«thunk»"),
+            Value::Lambda(_) if self.style == Style::Ambiguous => out.push_str("<LAMBDA>"),
+            Value::Lambda(c) => {
+                out.push_str("«lambda");
+                if let Some(n) = &c.def.name {
+                    write!(out, " {n}").unwrap();
+                }
+                write!(out, " @ {}»", self.ev.fmt_pos(c.def.pos)).unwrap();
+            }
+            Value::PrimOp(p) => {
+                let (whole, n) = (p.args.is_empty(), p.op.name);
+                match (self.style, whole) {
+                    (Style::Ambiguous, true) => out.push_str("<PRIMOP>"),
+                    (Style::Ambiguous, false) => out.push_str("<PRIMOP-APP>"),
+                    (Style::Value, true) => write!(out, "«primop {n}»").unwrap(),
+                    (Style::Value, false) => write!(out, "«partially applied primop {n}»").unwrap(),
+                }
+            }
+            Value::Thunk(_) => out.push_str(thunk),
             Value::List(l) => {
                 let id = slot.unwrap_or(Rc::as_ptr(l) as usize);
                 // Empty lists and sets print as themselves every time.
@@ -216,59 +330,87 @@ impl<'a> Printer<'a> {
                     out.push_str("«repeated»");
                     return Ok(());
                 }
-                if !l.is_empty() && depth >= limits.max_depth {
-                    out.push_str("[ «…» ]");
+                if depth >= limits.max_depth && (!l.is_empty() || !self.pretty) {
+                    out.push_str(if self.pretty {
+                        "[ «…» ]"
+                    } else {
+                        "[ ... ]"
+                    });
                     return Ok(());
                 }
                 let shown = l.len().min(limits.max_items);
                 let spread = self.spread(l.iter().take(shown).map(Item::get))?;
                 self.out.push('[');
-                for x in l.iter().take(shown) {
+                for (n, x) in l.iter().take(shown).enumerate() {
                     self.sep(spread, depth + 1);
-                    self.value(&x.get(), false, depth + 1)?;
+                    if !self.pretty && self.items >= limits.max_items {
+                        elided(&mut self.out, l.len() - n, "item");
+                        self.out.push_str(" ]");
+                        return Ok(());
+                    }
+                    self.value(&x.get(), depth + 1)?;
+                    self.items += 1;
                 }
                 if shown < l.len() {
                     self.sep(spread, depth + 1);
-                    write!(self.out, "«{} items elided»", l.len() - shown).unwrap();
+                    elided(&mut self.out, l.len() - shown, "item");
                 }
                 self.sep(spread, depth);
                 self.out.push(']');
             }
             Value::Attrs(a) => {
-                if self.ev.is_derivation(a)?
-                    && let Some(p) = a.get(&self.ev.syms.drv_path)
-                {
-                    let p = self.ev.force_str(&p)?;
-                    write!(self.out, "«derivation {}»", p.s).unwrap();
-                    return Ok(());
-                }
-                let id = slot.unwrap_or(Rc::as_ptr(a) as usize);
-                if !top && !a.is_empty() && !self.seen.insert(id) {
+                // All empty sets are one for `nix eval`.
+                let id = match a.is_empty() {
+                    true => 0,
+                    false => Rc::as_ptr(a) as usize,
+                };
+                let counted = self.style == Style::Value && !self.pretty;
+                if (counted || !a.is_empty()) && !self.seen.insert(id) {
                     self.out.push_str("«repeated»");
                     return Ok(());
                 }
-                if !a.is_empty() && depth >= limits.max_depth {
-                    self.out.push_str("{ «…» }");
+                if let Some(p) = self.derivation(a)? {
+                    let p = p.map(|p| format!(" {p}")).unwrap_or_default();
+                    write!(self.out, "«derivation{p}»").unwrap();
+                    return Ok(());
+                }
+                if depth >= limits.max_depth && (!a.is_empty() || !self.pretty) {
+                    self.out.push_str(if self.pretty {
+                        "{ «…» }"
+                    } else {
+                        "{ ... }"
+                    });
                     return Ok(());
                 }
                 let len = a.iter().count();
                 let shown = len.min(limits.max_items);
                 let spread = self.spread(a.iter().take(shown).map(|(_, x)| x.get()))?;
                 self.out.push('{');
-                for (k, x) in a.iter().take(shown) {
+                let mut entries: Vec<_> = a.iter().collect();
+                if cut {
+                    // What says the most comes first.
+                    entries.sort_by_key(|(k, _)| !matches!(k.as_str(), "type" | "_type"));
+                }
+                for (n, (k, x)) in entries.into_iter().take(shown).enumerate() {
                     self.sep(spread, depth + 1);
+                    if !self.pretty && self.attrs >= limits.max_items {
+                        elided(&mut self.out, len - n, "attribute");
+                        self.out.push_str(" }");
+                        return Ok(());
+                    }
                     if is_ident(k.as_str()) {
                         self.out.push_str(k.as_str());
                     } else {
                         nix_string(k.as_str(), &mut self.out);
                     }
                     self.out.push_str(" = ");
-                    self.value(&x.get(), false, depth + 1)?;
+                    self.value(&x.get(), depth + 1)?;
                     self.out.push(';');
+                    self.attrs += 1;
                 }
                 if shown < len {
                     self.sep(spread, depth + 1);
-                    write!(self.out, "«{} attributes elided»", len - shown).unwrap();
+                    elided(&mut self.out, len - shown, "attribute");
                 }
                 self.sep(spread, depth);
                 self.out.push('}');
@@ -328,20 +470,60 @@ fn json_float(f: f64) -> String {
     format!("{sign}{body}")
 }
 
+/// How values are written as JSON.
+#[derive(Clone, Copy)]
+pub struct JsonOptions {
+    /// Evaluates nested values; without it they are an error.
+    pub strict: bool,
+    /// Copies paths to the store and writes their store path.
+    pub copy: bool,
+}
+
 /// `builtins.toJSON`; path values are copied to the store.
 pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<()> {
-    to_json_at(ev, v, out, ctx, 1)
+    let opts = JsonOptions {
+        strict: true,
+        copy: true,
+    };
+    to_json_at(ev, v, out, ctx, 1, opts)
+}
+
+/// [`to_json`] with other `opts`.
+pub fn to_json_with(
+    ev: &Eval,
+    v: &Value,
+    out: &mut String,
+    ctx: &mut Context,
+    opts: JsonOptions,
+) -> R<()> {
+    to_json_at(ev, v, out, ctx, 1, opts)
 }
 
 /// [`to_json`] at a nesting `depth`. Nix bounds the recursion of its JSON
 /// writer by `max-call-depth` rather than by the C++ stack, since a lazily
 /// produced structure can be infinitely deep without a call: `let f = n:
 /// { inner = f (n + 1); }; in f 0`.
-fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: usize) -> R<()> {
+fn to_json_at(
+    ev: &Eval,
+    v: &Value,
+    out: &mut String,
+    ctx: &mut Context,
+    depth: usize,
+    opts: JsonOptions,
+) -> R<()> {
     if depth > ev.opts.max_call_depth {
         return err("stack overflow; max-call-depth exceeded");
     }
-    let v = ev.force(v)?;
+    let v = match v {
+        Value::Thunk(t) if !opts.strict => match t.peek() {
+            Some(v) => v,
+            None => return err("cannot convert a thunk to JSON"),
+        },
+        Value::Lambda(_) if !opts.strict && depth > 1 => {
+            return err("cannot convert a thunk to JSON");
+        }
+        v => ev.force(v)?,
+    };
     match &v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -360,7 +542,7 @@ fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: 
                 &v,
                 &CoerceOpts {
                     more: false,
-                    copy: true,
+                    copy: opts.copy,
                 },
                 ctx,
             )?;
@@ -372,7 +554,7 @@ fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: 
                 if i > 0 {
                     out.push(',');
                 }
-                to_json_at(ev, &x.get(), out, ctx, depth + 1)?;
+                to_json_at(ev, &x.get(), out, ctx, depth + 1, opts)?;
             }
             out.push(']');
         }
@@ -382,7 +564,7 @@ fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: 
                     &v,
                     &CoerceOpts {
                         more: false,
-                        copy: true,
+                        copy: opts.copy,
                     },
                     ctx,
                 )?;
@@ -391,7 +573,7 @@ fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: 
             }
             if let Some(p) = a.get(&ev.syms.out_path) {
                 // Nix re-enters `printValueAsJSON`, which counts a level.
-                return to_json_at(ev, &p, out, ctx, depth + 1);
+                return to_json_at(ev, &p, out, ctx, depth + 1, opts);
             }
             out.push('{');
             for (i, (k, x)) in a.iter().enumerate() {
@@ -401,7 +583,7 @@ fn to_json_at(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context, depth: 
                 check_no_nul(k.as_str())?;
                 json_string(k.as_str(), out);
                 out.push(':');
-                to_json_at(ev, &x.get(), out, ctx, depth + 1).map_err(|mut e| {
+                to_json_at(ev, &x.get(), out, ctx, depth + 1, opts).map_err(|mut e| {
                     e.trace.push(format!("while evaluating attribute '{k}'"));
                     e
                 })?;
