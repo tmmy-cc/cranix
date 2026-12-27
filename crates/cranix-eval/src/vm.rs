@@ -32,10 +32,8 @@ pub enum Op {
     },
     /// Evaluates the expression with the tree walker.
     Tree(&'static Expr),
-    /// Selects `path`; `hints` are the inline caches of its elements.
     Select {
         path: &'static [Key],
-        hints: Box<[Cell<u32>]>,
         default: Option<&'static Expr>,
         pos: Pos,
     },
@@ -173,7 +171,7 @@ fn lower_keys(path: &[Key]) -> &'static [Key] {
     leak_slice(
         path.iter()
             .map(|k| match k {
-                Key::Static(s) => Key::Static(s.clone()),
+                Key::Static(s, _) => Key::Static(s.clone(), Cell::new(0)),
                 Key::Dynamic(e) => Key::Dynamic(lower(e)),
             })
             .collect(),
@@ -223,7 +221,6 @@ impl Builder {
                 self.r#gen(e);
                 self.ops.push(Op::Select {
                     path: lower_keys(path),
-                    hints: path.iter().map(|_| Cell::new(0)).collect(),
                     default: default.map(lower),
                     pos: *pos,
                 });
@@ -428,14 +425,9 @@ impl Eval {
                 stack.push(self.force_slot(lookup(env, *up), *idx as usize)?);
             }
             Op::Tree(e) => stack.push(self.eval(e, env)?),
-            Op::Select {
-                path,
-                hints,
-                default,
-                pos,
-            } => {
+            Op::Select { path, default, pos } => {
                 let v = stack.pop().unwrap();
-                stack.push(self.select_hinted(v, path, Some(hints), *default, env, *pos)?);
+                stack.push(self.select(v, path, *default, env, *pos)?);
             }
             Op::HasAttr(path) => {
                 let v = stack.pop().unwrap();

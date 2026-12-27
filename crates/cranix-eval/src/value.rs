@@ -852,7 +852,7 @@ impl Attrs {
                 hint.set(i as u32);
                 Some(&v[i].1)
             }
-            (None, Some(l)) => l.base.item(k),
+            (None, Some(l)) => l.base.get_hinted(k, hint),
             (None, None) => None,
         }
     }

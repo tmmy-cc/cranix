@@ -841,12 +841,12 @@ impl Eval {
         match e {
             Expr::Const(v) => Ok(v.clone()),
             Expr::Local { up, idx } => self.force_slot(lookup(env, *up), *idx as usize),
-            Expr::WithVar { name, pos } => {
+            Expr::WithVar { name, at, pos } => {
                 let mut cur = Some(env);
                 while let Some(en) = cur {
                     if let Some(attrs) = en.with_attrs() {
                         let a = self.force_attrs(&attrs)?;
-                        if let Some(v) = a.item(name) {
+                        if let Some(v) = a.get_hinted(name, at) {
                             return self.force_item(v);
                         }
                     }
@@ -934,35 +934,24 @@ impl Eval {
 
     pub(crate) fn select(
         &self,
-        v: Value,
-        path: &[Key],
-        default: Option<&'static Expr>,
-        env: &Env,
-        pos: Pos,
-    ) -> R<Value> {
-        self.select_hinted(v, path, None, default, env, pos)
-    }
-
-    /// [`Eval::select`] with one inline cache per path element.
-    pub(crate) fn select_hinted(
-        &self,
         mut v: Value,
         path: &[Key],
-        hints: Option<&[std::cell::Cell<u32>]>,
         default: Option<&'static Expr>,
         env: &Env,
         pos: Pos,
     ) -> R<Value> {
-        for (i, k) in path.iter().enumerate() {
-            let k = self.key(k, env)?;
-            match &v {
+        for k in path {
+            let made;
+            let (k, at) = match k {
+                Key::Static(name, at) => (name, at),
+                Key::Dynamic(e) => {
+                    made = (self.dynamic_key(e, env)?, Cell::new(0));
+                    (&made.0, &made.1)
+                }
+            };
+            match v {
                 Value::Attrs(a) => {
-                    let a = a.clone();
-                    let found = match hints {
-                        Some(h) => a.get_hinted(&k, &h[i]),
-                        None => a.item(&k),
-                    };
-                    match found {
+                    match a.get_hinted(k, at) {
                         Some(x) => {
                             // A black hole reached here means the attribute
                             // depends on itself, so point at the selection.
@@ -986,7 +975,7 @@ impl Eval {
                         }
                     }
                 }
-                _ => {
+                v => {
                     if let Some(d) = default {
                         return self.eval(d, env);
                     }
@@ -1008,17 +997,22 @@ impl Eval {
         // Each path element is forced only when the next one is looked up
         // in it, so the value at the end of the path stays lazy.
         for (i, k) in path.iter().enumerate() {
-            if i > 0 {
-                v = self.force(&v)?;
-            }
-            let k = self.key(k, env)?;
-            match &v {
-                Value::Attrs(a) => match a.get(&k) {
-                    Some(x) => v = x.clone(),
-                    None => return Ok(Value::Bool(false)),
-                },
-                _ => return Ok(Value::Bool(false)),
-            }
+            let made;
+            let (k, at) = match k {
+                Key::Static(name, at) => (name, at),
+                Key::Dynamic(e) => {
+                    made = (self.dynamic_key(e, env)?, Cell::new(0));
+                    (&made.0, &made.1)
+                }
+            };
+            let Value::Attrs(a) = v else {
+                return Ok(Value::Bool(false));
+            };
+            v = match a.get_hinted(k, at) {
+                Some(_) if i + 1 == path.len() => return Ok(Value::Bool(true)),
+                Some(x) => self.force_item(x)?,
+                None => return Ok(Value::Bool(false)),
+            };
         }
         Ok(Value::Bool(true))
     }
@@ -1249,14 +1243,9 @@ impl Eval {
         ]))
     }
 
-    fn key(&self, k: &Key, env: &Env) -> R<Sym> {
-        match k {
-            Key::Static(s) => Ok(s.clone()),
-            Key::Dynamic(e) => {
-                let v = self.eval(e, env)?;
-                Ok(Sym::new(&self.force_str(&v)?.s))
-            }
-        }
+    fn dynamic_key(&self, e: &'static Expr, env: &Env) -> R<Sym> {
+        let v = self.eval(e, env)?;
+        Ok(Sym::new(&self.force_str(&v)?.s))
     }
 
     /// Evaluates an operand of `&&`, `||` or `->`.

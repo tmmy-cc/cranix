@@ -14,7 +14,10 @@ use crate::parser::Deprecation;
 use crate::value::{Positions, Sym, Value};
 
 pub enum Key {
-    Static(Sym),
+    /// A name, and where a set last had it: see [`Attrs::get_hinted`].
+    ///
+    /// [`Attrs::get_hinted`]: crate::value::Attrs::get_hinted
+    Static(Sym, Cell<u32>),
     Dynamic(&'static Expr),
 }
 
@@ -56,6 +59,8 @@ pub enum Expr {
     },
     WithVar {
         name: Sym,
+        /// Where a set last had it, as in [`Key::Static`].
+        at: Cell<u32>,
         pos: Pos,
     },
     Select {
@@ -450,6 +455,7 @@ impl Compiler {
         }
         if has_with {
             Ok(leak(Expr::WithVar {
+                at: Cell::new(0),
                 name: name.clone(),
                 pos,
             }))
@@ -487,7 +493,7 @@ impl Compiler {
         path.into_iter()
             .map(|k| {
                 Ok(match k {
-                    AttrName::Static(s) => Key::Static(s),
+                    AttrName::Static(s) => Key::Static(s, Cell::new(0)),
                     AttrName::Dynamic(e) => Key::Dynamic(self.expr(*e, None)?),
                 })
             })
@@ -664,7 +670,7 @@ impl Compiler {
                 let attrs = self.rec_attrs(tree)?;
                 leak(Expr::Select {
                     e: attrs,
-                    path: Box::new([Key::Static(Sym::new("body"))]),
+                    path: Box::new([Key::Static(Sym::new("body"), Cell::new(0))]),
                     default: None,
                     pos,
                 })
@@ -717,7 +723,7 @@ impl Compiler {
                 let src = local(0, base + i as u32);
                 leak(Expr::Select {
                     e: src,
-                    path: Box::new([Key::Static(n)]),
+                    path: Box::new([Key::Static(n, Cell::new(0))]),
                     default: None,
                     pos,
                 })
