@@ -554,6 +554,7 @@ pub const COMMANDS: &[Cmd] = &[
     c!(
         "show-config",
         &[
+            o!(&["--json"], &[], "print JSON"),
             o!(
                 &["--show-secrets"],
                 &[],
@@ -1194,6 +1195,7 @@ pub const COMMANDS: &[Cmd] = &[
         &[c!(
             "show",
             &[
+                o!(&["--json"], &[], "print JSON"),
                 o!(
                     &["--show-secrets"],
                     &[],

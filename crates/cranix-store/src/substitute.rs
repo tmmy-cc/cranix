@@ -123,7 +123,7 @@ pub fn open_cache(url: &str, s: &Settings) -> Result<BinaryCache> {
         ));
     }
     let mut refs: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
-    refs.extend(cache.param("secret-key"));
+    refs.extend(cache.secret_keys());
     let signers = crate::binary_cache::read_signers(refs, s)?;
     if signers.is_empty() {
         return Err(format!(

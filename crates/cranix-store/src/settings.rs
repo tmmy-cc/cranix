@@ -39,6 +39,20 @@ pub enum Kind {
     Value,
 }
 
+/// `NIX_SSL_CERT_FILE`, which `cranix` sets when it starts where the user
+/// did not.
+fn ca_file_of_env() -> Option<&'static str> {
+    static FILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var("NIX_SSL_CERT_FILE").ok());
+    file.as_deref().filter(|f| !f.is_empty())
+}
+
+/// The default of `ssl-cert-file`, if the file is there.
+pub(crate) fn default_ca_file() -> Option<String> {
+    let there = |f: &&str| std::path::Path::new(f).exists();
+    ca_file_of_env().filter(there).map(str::to_string)
+}
+
 /// Settings cranix parses but has no behaviour for: the value they hold by
 /// default, so `config show` reports them as Nix does. They are kept in
 /// [`BuildOptions::accepted`](crate::build::BuildOptions).
@@ -84,7 +98,6 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "impure-env" => "",
         "keep-build-log" => "true",
         "keep-derivations" => "true",
-        "keep-env-derivations" => "false",
         "keep-outputs" => "false",
         "log-lines" => "25",
         "max-build-log-size" => "0",
@@ -105,7 +118,7 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "restrict-eval" => "false",
         "run-diff-hook" => "false",
         "show-trace" => "false",
-        "ssl-cert-file" => "/etc/ssl/certs/ca-certificates.crt",
+        "ssl-cert-file" => ca_file_of_env().unwrap_or("/etc/ssl/certs/ca-certificates.crt"),
         "stalled-download-timeout" => "300",
         "store" => "auto",
         "sync-before-registering" => "false",
@@ -124,13 +137,15 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Checks that `value` is a valid value for the setting `name` as far as its
-/// kind goes, without storing it.
-pub fn validate(name: &str, value: &str) -> Result<()> {
-    if Settings::kind(name) == Some(Kind::Bool) {
-        parse_bool(name, value)?;
-    }
-    Ok(())
+/// `value` for the setting `name` of [`accepted_default`] as it is shown,
+/// checked as far as its kind goes.
+pub fn normalize(name: &str, value: &str) -> Result<String> {
+    let is_int = || accepted_default(name).is_some_and(|d| d.parse::<u64>().is_ok());
+    Ok(match Settings::kind(name) {
+        Some(Kind::Bool) => parse_bool(name, value)?.to_string(),
+        Some(Kind::Value) if is_int() => parse_int::<u64>(name, value)?.to_string(),
+        _ => value.to_string(),
+    })
 }
 
 /// Every setting of Nix 2.35.6, with its deprecated aliases. Settings in
@@ -518,6 +533,12 @@ fn canonical_alias(name: &str) -> &str {
         "binary-caches-parallel-connections" => "http-connections",
         "build-impersonate-linux-26" => "impersonate-linux-26",
         "build-keep-log" => "keep-build-log",
+        "build-fallback" => "fallback",
+        "build-max-log-size" => "max-build-log-size",
+        "download-attempts" => "filetransfer-retry-attempts",
+        "env-keep-derivations" => "keep-env-derivations",
+        "gc-keep-derivations" => "keep-derivations",
+        "gc-keep-outputs" => "keep-outputs",
         "substitution-max-jobs" => "max-substitution-jobs",
         n => n,
     }
@@ -649,6 +670,9 @@ impl Settings {
                     self.experimental_features.clear();
                 }
                 self.experimental_features.extend(words(value));
+                if self.experimental_features.contains("flakes") {
+                    self.experimental_features.insert("fetch-tree".into());
+                }
                 self.sync_features();
             }
             "access-tokens" => {
@@ -693,10 +717,7 @@ impl Settings {
             "upload-required" => self.upload_required = parse_bool(name, value)?,
             "upload-exclude-local" => self.upload_exclude_local = parse_bool(name, value)?,
             "eval-cache" => self.eval_cache = parse_bool(name, value)?,
-            // Nix 2.35's name; download-attempts stays an alias.
-            "download-attempts" | "filetransfer-retry-attempts" => {
-                self.retry.attempts = parse_int(name, value)?
-            }
+            "filetransfer-retry-attempts" => self.retry.attempts = parse_int(name, value)?,
             "filetransfer-retry-delay" => self.retry.delay = parse_int(name, value)?,
             "filetransfer-retry-delay-rate-limited" => {
                 self.retry.delay_rate_limited = parse_int(name, value)?
@@ -705,7 +726,7 @@ impl Settings {
             "filetransfer-retry-jitter" => self.retry.jitter = parse_bool(name, value)?,
             "builders" => self.builders = value.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories = parse_bool(name, value)?,
-            "env-keep-derivations" => self.env_keep_derivations = parse_bool(name, value)?,
+            "keep-env-derivations" => self.env_keep_derivations = parse_bool(name, value)?,
             "system" => self.build.system = value.to_string(),
             "tarball-ttl" => self.fetch.tarball_ttl = parse_int(name, value)?,
             "flake-registry" => self.fetch.flake_registry = value.to_string(),
@@ -755,7 +776,7 @@ impl Settings {
                 .join(" "),
             "require-sigs" => self.require_sigs.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories.to_string(),
-            "env-keep-derivations" => self.env_keep_derivations.to_string(),
+            "keep-env-derivations" => self.env_keep_derivations.to_string(),
             "substitute" => self.substitute.to_string(),
             "max-substitution-jobs" => self.max_substitution_jobs.to_string(),
             "max-call-depth" => self.max_call_depth.to_string(),
@@ -785,7 +806,7 @@ impl Settings {
             "upload-exclude-names" => list(&self.upload_exclude_names),
             "upload-exclude-local" => self.upload_exclude_local.to_string(),
             "eval-cache" => self.eval_cache.to_string(),
-            "download-attempts" | "filetransfer-retry-attempts" => self.retry.attempts.to_string(),
+            "filetransfer-retry-attempts" => self.retry.attempts.to_string(),
             "filetransfer-retry-delay" => self.retry.delay.to_string(),
             "filetransfer-retry-delay-rate-limited" => self.retry.delay_rate_limited.to_string(),
             "filetransfer-retry-max-delay" => self.retry.max_delay.to_string(),
@@ -878,10 +899,11 @@ impl Settings {
     /// The names [`Settings::get`] knows, sorted.
     pub fn names() -> impl Iterator<Item = &'static str> {
         let s = Settings::default();
-        NIX_SETTINGS
-            .iter()
-            .map(|(n, _)| *n)
-            .filter(move |n| s.get(n).is_some())
+        let mut names: Vec<&str> = NIX_SETTINGS.iter().map(|(n, _)| *n).collect();
+        names.retain(|n| s.get(n).is_some());
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter()
     }
 
     /// Applies the settings in `text`; `base` resolves relative includes.
@@ -1028,9 +1050,10 @@ pub fn config_files() -> Vec<PathBuf> {
             .collect(),
         Err(_) => {
             let dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_else(|_| "/etc/xdg".into());
-            std::iter::once(config_home())
-                .chain(dirs.split(':').filter(|s| !s.is_empty()).map(PathBuf::from))
-                .map(|d| d.join("nix/nix.conf"))
+            let dirs = dirs.split(':').filter(|s| !s.is_empty());
+            std::iter::once(crate::dirs::nix_config())
+                .chain(dirs.map(|d| Path::new(d).join("nix")))
+                .map(|d| d.join("nix.conf"))
                 .collect()
         }
     };
@@ -1132,7 +1155,23 @@ mod tests {
         assert_eq!(s.retry.max_delay, 60 << 10);
         assert!(s.set("tarball-ttl", "1X").is_err());
         assert!(s.set("filetransfer-retry-delay", "9T").is_err());
-        assert_eq!(s.get("download-attempts").as_deref(), Some("7"));
+        assert_eq!(s.get("filetransfer-retry-attempts").as_deref(), Some("7"));
+        s.set("download-attempts", "8").unwrap();
+        s.set("gc-keep-outputs", "yes").unwrap();
+        s.set("connect-timeout", "1K").unwrap();
+        s.set("timeout", "1K").unwrap();
+        s.set("allowed-uris", "a").unwrap();
+        s.set("extra-allowed-uris", "b c").unwrap();
+        for (name, value) in [
+            ("filetransfer-retry-attempts", "8"),
+            ("keep-outputs", "true"),
+            ("connect-timeout", "1024"),
+            ("timeout", "1024"),
+            ("allowed-uris", "a b c"),
+        ] {
+            assert_eq!(s.get(name).as_deref(), Some(value), "{name}");
+        }
+        assert!(s.set("log-lines", "many").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 

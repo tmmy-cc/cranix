@@ -313,12 +313,8 @@ impl Default for BuildOptions {
     }
 }
 
-use crate::settings::parse_bool;
-
-fn parse_num<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
-    v.parse()
-        .map_err(|_| format!("option '{name}' has invalid value '{v}'; expected an integer"))
-}
+use crate::compression::Compression;
+use crate::settings::{Kind, Settings, parse_bool, parse_int};
 
 impl BuildOptions {
     /// A message about realisation, sent where build output goes.
@@ -350,7 +346,16 @@ impl BuildOptions {
             "allowed-impure-host-deps" => set_list(&mut self.allowed_impure_host_deps),
             "system-features" => set_list(&mut self.system_features),
             "extra-platforms" | "build-extra-platforms" => set_list(&mut self.extra_platforms),
-            _ if append => return Ok(false),
+            _ if append => {
+                let is_list = Settings::kind(base) == Some(Kind::List);
+                let Some(default) = crate::settings::accepted_default(base).filter(|_| is_list)
+                else {
+                    return Ok(false);
+                };
+                let list = self.accepted.entry(base.to_string());
+                let list = list.or_insert_with(|| default.to_string());
+                *list = format!("{list} {value}").trim().to_string();
+            }
             "sandbox" | "build-use-sandbox" | "build-use-chroot" => {
                 self.sandbox = SandboxMode::parse(value)?
             }
@@ -377,16 +382,16 @@ impl BuildOptions {
             "darwin-log-sandbox-violations" => {
                 self.darwin_log_sandbox_violations = parse_bool(name, value)?
             }
-            "timeout" | "build-timeout" => self.timeout = parse_num(name, value)?,
+            "timeout" | "build-timeout" => self.timeout = parse_int(name, value)?,
             "max-silent-time" | "build-max-silent-time" => {
-                self.max_silent_time = parse_num(name, value)?
+                self.max_silent_time = parse_int(name, value)?
             }
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
             "keep-going" => self.keep_going = parse_bool(name, value)?,
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
-            "start-id" => self.start_id = parse_num(name, value)?,
-            "id-count" => self.id_count = parse_num(name, value)?,
+            "start-id" => self.start_id = parse_int(name, value)?,
+            "id-count" => self.id_count = parse_int(name, value)?,
             "filter-syscalls" => self.filter_syscalls = parse_bool(name, value)?,
             "allow-new-privileges" => self.allow_new_privileges = parse_bool(name, value)?,
             "use-cgroups" => self.use_cgroups = parse_bool(name, value)?,
@@ -396,11 +401,11 @@ impl BuildOptions {
                         .map(|n| n.get())
                         .unwrap_or(1)
                 } else {
-                    parse_num(name, value)?
+                    parse_int(name, value)?
                 }
             }
             "cores" | "build-cores" => {
-                let n: usize = parse_num(name, value)?;
+                let n: usize = parse_int(name, value)?;
                 self.cores = if n == 0 {
                     std::thread::available_parallelism()
                         .map(|n| n.get())
@@ -413,8 +418,8 @@ impl BuildOptions {
                 if crate::settings::accepted_default(name).is_none() {
                     return Ok(false);
                 }
-                crate::settings::validate(name, value)?;
-                self.accepted.insert(name.to_string(), value.to_string());
+                let value = crate::settings::normalize(name, value)?;
+                self.accepted.insert(name.to_string(), value);
                 return Ok(true);
             }
         }
@@ -1821,15 +1826,15 @@ impl Store {
             real.clone()
         };
         log.info(&format!("downloading '{url}'"));
-        let mut cmd = Command::new("curl");
-        cmd.args(["--fail", "--location", "--silent", "--show-error"])
-            .args(["--user-agent", &crate::http::user_agent()])
-            .args(crate::http::REPORT)
-            .arg("--output")
-            .arg(&dest)
-            .arg(url);
         let cancelled = || opts.check_cancelled();
         crate::retry::Retry::configured().run_unless(cancelled, "download", url, || {
+            let mut cmd = Command::new("curl");
+            cmd.args(["--fail", "--location", "--silent", "--show-error"])
+                .args(crate::transfer::args())
+                .args(crate::http::REPORT)
+                .arg("--output")
+                .arg(&dest);
+            crate::http::download_with(&mut cmd, url)?;
             let out = match &opts.cancel {
                 Some(c) => c.output(&mut cmd),
                 None => cmd.output(),
@@ -1858,34 +1863,17 @@ impl Store {
 /// Restores the NAR in `file` to `dest`, decompressing by the URL's
 /// extension like Nix's builtin fetcher.
 fn unpack_nar(url: &str, file: &Path, dest: &Path) -> Result<()> {
-    let tool = [
-        (".xz", "xz"),
-        (".bz2", "bzip2"),
-        (".zst", "zstd"),
-        (".gz", "gzip"),
-        (".br", "brotli"),
-    ]
-    .iter()
-    .find(|(ext, _)| url.ends_with(ext))
-    .map(|(_, t)| *t);
-    let err = |e: std::io::Error| format!("unpacking '{url}': {e}");
-    match tool {
-        None => nar::restore(fs::File::open(file).map_err(err)?, dest).map_err(err),
-        Some(t) => {
-            let mut child = Command::new(t)
-                .args(["-d", "-c"])
-                .arg(file)
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("running {t}: {e}"))?;
-            let r = nar::restore(child.stdout.take().unwrap(), dest).map_err(err);
-            let st = child.wait().map_err(|e| format!("waiting for {t}: {e}"))?;
-            if !st.success() {
-                return Err(format!("decompressing '{url}' with {t} failed ({st})"));
-            }
-            r
-        }
-    }
+    let methods = [
+        (".xz", Compression::Xz),
+        (".bz2", Compression::Bzip2),
+        (".zst", Compression::Zstd),
+        (".gz", Compression::Gzip),
+        (".br", Compression::Brotli),
+    ];
+    let method = methods.iter().find(|(ext, _)| url.ends_with(ext));
+    let method = method.map_or(Compression::None, |m| m.1);
+    let unpack = || nar::restore(method.decoder(fs::File::open(file)?)?, dest);
+    unpack().map_err(|e| format!("unpacking '{url}': {e}"))
 }
 
 /// The log pipe of a builder. It ends when every process that has it open

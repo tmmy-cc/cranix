@@ -18,6 +18,7 @@ use cranix_store::substitute::{Substituters, open_cache};
 
 mod cache_serve;
 mod completion;
+mod config_cmd;
 mod copy_cmd;
 mod eval_cache;
 mod flake_cmd;
@@ -115,7 +116,8 @@ commands:
   key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
   completion bash|zsh|fish                       print a shell completion script
   man [--out DIR]                                write the manual pages (default: ./man)
-  config show [--show-secrets] [--no-net] [NAME] print the settings in effect
+  config show [--json] [--show-secrets] [--no-net] [NAME]
+                                                 print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
   nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
         | -q [-a] [-s] [-P] [--out-path] [--json [--meta]]
@@ -354,6 +356,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     }
     cranix_fetchers::set_settings(|f| *f = cli.settings.fetch.clone());
     cli.settings.retry.configure();
+    cranix_store::transfer::Transfer::from_settings(&cli.settings)?.configure();
     Ok(cli)
 }
 
@@ -676,9 +679,9 @@ fn run() -> Result<(), String> {
         "key" => cmd_key(&cli.settings, &args),
         "completion" => completion::cmd_completion(&args),
         "man" => man::cmd_man(&args),
-        "config" => cmd_config(&cli, &args),
+        "config" => config_cmd::run(&cli, &args, json),
         // The pre-2.20 spelling, which tools that check nix.conf still use.
-        "show-config" => cmd_config(&cli, &[vec!["show".to_string()], args].concat()),
+        "show-config" => config_cmd::run(&cli, &[vec!["show".to_string()], args].concat(), json),
         "daemon" => {
             if cli.remote.is_some() {
                 return Err("cranix daemon serves a local store; pass --store DIR".into());
@@ -4362,39 +4365,6 @@ fn cmd_cache_path_info(
         );
     }
     Ok(())
-}
-
-/// `config show [--show-secrets] [NAME]`: the settings in effect, as
-/// `name = value` lines. Secrets in substituter URLs and access tokens are
-/// hidden unless `--show-secrets` is given.
-fn cmd_config(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let secrets = args.iter().any(|a| a == "--show-secrets");
-    // `--no-net` is accepted for Nix compatibility: showing settings never uses the network.
-    let rest: Vec<&String> = args
-        .iter()
-        .filter(|a| *a != "--show-secrets" && *a != "--no-net")
-        .collect();
-    let value = |n: &str| {
-        if secrets {
-            cli.settings.get(n)
-        } else {
-            cli.settings.get_shown(n)
-        }
-    };
-    match rest.as_slice() {
-        [c] if *c == "show" => {
-            for n in Settings::names() {
-                println!("{n} = {}", value(n).unwrap_or_default());
-            }
-            Ok(())
-        }
-        [c, name] if *c == "show" => {
-            let v = value(name).ok_or_else(|| format!("could not find setting '{name}'"))?;
-            println!("{v}");
-            Ok(())
-        }
-        _ => Err("usage: cranix config show [--show-secrets] [NAME]".into()),
-    }
 }
 
 /// `instantiate --parse`: checks the syntax of a file or expression. Unlike

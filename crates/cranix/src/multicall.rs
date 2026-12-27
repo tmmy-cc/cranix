@@ -808,11 +808,7 @@ fn gc_profiles() -> Vec<PathBuf> {
     let state = std::env::var_os("NIX_STATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/nix/var/nix"));
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    let user_state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/state"));
-    let mut dirs = vec![user_state.join("nix/profiles")];
+    let mut dirs = vec![cranix_store::dirs::nix_state().join("profiles")];
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         dirs.push(state.join("profiles"));
@@ -1152,11 +1148,7 @@ fn channels_profile() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("/nix/var/nix"));
         return state.join("profiles/per-user/root/channels");
     }
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/state"))
-        .join("nix/profiles/channels")
+    cranix_store::dirs::nix_state().join("profiles/channels")
 }
 
 #[cfg(test)]

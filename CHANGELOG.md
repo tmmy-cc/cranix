@@ -40,6 +40,11 @@ reads them.
 - `filetransfer-retry-attempts`, `-delay`, `-delay-rate-limited`, `-max-delay` and `-jitter` decide when failed transfers of caches, fetchers and `builtin:fetchurl` are tried again, as in Nix, with the `Retry-After` header; the URL of a cache overrides them with `retry-attempts`, `retry-delay`, `retry-delay-rate-limited` and `retry-max-delay`
 - A response of a binary cache that breaks off is an error that is tried again; it was taken for the whole file
 - `flake prefetch` (with `--json` and `--out-link`), `flake prefetch-inputs` and `flake clone` of Nix 2.35.6; `flake info` warns that it is the old name of `flake metadata`
+- Store URLs take the parameters of Nix 2.35.6: `secret-keys`, `compression-level`, `parallel-compression`, `narinfo-compression`, `ls-compression`, `log-compression`, `write-nar-listing`, `index-debug-info`, `tls-certificate`, `tls-private-key` and more compression methods; for S3 `multipart-upload` (off by default), `multipart-chunk-size`, `storage-class`, endpoints with a path, and credentials of `aws sso login`, assumed roles and web identity tokens. Credentials in the environment come before `profile`
+- `fetchurl` and `fetchTarball` download `s3://` URLs
+- `user-agent-suffix`, `connect-timeout`, `stalled-download-timeout`, `download-speed`, `http2`, `http3` and `ssl-cert-file` apply to every download; they were accepted and ignored. As in Nix, `ssl-cert-file` goes before `CURL_CA_BUNDLE`
+- `config show --json`; the list is sorted, has no old names of settings, and shows integers with a unit as numbers. `extra-` appends to every list setting, and all old names of Nix settings are accepted
+- `NIX_CACHE_HOME`, `NIX_CONFIG_HOME` and `NIX_STATE_HOME` name the directories of the user, and `NIX_SSHOPTS` is split like a shell command, as in Nix
 - `vuln-db update` downloads the OSV data from the address OSV publishes it at; the one it used does not exist, so the update failed; advisories OSV has withdrawn are left out of the database
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI

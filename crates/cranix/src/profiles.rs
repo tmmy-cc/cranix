@@ -34,11 +34,9 @@ pub fn home() -> PathBuf {
     env_path("HOME").unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// `$XDG_STATE_HOME/nix`, or `~/.local/state/nix`.
+/// `$NIX_STATE_HOME`, `$XDG_STATE_HOME/nix`, or `~/.local/state/nix`.
 pub fn nix_user_state_dir() -> PathBuf {
-    env_path("XDG_STATE_HOME")
-        .unwrap_or_else(|| home().join(".local/state"))
-        .join("nix")
+    cranix_store::dirs::nix_state()
 }
 
 /// Nix's state directory: `NIX_STATE_DIR` or `/nix/var/nix`, whatever

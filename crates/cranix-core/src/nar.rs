@@ -4,6 +4,7 @@
 //! Every token is a little-endian u64 length followed by the bytes, padded
 //! with zeros to a multiple of 8.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
@@ -17,14 +18,29 @@ const MAGIC: &str = "nix-archive-1";
 /// a directory.
 pub type Filter<'a> = &'a mut dyn FnMut(&Path, &fs::Metadata) -> io::Result<bool>;
 
+/// What a NAR holds, with the place of each file's contents in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listing {
+    File {
+        executable: bool,
+        size: u64,
+        offset: u64,
+    },
+    Symlink(String),
+    Directory(BTreeMap<String, Listing>),
+}
+
 struct Writer<W: Write> {
     out: W,
+    /// How many bytes were written.
+    at: u64,
 }
 
 impl<W: Write> Writer<W> {
     fn bytes(&mut self, b: &[u8]) -> io::Result<()> {
         self.out.write_all(&(b.len() as u64).to_le_bytes())?;
         self.out.write_all(b)?;
+        self.at += 8 + b.len() as u64;
         self.pad(b.len() as u64)
     }
 
@@ -32,6 +48,7 @@ impl<W: Write> Writer<W> {
         let rem = (len % 8) as usize;
         if rem != 0 {
             self.out.write_all(&[0u8; 8][..8 - rem])?;
+            self.at += 8 - rem as u64;
         }
         Ok(())
     }
@@ -40,26 +57,30 @@ impl<W: Write> Writer<W> {
         self.bytes(s.as_bytes())
     }
 
-    fn node(&mut self, path: &Path, filter: &mut Option<Filter<'_>>) -> io::Result<()> {
+    fn node(&mut self, path: &Path, filter: &mut Option<Filter<'_>>) -> io::Result<Listing> {
         let md = fs::symlink_metadata(path)?;
         self.s("(")?;
         let ft = md.file_type();
-        if ft.is_symlink() {
+        let listing = if ft.is_symlink() {
             self.s("type")?;
             self.s("symlink")?;
             self.s("target")?;
             let t = fs::read_link(path)?;
             self.bytes(t.as_os_str().as_encoded_bytes())?;
+            Listing::Symlink(t.to_string_lossy().into_owned())
         } else if ft.is_file() {
             self.s("type")?;
             self.s("regular")?;
-            if md.permissions().mode() & 0o100 != 0 {
+            let executable = md.permissions().mode() & 0o100 != 0;
+            if executable {
                 self.s("executable")?;
                 self.s("")?;
             }
             self.s("contents")?;
             let len = md.len();
             self.out.write_all(&len.to_le_bytes())?;
+            let offset = self.at + 8;
+            self.at = offset + len;
             let mut f = fs::File::open(path)?;
             let copied = io::copy(&mut (&mut f).take(len), &mut self.out)?;
             if copied != len {
@@ -69,11 +90,17 @@ impl<W: Write> Writer<W> {
                 ));
             }
             self.pad(len)?;
+            Listing::File {
+                executable,
+                size: len,
+                offset,
+            }
         } else if ft.is_dir() {
             self.s("type")?;
             self.s("directory")?;
             let mut entries: Vec<_> = fs::read_dir(path)?.collect::<io::Result<_>>()?;
             entries.sort_by_key(|a| a.file_name());
+            let mut listed = BTreeMap::new();
             for e in entries {
                 let child = e.path();
                 if let Some(f) = filter.as_mut()
@@ -86,16 +113,19 @@ impl<W: Write> Writer<W> {
                 self.s("name")?;
                 self.bytes(e.file_name().as_encoded_bytes())?;
                 self.s("node")?;
-                self.node(&child, filter)?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                listed.insert(name, self.node(&child, filter)?);
                 self.s(")")?;
             }
+            Listing::Directory(listed)
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!("file '{}' has an unsupported type", path.display()),
             ));
-        }
-        self.s(")")
+        };
+        self.s(")")?;
+        Ok(listing)
     }
 }
 
@@ -104,22 +134,29 @@ pub fn dump(path: &Path, out: impl Write) -> io::Result<()> {
     dump_filtered(path, out, None)
 }
 
-pub fn dump_filtered(
-    path: &Path,
-    out: impl Write,
-    mut filter: Option<Filter<'_>>,
-) -> io::Result<()> {
+pub fn dump_filtered(path: &Path, out: impl Write, filter: Option<Filter<'_>>) -> io::Result<()> {
+    dump_node(path, out, filter).map(drop)
+}
+
+/// [`dump`] that also returns what the NAR holds.
+pub fn dump_listed(path: &Path, out: impl Write) -> io::Result<Listing> {
+    dump_node(path, out, None)
+}
+
+fn dump_node(path: &Path, out: impl Write, mut filter: Option<Filter<'_>>) -> io::Result<Listing> {
     let mut w = Writer {
         out: BufWriter::with_capacity(1 << 16, out),
+        at: 0,
     };
     w.s(MAGIC)?;
-    w.node(path, &mut filter)?;
-    w.out.flush()
+    let listing = w.node(path, &mut filter)?;
+    w.out.flush()?;
+    Ok(listing)
 }
 
 /// NAR of a single regular file held in memory.
 pub fn dump_bytes(contents: &[u8], executable: bool, out: impl Write) -> io::Result<()> {
-    let mut w = Writer { out };
+    let mut w = Writer { out, at: 0 };
     w.s(MAGIC)?;
     w.s("(")?;
     w.s("type")?;

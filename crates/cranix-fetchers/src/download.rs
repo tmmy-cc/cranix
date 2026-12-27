@@ -33,32 +33,32 @@ pub fn download(
     dest: &Path,
 ) -> Result<Transfer> {
     let hdr_file = dest.with_extension("headers");
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "--silent",
-        "--show-error",
-        "--location",
-        "--fail",
-        "--compressed",
-    ]);
-    cmd.args(["--user-agent", &http::user_agent()]);
-    cmd.arg("--dump-header")
-        .arg(&hdr_file)
-        .arg("--output")
-        .arg(dest);
-    // The part before `%{stderr}` goes to standard output.
-    cmd.arg(http::REPORT[0]).arg(format!(
-        "%{{http_code}} %{{url_effective}}{}",
-        http::REPORT[1]
-    ));
-    for (k, v) in headers {
-        cmd.arg("--header").arg(format!("{k}: {v}"));
-    }
-    if let Some(e) = expected_etag.filter(|e| !e.is_empty()) {
-        cmd.arg("--header").arg(format!("If-None-Match: {e}"));
-    }
-    cmd.arg("--").arg(url);
     let out = Retry::configured().run("download", url, || {
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--fail",
+            "--compressed",
+        ]);
+        cmd.args(cranix_store::transfer::args());
+        cmd.arg("--dump-header")
+            .arg(&hdr_file)
+            .arg("--output")
+            .arg(dest);
+        // The part before `%{stderr}` goes to standard output.
+        cmd.arg(http::REPORT[0]).arg(format!(
+            "%{{http_code}} %{{url_effective}}{}",
+            http::REPORT[1]
+        ));
+        for (k, v) in headers {
+            cmd.arg("--header").arg(format!("{k}: {v}"));
+        }
+        if let Some(e) = expected_etag.filter(|e| !e.is_empty()) {
+            cmd.arg("--header").arg(format!("If-None-Match: {e}"));
+        }
+        http::download_with(&mut cmd, url)?;
         let out = cmd.output().map_err(|e| format!("running curl: {e}"))?;
         Ok(match out.status.success() {
             true => Ok(out),

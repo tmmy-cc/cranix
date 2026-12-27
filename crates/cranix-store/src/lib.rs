@@ -15,6 +15,8 @@ mod ca;
 pub mod cancel;
 pub mod cgroup;
 pub mod check;
+pub mod compression;
+pub mod dirs;
 pub mod external_builder;
 mod fsutil;
 pub mod gc_roots;
@@ -36,6 +38,7 @@ pub mod select;
 pub mod settings;
 pub mod signer;
 pub mod substitute;
+pub mod transfer;
 pub mod upload;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

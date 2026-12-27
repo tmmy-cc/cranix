@@ -147,7 +147,8 @@ pub fn override_registry(from: Input, to: Input, extra: Attrs) {
 }
 
 pub fn user_registry_path() -> String {
-    format!("{}/nix/registry.json", crate::settings::config_dir())
+    let dir = cranix_store::dirs::nix_config();
+    dir.join("registry.json").to_string_lossy().into_owned()
 }
 
 pub fn system_registry_path() -> String {

@@ -44,19 +44,14 @@ impl EvalCache {
             return None;
         }
         let fp = locked.fingerprint(&ev.store)?;
-        let base = match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => {
-                PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache")
-            }
-        };
+        let base = cranix_store::dirs::cache()?;
         let key = format!(
             "{what}\u{0}{}\u{0}{}\u{0}{frag}",
             cli.system(),
             ev.store.dir.as_str()
         );
         Some(EvalCache {
-            path: base.join("cranix").join(FORMAT).join(format!("{fp}.json")),
+            path: base.join(FORMAT).join(format!("{fp}.json")),
             key,
         })
     }

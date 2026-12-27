@@ -10,20 +10,30 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::Result;
 use crate::binary_cache::redact_url;
+use crate::compression::Compression;
+use crate::fsutil::TempFile;
 use crate::retry::{Failure, Retry};
 
 #[derive(Clone, Debug, Default)]
 pub struct HttpClient {
     headers: Vec<(String, String)>,
     netrc_file: Option<PathBuf>,
+    /// The certificate and key that identify the client, as PEM files.
+    tls_client: [Option<PathBuf>; 2],
     retry: Retry,
     /// How long one request may take in all.
     timeout: Option<Duration>,
+    signer: Option<Signer>,
+    /// Data to send as the body of a `POST` request.
+    form: Option<String>,
+    /// Whether redirects are answers for the caller.
+    keeps_redirects: bool,
 }
 
 /// The status, headers and body of a finished request.
@@ -36,6 +46,28 @@ pub struct Response {
 }
 
 impl Response {
+    /// The body of `url` without the compression that `Content-Encoding`
+    /// names.
+    pub fn decoded(self, url: &str) -> Result<Vec<u8>> {
+        let mut body = self.body;
+        let encodings = self.headers.get("content-encoding").into_iter().flatten();
+        let encodings: Vec<&str> = encodings
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .collect();
+        for name in encodings.into_iter().rev() {
+            let name = name.to_ascii_lowercase();
+            if matches!(name.as_str(), "" | "identity") {
+                continue;
+            }
+            let name = name.strip_prefix("x-").unwrap_or(&name);
+            body = Compression::parse(name)
+                .and_then(|c| c.decompress(&body).map_err(|e| e.to_string()))
+                .map_err(|e| format!("decoding '{}': {e}", redact_url(url)))?;
+        }
+        Ok(body)
+    }
+
     /// The first value of the header `name` (lower case).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -47,11 +79,6 @@ impl Response {
 
 /// Separates the body, the headers and the status in curl's output.
 const SEP: u8 = 0x1f;
-
-/// The user agent of every request, which names Nix as Nix's does.
-pub fn user_agent() -> String {
-    format!("curl/8 Nix/{}", cranix_core::NIX_VERSION)
-}
 
 /// Has curl print the status and the headers of the response to standard
 /// error after its messages, for [`failure`].
@@ -95,6 +122,31 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// Has `cmd`, a run of curl, download `url`. An `s3://` URL stands for a
+/// request that is signed where there are credentials; the signature is for
+/// now, so each attempt needs a command of its own.
+pub fn download_with(cmd: &mut Command, url: &str) -> Result<()> {
+    if !url.starts_with("s3://") {
+        cmd.args(["--", url]);
+        return Ok(());
+    }
+    // The options hold secrets.
+    let (url, config) = crate::s3::resolve(url)?;
+    let config = TempFile::new("curl", config.as_bytes())?.into_reader()?;
+    cmd.args(["--config", "-", "--", &url]).stdin(config);
+    Ok(())
+}
+
+/// Makes the headers that sign a request, for each attempt anew.
+#[derive(Clone)]
+struct Signer(Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>);
+
+impl std::fmt::Debug for Signer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Signer")
+    }
+}
+
 impl HttpClient {
     pub fn new() -> HttpClient {
         HttpClient::default()
@@ -115,6 +167,11 @@ impl HttpClient {
     /// `netrc-file`.
     pub fn netrc_file(mut self, path: Option<PathBuf>) -> HttpClient {
         self.netrc_file = path;
+        self
+    }
+
+    pub fn tls_client(mut self, cert: Option<PathBuf>, key: Option<PathBuf>) -> HttpClient {
+        self.tls_client = [cert, key];
         self
     }
 
@@ -142,25 +199,43 @@ impl HttpClient {
         self
     }
 
+    /// Sends the headers that `sign` returns when a request starts.
+    pub(crate) fn signed_by(
+        mut self,
+        sign: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
+    ) -> HttpClient {
+        self.signer = Some(Signer(Arc::new(sign)));
+        self
+    }
+
+    /// Sends `form` as the body.
+    pub(crate) fn form(mut self, form: String) -> HttpClient {
+        self.form = Some(form);
+        self
+    }
+
+    /// Does not follow redirects, which would take secret headers along.
+    pub(crate) fn no_redirects(mut self) -> HttpClient {
+        self.keeps_redirects = true;
+        self
+    }
+
     pub fn timeout(mut self, d: Duration) -> HttpClient {
         self.timeout = Some(d);
         self
     }
 
     /// curl's options for this client, in its config file syntax.
-    fn config(&self) -> String {
-        let mut c = String::from("silent\nshow-error\nlocation\n");
-        if !self
-            .headers
-            .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case("user-agent"))
-        {
-            c.push_str(&format!("user-agent = {}\n", quote(&user_agent())));
+    pub(crate) fn config(&self) -> String {
+        let mut c = String::from("silent\nshow-error\n");
+        if !self.keeps_redirects {
+            c.push_str("location\n");
         }
         if let Some(t) = self.timeout {
             c.push_str(&format!("max-time = {:.3}\n", t.as_secs_f64()));
         }
-        for (n, v) in &self.headers {
+        let signed = self.signer.as_ref().map(|s| (s.0)());
+        for (n, v) in self.headers.iter().chain(signed.iter().flatten()) {
             c.push_str(&format!("header = {}\n", quote(&format!("{n}: {v}"))));
         }
         if let Some(f) = self.netrc_file.as_deref().filter(|f| f.exists()) {
@@ -169,11 +244,21 @@ impl HttpClient {
                 quote(&f.to_string_lossy())
             ));
         }
+        if let Some(form) = &self.form {
+            c.push_str(&format!("data-binary = {}\n", quote(form)));
+        }
+        for (option, file) in ["cert", "key"].iter().zip(&self.tls_client) {
+            if let Some(f) = file {
+                let f = quote(&f.to_string_lossy());
+                c.push_str(&format!("{option}-type = PEM\n{option} = {f}\n"));
+            }
+        }
         c
     }
 
     fn command(&self) -> Command {
         let mut c = Command::new("curl");
+        c.args(crate::transfer::args());
         c.args(["--config", "-"]).stdin(Stdio::piped());
         c
     }
@@ -248,13 +333,23 @@ impl HttpClient {
             .status)
     }
 
-    /// Uploads the file at `src` with `PUT`.
-    pub fn put_file(&self, url: &str, src: &Path, content_type: &str) -> Result<()> {
+    /// Uploads the file at `src`, compressed with `encoding`, with `PUT`.
+    pub fn put_file(
+        &self,
+        url: &str,
+        src: &Path,
+        content_type: &str,
+        encoding: Option<Compression>,
+    ) -> Result<()> {
         let src = src
             .to_str()
             .ok_or_else(|| format!("cannot upload '{}': its name is not UTF-8", src.display()))?;
         let ct = format!("Content-Type: {content_type}");
-        let resp = self.run(
+        let client = match encoding {
+            Some(e) => self.clone().header("Content-Encoding", e.name()),
+            None => self.clone(),
+        };
+        let resp = client.run(
             "upload",
             &[
                 "--upload-file",
@@ -298,8 +393,12 @@ impl HttpClient {
             "HEAD" => vec!["--head", "--output", "/dev/null"],
             m => vec!["--request", m],
         };
-        if let Some(src) = src {
-            args.extend(["--upload-file", src]);
+        let data = src.map(|s| format!("@{s}")).unwrap_or_default();
+        match src {
+            // curl adds the name of an uploaded file to such a URL.
+            Some(_) if url.ends_with('/') => args.extend(["--data-binary", &data]),
+            Some(src) => args.extend(["--upload-file", src]),
+            None => {}
         }
         client.run(
             if body.is_some() { "upload" } else { "download" },
