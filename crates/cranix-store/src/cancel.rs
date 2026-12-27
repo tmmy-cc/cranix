@@ -1,10 +1,10 @@
 //! Ends the builds that run when another one fails.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::{Command, ExitStatus};
 use std::sync::Mutex;
 
-use cranix_core::StorePath;
+use cranix_core::{StoreDir, StorePath};
 
 /// What became of the builds of a realisation that have no outputs.
 #[derive(Debug, Default)]
@@ -17,6 +17,39 @@ pub struct Failures {
 }
 
 impl Failures {
+    /// Why `drv` could not start, in Nix's words, with the messages of the
+    /// failures behind it that are not in `told` yet. `None` unless it is
+    /// blocked.
+    pub fn blocked_message(
+        &self,
+        dir: &StoreDir,
+        drv: &StorePath,
+        told: &mut BTreeSet<StorePath>,
+    ) -> Option<String> {
+        let by = self.blocked.get(drv)?;
+        let mut msg = format!(
+            "Cannot build '{}'.\nReason: {} {} failed.",
+            dir.print(drv),
+            by.len(),
+            match by.len() {
+                1 => "dependency",
+                _ => "dependencies",
+            }
+        );
+        let mut todo = by.clone();
+        while let Some(p) = todo.pop() {
+            if !told.insert(p.clone()) {
+                continue;
+            }
+            todo.extend(self.blocked.get(&p).into_iter().flatten().cloned());
+            if let Some(e) = self.failed.get(&p) {
+                msg.push('\n');
+                msg.push_str(e);
+            }
+        }
+        Some(msg)
+    }
+
     /// Notes what `failed` blocks, where `dependents` names the derivations
     /// that wait for one.
     pub(crate) fn block(&mut self, dependents: &HashMap<StorePath, Vec<StorePath>>) {

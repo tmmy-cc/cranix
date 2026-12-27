@@ -1,7 +1,7 @@
 //! Flake commands (`cranix flake …`) and flake installables (`.#attr`,
 //! `nixpkgs#hello`) for `eval`, `build`, `run`, `develop` and `shell`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
@@ -1132,15 +1132,25 @@ fn check_flake(
             false => build_with(ev, cli, &drvs, opts),
         };
         if let Err(BuildError::Failed(e) | BuildError::Impossible(e)) = built {
-            let e = e.strip_prefix("error: ").unwrap_or(&e);
             let failures = std::mem::take(&mut *failures.lock().unwrap());
+            // The checks that failed themselves come first, and a failure
+            // behind several checks is shown with the first of them.
+            drvs.sort_by_key(|d| !failures.failed.contains_key(d));
+            let mut told: BTreeSet<StorePath> = match keep_going {
+                true => failures
+                    .failed
+                    .keys()
+                    .filter(|d| drvs.contains(d))
+                    .cloned()
+                    .collect(),
+                false => BTreeSet::new(),
+            };
             for d in &drvs {
-                let e = match failures.failed.get(d) {
-                    Some(own) => own.strip_prefix("error: ").unwrap_or(own),
-                    // What it needs could not be built.
-                    None if failures.blocked.contains_key(d) => e,
-                    None => continue,
+                let blocked = || failures.blocked_message(&ev.store.dir, d, &mut told);
+                let Some(e) = failures.failed.get(d).cloned().or_else(blocked) else {
+                    continue;
                 };
+                let e = e.strip_prefix("error: ").unwrap_or(&e);
                 for path in &found.checks[d] {
                     let e = EvalError::new(
                         ErrKind::Other,
@@ -1157,7 +1167,7 @@ fn check_flake(
                 }
             }
             if !failed {
-                return err(e);
+                return err(e.strip_prefix("error: ").unwrap_or(&e));
             }
         }
         if results && !failed {

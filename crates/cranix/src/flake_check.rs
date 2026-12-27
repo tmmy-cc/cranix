@@ -317,7 +317,7 @@ impl Checker<'_> {
                     }
                 };
             }
-            match self.auto_call(&v)? {
+            match self.ev.force(&v)? {
                 Value::Attrs(a) if self.ev.is_derivation(&a)? => Ok(()),
                 _ => err("attribute 'config.system.build.toplevel' is not a derivation"),
             }

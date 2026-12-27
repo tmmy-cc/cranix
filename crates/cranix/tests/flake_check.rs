@@ -203,6 +203,7 @@ fn only_checks_that_failed_are_named() {
            good = mk \"good\" \"echo x > $out\";
            bad = mk \"bad\" \"echo ${good} ${toString (mk \"other\" \"echo > $out\")} >&2; exit 3\";
            needs = mk \"needs\" \"cat ${bad} > $out\";
+           lost = mk \"lost\" \"cat ${mk \"away\" \"exit 4\"} > $out\";
          };",
     );
     let (ok, _, e) = s.run(&["check", "--keep-going"]);
@@ -214,6 +215,13 @@ fn only_checks_that_failed_are_named() {
         ))
     };
     assert!(named("bad") && named("needs") && !named("good"), "{e}");
+    // Each failure is told once, and a blocked check has only its own.
+    assert_eq!(e.matches("failed with exit status: 3").count(), 1, "{e}");
+    let lost = &e[e.find(".lost'").unwrap()..];
+    let lost = &lost[..lost.find("failed to build").unwrap_or(lost.len())];
+    assert!(lost.contains("Reason: 1 dependency failed."), "{e}");
+    assert!(lost.contains("failed with exit status: 4"), "{e}");
+    assert!(!lost.contains("failed with exit status: 3"), "{e}");
 }
 
 #[test]
