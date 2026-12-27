@@ -207,12 +207,10 @@ fn matching_and_exit_codes() {
     assert_eq!(ids(&out).len(), 4);
 
     // The database age.
-    let meta = env.root.join("db/meta.json");
-    fs::write(
-        &meta,
-        json!({ "updated": 1_000_000_000, "sources": [] }).to_string(),
-    )
-    .unwrap();
+    rusqlite::Connection::open(env.root.join("db/db.sqlite"))
+        .unwrap()
+        .execute("UPDATE meta SET updated = 1000000000", [])
+        .unwrap();
     assert_eq!(env.scan(&["--max-db-age", "7d"]).0, 3);
     let (_, _, err) = env.scan(&[]);
     assert!(err.contains("days old"), "{err}");
@@ -326,7 +324,13 @@ fn updates_replace_complete_databases() {
     let db = env.root.join("db");
     fs::create_dir_all(&db).unwrap();
     // The indexes of an earlier version, and what interrupted updates left.
-    for f in ["osv.json", "nvd.json", ".db.sqlite.1", ".db.sqlite.2"] {
+    for f in [
+        "osv.json",
+        "nvd.json",
+        "meta.json",
+        ".db.sqlite.1",
+        ".db.sqlite.2",
+    ] {
         fs::write(db.join(f), "{}").unwrap();
     }
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
@@ -345,7 +349,7 @@ fn updates_replace_complete_databases() {
         v.sort();
         v
     };
-    assert_eq!(files(), [".db.sqlite.2", "db.sqlite", "meta.json"]);
+    assert_eq!(files(), [".db.sqlite.2", "db.sqlite"]);
 
     // An import that fails leaves the database as it was.
     let before = env.scan(&[]);
@@ -362,6 +366,24 @@ fn updates_replace_complete_databases() {
     ]);
     assert_ne!(code, 0);
     assert!(err.contains("bad.json"), "{err}");
-    assert_eq!(files(), [".db.sqlite.2", "db.sqlite", "meta.json"]);
+    assert_eq!(files(), [".db.sqlite.2", "db.sqlite"]);
     assert_eq!(env.scan(&[]), before);
+
+    // A broken database cannot be scanned, whatever the SBOM holds.
+    let file = db.join("db.sqlite");
+    let whole = fs::read(&file).unwrap();
+    env.write(
+        "empty.cdx.json",
+        &json!({ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [] }),
+    );
+    let empty = env.path("empty.cdx.json");
+    let scan_empty = || env.run(&["vuln-scan", &empty, "--db", &env.path("db")]);
+    assert_eq!(scan_empty().0, 0);
+    for broken in [&whole[..0], b"garbage", &whole[..whole.len() / 2]] {
+        fs::write(&file, broken).unwrap();
+        for (code, _, err) in [env.scan(&[]), scan_empty()] {
+            assert_eq!(code, 3, "{err}");
+            assert!(err.contains("run 'cranix vuln-db update'"), "{err}");
+        }
+    }
 }

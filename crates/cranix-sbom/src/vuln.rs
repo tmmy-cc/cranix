@@ -1,14 +1,13 @@
 //! Vulnerability scanning of CycloneDX SBOMs against OSV and the NVD.
 //!
-//! The database is a directory with `meta.json`,
-//! `{"updated": SECONDS, "sources": [...]}`, and the SQLite file
-//! `db.sqlite`. It is built from the published data one record at a time
-//! ([`DbWriter`]), and a scan reads only the advisories of the packages it
-//! looks for:
+//! The database is a directory with the SQLite file `db.sqlite`. It is
+//! built from the published data one record at a time ([`DbWriter`]), and a
+//! scan reads only the advisories of the packages it looks for:
 //!
 //! - `advisories`: the parts of an advisory that its packages share, as JSON;
 //! - `affected`: the affected versions by `osv:<ecosystem>/<package>` or
-//!   `nvd:<CPE product>`, as JSON.
+//!   `nvd:<CPE product>`, as JSON;
+//! - `meta`: the time of the update in seconds and the sources, as JSON.
 //!
 //! Ecosystem packages (`pkg:pypi`, `pkg:cargo`, `pkg:npm`, `pkg:golang`)
 //! are matched against the advisories of their ecosystem. Other
@@ -283,7 +282,7 @@ pub fn parse_purl(p: &str) -> Option<(String, String, Option<String>)> {
 
 const DB_FILE: &str = "db.sqlite";
 /// The files of a database before it was in SQLite.
-const OLD_FILES: &[&str] = &["osv.json", "nvd.json"];
+const OLD_FILES: &[&str] = &["osv.json", "nvd.json", "meta.json"];
 
 fn sql(e: rusqlite::Error) -> String {
     format!("vulnerability database: {e}")
@@ -302,12 +301,19 @@ fn remove_stale(dir: &Path) {
                     .strip_prefix(DB_FILE)?
                     .strip_prefix('.')
             })
-            .is_some_and(|pid| pid.parse::<u32>().is_ok());
+            .is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit() || c == b'-'));
         let age = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
         if incomplete && matches!(age, Ok(Ok(age)) if age > day) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+fn unusable(path: &Path, e: impl std::fmt::Display) -> String {
+    format!(
+        "reading '{}': {e}; run 'cranix vuln-db update'",
+        path.display()
+    )
 }
 
 /// Builds a database, which takes the place of the one in the directory
@@ -322,8 +328,14 @@ impl DbWriter {
     pub fn create(dir: &Path) -> Result<DbWriter> {
         std::fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
         remove_stale(dir);
-        let tmp = dir.join(format!(".{DB_FILE}.{}", std::process::id()));
-        let _ = std::fs::remove_file(&tmp);
+        // Another host or container that shares the directory may have a
+        // process with the same id.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = dir.join(format!(".{DB_FILE}.{}-{nanos}", std::process::id()));
+        std::fs::File::create_new(&tmp)
+            .map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
         let db = rusqlite::Connection::open(&tmp)
             .map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
         let w = DbWriter {
@@ -335,6 +347,7 @@ impl DbWriter {
         w.db.execute_batch(
             "PRAGMA journal_mode = OFF;
              PRAGMA synchronous = OFF;
+             CREATE TABLE meta (updated INTEGER NOT NULL, sources TEXT NOT NULL);
              CREATE TABLE advisories (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
              CREATE TABLE affected (key TEXT NOT NULL, advisory INTEGER NOT NULL, data TEXT NOT NULL);
              BEGIN;",
@@ -367,6 +380,12 @@ impl DbWriter {
     /// OSV packages and NVD products.
     pub fn finish(self, sources: &[String], now: i64) -> Result<(u64, u64)> {
         self.db
+            .execute(
+                "INSERT INTO meta VALUES (?, ?)",
+                (now, json!(sources).to_string()),
+            )
+            .map_err(sql)?;
+        self.db
             .execute_batch("COMMIT; CREATE INDEX affected_key ON affected (key);")
             .map_err(sql)?;
         let count = |prefix: &str| -> Result<u64> {
@@ -386,9 +405,6 @@ impl DbWriter {
         for f in OLD_FILES {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
-        let meta = self.dir.join("meta.json");
-        let text = json!({ "updated": now, "sources": sources }).to_string();
-        std::fs::write(&meta, text).map_err(|e| format!("writing '{}': {e}", meta.display()))?;
         Ok(counts)
     }
 }
@@ -471,7 +487,6 @@ impl DbWriter {
     /// Adds the records of an NVD 2.0 feed (`vulnerabilities[].cve`).
     pub fn add_nvd(&self, feed: impl Read) -> Result<()> {
         let mut json = serde_json::Deserializer::from_reader(feed);
-        json.disable_recursion_limit();
         let feed = Feed(&|v: &Value| self.add_cve(&v["cve"]));
         feed.deserialize(&mut json).map_err(|e| e.to_string())?;
         json.end().map_err(|e| e.to_string())
@@ -588,29 +603,39 @@ impl<'de> Visitor<'de> for Records<'_> {
 
 pub struct Db {
     pub updated: i64,
+    path: PathBuf,
     db: rusqlite::Connection,
 }
 
 impl Db {
     pub fn open(dir: &Path) -> Result<Db> {
-        let p = dir.join(DB_FILE);
-        let fail = |p: &Path, e: &dyn std::fmt::Display| {
-            format!(
-                "reading '{}': {e}; run 'cranix vuln-db update'",
-                p.display()
-            )
-        };
-        let meta = dir.join("meta.json");
-        let meta: Value = std::fs::read_to_string(&meta)
-            .map_err(|e| fail(&meta, &e))
-            .and_then(|t| serde_json::from_str(&t).map_err(|e| fail(&meta, &e)))?;
-        let db =
-            rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|e| fail(&p, &e))?;
-        Ok(Db {
-            updated: meta["updated"].as_i64().unwrap_or(0),
+        let path = dir.join(DB_FILE);
+        let db = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| unusable(&path, e))?;
+        let mut db = Db {
+            updated: 0,
+            path,
             db,
-        })
+        };
+        let number = |q: &str| -> Result<i64> {
+            db.db
+                .query_row(q, [], |r| r.get(0))
+                .map_err(|e| unusable(&db.path, e))
+        };
+        // SQLite reads the pages it needs, so a file that was cut off would
+        // show only once a lookup needs what is gone.
+        let size = number("PRAGMA page_count")? * number("PRAGMA page_size")?;
+        let len = std::fs::metadata(&db.path).map_or(0, |m| m.len());
+        if len < size as u64 {
+            return Err(unusable(&db.path, "the file is incomplete"));
+        }
+        number("SELECT count(*) FROM (SELECT 1 FROM advisories LIMIT 1)")?;
+        number("SELECT count(*) FROM (SELECT 1 FROM affected LIMIT 1)")?;
+        db.updated = number("SELECT updated FROM meta")?;
+        Ok(db)
     }
 
     /// What is known of `key`, in the order of the published data. Each
@@ -622,18 +647,18 @@ impl Db {
                 "SELECT v.data, a.data FROM affected a JOIN advisories v ON v.id = a.advisory
                  WHERE a.key = ? ORDER BY a.rowid",
             )
-            .map_err(sql)?;
+            .map_err(|e| unusable(&self.path, e))?;
         let rows = q
             .query_map([key], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
-            .map_err(sql)?;
+            .map_err(|e| unusable(&self.path, e))?;
         let mut out = Vec::new();
         for r in rows {
-            let (advisory, affected) = r.map_err(sql)?;
+            let (advisory, affected) = r.map_err(|e| unusable(&self.path, e))?;
             let parse = |t: &str| {
                 serde_json::from_str::<Value>(t)
-                    .map_err(|e| format!("vulnerability database: '{key}': {e}"))
+                    .map_err(|e| unusable(&self.path, format!("'{key}': {e}")))
             };
             let mut v = parse(&advisory)?;
             if let (Some(v), Value::Object(a)) = (v.as_object_mut(), parse(&affected)?) {

@@ -78,7 +78,7 @@ reads them.
   time and `cranix vuln-scan` reads only the advisories of the packages in
   the SBOM: with the full OSV and NVD data they need under 100 MB of
   memory, where they took several gigabytes. The database is now one SQLite
-  file, `db.sqlite`, so one built before has to be updated.
+  file, `db.sqlite`; one built by an earlier version has to be updated.
 
 
 ### Added

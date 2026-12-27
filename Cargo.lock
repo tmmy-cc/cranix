@@ -124,6 +124,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "regex",
+ "rusqlite",
  "serde_json",
 ]
 

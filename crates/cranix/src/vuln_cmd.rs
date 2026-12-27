@@ -303,7 +303,8 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             ),
         );
     }
-    let (findings, suppressed) = vuln::apply_vex(vuln::scan(&db, &targets)?, &statements);
+    let found = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
+    let (findings, suppressed) = vuln::apply_vex(found, &statements);
     if let Some(f) = &report_file {
         let text =
             serde_json::to_string_pretty(&vuln::report(&db, &findings, suppressed)).unwrap() + "\n";
