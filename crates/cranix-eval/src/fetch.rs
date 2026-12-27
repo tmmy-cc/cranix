@@ -186,6 +186,11 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         cranix_fetchers::warn(format!(
             "Input '{input}' is unlocked (e.g. lacks a Git revision) but is checked by NAR hash. This is not reproducible and will break after garbage collection or when shared."
         ));
+        if !input.is_direct() {
+            return err(format!(
+                "'{input}' is an indirect flake reference, but registry lookups are not allowed"
+            ));
+        }
     }
     let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;
     emit_tree_attrs(ev, &sp, &fin, p.empty_rev_fallback, false)

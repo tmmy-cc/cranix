@@ -44,6 +44,9 @@ pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
             "--output-lock-file" => f.lock.output_lock_file = Some(val(&a)?),
             "--update-input" => {
                 let p = parse_input_path(&val(&a)?)?;
+                if p.is_empty() {
+                    return Err("--update-input was passed a zero-length input path, which would refer to the flake itself, not an input".into());
+                }
                 f.lock.input_updates.insert(p);
             }
             "--override-input" => {
@@ -1305,7 +1308,13 @@ pub fn cmd_flake(
                     l.recreate_lock_file = true;
                 } else {
                     for i in inputs {
-                        l.input_updates.insert(parse_input_path(&i).or_else(err)?);
+                        let p = parse_input_path(&i).or_else(err)?;
+                        if p.is_empty() {
+                            return err(
+                                "input path to be updated cannot be zero-length; it would refer to the flake itself, not an input",
+                            );
+                        }
+                        l.input_updates.insert(p);
                     }
                 }
                 let r = flakeref::parse(&fref, Some(&crate::cwd()), false, true).or_else(err)?;

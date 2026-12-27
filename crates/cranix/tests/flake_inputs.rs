@@ -279,6 +279,25 @@ fn relative_inputs_stay_in_the_source_tree() {
         let e = s.run(&["eval", "--json", ".#x"]).unwrap_err();
         assert!(e.contains("(or its ancestor) is a symlink"), "{e}");
     }
+
+    // A `flake.nix` may point at a file of the tree.
+    fs::write(
+        dir.join("flake.nix"),
+        "{ inputs.a.url = \"path:./l\"; outputs = { self, a }: { x = a.x; }; }",
+    )
+    .unwrap();
+    fs::write(dir.join("x.nix"), "{ outputs = _: { x = 2; }; }").unwrap();
+    fs::create_dir(dir.join("l")).unwrap();
+    let link = dir.join("l/flake.nix");
+    std::os::unix::fs::symlink("../x.nix", &link).unwrap();
+    s.git(&["add", "."]);
+    assert_eq!(s.run(&["eval", "--json", ".#x"]).unwrap(), "2");
+    fs::remove_file(dir.join("flake.lock")).unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(outside.join("flake.nix"), &link).unwrap();
+    s.git(&["add", "."]);
+    let e = s.run(&["eval", "--json", ".#x"]).unwrap_err();
+    assert!(e.contains("forbidden in pure evaluation mode"), "{e}");
 }
 
 #[test]
@@ -340,5 +359,7 @@ fn flags_that_make_no_sense_are_refused() {
     let e = s
         .run(&["flake", "metadata", "--override-input", "/", "path:./c"])
         .unwrap_err();
+    assert!(e.contains("cannot be zero-length"), "{e}");
+    let e = s.run(&["flake", "update", "/"]).unwrap_err();
     assert!(e.contains("cannot be zero-length"), "{e}");
 }
