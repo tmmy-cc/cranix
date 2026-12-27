@@ -5,11 +5,18 @@ use cranix_core::hash::{Encoding, Hash, HashAlgo};
 use cranix_core::{FileIngestion, StorePath};
 use cranix_fetchers::{Attr, attrs as fattrs, input::Input};
 
+use crate::error::{ErrKind, EvalError};
 use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
-fn lift<T>(r: cranix_fetchers::Result<T>) -> R<T> {
-    r.or_else(err)
+/// An error of the fetchers, whose text ends with what they were doing.
+pub(crate) fn lift<T>(r: cranix_fetchers::Result<T>) -> R<T> {
+    r.map_err(|e| {
+        let mut parts = e.split("\n       … ");
+        let mut e = EvalError::new(ErrKind::Other, parts.next().unwrap_or_default());
+        parts.for_each(|doing| e.trace.push(doing));
+        Box::new(e)
+    })
 }
 
 pub fn store_path_value(ev: &Eval, sp: &StorePath) -> Value {

@@ -1181,6 +1181,11 @@ impl<'a> Parser<'a> {
                 lhs = Ast::HasAttr(Box::new(lhs), path.into());
                 continue;
             }
+            // `+` is where its right operand is, as in Nix.
+            let at = match op {
+                BinOp::Add => self.tok_start()?,
+                _ => at,
+            };
             let rhs = self.nested(|p| p.binop(if assoc == 'r' { prec } else { prec + 1 }))?;
             lhs = Ast::BinOp(op, Box::new(lhs), Box::new(rhs), self.mkpos(at));
         }

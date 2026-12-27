@@ -11,6 +11,7 @@ use cranix_core::StorePath;
 use cranix_fetchers::Attr;
 
 use crate::eval::{Eval, EvalError, R, err};
+use crate::fetch::lift;
 use crate::value::*;
 pub use flakeref::FlakeRef;
 use lockfile::{Edge, InputPath, LockFile, Locked, Node, print_input_path};
@@ -18,10 +19,6 @@ use lockfile::{Edge, InputPath, LockFile, Locked, Node, print_input_path};
 /// `call-flake.nix` from Nix 2.35: turns a lock file plus the trees
 /// fetched while locking into the flake's outputs.
 const CALL_FLAKE_NIX: &str = include_str!("call-flake.nix");
-
-fn lift<T>(r: Result<T, String>) -> R<T> {
-    r.or_else(err)
-}
 
 fn trace<T>(r: R<T>, f: impl FnOnce() -> String) -> R<T> {
     r.map_err(|mut e: Box<EvalError>| {

@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Expr, FormalsDef, Key, LambdaDef, leak};
-use crate::eval::{Eval, R};
+use crate::eval::{Eval, R, builtin_frame, builtin_of};
 use crate::value::{Context, Env, Value};
 
 pub enum Op {
@@ -68,7 +68,8 @@ pub enum Op {
         result: bool,
         target: u32,
     },
-    BinOp(BinOp),
+    /// The left operand and the operator, with their positions.
+    BinOp(BinOp, Option<Pos>, Pos),
     Not(Pos),
     Neg(Pos),
     StrStart,
@@ -84,6 +85,8 @@ enum RegionKind {
     Locate(Pos),
     Cond(Pos),
     Assert(Pos),
+    /// An operator that is the builtin of the name in Nix.
+    Builtin(&'static str, Pos),
 }
 
 struct Region {
@@ -324,8 +327,11 @@ impl Builder {
                     _ => {
                         self.r#gen(l);
                         self.r#gen(r);
-                        self.ops.push(Op::BinOp(*op));
+                        self.ops.push(Op::BinOp(*op, l.pos(), *pos));
                     }
+                }
+                if let Some(name) = builtin_of(*op) {
+                    self.region(start, RegionKind::Builtin(name, *pos));
                 }
                 self.region(start, RegionKind::Locate(*pos));
             }
@@ -400,6 +406,7 @@ impl Eval {
             r = match reg.kind {
                 RegionKind::Locate(pos) => self.locate_at(r, pos),
                 RegionKind::Cond(pos) => self.add_frame(r, || Eval::cond_frame(pos)),
+                RegionKind::Builtin(name, pos) => self.add_frame(r, || builtin_frame(name, pos)),
                 RegionKind::Assert(pos) => self.add_frame(r, || self.assert_frame(pos)),
             };
         }
@@ -476,10 +483,10 @@ impl Eval {
                     *pc = *target as usize;
                 }
             }
-            Op::BinOp(op) => {
+            Op::BinOp(op, left, pos) => {
                 let b = stack.pop().unwrap();
                 let a = stack.pop().unwrap();
-                stack.push(self.binop_values(*op, a, b)?);
+                stack.push(self.binop_values(*op, a, b, *left, *pos)?);
             }
             Op::Not(pos) => {
                 let v = stack.pop().unwrap();

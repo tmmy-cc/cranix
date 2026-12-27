@@ -147,12 +147,23 @@ error:
        error: cannot coerce a set to a string: { a = «thunk»; b = «thunk»; }"#,
     );
     check(
-        "[ 1 2 3 4 5 6 7 8 9 10 11 12 ] + 1",
+        "1 + [ 1 2 3 4 5 6 7 8 9 10 11 12 ]",
         r#"
-error: cannot coerce a list to a string: [ 1 2 3 4 5 6 7 8 9 10 «2 items elided» ]
-       at «string»:1:32:
-            1| [ 1 2 3 4 5 6 7 8 9 10 11 12 ] + 1
-             |                                ^"#,
+error: cannot add a list to an integer
+       at «string»:1:5:
+            1| 1 + [ 1 2 3 4 5 6 7 8 9 10 11 12 ]
+             |     ^"#,
+    );
+    check(
+        "\"\" + [ 1 2 3 4 5 6 7 8 9 10 11 12 ]",
+        r#"
+error:
+       … while evaluating a path segment
+         at «string»:1:6:
+            1| "" + [ 1 2 3 4 5 6 7 8 9 10 11 12 ]
+             |      ^
+
+       error: cannot coerce a list to a string: [ 1 2 3 4 5 6 7 8 9 10 «2 items elided» ]"#,
     );
 }
 
@@ -234,20 +245,109 @@ error:
 #[test]
 fn operator_errors_name_the_operand() {
     check(
-        "{ a = 1; } // 3",
+        r#"{ a = 1; } // 3"#,
         r#"
-error: expected a set but found an integer in the right operand of the update (//) operator: 3
-       at «string»:1:12:
+error:
+       … in the right operand of the update (//) operator
+         at «string»:1:12:
             1| { a = 1; } // 3
-             |            ^"#,
+             |            ^
+
+       error: expected a set but found an integer: 3"#,
+    );
+    check(
+        r#"[ 1 ] ++ 2"#,
+        r#"
+error:
+       … while evaluating one of the elements to concatenate
+         at «string»:1:7:
+            1| [ 1 ] ++ 2
+             |       ^
+
+       error: expected a list but found an integer: 2"#,
+    );
+    check(
+        r#"5 - 9223372036854775807 * 2"#,
+        r#"
+error:
+       … while calling the 'sub' builtin
+         at «string»:1:3:
+            1| 5 - 9223372036854775807 * 2
+             |   ^
+
+       … while calling the 'mul' builtin
+         at «string»:1:25:
+            1| 5 - 9223372036854775807 * 2
+             |                         ^
+
+       error: integer overflow in multiplying 9223372036854775807 * 2"#,
+    );
+    check(
+        r#"1.5 / 0"#,
+        r#"
+error:
+       … while calling the 'div' builtin
+         at «string»:1:5:
+            1| 1.5 / 0
+             |     ^
+
+       error: division by zero"#,
+    );
+    check(
+        r#"1 - "a""#,
+        r#"
+error:
+       … while calling the 'sub' builtin
+         at «string»:1:3:
+            1| 1 - "a"
+             |   ^
+
+       … while evaluating the second argument of the subtraction
+
+       error: expected an integer but found a string: "a""#,
+    );
+    check(
+        r#"[ 1 2 ] < [ 1 "a" ]"#,
+        r#"
+error:
+       … while calling the 'lessThan' builtin
+         at «string»:1:9:
+            1| [ 1 2 ] < [ 1 "a" ]
+             |         ^
+
+       … while comparing two list elements
+
+       error: cannot compare an integer with a string; values are 2 and "a""#,
+    );
+    check(
+        r#"null < null"#,
+        r#"
+error:
+       … while calling the 'lessThan' builtin
+         at «string»:1:6:
+            1| null < null
+             |      ^
+
+       error: cannot compare null with null; values of that type are incomparable (values are null and null)"#,
+    );
+    check(
+        r#"1 && true"#,
+        r#"
+error:
+       … in the left operand of the AND (&&) operator
+         at «string»:1:3:
+            1| 1 && true
+             |   ^
+
+       error: expected a Boolean but found an integer: 1"#,
     );
     check(
         r#"1 + "a""#,
         r#"
-error: cannot add a string to an integer: "a"
-       at «string»:1:3:
+error: cannot add a string to an integer
+       at «string»:1:5:
             1| 1 + "a"
-             |   ^"#,
+             |     ^"#,
     );
 }
 

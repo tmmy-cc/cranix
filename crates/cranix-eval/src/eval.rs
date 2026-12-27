@@ -1158,6 +1158,17 @@ impl Eval {
         )
     }
 
+    /// The error for `v` in a place that takes `what`, which `frame` names.
+    fn expected<T>(&self, what: &str, v: &Value, frame: Frame) -> R<T> {
+        let found = v.describe();
+        let mut e = EvalError::new(
+            ErrKind::Other,
+            format!("expected {what} but found {found}: {}", self.preview(v)),
+        );
+        e.trace.push(frame);
+        Err(Box::new(e))
+    }
+
     pub(crate) fn add_frame<T>(&self, r: R<T>, frame: impl FnOnce() -> Frame) -> R<T> {
         self.with_frame(r, frame)
     }
@@ -1169,13 +1180,10 @@ impl Eval {
     pub(crate) fn if_cond(&self, v: Value, pos: Pos) -> R<bool> {
         match v {
             Value::Bool(b) => Ok(b),
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the condition of 'if': {}",
-                    v.describe(),
-                    self.preview(&v)
-                ),
+            v => self.expected(
+                "a Boolean",
+                &v,
+                Frame::new("while evaluating a branch condition", Some(pos)),
             ),
         }
     }
@@ -1191,14 +1199,13 @@ impl Eval {
                 e.pos = Some(pos);
                 Err(Box::new(e))
             }
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the condition of the assertion '{}': {}",
-                    v.describe(),
-                    self.assert_text(pos),
-                    self.preview(&v)
-                ),
+            v => self.expected(
+                "a Boolean",
+                &v,
+                Frame {
+                    detail: false,
+                    ..self.assert_frame(pos)
+                },
             ),
         }
     }
@@ -1206,13 +1213,10 @@ impl Eval {
     pub(crate) fn not(&self, v: Value, pos: Pos) -> R<Value> {
         match v {
             Value::Bool(b) => Ok(Value::Bool(!b)),
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the operand of '!': {}",
-                    v.describe(),
-                    self.preview(&v)
-                ),
+            v => self.expected(
+                "a Boolean",
+                &v,
+                Frame::new("in the argument of the not operator", Some(pos)),
             ),
         }
     }
@@ -1269,15 +1273,7 @@ impl Eval {
     pub(crate) fn bool_operand(&self, v: Value, side: &str, op: BinOp, pos: Pos) -> R<bool> {
         match v {
             Value::Bool(b) => Ok(b),
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the {side} operand of {}: {}",
-                    v.describe(),
-                    op_name(op),
-                    self.preview(&v)
-                ),
-            ),
+            v => self.expected("a Boolean", &v, operand_frame(side, op, pos)),
         }
     }
 
@@ -1956,12 +1952,26 @@ impl Eval {
             BinOp::Impl => return Ok(Value::Bool(!lhs(self)? || rhs(self)?)),
             _ => {}
         }
-        let a = self.eval(l, env)?;
-        let b = self.eval(r, env)?;
-        self.binop_values(op, a, b)
+        let apply = || {
+            let a = self.eval(l, env)?;
+            let b = self.eval(r, env)?;
+            self.binop_values(op, a, b, l.pos(), pos)
+        };
+        match builtin_of(op) {
+            Some(name) => self.with_frame(apply(), || builtin_frame(name, pos)),
+            None => apply(),
+        }
     }
 
-    pub(crate) fn binop_values(&self, op: BinOp, a: Value, b: Value) -> R<Value> {
+    /// `a op b`, for the operand `a` at `left` and an operator at `pos`.
+    pub(crate) fn binop_values(
+        &self,
+        op: BinOp,
+        a: Value,
+        b: Value,
+        left: Option<Pos>,
+        pos: Pos,
+    ) -> R<Value> {
         match op {
             BinOp::Eq => Ok(Value::Bool(self.eq(&a, &b)?)),
             BinOp::Neq => Ok(Value::Bool(!self.eq(&a, &b)?)),
@@ -1970,15 +1980,15 @@ impl Eval {
             BinOp::Le => Ok(Value::Bool(self.compare(&b, &a)? != Ordering::Less)),
             BinOp::Ge => Ok(Value::Bool(self.compare(&a, &b)? != Ordering::Less)),
             BinOp::Update => {
-                let x = self.operand_attrs(&a, "left")?;
-                let y = self.operand_attrs(&b, "right")?;
+                let x = self.operand_attrs(&a, "left", pos)?;
+                let y = self.operand_attrs(&b, "right", pos)?;
                 // The sets of the operands may have no other use.
                 drop((a, b));
                 Ok(Value::Attrs(Attrs::update(x, y)))
             }
             BinOp::Concat => {
-                let x = self.operand_list(&a, "left")?;
-                let y = self.operand_list(&b, "right")?;
+                let x = self.operand_list(&a, pos)?;
+                let y = self.operand_list(&b, pos)?;
                 if x.is_empty() {
                     return Ok(Value::List(y));
                 }
@@ -1990,49 +2000,58 @@ impl Eval {
                 v.extend(y.iter().cloned());
                 Ok(Value::items(v))
             }
-            BinOp::Add => self.add(&a, &b),
+            BinOp::Add => self.add(&a, &b, left.unwrap_or(pos), pos),
             BinOp::Sub | BinOp::Mul | BinOp::Div => self.arith(op, &a, &b),
             _ => unreachable!(),
         }
     }
 
-    fn operand_attrs(&self, v: &Value, side: &str) -> R<Rc<Attrs>> {
+    fn operand_attrs(&self, v: &Value, side: &str, pos: Pos) -> R<Rc<Attrs>> {
         match v {
             Value::Attrs(a) => Ok(a.clone()),
-            v => err(format!(
-                "expected a set but found {} in the {side} operand of {}: {}",
-                v.describe(),
-                op_name(BinOp::Update),
-                self.preview(v)
-            )),
+            v => self.expected("a set", v, operand_frame(side, BinOp::Update, pos)),
         }
     }
 
-    fn operand_list(&self, v: &Value, side: &str) -> R<Rc<Vec<Item>>> {
+    fn operand_list(&self, v: &Value, pos: Pos) -> R<Rc<Vec<Item>>> {
         match v {
             Value::List(l) => Ok(l.clone()),
-            v => err(format!(
-                "expected a list but found {} in the {side} operand of {}: {}",
-                v.describe(),
-                op_name(BinOp::Concat),
-                self.preview(v)
-            )),
+            v => self.expected(
+                "a list",
+                v,
+                Frame::new(
+                    "while evaluating one of the elements to concatenate",
+                    Some(pos),
+                ),
+            ),
         }
     }
 
-    pub fn add(&self, a: &Value, b: &Value) -> R<Value> {
+    /// `a + b`, for operands at `left` and `right`.
+    fn add(&self, a: &Value, b: &Value, left: Pos, right: Pos) -> R<Value> {
+        let segment = |r: R<String>, pos| {
+            r.map_err(|mut e| {
+                if e.trace.is_empty() {
+                    e.trace
+                        .push(Frame::new("while evaluating a path segment", Some(pos)));
+                }
+                e
+            })
+        };
         match (a, b) {
-            (Value::Int(_) | Value::Float(_), _) => self.arith(BinOp::Add, a, b),
+            (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
+                self.arith(BinOp::Add, a, b)
+            }
+            (Value::Int(_) | Value::Float(_), _) => {
+                err(format!("cannot add {} to {}", b.describe(), a.describe()))
+            }
             (Value::Path(p), _) => {
                 let mut ctx = Context::new();
-                let s = self.coerce_to_string(
-                    b,
-                    &CoerceOpts {
-                        more: false,
-                        copy: false,
-                    },
-                    &mut ctx,
-                )?;
+                let o = CoerceOpts {
+                    more: false,
+                    copy: false,
+                };
+                let s = segment(self.coerce_to_string(b, &o, &mut ctx), right)?;
                 if !ctx.is_empty() {
                     return err(
                         "a string that refers to a store path cannot be appended to a path",
@@ -2050,19 +2069,20 @@ impl Eval {
                     more: false,
                     copy: true,
                 };
-                let mut s = self.coerce_to_string(a, &o, &mut ctx)?;
-                s.push_str(&self.coerce_to_string(b, &o, &mut ctx)?);
+                let mut s = segment(self.coerce_to_string(a, &o, &mut ctx), left)?;
+                s.push_str(&segment(self.coerce_to_string(b, &o, &mut ctx), right)?);
                 Ok(Value::str_ctx(s, ctx))
             }
         }
     }
 
+    /// The operation of the builtins `add`, `sub`, `mul` and `div`.
     pub fn arith(&self, op: BinOp, a: &Value, b: &Value) -> R<Value> {
-        let (doing, sign) = match op {
-            BinOp::Add => ("adding", '+'),
-            BinOp::Sub => ("subtracting", '-'),
-            BinOp::Mul => ("multiplying", '*'),
-            _ => ("dividing", '/'),
+        let (doing, sign, noun) = match op {
+            BinOp::Add => ("adding", '+', "argument of the addition"),
+            BinOp::Sub => ("subtracting", '-', "argument of the subtraction"),
+            BinOp::Mul => ("multiplying", '*', "argument of the multiplication"),
+            _ => ("dividing", '/', "operand of the division"),
         };
         match (a, b) {
             (Value::Int(x), Value::Int(y)) => {
@@ -2096,20 +2116,22 @@ impl Eval {
                     }
                 }))
             }
-            (Value::Int(_) | Value::Float(_), _) => {
-                let what = match op {
-                    BinOp::Add => format!("add {} to {}", b.describe(), a.describe()),
-                    BinOp::Sub => format!("subtract {} from {}", b.describe(), a.describe()),
-                    BinOp::Mul => format!("multiply {} by {}", a.describe(), b.describe()),
-                    _ => format!("divide {} by {}", a.describe(), b.describe()),
+            _ => {
+                let number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
+                let float = |v: &Value| matches!(v, Value::Float(_));
+                // Nix looks at the divisor first, as a float.
+                let divisor = op == BinOp::Div && !number(b);
+                let (v, which) = match divisor || number(a) {
+                    true => (b, "second"),
+                    false => (a, "first"),
                 };
-                err(format!("cannot {what}: {}", self.preview(b)))
+                let what = match divisor || float(a) || float(b) {
+                    true => "a float",
+                    false => "an integer",
+                };
+                let frame = format!("while evaluating the {which} {noun}");
+                self.expected(what, v, frame.into())
             }
-            _ => err(format!(
-                "expected an integer or a float but found {}: {}",
-                a.describe(),
-                self.preview(a)
-            )),
         }
     }
 
@@ -2192,15 +2214,21 @@ impl Eval {
                     if self.eq_member(&p.get(), &q.get())? {
                         continue;
                     }
-                    return self.compare(&p.get(), &q.get());
+                    let r = self.compare(&p.get(), &q.get());
+                    return self.with_frame(r, || Frame::from("while comparing two list elements"));
                 }
                 Ok(x.len().cmp(&y.len()))
             }
-            _ => err(format!(
-                "cannot compare {} with {}",
-                a.describe(),
-                b.describe()
-            )),
+            _ => {
+                let (x, y) = (a.describe(), b.describe());
+                let values = format!("{} and {}", self.preview(&a), self.preview(&b));
+                err(match x == y {
+                    true => format!(
+                        "cannot compare {x} with {y}; values of that type are incomparable (values are {values})"
+                    ),
+                    false => format!("cannot compare {x} with {y}; values are {values}"),
+                })
+            }
         }
     }
 }
@@ -2272,15 +2300,33 @@ fn lookup(env: &Env, up: u32) -> &Env {
 }
 
 /// How errors refer to an operator.
-fn op_name(op: BinOp) -> &'static str {
+/// The frame for a wrong operand of `op` at `pos`.
+fn operand_frame(side: &str, op: BinOp, pos: Pos) -> Frame {
+    let op = match op {
+        BinOp::And => "AND (&&)",
+        BinOp::Or => "OR (||)",
+        BinOp::Impl => "IMPL (->)",
+        _ => "update (//)",
+    };
+    Frame::new(
+        format!("in the {side} operand of the {op} operator"),
+        Some(pos),
+    )
+}
+
+/// The builtin that Nix has for the operator.
+pub(crate) fn builtin_of(op: BinOp) -> Option<&'static str> {
     match op {
-        BinOp::And => "the AND (&&) operator",
-        BinOp::Or => "the OR (||) operator",
-        BinOp::Impl => "the implication (->) operator",
-        BinOp::Update => "the update (//) operator",
-        BinOp::Concat => "the list concatenation (++) operator",
-        _ => "an operator",
+        BinOp::Sub => Some("sub"),
+        BinOp::Mul => Some("mul"),
+        BinOp::Div => Some("div"),
+        BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => Some("lessThan"),
+        _ => None,
     }
+}
+
+pub(crate) fn builtin_frame(name: &str, pos: Pos) -> Frame {
+    Frame::new(format!("while calling the '{name}' builtin"), Some(pos))
 }
 
 impl Drop for Eval {

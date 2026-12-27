@@ -123,6 +123,18 @@ pub enum Expr {
 const ARENA: usize = 64 << 10;
 
 /// Keeps `t` for good, side by side with what was kept before it.
+impl Expr {
+    /// Where the expression is, if it has a position.
+    pub(crate) fn pos(&self) -> Option<Pos> {
+        match self {
+            Expr::WithVar { pos, .. } | Expr::Select { pos, .. } | Expr::App { pos, .. } => {
+                Some(*pos)
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn leak<T>(t: T) -> &'static T {
     thread_local! {
         static FREE: Cell<(*mut u8, usize)> = const { Cell::new((std::ptr::null_mut(), 0)) };
