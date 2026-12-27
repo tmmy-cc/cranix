@@ -368,8 +368,15 @@ impl<'a> Parser<'a> {
                 k += 1;
             }
             if k == j + 1 {
-                if s[k..].starts_with(b"${") {
-                    return Some((k - i, true));
+                // Up to an interpolation, one more slash may follow.
+                let more = s[k..]
+                    .iter()
+                    .position(|c| !is_path_char(*c) && *c != b'/')
+                    .unwrap_or(s.len() - k);
+                let rest = &s[k..k + more];
+                let single = !rest.windows(2).any(|w| w == b"//");
+                if single && s[k + more..].starts_with(b"${") {
+                    return Some((k + more - i, true));
                 }
                 break;
             }

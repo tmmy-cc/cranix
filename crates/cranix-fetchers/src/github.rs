@@ -10,6 +10,9 @@ use crate::{Result, TempDir, cache, storeutil};
 
 pub fn from_url(u: &ParsedUrl) -> Result<Input> {
     // `owner%2Fgroup` is one part, so the parts are decoded on their own.
+    if u.authority.is_some() {
+        return Err(format!("URL '{}' is invalid", u.url));
+    }
     let raw = u.base.split_once(':').map_or("", |(_, p)| p);
     let mut parts = Vec::new();
     for p in raw.split('/').filter(|p| !p.is_empty()) {
