@@ -73,18 +73,21 @@ impl Store {
         substitute: bool,
     ) -> Missing {
         let mut m = Missing::default();
-        let mut wanted = wanted.clone();
-        let mut todo: Vec<StorePath> = wanted.drvs().cloned().collect();
-        let mut plans: BTreeMap<StorePath, BTreeMap<StorePath, NarInfo>> = BTreeMap::new();
+        // Each request is looked at on its own, as in Nix: what one needs
+        // may be in a cache while another needs a build of the derivation.
+        let mut todo: Vec<(StorePath, Option<BTreeSet<String>>)> = wanted
+            .iter()
+            .map(|(d, outs)| (d.clone(), outs.cloned()))
+            .collect();
+        let mut seen: BTreeSet<_> = todo.iter().cloned().collect();
         let mut want_subst: Vec<StorePath> = opaque
             .iter()
             .filter(|p| !self.is_valid(p))
             .cloned()
             .collect();
-        while let Some(p) = todo.pop() {
-            if m.build.contains(&p) {
-                continue;
-            }
+        while let Some((p, outs)) = todo.pop() {
+            let mut wanted = Wanted::default();
+            wanted.add(&p, outs.as_ref());
             let Ok(d) = self.read_derivation(&p) else {
                 // A missing derivation may itself come from a cache.
                 want_subst.push(p);
@@ -100,21 +103,19 @@ impl Store {
             if let Some(outs) = static_outs.filter(|_| substitute)
                 && let Some(plan) = self.substitution_plan(&outs)
             {
-                plans.insert(p, plan);
+                m.add_plan(plan);
                 continue;
             }
-            plans.remove(&p);
-            m.build.insert(p);
-            // More may be wanted of a derivation that was looked at.
+            if !m.build.insert(p) {
+                continue;
+            }
             for (i, outs) in &d.input_drvs {
-                if wanted.add(i, Some(outs)) {
-                    todo.push(i.clone());
+                let request = (i.clone(), Some(outs.clone()));
+                if seen.insert(request.clone()) {
+                    todo.push(request);
                 }
             }
             want_subst.extend(d.input_srcs.iter().filter(|q| !self.is_valid(q)).cloned());
-        }
-        for plan in plans.into_values() {
-            m.add_plan(plan);
         }
         for p in want_subst {
             match self

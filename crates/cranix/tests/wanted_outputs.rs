@@ -46,6 +46,8 @@ fn check(name: &str, settings: &str) {
 in rec {
   m = d { name = "m"; outputs = [ "out" "dev" ]; args = [ "-c" "echo o > $out; echo $out > $dev" ]; };
   user = d { name = "user"; args = [ "-c" "read x < ${m}; echo $x > $out" ]; };
+  half = d { name = "half"; outputs = [ "out" "dev" ]; args = [ "-c" "echo h > $out; echo h > $dev; test ! -e ${toString ./fail}" ]; };
+  half-user = d { name = "half-user"; args = [ "-c" "read x < ${half}; echo $x > $out" ]; };
   both = d { name = "both"; args = [ "-c" "read x < ${user}; read y < ${m.dev}; echo $x $y > $out" ]; };
 }"#,
     )
@@ -141,5 +143,29 @@ in rec {
     );
     let text = fs::read_to_string(real(&got)).unwrap();
     assert_eq!(text.trim(), format!("o {out}"));
+
+    // What a cache has is fetched even when the derivation has to be built
+    // for another output, and what needs only that does not wait for it.
+    run(&[&build[..], &["half", "--upload-to", &url]].concat());
+    let (dev, _) = run(&["eval", "--raw", "x.nix", "-A", "half.dev.outPath"]);
+    let hash = &Path::new(&dev).file_name().unwrap().to_str().unwrap()[..32];
+    fs::remove_file(cache.join(format!("{hash}.narinfo"))).unwrap();
+    forget();
+    fs::write(root.join("fail"), "").unwrap();
+    let both = [&build[..], &["half-user", "-A", "half.dev"]].concat();
+    let (_, err) = run(&[&both[..], &["--dry-run"]].concat());
+    assert!(err.contains("these 2 derivations will be built"), "{err}");
+    assert!(err.contains("this path will be fetched"), "{err}");
+    let o = cranix(&[&both[..], &["--keep-going"]].concat())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let (user, _) = run(&["eval", "--raw", "x.nix", "-A", "half-user.outPath"]);
+    assert_eq!(fs::read_to_string(real(&user)).unwrap().trim(), "h");
+    let o = cranix(&["store", "path-info", &dev]).output().unwrap();
+    assert!(!o.status.success());
+    fs::remove_file(root.join("fail")).unwrap();
+    run(&both);
+    assert_eq!(fs::read_to_string(real(&dev)).unwrap().trim(), "h");
     remove();
 }
