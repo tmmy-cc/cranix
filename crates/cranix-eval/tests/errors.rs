@@ -247,7 +247,7 @@ fn parse_errors_say_what_was_expected() {
     check(
         "{ a = 1;",
         r#"
-error: syntax error, unexpected end of file, expecting an attribute name, 'inherit' or '}'
+error: syntax error, unexpected end of file, expecting 'inherit'
        at «string»:1:9:
             1| { a = 1;
              |         ^"#,
@@ -572,4 +572,104 @@ fn generic_closure_rejects_keys_incomparable_with_any_earlier_key() {
         }
     "#;
     assert!(ev.eval_string(ok, "/").is_ok());
+}
+
+#[test]
+fn syntax_errors_name_what_nix_does() {
+    for (src, want) in [
+        ("1 ++ ++ 2", "unexpected '++'\n"),
+        (
+            "let a = 1; b",
+            "unexpected end of file, expecting '.' or '='\n",
+        ),
+        ("let 1", "unexpected integer, expecting 'in' or 'inherit'\n"),
+        (
+            "rec { 1",
+            "unexpected integer, expecting 'inherit' or '}'\n",
+        ),
+        ("{ inherit 1; }", "unexpected integer\n"),
+        (
+            "{ a, 1 }: 1",
+            "unexpected integer, expecting identifier or '...' or '}'\n",
+        ),
+        ("{ a, b } 1", "unexpected integer, expecting ':' or '@'\n"),
+        ("1 )", "unexpected ')', expecting end of file\n"),
+        (
+            "a ? 1",
+            "unexpected integer, expecting identifier or 'or' or '${' or '\"'\n",
+        ),
+        ("1 % 2", "unexpected invalid token, expecting end of file\n"),
+        ("1 == 2 == 3", "unexpected '=='\n"),
+        ("1 < 2 >= 3", "unexpected '>='\n"),
+    ] {
+        let e = render(src, false);
+        assert!(
+            e.starts_with(&format!("error: syntax error, {want}")),
+            "{src}: {e}"
+        );
+    }
+}
+
+#[test]
+fn overflow_names_the_operation() {
+    for (src, want) in [
+        ("9223372036854775807 + 1", "adding 9223372036854775807 + 1"),
+        (
+            "-9223372036854775807 - 2",
+            "subtracting -9223372036854775807 - 2",
+        ),
+        (
+            "9223372036854775807 * 2",
+            "multiplying 9223372036854775807 * 2",
+        ),
+    ] {
+        let e = render(src, false);
+        assert!(e.contains(&format!("integer overflow in {want}")), "{e}");
+    }
+}
+
+#[test]
+fn pipe_operators_need_their_feature() {
+    let e = render("1 |> (x: x)", false);
+    assert!(
+        e.starts_with("error: experimental Nix feature 'pipe-operators' is disabled"),
+        "{e}"
+    );
+    let mut ev = eval();
+    Rc::get_mut(&mut ev)
+        .expect("the only reference")
+        .opts
+        .experimental_features
+        .insert("pipe-operators".into());
+    for (src, want) in [
+        ("1 |> (x: x + 1) |> (x: x * 5)", 10),
+        ("(x: x + 1) <| (x: x * 5) <| 1", 6),
+        ("1 |> builtins.sub 5", 4),
+        ("1 + 1 |> (x: x * 3)", 6),
+    ] {
+        let v = ev.eval_string(src, "/").and_then(|v| ev.force(&v));
+        assert!(
+            matches!(v, Ok(cranix_eval::value::Value::Int(n)) if n == want),
+            "{src}"
+        );
+    }
+    assert!(ev.eval_string("1 |> (x: x) <| 2", "/").is_err());
+}
+
+#[test]
+fn a_store_derivation_is_imported() {
+    let ev = eval();
+    let src = r#"
+        let
+          d = derivation { name = "x"; system = "s"; builder = "b"; outputs = [ "out" "dev" ]; };
+          i = import d.drvPath;
+        in
+          i.type == "derivation" && i.name == "x" && i.dev.outPath == d.dev.outPath
+          && i.out.outputName == "out" && "${i.out}" == "${d.out}"
+          && builtins.getContext "${i.out}" == builtins.getContext "${d.out}"
+    "#;
+    let v = ev.eval_string(src, "/").and_then(|v| ev.force(&v));
+    assert!(matches!(v, Ok(cranix_eval::value::Value::Bool(true))));
+    let e = render(r#"import (builtins.toFile "x.drv" "")"#, false);
+    assert!(e.contains("file is empty"), "{e}");
 }

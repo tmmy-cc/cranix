@@ -16,7 +16,18 @@ impl Eval {
         if let Some(d) = self.drvs.borrow().get(p) {
             return Ok(d.clone());
         }
-        let d = Rc::new(self.store.read_derivation(p).or_else(err)?);
+        let d = Rc::new(self.store.read_derivation(p).or_else(|e| {
+            let path = self.store.dir.print(p);
+            let empty =
+                std::fs::metadata(self.store.resolve(&path)).is_ok_and(|m| m.len() == 0);
+            err(match (empty, e.starts_with("expected ")) {
+                (true, _) => format!(
+                    "error parsing derivation '{path}': file is empty (possible filesystem corruption)"
+                ),
+                (_, true) => format!("error parsing derivation '{path}': {e}"),
+                _ => e,
+            })
+        })?);
         self.drvs.borrow_mut().insert(p.clone(), d.clone());
         Ok(d)
     }
@@ -181,6 +192,12 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             drv.env.insert(key.to_string(), s);
         }
     }
+    if !structured && drv.env.contains_key("__json") {
+        eprintln!(
+            "warning: In derivation '{}': setting structured attributes via '__json' is deprecated, and may be disallowed in future versions of Nix. Set '__structuredAttrs = true' instead.",
+            drv.name
+        );
+    }
     if structured {
         json.push('}');
         drv.env.insert("__json".into(), json);
@@ -326,12 +343,30 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         ev.syms.drv_path.clone(),
         Value::str_ctx(drv_s.clone(), [CtxElem::DrvDeep(drv_rc.clone())].into()),
     )];
+    out.extend(output_values(ev, &drv_path, &drv));
+    let drv = Rc::new(drv);
+    ev.drvs.borrow_mut().insert(drv_path.clone(), drv.clone());
+    let h = drv
+        .hash_modulo(sd, false, &mut |p| {
+            ev.drv_hash(p).map_err(|e| e.msg.clone())
+        })
+        .or_else(err)?;
+    ev.drv_hashes.borrow_mut().insert(drv_path, h);
+    Ok(Value::attrs(Attrs::from_unsorted(out)))
+}
+
+/// The output paths of the derivation at `drv_path` by output name, as
+/// strings that refer to it.
+fn output_values(ev: &Eval, drv_path: &StorePath, drv: &Derivation) -> Vec<(Sym, Value)> {
+    let sd = &ev.store.dir;
+    let drv_rc: Rc<str> = sd.print(drv_path).into();
+    let mut out = Vec::new();
     for (o, info) in &drv.outputs {
         // Outputs whose paths are only known after building are referred
         // to by a placeholder that the builder of a dependent rewrites.
         let p = match &info.path {
             Some(p) => sd.print(p),
-            None => downstream_placeholder(&drv_path, o),
+            None => downstream_placeholder(drv_path, o),
         };
         out.push((
             Sym::new(o),
@@ -345,15 +380,67 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             ),
         ));
     }
-    let drv = Rc::new(drv);
-    ev.drvs.borrow_mut().insert(drv_path.clone(), drv.clone());
-    let h = drv
-        .hash_modulo(sd, false, &mut |p| {
-            ev.drv_hash(p).map_err(|e| e.msg.clone())
-        })
-        .or_else(err)?;
-    ev.drv_hashes.borrow_mut().insert(drv_path, h);
-    Ok(Value::attrs(Attrs::from_unsorted(out)))
+    out
+}
+
+/// What importing the store derivation at `path` gives, as Nix 2.35.6's
+/// `imported-drv-to-derivation.nix` has it.
+const IMPORTED_NIX: &str = r#"
+attrs@{ drvPath, outputs, name, ... }:
+let
+  commonAttrs = (builtins.listToAttrs outputsList) // {
+    all = map (x: x.value) outputsList;
+    inherit drvPath name;
+    type = "derivation";
+  };
+  outputToAttrListElement = outputName: {
+    name = outputName;
+    value = commonAttrs // {
+      outPath = builtins.getAttr outputName attrs;
+      inherit outputName;
+    };
+  };
+  outputsList = map outputToAttrListElement outputs;
+in
+(builtins.head outputsList).value
+"#;
+
+/// The derivation in the file `path`, if that is a derivation of the store.
+pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
+    if !path.ends_with(".drv") {
+        return Ok(None);
+    }
+    let Some(p) = ev
+        .store
+        .dir
+        .parse(path)
+        .ok()
+        .filter(|p| p.is_derivation() && ev.store.is_valid(p))
+    else {
+        return Ok(None);
+    };
+    let drv = ev.derivation(&p)?;
+    let mut attrs = output_values(ev, &p, &drv);
+    let names = drv
+        .outputs
+        .keys()
+        .map(|o| Value::str(o.as_str()))
+        .collect::<Vec<_>>();
+    // These win over outputs of the same names.
+    attrs.retain(|(k, _)| !matches!(k.as_str(), "drvPath" | "name" | "outputs"));
+    attrs.push((
+        Sym::new("drvPath"),
+        Value::str_ctx(path.to_string(), [CtxElem::DrvDeep(path.into())].into()),
+    ));
+    attrs.push((
+        Sym::new("name"),
+        Value::str(drv.env.get("name").map_or("", String::as_str)),
+    ));
+    attrs.push((Sym::new("outputs"), Value::list(names)));
+    let e = ev.parse(IMPORTED_NIX, "<nix/imported-drv-to-derivation.nix>", "/")?;
+    let f = ev.eval(e, &ev.base_env().clone())?;
+    let v = ev.call(&f, Value::attrs(Attrs::from_unsorted(attrs)))?;
+    ev.force(&v).map(Some)
 }
 
 /// File system closure of a `.drv` file through derivation inputs.

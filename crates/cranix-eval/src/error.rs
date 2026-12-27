@@ -353,6 +353,14 @@ impl Eval {
         out
     }
 
+    /// `at FILE:LINE:COL:` and the lines around it, without colour, on
+    /// lines of their own.
+    pub(crate) fn show_pos(&self, pos: Pos, at_indent: &str) -> String {
+        let mut out = String::new();
+        self.render_pos(&mut out, Some(pos), at_indent, &Style { on: false });
+        out
+    }
+
     /// Appends `at FILE:LINE:COL:` and the lines around it, with a caret
     /// under the column.
     fn render_pos(&self, out: &mut String, pos: Option<Pos>, at_indent: &str, st: &Style) {

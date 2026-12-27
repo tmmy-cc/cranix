@@ -17,7 +17,7 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
         3 => {
             if url::rev_regex().is_match(parts[2]) {
                 rev = Some(parse_rev(parts[2])?);
-            } else if url::ref_regex().is_match(parts[2]) {
+            } else if url::ref_regex().is_match(parts[2]) && !url::is_bad_git_ref(parts[2]) {
                 r = Some(parts[2].to_string());
             } else {
                 return Err(format!(
@@ -28,7 +28,7 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
         }
         _ => {
             let rs = parts[2..].join("/");
-            if !url::ref_regex().is_match(&rs) {
+            if !url::ref_regex().is_match(&rs) || url::is_bad_git_ref(&rs) {
                 return Err(format!(
                     "in URL '{}', '{rs}' is not a branch/tag name",
                     u.url
@@ -47,7 +47,7 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
                 rev = Some(parse_rev(v)?);
             }
             "ref" => {
-                if !url::ref_regex().is_match(v) {
+                if !url::ref_regex().is_match(v) || url::is_bad_git_ref(v) {
                     return Err(format!(
                         "URL '{}' contains an invalid branch/tag name",
                         u.url
@@ -61,8 +61,16 @@ pub fn from_url(u: &ParsedUrl) -> Result<Input> {
                 }
                 r = Some(v.clone());
             }
-            "host" => host = Some(v.clone()),
-            _ => {}
+            "host" => {
+                if v.contains(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-') {
+                    return Err(format!("URL '{}' contains an invalid instance host", u.url));
+                }
+                host = Some(v.clone())
+            }
+            "narHash" => {}
+            _ => {
+                return Err(format!("URL '{}' contains unknown parameter '{k}'", u.url));
+            }
         }
     }
     if let (Some(r), Some(rev)) = (&r, &rev) {
