@@ -852,7 +852,7 @@ fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
     ev.trace_ifd
         .set(given_bool(cli, "trace-import-from-derivation")?.unwrap_or(false));
-    if !ev.opts.pure && given_bool(cli, "restrict-eval")?.unwrap_or(false) {
+    if given_bool(cli, "restrict-eval")?.unwrap_or(false) {
         let uris = cli.settings.build.accepted.get("allowed-uris");
         let uris = uris.map_or("", String::as_str).split_whitespace();
         ev.restrict(uris.map(Into::into).collect())

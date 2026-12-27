@@ -1588,7 +1588,7 @@ fn copy_value_to_store(
         let dir = ev.scratch_dir("cranix-corepkgs")?;
         let core = corepkg("fetchurl.nix").unwrap_or_default();
         let r = match std::fs::write(dir.join("fetchurl.nix"), core) {
-            Ok(()) => add_path_source(ev, p, shown, &dir, name, filter, method, refs),
+            Ok(()) => add_path_source(ev, p, shown, None, &dir, name, filter, method, refs),
             Err(e) => err(format!("copying '{}': {e}", reader_name(p))),
         };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1596,7 +1596,7 @@ fn copy_value_to_store(
     }
     if let Some(core) = real.strip_prefix("/__corepkgs__/").and_then(corepkg) {
         let tmp = ev.scratch_file("cranix-corepkg", core.as_bytes())?;
-        let r = add_path_source(ev, p, shown, &tmp, name, filter, method, refs);
+        let r = add_path_source(ev, p, shown, None, &tmp, name, filter, method, refs);
         let _ = std::fs::remove_file(&tmp);
         return r;
     }
@@ -1606,7 +1606,8 @@ fn copy_value_to_store(
     ev.check_access(&target)?;
     let host = ev.store.resolve(&target);
     let base = if shown == real { &target } else { shown };
-    add_path_source(ev, p, base, &host, name, filter, method, refs)
+    let partial = ev.is_partial(&target).then_some(target.as_str());
+    add_path_source(ev, p, base, partial, &host, name, filter, method, refs)
 }
 
 /// `path` with every symbolic link in it followed, inside the store too.
@@ -1651,12 +1652,14 @@ pub(crate) fn resolve_links(path: &str, link: impl Fn(&str) -> Option<String>) -
 }
 
 /// Adds `real` to the store for the path value `p`; the filter sees its
-/// entries below `logical_base`.
+/// entries below `logical_base`. `partial` names the directory when only
+/// some of what is in it may be read, and the rest is left out.
 #[allow(clippy::too_many_arguments)]
 fn add_path_source(
     ev: &Eval,
     p: &str,
     logical_base: &str,
+    partial: Option<&str>,
     real: &std::path::Path,
     name: &str,
     filter: Option<Value>,
@@ -1670,9 +1673,15 @@ fn add_path_source(
         None => None,
     };
     let mut cb = |path: &std::path::Path, md: &std::fs::Metadata| -> std::io::Result<bool> {
-        let f = filter.as_ref().unwrap();
         let ps = path.to_string_lossy();
-        let logical = canon_path(&format!("{logical_base}{}", &ps[real_prefix.len()..]));
+        let below = &ps[real_prefix.len()..];
+        if partial.is_some_and(|dir| !ev.may_read(&canon_path(&format!("{dir}/{below}")))) {
+            return Ok(false);
+        }
+        let Some(f) = &filter else {
+            return Ok(true);
+        };
+        let logical = canon_path(&format!("{logical_base}{below}"));
         let ty = file_type_name(&md.file_type());
         let r = ev
             .call2(f, Value::str(logical), Value::str(ty))
@@ -1689,7 +1698,7 @@ fn add_path_source(
         real,
         name,
         method,
-        if filter.is_some() {
+        if filter.is_some() || partial.is_some() {
             Some(&mut cb as cranix_core::nar::Filter<'_>)
         } else {
             None

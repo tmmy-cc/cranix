@@ -1613,9 +1613,19 @@ impl Eval {
             let _ = std::fs::remove_file(&tmp);
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
-            let path = self.host_path(real, false)?;
+            let real = self.checked_path(real, false)?;
+            let host = self.store.resolve(&real);
+            // What may not be read of a directory is left out.
+            let mut readable = |path: &std::path::Path, _: &std::fs::Metadata| {
+                let below = path.strip_prefix(&host).unwrap_or(path);
+                let path = crate::parser::canon_path(&format!("{real}/{}", below.display()));
+                Ok(self.may_read(&path))
+            };
+            let filter = self
+                .is_partial(&real)
+                .then_some(&mut readable as cranix_core::nar::Filter<'_>);
             self.store
-                .add_path(&path, name, FileIngestion::Recursive, None)
+                .add_path(&host, name, FileIngestion::Recursive, filter)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         };
         self.allow(&sp);

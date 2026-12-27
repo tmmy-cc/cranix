@@ -57,6 +57,7 @@ fn pure_evaluation_reads_what_it_added() {
         "builtins.hashFile \"sha256\" DIR/a.nix",
         "builtins.path { path = DIR/t; }",
         "\"${DIR/a.nix}\"",
+        "(builtins.getFlake DIR/t).v",
     ] {
         let err = d.eval(&["--pure"], e).unwrap_err();
         assert!(
@@ -127,6 +128,17 @@ fn restricted_evaluation_reads_the_search_path() {
             err.contains("is forbidden in restricted mode"),
             "{e}: {err}"
         );
+    }
+    // A copy of a directory above a readable one has only that in it.
+    let sub = format!("sub={}/t/sub", d.0.display());
+    for copy in [
+        "builtins.path { path = DIR/t; name = \"x\"; }",
+        "builtins.filterSource (p: t: baseNameOf p != \"x.nix\" || throw p) DIR/t",
+        "\"${DIR/t}\"",
+    ] {
+        let e = format!("let p = {copy}; in builtins.attrNames (builtins.readDir p)");
+        let args = ["--option", "restrict-eval", "true", "-I", &sub];
+        assert_eq!(d.eval(&args, &e).unwrap(), "[ \"sub\" ]", "{copy}");
     }
     let tree = "(builtins.fetchTree { type = \"path\"; path = \"DIR/t\"; }).outPath";
     let feature = |uris: &str| run(uris, &format!("builtins.isString {tree}"));

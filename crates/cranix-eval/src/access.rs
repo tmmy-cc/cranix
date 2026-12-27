@@ -79,7 +79,14 @@ impl Eval {
         !self.is_restricted() || self.is_allowed(path)
     }
 
-    fn is_allowed(&self, path: &str) -> bool {
+    /// Whether `path` is only on the way to a readable path, so that a copy
+    /// of it leaves out what may not be read.
+    pub(crate) fn is_partial(&self, path: &str) -> bool {
+        self.is_restricted() && !self.is_inside(path)
+    }
+
+    /// Whether `path` is a readable path or below one.
+    fn is_inside(&self, path: &str) -> bool {
         let allowed = self.access.allowed.borrow();
         let mut p = path;
         while !p.is_empty() {
@@ -88,6 +95,14 @@ impl Eval {
             }
             p = &p[..p.rfind('/').unwrap_or(0)];
         }
+        false
+    }
+
+    fn is_allowed(&self, path: &str) -> bool {
+        if self.is_inside(path) {
+            return true;
+        }
+        let allowed = self.access.allowed.borrow();
         let below = format!("{}/", path.trim_end_matches('/'));
         allowed
             .range::<str, _>((Bound::Included(below.as_str()), Bound::Unbounded))
@@ -122,9 +137,14 @@ impl Eval {
     /// read, that is with its links followed, except for the last part
     /// unless `follow` is set, and fails if they lead elsewhere.
     pub fn host_path(&self, path: &str, follow: bool) -> R<PathBuf> {
+        Ok(self.store.resolve(&self.checked_path(path, follow)?))
+    }
+
+    /// The path that [`Eval::host_path`] finds on this machine.
+    pub(crate) fn checked_path(&self, path: &str, follow: bool) -> R<String> {
         let path = canon_path(path);
         if !self.is_restricted() {
-            return Ok(self.store.resolve(&path));
+            return Ok(path);
         }
         let (dir, last) = match follow {
             true => (path.as_str(), None),
@@ -138,7 +158,7 @@ impl Eval {
             real = format!("{}/{last}", real.trim_end_matches('/'));
         }
         self.check_access(&real)?;
-        Ok(self.store.resolve(&real))
+        Ok(real)
     }
 
     /// The target of the link at `path`. One that may not be looked at

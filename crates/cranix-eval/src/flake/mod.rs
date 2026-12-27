@@ -1145,7 +1145,7 @@ pub fn prim_get_flake(ev: &Eval, a: &[Value]) -> R<Value> {
         } else {
             resolve_path_value(named).to_string_lossy().into_owned()
         };
-        if !ev.store.resolve(&format!("{root}/flake.nix")).is_file() {
+        if !ev.host_path(&format!("{root}/flake.nix"), true)?.is_file() {
             return err(format!("path '{root}/flake.nix' does not exist"));
         }
         let lf = lock_flake_at_path(ev, &root, &flags)?;

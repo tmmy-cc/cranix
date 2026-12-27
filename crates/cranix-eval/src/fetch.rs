@@ -387,9 +387,7 @@ pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
     } else {
         url = ev.coerce_to_string(&arg, &plain, &mut Context::new())?;
     }
-    if rev.is_none() {
-        ev.check_uri(&url)?;
-    }
+    ev.check_uri(&url)?;
     if ev.opts.pure && rev.is_none() {
         return err("in pure evaluation mode, 'fetchMercurial' requires a Mercurial revision");
     }
