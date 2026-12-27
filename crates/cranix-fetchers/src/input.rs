@@ -506,8 +506,8 @@ impl Input {
     pub fn put_file(&self, rel: &str, contents: &str) -> Result<()> {
         match self.ty().as_str() {
             "path" => {
-                let p = format!("{}/{rel}", req_str(&self.attrs, "path")?);
-                std::fs::write(&p, contents).map_err(|e| format!("writing '{p}': {e}"))
+                let dir = req_str(&self.attrs, "path")?;
+                storeutil::write_below(std::path::Path::new(&dir), rel, contents)
             }
             "git" => crate::git::put_file(self, rel, contents),
             "hg" => crate::hg::put_file(self, rel, contents),

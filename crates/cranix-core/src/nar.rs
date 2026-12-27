@@ -4,6 +4,7 @@
 //! Every token is a little-endian u64 length followed by the bytes, padded
 //! with zeros to a multiple of 8.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
@@ -12,6 +13,41 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 const MAGIC: &str = "nix-archive-1";
+
+/// Follows the name of a file, with a number after it, where a file system
+/// may take the name for that of another file. As Nix, whose stores hold
+/// such names, macOS always has them.
+const CASE_HACK: &[u8] = b"~nix~case~hack~";
+
+/// The name in a NAR of the file `name`.
+pub fn archived_name(name: &[u8]) -> &[u8] {
+    if !cfg!(target_os = "macos") {
+        return name;
+    }
+    let at = name.windows(CASE_HACK.len()).position(|w| w == CASE_HACK);
+    &name[..at.unwrap_or(name.len())]
+}
+
+/// Chooses the names of the files of a directory from those in a NAR.
+#[derive(Default)]
+pub struct FileNames(HashMap<Vec<u8>, u32>);
+
+impl FileNames {
+    /// The name of the file for `name`, in the order of the NAR.
+    pub fn next(&mut self, name: &[u8]) -> Vec<u8> {
+        let mut file = name.to_vec();
+        if cfg!(target_os = "macos") {
+            // How often the name came, without regard to case.
+            let n = self.0.entry(name.to_ascii_lowercase()).or_default();
+            if *n > 0 {
+                file.extend(CASE_HACK);
+                file.extend(n.to_string().bytes());
+            }
+            *n += 1;
+        }
+        file
+    }
+}
 
 /// Decides whether an entry is included; receives the path and whether it is
 /// a directory.
@@ -73,7 +109,15 @@ impl<W: Write> Writer<W> {
             self.s("type")?;
             self.s("directory")?;
             let mut entries: Vec<_> = fs::read_dir(path)?.collect::<io::Result<_>>()?;
-            entries.sort_by_key(|a| a.file_name());
+            let name = |e: &fs::DirEntry| archived_name(e.file_name().as_bytes()).to_vec();
+            entries.sort_by_key(name);
+            if let Some(w) = entries.windows(2).find(|w| name(&w[0]) == name(&w[1])) {
+                return Err(io::Error::other(format!(
+                    "file name collision between '{}' and '{}'",
+                    w[0].path().display(),
+                    w[1].path().display()
+                )));
+            }
             for e in entries {
                 let child = e.path();
                 if let Some(f) = filter.as_mut()
@@ -84,7 +128,7 @@ impl<W: Write> Writer<W> {
                 self.s("entry")?;
                 self.s("(")?;
                 self.s("name")?;
-                self.bytes(e.file_name().as_encoded_bytes())?;
+                self.bytes(&name(&e))?;
                 self.s("node")?;
                 self.node(&child, filter)?;
                 self.s(")")?;
@@ -202,7 +246,8 @@ impl<R: Read> Reader<R> {
                     return Err(bad("expected 'contents' in NAR"));
                 }
                 let len = self.u64()?;
-                let mut f = fs::File::create(dest)?;
+                let mut f = fs::File::create_new(dest)
+                    .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dest.display())))?;
                 let copied = io::copy(&mut (&mut self.inp).take(len), &mut f)?;
                 if copied != len {
                     return Err(io::Error::new(
@@ -225,6 +270,7 @@ impl<R: Read> Reader<R> {
             "directory" => {
                 fs::create_dir(dest)?;
                 let mut prev: Option<Vec<u8>> = None;
+                let mut names = FileNames::default();
                 loop {
                     match self.tag()?.as_str() {
                         ")" => return Ok(()),
@@ -243,8 +289,9 @@ impl<R: Read> Reader<R> {
                             if prev.as_ref().is_some_and(|p| *p >= name) {
                                 return Err(bad("NAR directory entries are not sorted"));
                             }
+                            let file = names.next(&name);
                             self.expect("node")?;
-                            self.node(&dest.join(OsStr::from_bytes(&name)))?;
+                            self.node(&dest.join(OsStr::from_bytes(&file)))?;
                             self.expect(")")?;
                             prev = Some(name);
                         }
@@ -293,6 +340,49 @@ mod tests {
         let mut sink2 = HashSink::new(HashAlgo::Sha256);
         dump(&tmp.join("src/a"), &mut sink2).unwrap();
         assert_eq!(sink.finish(), sink2.finish());
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn names_that_differ_in_case() {
+        let tmp = std::env::temp_dir().join(format!("cranix-nar-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let mut data = Vec::new();
+        let mut w = Writer { out: &mut data };
+        for t in [MAGIC, "(", "type", "directory"] {
+            w.s(t).unwrap();
+        }
+        for name in ["A", "B", "a"] {
+            for t in ["entry", "(", "name", name, "node", "(", "type", "regular"] {
+                w.s(t).unwrap();
+            }
+            for t in ["contents", name, ")", ")"] {
+                w.s(t).unwrap();
+            }
+        }
+        w.s(")").unwrap();
+        restore(&data[..], &tmp.join("d")).unwrap();
+        let mut again = Vec::new();
+        dump(&tmp.join("d"), &mut again).unwrap();
+        assert!(data == again);
+        assert_eq!(fs::read_dir(tmp.join("d")).unwrap().count(), 3);
+        let hacked = tmp.join("d/a~nix~case~hack~1").exists();
+        assert_eq!(hacked, cfg!(target_os = "macos"));
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_not_written_through_a_link() {
+        let tmp = std::env::temp_dir().join(format!("cranix-nar-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("file"), "new").unwrap();
+        let mut data = Vec::new();
+        dump(&tmp.join("file"), &mut data).unwrap();
+        symlink("victim", tmp.join("link")).unwrap();
+        assert!(restore(&data[..], &tmp.join("link")).is_err());
+        assert!(!tmp.join("victim").exists());
         fs::remove_dir_all(&tmp).unwrap();
     }
 }

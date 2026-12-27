@@ -1,5 +1,7 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
@@ -36,7 +38,25 @@ pub fn remove_all(p: &Path) -> Result<()> {
     }
 }
 
-pub fn copy_tree(src: &Path, dst: &Path, filter: &mut Option<nar::Filter<'_>>) -> Result<()> {
+/// Copies a file to a name that nothing has. File systems take more names
+/// for the same than those that differ in the case of ASCII letters.
+pub fn copy_new(src: &Path, dst: &Path) -> io::Result<()> {
+    if dst.symlink_metadata().is_ok() {
+        let msg = format!("creating '{}': File exists", dst.display());
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, msg));
+    }
+    fs::copy(src, dst)?;
+    Ok(())
+}
+
+/// Copies a tree. With `nar`, the files are named as if they came from a
+/// NAR of it.
+pub fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    filter: &mut Option<nar::Filter<'_>>,
+    nar: bool,
+) -> Result<()> {
     let err = |e: io::Error| format!("copying '{}': {e}", src.display());
     let md = fs::symlink_metadata(src).map_err(err)?;
     let ft = md.file_type();
@@ -44,8 +64,12 @@ pub fn copy_tree(src: &Path, dst: &Path, filter: &mut Option<nar::Filter<'_>>) -
         symlink(fs::read_link(src).map_err(err)?, dst).map_err(err)?;
     } else if ft.is_dir() {
         fs::create_dir(dst).map_err(err)?;
-        for e in fs::read_dir(src).map_err(err)? {
-            let e = e.map_err(err)?;
+        let entries = fs::read_dir(src).map_err(err)?;
+        let mut entries: Vec<_> = entries.collect::<io::Result<_>>().map_err(err)?;
+        let name = |e: &fs::DirEntry| nar::archived_name(e.file_name().as_bytes()).to_vec();
+        entries.sort_by_key(name);
+        let mut names = nar::FileNames::default();
+        for e in entries {
             let child = e.path();
             if let Some(f) = filter.as_mut() {
                 let cmd = fs::symlink_metadata(&child).map_err(err)?;
@@ -53,10 +77,14 @@ pub fn copy_tree(src: &Path, dst: &Path, filter: &mut Option<nar::Filter<'_>>) -
                     continue;
                 }
             }
-            copy_tree(&child, &dst.join(e.file_name()), filter)?;
+            let file = match nar {
+                true => names.next(&name(&e)),
+                false => e.file_name().into_vec(),
+            };
+            copy_tree(&child, &dst.join(OsStr::from_bytes(&file)), filter, nar)?;
         }
     } else {
-        fs::copy(src, dst).map_err(err)?;
+        copy_new(src, dst).map_err(err)?;
         let exec = md.permissions().mode() & 0o100 != 0;
         fs::set_permissions(
             dst,

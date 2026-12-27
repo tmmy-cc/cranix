@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::ffi::OsStrExt;
 use std::rc::Rc;
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
@@ -1574,6 +1575,12 @@ fn add_path_source(
     };
     let mut cb = |path: &std::path::Path, md: &std::fs::Metadata| -> std::io::Result<bool> {
         let f = filter.as_ref().unwrap();
+        // As in Nix, the name is that in the NAR.
+        let dir = path.parent().unwrap_or(path);
+        let file = path.file_name().unwrap_or_default().as_bytes();
+        let path = dir.join(std::ffi::OsStr::from_bytes(
+            cranix_core::nar::archived_name(file),
+        ));
         let ps = path.to_string_lossy();
         let logical = canon_path(&format!("{logical_base}{}", &ps[real_prefix.len()..]));
         let ty = file_type_name(&md.file_type());
