@@ -227,9 +227,7 @@ pub(crate) fn ssh_command(
     let mut c = Command::new("ssh");
     cranix_store::build::close_inherited(&mut c);
     c.arg("-x").arg("-a");
-    if let Ok(opts) = std::env::var("NIX_SSHOPTS") {
-        c.args(opts.split_whitespace());
-    }
+    c.args(cranix_store::ssh::options()?);
     if let Some(k) = params.get("ssh-key").filter(|k| !k.is_empty() && *k != "-") {
         c.arg("-i").arg(k);
     }

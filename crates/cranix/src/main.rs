@@ -20,9 +20,11 @@ use cranix_store::wanted::Wanted;
 
 mod cache_serve;
 mod completion;
+mod config_cmd;
 mod copy_cmd;
 mod eval_cache;
 mod eval_cmd;
+mod flake_check;
 mod flake_cmd;
 mod formatter_cmd;
 mod installable;
@@ -33,6 +35,7 @@ mod markdown;
 mod multicall;
 mod nix_env_cmd;
 mod nswrapper;
+mod parse_cmd;
 mod path_info;
 mod profile_cmd;
 mod profiles;
@@ -61,7 +64,7 @@ commands:
   eval [FILE | INSTALLABLE | (-f FILE | --expr E) [ATTR]] [-A ATTR] [--json | --raw | --write-to PATH]
        [--apply FUNCTION] [--lazy]               evaluate and print a value
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
-  instantiate --parse [FILE | - | --expr E]     check the syntax
+  instantiate --parse [FILE... | - | --expr E]  print the parsed expression
   build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--dry-run] [--json] [-j N] [-L] [--keep-failed] [--keep-going] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
@@ -71,7 +74,9 @@ commands:
   fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
   repl [FILE | FLAKE]                            read expressions and print their values
-  flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
+  flake metadata|show|lock|update|init|new [FLAKE] [--json]
+  flake check [--no-build] [--all-systems] [--keep-going] [--print-out-paths] [-o LINK] [FLAKE]   check the outputs of a flake and build its checks
+  flake archive [--json] [--to URL] [--dry-run] [--no-check-sigs] [FLAKE]   fetch a flake and its inputs, or copy them to a store
   flake prefetch [--json] [-o | --out-link LINK] FLAKEREF   download the tree of a flake reference into the store
   flake prefetch-inputs [FLAKE]   fetch the inputs of a flake into the store
   flake clone FLAKEREF (-f | --dest) DIR   clone the repository of a flake
@@ -125,7 +130,8 @@ commands:
   key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
   completion bash|zsh|fish                       print a shell completion script
   man [--out DIR]                                write the manual pages (default: ./man)
-  config show [--show-secrets] [--no-net] [NAME] print the settings in effect
+  config show [--json] [--show-secrets] [--no-net] [NAME]
+                                                 print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
   nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
         | -q [-a] [-s] [-P] [--out-path] [--json [--meta]]
@@ -146,7 +152,8 @@ global options:
                     build through a Nix daemon (evaluation still writes to the default store)
   --builders SPEC   remote builders in Nix's machines format, or @FILE
                     (the `builders` setting; default @/etc/nix/machines)
-  -I [PREFIX=]PATH  add to the search path (also read from $NIX_PATH)
+  -I, --include [PREFIX=]PATH  add to the search path (also read from
+                    $NIX_PATH)
   --arg NAME EXPR, --argstr NAME STRING   arguments for auto-called functions
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
@@ -307,8 +314,8 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                     None => cli.store = Some(PathBuf::from(v)),
                 }
             }
-            "-I" => {
-                let v = val("-I")?;
+            "-I" | "--include" => {
+                let v = val(&a)?;
                 cli.add_search(&v);
             }
             "--arg" => {
@@ -369,6 +376,8 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         }
     }
     cranix_fetchers::set_settings(|f| *f = cli.settings.fetch.clone());
+    cli.settings.retry.configure();
+    cranix_store::transfer::Transfer::from_settings(&cli.settings)?.configure();
     Ok(cli)
 }
 
@@ -758,9 +767,9 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "key" => cmd_key(&cli.settings, &args),
         "completion" => completion::cmd_completion(&args),
         "man" => man::cmd_man(&args),
-        "config" => cmd_config(&cli, &args),
+        "config" => config_cmd::run(&cli, &args, json),
         // The pre-2.20 spelling, which tools that check nix.conf still use.
-        "show-config" => cmd_config(&cli, &[vec!["show".to_string()], args].concat()),
+        "show-config" => config_cmd::run(&cli, &[vec!["show".to_string()], args].concat(), json),
         "daemon" => {
             if cli.remote.is_some() {
                 return Err("cranix daemon serves a local store; pass --store DIR".into());
@@ -896,10 +905,14 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     let mut search_path = cli.search.clone();
     search_path.extend(cli.flake_search.iter().cloned());
     let store = open_store(cli)?;
+    let pure = cli.pure || given_bool(cli, "pure-eval")?.unwrap_or(false);
+    if pure {
+        search_path.clear();
+    }
     let opts = Options {
         search_path,
         system: cli.system().to_string(),
-        pure: cli.pure,
+        pure,
         trace_verbose: false,
         experimental_features: cli.settings.experimental_features.clone(),
         resolve_search: Some(Box::new(flake_cmd::resolve_search_entry)),
@@ -912,8 +925,37 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     Ok(ev)
 }
 
+/// The value `name` was given in a configuration or on the command line,
+/// for a setting that has no field of its own.
+pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> {
+    match cli.settings.build.accepted.get(name) {
+        Some(v) => cranix_store::settings::parse_bool(name, v).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Applies the settings for importing from derivations and for what may be
+/// read to `ev`.
+fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    ev.allow_ifd
+        .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
+    ev.trace_ifd
+        .set(given_bool(cli, "trace-import-from-derivation")?.unwrap_or(false));
+    let abort = cli.settings.get("abort-on-warn").unwrap_or_default();
+    ev.abort_on_warn
+        .set(cranix_store::settings::parse_bool("abort-on-warn", &abort)?);
+    if given_bool(cli, "restrict-eval")?.unwrap_or(false) {
+        let uris = cli.settings.build.accepted.get("allowed-uris");
+        let uris = uris.map_or("", String::as_str).split_whitespace();
+        ev.restrict(uris.map(Into::into).collect())
+            .map_err(|e| render_error(ev, cli, &e))?;
+    }
+    Ok(())
+}
+
 /// Turns the profiler on when `eval-profiler` asks for it.
 pub(crate) fn start_eval_profiler(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    configure_eval(ev, cli)?;
     if cli.settings.eval_profiler == "flamegraph" {
         ev.start_profiler(
             cli.settings.eval_profiler_frequency,
@@ -1347,10 +1389,10 @@ fn derived_path(f: &str) -> Option<(String, Option<String>)> {
 fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
-    let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
-    if !build && t.flags.contains("--parse") {
-        return cmd_parse(cli, &t);
+    if !build && args.iter().any(|a| a == "--parse") {
+        return parse_cmd::cmd_parse(cli, &args);
     }
+    let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
     // Derivations given by store path, which are built together.
     let last_is_derived = t.file.as_deref().and_then(derived_path).is_some();
     let derived: Vec<(String, Option<String>)> =
@@ -3963,72 +4005,6 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
             println!("Trusted: {}", u8::from(t));
         }
     }
-    Ok(())
-}
-
-/// `config show [--show-secrets] [NAME]`: the settings in effect, as
-/// `name = value` lines. Secrets in substituter URLs and access tokens are
-/// hidden unless `--show-secrets` is given.
-fn cmd_config(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let secrets = args.iter().any(|a| a == "--show-secrets");
-    // `--no-net` is accepted for Nix compatibility: showing settings never uses the network.
-    let rest: Vec<&String> = args
-        .iter()
-        .filter(|a| *a != "--show-secrets" && *a != "--no-net")
-        .collect();
-    let value = |n: &str| {
-        if secrets {
-            cli.settings.get(n)
-        } else {
-            cli.settings.get_shown(n)
-        }
-    };
-    match rest.as_slice() {
-        [c] if *c == "show" => {
-            for n in Settings::names() {
-                println!("{n} = {}", value(n).unwrap_or_default());
-            }
-            Ok(())
-        }
-        [c, name] if *c == "show" => {
-            let v = value(name).ok_or_else(|| format!("could not find setting '{name}'"))?;
-            println!("{v}");
-            Ok(())
-        }
-        _ => Err("usage: cranix config show [--show-secrets] [NAME]".into()),
-    }
-}
-
-/// `instantiate --parse`: checks the syntax of a file or expression. Unlike
-/// Nix it prints nothing on success; the exit status is the answer.
-fn cmd_parse(cli: &Cli, t: &Target) -> Result<(), String> {
-    let (src, name, dir) = match (&t.expr, &t.file) {
-        (Some(e), _) => (e.clone(), "«string»".to_string(), cwd()),
-        (None, Some(f)) if f == "-" => {
-            let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
-                .map_err(|e| format!("reading stdin: {e}"))?;
-            (s, "«stdin»".to_string(), cwd())
-        }
-        (None, f) => {
-            let f = f.clone().unwrap_or_else(|| "default.nix".into());
-            let p = if f.starts_with('/') {
-                PathBuf::from(&f)
-            } else {
-                Path::new(&cwd()).join(&f)
-            };
-            let src = std::fs::read_to_string(&p)
-                .map_err(|e| format!("reading '{}': {e}", p.display()))?;
-            let dir = p
-                .parent()
-                .map(|d| d.to_string_lossy().into_owned())
-                .unwrap_or_else(cwd);
-            (src, p.to_string_lossy().into_owned(), dir)
-        }
-    };
-    let ev = new_eval(cli)?;
-    ev.parse(&src, &name, &dir)
-        .map_err(|e| render_error(&ev, cli, &e))?;
     Ok(())
 }
 

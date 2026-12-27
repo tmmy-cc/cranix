@@ -359,10 +359,12 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
     let dest = tmp.path().join("tree");
     let export_ignore = flag(&input, "exportIgnore")?;
     let subs = flag(&input, "submodules")?;
+    let lfs = flag(&input, "lfs")?;
     let fp = format!(
-        "{rev}{}{}",
+        "{rev}{}{}{}",
         if subs { ";s" } else { "" },
-        if export_ignore { ";e" } else { "" }
+        if export_ignore { ";e" } else { "" },
+        if lfs { ";l" } else { "" }
     );
     let key: Attrs = [
         ("name".to_string(), Attr::Str(input.get_name())),
@@ -374,7 +376,12 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
     if let Some((_, sp, _)) = cache::lookup_path(store, "fetchToStore", &key) {
         return Ok((Tree::Store(sp), input));
     }
-    export_commit(store, &repo_dir, &rev, &dest, export_ignore, subs)?;
+    let options = ExportOptions {
+        export_ignore,
+        submodules: subs,
+        lfs,
+    };
+    export_commit(store, &repo_dir, &rev, &dest, options)?;
     Ok((
         Tree::Dir {
             path: dest,
@@ -445,6 +452,21 @@ fn export_ignored(dir: &Path, rev: Option<&str>, files: &[String]) -> Result<BTr
             all.insert(p.to_string());
         }
     }
+    let all: Vec<String> = all.into_iter().collect();
+    with_attribute(dir, rev, &all, ("export-ignore", "set"))
+}
+
+/// Those of `paths` whose attribute `name` is `value`, by the
+/// `.gitattributes` of `rev` or of the working tree.
+fn with_attribute(
+    dir: &Path,
+    rev: Option<&str>,
+    paths: &[String],
+    (name, value): (&str, &str),
+) -> Result<BTreeSet<String>> {
+    if paths.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -454,7 +476,7 @@ fn export_ignored(dir: &Path, rev: Option<&str>, files: &[String]) -> Result<BTr
     if let Some(r) = rev {
         cmd.arg(format!("--source={r}"));
     }
-    cmd.arg("export-ignore");
+    cmd.arg(name);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -462,7 +484,7 @@ fn export_ignored(dir: &Path, rev: Option<&str>, files: &[String]) -> Result<BTr
         .spawn()
         .map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().unwrap();
-    let input: Vec<u8> = all.iter().flat_map(|p| p.bytes().chain([0])).collect();
+    let input: Vec<u8> = paths.iter().flat_map(|p| p.bytes().chain([0])).collect();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let _ = writer.join();
@@ -476,7 +498,7 @@ fn export_ignored(dir: &Path, rev: Option<&str>, files: &[String]) -> Result<BTr
     let f: Vec<&str> = s.split('\0').collect();
     let mut set = BTreeSet::new();
     for c in f.chunks(3) {
-        if c.len() == 3 && c[2] == "set" {
+        if c.len() == 3 && c[2] == value {
             set.insert(c[0].to_string());
         }
     }
@@ -499,15 +521,26 @@ fn is_ignored(ignored: &BTreeSet<String>, path: &str) -> bool {
     }
 }
 
+struct ExportOptions {
+    export_ignore: bool,
+    submodules: bool,
+    /// Whether Git LFS files take the place of their pointers.
+    lfs: bool,
+}
+
 /// Writes the tree of `rev` into `dest` from the raw blobs.
 fn export_commit(
     store: &Store,
     dir: &Path,
     rev: &str,
     dest: &Path,
-    export_ignore: bool,
-    submodules: bool,
+    options: ExportOptions,
 ) -> Result<()> {
+    let ExportOptions {
+        export_ignore,
+        submodules,
+        lfs,
+    } = options;
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let entries = ls_tree(dir, rev)?;
     let ignored = if export_ignore {
@@ -539,6 +572,16 @@ fn export_commit(
         }
     }
     write_blobs(dir, &blobs, dest)?;
+    if lfs {
+        let files: Vec<String> = blobs
+            .iter()
+            .filter(|e| e.mode != "120000")
+            .map(|e| e.path.clone())
+            .collect();
+        let tracked = with_attribute(dir, Some(rev), &files, ("filter", "lfs"))?;
+        let tracked: Vec<&str> = tracked.iter().map(String::as_str).collect();
+        crate::lfs::smudge(store, dir, dest, &tracked)?;
+    }
     if submodules && !gitlinks.is_empty() {
         let modules = dest.join(".gitmodules");
         if let Ok(md) = fs::symlink_metadata(&modules) {
@@ -562,6 +605,7 @@ fn export_commit(
                 a.insert("rev".into(), Attr::Str(sub_rev.clone()));
                 a.insert("exportIgnore".into(), Attr::Bool(export_ignore));
                 a.insert("submodules".into(), Attr::Bool(true));
+                a.insert("lfs".into(), Attr::Bool(lfs));
                 a.insert("allRefs".into(), Attr::Bool(true));
                 let sub = Input::from_attrs(a)?;
                 let (tree, _) = sub.fetch_checked(store)?;

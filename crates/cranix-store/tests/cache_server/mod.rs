@@ -19,6 +19,10 @@ pub struct Behaviour {
     pub token: Option<String>,
     /// Answer `503` to this many of the next requests.
     pub unavailable: usize,
+    /// How many of the next responses with a body break off in the middle.
+    pub truncated: usize,
+    /// How many headers of 1000 bytes a response carries.
+    pub headers: usize,
     /// Answer `500` to uploads whose path contains this text.
     pub fail_puts: Option<String>,
     /// `METHOD /path STATUS` of each request handled.
@@ -174,5 +178,25 @@ fn handle(mut conn: TcpStream, root: &Path, state: &Mutex<Behaviour>) -> std::io
         .unwrap()
         .log
         .push(format!("{method} {path} {status}"));
+    if method == "GET" && status == 200 {
+        let mut st = state.lock().unwrap();
+        if st.headers > 0 {
+            write!(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\n")?;
+            for i in 0..st.headers {
+                write!(conn, "X-Pad-{i}: {}\r\n", "x".repeat(1000))?;
+            }
+            write!(conn, "Content-Length: {}\r\n\r\n", body.len())?;
+            return conn.write_all(&body);
+        }
+        if st.truncated > 0 {
+            st.truncated -= 1;
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )?;
+            return conn.write_all(&body[..body.len() / 2]);
+        }
+    }
     respond(&mut conn, status, &body, method == "HEAD")
 }

@@ -20,6 +20,10 @@ pub enum ErrKind {
     Overflow,
     /// The user asked to stop the evaluation.
     Interrupted,
+    /// An import from a derivation that is not allowed.
+    Ifd,
+    /// A file the expression is not allowed to read.
+    Restricted,
     Other,
 }
 
@@ -353,6 +357,14 @@ impl Eval {
         if let Some(h) = &e.hint {
             write!(out, "\n{INDENT}{}", indent_rest(h)).unwrap();
         }
+        out
+    }
+
+    /// `at FILE:LINE:COL:` and the lines around it, without colour, on
+    /// lines of their own.
+    pub(crate) fn show_pos(&self, pos: Pos, at_indent: &str) -> String {
+        let mut out = String::new();
+        self.render_pos(&mut out, Some(pos), at_indent, &Style { on: false });
         out
     }
 

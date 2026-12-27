@@ -53,7 +53,7 @@ pub fn is_bad_git_ref(r: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     let re = R.get_or_init(|| {
         Regex::new(
-            r"//|^[./]|/\.|\.\.|[[:cntrl:][:space:]:?^~\[]|\\|\*|\.lock$|\.lock/|@\{|[/.]$|^@$|^$",
+            r"//|^[-./]|/\.|\.\.|[[:cntrl:][:space:]:?^~\[]|\\|\*|\.lock$|\.lock/|@\{|[/.]$|^@$|^$",
         )
         .expect("valid regex")
     });
@@ -68,6 +68,9 @@ pub struct ParsedUrl {
     pub scheme: String,
     pub authority: Option<String>,
     pub path: String,
+    /// The parts of `path` when one of them may hold a `/`, which is then
+    /// printed encoded.
+    pub segments: Vec<String>,
     pub query: BTreeMap<String, String>,
     pub fragment: String,
 }
@@ -80,7 +83,7 @@ fn uri_regex() -> &'static Regex {
         let hostname = format!("(?:(?:{UNRESERVED}|{PCT_ENCODED}|{SUBDELIMS})*)");
         let host = format!("(?:{ipv6}|{hostname})");
         let user = format!("(?:(?:{UNRESERVED}|{PCT_ENCODED}|{SUBDELIMS}|:)*)");
-        let authority = format!("(?:{user}@)?{host}(?::[0-9]+)?");
+        let authority = format!("(?:{user}@)?{host}(?::[0-9]*)?");
         let segment = format!("(?:{}*)", pchar());
         let abs_path = format!("(?:(?:/{segment})*/?)");
         let path = format!("(?:{segment}(?:/{segment})*/?)");
@@ -106,6 +109,14 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl> {
         .ok_or_else(|| format!("'{url}' is not a valid URL"))?;
     let scheme = m[2].to_string();
     let authority = m.get(3).map(|a| a.as_str().to_string());
+    // An empty port is none, as in Nix.
+    if let Some((full, short)) = authority.as_deref().and_then(|a| {
+        let short = a.strip_suffix(':')?;
+        let host = short.rsplit('@').next().unwrap_or(short);
+        (host.ends_with(']') || !host.contains(':')).then_some((a, short))
+    }) {
+        return parse_url(&url.replacen(&format!("//{full}"), &format!("//{short}"), 1));
+    }
     let mut path = m.get(4).or(m.get(5)).map_or("", |p| p.as_str()).to_string();
     let transport_is_file = split_scheme(&scheme).1 == "file";
     if let Some(a) = &authority
@@ -125,6 +136,7 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl> {
         scheme,
         authority,
         path: percent_decode(&path)?,
+        segments: Vec::new(),
         query: decode_query(m.get(6).map_or("", |q| q.as_str()))?,
         fragment: percent_decode(m.get(7).map_or("", |f| f.as_str()))?,
     })
@@ -207,7 +219,12 @@ impl ParsedUrl {
             // reading as one (RFC 3986, section 3.3).
             s.push_str("//");
         }
-        s.push_str(&percent_encode(&self.path, ":@/"));
+        if self.segments.is_empty() {
+            s.push_str(&percent_encode(&self.path, ":@/"));
+        } else {
+            let parts = self.segments.iter().map(|p| percent_encode(p, ":@"));
+            s.push_str(&parts.collect::<Vec<_>>().join("/"));
+        }
         if !self.query.is_empty() {
             s.push('?');
             s.push_str(&encode_query(&self.query));
@@ -241,6 +258,17 @@ pub fn fix_git_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_ports() {
+        for (url, short) in [
+            ("ssh://git@h:/o/r.git", "ssh://git@h/o/r.git"),
+            ("https://[::1]:/o", "https://[::1]/o"),
+            ("https://h:1/o", "https://h:1/o"),
+        ] {
+            assert_eq!(parse_url(url).unwrap(), parse_url(short).unwrap(), "{url}");
+        }
+    }
 
     #[test]
     fn double_slash_path_round_trips() {

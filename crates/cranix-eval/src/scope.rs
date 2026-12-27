@@ -180,7 +180,7 @@ impl Eval {
     /// The attribute that `src` selects last and where it is defined, if
     /// `src` is a selection.
     fn last_select(&self, src: &str, base_dir: &str, scope: &Scope) -> R<Option<(String, Pos)>> {
-        let Ast::Select(mut node, pos) = self.syntax_tree(src, TYPED, base_dir)? else {
+        let Ast::Select(mut node, pos) = self.syntax_tree(src, TYPED, base_dir, false)? else {
             return Ok(None);
         };
         let mut path = std::mem::take(&mut node.path).into_vec();

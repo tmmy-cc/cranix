@@ -132,7 +132,7 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
             let store = crate::open_store(cli)?;
             for r in &positional {
                 let f = flake_cmd::parse_flake_reference(r, true)?;
-                let resolved = f.resolve(&store)?;
+                let resolved = f.resolve(&store, false)?;
                 println!("{resolved}");
             }
             Ok(())

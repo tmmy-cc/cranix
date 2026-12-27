@@ -265,9 +265,10 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         return Ok(Plan::Cranix(v));
     }
     let (store, args) = store_args(args, env);
+    let parses = args.iter().any(|a| a == "--parse" || a == "--parse-only");
     // `--eval` looks its files up itself, next to expressions and others.
-    let eval = |a: &String| a == "--eval" || a == "--eval-only";
-    let args = if matches!(name, "nix-build" | "nix-instantiate") && !args.iter().any(eval) {
+    let evals = args.iter().any(|a| a == "--eval" || a == "--eval-only");
+    let args = if matches!(name, "nix-build" | "nix-instantiate") && !parses && !evals {
         lookup_files(args)
     } else {
         args
@@ -279,7 +280,17 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             if args.iter().any(|a| a == "--find-file") {
                 return Ok(cranix([s(&["eval", "--instantiate"]), args].concat()));
             }
-            if args.iter().any(|a| a == "--eval" || a == "--eval-only") {
+            if parses {
+                let rest = (args.into_iter())
+                    .filter(|a| a != "--eval" && a != "--parse" && a != "--parse-only");
+                return Ok(cranix(
+                    s(&["instantiate", "--parse"])
+                        .into_iter()
+                        .chain(rest)
+                        .collect(),
+                ));
+            }
+            if evals {
                 let rest = args
                     .into_iter()
                     .filter(|a| a != "--eval" && a != "--eval-only")
@@ -891,11 +902,7 @@ pub fn run_cranix(args: &[String]) -> Result<(), String> {
 /// every profile in Nix's state directory.
 fn gc_profiles() -> Vec<PathBuf> {
     let state = crate::profiles::nix_state_dir();
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    let user_state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/state"));
-    let mut dirs = vec![user_state.join("nix/profiles")];
+    let mut dirs = vec![cranix_store::dirs::nix_state().join("profiles")];
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         dirs.push(state.join("profiles"));
@@ -1234,11 +1241,7 @@ fn channels_profile() -> PathBuf {
         let state = crate::profiles::nix_state_dir();
         return state.join("profiles/per-user/root/channels");
     }
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/state"))
-        .join("nix/profiles/channels")
+    cranix_store::dirs::nix_state().join("profiles/channels")
 }
 
 #[cfg(test)]
@@ -1448,6 +1451,12 @@ mod tests {
 
     #[test]
     fn legacy_commands() {
+        for flags in [&["--parse"][..], &["--parse-only"], &["--eval", "--parse"]] {
+            assert_eq!(
+                plan_of("nix-instantiate", &[flags, &["-E", "1"]].concat()),
+                cranix(&["instantiate", "--parse", "-E", "1"])
+            );
+        }
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--strict", "-E", "1"]),
             cranix(&["eval", "--instantiate", "--strict", "-E", "1"])

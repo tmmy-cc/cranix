@@ -18,9 +18,3 @@ pub fn settings() -> Settings {
 pub fn set_settings(f: impl FnOnce(&mut Settings)) {
     f(&mut global().lock().unwrap());
 }
-
-/// `$XDG_CONFIG_HOME`, by default `~/.config`.
-pub fn config_dir() -> String {
-    std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))
-}

@@ -37,6 +37,8 @@ pub struct Locked {
     pub locked: FlakeRef,
     pub original: FlakeRef,
     pub is_flake: bool,
+    /// The flake whose source tree a relative path input is in.
+    pub parent: Option<InputPath>,
 }
 
 /// A lock file node: the root (no `locked`) or a locked input.
@@ -161,6 +163,12 @@ fn flake_ref_of(j: &Json, attr: &str, info: Option<&str>) -> Result<FlakeRef, St
     FlakeRef::from_attrs(a)
 }
 
+fn input_path_of(p: &[Json]) -> InputPath {
+    p.iter()
+        .filter_map(|x| x.as_str().map(String::from))
+        .collect()
+}
+
 impl LockFile {
     pub fn parse(text: &str, path: &str) -> Result<LockFile, String> {
         let j: Json =
@@ -191,13 +199,9 @@ impl LockFile {
             };
             for (name, v) in inputs {
                 if let Some(arr) = v.as_array() {
-                    let p = arr
-                        .iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect();
                     node.inputs
                         .borrow_mut()
-                        .insert(name.clone(), Edge::Follows(p));
+                        .insert(name.clone(), Edge::Follows(input_path_of(arr)));
                     continue;
                 }
                 let key = v.as_str().ok_or("invalid lock file input")?.to_string();
@@ -210,12 +214,36 @@ impl LockFile {
                         let l = Locked {
                             locked: flake_ref_of(jn2, "locked", Some("info"))?,
                             original: flake_ref_of(jn2, "original", None)?,
-                            is_flake: jn2.get("flake").and_then(|f| f.as_bool()).unwrap_or(true),
+                            is_flake: match jn2.get("flake") {
+                                None => true,
+                                Some(f) => f.as_bool().ok_or(
+                                    "attribute 'flake' of a lock file node is not a Boolean",
+                                )?,
+                            },
+                            parent: match jn2.get("parent") {
+                                None => None,
+                                Some(Json::Array(p)) if p.iter().all(Json::is_string) => {
+                                    Some(input_path_of(p))
+                                }
+                                Some(_) => {
+                                    return Err(
+                                        "attribute 'parent' of a lock file node is not a list of strings"
+                                            .into(),
+                                    );
+                                }
+                            },
                         };
-                        if !l.locked.input.is_locked() {
-                            return Err(format!(
-                                "lock file contains unlocked input '{}'",
-                                attrs::to_json_string(&l.locked.input.attrs)
+                        let input = &l.locked.input;
+                        if !input.is_locked() && input.relative_path().is_none() {
+                            if input.get_nar_hash()?.is_none() {
+                                return Err(format!(
+                                    "Lock file contains unlocked input '{}'. Use '--allow-dirty-locks' to accept this lock file.",
+                                    attrs::to_json_string(&input.attrs)
+                                ));
+                            }
+                            cranix_fetchers::warn(format!(
+                                "Lock file entry '{}' is unlocked (e.g. lacks a Git revision) but is checked by NAR hash. This is not reproducible and will break after garbage collection or when shared.",
+                                l.locked
                             ));
                         }
                         let c = Node::locked(l);
@@ -297,6 +325,9 @@ impl LockFile {
                 if !l.is_flake {
                     n.insert("flake".into(), Json::Bool(false));
                 }
+                if let Some(p) = &l.parent {
+                    n.insert("parent".into(), json!(p));
+                }
             }
             nodes.insert(key.clone(), Json::Object(n));
             key
@@ -369,7 +400,9 @@ impl LockFile {
     /// Fails if a `follows` points at an input that does not exist.
     pub fn check(&self) -> Result<(), String> {
         for (path, e) in self.all_inputs() {
-            if let Edge::Follows(f) = e {
+            if let Edge::Follows(f) = e
+                && !f.is_empty()
+            {
                 let mut visited = Vec::new();
                 if self.find(&f, &mut visited)?.is_none() {
                     return Err(format!(
@@ -383,13 +416,16 @@ impl LockFile {
         Ok(())
     }
 
-    /// The first locked node that is not locked, ignoring `path:` inputs.
+    /// The first input that is not locked. A relative path is as locked as
+    /// its parent; with `allow-dirty-locks`, a NAR hash is enough.
     pub fn is_unlocked(&self) -> Option<FlakeRef> {
+        let dirty = cranix_fetchers::settings().allow_dirty_locks;
         for (_, e) in self.all_inputs() {
             if let Edge::Node(n) = e
                 && let Some(l) = &n.locked
                 && !l.locked.input.is_locked()
-                && l.locked.input.ty() != "path"
+                && !(dirty && matches!(l.locked.input.get_nar_hash(), Ok(Some(_))))
+                && l.locked.input.relative_path().is_none()
             {
                 return Some(l.locked.clone());
             }
@@ -424,7 +460,11 @@ impl LockFile {
                 }
                 (Some(x), Some(y)) => {
                     let (sx, sy) = (show(x), show(y));
-                    if sx != sy {
+                    let parent = |e: &Edge| match e {
+                        Edge::Node(n) => n.locked.as_ref().and_then(|l| l.parent.clone()),
+                        Edge::Follows(_) => None,
+                    };
+                    if sx != sy || parent(x) != parent(y) {
                         out.push_str(&format!(
                             "• Updated input '{}':\n    {sx}\n  → {sy}\n",
                             print_input_path(k)

@@ -819,7 +819,7 @@ mod tests {
         let opts = cranix_eval::Options {
             search_path: Vec::new(),
             system: "x86_64-linux".into(),
-            pure: true,
+            pure: false,
             trace_verbose: false,
             experimental_features: Default::default(),
             resolve_search: None,

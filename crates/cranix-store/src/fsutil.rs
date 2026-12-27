@@ -127,3 +127,44 @@ pub fn canonicalise(p: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// A temporary file that only its owner reads, removed when dropped.
+pub(crate) struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    pub fn new(what: &str, data: &[u8]) -> Result<TempFile> {
+        use std::os::unix::fs::OpenOptionsExt;
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        let (mut file, temp) = loop {
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!(".tmp-{what}-{}-{n}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match options.open(&path) {
+                Ok(file) => break (file, TempFile(path)),
+                // An earlier process of this number was ended with it there.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("creating '{}': {e}", path.display())),
+            }
+        };
+        file.write_all(data)
+            .map_err(|e| format!("writing '{}': {e}", temp.0.display()))?;
+        Ok(temp)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The file to read from, which no longer has a name.
+    pub fn into_reader(self) -> Result<fs::File> {
+        fs::File::open(&self.0).map_err(|e| format!("reading '{}': {e}", self.0.display()))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}

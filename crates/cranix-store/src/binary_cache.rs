@@ -15,108 +15,12 @@ use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_core::signing::{SecretKey, SignerRef};
 use cranix_core::{NarInfo, StoreDir, nar};
 
+pub use crate::compression::Compression;
+use crate::compression::{Effort, Encoder};
 use crate::http::HttpClient;
 use crate::narinfo_cache::NarinfoCache;
 use crate::registry::{Layout, Registry};
 use crate::{PathInfo, Result, fsutil};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compression {
-    None,
-    Xz,
-    Zstd,
-    Bzip2,
-}
-
-impl Compression {
-    pub fn parse(s: &str) -> Result<Compression> {
-        match s {
-            "none" | "" => Ok(Compression::None),
-            "xz" => Ok(Compression::Xz),
-            "zstd" => Ok(Compression::Zstd),
-            "bzip2" => Ok(Compression::Bzip2),
-            c => Err(format!("unsupported compression method '{c}'")),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Compression::None => "none",
-            Compression::Xz => "xz",
-            Compression::Zstd => "zstd",
-            Compression::Bzip2 => "bzip2",
-        }
-    }
-
-    fn extension(self) -> &'static str {
-        match self {
-            Compression::None => "",
-            Compression::Xz => ".xz",
-            Compression::Zstd => ".zst",
-            Compression::Bzip2 => ".bz2",
-        }
-    }
-
-    /// Wraps `r` in the matching decompressor.
-    pub fn decoder<'a>(self, r: impl Read + 'a) -> io::Result<Box<dyn Read + 'a>> {
-        Ok(match self {
-            Compression::None => Box::new(r),
-            Compression::Xz => Box::new(xz2::read::XzDecoder::new_multi_decoder(r)),
-            Compression::Zstd => Box::new(zstd::stream::read::Decoder::new(r)?),
-            Compression::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
-        })
-    }
-}
-
-/// A compressor that hands back its output writer when finished.
-enum Encoder<W: Write> {
-    None(W),
-    Xz(xz2::write::XzEncoder<W>),
-    Zstd(zstd::stream::write::Encoder<'static, W>),
-    Bzip2(bzip2::write::BzEncoder<W>),
-}
-
-impl<W: Write> Encoder<W> {
-    fn new(c: Compression, w: W) -> io::Result<Encoder<W>> {
-        Ok(match c {
-            Compression::None => Encoder::None(w),
-            Compression::Xz => Encoder::Xz(xz2::write::XzEncoder::new(w, 6)),
-            Compression::Zstd => Encoder::Zstd(zstd::stream::write::Encoder::new(w, 3)?),
-            Compression::Bzip2 => {
-                Encoder::Bzip2(bzip2::write::BzEncoder::new(w, bzip2::Compression::best()))
-            }
-        })
-    }
-
-    fn finish(self) -> io::Result<W> {
-        match self {
-            Encoder::None(w) => Ok(w),
-            Encoder::Xz(e) => e.finish(),
-            Encoder::Zstd(e) => e.finish(),
-            Encoder::Bzip2(e) => e.finish(),
-        }
-    }
-}
-
-impl<W: Write> Write for Encoder<W> {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        match self {
-            Encoder::None(w) => w.write(b),
-            Encoder::Xz(e) => e.write(b),
-            Encoder::Zstd(e) => e.write(b),
-            Encoder::Bzip2(e) => e.write(b),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Encoder::None(w) => w.flush(),
-            Encoder::Xz(e) => e.flush(),
-            Encoder::Zstd(e) => e.flush(),
-            Encoder::Bzip2(e) => e.flush(),
-        }
-    }
-}
 
 /// Passes reads through while hashing and counting the bytes.
 struct HashingReader<R> {
@@ -330,11 +234,124 @@ pub struct BinaryCache {
     pub url: String,
     location: Location,
     params: BTreeMap<String, String>,
+    options: Options,
     /// Where uploaded NARs go.
     layout: Layout,
     http: HttpClient,
     disk: Option<NarinfoCache>,
     info: OnceLock<std::result::Result<CacheInfo, String>>,
+}
+
+/// How files are uploaded, from the parameters of the cache's URL.
+#[derive(Default)]
+struct Options {
+    /// `compression` of NARs.
+    nar: Option<Compression>,
+    /// `compression-level` and `parallel-compression`.
+    effort: Effort,
+    /// `narinfo-compression`, `ls-compression` and `log-compression`.
+    narinfo: Option<Compression>,
+    ls: Option<Compression>,
+    log: Option<Compression>,
+    /// `write-nar-listing`.
+    listing: bool,
+    /// `index-debug-info`.
+    debug_info: bool,
+}
+
+impl Options {
+    fn from_params(params: &BTreeMap<String, String>) -> Result<Options> {
+        let method = |name: &str| match params.get(name).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(v) => Compression::from_name(v)
+                .map(Some)
+                .ok_or_else(|| format!("option '{name}' has invalid value '{v}'")),
+        };
+        let flag = |name: &str| match params.get(name) {
+            None => Ok(None),
+            Some(v) => crate::settings::parse_bool(name, v).map(Some),
+        };
+        let nar = method("compression")?;
+        let level = match params.get("compression-level").map(String::as_str) {
+            None | Some("-1") => None,
+            Some(v) => Some(crate::settings::parse_int("compression-level", v)?),
+        };
+        let parallel = flag("parallel-compression")?.unwrap_or(nar == Some(Compression::Zstd));
+        Ok(Options {
+            nar,
+            effort: Effort { level, parallel },
+            narinfo: method("narinfo-compression")?,
+            ls: method("ls-compression")?,
+            log: method("log-compression")?,
+            listing: flag("write-nar-listing")?.unwrap_or(false),
+            debug_info: flag("index-debug-info")?.unwrap_or(false),
+        })
+    }
+
+    /// How the small file `rel` is compressed in transfer.
+    fn encoding(&self, rel: &str) -> Option<Compression> {
+        match rel {
+            r if r.ends_with(".narinfo") => self.narinfo,
+            r if r.ends_with(".ls") => self.ls,
+            r if r.starts_with("log/") => self.log,
+            _ => None,
+        }
+    }
+}
+
+/// The `scheme://host` of `url`.
+fn origin(url: &str) -> &str {
+    let host = url.find("://").map_or(0, |i| i + 3);
+    let end = url[host..].find('/').map_or(url.len(), |i| host + i);
+    &url[..end]
+}
+
+/// The listing of a NAR as Nix writes it to `.ls` files.
+fn listing_json(l: &nar::Listing) -> serde_json::Value {
+    use serde_json::json;
+    match l {
+        nar::Listing::File {
+            executable,
+            size,
+            offset,
+        } => json!({
+            "type": "regular", "executable": executable, "size": size, "narOffset": offset,
+        }),
+        nar::Listing::Symlink(target) => json!({ "type": "symlink", "target": target }),
+        nar::Listing::Directory(entries) => {
+            let entries: serde_json::Map<_, _> = entries
+                .iter()
+                .map(|(n, l)| (n.clone(), listing_json(l)))
+                .collect();
+            json!({ "type": "directory", "entries": entries })
+        }
+    }
+}
+
+/// The debug info files by build ID in a NAR: the ID and the member.
+fn debug_files(root: &nar::Listing) -> Vec<(String, String)> {
+    const DIR: &str = "lib/debug/.build-id";
+    let entries = |l: &nar::Listing| match l {
+        nar::Listing::Directory(e) => e.clone(),
+        _ => BTreeMap::new(),
+    };
+    let hex = |s: &str, len: usize| {
+        s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let mut dir = entries(root);
+    for name in DIR.split('/') {
+        dir = dir.get(name).map(entries).unwrap_or_default();
+    }
+    let mut out = Vec::new();
+    for (start, files) in dir.iter().filter(|(n, _)| hex(n, 2)) {
+        for (file, l) in entries(files) {
+            let is_file = matches!(l, nar::Listing::File { .. });
+            if is_file && file.strip_suffix(".debug").is_some_and(|f| hex(f, 38)) {
+                out.push((format!("{start}{file}"), format!("{DIR}/{start}/{file}")));
+            }
+        }
+    }
+    out
 }
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -345,6 +362,15 @@ fn tmp_name(what: &str) -> String {
         std::process::id(),
         TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// Has `write` make the file that then becomes `dest`.
+fn replace_file(dest: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<()> {
+    let dir = dest.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    let tmp = dir.join(tmp_name("upload"));
+    write(&tmp).map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
+    fs::rename(&tmp, dest).map_err(|e| format!("writing '{}': {e}", dest.display()))
 }
 
 impl BinaryCache {
@@ -366,7 +392,7 @@ impl BinaryCache {
                     redact_url(url)
                 ));
             }
-            Location::File(PathBuf::from(p))
+            Location::File(PathBuf::from(crate::s3::percent_decode(p)))
         } else if base.starts_with("http://") || base.starts_with("https://") {
             Location::Http
         } else if base.starts_with("s3://") {
@@ -383,21 +409,27 @@ impl BinaryCache {
             }
         };
         let layout = Layout::from_params(&params)?;
+        let options = Options::from_params(&params)?;
+        let http = HttpClient::default().retry_params(&params)?;
         Ok(BinaryCache {
             url: base,
             location,
             params,
+            options,
             layout,
-            http: HttpClient::default(),
+            http,
             disk: None,
             info: OnceLock::new(),
         })
     }
 
     /// Makes HTTP requests with `http`, which carries for example the
-    /// credentials for this cache.
+    /// credentials for this cache. The `retry-*` parameters of the cache's
+    /// URL stay in force.
     pub fn with_http(mut self, http: HttpClient) -> BinaryCache {
-        self.http = http;
+        self.http = http
+            .retry_params(&self.params)
+            .expect("`open` checked the parameters");
         self
     }
 
@@ -444,6 +476,15 @@ impl BinaryCache {
         self.param("trusted") == Some("true")
     }
 
+    /// The keys that `secret-key` and `secret-keys` name.
+    pub fn secret_keys(&self) -> impl Iterator<Item = &str> {
+        let many = self.param("secret-keys").unwrap_or_default().split(',');
+        self.param("secret-key")
+            .into_iter()
+            .chain(many)
+            .filter(|k| !k.is_empty())
+    }
+
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params.get(name).map(String::as_str)
     }
@@ -476,8 +517,31 @@ impl BinaryCache {
         format!("StoreDir: {dir}\nWantMassQuery: 1\nPriority: {prio}\n").into_bytes()
     }
 
+    /// The URL of `rel`, which may be a URL of its own, as the `URL` of a
+    /// narinfo is in some caches.
     fn http_url(&self, rel: &str) -> String {
-        format!("{}/{rel}", self.url)
+        if rel.contains("://") {
+            rel.to_string()
+        } else if rel.starts_with('/') {
+            format!("{}{rel}", origin(&self.url))
+        } else {
+            format!("{}/{rel}", self.url)
+        }
+    }
+
+    /// The client for `url`. It has the client certificate of the cache for
+    /// URLs of the same host.
+    fn http_for(&self, url: &str) -> HttpClient {
+        let mut http = self.http.clone();
+        if origin(url) == origin(&self.url) {
+            let file = |name| {
+                self.param(name)
+                    .filter(|f| !f.is_empty())
+                    .map(PathBuf::from)
+            };
+            http = http.tls_client(file("tls-certificate"), file("tls-private-key"));
+        }
+        http
     }
 
     /// Reads a small file; `None` when the cache does not have it.
@@ -500,9 +564,9 @@ impl BinaryCache {
             return s.get(&self.http, rel);
         }
         let url = self.http_url(rel);
-        let resp = self.http.get(&url)?;
+        let resp = self.http_for(&url).get(&url)?;
         match resp.status {
-            200 => Ok(Some(resp.body)),
+            200 => resp.decoded(&url).map(Some),
             // S3 answers 403 for objects that do not exist.
             404 | 403 | 410 => Ok(None),
             c => Err(format!(
@@ -528,7 +592,8 @@ impl BinaryCache {
             crate::registry::validate_rel(rel)?;
             return s.open_file(&self.http, rel);
         }
-        Ok(Box::new(self.http.open(&self.http_url(rel))?))
+        let url = self.http_url(rel);
+        Ok(Box::new(self.http_for(&url).open(&url)?))
     }
 
     pub fn file_exists(&self, rel: &str) -> Result<bool> {
@@ -546,18 +611,18 @@ impl BinaryCache {
             crate::registry::validate_rel(rel)?;
             return s.exists(&self.http, rel);
         }
-        Ok(self.http.head(&self.http_url(rel))? == 200)
+        let url = self.http_url(rel);
+        match self.http_for(&url).head(&url)? {
+            200..=299 => Ok(true),
+            403 | 404 | 410 => Ok(false),
+            s => Err(format!("querying '{}': HTTP status {s}", redact_url(&url))),
+        }
     }
 
     /// Stores the file at `src` as `rel`, replacing any previous one.
     pub fn put_file(&self, rel: &str, src: &Path, content_type: &str) -> Result<()> {
         if let Some(dest) = self.file_path(rel) {
-            let dir = dest.parent().unwrap();
-            fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
-            let tmp = dir.join(tmp_name("upload"));
-            fs::copy(src, &tmp).map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
-            return fs::rename(&tmp, &dest)
-                .map_err(|e| format!("writing '{}': {e}", dest.display()));
+            return replace_file(&dest, |tmp| fs::copy(src, tmp).map(|_| ()));
         }
         if let Some(r) = self.registry() {
             return if rel == "nix-cache-info" {
@@ -568,17 +633,39 @@ impl BinaryCache {
         }
         if let Some(s) = self.s3() {
             crate::registry::validate_rel(rel)?;
-            return s.put(&self.http, rel, src, content_type);
+            return s.put(&self.http, rel, src, content_type, None);
         }
-        self.http.put_file(&self.http_url(rel), src, content_type)
+        let url = self.http_url(rel);
+        self.http_for(&url).put_file(&url, src, content_type, None)
+    }
+
+    /// Stores `src` as `rel`, compressed in transfer where the parameters of
+    /// the cache ask for it.
+    pub fn put_encoded(&self, rel: &str, src: &Path, content_type: &str) -> Result<()> {
+        let http = matches!(self.location, Location::Http | Location::S3(_));
+        let Some(method) = self.options.encoding(rel).filter(|_| http) else {
+            return self.put_file(rel, src, content_type);
+        };
+        let data = fs::read(src).map_err(|e| format!("reading '{}': {e}", src.display()))?;
+        let packed = method
+            .compress(&data)
+            .map_err(|e| format!("compressing '{rel}': {e}"))?;
+        let packed = crate::fsutil::TempFile::new("encoded", &packed)?;
+        if let Some(s) = self.s3() {
+            crate::registry::validate_rel(rel)?;
+            return s.put(&self.http, rel, packed.path(), content_type, Some(method));
+        }
+        let url = self.http_url(rel);
+        self.http_for(&url)
+            .put_file(&url, packed.path(), content_type, Some(method))
     }
 
     pub fn put_bytes(&self, rel: &str, data: &[u8], content_type: &str) -> Result<()> {
-        let tmp = std::env::temp_dir().join(tmp_name("put"));
-        fs::write(&tmp, data).map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
-        let r = self.put_file(rel, &tmp, content_type);
-        let _ = fs::remove_file(&tmp);
-        r
+        if let Some(dest) = self.file_path(rel) {
+            return replace_file(&dest, |tmp| fs::write(tmp, data));
+        }
+        let tmp = crate::fsutil::TempFile::new("put", data)?;
+        self.put_encoded(rel, tmp.path(), content_type)
     }
 
     /// The realisation `id` (`/nix/store/<drv>^<output>`) the cache holds
@@ -798,6 +885,31 @@ impl BinaryCache {
         Ok(())
     }
 
+    /// Uploads what `write-nar-listing` and `index-debug-info` ask for of
+    /// the NAR at `url`.
+    fn put_listing(&self, hash_part: &str, url: &str, listing: &nar::Listing) -> Result<()> {
+        let json = "application/json";
+        if self.options.listing {
+            let text = serde_json::json!({ "version": 1, "root": listing_json(listing) });
+            self.put_bytes(
+                &format!("{hash_part}.ls"),
+                text.to_string().as_bytes(),
+                json,
+            )?;
+        }
+        if self.options.debug_info {
+            for (id, member) in debug_files(listing) {
+                let rel = format!("debuginfo/{id}");
+                if !self.file_exists(&rel)? {
+                    let text =
+                        serde_json::json!({ "archive": format!("../{url}"), "member": member });
+                    self.put_bytes(&rel, text.to_string().as_bytes(), json)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Uploads `real` (the contents of `info.path`) as a compressed NAR
     /// and writes its narinfo, carrying `sigs` plus a signature by each of
     /// `keys`. The NAR must match `info`'s hash.
@@ -809,7 +921,7 @@ impl BinaryCache {
         sigs: &[String],
         keys: &[SignerRef],
     ) -> Result<NarInfo> {
-        let compression = Compression::parse(self.param("compression").unwrap_or("xz"))?;
+        let compression = self.options.nar.unwrap_or(Compression::Xz);
         let tmp = std::env::temp_dir().join(tmp_name("nar"));
         let r = (|| {
             let what = dir.print(&info.path);
@@ -820,9 +932,9 @@ impl BinaryCache {
                 inner: io::BufWriter::new(file),
                 sink: HashSink::new(HashAlgo::Sha256),
             };
-            let mut enc = Encoder::new(compression, out).map_err(err)?;
+            let mut enc = Encoder::new(compression, self.options.effort, out).map_err(err)?;
             let mut nar_sink = HashSink::new(HashAlgo::Sha256);
-            nar::dump(real, Tee(&mut nar_sink, &mut enc)).map_err(err)?;
+            let listing = nar::dump_listed(real, Tee(&mut nar_sink, &mut enc)).map_err(err)?;
             let mut out = enc.finish().map_err(err)?;
             out.flush().map_err(err)?;
             let (nar_hash, nar_size) = nar_sink.finish();
@@ -839,6 +951,7 @@ impl BinaryCache {
             if !self.file_exists(&url)? {
                 self.put_file(&url, &tmp, "application/x-nix-nar")?;
             }
+            self.put_listing(info.path.hash_part(), &url, &listing)?;
             let mut ni = NarInfo {
                 path: info.path.clone(),
                 url,

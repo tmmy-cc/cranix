@@ -28,12 +28,8 @@ fn exit(code: i32, msg: &str) -> ! {
 }
 
 fn default_db() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
-        });
-    base.join("cranix/vulndb")
+    let base = cranix_store::dirs::cache().unwrap_or_else(|| ".cache/cranix".into());
+    base.join("vulndb")
 }
 
 fn now() -> i64 {

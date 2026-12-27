@@ -149,19 +149,20 @@ pub fn max_mtime(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     // A link to a tree has the time of the tree it names.
     let target = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let Ok(md) = fs::symlink_metadata(&target) else {
-        return 0;
-    };
-    let p = target.as_path();
-    let mut t = md.mtime().max(0) as u64;
-    if md.is_dir()
-        && let Ok(rd) = fs::read_dir(p)
-    {
-        for e in rd.flatten() {
-            t = t.max(max_mtime(&e.path()));
+    let mut newest = 0;
+    let mut todo = vec![target];
+    while let Some(p) = todo.pop() {
+        let Ok(md) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        newest = newest.max(md.mtime().max(0) as u64);
+        if md.is_dir()
+            && let Ok(rd) = fs::read_dir(&p)
+        {
+            todo.extend(rd.flatten().map(|e| e.path()));
         }
     }
-    t
+    newest
 }
 
 /// The path a fixed-output recursive (`narHash`-locked) object gets.

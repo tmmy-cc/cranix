@@ -184,7 +184,7 @@ fn experimental_features_and_user_files() {
     );
     assert_eq!(
         e.show(&[], &[], "experimental-features"),
-        "flakes nix-command"
+        "fetch-tree flakes nix-command"
     );
     let env = [("NIX_CONFIG", "experimental-features = ca-derivations")];
     assert_eq!(e.show(&env, &[], "experimental-features"), "ca-derivations");
@@ -194,7 +194,7 @@ fn experimental_features_and_user_files() {
             &["--extra-experimental-features", "flakes"],
             "experimental-features"
         ),
-        "ca-derivations flakes"
+        "ca-derivations fetch-tree flakes"
     );
 
     // $NIX_USER_CONF_FILES replaces the XDG files; the first one wins.
@@ -303,4 +303,35 @@ fn secrets_in_substituter_urls_stay_hidden() {
         real.contains(TOKEN) && real.contains(PASSWORD) && real.contains(QUERY_TOKEN),
         "{real}"
     );
+}
+
+#[test]
+fn config_show_prints_json() {
+    let env = Env::new("json");
+    fs::create_dir(env.dir.join("own")).unwrap();
+    env.write("own/nix.conf", "connect-timeout = 1K\n");
+    let own = env.dir.join("own").display().to_string();
+    let vars = [
+        ("NIX_CONFIG_HOME", own.as_str()),
+        (
+            "NIX_CONFIG",
+            "extra-allowed-uris = a b\naccess-tokens = h=s3cret",
+        ),
+    ];
+    let (out, err) = env.run(&vars, &["config", "show", "--json"]);
+    let all: serde_json::Value = serde_json::from_str(&out).expect(&err);
+    let value = |name: &str| all[name]["value"].clone();
+    assert_eq!(value("connect-timeout"), 1024);
+    assert_eq!(value("allowed-uris"), serde_json::json!(["a", "b"]));
+    assert_eq!(
+        value("access-tokens"),
+        serde_json::json!({ "h": "<redacted>" })
+    );
+    assert_eq!(value("build-dir"), serde_json::Value::Null);
+    assert_eq!(
+        all["max-jobs"]["aliases"],
+        serde_json::json!(["build-max-jobs"])
+    );
+    assert_eq!(all["flake-registry"]["experimentalFeature"], "flakes");
+    assert_eq!(all["fallback"]["defaultValue"], false);
 }

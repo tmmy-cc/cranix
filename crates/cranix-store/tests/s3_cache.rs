@@ -34,22 +34,17 @@ fn remove(d: &Path) {
     }
 }
 
-/// Credentials in the environment, and a shared credentials file with a
-/// profile whose secret is wrong.
+/// A shared credentials file with a profile whose secret is wrong.
 fn setup_env() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let f = std::env::temp_dir().join(format!("cranix-s3-credentials-{}", std::process::id()));
-        std::fs::write(&f, format!("[good]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = {SECRET_KEY}\n\n[wrong]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = not-the-secret-key\n")).unwrap();
+        std::fs::write(&f, format!("[default]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = {SECRET_KEY}\n\n[wrong]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = not-the-secret-key\n")).unwrap();
         // SAFETY: every test here calls `setup_env` before it starts a client,
         // and `Once` makes the other tests wait until these writes are done.
         unsafe { std::env::set_var("AWS_SHARED_CREDENTIALS_FILE", &f) };
         // SAFETY: as above.
         unsafe { std::env::set_var("AWS_CONFIG_FILE", "/nonexistent") };
-        // SAFETY: as above.
-        unsafe { std::env::set_var("AWS_ACCESS_KEY_ID", ACCESS_KEY) };
-        // SAFETY: as above.
-        unsafe { std::env::set_var("AWS_SECRET_ACCESS_KEY", SECRET_KEY) };
         // SAFETY: as above.
         unsafe { std::env::set_var("AWS_EC2_METADATA_DISABLED", "true") };
     });
@@ -183,7 +178,7 @@ fn s3_round_trip() {
         "{err}"
     );
     assert!(
-        open(&format!("{url}&profile=good"))
+        open(&format!("{url}&profile=default"))
             .get_file("nix-cache-info")
             .unwrap()
             .is_some()
@@ -197,7 +192,7 @@ fn s3_multipart_upload() {
     let root = scratch("multipart");
     let server = S3Server::start("big");
     let url = format!(
-        "s3://big/prefix?endpoint=http://{}&compression=none&multipart-threshold=1&buffer-size=5242880",
+        "s3://big/prefix?endpoint=http://{}&compression=none&multipart-upload=true&multipart-threshold=5M&buffer-size=5242880",
         server.addr
     );
     let src = Store::open_chroot(&root.join("src")).unwrap();
@@ -258,4 +253,113 @@ fn s3_names_are_checked_before_sending() {
         assert!(cache.file_exists(bad).is_err(), "{bad}");
     }
     assert!(server.log().is_empty(), "{:?}", server.log());
+}
+
+#[test]
+fn s3_parameters() {
+    setup_env();
+    let root = scratch("parameters");
+    let server = S3Server::start("c");
+    let url = format!(
+        "s3://c?endpoint=http://{}&storage-class=STANDARD_IA&write-nar-listing=true&index-debug-info=true\
+         &narinfo-compression=xz&ls-compression=br&compression=zstd",
+        server.addr
+    );
+    let src = Store::open_chroot(&root.join("src")).unwrap();
+    let id = "0123456789abcdef0123456789abcdef012345";
+    let dir = root.join("tree/lib/debug/.build-id/ab");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.debug")), "x").unwrap();
+    std::fs::write(dir.join("other.debug"), "x").unwrap();
+    let p = src
+        .add_path(
+            &root.join("tree"),
+            "t",
+            cranix_core::FileIngestion::Recursive,
+            None,
+        )
+        .unwrap();
+    let info = PathInfo {
+        ca: None,
+        ..src.query_info(&p).unwrap().unwrap()
+    };
+    let cache = open(&url);
+    let ni = cache
+        .add_path(&src.dir, &src.real_path(&p), &info, &[], &[])
+        .unwrap();
+    assert!(ni.url.ends_with(".nar.zst"), "{}", ni.url);
+
+    let read = |rel: &str| String::from_utf8(cache.get_file(rel).unwrap().unwrap()).unwrap();
+    let narinfo = format!("{}.narinfo", p.hash_part());
+    assert!(read(&narinfo).starts_with("StorePath: "));
+    assert!(read(&format!("{}.ls", p.hash_part())).contains("\"narOffset\":"));
+    let link: serde_json::Value =
+        serde_json::from_str(&read(&format!("debuginfo/ab{id}.debug"))).unwrap();
+    assert_eq!(link["archive"], format!("../{}", ni.url));
+    assert_eq!(link["member"], format!("lib/debug/.build-id/ab/{id}.debug"));
+    let st = server.state.lock().unwrap();
+    assert!(!st.objects.contains_key("debuginfo/abother.debug"));
+    assert_eq!(st.headers[&narinfo]["content-encoding"], "xz");
+    assert!(st.objects[&narinfo].starts_with(b"\xfd7zXZ"));
+    for h in st.headers.values() {
+        assert_eq!(h["x-amz-storage-class"], "STANDARD_IA");
+        assert!(h["authorization"].contains("x-amz-storage-class"));
+        assert_eq!(h["content-md5"].len(), 24);
+    }
+    drop(st);
+    remove(&root);
+
+    for (param, error) in [
+        (
+            "multipart-chunk-size=3",
+            "must be at least 5.0 MiB, got 0.0 KiB",
+        ),
+        (
+            "multipart-chunk-size=6G",
+            "must be at most 5.0 GiB, got 6.0 GiB",
+        ),
+        (
+            "compression=foo",
+            "option 'compression' has invalid value 'foo'",
+        ),
+        ("write-nar-listing=x", "invalid value 'x'"),
+    ] {
+        let e = BinaryCache::open(&format!("s3://c?{param}")).unwrap_err();
+        assert!(e.contains(error), "{e}");
+    }
+    let e = BinaryCache::open("s3://a.b.c?addressing-style=virtual").unwrap_err();
+    assert!(e.contains("contains a dot"), "{e}");
+}
+
+#[test]
+fn each_attempt_has_its_own_signature() {
+    setup_env();
+    let server = S3Server::start("b");
+    server.state.lock().unwrap().busy = 2;
+    let cache = BinaryCache::open(&format!("s3://b?endpoint=http://{}", server.addr))
+        .unwrap()
+        .with_http(
+            HttpClient::new()
+                .attempts(3)
+                .retry_delay(Duration::from_millis(1)),
+        );
+    assert!(cache.get_file("x").unwrap().is_none());
+    let dates = server.state.lock().unwrap().busy_dates.clone();
+    assert_eq!(dates.len(), 2);
+    assert_ne!(dates[0], dates[1]);
+}
+
+#[test]
+fn others_can_read_the_files_of_a_cache() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("modes");
+    let mode = |name: &str| {
+        let m = std::fs::metadata(dir.join(name)).unwrap();
+        m.permissions().mode() & 0o777
+    };
+    std::fs::write(dir.join("ordinary"), "").unwrap();
+    let cache = BinaryCache::open(&format!("file://{}", dir.display())).unwrap();
+    cache.put_bytes("x.narinfo", b"x", "text/plain").unwrap();
+    assert_eq!(mode("x.narinfo"), mode("ordinary"));
+    remove(&dir);
 }

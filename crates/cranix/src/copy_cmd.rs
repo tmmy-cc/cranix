@@ -485,7 +485,7 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     let cache = cache.with_narinfo_cache(disk);
     cache.init_for_writing(&store.dir)?;
     let mut key_files: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
-    key_files.extend(cache.param("secret-key"));
+    key_files.extend(cache.secret_keys());
     let keys = read_signers(key_files, s)?;
     let mut copied = 0;
     let mut taken = BTreeSet::new();
