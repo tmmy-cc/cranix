@@ -83,6 +83,8 @@
             clippy
             rustfmt
             rust-analyzer
+            unzip
+            zip
             python3
             git
             mandoc
