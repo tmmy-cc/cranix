@@ -151,8 +151,8 @@ over the shared `a` (overlays and bootstrap stages do not copy the package
 set), `mapAttrs` results share one function and the attribute's interned
 name, and `intersectAttrs` walks its smaller argument. Evaluating a single
 package attribute of nixpkgs takes within 30% of Nix 2.35.6's time and uses
-about the same memory; whole-top-level workloads such as every
-`haskellPackages` `drvPath` cost more, as the table under
+less memory; whole-top-level workloads such as every
+`haskellPackages` `drvPath` need about a fifth more, as the table under
 [Profiling](#profiling) shows.
 
 **Store.** A store has a *logical* directory (the one baked into hashes) and
@@ -1250,24 +1250,29 @@ dhat's `dh_view.html`. Profiling slows evaluation by about 200×.
 
 Memory is compared with Nix by the peak memory footprint that macOS
 `/usr/bin/time -l` reports; the maximum resident set size varies by up to
-0.8 GB between runs there, since macOS compresses memory. cranix runs as
-`nix-instantiate` through a symlink to `target/release/cranix`, and both
-tools evaluate with `--eval --strict --json --readonly-mode`. Two
-workloads on the nixpkgs revision `flake.lock` pins, on an aarch64-darwin
-machine with Nix 2.35.6, the best wall time of several runs:
+0.8 GB between runs there, since macOS compresses memory.
+`scripts/bench-parity.sh NIXPKGS [NAME=NIX_INSTANTIATE]...` runs cranix as
+`nix-instantiate` beside other tools with `--eval --strict
+--readonly-mode` and prints this table. The best of three runs (two for
+haskellPackages) after one that fills the parse cache, on an aarch64-darwin
+machine with nixpkgs 26.11pre, Nix 2.35.6 and Lix 2.95.4. The results of
+the tools are identical.
 
-- *release.nix*: the top-level job names of `pkgs/top-level/release.nix`
-  with `supportedSystems = [ "x86_64-linux" ]` in one evaluation (25,057,
-  identical for both).
+- *hello*, *git*: the `drvPath` of the package.
+- *NixOS*: the `drvPath` of the top level of a minimal `x86_64-linux` system.
+- *release.nix*: the number of top-level jobs of
+  `pkgs/top-level/release.nix` with `supportedSystems = [ "x86_64-linux" ]`
+  (25,660).
 - *haskellPackages*: whether each attribute of `haskellPackages` (for
-  aarch64-darwin) has a `drvPath`, counted with `tryEval` (7854).
+  aarch64-darwin) has a `drvPath`, counted with `tryEval` (7929).
 
-| Workload        | Tool   | Peak footprint | Wall time |
-|-----------------|--------|---------------:|----------:|
-| release.nix     | cranix |       0.11 GB  |    0.19 s |
-| release.nix     | Nix    |       0.11 GB  |    0.18 s |
-| haskellPackages | cranix |        3.68 GB |     25 s |
-| haskellPackages | Nix    |        2.18 GB |     12 s |
+| Workload        | cranix            | Nix               | Lix               |
+|-----------------|------------------:|------------------:|------------------:|
+| hello           |   90 MiB, 0.24 s  |  106 MiB, 0.24 s  |  135 MiB, 0.21 s  |
+| git             |  123 MiB, 0.37 s  |  147 MiB, 0.33 s  |  190 MiB, 0.28 s  |
+| NixOS           |  696 MiB, 1.71 s  |  567 MiB, 1.39 s  |  611 MiB, 1.28 s  |
+| release.nix     |   63 MiB, 0.10 s  |   66 MiB, 0.13 s  |   81 MiB, 0.11 s  |
+| haskellPackages | 2445 MiB, 11.61 s | 2073 MiB, 10.38 s | 2985 MiB, 10.23 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
 values with the smallest footprint on both workloads. Single release.nix

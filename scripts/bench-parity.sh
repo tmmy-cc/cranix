@@ -21,7 +21,7 @@ nixpkgs=${1:-}
 }
 shift
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 if [ $# = 0 ]; then
   set -- "cranix=$PWD/target/release/cranix" "Nix=$(command -v nix-instantiate)"
 fi
@@ -52,8 +52,13 @@ expression() {
 measure() { # NAME PROGRAM WORKLOAD
   local home=$tmp/home-$1 cmd=("$2" --eval)
   mkdir -p "$home/etc"
-  # cranix under its own name takes the options of nix-instantiate too.
-  case ${2##*/} in cranix*) cmd=("$2" nix-instantiate --eval) ;; esac
+  # cranix is nix-instantiate under that name.
+  case ${2##*/} in
+    cranix*)
+      ln -sf "$2" "$home/nix-instantiate"
+      cmd=("$home/nix-instantiate" --eval)
+      ;;
+  esac
   env -i HOME="$home" PATH=/usr/bin:/bin NIX_CONF_DIR="$home/etc" NIX_CONFIG="substituters =" \
     NIXPKGS_ALLOW_UNFREE=1 /usr/bin/time -l "${cmd[@]}" --strict --readonly-mode \
     -E "$(expression "$3")" > "$tmp/out" 2> "$tmp/err" || { tail -3 "$tmp/err" >&2; return 1; }

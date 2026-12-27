@@ -313,8 +313,14 @@ evaluation takes 66% longer uncached and 47% longer warm, and needs 70%
 (67% warm) more memory, since reference counting does not reclaim the
 cycles that the module system's fixpoints create. Snix, from the
 measurement above, takes 3.8 to 5.8 times as long as Nix and uses about
-4.3 to 4.4 times its memory. Evaluation speed is tracked in
-[#220](https://github.com/tmmy-cc/cranix/issues/220).
+4.3 to 4.4 times its memory. Later
+measurements on a newer nixpkgs, with Lix and with every derivation of
+`haskellPackages`, are in the
+[Profiling](../README.md#profiling) section of the README. There a warm
+cranix needs 23% more time and memory than Nix for the NixOS system, and
+12% more time and 18% more memory for `haskellPackages`; it needs less
+memory than Lix for the latter. Snix was not measured again. Evaluation
+speed is tracked in [#220](https://github.com/tmmy-cc/cranix/issues/220).
 
 **Where the time goes.** Sampling profiles (samply at 4 kHz, CPU time of
 all threads, parse cache off), attributed by the innermost cranix function
