@@ -68,11 +68,16 @@ impl Options {
         if self.experimental_features.contains(name) {
             Ok(())
         } else {
-            err(format!(
-                "experimental Nix feature '{name}' is disabled; add '--extra-experimental-features {name}' to enable it"
-            ))
+            err(disabled_feature(name))
         }
     }
+}
+
+/// Nix's message for the use of the disabled feature `name`.
+pub(crate) fn disabled_feature(name: &str) -> String {
+    format!(
+        "experimental Nix feature '{name}' is disabled; add '--extra-experimental-features {name}' to enable it"
+    )
 }
 
 pub struct Eval {
@@ -93,6 +98,17 @@ pub struct Eval {
     pub regex_cache: RefCell<HashMap<String, Rc<regex::Regex>>>,
     /// Resolved search path entries; `None` when resolving failed.
     search_resolved: RefCell<HashMap<String, Option<String>>>,
+    /// Whether a derivation may be built because its output is read
+    /// (`allow-import-from-derivation`).
+    pub allow_ifd: Cell<bool>,
+    /// Whether outputs that are there may be read all the same.
+    pub present_ifd: Cell<bool>,
+    /// What may be read.
+    pub(crate) access: crate::access::Access,
+    /// Warns of every such build (`trace-import-from-derivation`).
+    pub trace_ifd: Cell<bool>,
+    /// `abort-on-warn`: whether `builtins.warn` ends the evaluation.
+    pub abort_on_warn: Cell<bool>,
     depth: Cell<usize>,
     /// The evaluation profiler, when `eval-profiler` turns it on, and the
     /// file its profile goes to.
@@ -142,6 +158,11 @@ impl Eval {
             drv_hashes: RefCell::new(HashMap::new()),
             regex_cache: RefCell::new(HashMap::new()),
             search_resolved: RefCell::new(HashMap::new()),
+            allow_ifd: Cell::new(true),
+            present_ifd: Cell::new(false),
+            access: Default::default(),
+            trace_ifd: Cell::new(false),
+            abort_on_warn: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),
             profiling: Cell::new(false),
@@ -168,7 +189,12 @@ impl Eval {
         }
         let r = match &self.opts.resolve_search {
             Some(f) => match f(&self.store, entry) {
-                Ok(p) => Some(p),
+                Ok(p) => {
+                    if let Some((sp, _)) = self.store.dir.to_store_path(&p) {
+                        self.allow(&sp);
+                    }
+                    Some(p)
+                }
                 Err(e) => {
                     eprintln!("warning: cannot resolve search path entry '{entry}': {e}");
                     None
@@ -292,16 +318,31 @@ impl Eval {
         base_dir: &str,
         scope: &[&[Sym]],
     ) -> R<&'static Expr> {
-        let ast = self.syntax_tree(src, file_name, base_dir)?;
+        let ast = self.syntax_tree(src, file_name, base_dir, false)?;
         self.compile(ast, scope)
     }
 
-    /// The syntax tree of `src`.
+    /// The parsed expression, as `nix-instantiate --parse` prints it.
+    pub fn show_parsed(&self, src: &str, file_name: &str, base_dir: &str) -> R<String> {
+        let ast = self.syntax_tree(src, file_name, base_dir, true)?;
+        self.compile(ast.clone(), &[])?;
+        crate::show::show(ast).map_err(|e| self.compile_error(e))
+    }
+
+    /// [`Eval::show_parsed`] of the file or directory `path`.
+    pub fn show_parsed_file(&self, path: &str) -> R<String> {
+        let path = self.import_path(path)?;
+        let (src, dir) = self.import_source(&path)?;
+        self.show_parsed(&src, &path, &dir)
+    }
+
+    /// The syntax tree of `src`, with strings as written if `split` is set.
     pub(crate) fn syntax_tree(
         &self,
         src: &str,
         file_name: &str,
         base_dir: &str,
+        split: bool,
     ) -> R<crate::ast::Ast> {
         let file = {
             let mut files = self.files.borrow_mut();
@@ -310,7 +351,10 @@ impl Eval {
         };
         // A cached tree does not know which deprecated constructs it has.
         let cache = self.ast_cache.as_ref().filter(|c| {
-            self.opts.deprecations.is_empty() && self.opts.literal_lints.is_empty() && c.wants(src)
+            !split
+                && self.opts.deprecations.is_empty()
+                && self.opts.literal_lints.is_empty()
+                && c.wants(src)
         });
         let key = cache.map(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
@@ -321,6 +365,8 @@ impl Eval {
             Some(ast) => ast,
             None => {
                 let mut parser = Parser::new(src, file, base_dir);
+                parser.split_strings = split;
+                parser.pipe_operators = self.opts.experimental_features.contains("pipe-operators");
                 let ast = parser.parse_file().map_err(|e| {
                     let mut err = EvalError::new(ErrKind::Other, e.msg);
                     err.pos = Some(Pos {
@@ -350,12 +396,15 @@ impl Eval {
                     };
                     match self.opts.literal_lints.get(l) {
                         None => {}
-                        Some(Lint::Warn) => eprintln!(
-                            "warning: {} ({})\n       at {}",
-                            l.message(lit, false),
-                            l.setting(),
-                            self.fmt_pos(pos)
-                        ),
+                        Some(Lint::Warn) => {
+                            let at = self.show_pos(pos, "       ");
+                            eprintln!(
+                                "warning: {} ({}){}",
+                                l.message(lit, false),
+                                l.setting(),
+                                at.replace("\n     ", "\n       ")
+                            )
+                        }
                         Some(Lint::Error) => {
                             let mut e = EvalError::new(
                                 ErrKind::Other,
@@ -366,7 +415,10 @@ impl Eval {
                         }
                     }
                 }
-                if let Some((c, k)) = cache.zip(key.as_deref()) {
+                // The cache is also read where the feature is off.
+                if let Some((c, k)) = cache.zip(key.as_deref())
+                    && !parser.has_pipes
+                {
                     c.store(k, &ast);
                 }
                 ast
@@ -443,7 +495,11 @@ impl Eval {
         let path = self.import_path(path)?;
         let name = self.path_display(&path);
         // Files reached through symlinks share one cache entry, as in Nix.
-        let key = std::fs::canonicalize(self.store.resolve(crate::parser::real_path(&path)))
+        let host = match crate::parser::real_path(&path) {
+            p if p.starts_with("/__corepkgs__/") => p.into(),
+            p => self.host_path(p, true)?,
+        };
+        let key = std::fs::canonicalize(host)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.clone());
         if let Some(v) = self.import_cache.borrow().get(&key) {
@@ -477,6 +533,47 @@ impl Eval {
         self.eval(e, &env)
     }
 
+    /// Imports `path`, whose expression has to be a set, as that of a
+    /// `flake.nix`.
+    pub fn import_set(&self, path: &str) -> R<Value> {
+        let (src, dir) = self.import_source(path)?;
+        let e = self.parse(&src, path, &dir)?;
+        let e = match e {
+            Expr::Code(c) => c.source(),
+            e => e,
+        };
+        if !matches!(e, Expr::Attrs(_)) {
+            return err(format!("file '{path}' must be an attribute set"));
+        }
+        self.import(path)
+    }
+
+    /// Forces `v` if that takes no computation: it is a literal set, list
+    /// or function. Nix reads the parts of a `flake.nix` that it needs
+    /// before the inputs are there this way; others stay thunks.
+    pub fn force_trivial(&self, v: &Value) -> R<Value> {
+        let Value::Thunk(t) = v else {
+            return Ok(v.clone());
+        };
+        if let Some((e, _)) = t.pending() {
+            let e = match e {
+                Expr::Code(c) => c.source(),
+                e => e,
+            };
+            let trivial = match e {
+                Expr::Attrs(a) => a.dynamics.is_empty(),
+                Expr::Const(_) | Expr::List(_) | Expr::Lambda(_) => true,
+                // Another name of a value that has one already.
+                Expr::Local { .. } => true,
+                _ => false,
+            };
+            if !trivial {
+                return Ok(v.clone());
+            }
+        }
+        self.force(v)
+    }
+
     /// The file to import: a directory names its `default.nix`. A search
     /// path value is reported as the accessor shows it and is never read
     /// from the host.
@@ -497,7 +594,7 @@ impl Eval {
             return Ok(path.to_string());
         }
         let path = canon_path(path);
-        if self.store.resolve(&path).is_dir() {
+        if self.host_path(&path, true)?.is_dir() {
             Ok(format!("{path}/default.nix"))
         } else {
             Ok(path)
@@ -514,7 +611,7 @@ impl Eval {
         {
             Some(s) => s.to_string(),
             None => {
-                let real = self.store.resolve(path);
+                let real = self.host_path(path, true)?;
                 std::fs::read_to_string(&real).or_else(|e| match e.kind() {
                     std::io::ErrorKind::NotFound => err(format!("path '{path}' does not exist")),
                     _ => err(format!("reading '{path}': {e}")),
@@ -980,7 +1077,7 @@ impl Eval {
                 .checked_neg()
                 .map(Value::Int)
                 .ok_or(())
-                .or_else(|_| err_at(pos, format!("integer overflow in negating {n}"))),
+                .or_else(|_| err_at(pos, format!("integer overflow in subtracting 0 - {n}"))),
             // `0 - f` in Nix, so there is no negative zero.
             Value::Float(f) => Ok(Value::Float(0.0 - f)),
             v => err_at(
@@ -1591,14 +1688,25 @@ impl Eval {
             let _ = std::fs::remove_file(&tmp);
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
-            let path = self.store.resolve(real);
-            if path.symlink_metadata().is_err() {
+            let real = self.checked_path(real, false)?;
+            let host = self.store.resolve(&real);
+            if host.symlink_metadata().is_err() {
                 return err(format!("path '{display}' does not exist"));
             }
+            // What may not be read of a directory is left out.
+            let mut readable = |path: &std::path::Path, _: &std::fs::Metadata| {
+                let below = path.strip_prefix(&host).unwrap_or(path);
+                let path = crate::parser::canon_path(&format!("{real}/{}", below.display()));
+                Ok(self.may_read(&path))
+            };
+            let filter = self
+                .is_partial(&real)
+                .then_some(&mut readable as cranix_core::nar::Filter<'_>);
             self.store
-                .add_path(&path, name, FileIngestion::Recursive, None)
+                .add_path(&host, name, FileIngestion::Recursive, filter)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         };
+        self.allow(&sp);
         self.path_cache
             .borrow_mut()
             .insert(p.to_string(), sp.clone());
@@ -1770,11 +1878,11 @@ impl Eval {
     }
 
     pub fn arith(&self, op: BinOp, a: &Value, b: &Value) -> R<Value> {
-        let doing = match op {
-            BinOp::Add => "adding",
-            BinOp::Sub => "subtracting",
-            BinOp::Mul => "multiplying",
-            _ => "dividing",
+        let (doing, sign) = match op {
+            BinOp::Add => ("adding", '+'),
+            BinOp::Sub => ("subtracting", '-'),
+            BinOp::Mul => ("multiplying", '*'),
+            _ => ("dividing", '/'),
         };
         match (a, b) {
             (Value::Int(x), Value::Int(y)) => {
@@ -1791,7 +1899,7 @@ impl Eval {
                 };
                 r.map(Value::Int)
                     .ok_or(())
-                    .or_else(|_| err(format!("integer overflow in {doing} {x} and {y}")))
+                    .or_else(|_| err(format!("integer overflow in {doing} {x} {sign} {y}")))
             }
             (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
                 let x = num(a);

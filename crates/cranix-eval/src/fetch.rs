@@ -13,6 +13,7 @@ fn lift<T>(r: cranix_fetchers::Result<T>) -> R<T> {
 }
 
 pub fn store_path_value(ev: &Eval, sp: &StorePath) -> Value {
+    ev.allow(sp);
     let s = ev.store.dir.print(sp);
     Value::str_ctx(s.clone(), [CtxElem::Opaque(s.as_str().into())].into())
 }
@@ -27,10 +28,9 @@ pub fn emit_tree_attrs(
 ) -> R<Value> {
     let mut v: Vec<(Sym, Value)> = Vec::new();
     v.push((Sym::new("outPath"), store_path_value(ev, sp)));
-    let nar = lift(input.get_nar_hash())?
-        .ok_or(())
-        .or_else(|_| err("fetched input has no NAR hash"))?;
-    v.push((Sym::new("narHash"), Value::str(nar.to_sri())));
+    if let Some(nar) = lift(input.get_nar_hash())? {
+        v.push((Sym::new("narHash"), Value::str(nar.to_sri())));
+    }
     if input.ty() == "git" {
         let s = lift(fattrs::get_bool(&input.attrs, "submodules"))?.unwrap_or(false);
         v.push((Sym::new("submodules"), Value::Bool(s)));
@@ -170,7 +170,7 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         }
     };
     if !ev.opts.pure && !input.is_direct() {
-        input = lift(cranix_fetchers::registry::lookup(&ev.store, &input))?.0;
+        input = lift(cranix_fetchers::registry::lookup(&ev.store, &input, false))?.0;
     }
     if ev.opts.pure && !input.is_locked() {
         let f = if p.is_fetch_git {
@@ -178,11 +178,22 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         } else {
             "fetchTree"
         };
-        return err(format!(
-            "in pure evaluation mode, '{f}' will not fetch unlocked input '{}'",
-            input
+        if !matches!(input.get_nar_hash(), Ok(Some(_))) {
+            return err(format!(
+                "in pure evaluation mode, '{f}' doesn't fetch unlocked input '{}'",
+                input
+            ));
+        }
+        cranix_fetchers::warn(format!(
+            "Input '{input}' is unlocked (e.g. lacks a Git revision) but is checked by NAR hash. This is not reproducible and will break after garbage collection or when shared."
         ));
+        if !input.is_direct() {
+            return err(format!(
+                "'{input}' is an indirect flake reference, but registry lookups are not allowed"
+            ));
+        }
     }
+    ev.check_uri(&input.to_url_string(&[]))?;
     let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;
     emit_tree_attrs(ev, &sp, &fin, p.empty_rev_fallback, false)
 }
@@ -255,6 +266,7 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
             "invalid store path name when fetching URL '{url}': {e}. {hint}"
         ));
     }
+    ev.check_uri(&url)?;
     if ev.opts.pure && expected.is_none() {
         return err(format!(
             "in pure evaluation mode, '{who}' requires a 'sha256' argument"
@@ -375,6 +387,7 @@ pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
     } else {
         url = ev.coerce_to_string(&arg, &plain, &mut Context::new())?;
     }
+    ev.check_uri(&url)?;
     if ev.opts.pure && rev.is_none() {
         return err("in pure evaluation mode, 'fetchMercurial' requires a Mercurial revision");
     }

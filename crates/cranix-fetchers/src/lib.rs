@@ -13,6 +13,7 @@ pub mod git;
 mod github;
 pub mod hg;
 pub mod input;
+mod lfs;
 pub mod registry;
 pub mod settings;
 pub mod storeutil;
@@ -91,7 +92,21 @@ pub fn format_date_signed(secs: i64) -> String {
     )
 }
 
+static MESSAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a message that was printed for the user, so that a result is not
+/// cached without it.
+pub fn count_message() {
+    MESSAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many warnings and traces were printed so far.
+pub fn messages() -> usize {
+    MESSAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn warn(msg: impl AsRef<str>) {
+    count_message();
     eprintln!("warning: {}", msg.as_ref());
 }
 

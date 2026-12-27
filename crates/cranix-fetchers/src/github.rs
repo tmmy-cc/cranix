@@ -9,85 +9,77 @@ use crate::url::{self, ParsedUrl};
 use crate::{Result, TempDir, cache, storeutil};
 
 pub fn from_url(u: &ParsedUrl) -> Result<Input> {
-    let parts: Vec<&str> = u.path.split('/').filter(|s| !s.is_empty()).collect();
-    let (mut r, mut rev) = (None, None);
+    // `owner%2Fgroup` is one part, so the parts are decoded on their own.
+    let raw = u.base.split_once(':').map_or("", |(_, p)| p);
+    let raw = match &u.authority {
+        Some(a) => &raw[2 + a.len()..],
+        None => raw,
+    };
+    let mut parts = Vec::new();
+    for p in raw.split('/').filter(|p| !p.is_empty()) {
+        parts.push(url::percent_decode(p)?);
+    }
+    let mut a = Attrs::new();
     match parts.len() {
         0 | 1 => return Err(format!("URL '{}' is invalid", u.url)),
         2 => {}
-        3 => {
-            if url::rev_regex().is_match(parts[2]) {
-                rev = Some(parse_rev(parts[2])?);
-            } else if url::ref_regex().is_match(parts[2]) {
-                r = Some(parts[2].to_string());
-            } else {
-                return Err(format!(
-                    "in URL '{}', '{}' is not a commit hash or branch/tag name",
-                    u.url, parts[2]
-                ));
-            }
+        3 if url::rev_regex().is_match(&parts[2]) => {
+            a.insert("rev".into(), Attr::Str(parse_rev(&parts[2])?));
         }
         _ => {
-            let rs = parts[2..].join("/");
-            if !url::ref_regex().is_match(&rs) {
-                return Err(format!(
-                    "in URL '{}', '{rs}' is not a branch/tag name",
-                    u.url
-                ));
-            }
-            r = Some(rs);
+            a.insert("ref".into(), Attr::Str(parts[2..].join("/")));
         }
     }
-    let mut host = None;
     for (k, v) in &u.query {
-        match k.as_str() {
-            "rev" => {
-                if rev.is_some() {
-                    return Err(format!("URL '{}' contains multiple commit hashes", u.url));
-                }
-                rev = Some(parse_rev(v)?);
+        let what = match k.as_str() {
+            "rev" => "commit hashes",
+            "ref" => "branch/tag names",
+            "host" | "narHash" => "",
+            _ => {
+                return Err(format!("URL '{}' contains unknown parameter '{k}'", u.url));
             }
-            "ref" => {
-                if !url::ref_regex().is_match(v) {
-                    return Err(format!(
-                        "URL '{}' contains an invalid branch/tag name",
-                        u.url
-                    ));
-                }
-                if r.is_some() {
-                    return Err(format!(
-                        "URL '{}' contains multiple branch/tag names",
-                        u.url
-                    ));
-                }
-                r = Some(v.clone());
-            }
-            "host" => host = Some(v.clone()),
-            _ => {}
+        };
+        if a.contains_key(k) {
+            return Err(format!("URL '{}' contains multiple {what}", u.url));
         }
+        let v = match k.as_str() {
+            "rev" => parse_rev(v)?,
+            _ => v.clone(),
+        };
+        a.insert(k.clone(), Attr::Str(v));
     }
+    a.insert("type".into(), Attr::Str(u.scheme.clone()));
+    a.insert("owner".into(), Attr::Str(parts[0].clone()));
+    a.insert("repo".into(), Attr::Str(parts[1].clone()));
+    Input::from_attrs(a)
+}
+
+/// Fails for attributes that name no repository, branch or host.
+pub fn check(a: &Attrs) -> Result<()> {
+    req_str(a, "owner")?;
+    req_str(a, "repo")?;
+    let (r, rev) = (get_str(a, "ref")?, get_str(a, "rev")?);
+    let json = || crate::attrs::to_json_string(a);
     if let (Some(r), Some(rev)) = (&r, &rev) {
         return Err(format!(
-            "URL '{}' contains both a commit hash and a branch/tag name {r} {rev}",
-            u.url
+            "input {} contains both a commit hash ('{rev}') and a branch/tag name ('{r}')",
+            json()
         ));
     }
-    let mut i = Input::default();
-    i.set("type", u.scheme.clone());
-    i.set("owner", parts[0]);
-    i.set("repo", parts[1]);
-    if let Some(rev) = rev {
-        i.set("rev", rev);
+    if r.is_some_and(|r| url::is_bad_git_ref(&r)) {
+        return Err(format!(
+            "input {} contains an invalid branch/tag name",
+            json()
+        ));
     }
-    if let Some(r) = r {
-        i.set("ref", r);
+    let bad = |c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-';
+    if get_str(a, "host")?.is_some_and(|h| h.contains(bad)) {
+        return Err(format!(
+            "input {} contains an invalid instance host",
+            json()
+        ));
     }
-    if let Some(h) = host {
-        i.set("host", h);
-    }
-    if let Some(h) = u.query.get("narHash") {
-        i.set("narHash", h.clone());
-    }
-    Ok(i)
+    Ok(())
 }
 
 fn host(i: &Input) -> String {
@@ -102,8 +94,28 @@ fn host(i: &Input) -> String {
         .unwrap_or_else(|| default.into())
 }
 
+/// The token for the longest of `HOST/OWNER/REPO`, `HOST/OWNER` and `HOST`
+/// that has one.
+fn access_token<'a>(
+    tokens: impl IntoIterator<Item = (&'a String, &'a String)>,
+    i: &Input,
+    host: &str,
+) -> Option<String> {
+    let part = |k| get_str(&i.attrs, k).ok().flatten().unwrap_or_default();
+    let whole = format!("{host}/{}/{}", part("owner"), part("repo"));
+    tokens
+        .into_iter()
+        .filter(|(k, _)| {
+            whole
+                .strip_prefix(k.as_str())
+                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        })
+        .max_by_key(|(k, _)| k.len())
+        .map(|(_, t)| t.clone())
+}
+
 fn auth_headers(i: &Input, host: &str) -> Vec<(String, String)> {
-    let Some(tok) = crate::settings().access_tokens.get(host).cloned() else {
+    let Some(tok) = access_token(&crate::settings().access_tokens, i, host) else {
         return Vec::new();
     };
     match i.ty().as_str() {
@@ -133,12 +145,13 @@ fn rev_from_ref(store: &Store, i: &Input) -> Result<String> {
     let repo = req_str(&i.attrs, "repo")?;
     let r = i.get_ref()?.unwrap_or_else(|| "HEAD".into());
     let headers = auth_headers(i, &h);
+    let encoded = url::percent_encode(&r, "/");
     match i.ty().as_str() {
         "github" => {
             let u = if h == "github.com" {
-                format!("https://api.{h}/repos/{owner}/{repo}/commits/{r}")
+                format!("https://api.{h}/repos/{owner}/{repo}/commits/{encoded}")
             } else {
-                format!("https://{h}/api/v3/repos/{owner}/{repo}/commits/{r}")
+                format!("https://{h}/api/v3/repos/{owner}/{repo}/commits/{encoded}")
             };
             let j = read_json(store, &u, &headers)?;
             let sha = j
@@ -148,8 +161,9 @@ fn rev_from_ref(store: &Store, i: &Input) -> Result<String> {
             parse_rev(sha)
         }
         "gitlab" => {
+            let project = project(&owner, &repo);
             let u = format!(
-                "https://{h}/api/v4/projects/{owner}%2F{repo}/repository/commits?ref_name={r}"
+                "https://{h}/api/v4/projects/{project}/repository/commits?ref_name={encoded}"
             );
             let j = read_json(store, &u, &headers)?;
             let sha = j
@@ -207,11 +221,17 @@ fn rev_from_ref(store: &Store, i: &Input) -> Result<String> {
     }
 }
 
+/// A project of the GitLab API; the owner may be a group in a group.
+fn project(owner: &str, repo: &str) -> String {
+    url::percent_encode(&format!("{owner}/{repo}"), "")
+}
+
 fn archive_url(i: &Input, rev: &str) -> Result<(String, Vec<(String, String)>)> {
     let h = host(i);
     let owner = req_str(&i.attrs, "owner")?;
     let repo = req_str(&i.attrs, "repo")?;
     let headers = auth_headers(i, &h);
+    let project = project(&owner, &repo);
     let u = match i.ty().as_str() {
         "github" if h != "github.com" => {
             format!("https://{h}/api/v3/repos/{owner}/{repo}/tarball/{rev}")
@@ -220,9 +240,9 @@ fn archive_url(i: &Input, rev: &str) -> Result<(String, Vec<(String, String)>)> 
             format!("https://{h}/{owner}/{repo}/archive/{rev}.tar.gz")
         }
         "github" => format!("https://api.{h}/repos/{owner}/{repo}/tarball/{rev}"),
-        "gitlab" => format!(
-            "https://{h}/api/v4/projects/{owner}%2F{repo}/repository/archive.tar.gz?sha={rev}"
-        ),
+        "gitlab" => {
+            format!("https://{h}/api/v4/projects/{project}/repository/archive.tar.gz?sha={rev}")
+        }
         _ => format!("https://{h}/{owner}/{repo}/archive/{rev}.tar.gz"),
     };
     Ok((u, headers))

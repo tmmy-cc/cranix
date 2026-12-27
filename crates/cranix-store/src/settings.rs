@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::build::BuildOptions;
+use crate::retry::Retry;
 
 pub const DEFAULT_CACHE: &str = "https://cache.nixos.org/";
 pub const DEFAULT_CACHE_KEY: &str =
@@ -38,6 +39,20 @@ pub enum Kind {
     Value,
 }
 
+/// `NIX_SSL_CERT_FILE`, which `cranix` sets when it starts where the user
+/// did not.
+fn ca_file_of_env() -> Option<&'static str> {
+    static FILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var("NIX_SSL_CERT_FILE").ok());
+    file.as_deref().filter(|f| !f.is_empty())
+}
+
+/// The default of `ssl-cert-file`, if the file is there.
+pub(crate) fn default_ca_file() -> Option<String> {
+    let there = |f: &&str| std::path::Path::new(f).exists();
+    ca_file_of_env().filter(there).map(str::to_string)
+}
+
 /// Settings cranix parses but has no behaviour for: the value they hold by
 /// default, so `config show` reports them as Nix does. They are kept in
 /// [`BuildOptions::accepted`](crate::build::BuildOptions).
@@ -48,14 +63,11 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "narinfo-cache-meta-ttl" => "604800",
         "http3" => "false",
         "trace-import-from-derivation" => "false",
-        "filetransfer-retry-attempts" => "5",
-        "filetransfer-retry-delay" => "100",
-        "filetransfer-retry-delay-rate-limited" => "5000",
-        "filetransfer-retry-jitter" => "true",
-        "filetransfer-retry-max-delay" => "60000",
-        "abort-on-warn" => "false",
+        "abort-on-warn" => match std::env::var("NIX_ABORT_ON_WARN").as_deref() {
+            Ok("1" | "true" | "yes") => "true",
+            _ => "false",
+        },
         "accept-flake-config" => "false",
-        "allow-dirty-locks" => "false",
         "allow-import-from-derivation" => "true",
         "allow-symlinked-store" => "false",
         "allow-unsafe-native-code-during-evaluation" => "false",
@@ -88,7 +100,6 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "impure-env" => "",
         "keep-build-log" => "true",
         "keep-derivations" => "true",
-        "keep-env-derivations" => "false",
         "keep-outputs" => "false",
         "log-lines" => "25",
         "max-build-log-size" => "0",
@@ -109,7 +120,7 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "restrict-eval" => "false",
         "run-diff-hook" => "false",
         "show-trace" => "false",
-        "ssl-cert-file" => "/etc/ssl/certs/ca-certificates.crt",
+        "ssl-cert-file" => ca_file_of_env().unwrap_or("/etc/ssl/certs/ca-certificates.crt"),
         "stalled-download-timeout" => "300",
         "store" => "auto",
         "sync-before-registering" => "false",
@@ -128,13 +139,15 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Checks that `value` is a valid value for the setting `name` as far as its
-/// kind goes, without storing it.
-pub fn validate(name: &str, value: &str) -> Result<()> {
-    if Settings::kind(name) == Some(Kind::Bool) {
-        parse_bool(name, value)?;
-    }
-    Ok(())
+/// `value` for the setting `name` of [`accepted_default`] as it is shown,
+/// checked as far as its kind goes.
+pub fn normalize(name: &str, value: &str) -> Result<String> {
+    let is_int = || accepted_default(name).is_some_and(|d| d.parse::<u64>().is_ok());
+    Ok(match Settings::kind(name) {
+        Some(Kind::Bool) => parse_bool(name, value)?.to_string(),
+        Some(Kind::Value) if is_int() => parse_int::<u64>(name, value)?.to_string(),
+        _ => value.to_string(),
+    })
 }
 
 /// Every setting of Nix 2.35.6, with its deprecated aliases. Settings in
@@ -337,6 +350,8 @@ pub struct FetchSettings {
     pub access_tokens: BTreeMap<String, String>,
     pub allow_dirty: bool,
     pub warn_dirty: bool,
+    /// Whether a lock file may hold inputs known by their NAR hash alone.
+    pub allow_dirty_locks: bool,
     pub use_registries: bool,
     /// The directory of the system `nix.conf` and `registry.json`.
     pub nix_conf_dir: String,
@@ -350,6 +365,7 @@ impl Default for FetchSettings {
             access_tokens: BTreeMap::new(),
             allow_dirty: true,
             warn_dirty: true,
+            allow_dirty_locks: false,
             use_registries: true,
             nix_conf_dir: nix_conf_dir().to_string_lossy().into_owned(),
         }
@@ -430,8 +446,8 @@ pub struct Settings {
     pub narinfo_cache_negative_ttl: u64,
     /// Credentials for HTTP caches, used when the file exists.
     pub netrc_file: String,
-    /// How many times an HTTP request is tried before giving up.
-    pub download_attempts: u32,
+    /// The `filetransfer-retry-*` settings.
+    pub retry: Retry,
     pub experimental_features: BTreeSet<String>,
     /// cranix only: deprecated language constructs to warn about and to
     /// reject, by their Lix names (`url-literals`, `cur-pos`, …).
@@ -507,7 +523,7 @@ impl Default for Settings {
             narinfo_cache_positive_ttl: crate::narinfo_cache::DEFAULT_POSITIVE_TTL,
             narinfo_cache_negative_ttl: crate::narinfo_cache::DEFAULT_NEGATIVE_TTL,
             netrc_file: config_dir().join("netrc").to_string_lossy().into_owned(),
-            download_attempts: 5,
+            retry: Retry::default(),
             experimental_features: BTreeSet::new(),
             deprecation_warnings: Vec::new(),
             deprecation_errors: Vec::new(),
@@ -558,14 +574,34 @@ fn canonical_alias(name: &str) -> &str {
         "binary-caches-parallel-connections" => "http-connections",
         "build-impersonate-linux-26" => "impersonate-linux-26",
         "build-keep-log" => "keep-build-log",
+        "build-fallback" => "fallback",
+        "build-max-log-size" => "max-build-log-size",
+        "download-attempts" => "filetransfer-retry-attempts",
+        "env-keep-derivations" => "keep-env-derivations",
+        "gc-keep-derivations" => "keep-derivations",
+        "gc-keep-outputs" => "keep-outputs",
         "substitution-max-jobs" => "max-substitution-jobs",
         n => n,
     }
 }
 
-fn parse_int<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
-    v.parse()
-        .map_err(|_| format!("setting '{name}' has invalid value '{v}'"))
+/// Parses an integer, which may end with a unit as in Nix: `K`, `M`, `G` or
+/// `T`, each 1024 times the one before.
+pub(crate) fn parse_int<T: TryFrom<u64>>(name: &str, v: &str) -> Result<T> {
+    let shift = match v.chars().last().map(|c| c.to_ascii_uppercase()) {
+        Some('K') => 10,
+        Some('M') => 20,
+        Some('G') => 30,
+        Some('T') => 40,
+        _ => 0,
+    };
+    let digits = if shift == 0 { v } else { &v[..v.len() - 1] };
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(1 << shift))
+        .and_then(|n| T::try_from(n).ok())
+        .ok_or_else(|| format!("setting '{name}' has invalid value '{v}'"))
 }
 
 fn words(v: &str) -> Vec<String> {
@@ -671,7 +707,7 @@ impl Settings {
                 let v = value.trim();
                 if !matches!(v, "ignore" | "warn" | "fatal") {
                     return Err(format!(
-                        "invalid value '{v}' for setting '{base}'; expected 'ignore', 'warn' or 'fatal'"
+                        "option '{base}' has invalid value '{v}' (expected 'ignore', 'warn', or 'fatal')"
                     ));
                 }
                 self.literal_lints.insert(base.to_string(), v.to_string());
@@ -691,6 +727,14 @@ impl Settings {
                     self.experimental_features.clear();
                 }
                 self.experimental_features.extend(words(value));
+                if self.experimental_features.remove("no-url-literals") {
+                    eprintln!(
+                        "warning: experimental feature 'no-url-literals' has been stabilized and renamed; use 'lint-url-literals = fatal' setting instead"
+                    );
+                }
+                if self.experimental_features.contains("flakes") {
+                    self.experimental_features.insert("fetch-tree".into());
+                }
                 self.sync_features();
             }
             "access-tokens" => {
@@ -735,18 +779,22 @@ impl Settings {
             "upload-required" => self.upload_required = parse_bool(name, value)?,
             "upload-exclude-local" => self.upload_exclude_local = parse_bool(name, value)?,
             "eval-cache" => self.eval_cache = parse_bool(name, value)?,
-            // Nix 2.35's name; download-attempts stays an alias.
-            "download-attempts" | "filetransfer-retry-attempts" => {
-                self.download_attempts = parse_int(name, value)?
+            "filetransfer-retry-attempts" => self.retry.attempts = parse_int(name, value)?,
+            "filetransfer-retry-delay" => self.retry.delay = parse_int(name, value)?,
+            "filetransfer-retry-delay-rate-limited" => {
+                self.retry.delay_rate_limited = parse_int(name, value)?
             }
+            "filetransfer-retry-max-delay" => self.retry.max_delay = parse_int(name, value)?,
+            "filetransfer-retry-jitter" => self.retry.jitter = parse_bool(name, value)?,
             "builders" => self.builders = value.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories = parse_bool(name, value)?,
-            "env-keep-derivations" => self.env_keep_derivations = parse_bool(name, value)?,
+            "keep-env-derivations" => self.env_keep_derivations = parse_bool(name, value)?,
             "system" => self.build.system = value.to_string(),
             "tarball-ttl" => self.fetch.tarball_ttl = parse_int(name, value)?,
             "flake-registry" => self.fetch.flake_registry = value.to_string(),
             "allow-dirty" => self.fetch.allow_dirty = parse_bool(name, value)?,
             "warn-dirty" => self.fetch.warn_dirty = parse_bool(name, value)?,
+            "allow-dirty-locks" => self.fetch.allow_dirty_locks = parse_bool(name, value)?,
             "use-registries" => self.fetch.use_registries = parse_bool(name, value)?,
             _ => return self.build.set(name, value),
         }
@@ -791,7 +839,7 @@ impl Settings {
                 .join(" "),
             "require-sigs" => self.require_sigs.to_string(),
             "use-xdg-base-directories" => self.use_xdg_base_directories.to_string(),
-            "env-keep-derivations" => self.env_keep_derivations.to_string(),
+            "keep-env-derivations" => self.env_keep_derivations.to_string(),
             "substitute" => self.substitute.to_string(),
             "max-substitution-jobs" => self.max_substitution_jobs.to_string(),
             "max-call-depth" => self.max_call_depth.to_string(),
@@ -821,14 +869,17 @@ impl Settings {
             "upload-exclude-names" => list(&self.upload_exclude_names),
             "upload-exclude-local" => self.upload_exclude_local.to_string(),
             "eval-cache" => self.eval_cache.to_string(),
-            "download-attempts" | "filetransfer-retry-attempts" => {
-                self.download_attempts.to_string()
-            }
+            "filetransfer-retry-attempts" => self.retry.attempts.to_string(),
+            "filetransfer-retry-delay" => self.retry.delay.to_string(),
+            "filetransfer-retry-delay-rate-limited" => self.retry.delay_rate_limited.to_string(),
+            "filetransfer-retry-max-delay" => self.retry.max_delay.to_string(),
+            "filetransfer-retry-jitter" => self.retry.jitter.to_string(),
             "builders" => self.builders.clone(),
             "system" => b.system.clone(),
             "tarball-ttl" => self.fetch.tarball_ttl.to_string(),
             "flake-registry" => self.fetch.flake_registry.clone(),
             "allow-dirty" => self.fetch.allow_dirty.to_string(),
+            "allow-dirty-locks" => self.fetch.allow_dirty_locks.to_string(),
             "warn-dirty" => self.fetch.warn_dirty.to_string(),
             "use-registries" => self.fetch.use_registries.to_string(),
             "access-tokens" => self
@@ -912,10 +963,11 @@ impl Settings {
     /// The names [`Settings::get`] knows, sorted.
     pub fn names() -> impl Iterator<Item = &'static str> {
         let s = Settings::default();
-        NIX_SETTINGS
-            .iter()
-            .map(|(n, _)| *n)
-            .filter(move |n| s.get(n).is_some())
+        let mut names: Vec<&str> = NIX_SETTINGS.iter().map(|(n, _)| *n).collect();
+        names.retain(|n| s.get(n).is_some());
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter()
     }
 
     /// Applies the settings in `text`; `base` resolves relative includes.
@@ -1070,9 +1122,10 @@ pub fn config_files() -> Vec<PathBuf> {
             .collect(),
         Err(_) => {
             let dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_else(|_| "/etc/xdg".into());
-            std::iter::once(config_home())
-                .chain(dirs.split(':').filter(|s| !s.is_empty()).map(PathBuf::from))
-                .map(|d| d.join("nix/nix.conf"))
+            let dirs = dirs.split(':').filter(|s| !s.is_empty());
+            std::iter::once(crate::dirs::nix_config())
+                .chain(dirs.map(|d| Path::new(d).join("nix")))
+                .map(|d| d.join("nix.conf"))
                 .collect()
         }
     };
@@ -1173,7 +1226,7 @@ mod tests {
         assert_eq!(
             (
                 s.narinfo_cache_negative_ttl,
-                s.download_attempts,
+                s.retry.attempts,
                 s.netrc_file.as_str()
             ),
             (0, 2, "/n")
@@ -1188,8 +1241,29 @@ mod tests {
         // Nix 2.35's name of download-attempts.
         s.apply_text("filetransfer-retry-attempts = 7\n", &dir)
             .unwrap();
-        assert_eq!(s.download_attempts, 7);
-        assert_eq!(s.get("download-attempts").as_deref(), Some("7"));
+        assert_eq!(s.retry.attempts, 7);
+        s.apply_text("filetransfer-retry-max-delay = 60k\n", &dir)
+            .unwrap();
+        assert_eq!(s.retry.max_delay, 60 << 10);
+        assert!(s.set("tarball-ttl", "1X").is_err());
+        assert!(s.set("filetransfer-retry-delay", "9T").is_err());
+        assert_eq!(s.get("filetransfer-retry-attempts").as_deref(), Some("7"));
+        s.set("download-attempts", "8").unwrap();
+        s.set("gc-keep-outputs", "yes").unwrap();
+        s.set("connect-timeout", "1K").unwrap();
+        s.set("timeout", "1K").unwrap();
+        s.set("allowed-uris", "a").unwrap();
+        s.set("extra-allowed-uris", "b c").unwrap();
+        for (name, value) in [
+            ("filetransfer-retry-attempts", "8"),
+            ("keep-outputs", "true"),
+            ("connect-timeout", "1024"),
+            ("timeout", "1024"),
+            ("allowed-uris", "a b c"),
+        ] {
+            assert_eq!(s.get(name).as_deref(), Some(value), "{name}");
+        }
+        assert!(s.set("log-lines", "many").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 

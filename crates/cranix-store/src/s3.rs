@@ -2,19 +2,21 @@
 //!
 //! `s3://BUCKET[/PREFIX]?region=…&endpoint=…&scheme=…&profile=…` names a
 //! bucket. Requests are made with an [`HttpClient`] and signed with AWS
-//! signature version 4. Credentials come, in this order, from the
+//! signature version 4. Credentials come from the first of: the
 //! environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-//! `AWS_SESSION_TOKEN`), the shared credentials and config files (the
-//! `profile` parameter, else `AWS_PROFILE`, else `default`), the container
-//! credentials endpoint and the instance role of an EC2 instance. Without
-//! any, requests go unsigned, which reads public buckets.
+//! `AWS_SESSION_TOKEN`), a single sign-on session, the shared credentials
+//! and config files, a web identity token, the container credentials
+//! endpoint and the instance role of an EC2 instance. The profile is the
+//! `profile` parameter, else `AWS_PROFILE`, else `default`. Without any
+//! credentials, requests go unsigned, which reads public buckets.
 //!
 //! Without `endpoint` the bucket is at AWS, addressed as
 //! `BUCKET.s3.REGION.amazonaws.com`; with one (`host[:port]` or a URL) it
 //! is addressed by path, `ENDPOINT/BUCKET/KEY`, which is what S3
 //! compatible services expect. `addressing-style=path|virtual` overrides
-//! either. Files larger than `multipart-threshold` bytes (default 64 MiB)
-//! go up in parts of `buffer-size` bytes (default 16 MiB, at least 5 MiB).
+//! either. With `multipart-upload=true`, files larger than
+//! `multipart-threshold` bytes (default 100 MiB) go up in parts of
+//! `multipart-chunk-size` bytes (default 5 MiB).
 //!
 //! Signing keys and session tokens go to curl on its standard input with
 //! the other headers, and never appear in messages.
@@ -22,14 +24,17 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::binary_cache::redact_url;
+use crate::compression::Compression;
+use crate::fsutil::TempFile;
 use crate::http::{HttpClient, Response};
 
 /// The SHA-256 of nothing, the payload hash of requests without a body.
@@ -37,6 +42,12 @@ const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 
 /// S3's smallest part, except for the last one.
 const MIN_PART: u64 = 5 << 20;
+
+/// S3's largest part, and the largest file that goes up in one request.
+const MAX_PART: u64 = 5 << 30;
+
+/// The most parts of one file.
+const MAX_PARTS: u64 = 10000;
 
 /// An access key, its secret and, for temporary credentials, a session
 /// token.
@@ -187,11 +198,10 @@ pub fn authorization(
     )
 }
 
-/// Credentials from the `[name]` (or `[profile name]`) section of an INI
-/// file.
-fn profile_from_ini(text: &str, name: &str) -> Option<Credentials> {
-    let mut section = None;
-    let mut found: BTreeMap<String, String> = BTreeMap::new();
+/// The section `[name]` (or `[profile name]`) of an INI file.
+fn ini_section(text: &str, name: &str) -> BTreeMap<String, String> {
+    let mut here = false;
+    let mut found = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('#') || line.starts_with(';') || line.is_empty() {
@@ -199,54 +209,214 @@ fn profile_from_ini(text: &str, name: &str) -> Option<Credentials> {
         }
         if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             let s = s.trim();
-            section = Some(
-                s.strip_prefix("profile ")
-                    .map(str::trim)
-                    .unwrap_or(s)
-                    .to_string(),
-            );
-            continue;
-        }
-        if section.as_deref() == Some(name)
-            && let Some((k, v)) = line.split_once('=')
-        {
+            here = s.strip_prefix("profile ").map_or(s, str::trim) == name;
+        } else if here && let Some((k, v)) = line.split_once('=') {
             found.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
-    Some(Credentials {
-        access_key: found.remove("aws_access_key_id")?,
-        secret_key: found.remove("aws_secret_access_key")?,
-        session_token: found.remove("aws_session_token"),
-    })
+    found
 }
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-fn home_file(var: &str, rel: &str) -> Option<PathBuf> {
-    env(var)
-        .map(PathBuf::from)
-        .or_else(|| env("HOME").map(|h| Path::new(&h).join(rel)))
+/// The section `name` of the shared config file, with the credentials file
+/// on top of it.
+fn shared_section(name: &str) -> BTreeMap<String, String> {
+    let read = |var: &str, rel: &str| {
+        let file = env(var).or_else(|| Some(format!("{}/{rel}", env("HOME")?)));
+        let text = file.and_then(|f| fs::read_to_string(f).ok());
+        ini_section(&text.unwrap_or_default(), name)
+    };
+    let mut all = read("AWS_CONFIG_FILE", ".aws/config");
+    all.extend(read("AWS_SHARED_CREDENTIALS_FILE", ".aws/credentials"));
+    all
 }
 
-/// Credentials from the shared files for `profile`.
-fn from_profile(profile: &str) -> Option<Credentials> {
-    for f in [
-        home_file("AWS_SHARED_CREDENTIALS_FILE", ".aws/credentials"),
-        home_file("AWS_CONFIG_FILE", ".aws/config"),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(c) = fs::read_to_string(f)
-            .ok()
-            .and_then(|t| profile_from_ini(&t, profile))
-        {
-            return Some(c);
-        }
+fn from_env() -> Option<Credentials> {
+    Some(Credentials {
+        access_key: env("AWS_ACCESS_KEY_ID")?,
+        secret_key: env("AWS_SECRET_ACCESS_KEY")?,
+        session_token: env("AWS_SESSION_TOKEN"),
+    })
+}
+
+/// The keys in the `section` of a profile.
+fn static_keys(section: &BTreeMap<String, String>) -> Option<Credentials> {
+    let get = |k: &str| section.get(k).filter(|v| !v.is_empty()).cloned();
+    Some(Credentials {
+        access_key: get("aws_access_key_id")?,
+        secret_key: get("aws_secret_access_key")?,
+        session_token: get("aws_session_token"),
+    })
+}
+
+/// Credentials from the shared files for the profile `section`: its keys,
+/// or the role it assumes with the credentials of another profile.
+fn from_profile(section: &BTreeMap<String, String>, region: &str) -> Option<Credentials> {
+    let role = section.get("role_arn");
+    let source = match (
+        section.get("source_profile"),
+        section.get("credential_source"),
+    ) {
+        _ if role.is_none() => return static_keys(section),
+        (Some(p), _) => static_keys(&shared_section(p)),
+        (None, Some(s)) => match s.as_str() {
+            "Environment" => from_env(),
+            "EcsContainer" => from_container(),
+            "Ec2InstanceMetadata" => from_instance(),
+            _ => None,
+        },
+        (None, None) => return static_keys(section),
+    }?;
+    let name = section.get("role_session_name");
+    let mut query = vec![
+        ("RoleArn", role?.clone()),
+        (
+            "RoleSessionName",
+            name.cloned().unwrap_or_else(session_name),
+        ),
+    ];
+    query.extend(
+        section
+            .get("external_id")
+            .map(|id| ("ExternalId", id.clone())),
+    );
+    sts("AssumeRole", &query, region, Some(&source))
+}
+
+/// `host[:port]` as curl sends it, without the default port of `scheme`.
+fn signed_host<'a>(scheme: &str, host: &'a str) -> &'a str {
+    let port = match scheme {
+        "http" => ":80",
+        _ => ":443",
+    };
+    host.strip_suffix(port).unwrap_or(host)
+}
+
+fn session_name() -> String {
+    format!("cranix-{}", std::process::id())
+}
+
+/// Credentials from the security token service of `region`.
+fn sts(
+    action: &str,
+    query: &[(&str, String)],
+    region: &str,
+    signer: Option<&Credentials>,
+) -> Option<Credentials> {
+    let origin = env("AWS_ENDPOINT_URL_STS")
+        .unwrap_or_else(|| format!("https://sts.{region}.amazonaws.com"));
+    let origin = origin.trim_end_matches('/');
+    let mut form = format!("Action={action}&Version=2011-06-15");
+    for (k, v) in query {
+        form.push_str(&format!("&{k}={}", uri_encode(v, true)));
     }
-    None
+    let content_type = "application/x-www-form-urlencoded";
+    let mut client = HttpClient::new()
+        .no_redirects()
+        .header("Content-Type", content_type);
+    if let Some(creds) = signer {
+        let date = now();
+        let (scheme, host) = origin.split_once("://").unwrap_or(("https", origin));
+        let host = signed_host(scheme, host);
+        let mut headers = vec![
+            ("content-type", content_type),
+            ("host", host),
+            ("x-amz-date", date.as_str()),
+        ];
+        if let Some(t) = &creds.session_token {
+            headers.push(("x-amz-security-token", t));
+        }
+        let req = Request {
+            method: "POST",
+            path: "/",
+            query: &[],
+            headers: &headers,
+            payload_hash: &sha256_hex(form.as_bytes()),
+        };
+        let auth = authorization(creds, region, "sts", &date, &req);
+        for (n, v) in headers.iter().skip(2) {
+            client = client.header(n, v);
+        }
+        client = client.header("Authorization", &auth);
+    }
+    let resp = client
+        .form(form)
+        .send("POST", &format!("{origin}/"), &[], None)
+        .ok()
+        .filter(|r| r.status == 200)?;
+    let xml = String::from_utf8_lossy(&resp.body);
+    Some(Credentials {
+        access_key: xml_value(&xml, "AccessKeyId")?,
+        secret_key: xml_value(&xml, "SecretAccessKey")?,
+        session_token: xml_value(&xml, "SessionToken"),
+    })
+}
+
+/// Credentials of the role that the web identity token in a file may take
+/// on, as Kubernetes and CI services provide it.
+fn from_web_identity(section: &BTreeMap<String, String>, region: &str) -> Option<Credentials> {
+    let get = |var: &str, key: &str| env(var).or_else(|| section.get(key).cloned());
+    let file = get("AWS_WEB_IDENTITY_TOKEN_FILE", "web_identity_token_file")?;
+    let query = [
+        ("RoleArn", get("AWS_ROLE_ARN", "role_arn")?),
+        (
+            "RoleSessionName",
+            get("AWS_ROLE_SESSION_NAME", "role_session_name").unwrap_or_else(session_name),
+        ),
+        (
+            "WebIdentityToken",
+            fs::read_to_string(file).ok()?.trim().to_string(),
+        ),
+    ];
+    sts("AssumeRoleWithWebIdentity", &query, region, None)
+}
+
+/// Credentials for the account and role of a single sign-on profile, with
+/// the token that `aws sso login` stored.
+fn from_sso(section: &BTreeMap<String, String>) -> Option<Credentials> {
+    let session = section.get("sso_session");
+    let shared = session.map(|s| shared_section(&format!("sso-session {s}")));
+    let get = |k: &str| {
+        let own = section.get(k);
+        own.or_else(|| shared.as_ref()?.get(k)).map(String::as_str)
+    };
+    let account = get("sso_account_id")?;
+    let role = get("sso_role_name")?;
+    let region = get("sso_region")?;
+    let name = match session {
+        Some(s) => s,
+        None => get("sso_start_url")?,
+    };
+    let name = Hash::digest(HashAlgo::Sha1, name.as_bytes()).to_base16();
+    let file = format!("{}/.aws/sso/cache/{name}.json", env("HOME")?);
+    let token: serde_json::Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let origin = env("AWS_ENDPOINT_URL_SSO")
+        .unwrap_or_else(|| format!("https://portal.sso.{region}.amazonaws.com"));
+    let url = format!(
+        "{}/federation/credentials?account_id={}&role_name={}",
+        origin.trim_end_matches('/'),
+        uri_encode(account, true),
+        uri_encode(role, true)
+    );
+    let resp = HttpClient::new()
+        .no_redirects()
+        .header(
+            "x-amz-sso_bearer_token",
+            token.get("accessToken")?.as_str()?,
+        )
+        .get(&url)
+        .ok()
+        .filter(|r| r.status == 200)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp.body).ok()?;
+    let get = |k: &str| Some(v.get("roleCredentials")?.get(k)?.as_str()?.to_string());
+    Some(Credentials {
+        access_key: get("accessKeyId")?,
+        secret_key: get("secretAccessKey")?,
+        session_token: get("sessionToken"),
+    })
 }
 
 /// Credentials from the JSON that the container and instance metadata
@@ -261,8 +431,14 @@ fn from_json(body: &[u8]) -> Option<Credentials> {
     })
 }
 
+fn has_container() -> bool {
+    env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").is_some()
+        || env("AWS_CONTAINER_CREDENTIALS_FULL_URI").is_some()
+}
+
 fn metadata_client() -> HttpClient {
     HttpClient::new()
+        .no_redirects()
         .attempts(1)
         .timeout(Duration::from_secs(2))
 }
@@ -278,8 +454,11 @@ fn from_container() -> Option<Credentials> {
         _ => return None,
     };
     let mut client = metadata_client();
-    if let Some(t) = env("AWS_CONTAINER_AUTHORIZATION_TOKEN") {
-        client = client.header("Authorization", &t);
+    let token = env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
+        .and_then(|f| fs::read_to_string(f).ok())
+        .or_else(|| env("AWS_CONTAINER_AUTHORIZATION_TOKEN"));
+    if let Some(t) = token {
+        client = client.header("Authorization", t.trim());
     }
     let resp = client.get(&url).ok().filter(|r| r.status == 200)?;
     from_json(&resp.body)
@@ -327,23 +506,26 @@ fn from_instance() -> Option<Credentials> {
     from_json(&resp.body)
 }
 
-/// The credentials for `profile` (the `profile` parameter), or with none,
-/// the first of the environment, the default profile, the container and
-/// the instance role.
-pub fn find_credentials(profile: Option<&str>) -> Option<Credentials> {
-    if let Some(p) = profile.filter(|p| !p.is_empty()) {
-        return from_profile(p);
-    }
-    if let (Some(a), Some(s)) = (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY")) {
-        return Some(Credentials {
-            access_key: a,
-            secret_key: s,
-            session_token: env("AWS_SESSION_TOKEN"),
-        });
-    }
-    from_profile(&env("AWS_PROFILE").unwrap_or_else(|| "default".into()))
-        .or_else(from_container)
-        .or_else(from_instance)
+/// The first credentials found for `profile` (the `profile` parameter). A
+/// token service without a region of its own is that of `region`.
+pub fn find_credentials(profile: Option<&str>, region: &str) -> Option<Credentials> {
+    let profile = profile
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .or_else(|| env("AWS_PROFILE"))
+        .unwrap_or_else(|| "default".into());
+    from_env().or_else(|| {
+        let section = shared_section(&profile);
+        let own = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION"));
+        let region = own.unwrap_or_else(|| region.to_string());
+        from_sso(&section)
+            .or_else(|| from_profile(&section, &region))
+            .or_else(|| from_web_identity(&section, &region))
+            .or_else(|| match has_container() {
+                true => from_container(),
+                false => from_instance(),
+            })
+    })
 }
 
 /// A bucket, or a prefix in one.
@@ -359,9 +541,14 @@ pub struct S3 {
     /// the host name.
     path_style: bool,
     profile: Option<String>,
-    multipart_threshold: u64,
+    /// The path of the endpoint, encoded.
+    base: String,
+    /// The size from which files go up in parts, if they do.
+    multipart_threshold: Option<u64>,
     part_size: u64,
-    creds: OnceLock<Option<Credentials>>,
+    storage_class: Option<String>,
+    /// The credentials, and when they were looked for.
+    creds: Mutex<Option<(Instant, Option<Credentials>)>>,
 }
 
 impl std::fmt::Debug for S3 {
@@ -370,8 +557,8 @@ impl std::fmt::Debug for S3 {
     }
 }
 
-/// Whether `b` can be part of a host name: no dots (they break TLS
-/// certificates), lower case.
+/// Whether `b` can be part of a host name in a certificate: lower case and
+/// without dots.
 fn dns_bucket(b: &str) -> bool {
     (3..=63).contains(&b.len())
         && b.bytes()
@@ -380,12 +567,22 @@ fn dns_bucket(b: &str) -> bool {
         && !b.ends_with('-')
 }
 
+/// `n` bytes for messages.
+fn show_size(n: u64) -> String {
+    let mut n = n as f64 / 1024.0;
+    let mut units = "KMGTPE".chars();
+    let mut unit = units.next().unwrap();
+    while n >= 1024.0 {
+        let Some(u) = units.next() else { break };
+        (n, unit) = (n / 1024.0, u);
+    }
+    format!("{n:.1} {unit}iB")
+}
+
 fn size_param(params: &BTreeMap<String, String>, name: &str, default: u64) -> Result<u64> {
     match params.get(name) {
         None => Ok(default),
-        Some(v) => v
-            .parse()
-            .map_err(|_| format!("invalid value '{v}' for S3 parameter '{name}'")),
+        Some(v) => crate::settings::parse_int(name, v),
     }
 }
 
@@ -426,6 +623,11 @@ impl S3 {
             .unwrap_or("auto");
         let path_style = match style {
             "path" => true,
+            "virtual" if bucket.contains('.') => {
+                return Err(format!(
+                    "bucket name '{bucket}' contains a dot, which is incompatible with virtual-hosted-style addressing (causes TLS certificate errors); use 'addressing-style=path' or 'addressing-style=auto' instead"
+                ));
+            }
             "virtual" => false,
             "auto" => endpoint.is_some() || !dns_bucket(bucket),
             s => {
@@ -434,40 +636,91 @@ impl S3 {
                 ));
             }
         };
-        let (scheme, base_host) = match endpoint {
-            Some(e) => match e.split_once("://") {
-                Some((s, h)) => (s.to_string(), h.trim_end_matches('/').to_string()),
-                None => (scheme.to_string(), e.trim_end_matches('/').to_string()),
-            },
-            None => (scheme.to_string(), format!("s3.{region}.amazonaws.com")),
+        let default = format!("s3.{region}.amazonaws.com");
+        let endpoint = endpoint.unwrap_or(&default).trim_end_matches('/');
+        let (scheme, endpoint) = endpoint.split_once("://").unwrap_or((scheme, endpoint));
+        let (base_host, base) = match endpoint.find('/') {
+            Some(i) => endpoint.split_at(i),
+            None => (endpoint, ""),
         };
-        if base_host.is_empty() || base_host.contains(['/', '@', '?', '#']) {
-            return Err(format!("invalid S3 endpoint '{}'", redact_url(&base_host)));
+        if base_host.is_empty() || endpoint.contains(['@', '?', '#']) {
+            return Err(format!("invalid S3 endpoint '{}'", redact_url(endpoint)));
         }
+        let base_host = base_host.to_string();
         let host = if path_style {
             base_host
         } else {
             format!("{bucket}.{base_host}")
         };
-        let part_size = size_param(params, "buffer-size", 16 << 20)?.max(MIN_PART);
+        let chunk = "multipart-chunk-size";
+        let old = size_param(params, "buffer-size", MIN_PART)?;
+        let part_size = size_param(params, chunk, old)?;
+        for (wrong, bound, limit) in [
+            (part_size < MIN_PART, "least", MIN_PART),
+            (part_size > MAX_PART, "most", MAX_PART),
+        ] {
+            if wrong {
+                return Err(format!(
+                    "{chunk} must be at {bound} {}, got {}",
+                    show_size(limit),
+                    show_size(part_size)
+                ));
+            }
+        }
+        let threshold = size_param(params, "multipart-threshold", 100 << 20)?;
+        let multipart = match params.get("multipart-upload") {
+            Some(v) => crate::settings::parse_bool("multipart-upload", v)?,
+            None => false,
+        };
+        if multipart && threshold < part_size {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                eprintln!(
+                    "warning: multipart-threshold ({}) is less than {chunk} ({}), which may result in single-part multipart uploads",
+                    show_size(threshold),
+                    show_size(part_size)
+                )
+            });
+        }
         Ok(S3 {
             bucket: bucket.to_string(),
             prefix: prefix.to_string(),
             region,
             origin: format!("{scheme}://{host}"),
-            host,
+            host: signed_host(scheme, &host).to_string(),
             path_style,
+            base: base.to_string(),
             profile: params.get("profile").cloned(),
-            multipart_threshold: size_param(params, "multipart-threshold", 64 << 20)?,
+            multipart_threshold: multipart.then_some(threshold),
             part_size,
-            creds: OnceLock::new(),
+            storage_class: params
+                .get("storage-class")
+                .filter(|c| !c.is_empty())
+                .cloned(),
+            creds: Mutex::new(None),
         })
     }
 
-    fn credentials(&self) -> Option<&Credentials> {
-        self.creds
-            .get_or_init(|| find_credentials(self.profile.as_deref()))
-            .as_ref()
+    /// The credentials. Temporary ones are looked for again before the
+    /// services that hand them out let them expire.
+    fn credentials(&self) -> Option<Credentials> {
+        let mut known = self.creds.lock().unwrap();
+        if let Some((at, creds)) = known.as_ref() {
+            let temporary = creds.as_ref().is_some_and(|c| c.session_token.is_some());
+            if !temporary || at.elapsed() < Duration::from_secs(240) {
+                return creds.clone();
+            }
+        }
+        let creds = find_credentials(self.profile.as_deref(), &self.region);
+        if creds.is_none() {
+            // As Nix, which goes on without a signature too.
+            eprintln!(
+                "warning: AWS authentication failed for S3 request {}: no credentials were found",
+                self.url(&self.path(""), &[])
+            );
+        }
+        *known = Some((Instant::now(), creds.clone()));
+        creds
     }
 
     /// The encoded path of `rel`.
@@ -479,9 +732,9 @@ impl S3 {
         };
         let key = uri_encode(&key, false);
         if self.path_style {
-            format!("/{}/{key}", uri_encode(&self.bucket, true))
+            format!("{}/{}/{key}", self.base, uri_encode(&self.bucket, true))
         } else {
-            format!("/{key}")
+            format!("{}/{key}", self.base)
         }
     }
 
@@ -506,40 +759,61 @@ impl S3 {
         path: &str,
         query: &[(&str, &str)],
         payload_hash: &str,
+        extra: &[(&str, &str)],
     ) -> HttpClient {
+        let mut http = http.clone();
+        for (n, v) in extra {
+            http = http.header(n, v);
+        }
         let Some(creds) = self.credentials() else {
-            return http.clone();
+            return http;
         };
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let date = amz_date(secs);
-        let mut headers = vec![
-            ("host", self.host.as_str()),
-            ("x-amz-content-sha256", payload_hash),
-            ("x-amz-date", date.as_str()),
-        ];
-        if let Some(t) = &creds.session_token {
-            headers.push(("x-amz-security-token", t));
-        }
-        let auth = authorization(
-            creds,
-            &self.region,
-            "s3",
-            &date,
-            &Request {
-                method,
-                path,
-                query,
+        let owned = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let extra: Vec<_> = extra
+            .iter()
+            .copied()
+            .filter(|(n, _)| n.starts_with("x-amz-"))
+            .collect();
+        let (extra, query) = (owned(&extra), owned(query));
+        let (method, path) = (method.to_string(), path.to_string());
+        let (region, host) = (self.region.clone(), self.host.clone());
+        let payload_hash = payload_hash.to_string();
+        http.signed_by(move || {
+            let date = now();
+            let mut own = vec![
+                ("x-amz-content-sha256", payload_hash.as_str()),
+                ("x-amz-date", date.as_str()),
+            ];
+            own.extend(
+                creds
+                    .session_token
+                    .iter()
+                    .map(|t| ("x-amz-security-token", t.as_str())),
+            );
+            let mut headers = vec![("host", host.as_str())];
+            headers.extend(&own);
+            headers.extend(extra.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            let query: Vec<_> = query
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let request = Request {
+                method: &method,
+                path: &path,
+                query: &query,
                 headers: &headers,
-                payload_hash,
-            },
-        );
-        let mut c = http.clone();
-        for (n, v) in headers.iter().skip(1) {
-            c = c.header(n, v);
-        }
-        c.header("Authorization", &auth)
+                payload_hash: &payload_hash,
+            };
+            let auth = authorization(&creds, &region, "s3", &date, &request);
+            own.push(("Authorization", &auth));
+            own.iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect()
+        })
     }
 
     fn error(&self, what: &str, url: &str, resp: &Response) -> String {
@@ -560,11 +834,11 @@ impl S3 {
         let path = self.path(rel);
         let url = self.url(&path, &[]);
         let resp = self
-            .signed(http, "GET", &path, &[], EMPTY_SHA256)
+            .signed(http, "GET", &path, &[], EMPTY_SHA256, &[])
             .get(&url)?;
         match resp.status {
-            200 => Ok(Some(resp.body)),
-            404 | 403 => Ok(None),
+            200 => resp.decoded(&url).map(Some),
+            403 | 404 | 410 => Ok(None),
             _ => Err(self.error("downloading", &url, &resp)),
         }
     }
@@ -572,7 +846,7 @@ impl S3 {
     pub fn open_file(&self, http: &HttpClient, rel: &str) -> Result<Box<dyn Read + Send>> {
         let path = self.path(rel);
         Ok(Box::new(
-            self.signed(http, "GET", &path, &[], EMPTY_SHA256)
+            self.signed(http, "GET", &path, &[], EMPTY_SHA256, &[])
                 .open(&self.url(&path, &[]))?,
         ))
     }
@@ -581,11 +855,11 @@ impl S3 {
         let path = self.path(rel);
         let url = self.url(&path, &[]);
         match self
-            .signed(http, "HEAD", &path, &[], EMPTY_SHA256)
+            .signed(http, "HEAD", &path, &[], EMPTY_SHA256, &[])
             .head(&url)?
         {
             200 => Ok(true),
-            404 | 403 => Ok(false),
+            403 | 404 | 410 => Ok(false),
             s => Err(format!("querying '{}': HTTP status {s}", redact_url(&url))),
         }
     }
@@ -602,36 +876,69 @@ impl S3 {
     ) -> Result<(String, Response)> {
         let hash = sha256_file(body)?;
         let url = self.url(rel_path, query);
-        let resp = self.signed(http, method, rel_path, query, &hash).send(
-            method,
-            &url,
-            headers,
-            Some(body),
-        )?;
+        let resp = self
+            .signed(http, method, rel_path, query, &hash, headers)
+            .send(method, &url, &[], Some(body))?;
         Ok((url, resp))
     }
 
-    /// Stores the file at `src` as `rel`.
-    pub fn put(&self, http: &HttpClient, rel: &str, src: &Path, content_type: &str) -> Result<()> {
+    /// Stores the file at `src`, compressed with `encoding`, as `rel`.
+    pub fn put(
+        &self,
+        http: &HttpClient,
+        rel: &str,
+        src: &Path,
+        content_type: &str,
+        encoding: Option<Compression>,
+    ) -> Result<()> {
         let size = fs::metadata(src)
             .map_err(|e| format!("reading '{}': {e}", src.display()))?
             .len();
         let path = self.path(rel);
-        if size > self.multipart_threshold && size > self.part_size {
-            return self.put_multipart(http, &path, src, size, content_type);
+        let mut headers = vec![("Content-Type", content_type)];
+        headers.extend(encoding.map(|e| ("Content-Encoding", e.name())));
+        let class = self.storage_class.as_deref();
+        headers.extend(class.map(|c| ("x-amz-storage-class", c)));
+        if self.multipart_threshold.is_some_and(|t| size > t) {
+            return self.put_multipart(http, &path, src, size, &headers);
         }
-        let (url, resp) = self.send(
-            http,
-            "PUT",
-            &path,
-            &[],
-            &[("Content-Type", content_type)],
-            src,
-        )?;
+        if size > MAX_PART {
+            return Err(format!(
+                "file too large for S3 upload without multipart: {} would exceed maximum size of {}. Consider enabling multipart-upload.",
+                show_size(size),
+                show_size(MAX_PART)
+            ));
+        }
+        let md5 = md5_file(src)?;
+        headers.push(("Content-MD5", &md5));
+        let (url, resp) = self.send(http, "PUT", &path, &[], &headers, src)?;
         match resp.status {
             200..=299 => Ok(()),
             _ => Err(self.error("uploading to", &url, &resp)),
         }
+    }
+
+    /// The size of the parts of a file of `size` bytes.
+    fn part_size(&self, size: u64) -> Result<u64> {
+        let least = size.div_ceil(MAX_PARTS);
+        if least <= self.part_size {
+            return Ok(self.part_size);
+        }
+        if least > MAX_PART {
+            return Err(format!(
+                "file too large for S3 multipart upload: {} would require chunk size of {} (max {}) to stay within {MAX_PARTS} part limit",
+                show_size(size),
+                show_size(least),
+                show_size(MAX_PART)
+            ));
+        }
+        eprintln!(
+            "warning: adjusting S3 multipart chunk size from {} to {} to stay within {MAX_PARTS} part limit for {} file",
+            show_size(self.part_size),
+            show_size(least),
+            show_size(size)
+        );
+        Ok(least)
     }
 
     fn put_multipart(
@@ -640,16 +947,17 @@ impl S3 {
         path: &str,
         src: &Path,
         size: u64,
-        content_type: &str,
+        headers: &[(&str, &str)],
     ) -> Result<()> {
-        let empty = TempFile::new(b"")?;
+        let part_size = self.part_size(size)?;
+        let empty = TempFile::new("s3", b"")?;
         let (url, resp) = self.send(
             http,
             "POST",
             path,
             &[("uploads", "")],
-            &[("Content-Type", content_type)],
-            &empty.0,
+            headers,
+            empty.path(),
         )?;
         if resp.status != 200 {
             return Err(self.error("starting multipart upload to", &url, &resp));
@@ -661,9 +969,16 @@ impl S3 {
                 redact_url(&url)
             )
         })?;
-        let r = self.upload_parts(http, path, src, size, &id);
+        let r = self.upload_parts(http, path, src, (size, part_size), &id);
         if r.is_err() {
-            let _ = self.send(http, "DELETE", path, &[("uploadId", &id)], &[], &empty.0);
+            let _ = self.send(
+                http,
+                "DELETE",
+                path,
+                &[("uploadId", &id)],
+                &[],
+                empty.path(),
+            );
         }
         r
     }
@@ -673,21 +988,21 @@ impl S3 {
         http: &HttpClient,
         path: &str,
         src: &Path,
-        size: u64,
+        (size, part_size): (u64, u64),
         id: &str,
     ) -> Result<()> {
         let mut f = fs::File::open(src).map_err(|e| format!("reading '{}': {e}", src.display()))?;
         let mut etags = Vec::new();
         let mut left = size;
         while left > 0 {
-            let n = left.min(self.part_size);
+            let n = left.min(part_size);
             let mut buf = Vec::with_capacity(n as usize);
             (&mut f)
                 .take(n)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("reading '{}': {e}", src.display()))?;
             left -= n;
-            let part = TempFile::new(&buf)?;
+            let part = TempFile::new("s3", &buf)?;
             let number = (etags.len() + 1).to_string();
             let (url, resp) = self.send(
                 http,
@@ -695,7 +1010,7 @@ impl S3 {
                 path,
                 &[("partNumber", &number), ("uploadId", id)],
                 &[],
-                &part.0,
+                part.path(),
             )?;
             let etag = resp.header("etag").map(str::to_string);
             match (resp.status, etag) {
@@ -712,14 +1027,14 @@ impl S3 {
             ));
         }
         xml.push_str("</CompleteMultipartUpload>");
-        let done = TempFile::new(xml.as_bytes())?;
+        let done = TempFile::new("s3", xml.as_bytes())?;
         let (url, resp) = self.send(
             http,
             "POST",
             path,
             &[("uploadId", id)],
             &[("Content-Type", "application/xml")],
-            &done.0,
+            done.path(),
         )?;
         // S3 may answer 200 and report a failure in the body.
         if resp.status != 200 || String::from_utf8_lossy(&resp.body).contains("<Error>") {
@@ -765,23 +1080,65 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex(&h.finalize()))
 }
 
-/// A temporary file, removed when dropped.
-struct TempFile(PathBuf);
-
-impl TempFile {
-    fn new(data: &[u8]) -> Result<TempFile> {
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!(".tmp-s3-{}-{n}", std::process::id()));
-        fs::write(&p, data).map_err(|e| format!("writing '{}': {e}", p.display()))?;
-        Ok(TempFile(p))
-    }
+/// The `Content-MD5` header for the file at `path`.
+fn md5_file(path: &Path) -> Result<String> {
+    let err = |e| format!("reading '{}': {e}", path.display());
+    let mut sink = HashSink::new(HashAlgo::Md5);
+    let mut file = fs::File::open(path).map_err(err)?;
+    std::io::copy(&mut file, &mut sink).map_err(err)?;
+    Ok(sink.finish().0.to_base64())
 }
 
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+/// The time as AWS signatures have it.
+fn now() -> String {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    amz_date(since.map_or(0, |d| d.as_secs()))
+}
+
+/// The HTTP URL of the object `s3://BUCKET/KEY?…`, and curl's options to
+/// download it, signed where there are credentials.
+pub fn resolve(url: &str) -> Result<(String, String)> {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let params: BTreeMap<String, String> = query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+        .collect();
+    let bucket = base["s3://".len()..].split('/').next().unwrap_or_default();
+    let root = format!("s3://{bucket}");
+    let key = percent_decode(base[root.len()..].trim_start_matches('/'));
+    if key.is_empty() {
+        return Err(format!("S3 URL '{}' names no object", redact_url(url)));
     }
+    let s3 = S3::open(&root, &params)?;
+    let version = params.get("versionId");
+    let query: Vec<(&str, &str)> = version
+        .map(|v| ("versionId", v.as_str()))
+        .into_iter()
+        .collect();
+    let path = s3.path(&key);
+    let client = s3.signed(&HttpClient::new(), "GET", &path, &query, EMPTY_SHA256, &[]);
+    Ok((s3.url(&path, &query), client.config()))
+}
+
+/// `s` with its `%XX` sequences decoded.
+pub(crate) fn percent_decode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        rest = match tail {
+            [a, c, tail @ ..] if b == b'%' && hex(*a).is_some() && hex(*c).is_some() => {
+                out.push((hex(*a).unwrap() * 16 + hex(*c).unwrap()) as u8);
+                tail
+            }
+            _ => {
+                out.push(b);
+                tail
+            }
+        };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -948,6 +1305,18 @@ mod tests {
     }
 
     #[test]
+    fn default_ports_are_not_signed() {
+        for (scheme, host, want) in [
+            ("http", "h:80", "h"),
+            ("https", "h:443", "h"),
+            ("http", "h:443", "h:443"),
+            ("https", "h:8443", "h:8443"),
+        ] {
+            assert_eq!(signed_host(scheme, host), want);
+        }
+    }
+
+    #[test]
     fn addressing() {
         let p = |q: &[(&str, &str)]| {
             q.iter()
@@ -996,7 +1365,7 @@ mod tests {
     #[test]
     fn profiles() {
         let ini = "[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=s1\n\n[profile ci]\n# x\naws_access_key_id=AKIDCI\naws_secret_access_key = s2\naws_session_token = t\n";
-        let d = profile_from_ini(ini, "default").unwrap();
+        let d = static_keys(&ini_section(ini, "default")).unwrap();
         assert_eq!(
             (
                 d.access_key.as_str(),
@@ -1005,9 +1374,9 @@ mod tests {
             ),
             ("AKIAIOSFODNN7EXAMPLE", "s1", None)
         );
-        let ci = profile_from_ini(ini, "ci").unwrap();
+        let ci = static_keys(&ini_section(ini, "ci")).unwrap();
         assert_eq!(ci.session_token.as_deref(), Some("t"));
-        assert!(profile_from_ini(ini, "other").is_none());
+        assert!(ini_section(ini, "other").is_empty());
         assert!(!format!("{ci:?}").contains("s2"));
         assert_eq!(
             xml_value("<a><UploadId>x&amp;y</UploadId></a>", "UploadId").as_deref(),

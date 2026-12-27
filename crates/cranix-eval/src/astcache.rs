@@ -15,7 +15,7 @@ use cranix_core::hash::Hash;
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
 use crate::value::Sym;
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const MAGIC: &[u8; 8] = b"cranixA\0";
 
 /// Sources below this size are parsed directly; their entries would cost
@@ -33,14 +33,8 @@ impl AstCache {
         if std::env::var("CRANIX_AST_CACHE").is_ok_and(|v| v == "0") {
             return None;
         }
-        let base = match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => {
-                PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?).join(".cache")
-            }
-        };
         Some(AstCache {
-            dir: base.join("cranix").join("ast"),
+            dir: cranix_store::dirs::cache()?.join("ast"),
         })
     }
 

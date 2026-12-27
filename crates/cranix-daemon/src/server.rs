@@ -1804,32 +1804,13 @@ impl<'d> Conn<'d> {
                             res.built_outputs.insert(n.clone(), r);
                         }
                         res
-                    } else if let Some(by) = failures.blocked.get(&front_path) {
-                        let mut msg = format!(
-                            "Cannot build '{}'.\nReason: {} {} failed.",
-                            s.dir.print(&front_path),
-                            by.len(),
-                            if by.len() == 1 {
-                                "dependency"
-                            } else {
-                                "dependencies"
-                            }
-                        );
+                    } else if failures.blocked.contains_key(&front_path) {
                         // Nothing else tells the client about a failure of a
                         // derivation it did not name.
-                        let mut todo = by.clone();
-                        while let Some(p) = todo.pop() {
-                            if !told.insert(p.clone()) {
-                                continue;
-                            }
-                            todo.extend(failures.blocked.get(&p).into_iter().flatten().cloned());
-                            if let Some(e) = failures.failed.get(&p)
-                                && !shown.contains(&p)
-                            {
-                                msg.push('\n');
-                                msg.push_str(e);
-                            }
-                        }
+                        told.extend(shown.iter().cloned());
+                        let msg = failures
+                            .blocked_message(&s.dir, &front_path, &mut told)
+                            .unwrap_or_default();
                         BuildResult {
                             status: BuildStatus::DependencyFailed,
                             ..BuildResult::failure(msg)

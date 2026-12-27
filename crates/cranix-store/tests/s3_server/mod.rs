@@ -2,6 +2,10 @@
 //! (`/BUCKET/KEY`) for `GET`, `HEAD` and `PUT` of objects and for
 //! multipart uploads, and checks the AWS signature version 4 of every
 //! request against one access key. Every request is logged.
+//!
+//! It also hands that key out as the services for credentials do: the
+//! token service (`POST /`), single sign-on (`/federation/credentials`)
+//! and a container (`/container`), each for the token `example-token`.
 
 #![allow(dead_code)]
 
@@ -20,9 +24,15 @@ pub struct State {
     pub bucket: String,
     /// Objects by key.
     pub objects: BTreeMap<String, Vec<u8>>,
+    /// The headers objects were uploaded with.
+    pub headers: BTreeMap<String, BTreeMap<String, String>>,
     /// Parts of unfinished multipart uploads, by upload ID and part number.
     uploads: BTreeMap<String, (String, BTreeMap<u32, Vec<u8>>)>,
     next: usize,
+    /// How many of the next signed requests are answered with 503.
+    pub busy: usize,
+    /// The `x-amz-date` of those requests.
+    pub busy_dates: Vec<String>,
     /// `METHOD /path?query STATUS` of each request.
     pub log: Vec<String>,
 }
@@ -211,9 +221,56 @@ fn etag(data: &[u8]) -> String {
     format!("\"{}\"", &sha256_hex(data)[..32])
 }
 
+/// The reply of a service that hands out credentials.
+fn credentials(req: &Req) -> Option<Reply> {
+    let header = |n: &str| req.headers.get(n).is_some_and(|v| v == "example-token");
+    let form = String::from_utf8_lossy(&req.body);
+    let (ok, body) = match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/") => (
+            form.contains("Action=AssumeRoleWithWebIdentity&")
+                && form.contains("RoleArn=arn%3Aaws%3Aiam%3A%3A1%3Arole%2Fr&")
+                && form.contains("WebIdentityToken=example-token"),
+            format!(
+                "<AccessKeyId>{ACCESS_KEY}</AccessKeyId><SecretAccessKey>{SECRET_KEY}</SecretAccessKey><SessionToken>s</SessionToken>"
+            ),
+        ),
+        ("GET", "/federation/credentials") => (
+            header("x-amz-sso_bearer_token") && req.raw_query == "account_id=1&role_name=r",
+            format!(
+                r#"{{"roleCredentials":{{"accessKeyId":"{ACCESS_KEY}","secretAccessKey":"{SECRET_KEY}","sessionToken":"s"}}}}"#
+            ),
+        ),
+        ("GET", "/container") => (
+            header("authorization"),
+            format!(
+                r#"{{"AccessKeyId":"{ACCESS_KEY}","SecretAccessKey":"{SECRET_KEY}","Token":"s"}}"#
+            ),
+        ),
+        _ => return None,
+    };
+    Some(match ok {
+        true => Reply {
+            body: body.into_bytes(),
+            ..reply(200)
+        },
+        false => reply(403),
+    })
+}
+
 fn s3(st: &mut State, req: &Req) -> Reply {
+    if let Some(r) = credentials(req) {
+        return r;
+    }
     if !signed(req) {
         return error(403, "SignatureDoesNotMatch");
+    }
+    if st.busy > 0 {
+        st.busy -= 1;
+        st.busy_dates.push(req.headers["x-amz-date"].clone());
+        // The next request is signed in another second.
+        let mut busy = error(503, "SlowDown");
+        busy.headers.push(("Retry-After".into(), "1".into()));
+        return busy;
     }
     let rest = req.path.strip_prefix('/').unwrap_or("");
     let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
@@ -231,12 +288,21 @@ fn s3(st: &mut State, req: &Req) -> Reply {
         ("GET" | "HEAD", None, None) => match st.objects.get(&key) {
             Some(d) => Reply {
                 status: 200,
-                headers: vec![("ETag".into(), etag(d))],
+                headers: [("ETag".into(), etag(d))]
+                    .into_iter()
+                    .chain(
+                        st.headers
+                            .get(&key)
+                            .and_then(|h| h.get("content-encoding"))
+                            .map(|e| ("Content-Encoding".into(), e.clone())),
+                    )
+                    .collect(),
                 body: d.clone(),
             },
             None => error(404, "NoSuchKey"),
         },
         ("PUT", None, None) => {
+            st.headers.insert(key.clone(), req.headers.clone());
             st.objects.insert(key, req.body.clone());
             Reply {
                 status: 200,

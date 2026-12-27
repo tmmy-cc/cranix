@@ -14,8 +14,6 @@ use crate::{Result, TempDir, cache, storeutil};
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     pub attrs: Attrs,
-    /// Directory relative `path:` inputs are resolved against.
-    pub parent: Option<String>,
 }
 
 impl PartialEq for Input {
@@ -84,6 +82,7 @@ fn allowed_attrs(ty: &str) -> &'static [&'static str] {
             "rev",
             "shallow",
             "submodules",
+            "lfs",
             "exportIgnore",
             "lastModified",
             "revCount",
@@ -137,10 +136,7 @@ pub fn parse_rev(s: &str) -> Result<String> {
 
 impl Input {
     pub fn from_attrs_unchecked(attrs: Attrs) -> Input {
-        Input {
-            attrs,
-            parent: None,
-        }
+        Input { attrs }
     }
 
     pub fn from_url(u: &str, require_tree: bool) -> Result<Input> {
@@ -183,10 +179,7 @@ impl Input {
     pub fn from_attrs(attrs: Attrs) -> Result<Input> {
         let ty = get_str(&attrs, "type")?
             .ok_or("'type' attribute to specify input scheme is required but not provided")?;
-        let input = Input {
-            attrs,
-            parent: None,
-        };
+        let input = Input { attrs };
         if !SCHEMES.contains(&ty.as_str()) {
             input.fixup()?;
             return Ok(input);
@@ -220,7 +213,7 @@ impl Input {
                 let u = url::fix_git_url(&req_str(&input.attrs, "url")?);
                 parse_url(&u)?;
                 input.attrs.insert("url".into(), Attr::Str(u));
-                for k in ["shallow", "submodules", "allRefs", "exportIgnore"] {
+                for k in ["shallow", "submodules", "lfs", "allRefs", "exportIgnore"] {
                     get_bool(&input.attrs, k)?;
                 }
             }
@@ -233,8 +226,7 @@ impl Input {
                 parse_url(&req_str(&input.attrs, "url")?)?;
             }
             "github" | "gitlab" | "sourcehut" => {
-                req_str(&input.attrs, "owner")?;
-                req_str(&input.attrs, "repo")?;
+                crate::github::check(&input.attrs)?;
             }
             "indirect" => {
                 let id = req_str(&input.attrs, "id")?;
@@ -318,6 +310,15 @@ impl Input {
         self.ty() != "indirect"
     }
 
+    /// The path of a `path:` input that is relative to the flake naming it.
+    pub fn relative_path(&self) -> Option<String> {
+        if self.ty() != "path" {
+            return None;
+        }
+        let p = get_str(&self.attrs, "path").ok().flatten()?;
+        (!p.starts_with('/')).then_some(p)
+    }
+
     pub fn is_locked(&self) -> bool {
         match self.ty().as_str() {
             "file" | "tarball" | "path" => matches!(self.get_nar_hash(), Ok(Some(_))),
@@ -361,7 +362,13 @@ impl Input {
                 if let Some(r) = self.get_ref()? {
                     u.query.insert("ref".into(), r);
                 }
-                for k in ["shallow", "submodules", "exportIgnore", "verifyCommit"] {
+                for k in [
+                    "shallow",
+                    "submodules",
+                    "lfs",
+                    "exportIgnore",
+                    "verifyCommit",
+                ] {
                     if get_bool(a, k)?.unwrap_or(false) {
                         u.query.insert(k.into(), "1".into());
                     }
@@ -380,15 +387,15 @@ impl Input {
                 Ok(u)
             }
             "github" | "gitlab" | "sourcehut" => {
-                let mut path = format!("{}/{}", req_str(a, "owner")?, req_str(a, "repo")?);
-                if let Some(r) = self.get_ref()? {
-                    path = format!("{path}/{r}");
-                }
-                if let Some(r) = self.get_rev()? {
-                    path = format!("{path}/{r}");
-                }
-                let mut u = ParsedUrl::new(&self.ty(), None, &path);
+                let mut path = vec![req_str(a, "owner")?, req_str(a, "repo")?];
+                path.extend(self.get_ref()?);
+                path.extend(self.get_rev()?);
+                let mut u = ParsedUrl::new(&self.ty(), None, &path.join("/"));
+                u.segments = path;
                 nar_query(&mut u)?;
+                if let Some(h) = get_str(a, "host")? {
+                    u.query.insert("host".into(), h);
+                }
                 Ok(u)
             }
             "indirect" => {
@@ -530,17 +537,13 @@ impl Input {
         match self.ty().as_str() {
             "git" => {
                 let rev = self.get_rev().ok()??;
-                let s = if get_bool(&self.attrs, "submodules").ok()?.unwrap_or(false) {
-                    ";s"
-                } else {
-                    ""
-                };
-                let e = if get_bool(&self.attrs, "exportIgnore").ok()?.unwrap_or(false) {
-                    ";e"
-                } else {
-                    ""
-                };
-                Some(format!("{rev}{s}{e}"))
+                let mut fp = rev;
+                for (k, mark) in [("submodules", ";s"), ("exportIgnore", ";e"), ("lfs", ";l")] {
+                    if get_bool(&self.attrs, k).ok()?.unwrap_or(false) {
+                        fp.push_str(mark);
+                    }
+                }
+                Some(fp)
             }
             "github" | "gitlab" | "sourcehut" => self.get_rev().ok()?,
             // Nix 2.35: the NAR hash of the copy in the store, which the
@@ -600,6 +603,10 @@ impl Input {
     }
 
     fn trace(&self, e: String) -> String {
+        // Nix refuses a relative tarball before it starts to fetch.
+        if e.starts_with("tarball '") && e.contains("must use an absolute path") {
+            return e;
+        }
         format!("{e}\n       … while fetching the input '{}'", self)
     }
 
@@ -763,7 +770,7 @@ fn git_from_url(u: &ParsedUrl) -> Result<Input> {
             "rev" | "ref" | "keytype" | "publicKey" | "publicKeys" => {
                 a.insert(k.clone(), Attr::Str(v.clone()));
             }
-            "shallow" | "submodules" | "exportIgnore" | "allRefs" | "verifyCommit" => {
+            "shallow" | "submodules" | "lfs" | "exportIgnore" | "allRefs" | "verifyCommit" => {
                 a.insert(k.clone(), Attr::Bool(v == "1"));
             }
             _ => {
@@ -800,7 +807,7 @@ fn indirect_from_url(u: &ParsedUrl) -> Result<Input> {
         2 => {
             if url::rev_regex().is_match(parts[1]) {
                 rev = Some(parse_rev(parts[1])?);
-            } else if url::ref_regex().is_match(parts[1]) {
+            } else if !url::is_bad_git_ref(parts[1]) {
                 r = Some(parts[1].to_string());
             } else {
                 return Err(format!(
@@ -810,7 +817,7 @@ fn indirect_from_url(u: &ParsedUrl) -> Result<Input> {
             }
         }
         3 => {
-            if !url::ref_regex().is_match(parts[1]) {
+            if url::is_bad_git_ref(parts[1]) {
                 return Err(format!(
                     "in flake URL '{}', '{}' is not a branch/tag name",
                     u.url, parts[1]
@@ -853,7 +860,12 @@ fn path_from_url(u: &ParsedUrl) -> Result<Input> {
     }
     let mut i = Input::default();
     i.set("type", "path");
-    i.set("path", u.path.clone());
+    // Empty parts of a relative path are left out, as in Nix.
+    let mut path = u.path.clone();
+    while !path.starts_with('/') && path.contains("//") {
+        path = path.replace("//", "/");
+    }
+    i.set("path", path);
     for (k, v) in &u.query {
         match k.as_str() {
             "rev" | "narHash" => i.set(k, v.clone()),
@@ -880,26 +892,12 @@ fn path_from_url(u: &ParsedUrl) -> Result<Input> {
 fn fetch_path(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     let mut i = input.clone();
     let path = req_str(&i.attrs, "path")?;
-    let abs = if path.starts_with('/') {
-        path
-    } else {
-        let parent = i.parent.clone().ok_or_else(|| {
-            format!(
-                "cannot fetch input '{}' because it uses a relative path",
-                input
-            )
-        })?;
-        let abs = canon(&format!("{parent}/{path}"));
-        if let Some((sp, _)) = store.dir.to_store_path(&parent) {
-            let root = store.dir.print(&sp);
-            if abs != root && !abs.starts_with(&format!("{root}/")) {
-                return Err(format!(
-                    "relative path '{path}' points outside of its parent's store path '{root}'"
-                ));
-            }
-        }
-        abs
-    };
+    if i.relative_path().is_some() {
+        return Err(format!(
+            "cannot fetch input '{input}' because it uses a relative path"
+        ));
+    }
+    let abs = canon(&path);
     let as_store_path = store
         .dir
         .to_store_path(&abs)
@@ -920,7 +918,10 @@ fn fetch_path(store: &Store, input: &Input) -> Result<(Tree, Input)> {
             (Tree::Store(sp), m)
         }
     };
-    i.set("lastModified", mtime);
+    // The one of a lock file holds, whatever happened to the files' times.
+    if i.get_last_modified()?.is_none() {
+        i.set("lastModified", mtime);
+    }
     Ok((tree, i))
 }
 

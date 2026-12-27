@@ -1,14 +1,15 @@
 //! Ends the builds that run when another one fails, at an interrupt and when
 //! the client they run for has gone.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cranix_core::StorePath;
+use cranix_core::{StoreDir, StorePath};
 
 use crate::Result;
 use crate::build::BuildOptions;
@@ -25,6 +26,39 @@ pub struct Failures {
 }
 
 impl Failures {
+    /// Why `drv` could not start, in Nix's words, with the messages of the
+    /// failures behind it that are not in `told` yet. `None` unless it is
+    /// blocked.
+    pub fn blocked_message(
+        &self,
+        dir: &StoreDir,
+        drv: &StorePath,
+        told: &mut BTreeSet<StorePath>,
+    ) -> Option<String> {
+        let by = self.blocked.get(drv)?;
+        let mut msg = format!(
+            "Cannot build '{}'.\nReason: {} {} failed.",
+            dir.print(drv),
+            by.len(),
+            match by.len() {
+                1 => "dependency",
+                _ => "dependencies",
+            }
+        );
+        let mut todo = by.clone();
+        while let Some(p) = todo.pop() {
+            if !told.insert(p.clone()) {
+                continue;
+            }
+            todo.extend(self.blocked.get(&p).into_iter().flatten().cloned());
+            if let Some(e) = self.failed.get(&p) {
+                msg.push('\n');
+                msg.push_str(e);
+            }
+        }
+        Some(msg)
+    }
+
     /// Notes what `failed` blocks, where `dependents` names the derivations
     /// that wait for one.
     pub(crate) fn block(&mut self, dependents: &HashMap<StorePath, Vec<StorePath>>) {
@@ -127,17 +161,26 @@ impl Cancel {
         s.connections.retain(|c| !Arc::ptr_eq(c, connection));
     }
 
-    /// Runs `cmd`, which `cancel` ends. It stays in the process group of
-    /// this process, so that an interrupt from the terminal reaches it.
-    pub(crate) fn status(&self, cmd: &mut Command) -> std::io::Result<ExitStatus> {
+    /// Runs `cmd`, which `cancel` ends, and collects its standard error. It
+    /// stays in the process group of this process, so that an interrupt from
+    /// the terminal reaches it.
+    pub(crate) fn output(&self, cmd: &mut Command) -> std::io::Result<Output> {
         crate::build::close_inherited(cmd);
-        let mut child = cmd.spawn()?;
+        let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
         let pid = child.id() as libc::pid_t;
         self.add(pid);
+        let mut stderr = Vec::new();
+        let read = child.stderr.take().map(|mut e| e.read_to_end(&mut stderr));
         let exited = crate::build::wait_exited(pid);
         self.remove(pid);
         exited?;
-        child.wait()
+        let status = child.wait()?;
+        read.transpose()?;
+        Ok(Output {
+            status,
+            stdout: Vec::new(),
+            stderr,
+        })
     }
 }
 

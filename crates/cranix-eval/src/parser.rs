@@ -3,7 +3,7 @@
 //! The lexer is driven by the parser: string and path bodies are scanned
 //! on demand so interpolations nest without a separate lexer state stack.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::value::Sym;
@@ -16,6 +16,8 @@ enum Tok {
     Path(String),
     /// A path immediately followed by `${`.
     PathStart(String),
+    /// A character that starts no token.
+    Invalid,
     HPath(String),
     SPath(String),
     Uri(String),
@@ -32,8 +34,8 @@ const KEYWORDS: &[&str] = &[
 ];
 
 const PUNCT: &[&str] = &[
-    "...", "->", "||", "&&", "==", "!=", "<=", ">=", "//", "++", "{", "}", "[", "]", "(", ")", ";",
-    ":", ",", ".", "@", "=", "?", "!", "+", "-", "*", "/", "<", ">",
+    "...", "->", "||", "|>", "<|", "&&", "==", "!=", "<=", ">=", "//", "++", "{", "}", "[", "]",
+    "(", ")", ";", ":", ",", ".", "@", "=", "?", "!", "+", "-", "*", "/", "<", ">",
 ];
 
 pub struct ParseError {
@@ -56,6 +58,13 @@ pub struct Parser<'a> {
     home: String,
     /// Nesting of the expressions being parsed, bounded by [`MAX_NESTING`].
     depth: usize,
+    /// Whether the feature `pipe-operators` is on.
+    pub pipe_operators: bool,
+    /// Keeps the tokens of an indented string apart, which are otherwise
+    /// joined up to the next interpolation.
+    pub split_strings: bool,
+    /// Whether the text has one of them.
+    pub has_pipes: bool,
     /// Deprecated constructs seen, with their offsets, for the warnings
     /// that `deprecation-warnings` and `deprecation-errors` turn on.
     pub deprecated: Vec<(Deprecation, usize)>,
@@ -341,6 +350,9 @@ impl<'a> Parser<'a> {
             base_dir: base_dir.to_string(),
             home: std::env::var("HOME").unwrap_or_default(),
             depth: 0,
+            pipe_operators: false,
+            split_strings: false,
+            has_pipes: false,
             deprecated: Vec::new(),
             lints: Vec::new(),
             docs: None,
@@ -406,25 +418,17 @@ impl<'a> Parser<'a> {
                 while i < s.len() && s[i] != b'\n' && s[i] != b'\r' {
                     i += 1;
                 }
-            } else if s[i..].starts_with(b"/*") {
+            } else if let Some(end) = s[i..]
+                .strip_prefix(b"/*")
+                .and_then(|rest| rest.windows(2).position(|w| w == b"*/"))
+            {
                 let start = i;
-                i += 2;
-                loop {
-                    if i + 1 >= s.len() {
-                        return self
-                            .err(start, "unterminated comment: '/*' without a matching '*/'");
-                    }
-                    if s[i] == b'*' && s[i + 1] == b'/' {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
-                let is_doc = s[start..].starts_with(b"/**") && !b"/*".contains(&s[start + 3]);
-                if is_doc {
+                i += end + 4;
+                if s[start..].starts_with(b"/**") && !b"/*".contains(&s[start + 3]) {
                     doc = Some((start, i));
                 }
             } else {
+                // Without its end, `/*` is a division and a product.
                 if let Some((docs, doc)) = self.docs.as_ref().zip(doc) {
                     docs.comments.borrow_mut().insert(i, doc);
                 }
@@ -452,6 +456,20 @@ impl<'a> Parser<'a> {
                 if s[k..].starts_with(b"${") {
                     return Some((k - i, true));
                 }
+                // `x//y` updates `x`, and only a path can go on.
+                if segs == 0 {
+                    break;
+                }
+                // Up to an interpolation, one more slash may follow.
+                let more = s[k..]
+                    .iter()
+                    .position(|c| !is_path_char(*c) && *c != b'/')
+                    .unwrap_or(s.len() - k);
+                let rest = &s[k..k + more];
+                let single = !rest.windows(2).any(|w| w == b"//");
+                if single && s[k + more..].starts_with(b"${") {
+                    return Some((k + more - i, true));
+                }
                 break;
             }
             segs += 1;
@@ -461,6 +479,20 @@ impl<'a> Parser<'a> {
             return None;
         }
         Some((j - i, s[j..].starts_with(b"${")))
+    }
+
+    /// Fails if a path from `start` to `end` goes on with a lone `/`.
+    fn no_trailing_slash(&self, start: usize, end: usize) -> R<()> {
+        // At the end of the file, Nix points at the path.
+        let at = if end + 1 < self.src.len() {
+            end + 1
+        } else {
+            start
+        };
+        match self.src.get(end) {
+            Some(b'/') => self.err(at, "path has a trailing slash"),
+            _ => Ok(()),
+        }
     }
 
     fn lex_at(&self, at: usize) -> R<(Tok, usize, usize)> {
@@ -513,6 +545,7 @@ impl<'a> Parser<'a> {
             if interp {
                 return Ok((Tok::PathStart(text(i, i + 1 + n)), i, i + 1 + n));
             }
+            self.no_trailing_slash(i, i + 1 + n)?;
             return Ok((Tok::HPath(text(i + 1, i + 1 + n)), i, i + 1 + n));
         }
         if c == b'<' {
@@ -520,7 +553,8 @@ impl<'a> Parser<'a> {
             while j < s.len() && (is_path_char(s[j]) || s[j] == b'/') {
                 j += 1;
             }
-            if j > i + 1 && s.get(j) == Some(&b'>') {
+            // `<a/b/>` and `<a//b>` are comparisons.
+            if s.get(j) == Some(&b'>') && !s[i + 1..j].split(|b| *b == b'/').any(|p| p.is_empty()) {
                 return Ok((Tok::SPath(text(i + 1, j)), i, j + 1));
             }
         }
@@ -620,14 +654,20 @@ impl<'a> Parser<'a> {
             );
         }
         if let Some((t, n)) = best {
+            if matches!(t, Tok::Path(_)) {
+                self.no_trailing_slash(i, i + n)?;
+            }
             return Ok((t, i, i + n));
         }
         for p in PUNCT {
             if s[i..].starts_with(p.as_bytes()) {
+                if matches!(*p, "|>" | "<|") && !self.pipe_operators {
+                    return self.err(i, crate::eval::disabled_feature("pipe-operators"));
+                }
                 return Ok((Tok::Sym(p), i, i + p.len()));
             }
         }
-        self.err(i, format!("unexpected character '{}'", c as char))
+        Ok((Tok::Invalid, i, i + 1))
     }
 
     fn peek(&self) -> R<Tok> {
@@ -644,7 +684,8 @@ impl<'a> Parser<'a> {
         ) {
             return Ok((a, Tok::Eof));
         }
-        let (b, _, _) = self.lex_at(e)?;
+        // What is wrong with the second token matters once it is reached.
+        let b = self.lex_at(e).map_or(Tok::Invalid, |(t, _, _)| t);
         Ok((a, b))
     }
 
@@ -659,17 +700,27 @@ impl<'a> Parser<'a> {
     }
 
     fn expect(&mut self, sym: &'static str) -> R<usize> {
+        self.expect_or(sym, &format!("'{sym}'"))
+    }
+
+    /// As [`Parser::expect`], where more than `sym` can stand.
+    fn expect_or(&mut self, sym: &'static str, expecting: &str) -> R<usize> {
         let (t, start) = self.next()?;
         match t {
             Tok::Sym(s) | Tok::Kw(s) if s == sym => Ok(start),
-            t => self.err(
-                start,
-                format!(
-                    "syntax error, unexpected {}, expecting '{sym}'",
-                    describe(&t)
-                ),
-            ),
+            t => self.unexpected(start, &t, expecting),
         }
+    }
+
+    /// Fails on the token `t` at `at`, with what could stand there, if Nix
+    /// names it.
+    fn unexpected<T>(&self, at: usize, t: &Tok, expecting: &str) -> R<T> {
+        let mut msg = format!("syntax error, unexpected {}", describe(t));
+        if !expecting.is_empty() {
+            msg.push_str(", expecting ");
+            msg.push_str(expecting);
+        }
+        self.err(at, msg)
     }
 
     fn is(&self, sym: &str) -> R<bool> {
@@ -697,13 +748,7 @@ impl<'a> Parser<'a> {
         let e = self.expr()?;
         let (t, at) = self.next()?;
         if t != Tok::Eof {
-            return self.err(
-                at,
-                format!(
-                    "syntax error, unexpected {}, expecting end of file",
-                    describe(&t)
-                ),
-            );
+            return self.unexpected(at, &t, "end of file");
         }
         Ok(e)
     }
@@ -712,7 +757,7 @@ impl<'a> Parser<'a> {
     pub fn parse_bindings(&mut self) -> R<Ast> {
         Ok(Ast::Attrs {
             rec: false,
-            bindings: self.bindings("")?.into(),
+            bindings: self.bindings("", "end of file or 'inherit'")?.into(),
             pos: self.mkpos(0),
         })
     }
@@ -752,14 +797,9 @@ impl<'a> Parser<'a> {
                 self.expect("{")?;
                 let formals = self.formals()?;
                 let arg = Sym::new(&name);
-                if formals.entries.iter().any(|(s, _)| *s == arg) {
-                    return self.err(
-                        start,
-                        format!("duplicate formal function argument '{name}'"),
-                    );
-                }
                 self.expect(":")?;
                 let body = self.expr()?;
+                self.no_duplicates(&formals, Some(&arg), start)?;
                 Ok(Ast::Lambda(
                     Box::new(LambdaNode {
                         arg: Some(arg),
@@ -776,24 +816,15 @@ impl<'a> Parser<'a> {
                 if self.is("@")? {
                     self.next()?;
                     match self.next()? {
-                        (Tok::Id(n), _) => {
-                            let sym = Sym::new(&n);
-                            if formals.entries.iter().any(|(s, _)| *s == sym) {
-                                return self.err(
-                                    start,
-                                    format!("duplicate formal function argument '{n}'"),
-                                );
-                            }
-                            arg = Some(sym)
-                        }
-                        (t, at) => {
-                            return self
-                                .err(at, format!("syntax error, unexpected {}", describe(&t)));
-                        }
+                        (Tok::Id(n), _) => arg = Some(Sym::new(&n)),
+                        (t, at) => return self.unexpected(at, &t, "identifier"),
                     }
+                    self.expect(":")?;
+                } else {
+                    self.expect_or(":", "':' or '@'")?;
                 }
-                self.expect(":")?;
                 let body = self.expr()?;
+                self.no_duplicates(&formals, arg.as_ref(), start)?;
                 Ok(Ast::Lambda(
                     Box::new(LambdaNode {
                         arg,
@@ -833,17 +864,9 @@ impl<'a> Parser<'a> {
                 let b = self.expr()?;
                 Ok(Ast::With(Box::new(a), Box::new(b), pos))
             }
-            (Tok::Kw("let"), Tok::Sym("{")) => {
+            (Tok::Kw("let"), t) if t != Tok::Sym("{") => {
                 self.next()?;
-                self.next()?;
-                self.deprecated.push((Deprecation::AncientLet, start));
-                let b = self.bindings("}")?;
-                self.expect("}")?;
-                Ok(Ast::LegacyLet(b.into(), pos))
-            }
-            (Tok::Kw("let"), _) => {
-                self.next()?;
-                let b = self.bindings("in")?;
+                let b = self.bindings("in", "'in' or 'inherit'")?;
                 self.expect("in")?;
                 let body = self.expr()?;
                 Ok(Ast::Let(
@@ -854,7 +877,7 @@ impl<'a> Parser<'a> {
                     pos,
                 ))
             }
-            _ => self.binop(0),
+            _ => self.pipes(),
         }
     }
 
@@ -875,6 +898,26 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Fails for arguments with the same name, which Nix looks for once it
+    /// has read the body.
+    fn no_duplicates(&self, f: &Formals, arg: Option<&Sym>, start: usize) -> R<()> {
+        let mut seen = HashSet::new();
+        for ((name, _), pos) in f.entries.iter().zip(&f.positions) {
+            if !seen.insert(name) {
+                return self.err(
+                    pos.offset as usize,
+                    format!("duplicate formal function argument '{name}'"),
+                );
+            }
+        }
+        match arg {
+            Some(a) if seen.contains(a) => {
+                self.err(start, format!("duplicate formal function argument '{a}'"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn formals(&mut self) -> R<Formals> {
         let mut f = Formals {
             entries: Vec::new(),
@@ -891,9 +934,6 @@ impl<'a> Parser<'a> {
                 }
                 (Tok::Id(n), at) => {
                     let sym = Sym::new(&n);
-                    if f.entries.iter().any(|(s, _)| *s == sym) {
-                        return self.err(at, format!("duplicate formal function argument '{n}'"));
-                    }
                     let def = if self.is("?")? {
                         self.next()?;
                         Some(self.expr()?)
@@ -906,31 +946,19 @@ impl<'a> Parser<'a> {
                         (Tok::Sym(","), _) => {}
                         (Tok::Sym("}"), _) => break,
                         (t, at) => {
-                            return self.err(
-                                at,
-                                format!(
-                                    "syntax error, unexpected {}, expecting ',' or '}}'",
-                                    describe(&t)
-                                ),
-                            );
+                            return self.unexpected(at, &t, "'}' or ','");
                         }
                     }
                 }
-                (t, at) => return self.err(
-                    at,
-                    format!(
-                        "syntax error, unexpected {}, expecting an argument name, '...' or '}}'",
-                        describe(&t)
-                    ),
-                ),
+                (t, at) => return self.unexpected(at, &t, "identifier or '...' or '}'"),
             }
         }
         Ok(f)
     }
 
-    /// Bindings up to the token `end`, or up to the end of the text when it
-    /// is empty.
-    fn bindings(&mut self, end: &str) -> R<Vec<Binding>> {
+    /// The bindings up to the token `end`, or up to the end of the text when
+    /// it is empty. Nix's errors name `expecting` where one could start.
+    fn bindings(&mut self, end: &str, expecting: &str) -> R<Vec<Binding>> {
         let mut out = Vec::new();
         loop {
             if self.is(end)? || end.is_empty() && self.peek()? == Tok::Eof {
@@ -991,28 +1019,18 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         }
-                        t => return self.err(
-                            at,
-                            format!(
-                                "syntax error, unexpected {}, expecting an attribute name or ';'",
-                                describe(&t)
-                            ),
-                        ),
+                        t => return self.unexpected(at, &t, ""),
                     }
                 }
                 out.push(Binding::Inherit(from, names));
                 continue;
             }
-            let path = self.attrpath().map_err(|mut e| {
-                if e.offset == start {
-                    e.msg = e.msg.replace(
-                        "expecting an attribute name",
-                        &format!("expecting an attribute name, 'inherit' or '{end}'"),
-                    );
-                }
-                e
-            })?;
-            self.expect("=")?;
+            let t = self.peek()?;
+            if !matches!(t, Tok::Id(_) | Tok::Kw("or") | Tok::DQuote | Tok::Interp) {
+                return self.unexpected(start, &t, expecting);
+            }
+            let path = self.attrpath()?;
+            self.expect_or("=", "'.' or '='")?;
             let e = self.expr()?;
             self.expect(";")?;
             if let Some(docs) = &mut self.docs {
@@ -1064,23 +1082,73 @@ impl<'a> Parser<'a> {
                     _ => Ok(AttrName::Dynamic(Box::new(e))),
                 }
             }
-            t => self.err(
-                at,
-                format!(
-                    "syntax error, unexpected {}, expecting an attribute name",
-                    describe(&t)
-                ),
+            t => self.unexpected(at, &t, "identifier or 'or' or '${' or '\"'"),
+        }
+    }
+
+    /// An operation, passed to functions with `|>` or `<|`.
+    fn pipes(&mut self) -> R<Ast> {
+        let mut lhs = self.binop(0)?;
+        if self.is("<|")? {
+            self.has_pipes = true;
+            let (_, at) = self.next()?;
+            // Another `|>` ends the operand, as the two do not mix.
+            let arg = self.nested(|p| p.pipes_from())?;
+            return Ok(self.call(lhs, arg, at));
+        }
+        while self.is("|>")? {
+            self.has_pipes = true;
+            let (_, at) = self.next()?;
+            let fun = self.binop(0)?;
+            lhs = self.call(fun, lhs, at);
+        }
+        Ok(lhs)
+    }
+
+    /// The operand of `<|`, which groups to the right.
+    fn pipes_from(&mut self) -> R<Ast> {
+        let lhs = self.binop(0)?;
+        if !self.is("<|")? {
+            return Ok(lhs);
+        }
+        let (_, at) = self.next()?;
+        let arg = self.nested(|p| p.pipes_from())?;
+        Ok(self.call(lhs, arg, at))
+    }
+
+    /// `fun arg`. A call that is `fun` takes one more argument, as in Nix.
+    fn call(&self, fun: Ast, arg: Ast, at: usize) -> Ast {
+        match fun {
+            Ast::App(node, pos) => {
+                let mut args = node.args.into_vec();
+                args.push(arg);
+                Ast::App(
+                    Box::new(AppNode {
+                        fun: node.fun,
+                        args: args.into(),
+                    }),
+                    pos,
+                )
+            }
+            fun => Ast::App(
+                Box::new(AppNode {
+                    fun,
+                    args: vec![arg].into(),
+                }),
+                self.mkpos(at),
             ),
         }
     }
 
     fn binop(&mut self, min: u8) -> R<Ast> {
         let mut lhs = self.prefix()?;
+        // The level of the comparison `lhs` is, if it is one.
+        let mut compared = None;
         loop {
             let at = self.tok_start()?;
             let t = self.peek()?;
-            let Tok::Sym(s) = t else { break };
-            let (prec, op, assoc) = match s {
+            let Tok::Sym(s) = &t else { break };
+            let (prec, op, assoc) = match *s {
                 "->" => (1, BinOp::Impl, 'r'),
                 "||" => (2, BinOp::Or, 'l'),
                 "&&" => (3, BinOp::And, 'l'),
@@ -1102,6 +1170,11 @@ impl<'a> Parser<'a> {
             if prec < min {
                 break;
             }
+            // Comparisons do not chain.
+            if compared == Some(prec) {
+                return self.unexpected(at, &t, "");
+            }
+            compared = (assoc == 'n').then_some(prec);
             self.next()?;
             if assoc == 'q' {
                 let path = self.attrpath()?;
@@ -1153,12 +1226,8 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         loop {
             let t = self.peek()?;
-            if t == Tok::Kw("let") {
-                let (_, t2) = self.peek2()?;
-                if t2 != Tok::Sym("{") {
-                    break;
-                }
-            } else if !Self::starts_primary(&t) {
+            // A `let` here can only begin the old `let { … }`.
+            if t != Tok::Kw("let") && !Self::starts_primary(&t) {
                 break;
             }
             args.push(self.select()?);
@@ -1231,7 +1300,16 @@ impl<'a> Parser<'a> {
             }
             Tok::Id(n) => Ast::Var(Sym::new(&n), pos),
             Tok::Int(n) => Ast::Int(n),
-            Tok::Float(f) => Ast::Float(f),
+            Tok::Float(f) => {
+                // Numbers a double cannot hold in full are refused.
+                let text = String::from_utf8_lossy(&self.src[at..self.pos]);
+                let digits = text.split(['e', 'E']).next().unwrap_or_default();
+                let zero = !digits.contains(|c: char| matches!(c, '1'..='9'));
+                if !f.is_normal() && !zero {
+                    return self.err(at, format!("invalid float '{text}'"));
+                }
+                Ast::Float(f)
+            }
             Tok::Path(p) => {
                 self.lint_path(&p, at);
                 Ast::Path(self.resolve_path(&p))
@@ -1248,6 +1326,15 @@ impl<'a> Parser<'a> {
                 Ast::Str(Box::new([StrPart::Lit(u)]), pos)
             }
             Tok::PathStart(p) => {
+                match p.starts_with('~') {
+                    true => self.lints.push((LiteralLint::HomePath, p.clone(), at)),
+                    false => self.lint_path(&p, at),
+                }
+                // What follows a double slash is joined to the path as it is.
+                let (p, rest) = match p.find("//") {
+                    Some(at) => (p[..=at].to_string(), p[at + 1..].to_string()),
+                    None => (p, String::new()),
+                };
                 let mut prefix = match p.strip_prefix('~') {
                     Some(rest) => canon_path(&format!("{}{rest}", self.home)),
                     None => self.resolve_path(&p),
@@ -1255,6 +1342,7 @@ impl<'a> Parser<'a> {
                 if p.ends_with('/') && !prefix.ends_with('/') {
                     prefix.push('/');
                 }
+                prefix.push_str(&rest);
                 let mut parts = vec![StrPart::Lit(prefix)];
                 self.expect_interp()?;
                 loop {
@@ -1262,7 +1350,8 @@ impl<'a> Parser<'a> {
                     self.expect("}")?;
                     parts.push(StrPart::Interp(Box::new(e)));
                     let s = self.src;
-                    let mut j = self.pos;
+                    let from = self.pos;
+                    let mut j = from;
                     while j < s.len()
                         && (is_path_char(s[j]) || s[j] == b'/')
                         && !s[j..].starts_with(b"${")
@@ -1279,7 +1368,13 @@ impl<'a> Parser<'a> {
                         self.pos += 2;
                         continue;
                     }
+                    if self.src[self.pos - 1] == b'/' {
+                        self.no_trailing_slash(from, self.pos - 1)?;
+                    }
                     break;
+                }
+                if self.split_strings {
+                    parts = parts.into_iter().flat_map(split_path).collect();
                 }
                 Ast::PathInterp(parts.into(), pos)
             }
@@ -1305,7 +1400,7 @@ impl<'a> Parser<'a> {
                 Ast::List(items)
             }
             Tok::Sym("{") => {
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit'")?;
                 self.expect("}")?;
                 Ast::Attrs {
                     rec: false,
@@ -1315,7 +1410,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Kw("rec") => {
                 self.expect("{")?;
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit' or '}'")?;
                 self.expect("}")?;
                 Ast::Attrs {
                     rec: true,
@@ -1326,18 +1421,12 @@ impl<'a> Parser<'a> {
             Tok::Kw("let") => {
                 self.deprecated.push((Deprecation::AncientLet, at));
                 self.expect("{")?;
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit' or '}'")?;
                 self.expect("}")?;
                 Ast::LegacyLet(b.into(), pos)
             }
             t => {
-                return self.err(
-                    at,
-                    format!(
-                        "syntax error, unexpected {}, expecting an expression",
-                        describe(&t)
-                    ),
-                );
+                return self.unexpected(at, &t, "");
             }
         })
     }
@@ -1427,7 +1516,7 @@ impl<'a> Parser<'a> {
         loop {
             let i = self.pos;
             if i >= s.len() {
-                return self.err(i, "syntax error, unexpected end of file, expecting \"''\"");
+                return self.err(i, "syntax error, unexpected end of file, expecting indented string or '${' or end of an indented string");
             }
             if s[i] == b'\'' && s.get(i + 1) == Some(&b'\'') {
                 match s.get(i + 2) {
@@ -1467,6 +1556,14 @@ impl<'a> Parser<'a> {
                 buf.push(b'$');
                 buf.push(s[i + 1]);
                 self.pos += 2;
+            } else if matches!(
+                (s[i], s.get(i + 1)),
+                (b'\'', Some(b'$')) | (b'$', Some(b'\''))
+            ) {
+                // These stand alone, as tokens of their own.
+                flush(&mut buf, &mut raw);
+                raw.push(P::Escaped(vec![s[i]]));
+                self.pos += 1;
             } else {
                 buf.push(s[i]);
                 self.pos += 1;
@@ -1505,19 +1602,16 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if min_indent == usize::MAX {
-            min_indent = cur;
-        }
-
         // Pass 2: drop the indentation and a whitespace-only last line.
         let n = raw.len();
+        let split = self.split_strings;
         let mut out: Vec<StrPart> = Vec::new();
-        let mut lit: Vec<u8> = Vec::new();
         let mut at_sol = true;
         let mut dropped = 0;
         for (idx, p) in raw.into_iter().enumerate() {
+            let mut lit: Vec<u8> = Vec::new();
             match p {
-                P::Text(t) => {
+                P::Text(t) | P::Escaped(t) => {
                     for c in t {
                         if at_sol {
                             if c == b' ' {
@@ -1547,28 +1641,45 @@ impl<'a> Parser<'a> {
                         lit.truncate(p + 1);
                     }
                 }
-                P::Escaped(t) => {
-                    at_sol = false;
-                    dropped = 0;
-                    lit.extend(t);
-                }
                 P::Interp(e) => {
                     at_sol = false;
                     dropped = 0;
-                    if !lit.is_empty() {
-                        out.push(StrPart::Lit(
-                            String::from_utf8_lossy(&std::mem::take(&mut lit)).into_owned(),
-                        ));
-                    }
                     out.push(StrPart::Interp(Box::new(e)));
                 }
             }
+            if lit.is_empty() {
+                continue;
+            }
+            let lit = String::from_utf8_lossy(&lit);
+            match out.last_mut() {
+                Some(StrPart::Lit(l)) if !split => l.push_str(&lit),
+                _ => out.push(StrPart::Lit(lit.into_owned())),
+            }
         }
-        if !lit.is_empty() {
-            out.push(StrPart::Lit(String::from_utf8_lossy(&lit).into_owned()));
+        // A string that is one plain string is that string.
+        if let [StrPart::Interp(e)] = out.as_mut_slice()
+            && let Ast::Str(parts, _) = e.as_mut()
+            && matches!(**parts, [] | [StrPart::Lit(_)])
+        {
+            return Ok(std::mem::take(parts).into_vec());
         }
         Ok(out)
     }
+}
+
+/// The tokens of a part of a path, which end between two slashes.
+fn split_path(part: StrPart) -> Vec<StrPart> {
+    let StrPart::Lit(text) = part else {
+        return vec![part];
+    };
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("//") {
+        out.push(StrPart::Lit(rest[..=at].to_string()));
+        rest = &rest[at + 1..];
+    }
+    out.push(StrPart::Lit(rest.to_string()));
+    out
 }
 
 /// Source text of the condition of the `assert` keyword at `offset`.
@@ -1596,16 +1707,19 @@ fn static_string(parts: &[StrPart]) -> Option<String> {
 
 fn describe(t: &Tok) -> String {
     match t {
-        Tok::Id(n) => format!("identifier '{n}'"),
-        Tok::Int(n) => format!("integer {n}"),
-        Tok::Float(f) => format!("float {f}"),
-        Tok::Path(p) | Tok::PathStart(p) | Tok::HPath(p) => format!("path '{p}'"),
-        Tok::SPath(p) => format!("search path <{p}>"),
-        Tok::Uri(u) => format!("URI '{u}'"),
+        Tok::Id(_) => "identifier".into(),
+        Tok::Int(_) => "integer".into(),
+        Tok::Float(_) => "floating-point literal".into(),
+        Tok::HPath(_) => "'~/…' path".into(),
+        Tok::PathStart(p) if p.starts_with('~') => "'~/…' path".into(),
+        Tok::Path(_) | Tok::PathStart(_) => "path".into(),
+        Tok::SPath(_) => "'<…>' path".into(),
+        Tok::Uri(_) => "URI".into(),
         Tok::DQuote => "'\"'".into(),
-        Tok::IndOpen => "''".into(),
+        Tok::IndOpen => "start of an indented string".into(),
         Tok::Interp => "'${'".into(),
         Tok::Sym(s) | Tok::Kw(s) => format!("'{s}'"),
+        Tok::Invalid => "invalid token".into(),
         Tok::Eof => "end of file".into(),
     }
 }

@@ -247,7 +247,7 @@ fn parse_errors_say_what_was_expected() {
     check(
         "{ a = 1;",
         r#"
-error: syntax error, unexpected end of file, expecting an attribute name, 'inherit' or '}'
+error: syntax error, unexpected end of file, expecting 'inherit'
        at «string»:1:9:
             1| { a = 1;
              |         ^"#,
@@ -572,4 +572,234 @@ fn generic_closure_rejects_keys_incomparable_with_any_earlier_key() {
         }
     "#;
     assert!(ev.eval_string(ok, "/").is_ok());
+}
+
+#[test]
+fn syntax_errors_name_what_nix_does() {
+    for (src, want) in [
+        ("1 ++ ++ 2", "unexpected '++'\n"),
+        (
+            "let a = 1; b",
+            "unexpected end of file, expecting '.' or '='\n",
+        ),
+        ("let 1", "unexpected integer, expecting 'in' or 'inherit'\n"),
+        (
+            "rec { 1",
+            "unexpected integer, expecting 'inherit' or '}'\n",
+        ),
+        ("{ inherit 1; }", "unexpected integer\n"),
+        (
+            "{ a, 1 }: 1",
+            "unexpected integer, expecting identifier or '...' or '}'\n",
+        ),
+        ("{ a, b } 1", "unexpected integer, expecting ':' or '@'\n"),
+        ("1 )", "unexpected ')', expecting end of file\n"),
+        (
+            "a ? 1",
+            "unexpected integer, expecting identifier or 'or' or '${' or '\"'\n",
+        ),
+        ("1 % 2", "unexpected invalid token, expecting end of file\n"),
+        ("1 == 2 == 3", "unexpected '=='\n"),
+        ("1 < 2 >= 3", "unexpected '>='\n"),
+    ] {
+        let e = render(src, false);
+        assert!(
+            e.starts_with(&format!("error: syntax error, {want}")),
+            "{src}: {e}"
+        );
+    }
+}
+
+#[test]
+fn overflow_names_the_operation() {
+    for (src, want) in [
+        ("9223372036854775807 + 1", "adding 9223372036854775807 + 1"),
+        (
+            "-9223372036854775807 - 2",
+            "subtracting -9223372036854775807 - 2",
+        ),
+        (
+            "9223372036854775807 * 2",
+            "multiplying 9223372036854775807 * 2",
+        ),
+    ] {
+        let e = render(src, false);
+        assert!(e.contains(&format!("integer overflow in {want}")), "{e}");
+    }
+}
+
+#[test]
+fn pipe_operators_need_their_feature() {
+    let e = render("1 |> (x: x)", false);
+    assert!(
+        e.starts_with("error: experimental Nix feature 'pipe-operators' is disabled"),
+        "{e}"
+    );
+    let mut ev = eval();
+    Rc::get_mut(&mut ev)
+        .expect("the only reference")
+        .opts
+        .experimental_features
+        .insert("pipe-operators".into());
+    for (src, want) in [
+        ("1 |> (x: x + 1) |> (x: x * 5)", 10),
+        ("(x: x + 1) <| (x: x * 5) <| 1", 6),
+        ("1 |> builtins.sub 5", 4),
+        ("1 + 1 |> (x: x * 3)", 6),
+    ] {
+        let v = ev.eval_string(src, "/").and_then(|v| ev.force(&v));
+        assert!(
+            matches!(v, Ok(cranix_eval::value::Value::Int(n)) if n == want),
+            "{src}"
+        );
+    }
+    assert!(ev.eval_string("1 |> (x: x) <| 2", "/").is_err());
+}
+
+#[test]
+fn a_store_derivation_is_imported() {
+    let ev = eval();
+    let src = r#"
+        let
+          d = derivation { name = "x"; system = "s"; builder = "b"; outputs = [ "out" "dev" ]; };
+          i = import d.drvPath;
+        in
+          i.type == "derivation" && i.name == "x" && i.dev.outPath == d.dev.outPath
+          && i.out.outputName == "out" && "${i.out}" == "${d.out}"
+          && builtins.getContext "${i.out}" == builtins.getContext "${d.out}"
+    "#;
+    let v = ev.eval_string(src, "/").and_then(|v| ev.force(&v));
+    assert!(matches!(v, Ok(cranix_eval::value::Value::Bool(true))));
+    let e = render(r#"import (builtins.toFile "x.drv" "")"#, false);
+    assert!(e.contains("file is empty"), "{e}");
+}
+
+#[test]
+fn an_old_let_is_an_operand() {
+    for (e, want) in [
+        ("let { body = { x = 1; }; }.x", "1"),
+        ("let { body = x: x; } 2", "2"),
+        ("let { body = 1; } + 2", "3"),
+    ] {
+        let ev = eval();
+        let v = ev.eval_string(e, "/").unwrap();
+        assert_eq!(
+            cranix_eval::print::print_value(&ev, &v, true).unwrap(),
+            want
+        );
+    }
+}
+
+/// The message of the error `src` gives, and the column it points at.
+fn message(src: &str) -> (String, String) {
+    let ev = eval();
+    let Err(e) = ev.eval_string(src, "/").and_then(|v| ev.deep_force(&v)) else {
+        panic!("{src} evaluates");
+    };
+    let text = render(src, false);
+    let at = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("at «string»:1:"));
+    (e.msg.to_string(), at.unwrap_or("").replace(':', ""))
+}
+
+#[test]
+fn syntax_errors_name_what_nix_names() {
+    for (src, want, at) in [
+        (
+            "f let x = 1; in x",
+            "syntax error, unexpected identifier, expecting '{'",
+            "7",
+        ),
+        ("1 /* a", "syntax error, unexpected '*'", "4"),
+        ("a: ) |> b", "syntax error, unexpected ')'", "4"),
+        (
+            "a@{a}b: 1",
+            "syntax error, unexpected identifier, expecting ':'",
+            "6",
+        ),
+        ("{a,a}: )", "syntax error, unexpected ')'", "8"),
+        ("{a,a}: 1", "duplicate formal function argument 'a'", "4"),
+        ("./foo/", "path has a trailing slash", "1"),
+        ("./foo/${\"a\"}/", "path has a trailing slash", "13"),
+        ("[ /a/b/ ]", "path has a trailing slash", "8"),
+        ("<a/b/>", "syntax error, unexpected '<'", "1"),
+    ] {
+        assert_eq!(message(src), (want.into(), at.into()), "{src}");
+    }
+}
+
+#[test]
+fn forge_references_are_checked() {
+    let ev = eval();
+    for (src, want) in [
+        (
+            "parseFlakeRef \"gitlab:o%2Fg/r\"",
+            "{\"owner\":\"o/g\",\"repo\":\"r\",\"type\":\"gitlab\"}",
+        ),
+        ("(parseFlakeRef \"github:o/r/a%23b\").ref", "\"a#b\""),
+        (
+            "flakeRefToString { type = \"gitlab\"; owner = \"o/g\"; repo = \"r\"; host = \"a.b\"; }",
+            "\"gitlab:o%2Fg/r?host=a.b\"",
+        ),
+    ] {
+        let v = ev
+            .eval_string(&format!("builtins.toJSON (with builtins; {src})"), "/")
+            .unwrap();
+        let cranix_eval::Value::Str(s) = v else {
+            panic!("{src}")
+        };
+        assert_eq!(s.s, want, "{src}");
+    }
+    for (attrs, want) in [
+        ("ref = \"a..b\";", "contains an invalid branch/tag name"),
+        ("host = \"a/b\";", "contains an invalid instance host"),
+    ] {
+        let src = format!(
+            "builtins.flakeRefToString {{ type = \"github\"; owner = \"o\"; repo = \"r\"; {attrs} }}"
+        );
+        let e = ev.eval_string(&src, "/").err().unwrap();
+        assert!(e.msg.contains(want), "{}", e.msg);
+    }
+}
+
+#[test]
+fn json_of_a_derivation_is_an_object() {
+    let ev = eval();
+    let path = |json: &str| {
+        let e = format!(
+            "(derivation {{ name = \"y\"; system = \"s\"; builder = \"b\"; __json = ''{json}''; }}).drvPath"
+        );
+        ev.eval_string(&e, "/").and_then(|v| ev.force_plain_str(&v))
+    };
+    // The text is written anew, so its spelling does not matter.
+    assert_eq!(
+        path(" { \"b\": 1.50, \"a\": 1, \"a\": 2 } ").unwrap(),
+        path("{\"a\":2,\"b\":1.5}").unwrap()
+    );
+    for (json, want) in [("[1]", "is array"), ("null", "is null"), ("{x", "line 1")] {
+        let e = path(json).unwrap_err();
+        assert!(e.msg.contains(want), "{}", e.msg);
+    }
+}
+
+#[test]
+fn a_double_slash_goes_on_only_in_a_path() {
+    let ev = eval();
+    let path = |e: &str| {
+        let src = format!("let b = \"c\"; s = {{ x = 1; }}; in toString ({e})");
+        ev.eval_string(&src, "/w")
+            .and_then(|v| ev.force_plain_str(&v))
+    };
+    for (e, want) in [
+        ("./a//b${b}", "/w/a/bc"),
+        ("./a//.${b}", "/w/a/.c"),
+        ("./a//..${b}", "/w/a/..c"),
+        ("a/b//c/${b}", "/w/a/b/c/c"),
+    ] {
+        assert_eq!(path(e).unwrap(), want, "{e}");
+    }
+    for e in ["s//./c/${b}", "s//${b}", "//a${b}", "~//a${b}"] {
+        assert!(path(e).is_err(), "{e}");
+    }
 }

@@ -56,7 +56,7 @@ pub fn cmd_cache(settings: &Settings, args: &[String]) -> Result<(), String> {
             .iter()
             .map(String::as_str)
             .collect();
-        refs.extend(cache.param("secret-key"));
+        refs.extend(cache.secret_keys());
         let keys = read_signers(refs, settings)?;
         if keys.is_empty() {
             return Err("cache serve --sign: set secret-key-files or signer".into());
