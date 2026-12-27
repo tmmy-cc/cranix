@@ -556,8 +556,10 @@ impl Store {
         let env = || nix_state_dir().filter(|_| root.is_none());
         let given = state.map(Path::to_path_buf).or_else(env);
         let state = given.unwrap_or_else(|| top.join("var/nix"));
-        // The files of cranix are in one place for each state directory, as
-        // its lock has to be one for every URL of the store.
+        // URLs without a root have the files of cranix in one place for each
+        // state directory. A store that is opened by its directory has them
+        // elsewhere; the lock and the temporary roots of Nix, which both
+        // take, hold off a collection there.
         let var = match (root, state.strip_prefix("/nix/var/nix")) {
             (Some(_), _) => top.join("var/cranix"),
             (None, Ok(rest)) if rest.as_os_str().is_empty() => top.join("var"),

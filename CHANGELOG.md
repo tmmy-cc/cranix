@@ -130,7 +130,7 @@ reads them.
 - `NIX_STORE_DIR` names the store directory, and with `NIX_STATE_DIR` cranix keeps its own files there if it cannot write to `/nix/var`
 - Errors of operators name the operand and the operator as Nix does: `… while calling the 'div' builtin` for `1 / 0`, `… in the left operand of the AND (&&) operator`, and the values that cannot be compared
 - `store delete` works on every local store, leaves a path that another one refers to with `--skip-alive`, takes `--also-referrers` without `--skip-alive`, and runs in the process itself
-- `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without writing to a store, and `store info` prints the URL with its parameters
+- `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without writing derivations, and `store info` prints the URL with its parameters
 - `netrc-file` is `/etc/nix/netrc` by default, as in Nix, unless `~/.config/cranix/netrc` exists
 - The store parameter `ignore-gc-delete-failure` keeps a collection going after a path that it cannot delete
 - An `external-builders` setting that cannot be read is a warning, as in Nix, and `config show` leaves out the settings that only Linux has on other systems
