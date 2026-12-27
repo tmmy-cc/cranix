@@ -570,6 +570,17 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
     Ok(Plan::Cranix([store.to_vec(), args].concat()))
 }
 
+/// Whether the store URL `url` has the parameter `trusted`, with which Nix
+/// substitutes paths without checking their signatures.
+fn is_trusted_store(url: &str) -> bool {
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    query.split('&').any(|p| {
+        p.split_once('=').is_some_and(|(name, value)| {
+            name == "trusted" && cranix_store::settings::parse_bool(name, value).unwrap_or(false)
+        })
+    })
+}
+
 /// The settings, the ssh stores among the substituters and the other
 /// arguments of a command line.
 type SettingArgs = (Vec<String>, Vec<String>, Vec<String>);
@@ -1112,11 +1123,16 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     // As Nix, the ssh stores substitute after the caches.
                     let copied = || {
                         ssh.iter().any(|u| {
+                            let unsigned = match is_trusted_store(u) {
+                                true => s(&["--no-check-sigs"]),
+                                false => Vec::new(),
+                            };
                             capture(
                                 &[
                                     store.clone(),
                                     s(&["copy", "--from"]),
                                     vec![u.clone(), p.clone()],
+                                    unsigned,
                                 ]
                                 .concat(),
                             )
@@ -1574,6 +1590,16 @@ mod tests {
             plan_of("nix-shell", &["shell.nix", "-A", "x"]).unwrap(),
             Plan::Native(Native::ShellFile { .. })
         ));
+
+        for (url, trusted) in [
+            ("ssh://root@h?trusted=1", true),
+            ("ssh-ng://h?compress=true&trusted=true", true),
+            ("ssh://h?trusted=false", false),
+            ("ssh://h?compress=1", false),
+            ("ssh://trusted=1", false),
+        ] {
+            assert_eq!(is_trusted_store(url), trusted, "{url}");
+        }
     }
 
     #[test]

@@ -441,7 +441,8 @@ impl BinaryCache {
     /// The `trusted` parameter: paths and realisations from this cache are
     /// used even without a signature by one of `trusted-public-keys`.
     pub fn is_trusted(&self) -> bool {
-        self.param("trusted") == Some("true")
+        self.param("trusted")
+            .is_some_and(|v| crate::settings::parse_bool("trusted", v).unwrap_or(false))
     }
 
     pub fn param(&self, name: &str) -> Option<&str> {
