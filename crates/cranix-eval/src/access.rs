@@ -58,6 +58,13 @@ impl Eval {
         }
     }
 
+    /// Lets the evaluation read the file `path`, in the store or outside.
+    pub fn allow_file(&self, path: &str) {
+        if self.is_restricted() {
+            self.access.allowed.borrow_mut().insert(canon_path(path));
+        }
+    }
+
     /// Lets the evaluation read `paths` and all they refer to.
     pub fn allow_closure(&self, paths: impl IntoIterator<Item = StorePath>) -> R<()> {
         if self.is_restricted() {

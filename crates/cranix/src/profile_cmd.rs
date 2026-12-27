@@ -374,7 +374,9 @@ pub fn cmd_profile(
     };
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
-    let ev = flake_cmd::new_eval(cli, flags.impure)?;
+    // A file or an expression is evaluated impurely, as in Nix.
+    let source = |a: &String| matches!(a.as_str(), "-f" | "--file" | "--expr");
+    let ev = flake_cmd::new_eval(cli, flags.impure || args.iter().any(source))?;
     let mut c = Common {
         profile: PathBuf::new(),
         dry_run: false,
