@@ -19,7 +19,7 @@ use cranix_store::cancel::Failures;
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
 use cranix_store::settings::Settings;
-use cranix_store::substitute::{Substituters, trusted_keys};
+use cranix_store::substitute::{Substituters, default_keys};
 use cranix_store::wanted::Wanted;
 use cranix_store::{Missing, PathInfo, Registered, Store};
 
@@ -331,7 +331,7 @@ impl Daemon {
     pub fn new(store: Store, config: DaemonConfig) -> Daemon {
         Daemon {
             store,
-            keys: trusted_keys(&config.settings.trusted_public_keys),
+            keys: default_keys(&config.settings),
             config,
             temp_roots: Mutex::new(HashMap::new()),
             gc: RwLock::new(()),
@@ -707,7 +707,7 @@ impl<'d> Conn<'d> {
                 let text = self.r.read_bytes()?;
                 let refs = self.paths()?;
                 let _g = self.d.gc.read().unwrap();
-                let r = self.store().add_text(&name, &text, &refs);
+                let r = self.add_text(&name, &text, &refs);
                 if let Ok(p) = &r {
                     self.add_temp_root(p);
                 }
@@ -998,7 +998,9 @@ impl<'d> Conn<'d> {
                 if !self.trusted {
                     Err("you are not privileged to add signatures".into())
                 } else {
-                    self.info(&p)
+                    sigs.iter()
+                        .try_for_each(|s| cranix_core::signing::check_form(s))
+                        .and_then(|()| self.info(&p))
                         .and_then(|_| self.store().add_signatures(&p, &sigs))
                         .and_then(|()| reply_u64(1))
                 }
@@ -1074,6 +1076,25 @@ impl<'d> Conn<'d> {
         Ok(())
     }
 
+    /// Adds a text a client sent; a derivation has to name the outputs
+    /// that follow from it.
+    fn add_text(&self, name: &str, text: &[u8], refs: &BTreeSet<StorePath>) -> Result<StorePath> {
+        let s = self.store();
+        let p = s.dir.make_text_path(name, &Hash::sha256(text), refs)?;
+        if p.is_derivation() && !s.is_valid(&p) {
+            s.check_output_paths(&p, text)?;
+        }
+        s.add_text(name, text, refs)
+    }
+
+    /// Refuses a repair that an untrusted client asks for.
+    fn check_repair(&self, repair: bool) -> Result<()> {
+        match repair && !self.trusted {
+            true => Err("you are not privileged to repair store paths".into()),
+            false => Ok(()),
+        }
+    }
+
     fn add_to_store(&mut self) -> io::Result<Reply> {
         if minor(self.version) < 25 {
             return Err(bad(
@@ -1083,7 +1104,7 @@ impl<'d> Conn<'d> {
         let name = self.r.read_string()?;
         let cam = self.r.read_string()?;
         let refs = self.paths()?;
-        let _repair = self.r.read_bool()?;
+        let repair = self.r.read_bool()?;
         let tmp =
             self.store()
                 .state_dir()
@@ -1094,6 +1115,7 @@ impl<'d> Conn<'d> {
             io::copy(&mut FramedReader::new(&mut self.r), &mut f)
                 .map_err(|e| format!("receiving data: {e}"))?;
             drop(f);
+            self.check_repair(repair)?;
             let _g = self.d.gc.read().unwrap();
             let info = self.add_dump(&name, &cam, &refs, &tmp)?;
             self.add_temp_root(&info.path);
@@ -1115,7 +1137,7 @@ impl<'d> Conn<'d> {
         let s = self.store();
         let read = || fs::read(data).map_err(|e| format!("reading upload: {e}"));
         if cam == "text:sha256" {
-            let p = s.add_text(name, &read()?, refs)?;
+            let p = self.add_text(name, &read()?, refs)?;
             return self.info(&p);
         }
         let (method, algo) = match cam.strip_prefix("fixed:") {
@@ -1208,26 +1230,29 @@ impl<'d> Conn<'d> {
         let path = self.path()?;
         let (info, mut reg) =
             proto::read_registered(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
-        let _repair = self.r.read_bool()?;
+        let allowed = self.r.read_bool().map(|r| self.check_repair(r))?;
         let check_sigs = !self.r.read_bool()?;
         reg.ultimate &= self.trusted;
         let _g = self.d.gc.read().unwrap();
         let ctx = self.import_ctx();
         let mut f = FramedReader::new(&mut self.r);
-        let res = ctx.import(&info, &reg, check_sigs, &mut f);
+        let res = match allowed {
+            Ok(()) => ctx.import(&info, &reg, check_sigs, &mut f),
+            e => io::copy(&mut f, &mut io::sink()).map(|_| e)?,
+        };
         drop(f);
         Ok(res.and_then(|()| reply_none()))
     }
 
     fn add_multiple_to_store(&mut self) -> io::Result<Reply> {
         let sd = self.sd();
-        let _repair = self.r.read_bool()?;
+        let allowed = self.r.read_bool().map(|r| self.check_repair(r))?;
         let check_sigs = !self.r.read_bool()?;
         let _g = self.d.gc.read().unwrap();
         let ctx = self.import_ctx();
         let mut f = FramedReader::new(&mut self.r);
         let n = f.read_u64()?;
-        let mut res = Ok(());
+        let mut res = allowed;
         for _ in 0..n {
             let path = proto::read_path(&mut f, &sd)?;
             let (info, mut reg) = proto::read_registered(&mut f, &sd, path, 1 << 8 | 16)?;

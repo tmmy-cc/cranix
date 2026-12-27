@@ -266,6 +266,19 @@ pub fn restore(inp: impl Read, dest: &Path) -> io::Result<()> {
     r.node(dest)
 }
 
+/// [`restore`] of an `inp` that ends where the NAR does.
+pub fn restore_whole(inp: impl Read, dest: &Path) -> io::Result<()> {
+    let mut r = Reader {
+        inp: io::BufReader::with_capacity(1 << 16, inp),
+    };
+    r.expect(MAGIC)?;
+    r.node(dest)?;
+    match io::copy(&mut r.inp, &mut io::sink())? {
+        0 => Ok(()),
+        n => Err(bad(format!("{n} bytes follow the NAR"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

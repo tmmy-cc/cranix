@@ -14,7 +14,7 @@ use cranix_daemon::client::StoreUri;
 use cranix_daemon::remote_store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::select::{Filter, Reason, Selection, Selector};
-use cranix_store::substitute::{Substituters, open_cache, trusted_keys};
+use cranix_store::substitute::{Substituters, default_keys, open_cache};
 use cranix_store::{PathInfo, Registered, Store};
 
 use crate::{Cli, open_local_store, parse_store_path};
@@ -72,12 +72,11 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         roots = with_outputs(&store, roots)?;
     }
     // The first path the copy was asked for is the one a profile or link
-    // points at, as in Nix; paths that are not there are left to the
-    // source.
+    // points at, as in Nix.
     let tops: Vec<StorePath> = top_paths(&store, &paths)
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| store.is_valid(p))
+        .filter(|p| from.is_some() || store.is_valid(p))
         .collect();
     // A store at a path, `local?root=DIR`: the local-store copies below.
     let tops_local = tops.clone();
@@ -96,7 +95,8 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some(u) => local_root(Some(u)).map(Some),
     };
     // The keys that the paths of another store have to be signed by.
-    let keys = check_sigs.then(|| trusted_keys(&cli.settings.trusted_public_keys));
+    let check_sigs = check_sigs && !to.as_deref().is_some_and(takes_unsigned);
+    let keys = check_sigs.then(|| default_keys(&cli.settings));
     if let (Some(t), Some(f)) = (local_dest, local_source)
         && filter.is_empty()
         && !dry_run
@@ -128,7 +128,15 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
                 return copy_to_ssh(&store, &roots, &uri, keys.is_some());
             }
             (None, Some(uri)) if to.is_none() => {
-                return copy_from_ssh(&store, &roots, &uri, keys.as_deref());
+                copy_from_ssh(&store, &roots, &uri, keys.as_deref())?;
+                let top = tops_local.first().map(|p| store.dir.print(p));
+                return link_result(
+                    cli,
+                    &store,
+                    top.as_deref(),
+                    profile.as_deref(),
+                    out_link.as_deref(),
+                );
             }
             _ => {}
         }
@@ -161,7 +169,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         (None, None, Some(from)) if filter.is_empty() && !dry_run => {
             let s = &cli.settings;
             let cache = open_cache(&from, s)?;
-            let keys = trusted_keys(&s.trusted_public_keys);
+            let keys = default_keys(s);
             store.set_substituters(
                 Substituters::new(vec![cache], keys, check_sigs, s.max_substitution_jobs)
                     .narinfo_ttls(s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl),
@@ -251,6 +259,12 @@ fn copy_between_local_stores(
 
 /// The root directory of a local store named as Nix names it,
 /// `local?root=DIR`. Other stores are `None`.
+/// Whether a `local?...` store is asked to do without signatures.
+fn takes_unsigned(uri: &str) -> bool {
+    let params = uri.strip_prefix("local?").unwrap_or_default();
+    params.split('&').any(|kv| kv == "require-sigs=false")
+}
+
 fn local_root(uri: Option<&str>) -> Option<String> {
     let uri = uri?;
     if let Some(rest) = uri.strip_prefix("local?") {

@@ -295,6 +295,8 @@ impl Store {
                     deriver: Some(drv_path.clone()),
                     ca,
                 })?;
+            } else {
+                self.nix().mark_ultimate(&fin)?;
             }
             result.insert(name, fin);
         }
@@ -484,7 +486,12 @@ fn topo_order(
 /// the output was built. As in Nix 2.35 (`HashModuloSink`), the offsets
 /// of the replaced occurrences follow as `|<offset>`, so that contents
 /// that hold NUL bytes in place of a self-reference hash differently.
-fn hash_modulo(real: &Path, method: FileIngestion, algo: HashAlgo, modulus: &str) -> Result<Hash> {
+pub(crate) fn hash_modulo(
+    real: &Path,
+    method: FileIngestion,
+    algo: HashAlgo,
+    modulus: &str,
+) -> Result<Hash> {
     let zeros = "\0".repeat(modulus.len());
     let rewrites = [(modulus.to_string(), zeros)].into();
     let mut w = RewritingWriter::new(&rewrites, HashSink::new(algo));

@@ -264,6 +264,7 @@ fn build_on(
 
     let mut outputs = BTreeMap::new();
     let mut fetched = Vec::new();
+    let mut signatures = BTreeMap::new();
     for (name, o) in &drv.outputs {
         // The machine tells the paths only the build determines.
         let built = res.built_outputs.get(name).map(|r| &r.out_path);
@@ -278,8 +279,8 @@ fn build_on(
         if store.is_valid(p) {
             continue;
         }
-        let info = conn
-            .query_path_info(p)
+        let (info, reg) = conn
+            .query_registered(p)
             .map_err(Failure::Build)?
             .ok_or_else(|| {
                 Failure::Build(format!(
@@ -288,6 +289,7 @@ fn build_on(
                     sd.print(drv_path)
                 ))
             })?;
+        signatures.insert(p.clone(), reg.sigs);
         fetched.push((p.clone(), info));
     }
     // One output can refer to another (`foo` to `out`), and a path is
@@ -307,6 +309,7 @@ fn build_on(
             drop(f);
             let built = cranix_store::Registered {
                 ultimate: true,
+                sigs: signatures.get(p).cloned().unwrap_or_default(),
                 ..Default::default()
             };
             let nar = fs::File::open(&tmp).map_err(|e| e.to_string())?;
