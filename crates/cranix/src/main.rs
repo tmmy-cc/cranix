@@ -397,6 +397,15 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     cranix_fetchers::set_settings(|f| *f = cli.settings.fetch.clone());
     cli.settings.retry.configure();
     cranix_store::transfer::Transfer::from_settings(&cli.settings)?.configure();
+    let get = |name: &str| cli.settings.get(name).unwrap_or_default();
+    cranix_store::fsutil::configure_sync(
+        get("fsync-store-paths") == "true",
+        get("fsync-metadata") == "true",
+    );
+    let log = get("json-log-path");
+    if !log.is_empty() {
+        progress::open_log(&log);
+    }
     Ok(cli)
 }
 
@@ -698,6 +707,7 @@ fn main() -> ExitCode {
         eprintln!("error: {}", nswrapper::run(argv0, &argv[1..]));
         return ExitCode::FAILURE;
     }
+    end_with_closed_output();
     default_ssl_cert_file();
     raise_open_file_limit();
     install_interrupt_handler();
@@ -720,6 +730,21 @@ fn main() -> ExitCode {
         }
         Err(_) => ExitCode::from(101),
     }
+}
+
+/// Ends the program with an error, in place of a panic, when what reads its
+/// output is gone.
+fn end_with_closed_output() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>();
+        if let Some(t) = text.filter(|t| t.starts_with("failed printing to stdout")) {
+            // Standard error may be gone too.
+            let _ = writeln!(std::io::stderr(), "error: {t}");
+            std::process::exit(1);
+        }
+        default(info);
+    }));
 }
 
 fn run() -> Result<(), String> {
@@ -1390,19 +1415,7 @@ fn check_reproducible(
     let mut failures = Vec::new();
     for d in drvs.iter().filter(|d| seen.insert((*d).clone())) {
         for diff in store.check_derivation(d, opts)? {
-            let mut msg = format!(
-                "output '{}' of '{}' differs from its rebuild:",
-                store.dir.print(&diff.path),
-                store.dir.print(d)
-            );
-            for line in &diff.differences {
-                msg.push_str("\n  ");
-                msg.push_str(line);
-            }
-            if let Some(k) = &diff.kept {
-                msg.push_str(&format!("\nthe rebuild is kept at '{}'", k.display()));
-            }
-            failures.push(msg);
+            failures.push(diff.message(&store.dir, d));
         }
     }
     if failures.is_empty() {

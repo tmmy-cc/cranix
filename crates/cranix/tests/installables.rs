@@ -223,49 +223,156 @@ fn run_takes_outputs_and_arguments_after_dashes() {
     assert!(out.trim_end().ends_with("-a/bin"), "{out}");
 }
 
+struct Daemon(std::process::Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Env {
+    /// Starts a daemon with a store of its own and returns its URL.
+    fn daemon(&self) -> (Daemon, String) {
+        let socket = self.0.join("sock");
+        let daemon = Daemon(
+            Command::new(env!("CARGO_BIN_EXE_cranix"))
+                .env("HOME", &self.0)
+                .env("NIX_CONF_DIR", self.0.join("etc"))
+                .env("NIX_CONFIG", "substituters =\nsandbox = false")
+                .env("CRANIX_STORE", self.0.join("daemon"))
+                .args(["daemon", "--socket"])
+                .arg(&socket)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        for _ in 0..500 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let store = self.0.join("daemon/store");
+        let url = format!("unix://{}?store={}", socket.display(), store.display());
+        (daemon, url)
+    }
+
+    fn narinfos(&self, cache: &str) -> usize {
+        let is_info = |f: &std::io::Result<fs::DirEntry>| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_str().unwrap().ends_with(".narinfo")
+        };
+        fs::read_dir(self.0.join(cache))
+            .unwrap()
+            .filter(is_info)
+            .count()
+    }
+}
+
 /// The outputs are in the store of the daemon, which is copied from.
 #[test]
 fn copy_from_a_daemon() {
-    struct Stop(std::process::Child);
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let e = Env::new("dcopy");
-    let socket = e.0.join("sock");
-    let _daemon = Stop(
-        Command::new(env!("CARGO_BIN_EXE_cranix"))
-            .env("HOME", &e.0)
-            .env("NIX_CONF_DIR", e.0.join("etc"))
-            .env("NIX_CONFIG", "substituters =\nsandbox = false")
-            .env("CRANIX_STORE", e.0.join("daemon"))
-            .args(["daemon", "--socket"])
-            .arg(&socket)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
+    let (_daemon, store) = e.daemon();
+    let to = |cache: &str| format!("file://{}", e.0.join(cache).display());
+    let copy = [
+        "--store",
+        &store,
+        "copy",
+        "--to",
+        &to("cache"),
+        "-f",
+        "f.nix",
+    ];
+    e.run(&[&copy[..], &["a"]].concat(), "").unwrap();
+    assert_eq!(e.narinfos("cache"), 1);
+    let drv = ["--store", &store, "instantiate", "f.nix", "-A", "a"];
+    let drv = e.run(&drv, "").unwrap();
+    let copy = ["--store", &store, "copy", "--to", &to("all")];
+    let args = [&copy[..], &["--include-outputs", drv.trim()]].concat();
+    e.run(&args, "").unwrap();
+    assert_eq!(e.narinfos("all"), 3);
+}
+
+#[test]
+fn a_daemon_compares_a_rebuild() {
+    let e = Env::new("dcheck");
+    let (_daemon, store) = e.daemon();
+    fs::write(e.0.join("n"), "1").unwrap();
+    let file = format!(
+        r#"let d = name: text: derivation {{ inherit name; system = builtins.currentSystem;
+          builder = "/bin/sh"; args = [ "-c" text ]; }};
+        in {{ same = d "same" "echo 1 > $out"; other = d "other" "read x < {n}; echo $x > $out"; }}"#,
+        n = e.0.join("n").display()
     );
-    for _ in 0..500 {
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let store = format!(
-        "unix://{}?store={}",
-        socket.display(),
-        e.0.join("daemon/store").display()
-    );
-    let to = format!("file://{}", e.0.join("cache").display());
-    let copy = ["--store", &store, "copy", "--to", &to, "-f", "f.nix", "a"];
-    e.run(&copy, "").unwrap();
-    let infos = fs::read_dir(e.0.join("cache")).unwrap();
-    let is_info = |f: &std::io::Result<fs::DirEntry>| {
-        let name = f.as_ref().unwrap().file_name();
-        name.to_str().unwrap().ends_with(".narinfo")
+    fs::write(e.0.join("c.nix"), file).unwrap();
+    let build = |args: &[&str]| {
+        let all = ["--store", &store, "build", "--no-link", "-f", "c.nix"];
+        e.run(&[&all[..], args].concat(), "")
     };
-    assert_eq!(infos.filter(is_info).count(), 1);
+    build(&["same", "other"]).unwrap();
+    build(&["--rebuild", "same", "other"]).unwrap();
+    fs::write(e.0.join("n"), "2").unwrap();
+    build(&["--rebuild", "same"]).unwrap();
+    let err = build(&["--rebuild", "same", "other"]).unwrap_err();
+    assert!(err.contains("differs from its rebuild"), "{err}");
+}
+
+#[test]
+fn a_log_file_has_the_events_as_json() {
+    let e = Env::new("jsonlog");
+    let log = e.0.join("log");
+    let set = ["--option", "json-log-path", log.to_str().unwrap()];
+    let sync = ["--option", "fsync-store-paths", "true"];
+    let build = ["build", "--no-link", "-f", "f.nix", "a"];
+    e.run(&[&build[..], &set, &sync].concat(), "").unwrap();
+    let text = fs::read_to_string(&log).unwrap();
+    let events: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let is_build = |v: &&serde_json::Value| v["action"] == "start" && v["type"] == 105;
+    assert_eq!(events.iter().filter(is_build).count(), 1, "{text}");
+
+    // Later programs add to it, and errors are messages.
+    let throw = ["eval", "--expr", "throw \"gone\""];
+    e.run(&[&throw[..], &set].concat(), "").unwrap_err();
+    let text = fs::read_to_string(&log).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert!(last["msg"].as_str().unwrap().contains("gone"), "{text}");
+    assert!(text.lines().count() > events.len());
+
+    let nowhere = [
+        "eval",
+        "--expr",
+        "1",
+        "--option",
+        "json-log-path",
+        "/nope/x",
+    ];
+    assert_eq!(e.run(&nowhere, "").unwrap(), "1\n");
+}
+
+#[test]
+fn a_reader_that_ends_early_is_an_error() {
+    let e = Env::new("pipe");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cranix"))
+        .env("HOME", e.0.join("home"))
+        .env("NIX_CONF_DIR", e.0.join("etc"))
+        .args(["eval", "--json", "--expr", "builtins.genList (x: x) 200000"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(c.stdout.take());
+    let o = c.wait_with_output().unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(
+        err.starts_with("error: ") && !err.contains("panicked"),
+        "{err}"
+    );
 }

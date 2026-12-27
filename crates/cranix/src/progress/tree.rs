@@ -797,6 +797,7 @@ fn draw(g: &mut Shared, now: f64, last: bool) {
 
 impl Sink for Live {
     fn event(&self, e: Event) {
+        super::record(&e);
         let now = self.t0.elapsed().as_secs_f64();
         let msg = matches!(e, Event::Msg { .. });
         self.shared.0.lock().unwrap().state.apply(e, now);

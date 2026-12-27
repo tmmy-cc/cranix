@@ -157,6 +157,12 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     fn result(&self, id: u64, ty: u64, fields: &[crate::activity::Field]) {
         let _ = (id, ty, fields);
     }
+    /// A progress message about the activity `id`.
+    fn info(&self, id: u64, text: &str) {
+        self.line(id, text);
+    }
+    /// Whether a logger that writes plain text shows the output of builds.
+    fn show_output(&self, _on: bool) {}
     /// The build `id` failed with `error`, just before it stops.
     fn build_failed(&self, id: u64, error: &str) {
         let _ = (id, error);
@@ -186,7 +192,10 @@ impl BuildLog {
         let id = crate::activity::next_id();
         crate::activity::set_current(id);
         match &opts.logger {
-            Some(l) => l.start(id, drv_path, text),
+            Some(l) => {
+                l.show_output(opts.print_logs);
+                l.start(id, drv_path, text)
+            }
             None => eprintln!("{text}"),
         }
         BuildLog {
@@ -219,7 +228,7 @@ impl BuildLog {
     /// A progress message about the build.
     pub fn info(&self, msg: &str) {
         match &self.logger {
-            Some(l) => l.line(self.id, msg),
+            Some(l) => l.info(self.id, msg),
             None => eprintln!("{msg}"),
         }
     }

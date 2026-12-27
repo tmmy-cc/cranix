@@ -316,9 +316,6 @@ fn build(
         true => Wanted::all(&paths),
         false => drvs.iter().collect(),
     };
-    if how.check && cli.remote.is_some() {
-        return Err("build --check rebuilds in a local store; pass --store DIR".into());
-    }
     let present = || match how.hosted {
         true => flake_cmd::present_outputs(ev, &wanted),
         false => None,
@@ -361,7 +358,10 @@ fn build(
         }
     }
     if how.check {
-        crate::check_reproducible(&ev.store, &paths, &how.opts)?;
+        match &mut session {
+            Some(s) => s.check(&wanted)?,
+            None => crate::check_reproducible(&ev.store, &paths, &how.opts)?,
+        }
     }
     progress::close();
     register_resolved(&ev.store, &paths);

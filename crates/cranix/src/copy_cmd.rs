@@ -97,6 +97,12 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         if from.is_some() {
             return Err("copy: --include-outputs applies to --to".into());
         }
+        if let Some(daemon) = &cli.remote {
+            let outputs = outputs_in(&store, &roots)?;
+            let there = crate::remote::Session::open(daemon)?.query_valid_paths(&outputs)?;
+            let there: Vec<StorePath> = there.into_iter().collect();
+            copy_from_ssh(&store, &there, daemon, None)?;
+        }
         roots = with_outputs(&store, roots)?;
     }
     // The first path the copy was asked for is the one a profile or link
@@ -396,16 +402,18 @@ fn link_result(
 /// `roots` with the valid outputs of every derivation in their closure,
 /// as Nix's `--include-outputs`.
 fn with_outputs(store: &Store, roots: Vec<StorePath>) -> Result<Vec<StorePath>, String> {
+    let outputs = outputs_in(store, &roots)?;
+    let valid = outputs.into_iter().filter(|o| store.is_valid(o));
+    Ok(roots.into_iter().chain(valid).collect())
+}
+
+/// The outputs of the derivations in the closure of `roots`.
+fn outputs_in(store: &Store, roots: &[StorePath]) -> Result<BTreeSet<StorePath>, String> {
     let closure = store.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
-    let mut out = roots;
+    let mut out = BTreeSet::new();
     for p in closure.iter().filter(|p| p.name().ends_with(".drv")) {
         let drv = store.read_derivation(p)?;
-        out.extend(
-            drv.outputs
-                .values()
-                .filter_map(|o| o.path.clone())
-                .filter(|o| store.is_valid(o)),
-        );
+        out.extend(drv.outputs.values().filter_map(|o| o.path.clone()));
     }
     Ok(out)
 }

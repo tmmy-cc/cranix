@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use cranix_core::StorePath;
+use cranix_core::{StoreDir, StorePath};
 
 use crate::build::{Activity, BuildLog, BuildOptions};
 use crate::nar_import::PathLock;
@@ -24,6 +24,24 @@ pub struct OutputDiff {
     /// Where the rebuilt output was kept (`<path>.check`) with
     /// `keep-failed`.
     pub kept: Option<PathBuf>,
+}
+
+impl OutputDiff {
+    pub fn message(&self, dir: &StoreDir, drv: &StorePath) -> String {
+        let mut msg = format!(
+            "output '{}' of '{}' differs from its rebuild:",
+            dir.print(&self.path),
+            dir.print(drv)
+        );
+        for line in &self.differences {
+            msg.push_str("\n  ");
+            msg.push_str(line);
+        }
+        if let Some(k) = &self.kept {
+            msg.push_str(&format!("\nthe rebuild is kept at '{}'", k.display()));
+        }
+        msg
+    }
 }
 
 impl Store {

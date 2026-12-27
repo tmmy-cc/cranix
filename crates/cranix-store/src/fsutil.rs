@@ -168,3 +168,41 @@ impl Drop for TempFile {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+static SYNC_PATHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SYNC_METADATA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `fsync-store-paths` and `fsync-metadata`.
+pub fn configure_sync(paths: bool, metadata: bool) {
+    SYNC_PATHS.store(paths, std::sync::atomic::Ordering::Relaxed);
+    SYNC_METADATA.store(metadata, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn sync_metadata() -> bool {
+    SYNC_METADATA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Flushes the store object at `p` to disk, with `fsync-store-paths`.
+pub(crate) fn sync_path(p: &Path) -> Result<()> {
+    fn sync(p: &Path) -> io::Result<()> {
+        let kind = p.symlink_metadata()?.file_type();
+        if kind.is_dir() {
+            for e in fs::read_dir(p)? {
+                sync(&e?.path())?;
+            }
+        }
+        match kind.is_dir() || kind.is_file() {
+            true => fs::File::open(p)?.sync_all(),
+            false => Ok(()),
+        }
+    }
+    if !SYNC_PATHS.load(std::sync::atomic::Ordering::Relaxed) || p.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    sync(p)
+        .and_then(|()| match p.parent() {
+            Some(d) => fs::File::open(d)?.sync_all(),
+            None => Ok(()),
+        })
+        .map_err(|e| format!("syncing '{}': {e}", p.display()))
+}

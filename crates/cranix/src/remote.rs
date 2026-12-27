@@ -124,6 +124,9 @@ impl Session {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
         let c = &mut self.conn;
+        if let Some(l) = &opts.logger {
+            l.show_output(opts.print_logs);
+        }
         c.set_log(LogOptions {
             build_logs: opts.print_logs,
             activities: opts.logger.clone(),
@@ -203,6 +206,21 @@ impl Session {
             return Err(errors.join("\n"));
         }
         Ok(out)
+    }
+
+    /// Rebuilds the derivations of `wanted` on the daemon, with the options
+    /// of the last build, and fails with the outputs that differ.
+    pub fn check(&mut self, wanted: &Wanted) -> Result<(), String> {
+        let results = self.conn.check_paths(&targets(wanted))?;
+        let failed: Vec<String> = results
+            .into_iter()
+            .filter(|(_, r)| !r.status.success())
+            .map(|(_, r)| r.error_msg)
+            .collect();
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("\n")),
+        }
     }
 
     /// The store directory the daemon serves.

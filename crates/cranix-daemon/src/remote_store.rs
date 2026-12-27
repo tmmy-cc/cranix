@@ -53,6 +53,10 @@ pub trait RemoteStore: Send {
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()>;
     fn build_derivation(&mut self, drv_path: &StorePath, drv: &Derivation) -> Result<BuildResult>;
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>>;
+    /// Rebuilds `targets`, which are valid, and compares their outputs.
+    fn check_paths(&mut self, _targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        Err("a store reached with ssh:// cannot check builds; use ssh-ng://".into())
+    }
     /// Registers a GC root on the remote side where the protocol allows.
     fn add_indirect_root(&mut self, link: &str) -> Result<()>;
     /// Hard-links identical files of the store, where the protocol can.
@@ -190,6 +194,9 @@ impl RemoteStore for Connection {
     }
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
         self.build_paths_with_results(targets)
+    }
+    fn check_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        self.build_paths_in_mode(targets, 2)
     }
     fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<Missing> {
         Connection::query_missing(self, targets)

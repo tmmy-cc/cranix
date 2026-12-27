@@ -18,7 +18,7 @@ pub mod check;
 pub mod compression;
 pub mod dirs;
 pub mod external_builder;
-mod fsutil;
+pub mod fsutil;
 pub mod gc_roots;
 pub mod http;
 pub mod interrupt;
@@ -661,6 +661,7 @@ impl Store {
     pub(crate) fn register_checked(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
         self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
+        fsutil::sync_path(&self.real_path(&info.path))?;
         self.nix()
             // As Nix: only a derivation's own outputs are listed, under its
             // own id. Registering an output would otherwise claim it is a

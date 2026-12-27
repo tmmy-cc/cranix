@@ -130,6 +130,10 @@ reads them.
   `show-derivation`), and `add` reads one from standard input, accepting
   format 4 alone and checking the output paths of an input-addressed
   derivation.
+- `json-log-path` gets the events of every program as JSON, `fsync-store-paths`
+  and `fsync-metadata` decide what is flushed to disk, `build --rebuild` and
+  `--check` work through a daemon, `copy --include-outputs` copies the outputs
+  a daemon has, and a closed output ends a command without a panic (#331).
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
   also copy the valid outputs of the derivations in the closure, as in Nix.
 - `store add --mode git` and `hash path --mode git` ingest Git objects

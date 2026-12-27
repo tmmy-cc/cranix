@@ -652,14 +652,22 @@ impl Connection {
         Ok(())
     }
 
-    /// `BuildPathsWithResults`, emulated with `BuildPaths` and output map
-    /// queries on daemons older than protocol 1.34.
     pub fn build_paths_with_results(
         &mut self,
         targets: &[DerivedPath],
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        self.build_paths_in_mode(targets, 0)
+    }
+
+    /// `BuildPathsWithResults`, emulated with `BuildPaths` and output map
+    /// queries on daemons older than protocol 1.34.
+    pub fn build_paths_in_mode(
+        &mut self,
+        targets: &[DerivedPath],
+        mode: u64,
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         if minor(self.version) < 34 {
-            self.build_paths(targets, 0)?;
+            self.build_paths(targets, mode)?;
             let mut out = Vec::new();
             for t in targets {
                 let mut res = BuildResult::new(proto::BuildStatus::Built);
@@ -681,7 +689,7 @@ impl Connection {
         let sd = self.sd.clone();
         let r = self.simple(Op::BuildPathsWithResults, |w, sd| {
             proto::write_derived_paths(w, sd, targets)?;
-            w.write_u64(0)
+            w.write_u64(mode)
         })?;
         let e = ioe("reading reply");
         let n = r.read_u64().map_err(&e)?;

@@ -188,6 +188,9 @@ struct Conn<'d> {
     chosen: Option<Store>,
 }
 
+/// The build mode of `--check` and `--rebuild`.
+const MODE_CHECK: u64 = 2;
+
 /// The substituters a client sends with `SetOptions`. An untrusted
 /// client's are restricted to the ones the daemon allows.
 #[derive(Default)]
@@ -754,9 +757,12 @@ impl<'d> Conn<'d> {
                 self.hold_outputs(&targets);
                 self.check_mode(mode)
                     .and_then(|()| {
+                        if mode == MODE_CHECK {
+                            return self.check_all(&targets);
+                        }
                         let r = self.build_targets(&targets);
                         self.add_build_results(&targets, &r);
-                        r
+                        r.map(|_| ())
                     })
                     .and_then(|_| reply_u64(1))
             }
@@ -765,7 +771,10 @@ impl<'d> Conn<'d> {
                 let mode = self.r.read_u64()?;
                 self.hold_outputs(&targets);
                 self.check_mode(mode)
-                    .and_then(|()| self.build_with_results(&targets))
+                    .and_then(|()| match mode {
+                        MODE_CHECK => self.check_with_results(&targets),
+                        _ => self.build_with_results(&targets),
+                    })
                     .and_then(|results| {
                         reply(move |w, sd, v| {
                             w.write_u64(results.len() as u64)?;
@@ -1089,8 +1098,63 @@ impl<'d> Conn<'d> {
         Ok(out)
     }
 
+    /// Rebuilds the derivations of `targets` and fails if an output differs.
+    fn check_all(&self, targets: &[DerivedPath]) -> Result<()> {
+        for (_, res) in self.check_with_results(targets)? {
+            if !res.status.success() {
+                return Err(res.error_msg);
+            }
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the derivations of `targets`, whose outputs have to be
+    /// valid, and compares the outputs.
+    fn check_with_results(
+        &self,
+        targets: &[DerivedPath],
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        let s = self.store();
+        let mut opts = self.opts.clone();
+        opts.logger = Some(self.logger());
+        let mut done: BTreeMap<StorePath, BuildResult> = BTreeMap::new();
+        let mut out = Vec::new();
+        for t in targets {
+            let DerivedPath::Built { drv, .. } = t else {
+                out.push((t.clone(), BuildResult::new(BuildStatus::AlreadyValid)));
+                continue;
+            };
+            if !done.contains_key(drv) {
+                let failed = |status, msg| {
+                    let mut res = BuildResult::new(status);
+                    res.error_msg = msg;
+                    res
+                };
+                let res = match s.check_derivation(drv, &opts) {
+                    Err(e) => failed(BuildStatus::MiscFailure, e),
+                    Ok(diffs) if diffs.is_empty() => {
+                        let mut res = BuildResult::new(BuildStatus::Built);
+                        for (n, p) in self.present_outputs(drv, &s.read_derivation(drv)?) {
+                            res.built_outputs
+                                .insert(n.clone(), proto::Realisation::new(n, p));
+                        }
+                        res
+                    }
+                    Ok(diffs) => {
+                        let msgs: Vec<String> =
+                            diffs.iter().map(|d| d.message(&s.dir, drv)).collect();
+                        failed(BuildStatus::NotDeterministic, msgs.join("\n"))
+                    }
+                };
+                done.insert(drv.clone(), res);
+            }
+            out.push((t.clone(), done[drv].clone()));
+        }
+        Ok(out)
+    }
+
     fn check_mode(&self, mode: u64) -> Result<()> {
-        if mode == 2 && !self.trusted {
+        if mode == MODE_CHECK && !self.trusted {
             return Err(
                 "repairing or checking is not allowed because you are not in 'trusted-users'"
                     .into(),
