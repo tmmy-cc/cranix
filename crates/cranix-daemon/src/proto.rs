@@ -603,23 +603,10 @@ impl BuildResult {
                 }
             }
         }
-        // Nix 2.35's serve protocol (2.8) keys each output by its name and
-        // sends the path; before it the JSON is keyed by `<hash>!<output>`.
-        if minor(version) >= 8 {
-            w.write_u64(self.built_outputs.len() as u64)?;
-            for (name, r) in &self.built_outputs {
-                w.write_str(name)?;
-                r.write_unkeyed(w, sd)?;
-            }
-        } else {
-            // The map is read only at 2.6 and later.
-            if minor(version) >= 6 {
-                w.write_u64(self.built_outputs.len() as u64)?;
-                for r in self.built_outputs.values() {
-                    w.write_str(&r.id)?;
-                    w.write_str(&r.to_json())?;
-                }
-            }
+        if has(version, FEATURE_REALISATION_WITH_PATH) {
+            write_built_outputs(w, sd, &self.built_outputs)?;
+        } else if minor(version) >= 28 {
+            write_built_outputs_json(w, &self.built_outputs)?;
         }
         Ok(())
     }
@@ -648,27 +635,69 @@ impl BuildResult {
             res.cpu_user = opt()?;
             res.cpu_system = opt()?;
         }
-        if minor(version) >= 8 {
-            let n = r.read_u64()?;
-            for _ in 0..n {
-                let name = r.read_string()?;
-                let real = Realisation::read_unkeyed(r, sd, &name)?;
-                res.built_outputs.insert(name, real);
-            }
-        } else if minor(version) >= 6 {
-            let n = r.read_u64()?;
-            for _ in 0..n {
-                let id = r.read_string()?;
-                let real = Realisation::from_json(&r.read_string()?)?;
-                let name = id
-                    .rsplit_once('!')
-                    .map(|(_, o)| o.to_string())
-                    .ok_or_else(|| bad("invalid output id"))?;
-                res.built_outputs.insert(name, real);
-            }
+        if has(version, FEATURE_REALISATION_WITH_PATH) {
+            res.built_outputs = read_built_outputs(r, sd)?;
+        } else if minor(version) >= 28 {
+            res.built_outputs = read_built_outputs_json(r)?;
         }
         Ok(res)
     }
+}
+
+type BuiltOutputs = BTreeMap<String, Realisation>;
+
+/// The outputs of a `BuildResult` as Nix 2.35 sends them: by name, with the
+/// path and the signatures.
+pub fn write_built_outputs(
+    w: &mut (impl Write + ?Sized),
+    sd: &StoreDir,
+    outputs: &BuiltOutputs,
+) -> io::Result<()> {
+    w.write_u64(outputs.len() as u64)?;
+    for (name, r) in outputs {
+        w.write_str(name)?;
+        r.write_unkeyed(w, sd)?;
+    }
+    Ok(())
+}
+
+pub fn read_built_outputs(r: &mut (impl Read + ?Sized), sd: &StoreDir) -> io::Result<BuiltOutputs> {
+    let mut out = BTreeMap::new();
+    for _ in 0..r.read_u64()? {
+        let name = r.read_string()?;
+        let real = Realisation::read_unkeyed(r, sd, &name)?;
+        out.insert(name, real);
+    }
+    Ok(out)
+}
+
+/// The outputs of a `BuildResult` for Nix before 2.35: JSON realisations
+/// keyed by `<hash modulo>!<output>`. Nix reads the output name and the path
+/// alone, so like Nix 2.35 this sends a hash of zeros.
+pub fn write_built_outputs_json(
+    w: &mut (impl Write + ?Sized),
+    outputs: &BuiltOutputs,
+) -> io::Result<()> {
+    w.write_u64(outputs.len() as u64)?;
+    for (name, r) in outputs {
+        let id = format!("sha256:{}!{name}", "0".repeat(64));
+        w.write_str(&id)?;
+        w.write_str(&Realisation::new(id, r.out_path.clone()).to_json())?;
+    }
+    Ok(())
+}
+
+pub fn read_built_outputs_json(r: &mut (impl Read + ?Sized)) -> io::Result<BuiltOutputs> {
+    let mut out = BTreeMap::new();
+    for _ in 0..r.read_u64()? {
+        let id = r.read_string()?;
+        let real = Realisation::from_json(&r.read_string()?)?;
+        let (_, name) = id
+            .split_once('!')
+            .ok_or_else(|| bad(format!("invalid derivation output id '{id}'")))?;
+        out.insert(name.to_string(), real);
+    }
+    Ok(out)
 }
 
 /// A derivation without its input derivations (`BasicDerivation`), as sent
@@ -887,22 +916,22 @@ mod tests {
                 sp("00000000000000000000000000000000-bar"),
             ),
         );
-        // 2.8 keys by name, 1.38 predates it, and 1.36/1.6 older still.
-        for v in [2 << 8 | 8, PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 6] {
+        let path_keyed = PROTOCOL_VERSION | FEATURE_REALISATION_WITH_PATH;
+        for v in [path_keyed, PROTOCOL_VERSION, 1 << 8 | 36, 1 << 8 | 27] {
             let mut buf = Vec::new();
             res.write(&mut buf, &sd(), v).unwrap();
             let mut r = &buf[..];
             let got = BuildResult::read(&mut r, &sd(), v).unwrap();
             assert!(r.is_empty());
-            // Each version carries what the wire holds for it: the id is
-            // the output's name alone from 2.8 up, times from 2.3, cpu
-            // times from 2.37.
+            // Each version carries what the wire holds for it: the outputs
+            // by name with the feature, as JSON from 1.28, the times from
+            // 1.29 and the CPU times from 1.37.
             let mut want = res.clone();
-            if minor(v) >= 8 {
-                // The wire carries no id, so the name is the id.
-                for (name, r) in &mut want.built_outputs {
-                    r.id = name.clone();
-                }
+            if has(v, FEATURE_REALISATION_WITH_PATH) {
+                want.built_outputs.get_mut("out").unwrap().id = "out".into();
+            } else {
+                let id = format!("sha256:{}!out", "0".repeat(64));
+                want.built_outputs.get_mut("out").unwrap().id = id;
             }
             if minor(v) < 37 {
                 want.cpu_user = None;
@@ -913,7 +942,53 @@ mod tests {
                 want.start_time = 0;
                 want.stop_time = 0;
             }
+            if minor(v) < 28 {
+                want.built_outputs.clear();
+            }
             assert_eq!(got, want);
+        }
+    }
+
+    /// The bytes Nix reads: 2.35 a path by output name, versions before it
+    /// JSON by `<hash>!<output>`.
+    #[test]
+    fn built_outputs_on_the_wire() {
+        let path = "00000000000000000000000000000000-bar";
+        let mut res = BuildResult::new(BuildStatus::Built);
+        let real = Realisation::for_output(
+            sp("11111111111111111111111111111111-bar.drv"),
+            "dev",
+            sp(path),
+        );
+        res.built_outputs.insert("dev".into(), real);
+        let strings = |buf: &[u8]| {
+            let mut r = buf;
+            assert_eq!(r.read_u64().unwrap(), 1);
+            [r.read_string().unwrap(), r.read_string().unwrap()]
+        };
+        let mut buf = Vec::new();
+        let v = PROTOCOL_VERSION | FEATURE_REALISATION_WITH_PATH;
+        res.write(&mut buf, &sd(), v).unwrap();
+        let head = 8 + 8 + 4 * 8 + 2 * 8;
+        assert_eq!(
+            strings(&buf[head..]),
+            ["dev".to_string(), format!("/nix/store/{path}")]
+        );
+        buf.clear();
+        res.write(&mut buf, &sd(), PROTOCOL_VERSION).unwrap();
+        let [id, json] = strings(&buf[head..]);
+        assert_eq!(id, format!("sha256:{}!dev", "0".repeat(64)));
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["id"], id);
+        assert_eq!(json["outPath"], path);
+
+        // The serve protocol switched with version 2.8.
+        for (v, first) in [(2 << 8 | 8, "dev"), (2 << 8 | 7, id.as_str())] {
+            buf.clear();
+            crate::serve::write_build_result(&mut buf, &sd(), &res, v).unwrap();
+            assert_eq!(strings(&buf[8 + 8 + 4 * 8..])[0], first);
+            let got = crate::serve::read_build_result(&mut &buf[..], &sd(), v).unwrap();
+            assert_eq!(got.built_outputs["dev"].out_path, sp(path));
         }
     }
 
