@@ -16,7 +16,6 @@
 //! nodes, so they need no thunk.
 
 use std::cell::{Cell, OnceCell};
-use std::rc::Rc;
 
 use smallvec::SmallVec;
 
@@ -369,17 +368,17 @@ impl Builder {
 
 type Stack = SmallVec<[Value; 6]>;
 
-fn lookup(env: &Rc<Env>, up: u32) -> &Rc<Env> {
+fn lookup(env: &Env, up: u32) -> &Env {
     let mut e = env;
     for _ in 0..up {
-        e = e.parent.as_ref().expect("environment depth");
+        e = e.parent().expect("environment depth");
     }
     e
 }
 
 impl Eval {
     /// Runs `chunk` in `env` and returns the value it computes.
-    pub(crate) fn run(&self, code: &'static Code, env: &Rc<Env>) -> R<Value> {
+    pub(crate) fn run(&self, code: &'static Code, env: &Env) -> R<Value> {
         let chunk = code.chunk();
         let mut stack: Stack = SmallVec::new();
         let mut strs: Vec<(String, Context)> = Vec::new();
@@ -423,7 +422,7 @@ impl Eval {
         op: &'static Op,
         stack: &mut Stack,
         strs: &mut Vec<(String, Context)>,
-        env: &mut Rc<Env>,
+        env: &mut Env,
         pc: &mut usize,
     ) -> R<()> {
         *pc += 1;
@@ -457,7 +456,7 @@ impl Eval {
             Op::PushLet(slots) => *env = self.let_env(slots, env),
             Op::PushWith(attrs) => *env = self.with_env(attrs, env),
             Op::PopEnv => {
-                let parent = env.parent.clone().expect("environment parent");
+                let parent = env.parent().cloned().expect("environment parent");
                 *env = parent;
             }
             Op::Jump(t) => *pc = *t as usize,

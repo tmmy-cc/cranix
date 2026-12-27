@@ -2,7 +2,6 @@
 //! names in front of the globals that later ones replace.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 use crate::ast::{Ast, AttrName, Pos};
 use crate::compile::Expr;
@@ -25,7 +24,7 @@ pub struct Scope {
 struct Layer {
     names: Vec<Sym>,
     /// The values, in the order of `names`, in front of the layers before.
-    env: Rc<Env>,
+    env: Env,
 }
 
 /// What [`Eval::doc`] found.
@@ -79,7 +78,7 @@ impl Scope {
         self.layers.iter().map(|l| l.names.as_slice()).collect()
     }
 
-    fn env(&self, ev: &Eval) -> Rc<Env> {
+    fn env(&self, ev: &Eval) -> Env {
         match self.layers.last() {
             Some(l) => l.env.clone(),
             None => ev.base_env().clone(),

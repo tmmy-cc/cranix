@@ -86,7 +86,7 @@ pub struct Eval {
     pub files: RefCell<Vec<(String, Rc<str>)>>,
     pub syms: Syms,
     globals: Vec<Sym>,
-    base_env: OnceCell<Rc<Env>>,
+    base_env: OnceCell<Env>,
     import_cache: RefCell<HashMap<String, Value>>,
     ast_cache: Option<crate::astcache::AstCache>,
     vm: bool,
@@ -208,7 +208,7 @@ impl Eval {
         r
     }
 
-    pub fn base_env(&self) -> &Rc<Env> {
+    pub fn base_env(&self) -> &Env {
         self.base_env.get().unwrap()
     }
 
@@ -246,7 +246,7 @@ impl Eval {
     fn apply_overrides(
         &self,
         def: &crate::compile::AttrsDef,
-        env: &Rc<Env>,
+        env: &Env,
         entries: &mut Vec<(Sym, Value)>,
     ) -> R<()> {
         let key = Sym::new("__overrides");
@@ -630,7 +630,7 @@ impl Eval {
 
     /// Creates a lazy value for `e` in `env`. `filled` says whether slots
     /// of `env` itself may be read already.
-    fn lazy(&self, e: &'static Expr, env: &Rc<Env>, filled: bool) -> Value {
+    fn lazy(&self, e: &'static Expr, env: &Env, filled: bool) -> Value {
         match e {
             Expr::Const(v) => v.clone(),
             Expr::Lambda(def) => Value::Lambda(Rc::new(Closure {
@@ -739,7 +739,7 @@ impl Eval {
         }
     }
 
-    pub fn eval(&self, e: &'static Expr, env: &Rc<Env>) -> R<Value> {
+    pub fn eval(&self, e: &'static Expr, env: &Env) -> R<Value> {
         match e {
             Expr::Const(v) => Ok(v.clone()),
             Expr::Local { up, idx } => self.force_slot(lookup(env, *up), *idx as usize),
@@ -752,7 +752,7 @@ impl Eval {
                             return self.force_item(v);
                         }
                     }
-                    cur = en.parent.as_ref();
+                    cur = en.parent();
                 }
                 self.undefined_with_var(name, *pos, env)
             }
@@ -839,7 +839,7 @@ impl Eval {
         v: Value,
         path: &[Key],
         default: Option<&'static Expr>,
-        env: &Rc<Env>,
+        env: &Env,
         pos: Pos,
     ) -> R<Value> {
         self.select_hinted(v, path, None, default, env, pos)
@@ -852,7 +852,7 @@ impl Eval {
         path: &[Key],
         hints: Option<&[std::cell::Cell<u32>]>,
         default: Option<&'static Expr>,
-        env: &Rc<Env>,
+        env: &Env,
         pos: Pos,
     ) -> R<Value> {
         for (i, k) in path.iter().enumerate() {
@@ -906,7 +906,7 @@ impl Eval {
         Ok(v)
     }
 
-    pub(crate) fn has_attr(&self, mut v: Value, path: &[Key], env: &Rc<Env>) -> R<Value> {
+    pub(crate) fn has_attr(&self, mut v: Value, path: &[Key], env: &Env) -> R<Value> {
         // Each path element is forced only when the next one is looked up
         // in it, so the value at the end of the path stays lazy.
         for (i, k) in path.iter().enumerate() {
@@ -925,10 +925,10 @@ impl Eval {
         Ok(Value::Bool(true))
     }
 
-    pub(crate) fn make_attrs(&self, def: &'static AttrsDef, env: &Rc<Env>) -> R<Value> {
+    pub(crate) fn make_attrs(&self, def: &'static AttrsDef, env: &Env) -> R<Value> {
         let env2 = if def.new_env {
             let n = def.slots.len();
-            let en = Env::new(Some(env.clone()), vec![Value::Null; n]);
+            let en = Env::empty(env.clone(), n);
             for (i, s) in def.slots.iter().enumerate() {
                 let v = if def.rec {
                     self.lazy(s, &en, false)
@@ -971,30 +971,30 @@ impl Eval {
         ))
     }
 
-    pub(crate) fn let_env(&self, slots: &'static [&'static Expr], env: &Rc<Env>) -> Rc<Env> {
-        let en = Env::new(Some(env.clone()), vec![Value::Null; slots.len()]);
+    pub(crate) fn let_env(&self, slots: &'static [&'static Expr], env: &Env) -> Env {
+        let en = Env::empty(env.clone(), slots.len());
         for (i, s) in slots.iter().enumerate() {
             en.set(i, self.lazy(s, &en, false));
         }
         en
     }
 
-    pub(crate) fn with_env(&self, attrs: &'static Expr, env: &Rc<Env>) -> Rc<Env> {
+    pub(crate) fn with_env(&self, attrs: &'static Expr, env: &Env) -> Env {
         Env::with(env.clone(), self.lazy(attrs, env, true))
     }
 
-    pub(crate) fn make_list(&self, items: &'static [&'static Expr], env: &Rc<Env>) -> Value {
+    pub(crate) fn make_list(&self, items: &'static [&'static Expr], env: &Env) -> Value {
         Value::list(items.iter().map(|i| self.lazy(i, env, true)).collect())
     }
 
-    pub(crate) fn closure(&self, def: &'static LambdaDef, env: &Rc<Env>) -> Value {
+    pub(crate) fn closure(&self, def: &'static LambdaDef, env: &Env) -> Value {
         Value::Lambda(Rc::new(Closure {
             def,
             env: env.clone(),
         }))
     }
 
-    pub(crate) fn lazy_arg(&self, e: &'static Expr, env: &Rc<Env>) -> Value {
+    pub(crate) fn lazy_arg(&self, e: &'static Expr, env: &Env) -> Value {
         self.lazy(e, env, true)
     }
 
@@ -1151,7 +1151,7 @@ impl Eval {
         ]))
     }
 
-    fn key(&self, k: &Key, env: &Rc<Env>) -> R<Sym> {
+    fn key(&self, k: &Key, env: &Env) -> R<Sym> {
         match k {
             Key::Static(s) => Ok(s.clone()),
             Key::Dynamic(e) => {
@@ -1162,14 +1162,7 @@ impl Eval {
     }
 
     /// Evaluates an operand of `&&`, `||` or `->`.
-    fn eval_bool(
-        &self,
-        e: &'static Expr,
-        env: &Rc<Env>,
-        side: &str,
-        op: BinOp,
-        pos: Pos,
-    ) -> R<bool> {
+    fn eval_bool(&self, e: &'static Expr, env: &Env, side: &str, op: BinOp, pos: Pos) -> R<bool> {
         let v = self.eval(e, env)?;
         self.bool_operand(v, side, op, pos)
     }
@@ -1185,7 +1178,7 @@ impl Eval {
 
     /// Error for a variable that neither the static scope nor any `with`
     /// in `env` binds, suggesting names from those `with` sets.
-    fn undefined_with_var(&self, name: &Sym, pos: Pos, env: &Rc<Env>) -> R<Value> {
+    fn undefined_with_var(&self, name: &Sym, pos: Pos, env: &Env) -> R<Value> {
         let mut names: Vec<Sym> = Vec::new();
         let mut cur = Some(env);
         while let Some(en) = cur {
@@ -1194,7 +1187,7 @@ impl Eval {
             {
                 names.extend(a.iter().map(|(k, _)| k.clone()));
             }
-            cur = en.parent.as_ref();
+            cur = en.parent();
         }
         let hint = crate::error::did_you_mean(name.as_str(), names.iter().map(|s| s.as_str()));
         err_hint(Some(pos), format!("undefined variable '{name}'"), hint)
@@ -1359,7 +1352,7 @@ impl Eval {
     fn call_lambda_inner(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
         let def = c.def;
         let Some(formals) = &def.formals else {
-            let en = Env::new(Some(c.env.clone()), vec![arg]);
+            let en = Env::one(c.env.clone(), arg);
             return self.eval(def.body, &en);
         };
         let name = match &def.name {
@@ -1389,7 +1382,7 @@ impl Eval {
                 });
             }
         };
-        let en = Env::new(Some(c.env.clone()), vec![Value::Null; def.n_slots]);
+        let en = Env::empty(c.env.clone(), def.n_slots);
         let mut matched = 0;
         for (i, (fname, default)) in formals.entries.iter().enumerate() {
             match attrs.get(fname) {
@@ -1767,7 +1760,7 @@ impl Eval {
         op: BinOp,
         l: &'static Expr,
         r: &'static Expr,
-        env: &Rc<Env>,
+        env: &Env,
         pos: Pos,
     ) -> R<Value> {
         let lhs = |s: &Self| s.eval_bool(l, env, "left", op, pos);
@@ -2083,10 +2076,10 @@ fn num(v: &Value) -> f64 {
     }
 }
 
-fn lookup(env: &Rc<Env>, up: u32) -> &Rc<Env> {
+fn lookup(env: &Env, up: u32) -> &Env {
     let mut e = env;
     for _ in 0..up {
-        e = e.parent.as_ref().expect("environment depth mismatch");
+        e = e.parent().expect("environment depth mismatch");
     }
     e
 }

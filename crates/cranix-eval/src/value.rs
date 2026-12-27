@@ -1,5 +1,6 @@
 //! Runtime values, thunks, environments and interned symbols.
 
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
 use std::collections::{BTreeSet, HashSet};
@@ -687,11 +688,11 @@ pub struct PrimOpApp {
 
 pub struct Closure {
     pub def: &'static LambdaDef,
-    pub env: Rc<Env>,
+    pub env: Env,
 }
 
 pub enum ThunkState {
-    Pending(&'static Expr, Rc<Env>),
+    Pending(&'static Expr, Env),
     /// Lazy `f x`, used by builtins such as `map`; the function is shared
     /// by all elements of one call.
     App(Rc<Value>, Value),
@@ -720,7 +721,7 @@ const DROP_DEPTH: usize = 1000;
 #[allow(dead_code)]
 enum Deferred {
     Thunk(ThunkState),
-    Env(Option<Rc<Env>>, Slots),
+    Env(DeadEnv),
 }
 
 thread_local! {
@@ -771,7 +772,7 @@ impl Thunk {
     }
 
     /// The expression and environment of a thunk that was never forced.
-    pub fn pending(&self) -> Option<(&'static Expr, Rc<Env>)> {
+    pub fn pending(&self) -> Option<(&'static Expr, Env)> {
         // SAFETY: as in `peek`.
         match unsafe { &*self.0.get() } {
             ThunkState::Pending(e, env) => Some((e, env.clone())),
@@ -898,7 +899,7 @@ impl Value {
     pub fn items(v: Vec<Item>) -> Value {
         Value::List(Rc::new(v))
     }
-    pub fn thunk(e: &'static Expr, env: Rc<Env>) -> Value {
+    pub fn thunk(e: &'static Expr, env: Env) -> Value {
         Value::Thunk(ThunkRef::new(ThunkState::Pending(e, env)))
     }
     pub fn app_thunk(f: Rc<Value>, x: Value) -> Value {
@@ -960,81 +961,163 @@ impl Value {
     }
 }
 
-/// The variables of one scope.
-enum Slots {
-    /// A lambda without formals, the most common scope, kept in the
-    /// environment itself.
-    One(Value),
-    Many(Box<[Value]>),
-    /// Scope introduced by `with`; holds the (lazy) attribute set.
-    With(Value),
+/// A shared pointer to a scope. The scope's variables follow its header in
+/// the same allocation, so that entering a scope allocates once. Slots are
+/// written only while the scope is built (and by `__overrides`), and every
+/// access copies the value out without running evaluator code, which is
+/// what makes the shared writes sound in this single-threaded evaluator.
+pub struct Env(NonNull<EnvHeader>);
+
+struct EnvHeader {
+    refs: Cell<usize>,
+    parent: Option<Env>,
+    len: u32,
+    /// The scope of a `with`, whose one slot is the (lazy) attribute set.
+    with: bool,
 }
 
-/// A scope's variables. Slots are written only while the scope is built
-/// (and by `__overrides`), and every access copies the value out without
-/// running evaluator code, so plain `UnsafeCell`s are enough in this
-/// single-threaded evaluator.
-pub struct Env {
-    pub parent: Option<Rc<Env>>,
-    /// Only touched by `slot`, `set` and `with_attrs`, none of which hold a
-    /// reference across evaluation, as for `Thunk`.
-    slots: UnsafeCell<Slots>,
-}
+/// The slots start right behind the header.
+const _: () = assert!(size_of::<EnvHeader>().is_multiple_of(align_of::<Value>()));
 
-impl Drop for Env {
-    fn drop(&mut self) {
-        let slots = std::mem::replace(self.slots.get_mut(), Slots::Many(Box::default()));
-        drop_bounded(Deferred::Env(self.parent.take(), slots));
-    }
+fn env_layout(len: usize) -> Layout {
+    let slots = Layout::array::<Value>(len).expect("scope size");
+    let (layout, offset) = Layout::new::<EnvHeader>()
+        .extend(slots)
+        .expect("scope size");
+    debug_assert_eq!(offset, size_of::<EnvHeader>());
+    layout.pad_to_align()
 }
 
 impl Env {
-    pub fn new(parent: Option<Rc<Env>>, mut slots: Vec<Value>) -> Rc<Env> {
-        let slots = match slots.len() {
-            1 => Slots::One(slots.pop().unwrap()),
-            _ => Slots::Many(slots.into_boxed_slice()),
-        };
-        Rc::new(Env {
-            parent,
-            slots: UnsafeCell::new(slots),
+    /// A scope with `values`, which has to yield `len` of them.
+    fn build(
+        parent: Option<Env>,
+        with: bool,
+        len: usize,
+        mut values: impl FnMut(usize) -> Value,
+    ) -> Env {
+        let count = u32::try_from(len).expect("scope size");
+        let layout = env_layout(len);
+        // SAFETY: the layout has the size of the header at least. The
+        // header and every slot are written before the scope is shared; if
+        // `values` panics, the allocation leaks.
+        unsafe {
+            let Some(p) = NonNull::new(alloc(layout).cast::<EnvHeader>()) else {
+                handle_alloc_error(layout)
+            };
+            p.write(EnvHeader {
+                refs: Cell::new(1),
+                parent,
+                len: count,
+                with,
+            });
+            let slots = p.add(1).cast::<Value>();
+            for i in 0..len {
+                slots.add(i).write(values(i));
+            }
+            Env(p)
+        }
+    }
+
+    pub fn new(parent: Option<Env>, values: Vec<Value>) -> Env {
+        let len = values.len();
+        let mut values = values.into_iter();
+        Env::build(parent, false, len, |_| values.next().unwrap_or(Value::Null))
+    }
+
+    /// A scope with one variable.
+    pub fn one(parent: Env, value: Value) -> Env {
+        let mut value = Some(value);
+        Env::build(Some(parent), false, 1, |_| {
+            value.take().unwrap_or(Value::Null)
         })
     }
 
+    /// A scope whose `len` variables are filled in with `set`.
+    pub fn empty(parent: Env, len: usize) -> Env {
+        Env::build(Some(parent), false, len, |_| Value::Null)
+    }
+
     /// The scope of `with attrs; ...`.
-    pub fn with(parent: Rc<Env>, attrs: Value) -> Rc<Env> {
-        Rc::new(Env {
-            parent: Some(parent),
-            slots: UnsafeCell::new(Slots::With(attrs)),
+    pub fn with(parent: Env, attrs: Value) -> Env {
+        let mut attrs = Some(attrs);
+        Env::build(Some(parent), true, 1, |_| {
+            attrs.take().unwrap_or(Value::Null)
         })
+    }
+
+    fn header(&self) -> &EnvHeader {
+        // SAFETY: the allocation lives while this reference does.
+        unsafe { self.0.as_ref() }
+    }
+
+    fn slot_ptr(&self, i: usize) -> NonNull<Value> {
+        let len = self.header().len as usize;
+        assert!(i < len, "slot {i} of a scope with {len}");
+        // SAFETY: the slot is inside the allocation.
+        unsafe { self.0.add(1).cast::<Value>().add(i) }
+    }
+
+    pub fn parent(&self) -> Option<&Env> {
+        self.header().parent.as_ref()
     }
 
     /// The attribute set of a `with` scope.
     pub fn with_attrs(&self) -> Option<Value> {
-        // SAFETY: as in `slot`.
-        match unsafe { &*self.slots.get() } {
-            Slots::With(v) => Some(v.clone()),
-            _ => None,
-        }
+        self.header().with.then(|| self.slot(0))
     }
 
     pub fn slot(&self, i: usize) -> Value {
         // SAFETY: shared read; no reference into the slots outlives `slot`
         // or `set`, and cloning a value runs no evaluator code.
-        match unsafe { &*self.slots.get() } {
-            Slots::One(v) | Slots::With(v) => v.clone(),
-            Slots::Many(s) => s[i].clone(),
-        }
+        unsafe { self.slot_ptr(i).as_ref().clone() }
     }
 
     pub fn set(&self, i: usize, v: Value) {
         // SAFETY: as in `slot`. The old value is dropped after the write,
         // so its destructor cannot observe a half-written slot.
-        let old = match unsafe { &mut *self.slots.get() } {
-            Slots::One(x) => std::mem::replace(x, v),
-            Slots::Many(s) => std::mem::replace(&mut s[i], v),
-            Slots::With(_) => return,
-        };
+        let old = unsafe { self.slot_ptr(i).replace(v) };
         drop(old);
+    }
+}
+
+impl Clone for Env {
+    fn clone(&self) -> Env {
+        let refs = &self.header().refs;
+        let n = refs
+            .get()
+            .checked_add(1)
+            .unwrap_or_else(|| std::process::abort());
+        refs.set(n);
+        Env(self.0)
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let refs = &self.header().refs;
+        let n = refs.get() - 1;
+        refs.set(n);
+        if n == 0 {
+            drop_bounded(Deferred::Env(DeadEnv(self.0)));
+        }
+    }
+}
+
+/// A scope nothing refers to any more; dropping it frees its contents.
+struct DeadEnv(NonNull<EnvHeader>);
+
+impl Drop for DeadEnv {
+    fn drop(&mut self) {
+        // SAFETY: the last reference made this one, so nothing else reaches
+        // the allocation, and every slot was initialised by `build`.
+        unsafe {
+            let len = self.0.as_ref().len as usize;
+            let slots = self.0.add(1).cast::<Value>();
+            std::ptr::slice_from_raw_parts_mut(slots.as_ptr(), len).drop_in_place();
+            self.0.drop_in_place();
+            dealloc(self.0.as_ptr().cast(), env_layout(len));
+        }
     }
 }
 
@@ -1051,7 +1134,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
         assert_eq!(std::mem::size_of::<ThunkBox>(), 32);
-        assert_eq!(std::mem::size_of::<Env>(), 32);
+        assert_eq!(std::mem::size_of::<Env>(), 8);
+        assert_eq!(std::mem::size_of::<EnvHeader>(), 24);
         assert_eq!(std::mem::size_of::<Attrs>(), 40);
     }
 
