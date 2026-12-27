@@ -480,7 +480,8 @@ the NVD product (`python3` against `python`, `gtk3` against
 CVEs of the other one; a CPE in `meta.identifiers.cpe` with its vendor
 makes the match exact. Versions are compared by their release part and
 an upstream patch release such as `p2` of `1.9.17p2`, so the patches of a
-distribution are invisible: a package patched against a CVE still matches until a VEX statement says `fixed`.
+distribution are invisible: a package patched against a CVE still matches
+until a VEX statement says `fixed`.
 NVD ranges written for another versioning scheme compare loosely.
 
 **Example.** [`examples/nixos`](examples/nixos) is a small NixOS system on
