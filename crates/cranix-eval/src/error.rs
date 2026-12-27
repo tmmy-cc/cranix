@@ -17,6 +17,8 @@ pub enum ErrKind {
     /// Failed `assert`; catchable by `tryEval`.
     Assert,
     Abort,
+    /// An import from a derivation that is not allowed.
+    Ifd,
     Other,
 }
 

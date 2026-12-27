@@ -93,6 +93,11 @@ pub struct Eval {
     pub regex_cache: RefCell<HashMap<String, Rc<regex::Regex>>>,
     /// Resolved search path entries; `None` when resolving failed.
     search_resolved: RefCell<HashMap<String, Option<String>>>,
+    /// Whether a derivation may be built because its output is read
+    /// (`allow-import-from-derivation`).
+    pub allow_ifd: Cell<bool>,
+    /// Warns of every such build (`trace-import-from-derivation`).
+    pub trace_ifd: Cell<bool>,
     depth: Cell<usize>,
     /// The evaluation profiler, when `eval-profiler` turns it on, and the
     /// file its profile goes to.
@@ -142,6 +147,8 @@ impl Eval {
             drv_hashes: RefCell::new(HashMap::new()),
             regex_cache: RefCell::new(HashMap::new()),
             search_resolved: RefCell::new(HashMap::new()),
+            allow_ifd: Cell::new(true),
+            trace_ifd: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),
             profiling: Cell::new(false),

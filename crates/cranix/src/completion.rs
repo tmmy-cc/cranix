@@ -439,11 +439,16 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             fc!(
                 "archive",
-                &[o!(
-                    &["--json"],
-                    &[],
-                    "print the store paths of the flake and its inputs as JSON"
-                )],
+                &[
+                    o!(
+                        &["--json"],
+                        &[],
+                        "print the store paths of the flake and its inputs as JSON"
+                    ),
+                    o!(&["--to"], &[Any], "the store to copy them to"),
+                    o!(&["--dry-run"], &[], "do not fetch or copy anything"),
+                    o!(&["--no-check-sigs"], &[], "copy unsigned paths")
+                ],
                 Some(Installable)
             ),
             fc!(
@@ -500,7 +505,18 @@ pub const COMMANDS: &[Cmd] = &[
                         &[],
                         "only evaluate the checks; do not build them"
                     ),
-                    o!(&["--all-systems"], &[], "check the outputs of every system")
+                    o!(&["--all-systems"], &[], "check the outputs of every system"),
+                    o!(&["-k", "--keep-going"], &[], "report every error"),
+                    o!(
+                        &["--print-out-paths"],
+                        &[],
+                        "print the paths of the check results"
+                    ),
+                    o!(
+                        &["-o", "--out-link"],
+                        &[File],
+                        "prefix of the links to the check results"
+                    )
                 ],
                 Some(Installable)
             ),

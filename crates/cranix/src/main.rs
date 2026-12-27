@@ -20,6 +20,7 @@ mod cache_serve;
 mod completion;
 mod copy_cmd;
 mod eval_cache;
+mod flake_check;
 mod flake_cmd;
 mod formatter_cmd;
 mod lineedit;
@@ -63,7 +64,9 @@ commands:
   fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
   repl [FILE | FLAKE]                            read expressions and print their values
-  flake metadata|show|lock|update|check|init|new|archive [FLAKE] [--json]
+  flake metadata|show|lock|update|init|new [FLAKE] [--json]
+  flake check [--no-build] [--all-systems] [--keep-going] [--print-out-paths] [-o LINK] [FLAKE]   check the outputs of a flake and build its checks
+  flake archive [--json] [--to URL] [--dry-run] [--no-check-sigs] [FLAKE]   fetch a flake and its inputs, or copy them to a store
   flake prefetch [--json] [-o | --out-link LINK] FLAKEREF   download the tree of a flake reference into the store
   flake prefetch-inputs [FLAKE]   fetch the inputs of a flake into the store
   flake clone FLAKEREF (-f | --dest) DIR   clone the repository of a flake
@@ -830,7 +833,26 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
 }
 
 /// Turns the profiler on when `eval-profiler` asks for it.
+/// The value `name` was given in a configuration or on the command line,
+/// for a setting that has no field of its own.
+pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> {
+    match cli.settings.build.accepted.get(name) {
+        Some(v) => cranix_store::settings::parse_bool(name, v).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Applies the settings for importing from derivations to `ev`.
+fn configure_ifd(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    ev.allow_ifd
+        .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
+    ev.trace_ifd
+        .set(given_bool(cli, "trace-import-from-derivation")?.unwrap_or(false));
+    Ok(())
+}
+
 pub(crate) fn start_eval_profiler(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    configure_ifd(ev, cli)?;
     if cli.settings.eval_profiler == "flamegraph" {
         ev.start_profiler(
             cli.settings.eval_profiler_frequency,

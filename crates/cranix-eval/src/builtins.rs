@@ -1313,15 +1313,47 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
 /// Builds the derivation outputs in `ctx`, and gives `p` with the paths of
 /// those that were unknown until now.
 fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
+    let mut first = None;
     let drvs: Vec<_> = ctx
         .iter()
         .filter_map(|c| match c {
-            CtxElem::Built { drv, .. } => ev.store.dir.parse(drv).ok(),
+            CtxElem::Built { drv, output } => {
+                first.get_or_insert_with(|| format!("{drv}^{output}"));
+                ev.store.dir.parse(drv).ok()
+            }
             _ => None,
         })
         .collect();
-    if drvs.is_empty() {
+    let Some(first) = first else {
         return Ok(p);
+    };
+    realise_for_import(ev, &p, &drvs, &first).map_err(|mut e| {
+        e.trace
+            .push(format!("while realising the context of path '{p}'"));
+        e
+    })
+}
+
+/// Builds `drvs`, of which `first` names one, because the path `p` is read,
+/// and returns the path with their outputs filled in.
+fn realise_for_import(
+    ev: &Eval,
+    p: &str,
+    drvs: &[cranix_core::StorePath],
+    first: &str,
+) -> R<String> {
+    if !ev.allow_ifd.get() {
+        return err_kind(
+            ErrKind::Ifd,
+            format!(
+                "cannot build '{first}' during evaluation because the option 'allow-import-from-derivation' is disabled"
+            ),
+        );
+    }
+    if ev.trace_ifd.get() {
+        cranix_fetchers::warn(format!(
+            "built '{first}' during evaluation due to an import from derivation"
+        ));
     }
     let opts = cranix_store::build::BuildOptions {
         system: ev.opts.system.clone(),
@@ -1331,7 +1363,7 @@ fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
     };
     let built = ev
         .store
-        .realise(&drvs, &opts)
+        .realise(drvs, &opts)
         .or_else(|e| err(format!("building for import from derivation: {e}")))?;
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.
@@ -1344,7 +1376,7 @@ fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
             );
         }
     }
-    Ok(cranix_core::derivation::rewrite_strings(&p, &rewrites))
+    Ok(cranix_core::derivation::rewrite_strings(p, &rewrites))
 }
 
 fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
