@@ -17,6 +17,19 @@ use crate::realisation::{DrvOutput, Realisation};
 use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
+/// Fails unless the output at `real`, whose contents are hashed as those of
+/// a single file, is one. What a link names can change after the hash is
+/// taken.
+pub(crate) fn check_flat_output(real: &Path, path: &str) -> Result<()> {
+    let md = fs::symlink_metadata(real).map_err(|e| e.to_string())?;
+    if !md.is_file() || md.permissions().mode() & 0o100 != 0 {
+        return Err(format!(
+            "output path '{path}' should be a non-executable regular file since recursive hashing is not enabled (one of outputHashMode or the method is 'flat')"
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
     /// The path an output with an unknown final path is built at, the same
     /// as Nix's so that builds see identical strings.
@@ -223,13 +236,7 @@ impl Store {
                 .method_algo()
                 .ok_or_else(|| format!("output '{name}' has an invalid hash algorithm"))?;
             if method.ingestion() == FileIngestion::Flat {
-                let md = fs::symlink_metadata(&real).map_err(|e| e.to_string())?;
-                if !md.is_file() || md.permissions().mode() & 0o100 != 0 {
-                    return Err(format!(
-                        "output path '{}' should be a non-executable regular file since recursive hashing is not enabled (one of outputHashMode or the method is 'flat')",
-                        self.dir.print(scratch)
-                    ));
-                }
+                check_flat_output(&real, &self.dir.print(scratch))?;
             }
             if !rewrites.is_empty() {
                 self.rewrite_path(&real, &rewrites)?;

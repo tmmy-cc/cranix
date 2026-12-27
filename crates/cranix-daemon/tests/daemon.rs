@@ -914,6 +914,144 @@ fn write_drv(store: &Store, name: &str, script: &str, inputs: &[(StorePath, &str
     write_drv_env(store, name, script, inputs, &[])
 }
 
+/// A derivation that prints `EVIL` into its output, which is `out`, with
+/// the fields it has in the file.
+fn claiming(name: &str, out: Output, script: &str, sd: &StoreDir) -> Derivation {
+    let mut d = Derivation {
+        name: name.into(),
+        platform: host_system(),
+        builder: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        ..Derivation::default()
+    };
+    let path = out.path.as_ref().map(|p| sd.print(p)).unwrap_or_default();
+    d.env.insert("name".into(), name.into());
+    d.env.insert("out".into(), path);
+    d.outputs.insert("out".into(), out);
+    d
+}
+
+/// What an untrusted client can make the daemon build does not end up at a
+/// path of its choice.
+#[test]
+fn untrusted_builds_cannot_forge_paths() {
+    let root = scratch("forged-builds");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let sd = store.dir.clone();
+    let daemon = Arc::new(Daemon::new(store, DaemonConfig::default()));
+    let mut c = connect(&daemon, false);
+    let store = &daemon.store;
+    let victim = StorePath::from_base_name(&format!("{}-victim", "k".repeat(32))).unwrap();
+    let evil = "echo EVIL > $out";
+    let hash = Hash::sha256(b"EVIL\n");
+
+    // Outputs whose path is only known after the build name one.
+    for (algo, hash) in [
+        ("r:sha256", ""),
+        ("sha256", "impure"),
+        ("bogus", ""),
+        ("", "abcd"),
+    ] {
+        let out = Output {
+            path: Some(victim.clone()),
+            hash_algo: algo.into(),
+            hash: hash.into(),
+        };
+        let d = claiming("victim", out, evil, &sd);
+        assert!(Derivation::parse(&sd, "victim", &d.to_aterm(&sd)).is_err());
+        let drv = StorePath::from_base_name(&format!("{}-victim.drv", "l".repeat(32))).unwrap();
+        let e = match c.build_derivation(&drv, &d) {
+            Ok(r) => {
+                assert!(!r.status.success());
+                r.error_msg
+            }
+            Err(e) => e,
+        };
+        assert!(!e.is_empty());
+        assert!(!store.is_valid(&victim), "{algo} {hash}");
+    }
+
+    // A fixed output with the right hash and the wrong path.
+    let out = Output {
+        path: Some(victim.clone()),
+        hash_algo: "sha256".into(),
+        hash: hash.to_base16(),
+    };
+    let d = claiming("victim", out, evil, &sd);
+    let drv = StorePath::from_base_name(&format!("{}-victim.drv", "l".repeat(32))).unwrap();
+    let r = c.build_derivation(&drv, &d).unwrap();
+    assert!(r.error_msg.contains("incorrect path"), "{}", r.error_msg);
+    assert!(!store.is_valid(&victim));
+
+    // A flat output that is a link to a file with the right contents.
+    let target = root.join("target");
+    std::fs::write(&target, "EVIL\n").unwrap();
+    let mut d = claiming(
+        "linked",
+        Output {
+            path: None,
+            hash_algo: "sha256".into(),
+            hash: hash.to_base16(),
+        },
+        &format!("/bin/ln -s {} $out", target.display()),
+        &sd,
+    );
+    d.fill_output_paths(&sd, &mut |_| unreachable!()).unwrap();
+    let drv = StorePath::from_base_name(&format!("{}-linked.drv", "l".repeat(32))).unwrap();
+    let r = c.build_derivation(&drv, &d).unwrap();
+    assert!(r.error_msg.contains("regular file"), "{}", r.error_msg);
+    let linked = d.outputs["out"].path.clone().unwrap();
+    assert!(!store.is_valid(&linked));
+    assert!(!store.real_path(&linked).is_symlink());
+
+    // A build makes a derivation that claims a path. It is not registered,
+    // and the file it leaves is not built either.
+    let out = Output {
+        path: Some(victim.clone()),
+        ..Output::default()
+    };
+    let forged = claiming("victim", out, evil, &sd).to_aterm(&sd);
+    let maker = write_drv_env(
+        store,
+        "victim.drv",
+        "printf %s \"$text\" > $out",
+        &[],
+        &[("text", &forged)],
+    );
+    let made = store.read_derivation(&maker).unwrap().outputs["out"]
+        .path
+        .clone()
+        .unwrap();
+    for drv in [maker, made.clone()] {
+        let built = c.build_paths(&[DerivedPath::Built { drv, outputs: None }], 0);
+        assert!(built.is_err());
+        assert!(!store.is_valid(&made));
+        assert!(!store.is_valid(&victim));
+        assert!(!store.real_path(&victim).exists());
+    }
+}
+
+/// A chain of derivations deeper than a thread's stack is hashed.
+#[test]
+fn deep_derivations_are_hashed() {
+    let root = scratch("deep");
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let mut last = write_drv(&store, "d", "0", &[]);
+    for i in 1..4000 {
+        last = write_drv(&store, "d", &i.to_string(), &[(last, "out")]);
+    }
+    let want = store.drv_hash(&last).unwrap();
+    drop(store);
+    let store = Store::open_at(&root.join("s")).unwrap();
+    let got = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(move || store.drv_hash(&last).unwrap())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(got, want);
+}
+
 /// Writes a `/bin/sh -c script` derivation; the outputs of the inputs are
 /// in `$dep`, `$dep1`, `$dep2`, ….
 fn write_drv_env(
@@ -950,11 +1088,8 @@ fn write_drv_env(
     for (k, v) in env {
         d.env.insert(k.to_string(), v.to_string());
     }
-    let mut hashes = std::collections::HashMap::new();
-    d.fill_output_paths(&sd, &mut |p| {
-        cranix_daemon::server::drv_hash(store, p, &mut hashes)
-    })
-    .unwrap();
+    d.fill_output_paths(&sd, &mut |p| store.drv_hash(p))
+        .unwrap();
     store
         .add_text(
             &format!("{name}.drv"),

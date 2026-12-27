@@ -544,7 +544,6 @@ impl NixDb {
         tx.commit().map_err(db_err(err()))
     }
 
-    /// Adds the signatures in `sigs` that `p` lacks.
     /// Records that `p` was built here.
     pub fn mark_ultimate(&self, p: &StorePath) -> Result<()> {
         let path = self.dir.print(p);

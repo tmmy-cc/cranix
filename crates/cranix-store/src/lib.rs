@@ -601,8 +601,19 @@ impl Store {
         self.register_as(info, &reg)
     }
 
-    /// [`Store::register`] with what another store recorded of the path.
+    /// [`Store::register`] with what another store recorded of the path. A
+    /// derivation is checked, also one that a build made: what it names as
+    /// its outputs is what building it registers.
     pub(crate) fn register_as(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
+        if info.path.is_derivation() {
+            let text = nar_import::read_file(&self.real_path(&info.path), &info.path)?;
+            self.check_output_paths(&info.path, &text)?;
+        }
+        self.register_checked(info, reg)
+    }
+
+    /// [`Store::register_as`] for a path whose contents have been checked.
+    pub(crate) fn register_checked(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
         self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
         self.nix()
@@ -780,6 +791,9 @@ impl Store {
     }
 
     /// Adds a text object (`builtins.toFile`, `.drv` files).
+    /// Derivations are taken as they are: the evaluator has computed their
+    /// outputs. One that comes from a client goes through
+    /// [`Store::check_output_paths`] first.
     pub fn add_text(
         &self,
         name: &str,
@@ -804,14 +818,15 @@ impl Store {
         let mut sink = HashSink::new(HashAlgo::Sha256);
         nar::dump_bytes(contents, false, &mut sink).map_err(|e| e.to_string())?;
         let (nar_hash, nar_size) = sink.finish();
-        self.register(&PathInfo {
+        let info = PathInfo {
             path: p.clone(),
             nar_hash,
             nar_size,
             references: refs.clone(),
             deriver: None,
             ca: Some(format!("text:sha256:{}", Hash::sha256(contents).to_nix32())),
-        })?;
+        };
+        self.register_checked(&info, &Registered::default())?;
         Ok(p)
     }
 

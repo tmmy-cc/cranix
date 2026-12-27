@@ -62,7 +62,7 @@ fn regular(at: &Path, p: &StorePath) -> Result<()> {
     }
 }
 
-fn read_file(at: &Path, p: &StorePath) -> Result<Vec<u8>> {
+pub(crate) fn read_file(at: &Path, p: &StorePath) -> Result<Vec<u8>> {
     regular(at, p)?;
     std::fs::read(at).map_err(|e| format!("reading '{}': {e}", at.display()))
 }
@@ -193,7 +193,7 @@ impl Store {
         fsutil::remove_all(&real)?;
         std::fs::rename(&tmp, &real).map_err(|e| format!("moving into store: {e}"))?;
         canonicalise(&real)?;
-        self.register_as(info, reg)
+        self.register_checked(info, reg)
     }
 
     /// The valid paths `ps`, references first, as they are sent to another
