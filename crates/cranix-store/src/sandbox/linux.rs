@@ -390,7 +390,10 @@ impl Chroot {
             let inside = self.root.join(store.dir.print(p).trim_start_matches('/'));
             if inside.symlink_metadata().is_ok() {
                 let real = store.real_path(p);
-                fsutil::remove_all(&real)?;
+                // An output that was valid before the build stays.
+                if real.symlink_metadata().is_ok() {
+                    continue;
+                }
                 fs::rename(&inside, &real).map_err(io_err("moving output", &inside))?;
             }
         }

@@ -19,6 +19,7 @@ use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
 use cranix_store::settings::Settings;
 use cranix_store::substitute::Substituters;
+use cranix_store::wanted::Wanted;
 use cranix_store::{Missing, PathInfo, Store};
 
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Op, Realisation, minor};
@@ -1469,13 +1470,15 @@ impl Conn<'_> {
 
     /// Derivations (with the outputs asked for) among `targets`; opaque
     /// paths are substituted when they are missing.
-    fn drvs_of(&self, targets: &[DerivedPath]) -> Result<Vec<StorePath>> {
-        let mut drvs = Vec::new();
+    fn drvs_of(&self, targets: &[DerivedPath]) -> Result<Wanted> {
+        let mut wanted = Wanted::default();
         let mut opaque = Vec::new();
         for t in targets {
             match t {
                 DerivedPath::Opaque(p) => opaque.push(p.clone()),
-                DerivedPath::Built { drv, .. } => drvs.push(drv.clone()),
+                DerivedPath::Built { drv, outputs } => {
+                    wanted.add(drv, outputs.as_ref());
+                }
             }
         }
         self.substitute(&opaque)?;
@@ -1485,12 +1488,12 @@ impl Conn<'_> {
             }
             self.add_temp_root(p);
         }
-        Ok(drvs)
+        Ok(wanted)
     }
 
     fn realise(
         &self,
-        drvs: &[StorePath],
+        wanted: &Wanted,
         failures: Option<Arc<Mutex<Failures>>>,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let _g = self.d.gc.read().unwrap();
@@ -1499,11 +1502,11 @@ impl Conn<'_> {
         if !self.substitute {
             opts.substitute = false;
         }
-        let res = self.store().realise(drvs, &opts)?;
+        let res = self.store().realise_outputs(wanted, &opts)?;
         // The build trace names a derivation by the path of its resolved
         // form, as Nix does; a build keeps that derivation in the store.
         let mut used: Vec<StorePath> = Vec::new();
-        let mut todo: Vec<StorePath> = drvs.to_vec();
+        let mut todo: Vec<StorePath> = wanted.drvs().cloned().collect();
         while let Some(d) = todo.pop() {
             if used.contains(&d) {
                 continue;
@@ -1609,13 +1612,12 @@ impl Conn<'_> {
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let s = self.store();
         let mut before = BTreeMap::new();
-        let mut present_before = BTreeMap::new();
+        let mut present_before: BTreeMap<StorePath, BTreeMap<String, StorePath>> = BTreeMap::new();
         for t in targets {
             match t {
                 DerivedPath::Built { drv, .. } => {
                     let d = s.read_derivation(drv)?;
                     let present = self.present_outputs(drv, &d);
-                    before.insert(drv.clone(), present.len() == d.outputs.len());
                     present_before.insert(drv.clone(), present);
                 }
                 DerivedPath::Opaque(p) => {
@@ -1717,7 +1719,13 @@ impl Conn<'_> {
                         .keys()
                         .filter(|n| outputs.as_ref().is_none_or(|o| o.contains(*n)))
                         .collect();
-                    if let Some(e) = failure(&front_path, &d, &present, &wanted) {
+                    let unknown = outputs.iter().flatten().any(|n| !d.outputs.contains_key(n));
+                    if let (true, Err(e)) = (unknown, &all) {
+                        BuildResult {
+                            status: BuildStatus::PermanentFailure,
+                            ..BuildResult::failure(e.clone())
+                        }
+                    } else if let Some(e) = failure(&front_path, &d, &present, &wanted) {
                         BuildResult {
                             status: BuildStatus::PermanentFailure,
                             ..BuildResult::failure(e.clone())
@@ -1726,8 +1734,9 @@ impl Conn<'_> {
                         let built_here = wanted
                             .iter()
                             .any(|n| s.is_ultimate(&present[*n]).unwrap_or(false));
-                        let status = match before.get(drv) {
-                            Some(true) => BuildStatus::AlreadyValid,
+                        let had = &present_before[&front_path];
+                        let status = match wanted.iter().all(|n| had.contains_key(*n)) {
+                            true => BuildStatus::AlreadyValid,
                             _ if built_here => BuildStatus::Built,
                             _ => BuildStatus::Substituted,
                         };
@@ -1833,15 +1842,19 @@ impl Conn<'_> {
     /// the paths it would substitute (with their download and unpacked
     /// sizes), and the targets that are neither valid nor obtainable.
     fn query_missing(&self, targets: &[DerivedPath]) -> Result<Missing> {
-        let mut drvs = Vec::new();
+        let mut wanted = Wanted::default();
         let mut opaque = Vec::new();
         for t in targets {
             match t {
                 DerivedPath::Opaque(p) => opaque.push(p.clone()),
-                DerivedPath::Built { drv, .. } => drvs.push(drv.clone()),
+                DerivedPath::Built { drv, outputs } => {
+                    wanted.add(drv, outputs.as_ref());
+                }
             }
         }
-        Ok(self.store().query_missing(&drvs, &opaque, self.substitute))
+        Ok(self
+            .store()
+            .query_missing(&wanted, &opaque, self.substitute))
     }
 }
 

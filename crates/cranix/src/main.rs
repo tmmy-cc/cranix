@@ -15,6 +15,7 @@ use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{Substituters, open_cache};
+use cranix_store::wanted::Wanted;
 
 mod cache_serve;
 mod completion;
@@ -1459,24 +1460,29 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         return dry_run(cli, &ev.store, &drvs, &opts, t.flags.contains("--json"));
     }
     let check = t.flags.contains("--check") || t.flags.contains("--rebuild");
+    // A check rebuilds all outputs and compares them.
+    let wanted = match check {
+        true => Wanted::all(&paths),
+        false => drvs.iter().collect(),
+    };
     if check && cli.remote.is_some() {
         return Err("build --check rebuilds in a local store; pass --store DIR".into());
     }
     let (res, mut session) = match installable
         .as_ref()
-        .and_then(|_| flake_cmd::present_outputs(&ev, &paths))
+        .and_then(|_| flake_cmd::present_outputs(&ev, &wanted))
     {
         Some(r) => (r, None),
         None => match &cli.remote {
             Some(u) => {
                 let mut s = remote::Session::open(u)?;
-                (s.realise(&ev.store, &paths, &opts)?, Some(s))
+                (s.realise(&ev.store, &wanted, &opts)?, Some(s))
             }
             None => {
                 remote::configure_builders(&mut opts, &cli.settings.builders)?;
-                let m = ev.store.query_missing(&paths, &[], opts.substitute);
+                let m = ev.store.query_missing(&wanted, &[], opts.substitute);
                 print_missing(&ev.store.dir, &m, &ev.store.build_order(&m.build));
-                (ev.store.realise(&paths, &opts)?, None)
+                (ev.store.realise_outputs(&wanted, &opts)?, None)
             }
         },
     };
@@ -1594,11 +1600,11 @@ fn dry_run(
     opts: &BuildOptions,
     json: bool,
 ) -> Result<(), String> {
-    let paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
+    let wanted: Wanted = drvs.iter().collect();
     match &cli.remote {
-        Some(u) => remote::Session::open(u)?.show_missing(store, &paths)?,
+        Some(u) => remote::Session::open(u)?.show_missing(store, &wanted)?,
         None => {
-            let m = store.query_missing(&paths, &[], opts.substitute);
+            let m = store.query_missing(&wanted, &[], opts.substitute);
             print_missing(&store.dir, &m, &store.build_order(&m.build));
         }
     }
@@ -2114,17 +2120,17 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     // builds; a store only reading the build trace works them out below.
     let mut trace = BuildTrace::default();
     let built = if !ca || ev.store.can_build() || cli.remote.is_some() {
-        let paths: Vec<StorePath> = wanted.iter().map(|(d, _)| d.clone()).collect();
+        let outputs: Wanted = wanted.iter().collect();
         match &cli.remote {
             Some(u) => {
                 let mut s = remote::Session::open(u)?;
-                let r = s.realise(&ev.store, &paths, &build_options(cli))?;
+                let r = s.realise(&ev.store, &outputs, &build_options(cli))?;
                 // A daemon keeps the build trace in the store it serves,
                 // which evaluation here does not hold.
                 trace.trace = Store::trace_store(&Store::open_at_dir(&s.store_dir()?)?)?;
                 r
             }
-            None => ev.store.realise(&paths, &build_options(cli))?,
+            None => ev.store.realise_outputs(&outputs, &build_options(cli))?,
         }
     } else {
         BTreeMap::new()

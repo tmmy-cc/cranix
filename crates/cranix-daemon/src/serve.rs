@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
+use cranix_store::wanted::Wanted;
 use cranix_store::{PathInfo, Store};
 
 use crate::client::{LogOptions, StoreUri, UriKind, ssh_command};
@@ -595,20 +596,20 @@ fn serve_loop(
                     .map_err(other)?;
                 let keep_failed = read_build_options(r, v)?;
                 let opts = serve_build_options(opts, keep_failed);
-                let drvs: Vec<StorePath> = targets
-                    .iter()
-                    .filter_map(|t| match t {
-                        DerivedPath::Built { drv, .. } => Some(drv.clone()),
-                        DerivedPath::Opaque(_) => None,
-                    })
-                    .collect();
+                let mut wanted = Wanted::default();
+                for t in &targets {
+                    if let DerivedPath::Built { drv, outputs } = t {
+                        wanted.add(drv, outputs.as_ref());
+                    }
+                }
                 let missing = targets.iter().find_map(|t| match t {
                     DerivedPath::Opaque(p) if !store.is_valid(p) => {
                         Some(format!("path '{}' is not valid", sd.print(p)))
                     }
                     _ => None,
                 });
-                match missing.map_or_else(|| store.realise(&drvs, &opts).map(|_| ()), Err) {
+                match missing.map_or_else(|| store.realise_outputs(&wanted, &opts).map(|_| ()), Err)
+                {
                     Ok(()) => w.write_u64(0)?,
                     Err(e) => {
                         w.write_u64(1)?;

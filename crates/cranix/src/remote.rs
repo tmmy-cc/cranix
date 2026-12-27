@@ -16,6 +16,7 @@ use cranix_daemon::server::{Daemon, DaemonConfig};
 use cranix_store::Store;
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::Settings;
+use cranix_store::wanted::Wanted;
 
 /// Installs remote builders from `spec` into `opts`.
 pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), String> {
@@ -40,6 +41,20 @@ pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
     Store::open(sd, root.join("store"), root.join("var"))
 }
 
+fn drvs(wanted: &Wanted) -> Vec<StorePath> {
+    wanted.drvs().cloned().collect()
+}
+
+fn targets(wanted: &Wanted) -> Vec<DerivedPath> {
+    wanted
+        .iter()
+        .map(|(d, outputs)| DerivedPath::Built {
+            drv: d.clone(),
+            outputs: outputs.cloned(),
+        })
+        .collect()
+}
+
 /// A connection to the store named by `--store`.
 pub struct Session {
     conn: Box<dyn RemoteStore>,
@@ -55,28 +70,22 @@ impl Session {
         })
     }
 
-    /// Copies the closures of `drvs` from `eval` and prints what building
-    /// them on the daemon would do.
-    pub fn show_missing(&mut self, eval: &Store, drvs: &[StorePath]) -> Result<(), String> {
-        self.copy_closure(eval, drvs)?;
-        let targets: Vec<DerivedPath> = drvs
-            .iter()
-            .map(|d| DerivedPath::Built {
-                drv: d.clone(),
-                outputs: None,
-            })
-            .collect();
+    /// Copies the closures of the derivations from `eval` and prints what
+    /// building the outputs `wanted` on the daemon would do.
+    pub fn show_missing(&mut self, eval: &Store, wanted: &Wanted) -> Result<(), String> {
+        self.copy_closure(eval, &drvs(wanted))?;
+        let targets = targets(wanted);
         let m = self.conn.query_missing(&targets)?;
         crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m.build));
         Ok(())
     }
 
-    /// Copies the closures of `drvs` from `eval` and builds them on the
-    /// daemon. Returns each derivation's output paths.
+    /// Copies the closures of the derivations from `eval` and builds the
+    /// outputs `wanted` on the daemon. Returns their paths.
     pub fn realise(
         &mut self,
         eval: &Store,
-        drvs: &[StorePath],
+        wanted: &Wanted,
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
         let c = &mut self.conn;
@@ -106,16 +115,10 @@ impl Session {
         }
         c.set_options(&copts)?;
 
-        self.copy_closure(eval, drvs)?;
+        self.copy_closure(eval, &drvs(wanted))?;
         let c = &mut self.conn;
 
-        let targets: Vec<DerivedPath> = drvs
-            .iter()
-            .map(|d| DerivedPath::Built {
-                drv: d.clone(),
-                outputs: None,
-            })
-            .collect();
+        let targets = targets(wanted);
         let m = c.query_missing(&targets)?;
         let order = eval.build_order(&m.build);
         crate::print_missing(c.store_dir(), &m, &order);
@@ -140,13 +143,18 @@ impl Session {
             // them, or the realisations the build registered.
             if outs.is_empty() {
                 let drv_text = eval.read_derivation(&drv)?;
-                let names: Vec<String> = drv_text.outputs.keys().cloned().collect();
+                let names: Vec<String> = drv_text
+                    .outputs
+                    .keys()
+                    .filter(|n| wanted.wants(&drv, n))
+                    .cloned()
+                    .collect();
                 for (n, r) in self.conn.query_realisations(&drv, &names)? {
                     outs.insert(n, r.out_path);
                 }
                 // Last resort: the output paths the derivation fixes.
-                for (n, o) in &drv_text.outputs {
-                    if let Some(p) = &o.path {
+                for n in &names {
+                    if let Some(p) = &drv_text.outputs[n].path {
                         outs.entry(n.clone()).or_insert_with(|| p.clone());
                     }
                 }

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cranix_core::{NarInfo, StoreDir, StorePath};
 
 use crate::Store;
+use crate::wanted::Wanted;
 
 /// The answer to a missing-paths query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,24 +65,24 @@ impl Missing {
 }
 
 impl Store {
-    /// What realising the outputs of `drvs` and the paths `opaque` would
-    /// do, substituting only when `substitute` is set.
+    /// What realising the outputs `wanted` and the paths `opaque` would do, substituting only when `substitute` is set.
     pub fn query_missing(
         &self,
-        drvs: &[StorePath],
+        wanted: &Wanted,
         opaque: &[StorePath],
         substitute: bool,
     ) -> Missing {
         let mut m = Missing::default();
-        let mut todo: Vec<StorePath> = drvs.to_vec();
+        let mut wanted = wanted.clone();
+        let mut todo: Vec<StorePath> = wanted.drvs().cloned().collect();
+        let mut plans: BTreeMap<StorePath, BTreeMap<StorePath, NarInfo>> = BTreeMap::new();
         let mut want_subst: Vec<StorePath> = opaque
             .iter()
             .filter(|p| !self.is_valid(p))
             .cloned()
             .collect();
-        let mut seen = BTreeSet::new();
         while let Some(p) = todo.pop() {
-            if !seen.insert(p.clone()) {
+            if m.build.contains(&p) {
                 continue;
             }
             let Ok(d) = self.read_derivation(&p) else {
@@ -89,20 +90,31 @@ impl Store {
                 want_subst.push(p);
                 continue;
             };
-            if !self.missing_outputs(&p, &d).unwrap_or(true) {
+            if !self.missing_wanted(&p, &d, &wanted).unwrap_or(true) {
                 continue;
             }
-            let static_outs: Option<Vec<StorePath>> =
-                d.outputs.values().map(|o| o.path.clone()).collect();
+            let static_outs: Option<Vec<StorePath>> = wanted
+                .of(&p, &d)
+                .map(|n| d.outputs[n].path.clone())
+                .collect();
             if let Some(outs) = static_outs.filter(|_| substitute)
                 && let Some(plan) = self.substitution_plan(&outs)
             {
-                m.add_plan(plan);
+                plans.insert(p, plan);
                 continue;
             }
+            plans.remove(&p);
             m.build.insert(p);
-            todo.extend(d.input_drvs.keys().cloned());
+            // More may be wanted of a derivation that was looked at.
+            for (i, outs) in &d.input_drvs {
+                if wanted.add(i, Some(outs)) {
+                    todo.push(i.clone());
+                }
+            }
             want_subst.extend(d.input_srcs.iter().filter(|q| !self.is_valid(q)).cloned());
+        }
+        for plan in plans.into_values() {
+            m.add_plan(plan);
         }
         for p in want_subst {
             match self

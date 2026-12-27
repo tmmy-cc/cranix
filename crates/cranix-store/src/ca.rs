@@ -14,6 +14,7 @@ use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
 use crate::build::{BuildOptions, Built};
 use crate::realisation::{DrvOutput, Realisation};
+use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
 impl Store {
@@ -33,15 +34,39 @@ impl Store {
         )
     }
 
+    /// The path a build uses in place of the valid output `path`, the same
+    /// as Nix's.
+    pub(crate) fn fallback_path(
+        &self,
+        drv_path: &StorePath,
+        path: &StorePath,
+    ) -> Result<StorePath> {
+        self.dir.make_store_path(
+            &format!("rewrite:{}:{}", drv_path.base_name(), path.base_name()),
+            &Hash::from_bytes(HashAlgo::Sha256, &[0; 32]),
+            path.name(),
+        )
+    }
+
     /// The output paths of `drv`: static ones, or those of its realisations.
     pub fn output_paths(
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
     ) -> Result<BTreeMap<String, StorePath>> {
+        self.wanted_paths(drv_path, drv, &Wanted::all(std::slice::from_ref(drv_path)))
+    }
+
+    /// The paths of the outputs `wanted` of `drv`.
+    pub(crate) fn wanted_paths(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        wanted: &Wanted,
+    ) -> Result<BTreeMap<String, StorePath>> {
         let mut out = BTreeMap::new();
-        for (name, o) in &drv.outputs {
-            let p = match &o.path {
+        for name in wanted.of(drv_path, drv) {
+            let p = match &drv.outputs[name].path {
                 Some(p) => p.clone(),
                 None => match self.query_output_realisation(drv_path, name)? {
                     Some(r) => r.out_path,
@@ -394,7 +419,11 @@ impl Store {
 
     /// Replaces the given equal-length strings throughout the file system
     /// object at `real` (contents, names and symlink targets).
-    fn rewrite_path(&self, real: &Path, rewrites: &BTreeMap<String, String>) -> Result<()> {
+    pub(crate) fn rewrite_path(
+        &self,
+        real: &Path,
+        rewrites: &BTreeMap<String, String>,
+    ) -> Result<()> {
         let tmp = real.with_extension(format!("rewrite-{}", std::process::id()));
         {
             let f =

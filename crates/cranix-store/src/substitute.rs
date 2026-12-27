@@ -20,6 +20,7 @@ use crate::http::HttpClient;
 use crate::narinfo_cache::{self, NarinfoCache};
 use crate::realisation::DrvOutput;
 use crate::settings::Settings;
+use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil};
 
 /// The most lookups remembered in memory: more than one operation's
@@ -362,7 +363,7 @@ impl Store {
         Some(plan)
     }
 
-    /// Fetches the realisations of `drv`'s outputs that have no static path
+    /// Fetches the realisations of the outputs `wanted` of `drv` that have no static path
     /// from the caches, with the paths they name. Realisations need a
     /// signature by a trusted key when `require-sigs` is set. Returns
     /// whether every output of `drv` is known afterwards.
@@ -370,14 +371,17 @@ impl Store {
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
+        wanted: &Wanted,
         logger: Option<&Arc<dyn BuildLogger>>,
     ) -> Result<bool> {
         if self.subst.is_empty() {
             return Ok(false);
         }
         let h = self.static_output_hash(drv)?;
-        for (name, o) in &drv.outputs {
-            if o.path.is_some() || self.query_output_realisation(drv_path, name)?.is_some() {
+        for name in wanted.of(drv_path, drv) {
+            if drv.outputs[name].path.is_some()
+                || self.query_output_realisation(drv_path, name)?.is_some()
+            {
                 continue;
             }
             let id = DrvOutput::new(drv_path.clone(), name.clone());
