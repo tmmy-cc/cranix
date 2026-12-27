@@ -517,7 +517,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         } else {
             y.iter().filter(|(k, _)| x.contains(k)).cloned().collect()
         };
-        Ok(Value::attrs(Attrs::from_entries(v)))
+        Ok(Value::attrs(Attrs::from_entries(v).positions_of(&y)))
     }),
     prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(
         ev.force(&a[0])?,
@@ -792,13 +792,13 @@ pub static PRIMOPS: &[PrimOp] = &[
         if names.is_empty() {
             return Ok(Value::Attrs(s));
         }
-        Ok(Value::attrs(Attrs::from_entries(
-            s.entries_uncached()
-                .iter()
-                .filter(|(k, _)| !names.contains(k.as_str()))
-                .cloned()
-                .collect(),
-        )))
+        let kept = s
+            .entries_uncached()
+            .iter()
+            .filter(|(k, _)| !names.contains(k.as_str()))
+            .cloned()
+            .collect();
+        Ok(Value::attrs(Attrs::from_entries(kept).positions_of(&s)))
     }),
     prim!("replaceStrings", 3, replace_strings),
     prim!("scopedImport", 2, |ev, a| {
@@ -1088,10 +1088,11 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("unsafeGetAttrPos", 2, |ev, a| {
         let name = Sym::new(&ev.force_plain_str(&a[0])?);
-        let Some(pos) = ev.force_attrs(&a[1])?.position(&name) else {
-            return Ok(Value::Null);
-        };
-        Ok(ev.pos_value(pos))
+        let set = ev.force_attrs(&a[1])?;
+        Ok(match set.position(&name).filter(|_| set.contains(&name)) {
+            Some(pos) => ev.pos_value(pos),
+            None => Value::Null,
+        })
     }),
     prim!("warn", 2, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;

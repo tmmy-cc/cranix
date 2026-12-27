@@ -152,7 +152,7 @@ set), `mapAttrs` results share one function and the attribute's interned
 name, and `intersectAttrs` walks its smaller argument. Evaluating a single
 package attribute of nixpkgs takes within 30% of Nix 2.35.6's time and uses
 less memory; whole-top-level workloads such as every
-`haskellPackages` `drvPath` need about a fifth more, as the table under
+`haskellPackages` `drvPath` need about a fifth more memory, as the table under
 [Profiling](#profiling) shows.
 
 **Store.** A store has a *logical* directory (the one baked into hashes) and
@@ -1253,7 +1253,7 @@ Memory is compared with Nix by the peak memory footprint that macOS
 0.8 GB between runs there, since macOS compresses memory.
 `scripts/bench-parity.sh NIXPKGS [NAME=NIX_INSTANTIATE]...` runs cranix as
 `nix-instantiate` beside other tools with `--eval --strict
---readonly-mode` and prints this table. The best of three runs (two for
+--readonly-mode` and prints a row for each tool. The table has the best of three runs (two for
 haskellPackages) after one that fills the parse cache, on an aarch64-darwin
 machine with nixpkgs 26.11pre, Nix 2.35.6 and Lix 2.95.4. The results of
 the tools are identical.
@@ -1275,7 +1275,7 @@ the tools are identical.
 | haskellPackages | 2445 MiB, 11.61 s | 2073 MiB, 10.38 s | 2985 MiB, 10.23 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
-values with the smallest footprint on both workloads. Single release.nix
+values with the smallest footprint for haskellPackages. Single release.nix
 jobs need more than one evaluation of the nightly parity run may use
 (`tests` takes 6.7 GB in cranix and 6.4 GB in Nix), so that run splits its
 jobs for both tools.

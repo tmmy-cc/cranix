@@ -293,7 +293,6 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                 true => ev.force(&v)?,
                 false => crate::auto_call(&ev, cli, v)?,
             };
-            crate::progress::close();
             match form {
                 Form::Raw => {
                     let opts = CoerceOpts {
@@ -301,11 +300,14 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                         copy: true,
                     };
                     let s = ev.coerce_to_string(&v, &opts, &mut Context::new());
-                    print!("{}", s.map_err(raw_frame)?);
+                    let s = s.map_err(raw_frame)?;
+                    crate::progress::close();
+                    print!("{s}");
                 }
                 Form::Xml => {
                     let opts = xml::XmlOptions { strict, location };
                     let (text, r) = xml::write_xml(&ev, &v, opts);
+                    crate::progress::close();
                     print!("{text}");
                     r?;
                 }
@@ -313,13 +315,16 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                     let mut s = String::new();
                     let opts = JsonOptions { strict, copy: true };
                     print::to_json_with(&ev, &v, &mut s, &mut Context::new(), opts)?;
+                    crate::progress::close();
                     println!("{s}");
                 }
                 Form::Plain => {
                     if strict {
                         ev.deep_force(&v)?;
                     }
-                    println!("{}", print::print_ambiguous(&ev, &v, strict)?);
+                    let s = print::print_ambiguous(&ev, &v, strict)?;
+                    crate::progress::close();
+                    println!("{s}");
                 }
             }
         }

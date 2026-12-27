@@ -55,7 +55,7 @@ measure() { # NAME PROGRAM WORKLOAD
   # cranix is nix-instantiate under that name.
   case ${2##*/} in
     cranix*)
-      ln -sf "$2" "$home/nix-instantiate"
+      ln -sf "$(realpath "$2")" "$home/nix-instantiate"
       cmd=("$home/nix-instantiate" --eval)
       ;;
   esac
@@ -70,8 +70,9 @@ for w in ${WORKLOADS:-hello python3 git nixos release.nix haskellPackages}; do
   for tool; do
     name=${tool%%=*}
     measure "$name" "${tool#*=}" "$w" > /dev/null || continue
+    result=$(tr -d '\n' < "$tmp/out" | sed 's/.*\/store\///' | cut -c1-40)
     for _ in $(seq "${RUNS:-3}"); do measure "$name" "${tool#*=}" "$w"; done |
-      awk -v w="$w" -v n="$name" -v r="$(tr -d '\n' < "$tmp/out" | sed 's/.*\/store\///' | cut -c1-40)" '
+      awk -v w="$w" -v n="$name" -v r="$result" '
         NR == 1 || $1 < t { t = $1 } NR == 1 || $2 < m { m = $2 }
         END { printf "| %s | %s | %d MiB | %.2f s | %s |\n", w, n, m, t, r }'
   done

@@ -594,6 +594,13 @@ impl Attrs {
         self
     }
 
+    /// The set with the attribute positions of `from`, whose attributes it
+    /// takes.
+    pub fn positions_of(mut self, from: &Attrs) -> Attrs {
+        self.pos = from.pos;
+        self
+    }
+
     /// Where the attribute `k` was defined, if a set expression made it.
     pub fn position(&self, k: &Sym) -> Option<crate::ast::Pos> {
         self.pos?.get(k)

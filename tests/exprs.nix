@@ -280,6 +280,10 @@ let d = derivation { name = "d"; system = "x"; builder = "/b"; }; in [ (builtins
 #---
 [ (builtins.unsafeGetAttrPos "a" { a = 1; }) __curPos ]
 #---
+let s = { a = 1; b = 2;
+  c = 3; }; p = builtins.unsafeGetAttrPos; r = removeAttrs s [ "a" ];
+in [ (p "b" r) (p "a" r) (p "c" (builtins.intersectAttrs { c = 0; } s)) (p "c" (builtins.intersectAttrs (s // { x = 1; }) { c = 9; })) (p "b" (r // { b = 1; })) (p "c" (r // { b = 1; })) ]
+#---
 # features: parse-toml-timestamps
 builtins.fromTOML "a = 07:32:00.5\nb = 07:32:00.1234\nc = 1979-05-27T07:32:00.1234567891Z\nd = 07:32:00.000\ne = 1979-05-27T07:32:00.123456Z\nf = 1979-05-27T07:32:00.0001-07:30"
 #---
