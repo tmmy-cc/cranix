@@ -319,3 +319,49 @@ fn durations_and_osv_zip() {
     assert_eq!(code, 2);
     assert_eq!(ids(&out), ["GHSA-aaaa"]);
 }
+
+#[test]
+fn updates_replace_complete_databases() {
+    let env = Env::new("replace");
+    let db = env.root.join("db");
+    fs::create_dir_all(&db).unwrap();
+    // The indexes of an earlier version, and what interrupted updates left.
+    for f in ["osv.json", "nvd.json", ".db.sqlite.1", ".db.sqlite.2"] {
+        fs::write(db.join(f), "{}").unwrap();
+    }
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(db.join(".db.sqlite.1"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    env.import();
+    let files = || {
+        let mut v: Vec<String> = fs::read_dir(&db)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(files(), [".db.sqlite.2", "db.sqlite", "meta.json"]);
+
+    // An import that fails leaves the database as it was.
+    let before = env.scan(&[]);
+    fs::write(env.root.join("bad.json"), r#"{"vulnerabilities": [{}, "#).unwrap();
+    let (code, _, err) = env.run(&[
+        "vuln-db",
+        "import",
+        "--db",
+        &env.path("db"),
+        "--osv",
+        &env.path("osv"),
+        "--nvd",
+        &env.path("bad.json"),
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("bad.json"), "{err}");
+    assert_eq!(files(), [".db.sqlite.2", "db.sqlite", "meta.json"]);
+    assert_eq!(env.scan(&[]), before);
+}

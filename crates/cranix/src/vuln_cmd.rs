@@ -5,11 +5,10 @@
 //! `--fail-on` severity remains, 2 when one does, 3 when the database is
 //! missing or older than `--max-db-age`, and 64 for wrong arguments.
 
-use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use cranix_sbom::vuln::{self, Db, Threshold};
+use cranix_sbom::vuln::{self, Db, DbWriter, Threshold};
 use cranix_store::http::HttpClient;
 use serde_json::Value;
 
@@ -60,30 +59,33 @@ fn parse_duration(s: &str) -> Option<i64> {
     )
 }
 
-/// OSV records from a JSON file, a directory of them, or a zip archive.
-fn osv_records(path: &Path) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
+/// Adds the OSV records of a JSON file, a directory of them, or a zip
+/// archive.
+fn add_osv(db: &DbWriter, path: &Path) -> Result<(), String> {
+    if path.extension().is_none_or(|e| e != "zip") {
+        return add_osv_files(db, path);
+    }
+    let tmp = std::env::temp_dir().join(format!("cranix-osv-{}-{}", std::process::id(), now()));
+    let r = std::process::Command::new("unzip")
+        .args(["-q", "-o"])
+        .arg(path)
+        .arg("-d")
+        .arg(&tmp)
+        .status()
+        .map_err(|e| format!("running unzip: {e}"))
+        .and_then(|st| match st.success() {
+            true => add_osv_files(db, &tmp),
+            false => Err(format!("unpacking '{}' failed", path.display())),
+        });
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
+
+fn add_osv_files(db: &DbWriter, path: &Path) -> Result<(), String> {
     let mut files = Vec::new();
-    let tmp;
-    let dir = if path.extension().is_some_and(|e| e == "zip") {
-        tmp = std::env::temp_dir().join(format!("cranix-osv-{}-{}", std::process::id(), now()));
-        let st = std::process::Command::new("unzip")
-            .args(["-q", "-o"])
-            .arg(path)
-            .arg("-d")
-            .arg(&tmp)
-            .status()
-            .map_err(|e| format!("running unzip: {e}"))?;
-        if !st.success() {
-            return Err(format!("unpacking '{}' failed", path.display()));
-        }
-        tmp.clone()
-    } else {
-        path.to_path_buf()
-    };
-    if dir.is_dir() {
-        for e in std::fs::read_dir(&dir)
-            .map_err(|e| format!("reading '{}': {e}", dir.display()))?
+    if path.is_dir() {
+        for e in std::fs::read_dir(path)
+            .map_err(|e| format!("reading '{}': {e}", path.display()))?
             .flatten()
         {
             if e.path().extension().is_some_and(|x| x == "json") {
@@ -91,7 +93,7 @@ fn osv_records(path: &Path) -> Result<Vec<Value>, String> {
             }
         }
     } else {
-        files.push(dir.clone());
+        files.push(path.to_path_buf());
     }
     files.sort();
     for f in files {
@@ -100,27 +102,22 @@ fn osv_records(path: &Path) -> Result<Vec<Value>, String> {
         match serde_json::from_str::<Value>(&t)
             .map_err(|e| format!("parsing '{}': {e}", f.display()))?
         {
-            Value::Array(a) => out.extend(a),
-            v => out.push(v),
+            Value::Array(a) => a.iter().try_for_each(|r| db.add_osv(r))?,
+            v => db.add_osv(&v)?,
         }
     }
-    if dir != path {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    Ok(out)
+    Ok(())
 }
 
-/// An NVD 2.0 feed, gzip-compressed or not.
-fn nvd_feed(path: &Path) -> Result<Value, String> {
+/// Adds an NVD 2.0 feed, gzip-compressed or not.
+fn add_nvd(db: &DbWriter, path: &Path) -> Result<(), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("reading '{}': {e}", path.display()))?;
-    let mut text = String::new();
     if path.extension().is_some_and(|e| e == "gz") {
-        flate2::read::GzDecoder::new(f).read_to_string(&mut text)
+        db.add_nvd(BufReader::new(flate2::read::GzDecoder::new(f)))
     } else {
-        std::io::BufReader::new(f).read_to_string(&mut text)
+        db.add_nvd(BufReader::new(f))
     }
-    .map_err(|e| format!("reading '{}': {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("parsing '{}': {e}", path.display()))
+    .map_err(|e| format!("parsing '{}': {e}", path.display()))
 }
 
 fn download(http: &HttpClient, url: &str, dest: &Path) -> Result<(), String> {
@@ -173,8 +170,10 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
             f => return Err(format!("vuln-db: unknown argument '{f}'\n{DB_USAGE}")),
         }
     }
-    let mut osv = BTreeMap::new();
-    let mut nvd = BTreeMap::new();
+    if !matches!(sub.as_str(), "update" | "import") {
+        return Err(DB_USAGE.into());
+    }
+    let out = DbWriter::create(&db)?;
     let mut sources = Vec::new();
     match sub.as_str() {
         "update" => {
@@ -188,7 +187,8 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                         format!("https://osv-vulnerabilities.storage.googleapis.com/{eco}/all.zip");
                     let f = tmp.join(format!("{eco}.zip"));
                     download(&http, &url, &f)?;
-                    vuln::import_osv(osv_records(&f)?, &mut osv);
+                    add_osv(&out, &f)?;
+                    let _ = std::fs::remove_file(&f);
                     sources.push(format!("osv:{eco}"));
                 }
                 if let Some((a, b)) = years {
@@ -198,7 +198,7 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                         );
                         let f = tmp.join(format!("nvd-{y}.json.gz"));
                         download(&http, &url, &f)?;
-                        vuln::import_nvd(&nvd_feed(&f)?, &mut nvd);
+                        add_nvd(&out, &f)?;
                         let _ = std::fs::remove_file(&f);
                     }
                     sources.push(format!("nvd:{a}-{b}"));
@@ -208,24 +208,23 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&tmp);
             r?;
         }
-        "import" => {
+        _ => {
             for p in &osv_in {
-                vuln::import_osv(osv_records(p)?, &mut osv);
+                add_osv(&out, p)?;
                 sources.push(format!("osv:{}", p.display()));
             }
             for p in &nvd_in {
-                vuln::import_nvd(&nvd_feed(p)?, &mut nvd);
+                add_nvd(&out, p)?;
                 sources.push(format!("nvd:{}", p.display()));
             }
         }
-        _ => return Err(DB_USAGE.into()),
     }
-    vuln::write_db(&db, &osv, &nvd, &sources, now())?;
+    let (osv, nvd) = out.finish(&sources, now())?;
     eprintln!(
         "wrote '{}': {} OSV packages, {} NVD products",
         db.display(),
-        osv.len(),
-        nvd.len()
+        osv,
+        nvd
     );
     Ok(())
 }
@@ -304,7 +303,7 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             ),
         );
     }
-    let (findings, suppressed) = vuln::apply_vex(vuln::scan(&db, &targets), &statements);
+    let (findings, suppressed) = vuln::apply_vex(vuln::scan(&db, &targets)?, &statements);
     if let Some(f) = &report_file {
         let text =
             serde_json::to_string_pretty(&vuln::report(&db, &findings, suppressed)).unwrap() + "\n";

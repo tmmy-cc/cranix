@@ -1,11 +1,14 @@
 //! Vulnerability scanning of CycloneDX SBOMs against OSV and the NVD.
 //!
-//! The database is a directory with compact indexes built from the
-//! published data ([`import_osv`], [`import_nvd`]):
+//! The database is a directory with `meta.json`,
+//! `{"updated": SECONDS, "sources": [...]}`, and the SQLite file
+//! `db.sqlite`. It is built from the published data one record at a time
+//! ([`DbWriter`]), and a scan reads only the advisories of the packages it
+//! looks for:
 //!
-//! - `meta.json`: `{"updated": SECONDS, "sources": [...]}`;
-//! - `osv.json`: OSV advisories by `<ecosystem>/<package>`;
-//! - `nvd.json`: CVE configurations by CPE product.
+//! - `advisories`: the parts of an advisory that its packages share, as JSON;
+//! - `affected`: the affected versions by `osv:<ecosystem>/<package>` or
+//!   `nvd:<CPE product>`, as JSON.
 //!
 //! Ecosystem packages (`pkg:pypi`, `pkg:cargo`, `pkg:npm`, `pkg:golang`)
 //! are matched against the advisories of their ecosystem. Other
@@ -17,8 +20,10 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -276,13 +281,122 @@ pub fn parse_purl(p: &str) -> Option<(String, String, Option<String>)> {
 
 // ---- The database ----
 
-/// Writes the indexes and `meta.json` of a database.
-fn write_json(dir: &Path, name: &str, v: &Value) -> Result<()> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, v.to_string()).map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
-    std::fs::rename(&tmp, dir.join(name))
-        .map_err(|e| format!("writing '{}': {e}", dir.join(name).display()))
+const DB_FILE: &str = "db.sqlite";
+/// The files of a database before it was in SQLite.
+const OLD_FILES: &[&str] = &["osv.json", "nvd.json"];
+
+fn sql(e: rusqlite::Error) -> String {
+    format!("vulnerability database: {e}")
+}
+
+/// Removes the incomplete databases that interrupted updates left a day ago
+/// or earlier.
+fn remove_stale(dir: &Path) {
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let incomplete = e
+            .file_name()
+            .to_str()
+            .and_then(|n| {
+                n.strip_prefix('.')?
+                    .strip_prefix(DB_FILE)?
+                    .strip_prefix('.')
+            })
+            .is_some_and(|pid| pid.parse::<u32>().is_ok());
+        let age = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
+        if incomplete && matches!(age, Ok(Ok(age)) if age > day) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Builds a database, which takes the place of the one in the directory
+/// when it is complete.
+pub struct DbWriter {
+    dir: PathBuf,
+    tmp: PathBuf,
+    db: rusqlite::Connection,
+}
+
+impl DbWriter {
+    pub fn create(dir: &Path) -> Result<DbWriter> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+        remove_stale(dir);
+        let tmp = dir.join(format!(".{DB_FILE}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let db = rusqlite::Connection::open(&tmp)
+            .map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+        let w = DbWriter {
+            dir: dir.to_path_buf(),
+            tmp,
+            db,
+        };
+        // An incomplete file is thrown away, so it needs no journal.
+        w.db.execute_batch(
+            "PRAGMA journal_mode = OFF;
+             PRAGMA synchronous = OFF;
+             CREATE TABLE advisories (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE affected (key TEXT NOT NULL, advisory INTEGER NOT NULL, data TEXT NOT NULL);
+             BEGIN;",
+        )
+        .map_err(sql)?;
+        Ok(w)
+    }
+
+    /// Adds an advisory with what it affects, by key.
+    fn add(&self, advisory: &Value, affected: &[(String, Value)]) -> Result<()> {
+        if affected.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .prepare_cached("INSERT INTO advisories (data) VALUES (?)")
+            .and_then(|mut q| q.execute([advisory.to_string()]))
+            .map_err(sql)?;
+        let id = self.db.last_insert_rowid();
+        let mut q = self
+            .db
+            .prepare_cached("INSERT INTO affected VALUES (?, ?, ?)")
+            .map_err(sql)?;
+        for (key, data) in affected {
+            q.execute((key, id, data.to_string())).map_err(sql)?;
+        }
+        Ok(())
+    }
+
+    /// Puts the database, updated at `now`, in place. Returns the numbers of
+    /// OSV packages and NVD products.
+    pub fn finish(self, sources: &[String], now: i64) -> Result<(u64, u64)> {
+        self.db
+            .execute_batch("COMMIT; CREATE INDEX affected_key ON affected (key);")
+            .map_err(sql)?;
+        let count = |prefix: &str| -> Result<u64> {
+            self.db
+                .query_row(
+                    "SELECT count(DISTINCT key) FROM affected WHERE key >= ?1 || ':' AND key < ?1 || ';'",
+                    [prefix],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| n as u64)
+                .map_err(sql)
+        };
+        let counts = (count("osv")?, count("nvd")?);
+        let dest = self.dir.join(DB_FILE);
+        std::fs::rename(&self.tmp, &dest)
+            .map_err(|e| format!("writing '{}': {e}", dest.display()))?;
+        for f in OLD_FILES {
+            let _ = std::fs::remove_file(self.dir.join(f));
+        }
+        let meta = self.dir.join("meta.json");
+        let text = json!({ "updated": now, "sources": sources }).to_string();
+        std::fs::write(&meta, text).map_err(|e| format!("writing '{}': {e}", meta.display()))?;
+        Ok(counts)
+    }
+}
+
+impl Drop for DbWriter {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
 }
 
 /// The severity of an OSV record: the highest CVSS 3 base score among its
@@ -306,17 +420,15 @@ fn osv_severity(r: &Value) -> (Severity, Option<f64>) {
     }
 }
 
-/// Turns OSV records into index entries by `<ecosystem>/<package>`.
-pub fn import_osv(
-    records: impl IntoIterator<Item = Value>,
-    index: &mut BTreeMap<String, Vec<Value>>,
-) {
-    for r in records {
+impl DbWriter {
+    /// Adds an OSV record.
+    pub fn add_osv(&self, r: &Value) -> Result<()> {
         // A withdrawn record stays in OSV's data.
         if !r["withdrawn"].is_null() {
-            continue;
+            return Ok(());
         }
-        let (sev, score) = osv_severity(&r);
+        let (sev, score) = osv_severity(r);
+        let mut affected = Vec::new();
         for a in r["affected"].as_array().into_iter().flatten() {
             let (Some(eco), Some(name)) = (
                 a["package"]["ecosystem"].as_str(),
@@ -341,30 +453,33 @@ pub fn import_osv(
                 .filter(|g| g["type"] != "GIT")
                 .map(|g| g["events"].clone())
                 .collect();
-            let entry = json!({
-                "id": r["id"],
-                "aliases": r["aliases"],
-                "summary": r["summary"],
-                "severity": sev.name(),
-                "score": score,
-                "ranges": ranges,
-                "versions": a["versions"],
-            });
-            index
-                .entry(format!("{eco}/{name}"))
-                .or_default()
-                .push(entry);
+            affected.push((
+                format!("osv:{eco}/{name}"),
+                json!({ "ranges": ranges, "versions": a["versions"] }),
+            ));
         }
+        let advisory = json!({
+            "id": r["id"],
+            "aliases": r["aliases"],
+            "summary": r["summary"],
+            "severity": sev.name(),
+            "score": score,
+        });
+        self.add(&advisory, &affected)
     }
-}
 
-/// Turns NVD 2.0 feed records (`vulnerabilities[].cve`) into index
-/// entries by CPE product.
-pub fn import_nvd(feed: &Value, index: &mut BTreeMap<String, Vec<Value>>) {
-    for v in feed["vulnerabilities"].as_array().into_iter().flatten() {
-        let cve = &v["cve"];
+    /// Adds the records of an NVD 2.0 feed (`vulnerabilities[].cve`).
+    pub fn add_nvd(&self, feed: impl Read) -> Result<()> {
+        let mut json = serde_json::Deserializer::from_reader(feed);
+        json.disable_recursion_limit();
+        let feed = Feed(&|v: &Value| self.add_cve(&v["cve"]));
+        feed.deserialize(&mut json).map_err(|e| e.to_string())?;
+        json.end().map_err(|e| e.to_string())
+    }
+
+    fn add_cve(&self, cve: &Value) -> Result<()> {
         let Some(id) = cve["id"].as_str() else {
-            continue;
+            return Ok(());
         };
         let metrics = &cve["metrics"];
         let score = ["cvssMetricV31", "cvssMetricV30", "cvssMetricV2"]
@@ -383,92 +498,150 @@ pub fn import_nvd(feed: &Value, index: &mut BTreeMap<String, Vec<Value>>) {
             .find(|d| d["lang"] == "en")
             .and_then(|d| d["value"].as_str())
             .map(|s| s.chars().take(300).collect::<String>());
-        for conf in cve["configurations"].as_array().into_iter().flatten() {
-            for node in conf["nodes"].as_array().into_iter().flatten() {
-                for m in node["cpeMatch"].as_array().into_iter().flatten() {
-                    if m["vulnerable"].as_bool() != Some(true) {
-                        continue;
-                    }
-                    let Some(crit) = m["criteria"].as_str() else {
-                        continue;
-                    };
-                    let f: Vec<&str> = crit.split(':').collect();
-                    if f.len() < 6 || f[2] != "a" && f[2] != "o" {
-                        continue;
-                    }
-                    let entry = json!({
-                        "id": id,
-                        "vendor": f[3],
-                        "version": f[5],
-                        "startIncluding": m["versionStartIncluding"],
-                        "startExcluding": m["versionStartExcluding"],
-                        "endIncluding": m["versionEndIncluding"],
-                        "endExcluding": m["versionEndExcluding"],
-                        "severity": sev.name(),
-                        "score": score,
-                        "summary": summary,
-                    });
-                    index.entry(f[4].to_lowercase()).or_default().push(entry);
-                }
+        let mut affected = Vec::new();
+        let nodes = cve["configurations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["nodes"].as_array().into_iter().flatten());
+        for m in nodes.flat_map(|n| n["cpeMatch"].as_array().into_iter().flatten()) {
+            if m["vulnerable"].as_bool() != Some(true) {
+                continue;
             }
+            let Some(crit) = m["criteria"].as_str() else {
+                continue;
+            };
+            let f: Vec<&str> = crit.split(':').collect();
+            if f.len() < 6 || f[2] != "a" && f[2] != "o" {
+                continue;
+            }
+            affected.push((
+                format!("nvd:{}", f[4].to_lowercase()),
+                json!({
+                    "vendor": f[3],
+                    "version": f[5],
+                    "startIncluding": m["versionStartIncluding"],
+                    "startExcluding": m["versionStartExcluding"],
+                    "endIncluding": m["versionEndIncluding"],
+                    "endExcluding": m["versionEndExcluding"],
+                }),
+            ));
         }
+        let advisory = json!({
+            "id": id,
+            "severity": sev.name(),
+            "score": score,
+            "summary": summary,
+        });
+        self.add(&advisory, &affected)
     }
 }
 
-/// Writes a database from the indexes, updated at `now`.
-pub fn write_db(
-    dir: &Path,
-    osv: &BTreeMap<String, Vec<Value>>,
-    nvd: &BTreeMap<String, Vec<Value>>,
-    sources: &[String],
-    now: i64,
-) -> Result<()> {
-    write_json(dir, "osv.json", &serde_json::to_value(osv).unwrap())?;
-    write_json(dir, "nvd.json", &serde_json::to_value(nvd).unwrap())?;
-    write_json(
-        dir,
-        "meta.json",
-        &json!({ "updated": now, "sources": sources }),
-    )
+/// Reads a feed, giving each element of `vulnerabilities` to a function.
+struct Feed<'a>(&'a dyn Fn(&Value) -> Result<()>);
+
+impl<'de> DeserializeSeed<'de> for Feed<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Feed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an NVD 2.0 feed")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> std::result::Result<(), A::Error> {
+        while let Some(k) = m.next_key::<String>()? {
+            if k == "vulnerabilities" {
+                m.next_value_seed(Records(self.0))?;
+            } else {
+                m.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Records<'a>(&'a dyn Fn(&Value) -> Result<()>);
+
+impl<'de> DeserializeSeed<'de> for Records<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Records<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a list of vulnerabilities")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> std::result::Result<(), A::Error> {
+        while let Some(v) = s.next_element::<Value>()? {
+            (self.0)(&v).map_err(serde::de::Error::custom)?;
+        }
+        Ok(())
+    }
 }
 
 pub struct Db {
     pub updated: i64,
-    osv: BTreeMap<String, Vec<Value>>,
-    nvd: BTreeMap<String, Vec<Value>>,
+    db: rusqlite::Connection,
 }
 
 impl Db {
     pub fn open(dir: &Path) -> Result<Db> {
-        let read = |n: &str| -> Result<Value> {
-            let p = dir.join(n);
-            let t = std::fs::read_to_string(&p).map_err(|e| {
-                format!(
-                    "reading '{}': {e}; run 'cranix vuln-db update'",
-                    p.display()
-                )
-            })?;
-            serde_json::from_str(&t).map_err(|e| format!("parsing '{}': {e}", p.display()))
+        let p = dir.join(DB_FILE);
+        let fail = |p: &Path, e: &dyn std::fmt::Display| {
+            format!(
+                "reading '{}': {e}; run 'cranix vuln-db update'",
+                p.display()
+            )
         };
-        let meta = read("meta.json")?;
-        let map = |v: Value| -> BTreeMap<String, Vec<Value>> {
-            serde_json::from_value(v).unwrap_or_default()
-        };
-        let osv = if dir.join("osv.json").exists() {
-            map(read("osv.json")?)
-        } else {
-            BTreeMap::new()
-        };
-        let nvd = if dir.join("nvd.json").exists() {
-            map(read("nvd.json")?)
-        } else {
-            BTreeMap::new()
-        };
+        let meta = dir.join("meta.json");
+        let meta: Value = std::fs::read_to_string(&meta)
+            .map_err(|e| fail(&meta, &e))
+            .and_then(|t| serde_json::from_str(&t).map_err(|e| fail(&meta, &e)))?;
+        let db =
+            rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| fail(&p, &e))?;
         Ok(Db {
             updated: meta["updated"].as_i64().unwrap_or(0),
-            osv,
-            nvd,
+            db,
         })
+    }
+
+    /// What is known of `key`, in the order of the published data. Each
+    /// entry has the fields of the advisory and of what it affects.
+    fn entries(&self, key: &str) -> Result<Vec<Value>> {
+        let mut q = self
+            .db
+            .prepare_cached(
+                "SELECT v.data, a.data FROM affected a JOIN advisories v ON v.id = a.advisory
+                 WHERE a.key = ? ORDER BY a.rowid",
+            )
+            .map_err(sql)?;
+        let rows = q
+            .query_map([key], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(sql)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (advisory, affected) = r.map_err(sql)?;
+            let parse = |t: &str| {
+                serde_json::from_str::<Value>(t)
+                    .map_err(|e| format!("vulnerability database: '{key}': {e}"))
+            };
+            let mut v = parse(&advisory)?;
+            if let (Some(v), Value::Object(a)) = (v.as_object_mut(), parse(&affected)?) {
+                v.extend(a);
+            }
+            out.push(v);
+        }
+        Ok(out)
     }
 }
 
@@ -620,7 +793,7 @@ pub struct Finding {
 }
 
 /// Matches `targets` against `db`.
-pub fn scan(db: &Db, targets: &[Target]) -> Vec<Finding> {
+pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
     let mut by_key: BTreeMap<(String, String, String), Finding> = BTreeMap::new();
     let mut add = |id: String,
                    e: &Value,
@@ -668,7 +841,7 @@ pub fn scan(db: &Db, targets: &[Target]) -> Vec<Finding> {
                 name
             };
             let key = format!("{eco}/{name}");
-            for e in db.osv.get(&key).into_iter().flatten() {
+            for e in &db.entries(&format!("osv:{key}"))? {
                 if osv_matches(e, &version) {
                     add(
                         e["id"].as_str().unwrap_or("?").to_string(),
@@ -708,7 +881,7 @@ pub fn scan(db: &Db, targets: &[Target]) -> Vec<Finding> {
             if !seen.insert(prod.clone()) {
                 continue;
             }
-            for e in db.nvd.get(&prod).into_iter().flatten() {
+            for e in &db.entries(&format!("nvd:{prod}"))? {
                 if vendor
                     .as_deref()
                     .is_some_and(|v| e["vendor"].as_str() != Some(v))
@@ -732,7 +905,7 @@ pub fn scan(db: &Db, targets: &[Target]) -> Vec<Finding> {
     for f in &mut out {
         f.components.sort();
     }
-    out
+    Ok(out)
 }
 
 // ---- OpenVEX ----

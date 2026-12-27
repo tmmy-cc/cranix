@@ -74,6 +74,11 @@ reads them.
   replacing the fixed limit of 100000, and `cranix config show` reports it.
   Expressions that recurse 10000 to 100000 calls deep and evaluated before
   now fail with `stack overflow; max-call-depth exceeded`.
+- `cranix vuln-db update` and `import` build the database one record at a
+  time and `cranix vuln-scan` reads only the advisories of the packages in
+  the SBOM: with the full OSV and NVD data they need under 100 MB of
+  memory, where they took several gigabytes. The database is now one SQLite
+  file, `db.sqlite`, so one built before has to be updated.
 
 
 ### Added

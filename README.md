@@ -432,8 +432,8 @@ cranix sbom .#app -o app.cdx.json
 cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age 7d --report findings.json
 ```
 
-* The database lives in `~/.cache/cranix/vulndb` (`--db DIR`) as compact
-  indexes with the time of the update. `vuln-db update` downloads the OSV
+* The database lives in `~/.cache/cranix/vulndb` (`--db DIR`) as an SQLite
+  file with the time of the update. `vuln-db update` downloads the OSV
   dumps of `--ecosystems` and the NVD 2.0 feeds of `--nvd-years` (or
   `--no-nvd`); `vuln-db import --osv FILE|DIR|ZIP --nvd FEED.json[.gz]`
   builds one from files already at hand, such as a mirror.
