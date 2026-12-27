@@ -782,3 +782,24 @@ fn json_of_a_derivation_is_an_object() {
         assert!(e.msg.contains(want), "{}", e.msg);
     }
 }
+
+#[test]
+fn a_double_slash_goes_on_only_in_a_path() {
+    let ev = eval();
+    let path = |e: &str| {
+        let src = format!("let b = \"c\"; s = {{ x = 1; }}; in toString ({e})");
+        ev.eval_string(&src, "/w")
+            .and_then(|v| ev.force_plain_str(&v))
+    };
+    for (e, want) in [
+        ("./a//b${b}", "/w/a/bc"),
+        ("./a//.${b}", "/w/a/.c"),
+        ("./a//..${b}", "/w/a/..c"),
+        ("a/b//c/${b}", "/w/a/b/c/c"),
+    ] {
+        assert_eq!(path(e).unwrap(), want, "{e}");
+    }
+    for e in ["s//./c/${b}", "s//${b}", "//a${b}", "~//a${b}"] {
+        assert!(path(e).is_err(), "{e}");
+    }
+}

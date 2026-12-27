@@ -368,6 +368,13 @@ impl<'a> Parser<'a> {
                 k += 1;
             }
             if k == j + 1 {
+                if s[k..].starts_with(b"${") {
+                    return Some((k - i, true));
+                }
+                // `x//y` updates `x`, and only a path can go on.
+                if segs == 0 {
+                    break;
+                }
                 // Up to an interpolation, one more slash may follow.
                 let more = s[k..]
                     .iter()
@@ -1209,6 +1216,11 @@ impl<'a> Parser<'a> {
                     true => self.lints.push((LiteralLint::HomePath, p.clone(), at)),
                     false => self.lint_path(&p, at),
                 }
+                // What follows a double slash is joined to the path as it is.
+                let (p, rest) = match p.find("//") {
+                    Some(at) => (p[..=at].to_string(), p[at + 1..].to_string()),
+                    None => (p, String::new()),
+                };
                 let mut prefix = match p.strip_prefix('~') {
                     Some(rest) => canon_path(&format!("{}{rest}", self.home)),
                     None => self.resolve_path(&p),
@@ -1216,6 +1228,7 @@ impl<'a> Parser<'a> {
                 if p.ends_with('/') && !prefix.ends_with('/') {
                     prefix.push('/');
                 }
+                prefix.push_str(&rest);
                 let mut parts = vec![StrPart::Lit(prefix)];
                 self.expect_interp()?;
                 loop {
