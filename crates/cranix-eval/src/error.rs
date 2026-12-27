@@ -19,6 +19,8 @@ pub enum ErrKind {
     Abort,
     /// An import from a derivation that is not allowed.
     Ifd,
+    /// A file the expression is not allowed to read.
+    Restricted,
     Other,
 }
 

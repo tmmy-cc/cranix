@@ -13,6 +13,7 @@ fn lift<T>(r: cranix_fetchers::Result<T>) -> R<T> {
 }
 
 pub fn store_path_value(ev: &Eval, sp: &StorePath) -> Value {
+    ev.allow(sp);
     let s = ev.store.dir.print(sp);
     Value::str_ctx(s.clone(), [CtxElem::Opaque(s.as_str().into())].into())
 }
@@ -179,7 +180,7 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         };
         if !matches!(input.get_nar_hash(), Ok(Some(_))) {
             return err(format!(
-                "in pure evaluation mode, '{f}' will not fetch unlocked input '{}'",
+                "in pure evaluation mode, '{f}' doesn't fetch unlocked input '{}'",
                 input
             ));
         }
@@ -192,6 +193,7 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
             ));
         }
     }
+    ev.check_uri(&input.to_url_string(&[]))?;
     let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;
     emit_tree_attrs(ev, &sp, &fin, p.empty_rev_fallback, false)
 }
@@ -264,6 +266,7 @@ pub fn fetch(ev: &Eval, arg: &Value, who: &str, unpack: bool, default_name: &str
             "invalid store path name when fetching URL '{url}': {e}. {hint}"
         ));
     }
+    ev.check_uri(&url)?;
     if ev.opts.pure && expected.is_none() {
         return err(format!(
             "in pure evaluation mode, '{who}' requires a 'sha256' argument"
@@ -383,6 +386,9 @@ pub fn prim_fetch_mercurial(ev: &Eval, a: &[Value]) -> R<Value> {
         }
     } else {
         url = ev.coerce_to_string(&arg, &plain, &mut Context::new())?;
+    }
+    if rev.is_none() {
+        ev.check_uri(&url)?;
     }
     if ev.opts.pure && rev.is_none() {
         return err("in pure evaluation mode, 'fetchMercurial' requires a Mercurial revision");

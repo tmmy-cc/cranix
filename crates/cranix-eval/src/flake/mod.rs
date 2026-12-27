@@ -288,6 +288,7 @@ fn read_flake(
     let Some((sp, _)) = ev.store.dir.to_store_path(&dir) else {
         return err(format!("path '{dir}' is not in the Nix store"));
     };
+    ev.allow(&sp);
     let file = format!("{dir}/flake.nix");
     if !ev.store.resolve(&file).exists() {
         return err(format!(

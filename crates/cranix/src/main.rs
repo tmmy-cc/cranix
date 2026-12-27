@@ -816,10 +816,14 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     let mut search_path = cli.search.clone();
     search_path.extend(cli.flake_search.iter().cloned());
     let store = open_store(cli)?;
+    let pure = cli.pure || given_bool(cli, "pure-eval")?.unwrap_or(false);
+    if pure {
+        search_path.clear();
+    }
     let opts = Options {
         search_path,
         system: cli.system().to_string(),
-        pure: cli.pure,
+        pure,
         trace_verbose: false,
         experimental_features: cli.settings.experimental_features.clone(),
         resolve_search: Some(Box::new(flake_cmd::resolve_search_entry)),
@@ -841,18 +845,25 @@ pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> 
     }
 }
 
-/// Applies the settings for importing from derivations to `ev`.
-fn configure_ifd(ev: &Eval, cli: &Cli) -> Result<(), String> {
+/// Applies the settings for importing from derivations and for what may be
+/// read to `ev`.
+fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
     ev.allow_ifd
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
     ev.trace_ifd
         .set(given_bool(cli, "trace-import-from-derivation")?.unwrap_or(false));
+    if !ev.opts.pure && given_bool(cli, "restrict-eval")?.unwrap_or(false) {
+        let uris = cli.settings.build.accepted.get("allowed-uris");
+        let uris = uris.map_or("", String::as_str).split_whitespace();
+        ev.restrict(uris.map(Into::into).collect())
+            .map_err(|e| render_error(ev, cli, &e))?;
+    }
     Ok(())
 }
 
 /// Turns the profiler on when `eval-profiler` asks for it.
 pub(crate) fn start_eval_profiler(ev: &Eval, cli: &Cli) -> Result<(), String> {
-    configure_ifd(ev, cli)?;
+    configure_eval(ev, cli)?;
     if cli.settings.eval_profiler == "flamegraph" {
         ev.start_profiler(
             cli.settings.eval_profiler_frequency,

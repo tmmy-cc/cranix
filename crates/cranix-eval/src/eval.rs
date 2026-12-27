@@ -98,6 +98,8 @@ pub struct Eval {
     pub allow_ifd: Cell<bool>,
     /// Whether outputs that are there may be read all the same.
     pub present_ifd: Cell<bool>,
+    /// What may be read.
+    pub(crate) access: crate::access::Access,
     /// Warns of every such build (`trace-import-from-derivation`).
     pub trace_ifd: Cell<bool>,
     depth: Cell<usize>,
@@ -151,6 +153,7 @@ impl Eval {
             search_resolved: RefCell::new(HashMap::new()),
             allow_ifd: Cell::new(true),
             present_ifd: Cell::new(false),
+            access: Default::default(),
             trace_ifd: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),
@@ -178,7 +181,12 @@ impl Eval {
         }
         let r = match &self.opts.resolve_search {
             Some(f) => match f(&self.store, entry) {
-                Ok(p) => Some(p),
+                Ok(p) => {
+                    if let Some((sp, _)) = self.store.dir.to_store_path(&p) {
+                        self.allow(&sp);
+                    }
+                    Some(p)
+                }
                 Err(e) => {
                     eprintln!("warning: cannot resolve search path entry '{entry}': {e}");
                     None
@@ -423,7 +431,11 @@ impl Eval {
         let path = self.import_path(path)?;
         let name = self.path_display(&path);
         // Files reached through symlinks share one cache entry, as in Nix.
-        let key = std::fs::canonicalize(self.store.resolve(crate::parser::real_path(&path)))
+        let host = match crate::parser::real_path(&path) {
+            p if p.starts_with("/__corepkgs__/") => p.into(),
+            p => self.host_path(p, true)?,
+        };
+        let key = std::fs::canonicalize(host)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.clone());
         if let Some(v) = self.import_cache.borrow().get(&key) {
@@ -518,7 +530,7 @@ impl Eval {
             return Ok(path.to_string());
         }
         let path = canon_path(path);
-        if self.store.resolve(&path).is_dir() {
+        if self.host_path(&path, true)?.is_dir() {
             Ok(format!("{path}/default.nix"))
         } else {
             Ok(path)
@@ -535,7 +547,7 @@ impl Eval {
         {
             Some(s) => s.to_string(),
             None => {
-                let real = self.store.resolve(path);
+                let real = self.host_path(path, true)?;
                 std::fs::read_to_string(&real).or_else(|e| err(format!("reading '{path}': {e}")))?
             }
         };
@@ -1601,11 +1613,12 @@ impl Eval {
             let _ = std::fs::remove_file(&tmp);
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
-            let path = self.store.resolve(real);
+            let path = self.host_path(real, false)?;
             self.store
                 .add_path(&path, name, FileIngestion::Recursive, None)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         };
+        self.allow(&sp);
         self.path_cache
             .borrow_mut()
             .insert(p.to_string(), sp.clone());

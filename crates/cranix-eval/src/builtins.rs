@@ -456,7 +456,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("getEnv", 1, |ev, a| {
         let k = ev.force_plain_str(&a[0])?;
-        if ev.opts.pure {
+        if ev.is_restricted() {
             return Ok(Value::str(""));
         }
         Ok(Value::str(std::env::var(k).unwrap_or_default()))
@@ -692,22 +692,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         add_value_to_store(ev, &p, &ctx, &name, filter, method, expected)
     }),
     prim!("pathExists", 1, |ev, a| {
-        let mut ctx = Context::new();
-        let p = ev.coerce_to_path_value(&a[0], &mut ctx)?;
-        let p = realise_context(ev, p.to_string(), &ctx)?;
-        // A trailing `/` or `/.` asks whether the path is a directory.
-        if let Some((_, shown, real)) = crate::parser::search_path_parts(&p) {
-            let must_be_dir = shown.ends_with('/') || shown.ends_with("/.");
-            return Ok(Value::Bool(search_path_exists(shown, real, must_be_dir)));
+        match path_exists(ev, &a[0]) {
+            // What must not be read is not there.
+            Err(e) if e.kind == ErrKind::Restricted => Ok(Value::Bool(false)),
+            r => r.map(Value::Bool),
         }
-        let must_be_dir = p.ends_with('/') || p.ends_with("/.");
-        let real = ev.store.resolve(&canon_path(&p));
-        // The last component is not followed, so a dangling symlink exists.
-        Ok(Value::Bool(if must_be_dir {
-            real.is_dir()
-        } else {
-            real.symlink_metadata().is_ok()
-        }))
     }),
     prim!("placeholder", 1, |ev, a| {
         let o = ev.force_plain_str(&a[0])?;
@@ -737,19 +726,22 @@ pub static PRIMOPS: &[PrimOp] = &[
         if !crate::parser::has_file(path) {
             return err(format!("file '{}' does not exist", reader_name(&p)));
         }
-        let rd =
-            std::fs::read_dir(ev.store.resolve(&canon_path(path))).or_else(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => {
-                    err(format!("file '{}' does not exist", reader_name(&p)))
-                }
-                std::io::ErrorKind::NotADirectory => {
-                    err(format!("file '{}' is not a directory", reader_name(&p)))
-                }
-                _ => err(format!("reading directory '{}': {e}", reader_name(&p))),
-            })?;
+        let dir = ev.real_path(path)?;
+        let rd = std::fs::read_dir(ev.host_path(path, true)?).or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                err(format!("file '{}' does not exist", reader_name(&p)))
+            }
+            std::io::ErrorKind::NotADirectory => {
+                err(format!("file '{}' is not a directory", reader_name(&p)))
+            }
+            _ => err(format!("reading directory '{}': {e}", reader_name(&p))),
+        })?;
         let mut v = Vec::new();
         for e in rd {
             let e = e.or_else(|e| err(e.to_string()))?;
+            if !ev.may_read(&format!("{dir}/{}", e.file_name().to_string_lossy())) {
+                continue;
+            }
             let ft = e.file_type().or_else(|e| err(e.to_string()))?;
             let t = file_type_name(&ft);
             v.push((Sym::new(&e.file_name().to_string_lossy()), Value::str(t)));
@@ -778,9 +770,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             return err(format!("path '{}' does not exist", reader_name(&p)));
         }
         let md =
-            std::fs::symlink_metadata(ev.store.resolve(&canon_path(path))).or_else(|e| match e
-                .kind()
-            {
+            std::fs::symlink_metadata(ev.host_path(path, false)?).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
                     err(format!("path '{}' does not exist", reader_name(&p)))
                 }
@@ -883,6 +873,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("storePath", 1, |ev, a| {
         let mut ctx = Context::new();
         let p = ev.coerce_to_path_value(&a[0], &mut ctx)?;
+        if ev.opts.pure {
+            return err("'builtins.storePath' is not allowed in pure evaluation mode");
+        }
         if crate::parser::search_path_parts(&p).is_some() {
             return err(format!(
                 "path '{}' is not in the Nix store",
@@ -980,6 +973,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             .store
             .add_text(&name, c.s.as_bytes(), &refs)
             .or_else(err)?;
+        ev.allow(&p);
         let s = ev.store.dir.print(&p);
         Ok(Value::str_ctx(
             s.clone(),
@@ -1163,6 +1157,24 @@ in (builtins.head outputsList).value
 
 const FETCHURL_NIX: &str = "\n{\n  system ? \"\", # obsolete\n  url,\n  hash ? \"\", # an SRI hash\n\n  # Legacy hash specification\n  md5 ? \"\",\n  sha1 ? \"\",\n  sha256 ? \"\",\n  sha512 ? \"\",\n  outputHash ?\n    if hash != \"\" then\n      hash\n    else if sha512 != \"\" then\n      sha512\n    else if sha1 != \"\" then\n      sha1\n    else if md5 != \"\" then\n      md5\n    else\n      sha256,\n  outputHashAlgo ?\n    if hash != \"\" then\n      \"\"\n    else if sha512 != \"\" then\n      \"sha512\"\n    else if sha1 != \"\" then\n      \"sha1\"\n    else if md5 != \"\" then\n      \"md5\"\n    else\n      \"sha256\",\n\n  executable ? false,\n  unpack ? false,\n  name ? baseNameOf (toString url),\n  impure ? false,\n}:\n\nderivation (\n  {\n    builder = \"builtin:fetchurl\";\n\n    # New-style output content requirements.\n    outputHashMode = if unpack || executable then \"recursive\" else \"flat\";\n\n    inherit\n      name\n      url\n      executable\n      unpack\n      ;\n\n    system = \"builtin\";\n\n    # No need to double the amount of network traffic\n    preferLocalBuild = true;\n\n    # This attribute does nothing; it's here to avoid changing evaluation results.\n    impureEnvVars = [\n      \"http_proxy\"\n      \"https_proxy\"\n      \"ftp_proxy\"\n      \"all_proxy\"\n      \"no_proxy\"\n    ];\n\n    # To make \"nix-prefetch-url\" work.\n    urls = [ url ];\n  }\n  // (if impure then { __impure = true; } else { inherit outputHashAlgo outputHash; })\n)\n";
 
+fn path_exists(ev: &Eval, v: &Value) -> R<bool> {
+    let mut ctx = Context::new();
+    let p = ev.coerce_to_path_value(v, &mut ctx)?;
+    let p = realise_context(ev, p.to_string(), &ctx)?;
+    // A trailing `/` or `/.` asks whether the path is a directory.
+    if let Some((_, shown, real)) = crate::parser::search_path_parts(&p) {
+        let must_be_dir = shown.ends_with('/') || shown.ends_with("/.");
+        return Ok(search_path_exists(shown, real, must_be_dir));
+    }
+    let must_be_dir = p.ends_with('/') || p.ends_with("/.");
+    let real = ev.host_path(&p, must_be_dir)?;
+    // The last component is not followed, so a dangling symlink exists.
+    Ok(match must_be_dir {
+        true => real.is_dir(),
+        false => real.symlink_metadata().is_ok(),
+    })
+}
+
 /// Builds the base environment: its names (slot order) and values.
 pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
     let mut builtins: Vec<(Sym, Value)> = Vec::new();
@@ -1208,6 +1220,10 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
         ("derivation", derivation),
     ];
     for (k, v) in consts {
+        // Pure expressions must not see where and when they are evaluated.
+        if opts.pure && matches!(k, "currentSystem" | "currentTime") {
+            continue;
+        }
         builtins.push((Sym::new(k), v.clone()));
         if matches!(k, "true" | "false" | "null" | "derivation") {
             top.push((Sym::new(k), v));
@@ -1298,7 +1314,7 @@ fn read_file(ev: &Eval, p: &str) -> R<Vec<u8>> {
     if !crate::parser::has_file(real) {
         return err(format!("file '{}' does not exist", reader_name(p)));
     }
-    std::fs::read(ev.store.resolve(&canon_path(real))).or_else(|e| match e.kind() {
+    std::fs::read(ev.host_path(real, true)?).or_else(|e| match e.kind() {
         std::io::ErrorKind::NotFound => err(format!("file '{}' does not exist", reader_name(p))),
         _ => err(format!("reading '{}': {e}", reader_name(p))),
     })
@@ -1385,6 +1401,7 @@ fn realise_for_import(
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.
     let mut rewrites = std::collections::BTreeMap::new();
+    ev.allow_closure(built.values().flat_map(|o| o.values().cloned()))?;
     for (drv, outs) in &built {
         for (o, path) in outs {
             rewrites.insert(
@@ -1428,6 +1445,17 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
             // entry: `<nix/../../../etc/passwd>` names `/etc/passwd`
             // inside it, not the host's.
             let full = canon_path(&format!("{base}{}", canon_path(&rest)));
+            let real_base = ev.real_path(&base)?;
+            if !ev.may_read(&real_base) {
+                // An entry that is a link to elsewhere counts as missing.
+                ev.check_access(&canon_path(&base))?;
+                continue;
+            }
+            if !ev.store.resolve(&real_base).exists() {
+                continue;
+            }
+            let full = ev.real_path(&full)?;
+            ev.check_access(&full)?;
             if ev.store.resolve(&full).exists() {
                 return Ok(Value::Path(full.into()));
             }
@@ -1460,6 +1488,14 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
         ));
     }
     // Thrown so that `tryEval <name>` can probe for optional entries.
+    if ev.opts.pure {
+        return err_kind(
+            ErrKind::Throw,
+            format!(
+                "cannot look up '<{name}>' in pure evaluation mode (use '--impure' to override)"
+            ),
+        );
+    }
     err_kind(
         ErrKind::Throw,
         format!(
@@ -1519,6 +1555,7 @@ fn add_value_to_store(
         }
         _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
     };
+    ev.allow(&sp);
     if expected.is_some_and(|e| e != sp) {
         return err(format!(
             "store path mismatch in (possibly filtered) path added from '{}'",
@@ -1566,6 +1603,7 @@ fn copy_value_to_store(
     // As Nix, a symbolic link is followed: the tree it names is added, and
     // the filter sees the paths of that tree.
     let target = resolve_symlinks(ev, &canon_path(real))?;
+    ev.check_access(&target)?;
     let host = ev.store.resolve(&target);
     let base = if shown == real { &target } else { shown };
     add_path_source(ev, p, base, &host, name, filter, method, refs)
@@ -1573,7 +1611,15 @@ fn copy_value_to_store(
 
 /// `path` with every symbolic link in it followed, inside the store too.
 /// From an entry that does not exist on, the rest is taken as it is.
-fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
+pub(crate) fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
+    resolve_links(path, |p| {
+        let to = std::fs::read_link(ev.store.resolve(p)).ok()?;
+        Some(to.to_string_lossy().into_owned())
+    })
+}
+
+/// `path` with the links in it, which `link` gives the target of, followed.
+pub(crate) fn resolve_links(path: &str, link: impl Fn(&str) -> Option<String>) -> R<String> {
     let mut todo: Vec<String> = path.rsplit('/').map(str::to_string).collect();
     let mut done = String::new();
     let mut followed = 0;
@@ -1587,19 +1633,18 @@ fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
             _ => {}
         }
         let next = format!("{done}/{part}");
-        let host = ev.store.resolve(&next);
-        match std::fs::read_link(&host) {
-            Ok(to) => {
+        match link(&next) {
+            Some(to) => {
                 followed += 1;
                 if followed > 1024 {
                     return err(format!("infinite symlink recursion in path '{path}'"));
                 }
-                if to.is_absolute() {
+                if to.starts_with('/') {
                     done.clear();
                 }
-                todo.extend(to.to_string_lossy().rsplit('/').map(str::to_string));
+                todo.extend(to.rsplit('/').map(str::to_string));
             }
-            Err(_) => done = next,
+            None => done = next,
         }
     }
     Ok(if done.is_empty() { "/".into() } else { done })
