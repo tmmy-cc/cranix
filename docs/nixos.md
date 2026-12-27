@@ -22,7 +22,9 @@ nix shell github:tmmy-cc/cranix
 evaluate and build in a store in `~/.local/share/cranix` whose paths are
 real `/nix/store` paths, or, when a daemon is listening on
 `/nix/var/nix/daemon-socket/socket`, build through that daemon.
-`CRANIX_STORE` or `--store` choose another store.
+`CRANIX_STORE` or `--store` choose another store. `store gc` collects the
+garbage of the daemon; `store gc --store "local?root=$HOME/.local/share/cranix"`
+that of the store in the home directory.
 
 ## The packages
 

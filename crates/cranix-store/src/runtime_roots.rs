@@ -213,7 +213,7 @@ impl Store {
         };
         let mut out = Vec::new();
         for (p, places) in found {
-            if self.is_valid(&p) {
+            if self.nix().is_valid(&p)? {
                 out.extend(places.into_iter().map(|l| (l, p.clone())));
             }
         }

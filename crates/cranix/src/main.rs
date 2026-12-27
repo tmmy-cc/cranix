@@ -13,6 +13,7 @@ use cranix_eval::{Eval, Options, RenderOptions, Value, print};
 use cranix_store::Store;
 use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
 use cranix_store::build::{BuildOptions, default_root};
+use cranix_store::gc_roots::GcAction;
 use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{Substituters, open_cache};
 
@@ -23,6 +24,7 @@ mod eval_cache;
 mod flake_cmd;
 mod formatter_cmd;
 mod lineedit;
+mod local_url;
 mod man;
 mod multicall;
 mod nix_env_cmd;
@@ -77,7 +79,7 @@ commands:
   hash convert HASH [--to base16|nix32|base64|sri]
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
-  store closure PATH... | gc [--dry-run] | ls
+  store closure PATH... | gc [--dry-run | --max N | --print-roots | --print-live | --print-dead] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
   store make-content-addressed [--json] PATH...   rewrite the closure to content-addressed form
@@ -166,6 +168,7 @@ installables are flake references with an optional attribute path, e.g.
   .#hello, nixpkgs#hello, github:NixOS/nixpkgs/nixos-24.05#hello
 ";
 
+#[derive(Clone)]
 struct Cli {
     store: Option<PathBuf>,
     remote: Option<cranix_daemon::client::StoreUri>,
@@ -181,6 +184,7 @@ struct Cli {
     rest: Vec<String>,
 }
 
+#[derive(Clone)]
 enum ArgVal {
     Expr(String),
     Str(String),
@@ -381,18 +385,7 @@ fn setting_flag(flag: &str) -> Option<(String, Option<()>)> {
 
 fn store_url(cli: &Cli) -> Option<String> {
     let s = cli.store.as_ref()?.to_string_lossy().into_owned();
-    s.contains("://").then_some(s)
-}
-
-/// `local?root=DIR` (or `local`) as a store directory, without
-/// substituters.
-pub fn open_local_store_of(root: &str, uri: &str) -> Result<Store, String> {
-    let store = match root {
-        "" => Store::open_at(Path::new("/nix"))?,
-        dir => Store::open_chroot(Path::new(dir))?,
-    };
-    let _ = uri;
-    Ok(store)
+    (s.contains("://") && !local_url::is_local(&s)).then_some(s)
 }
 
 /// Opens the local store without substituters.
@@ -407,15 +400,11 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
         ));
     }
     match &cli.store {
-        Some(d) => match d.to_str().and_then(local_store_url) {
+        Some(d) => match d.to_str().map_or(Ok(None), local_url::parse)? {
             Some(params) => {
-                let mut store = match params.get("root") {
-                    // Nix's chroot store, `local?root=DIR`: `/nix/store`
-                    // paths kept below DIR, with Nix's database when DIR
-                    // has one.
-                    Some(root) => Store::open_chroot(Path::new(root))?,
-                    None => Store::open_at(Path::new("/nix"))?,
-                };
+                // Nix's chroot store, `local?root=DIR`: `/nix/store` paths
+                // kept below DIR, with Nix's database when DIR has one.
+                let mut store = local_url::open(&params)?;
                 if let Some(v) = params.get("use-roots-daemon") {
                     let on = parse_bool_param("use-roots-daemon", v)?;
                     let feature = cli
@@ -433,57 +422,55 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
     }
 }
 
-/// Nix's `auto` store: the local store when this process may write its
-/// state directory, else the daemon when one listens, else — below a
-/// `/nix` that does not exist, as an unprivileged user — a chroot store of
-/// its own. Anything else would have a command read and verify a store
-/// whose paths no daemon ever built.
-fn auto_store() -> Result<Store, String> {
-    let state = Path::new("/nix/var/nix");
+/// Nix's `auto` store.
+enum Auto {
+    /// The one in `/nix`.
+    System,
+    Daemon(cranix_daemon::client::StoreUri),
+    /// The chroot store at a directory.
+    Chroot(PathBuf),
+}
+
+/// Picks the local store when this process may write its state directory,
+/// else the daemon when one listens, else — below a `/nix` that does not
+/// exist, as an unprivileged user without `NIX_STATE_DIR` — a chroot store of its own. Anything
+/// else would have a command read and verify a store whose paths no daemon
+/// ever built.
+fn pick_auto() -> Result<Auto, String> {
+    let state = profiles::nix_state_dir();
+    let name = std::ffi::CString::new(state.as_os_str().as_encoded_bytes())
+        .map_err(|e| format!("'{}': {e}", state.display()))?;
     // `access(R_OK | W_OK)` on the state directory, as Nix asks.
-    // SAFETY: access has no preconditions.
-    if unsafe { libc::access(c"/nix/var/nix".as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
-        return Store::open_at(Path::new("/nix"));
+    // SAFETY: `name` is a C string.
+    if unsafe { libc::access(name.as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
+        return Ok(Auto::System);
     }
-    let socket = std::env::var("NIX_DAEMON_SOCKET_PATH")
-        .unwrap_or_else(|_| cranix_daemon::client::DEFAULT_SOCKET.to_string());
-    if let Some(u) = Path::new(&socket)
+    if let Some(u) = cranix_daemon::client::default_socket()
         .exists()
         .then(|| cranix_daemon::client::StoreUri::parse("daemon"))
         .flatten()
     {
-        return remote::eval_store(&u);
+        return Ok(Auto::Daemon(u));
     }
-    let root = default_root().join("nix/root");
-    if !state.exists() && !root.exists() {
-        std::fs::create_dir_all(&root)
-            .map_err(|e| format!("creating the chroot store '{}': {e}", root.display()))?;
-    }
-    if !state.exists() && root.exists() {
-        return Store::open_chroot(&root);
-    }
-    // Nothing else to open: let the local store report why it cannot.
-    Store::open_at(Path::new("/nix"))
+    // SAFETY: geteuid has no preconditions.
+    let own = cranix_store::nix_state_dir().is_none() && unsafe { libc::geteuid() } != 0;
+    Ok(match own && !state.exists() {
+        true => Auto::Chroot(default_root().join("nix/root")),
+        // Nothing else to open: let the local store report why it cannot.
+        false => Auto::System,
+    })
 }
 
-/// The parameters of Nix's local store URL, `local` or `local?PARAMS`;
-/// none for anything else. `local` alone is the system store at `/nix`.
-fn local_store_url(s: &str) -> Option<BTreeMap<String, String>> {
-    let query = match s.split_once('?') {
-        Some(("local", q)) => q,
-        None if s == "local" => "",
-        _ => return None,
-    };
-    Some(
-        query
-            .split('&')
-            .filter(|kv| !kv.is_empty())
-            .map(|kv| {
-                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-                (k.to_string(), v.to_string())
-            })
-            .collect(),
-    )
+fn auto_store() -> Result<Store, String> {
+    match pick_auto()? {
+        Auto::System => Store::open_at(Path::new("/nix")),
+        Auto::Daemon(u) => remote::eval_store(&u),
+        Auto::Chroot(root) => {
+            std::fs::create_dir_all(&root)
+                .map_err(|e| format!("creating the chroot store '{}': {e}", root.display()))?;
+            Store::open_chroot(&root)
+        }
+    }
 }
 
 fn parse_bool_param(name: &str, v: &str) -> Result<bool, String> {
@@ -2462,13 +2449,24 @@ fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri
         return None;
     }
     let uri = cranix_daemon::client::StoreUri::parse("daemon")?;
-    let sock = std::env::var("NIX_DAEMON_SOCKET_PATH")
-        .unwrap_or_else(|_| cranix_daemon::client::DEFAULT_SOCKET.into());
-    std::os::unix::net::UnixStream::connect(sock).ok()?;
+    std::os::unix::net::UnixStream::connect(cranix_daemon::client::default_socket()).ok()?;
     Some(uri)
 }
 
 fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
+    // The garbage is the daemon's, where the store opened below only holds
+    // what was evaluated.
+    if args.first().map(String::as_str) == Some("gc")
+        && cli.store.is_none()
+        && cli.remote.is_none()
+        && let Auto::Daemon(u) = pick_auto()?
+    {
+        let cli = Cli {
+            remote: Some(u),
+            ..cli.clone()
+        };
+        return cmd_store(&cli, args, json_pretty);
+    }
     if args.first().map(String::as_str) == Some("path-info")
         && let Some(u) = store_url(cli)
     {
@@ -2791,46 +2789,160 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                 std::process::exit(status);
             }
         }
-        Some("gc") => {
-            let dry = args.iter().any(|a| a == "--dry-run");
-            let (dead, freed) = collect_garbage(cli, &store, dry)?;
-            if !dry {
-                // After the paths, as Nix prints it.
-                eprintln!(
-                    "note: hard linking is currently saving {}",
-                    cranix_store::optimise::show_bytes(store.hard_link_savings())
-                );
-            }
-            if dry {
-                println!("{} store paths would be deleted", dead.len());
-            } else {
-                println!(
-                    "{} store paths deleted, {} freed",
-                    dead.len(),
-                    human_size(freed)
-                );
-            }
-        }
+        Some("gc") => cmd_store_gc(cli, &store, &args[1..])?,
         _ => return Err("usage: cranix store add|path-info|sign|closure|ls|verify|gc".into()),
     }
     Ok(())
 }
 
+/// `store gc`: deletes the garbage, or prints what `nix-store --gc` prints
+/// with the same options.
+fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String> {
+    let mut max = None;
+    let mut print = None;
+    let mut dry = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dry-run" => dry = true,
+            _ if multicall::is_verbosity(a) || multicall::is_unused_here(a) => {}
+            "--max" => {
+                let n = it
+                    .next()
+                    .ok_or("flag '--max' requires 1 argument(s), but only 0 were given")?;
+                max = Some(parse_amount(n)?);
+            }
+            "--print-roots" | "--print-live" | "--print-dead" => print = Some(a.as_str()),
+            f if f.starts_with('-') => {
+                return Err(format!(
+                    "unrecognised flag '{f}'\nTry 'cranix --help' for more information."
+                ));
+            }
+            f => {
+                return Err(format!(
+                    "unexpected argument '{f}'\nTry 'cranix --help' for more information."
+                ));
+            }
+        }
+    }
+    if print.is_some() && max.is_some() {
+        return Err(
+            "option --max-freed cannot be combined with --print-live, --print-dead, or --print-roots"
+                .into(),
+        );
+    }
+    if dry && max.is_some() {
+        return Err(
+            "options --max and --dry-run cannot be combined\nTry 'cranix --help' for more information."
+                .into(),
+        );
+    }
+    match print {
+        Some("--print-roots") => {
+            let roots: BTreeSet<(String, String)> = match &cli.remote {
+                Some(uri) => cranix_daemon::client::Connection::open(uri)?
+                    .find_roots()?
+                    .into_iter()
+                    .map(|(link, p)| (link, store.dir.print(&p)))
+                    .collect(),
+                None => store
+                    .list_roots()?
+                    .into_iter()
+                    .map(|(link, p)| (link.to_string_lossy().into_owned(), store.dir.print(&p)))
+                    .collect(),
+            };
+            for (link, p) in roots {
+                let link = link.replace('\\', "\\\\").replace('"', "\\\"");
+                println!("\"{link}\" -> {p}");
+            }
+        }
+        Some(which) => {
+            let action = match which {
+                "--print-live" => GcAction::ReturnLive,
+                _ => GcAction::ReturnDead,
+            };
+            for p in collect_garbage(cli, store, action, u64::MAX)?.0 {
+                println!("{p}");
+            }
+        }
+        None if dry => {
+            let (dead, _) = collect_garbage(cli, store, GcAction::ReturnDead, u64::MAX)?;
+            println!("{} store paths would be deleted", dead.len());
+        }
+        None => {
+            let max = max.unwrap_or(u64::MAX);
+            let (dead, freed) = collect_garbage(cli, store, GcAction::DeleteDead, max)?;
+            // After the paths, as Nix prints it.
+            eprintln!(
+                "note: hard linking is currently saving {}",
+                cranix_store::optimise::show_bytes(store.hard_link_savings())
+            );
+            println!(
+                "{} store paths deleted, {} freed",
+                dead.len(),
+                human_size(freed)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A number of bytes with an optional unit prefix (`K`, `M`, `G` or `T`), as
+/// Nix reads it: a negative one counts as none.
+pub(crate) fn parse_amount(s: &str) -> Result<u64, String> {
+    let (digits, shift) = match s.char_indices().last() {
+        Some((i, c)) if c.is_ascii_alphabetic() => {
+            let shift = match c.to_ascii_uppercase() {
+                'K' => 10,
+                'M' => 20,
+                'G' => 30,
+                'T' => 40,
+                c => return Err(format!("invalid unit specifier '{c}'")),
+            };
+            (&s[..i], shift)
+        }
+        _ => (s, 0),
+    };
+    let n: i64 = digits
+        .parse()
+        .map_err(|_| format!("'{s}' is not an integer"))?;
+    Ok((n.max(0) as u64).saturating_mul(1 << shift))
+}
+
 /// Runs the collector of the store, through its daemon when `--store`
 /// names one, with the progress Nix prints: what it determines, what it
 /// deletes, and how many paths that is.
-fn collect_garbage(cli: &Cli, store: &Store, dry: bool) -> Result<(Vec<String>, u64), String> {
+fn collect_garbage(
+    cli: &Cli,
+    store: &Store,
+    action: GcAction,
+    max_freed: u64,
+) -> Result<(Vec<String>, u64), String> {
     eprintln!("finding garbage collector roots...");
-    if dry {
+    let deleting = action == GcAction::DeleteDead;
+    if !deleting {
         eprintln!("determining live/dead paths...");
     }
     // With a daemon's `--store`, `store` is only the local evaluation
     // store; the daemon's store is the one to collect.
     let collect = |uri: Option<&cranix_daemon::client::StoreUri>| match uri {
-        Some(uri) => collect_through_daemon(uri, dry),
-        None => store.collect_garbage(dry).map(|(dead, freed)| {
+        // To a daemon of an older cranix 0 is no limit.
+        Some(_) if deleting && max_freed == 0 => Ok((Vec::new(), 0)),
+        Some(uri) => {
+            let number = match action {
+                GcAction::ReturnLive => 0,
+                GcAction::ReturnDead => 1,
+                _ => 2,
+            };
+            cranix_daemon::client::Connection::open(uri)?.collect_garbage(
+                number,
+                &BTreeSet::new(),
+                max_freed,
+            )
+        }
+        None => store.collect(action, max_freed).map(|(paths, freed)| {
             (
-                dead.iter().map(|p| store.dir.print(p)).collect::<Vec<_>>(),
+                paths.iter().map(|p| store.dir.print(p)).collect::<Vec<_>>(),
                 freed,
             )
         }),
@@ -2844,28 +2956,24 @@ fn collect_garbage(cli: &Cli, store: &Store, dry: bool) -> Result<(Vec<String>, 
             None => Err(e),
         }),
     };
-    let (dead, freed) = r?;
-    progress_deleted(&dead, dry);
-    Ok((dead, freed))
-}
-
-/// The collector of the daemon at `uri`, with its progress.
-fn collect_through_daemon(
-    uri: &cranix_daemon::client::StoreUri,
-    dry: bool,
-) -> Result<(Vec<String>, u64), String> {
-    let mut c = cranix_daemon::client::Connection::open(uri)?;
-    c.collect_garbage(if dry { 1 } else { 2 }, &BTreeSet::new(), 0)
-}
-
-/// The paths a collection deleted (or would delete), as Nix prints them.
-fn progress_deleted<P: std::fmt::Display>(dead: &[P], dry: bool) {
-    if dry {
-        return;
+    let (paths, freed) = r?;
+    if deleting {
+        progress_deleted(&paths, freed, max_freed);
     }
-    eprintln!("deleting garbage...");
+    Ok((paths, freed))
+}
+
+/// The paths a collection deleted, as Nix prints them, and whether it
+/// stopped at `max_freed` bytes.
+fn progress_deleted<P: std::fmt::Display>(dead: &[P], freed: u64, max_freed: u64) {
+    if max_freed > 0 {
+        eprintln!("deleting garbage...");
+    }
     for p in dead {
         eprintln!("deleting '{p}'");
+    }
+    if max_freed > 0 && freed > max_freed {
+        eprintln!("deleted more than {max_freed} bytes; stopping");
     }
     eprintln!("deleting unused links...");
 }
@@ -2910,20 +3018,31 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     // The deletion takes the store's lock, which a store opened here would
     // hold: a daemon of the store does it, in a process of this program.
-    let to_delete = if cli.remote.is_none() {
-        match &cli.store {
-            Some(d) => {
-                let d = d.to_string_lossy();
-                match d.strip_prefix("local?root=") {
-                    Some(root) => Some(PathBuf::from(root)),
-                    None if d == "local" => Some(PathBuf::from("/")),
-                    None => None,
+    let mut uri = cli.remote.clone();
+    // The store of the daemon to run, `None` for the one in `/nix`.
+    let to_delete: Option<Option<PathBuf>> = match &cli.store {
+        _ if uri.is_some() => None,
+        Some(d) if d == Path::new("/nix") => Some(None),
+        Some(d) => {
+            let d = d.to_string_lossy();
+            match local_url::parse(&d)? {
+                Some(p) if p.keys().any(|k| k != "root") => {
+                    return Err(format!(
+                        "deleting paths of a store with other parameters than 'root' is not implemented: '{d}'"
+                    ));
                 }
+                Some(mut p) => Some(p.remove("root").map(PathBuf::from)),
+                None => None,
             }
-            None => Some(default_root()),
         }
-    } else {
-        None
+        None => match pick_auto()? {
+            Auto::System => Some(None),
+            Auto::Daemon(u) => {
+                uri = Some(u);
+                None
+            }
+            Auto::Chroot(root) => Some(Some(root)),
+        },
     };
     if let Some(root) = &to_delete {
         // The paths are the daemon's, by the store directory below the root.
@@ -2932,12 +3051,17 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
             .iter()
             .map(|p| parse_store_path(&store_dir, p).map(|p| store_dir.print(&p)))
             .collect::<Result<_, _>>()?;
-        return delete_through_daemon(&paths, root, recursive, skip_alive, also_referrers);
+        return delete_through_daemon(
+            &paths,
+            root.as_deref(),
+            recursive,
+            skip_alive,
+            also_referrers,
+        );
     }
     // Another store is the daemon's: a daemon of it collects as well, with
     // the paths it named.
-    let uri = cli.remote.clone();
-    let store_dir = match (&cli.remote, &cli.store) {
+    let store_dir = match (&uri, &cli.store) {
         (Some(u), _) => u.store_dir(),
         (None, Some(d)) => cranix_core::StoreDir::new(d.to_string_lossy().into_owned()),
         (None, None) => cranix_core::StoreDir::default(),
@@ -2952,19 +3076,25 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
     delete_with(&mut c, &paths, recursive, skip_alive, also_referrers)
 }
 
-/// `nix store delete` of the store at `root`, through a daemon of it that
+/// `nix store delete` of the store below `root`, or of that in `/nix`, through a daemon of it that
 /// a process of this program runs.
 fn delete_through_daemon(
     paths: &[String],
-    root: &Path,
+    root: Option<&Path>,
     recursive: bool,
     skip_alive: bool,
     also_referrers: bool,
 ) -> Result<(), String> {
-    cranix_store::Store::prepare_chroot(root)?;
+    let store = match root {
+        Some(root) => {
+            cranix_store::Store::prepare_chroot(root)?;
+            local_url::of_root(root)
+        }
+        None => "local".to_string(),
+    };
     // Unix sockets need short paths: the daemon is given a name below
     // `$TMPDIR`.
-    let tag = cranix_core::hash::Hash::sha256(root.as_os_str().as_encoded_bytes()).to_nix32();
+    let tag = cranix_core::hash::Hash::sha256(store.as_bytes()).to_nix32();
     let sock_dir = std::env::temp_dir().join(format!("cx-{tag}"));
     std::fs::create_dir_all(&sock_dir).map_err(|e| format!("{}: {e}", sock_dir.display()))?;
     let socket = sock_dir.join("s");
@@ -2975,7 +3105,7 @@ fn delete_through_daemon(
         .arg("exec \"$0\" daemon \"$@\" 2>> \"$LOG\"")
         .arg(std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))?)
         .arg("--store")
-        .arg(format!("local?root={}", root.display()))
+        .arg(store)
         .arg("--socket")
         .arg(&socket)
         .env("LOG", &log)
@@ -2984,40 +3114,6 @@ fn delete_through_daemon(
     let mut daemon = cmd
         .spawn()
         .map_err(|e| format!("starting the daemon: {e}"))?;
-    // The temporary roots of the paths given belong to the processes that
-    // added them; a process of this store that has finished left them
-    // behind, and they keep the paths alive.
-    let roots: Vec<StorePath> = paths
-        .iter()
-        .map(|p| StorePath::from_base_name(p.trim_start_matches("/nix/store/")))
-        .collect::<Result<_, _>>()?;
-    let tr = root.join("nix/var/nix/temproots");
-    for e in std::fs::read_dir(&tr).into_iter().flatten().flatten() {
-        let p = e.path();
-        let Ok(text) = std::fs::read(&p) else {
-            continue;
-        };
-        let entries: Vec<&[u8]> = text.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
-        let kept: Vec<&[u8]> = entries
-            .iter()
-            .copied()
-            .filter(|s| {
-                !roots.iter().any(|r| {
-                    r.base_name().as_bytes() == &s["/nix/store/".len().min(s.len())..]
-                        && s.starts_with(b"/nix/store/")
-                })
-            })
-            .collect();
-        if kept.len() == entries.len() {
-            continue;
-        }
-        let mut out = Vec::new();
-        for k in kept {
-            out.extend_from_slice(k);
-            out.push(0);
-        }
-        let _ = std::fs::write(&p, out);
-    }
     let mut c = None;
     for _ in 0..200 {
         if let Some(uri) =
@@ -3543,7 +3639,7 @@ fn cmd_roots_daemon(cli: &Cli) -> Result<(), String> {
     // As Nix's, it only needs the store's location: the store is not
     // opened, which as root would create state the daemon (perhaps an
     // unprivileged user) must own, and whose lock holds off the collector.
-    let (dir, socket) = local_store_layout(cli);
+    let (dir, socket) = local_store_layout(cli)?;
     let listener = cranix_daemon::server::listen(&socket)?;
     for client in listener.incoming() {
         match client {
@@ -3564,14 +3660,15 @@ fn cmd_roots_daemon(cli: &Cli) -> Result<(), String> {
 /// The store directory of the local store the command line names and
 /// the socket of its roots daemon in Nix's state directory, as
 /// [`open_local_store`] would open them.
-fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
+fn local_store_layout(cli: &Cli) -> Result<(StoreDir, PathBuf), String> {
     let socket = "gc-roots-socket/socket";
-    match &cli.store {
-        Some(d) => match d.to_str().and_then(local_store_url) {
+    Ok(match &cli.store {
+        Some(d) => match d.to_str().map_or(Ok(None), local_url::parse)? {
             Some(params) => {
-                let state = match params.get("root") {
-                    Some(root) => Path::new(root).join("nix/var/nix"),
-                    None => PathBuf::from("/nix/var/nix"),
+                let state = match (params.get("state"), params.get("root")) {
+                    (Some(state), _) => PathBuf::from(state),
+                    (_, Some(root)) => Path::new(root).join("nix/var/nix"),
+                    _ => profiles::nix_state_dir(),
                 };
                 (StoreDir::default(), state.join(socket))
             }
@@ -3586,7 +3683,7 @@ fn local_store_layout(cli: &Cli) -> (StoreDir, PathBuf) {
             StoreDir::default(),
             default_root().join("nix/var/nix").join(socket),
         ),
-    }
+    })
 }
 
 /// `store copy-sigs -s URL [-r] [--all] PATH...`: adds the signatures that
@@ -4218,7 +4315,7 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
         let default_socket = matches!(
             &u.kind,
             cranix_daemon::client::UriKind::Unix(p)
-                if p == Path::new(cranix_daemon::client::DEFAULT_SOCKET)
+                if *p == cranix_daemon::client::default_socket()
         );
         if let cranix_daemon::client::UriKind::Ssh { .. } = u.kind {
             remote::Session::open(u)?;
@@ -4640,13 +4737,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_store_urls() {
-        assert_eq!(local_store_url("local"), Some(BTreeMap::new()));
-        let p = local_store_url("local?root=/r&use-roots-daemon=true").unwrap();
-        assert_eq!(p["root"], "/r");
-        assert_eq!(p["use-roots-daemon"], "true");
-        assert_eq!(local_store_url("/nix"), None);
-        assert_eq!(local_store_url("localhost"), None);
+    fn boolean_store_parameters() {
         assert!(parse_bool_param("use-roots-daemon", "yes").is_err());
     }
 

@@ -300,7 +300,7 @@ fn indirect_roots_to_directories_do_not_slow_collections() {
     c.add_indirect_root(".").unwrap();
     let start = std::time::Instant::now();
     c.find_roots().unwrap();
-    c.collect_garbage(2, &BTreeSet::new(), 0).unwrap();
+    c.collect_garbage(2, &BTreeSet::new(), u64::MAX).unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
 
@@ -316,7 +316,7 @@ fn deleting_dead_specific_paths_keeps_live_ones() {
     holder.add_temp_root(&live).unwrap();
     let mut c = connect(&daemon, true);
     let (deleted, _) = c
-        .collect_garbage(2, &[dead.clone(), live.clone()].into(), 0)
+        .collect_garbage(2, &[dead.clone(), live.clone()].into(), u64::MAX)
         .unwrap();
     assert_eq!(deleted, [daemon.store.dir.print(&dead)]);
     assert!(daemon.store.is_valid(&live));

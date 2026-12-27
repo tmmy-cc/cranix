@@ -82,18 +82,18 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     // A store at a path, `local?root=DIR`: the local-store copies below.
     let tops_local = tops.clone();
     // The store of `--store`, `local` or `local?root=DIR`, or this one.
-    let this_root = match &cli.store {
-        Some(d) => local_root(Some(&d.to_string_lossy())).unwrap_or_default(),
-        None => crate::default_root().to_string_lossy().into_owned(),
+    let this = match &cli.store {
+        Some(d) => local_store(&d.to_string_lossy())?.unwrap_or_default(),
+        None => at_root(&crate::default_root()),
     };
     // Without one of them, the copy is between this store and the other.
-    let local_dest: Option<Option<String>> = match to.as_deref() {
+    let local_dest: Option<Option<Params>> = match to.as_deref() {
         None => Some(None),
-        Some(u) => local_root(Some(u)).map(Some),
+        Some(u) => local_store(u)?.map(Some),
     };
-    let local_source: Option<Option<String>> = match from.as_deref() {
+    let local_source: Option<Option<Params>> = match from.as_deref() {
         None => Some(None),
-        Some(u) => local_root(Some(u)).map(Some),
+        Some(u) => local_store(u)?.map(Some),
     };
     if let (Some(t), Some(f)) = (local_dest, local_source)
         && filter.is_empty()
@@ -102,9 +102,9 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     {
         let (src, dst) = match (f, t) {
             (Some(f), Some(t)) => (f, t),
-            (Some(f), None) => (f, this_root.clone()),
-            (None, Some(t)) => (this_root.clone(), t),
-            (None, None) => (this_root.clone(), this_root.clone()),
+            (Some(f), None) => (f, this),
+            (None, Some(t)) => (this, t),
+            (None, None) => (this.clone(), this),
         };
         return copy_between_local_stores(
             cli,
@@ -187,20 +187,23 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The parameters of a local store URL.
+type Params = std::collections::BTreeMap<String, String>;
+
 /// Copies the closure of `roots` into the local store at `dst`, reading
 /// the source store's files when they are there and its narinfo when not.
 fn copy_between_local_stores(
     cli: &Cli,
-    src: &str,
-    dst: &str,
+    src: &Params,
+    dst: &Params,
     roots: &[StorePath],
     tops: &[StorePath],
     profile: Option<&str>,
     out_link: Option<&str>,
 ) -> Result<(), String> {
-    let mut src = crate::open_local_store_of(src, "source")?;
+    let mut src = crate::local_url::open(src)?;
     src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
-    let mut dst = crate::open_local_store_of(dst, "destination")?;
+    let mut dst = crate::local_url::open(dst)?;
     dst.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     let closure = src.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
     let missing: Vec<StorePath> = closure.into_iter().filter(|p| !dst.is_valid(p)).collect();
@@ -245,26 +248,20 @@ fn copy_between_local_stores(
     link_result(cli, &dst, top.as_deref(), profile, out_link)
 }
 
-/// The root directory of a local store named as Nix names it,
-/// `local?root=DIR`. Other stores are `None`.
-fn local_root(uri: Option<&str>) -> Option<String> {
-    let uri = uri?;
-    if let Some(rest) = uri.strip_prefix("local?") {
-        for kv in rest.split('&') {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            if k == "root" {
-                return Some(v.to_string());
-            }
-        }
-        return Some(String::new());
+/// The parameters of the local store that `uri` names. Other stores are
+/// `None`.
+fn local_store(uri: &str) -> Result<Option<Params>, String> {
+    if let Some(params) = crate::local_url::parse(uri)? {
+        return Ok(Some(params));
     }
-    if let Some(rest) = uri.strip_prefix("local?") {
-        return Some(rest.to_string());
-    }
-    (uri == "local").then(String::new).or_else(|| {
-        // A directory at the root of a store, as Nix takes a bare path.
-        Path::new(uri).is_absolute().then(|| uri.to_string())
-    })
+    // A directory at the root of a store, as Nix takes a bare path.
+    Ok(Path::new(uri)
+        .is_absolute()
+        .then(|| at_root(Path::new(uri))))
+}
+
+fn at_root(root: &Path) -> Params {
+    Params::from([("root".into(), root.to_string_lossy().into_owned())])
 }
 
 /// The paths a profile or an out link would point at: the ones asked for,

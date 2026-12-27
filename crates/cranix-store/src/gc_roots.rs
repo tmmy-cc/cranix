@@ -28,28 +28,8 @@ impl Store {
     /// Every GC root symlink and the store path it keeps alive, then the
     /// runtime roots with where they were found.
     pub fn list_roots(&self) -> Result<Vec<(PathBuf, StorePath)>> {
-        let mut out = Vec::new();
-        for e in fs::read_dir(self.state.join("gcroots"))
-            .map_err(|e| format!("listing GC roots: {e}"))?
-        {
-            let e = e.map_err(|e| format!("listing GC roots: {e}"))?;
-            let mut link = e.path();
-            let mut target = link.clone();
-            // Indirect roots point at a symlink that points into the store.
-            for _ in 0..2 {
-                match fs::read_link(&target) {
-                    Ok(t) => {
-                        link = target;
-                        target = t;
-                    }
-                    Err(_) => break,
-                }
-            }
-            if let Some((p, _)) = self.dir.to_store_path(&target.to_string_lossy()) {
-                out.push((link, p));
-            }
-        }
-        out.extend(self.nix_roots());
+        let mut out: Vec<_> = self.own_roots(false)?.into_iter().collect();
+        out.extend(self.nix_roots()?);
         out.extend(
             self.runtime_roots()?
                 .into_iter()
@@ -60,7 +40,8 @@ impl Store {
 
     /// Runs the collector with `extra_roots` (e.g. temporary roots of
     /// daemon clients) counted as live. Returns the affected paths and the
-    /// bytes freed. Deletion stops once `max_freed` bytes are freed.
+    /// bytes freed. Deletion stops once more than `max_freed` bytes are
+    /// freed; a full collection that may free none deletes nothing.
     pub fn collect_garbage_with(
         &self,
         action: GcAction,
@@ -130,18 +111,26 @@ impl Store {
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
+        let deleting = match action {
+            GcAction::ReturnLive | GcAction::ReturnDead => false,
+            GcAction::DeleteDead => max_freed > 0,
+            _ => true,
+        };
         let session = if self.unrestrained_gc {
             None
         } else {
             Some(self.nix().start_gc()?)
         };
-        let mut roots = self.roots()?;
+        let mut roots = self.roots(deleting)?;
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
         let live = self.closure(roots)?;
         let valid = self.valid_paths()?;
         if action == GcAction::ReturnLive {
             return Ok((valid.into_iter().filter(|p| live.contains(p)).collect(), 0));
+        }
+        if action == GcAction::DeleteDead && max_freed == 0 {
+            return Ok((Vec::new(), 0));
         }
         let candidates: Vec<StorePath> = match action {
             // The dead paths of the request, and with the referrers the
@@ -193,13 +182,12 @@ impl Store {
             }
             _ => valid.into_iter().filter(|p| !live.contains(p)).collect(),
         };
-        let limit = if max_freed == 0 { u64::MAX } else { max_freed };
         let mut out = Vec::new();
         let mut freed = 0;
         // Roots that clients add meanwhile, and the paths they keep alive.
         let mut late = (0, BTreeSet::new());
         for p in self.deletion_order(candidates)? {
-            if action != GcAction::ReturnDead && freed >= limit {
+            if action != GcAction::ReturnDead && freed > max_freed {
                 break;
             }
             if let Some(s) = &session {
@@ -274,7 +262,7 @@ impl Store {
                 }
             }
             for p in stray {
-                if action == GcAction::DeleteDead && freed >= limit {
+                if action == GcAction::DeleteDead && freed > max_freed {
                     break;
                 }
                 let real = self.real_path(&p);
