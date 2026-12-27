@@ -1,0 +1,3485 @@
+{
+  "database": {
+    "updated": 1798335266
+  },
+  "findings": [
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/drmgc5yjf5p9pivq581828zcj4krllk7-linux-6.18.70-modules.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70-modules"
+        },
+        {
+          "bom-ref": "/nix/store/kmv9ffq197v341kf0vx9whflgdgl536x-linux-6.18.70-modules-shrunk.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70-modules-shrunk"
+        }
+      ],
+      "id": "CVE-2001-0886",
+      "justification": null,
+      "matchedBy": "nvd:linux",
+      "score": 4.6,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "Buffer overflow in glob function of glibc allows attackers to cause a denial of service (crash) and possibly execute arbitrary code via a glob pattern that ends in a brace \"{\" character.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2008-0595",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 4.6,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "dbus-daemon in D-Bus before 1.0.3, and 1.1.x before 1.1.20, recognizes send_interface attributes in allow directives in the security policy only for fully qualified method calls, which allows local users to bypass intended access restrictions via a method call with a NULL interface.",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2008-3834",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 2.1,
+      "severity": "low",
+      "status": "unassessed",
+      "summary": "The dbus_signature_validate function in the D-bus library (libdbus) before 1.2.4 allows remote attackers to cause a denial of service (application abort) via a message containing a malformed signature, which triggers a failed assertion error.",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2008-4311",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 4.6,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "The default configuration of system.conf in D-Bus (aka DBus) before 1.2.6 omits the send_type attribute in certain rules, which allows local users to bypass intended access restrictions by (1) sending messages, related to send_requested_reply; and possibly (2) receiving messages, related to receive_",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2009-1189",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 3.6,
+      "severity": "low",
+      "status": "unassessed",
+      "summary": "The _dbus_validate_signature_with_reason function (dbus-marshal-validate.c) in D-Bus (aka DBus) before 1.2.14 uses incorrect logic to validate a basic type, which allows remote attackers to spoof a signature via a crafted key.  NOTE: this is due to an incorrect fix for CVE-2008-3834.",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/3f9wljqgjh5162gc45dm5bx9l6zjm60i-boost-1.89.0.drv",
+          "name": "boost",
+          "purl": "pkg:nix/boost@1.89.0"
+        }
+      ],
+      "id": "CVE-2009-3654",
+      "justification": null,
+      "matchedBy": "nvd:boost",
+      "score": 6.4,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "Unspecified vulnerability in Boost before 6.x-1.03, a module for Drupal, allows remote attackers to create new webroot directories via unknown attack vectors.",
+      "version": "1.89.0"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/ry3li4dacxbkdhyfq9wp0ba22w9h34ya-ed-1.22.6.drv",
+          "name": "ed",
+          "purl": "pkg:nix/ed@1.22.6"
+        }
+      ],
+      "id": "CVE-2015-2987",
+      "justification": null,
+      "matchedBy": "nvd:ed",
+      "score": 2.6,
+      "severity": "low",
+      "status": "unassessed",
+      "summary": "Type74 ED before 4.0 misuses 128-bit ECB encryption for small files, which makes it easier for attackers to obtain plaintext data via differential cryptanalysis of a file with an original length smaller than 128 bits.",
+      "version": "1.22.6"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2019-12749",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "dbus before 1.10.28, 1.12.x before 1.12.16, and 1.13.x before 1.13.12, as used in DBusServer in Canonical Upstart in Ubuntu 14.04 (and in some, less common, uses of dbus-daemon), allows cookie spoofing because of symlink mishandling in the reference implementation of DBUS_COOKIE_SHA1 in the libdbus ",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2019-3016",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 6.2,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In a Linux KVM guest that has PV TLB enabled, a process in the guest kernel may be able to read memory locations from another process in the same guest. This problem is limit to the host running linux kernel 4.10 with a guest running linux kernel 4.16 or later. The problem mainly affects AMD process",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2019-3819",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.4,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "A flaw was found in the Linux kernel in the function hid_debug_events_read() in drivers/hid/hid-debug.c file which may enter an infinite loop with certain parameters passed from a userspace. A local privileged user (\"root\") can cause a system lock up and a denial of service. Versions from v4.18 and ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2019-3887",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.6,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "A flaw was found in the way KVM hypervisor handled x2APIC Machine Specific Rregister (MSR) access with nested(=1) virtualization enabled. In that, L1 guest could access L0's APIC register values via L2 guest, when 'virtualize x2APIC mode' is enabled. A guest could use this flaw to potentially crash ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w175gpbw3n1mx46i651zah9rc9c1nfwh-perl5.42.3-JSON-4.10.drv",
+          "name": "JSON",
+          "purl": "pkg:nix/JSON@4.10"
+        }
+      ],
+      "id": "CVE-2020-7712",
+      "justification": null,
+      "matchedBy": "nvd:json",
+      "score": 7.2,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "This affects the package json before 10.0.0. It is possible to inject arbritary commands using the parseLookup function.",
+      "version": "4.10"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2021-20194",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "There is a vulnerability in the linux kernel versions higher than 5.2 (if kernel compiled with config params CONFIG_BPF_SYSCALL=y , CONFIG_BPF=y , CONFIG_CGROUPS=y , CONFIG_CGROUP_BPF=y , CONFIG_HARDENED_USERCOPY not set, and BPF hook to getsockopt is registered). As result of BPF execution, the loc",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2021-3564",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "A flaw double-free memory corruption in the Linux kernel HCI device initialization subsystem was found in the way user attach malicious HCI TTY Bluetooth device. A local user could use this flaw to crash the system. This flaw affects all the Linux kernel versions starting from 3.13.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2022-38096",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 6.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "A NULL pointer dereference vulnerability was found in vmwgfx driver in drivers/gpu/vmxgfx/vmxgfx_execbuf.c in GPU component of Linux kernel with device file '/dev/dri/renderD128 (or Dxxx)'. This flaw allows a local attacker with a user account on the system to gain privilege, causing a denial of ser",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2022-42010",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "An issue was discovered in D-Bus before 1.12.24, 1.13.x and 1.14.x before 1.14.4, and 1.15.x before 1.15.2. An authenticated attacker can cause dbus-daemon and other programs that use libdbus to crash when receiving a message with certain invalid type signatures.",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2022-42011",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "An issue was discovered in D-Bus before 1.12.24, 1.13.x and 1.14.x before 1.14.4, and 1.15.x before 1.15.2. An authenticated attacker can cause dbus-daemon and other programs that use libdbus to crash when receiving a message where an array length is inconsistent with the size of the element type.",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
+          "name": "dbus",
+          "purl": "pkg:nix/dbus@1"
+        }
+      ],
+      "id": "CVE-2022-42012",
+      "justification": null,
+      "matchedBy": "nvd:dbus",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "An issue was discovered in D-Bus before 1.12.24, 1.13.x and 1.14.x before 1.14.4, and 1.15.x before 1.15.2. An authenticated attacker can cause dbus-daemon and other programs that use libdbus to crash by sending a message with attached file descriptors in an unexpected format.",
+      "version": "1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/85z4p2wqnzl11722gj3h2f9h2j55p0k8-perl5.42.3-Clone-0.46.drv",
+          "name": "Clone",
+          "purl": "pkg:nix/Clone@0.46"
+        }
+      ],
+      "id": "CVE-2023-0958",
+      "justification": null,
+      "matchedBy": "nvd:clone",
+      "score": 4.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "Several plugins for WordPress by Inisev are vulnerable to unauthorized installation of plugins due to a missing capability check on the handle_installation function that is called via the inisev_installation AJAX aciton in various versions. This makes it possible for authenticated attackers with min",
+      "version": "0.46"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/85z4p2wqnzl11722gj3h2f9h2j55p0k8-perl5.42.3-Clone-0.46.drv",
+          "name": "Clone",
+          "purl": "pkg:nix/Clone@0.46"
+        }
+      ],
+      "id": "CVE-2023-3977",
+      "justification": null,
+      "matchedBy": "nvd:clone",
+      "score": 4.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "Several plugins for WordPress by Inisev are vulnerable to Cross-Site Request Forgery to unauthorized installation of plugins due to a missing nonce check on the handle_installation function that is called via the inisev_installation AJAX aciton in various versions. This makes it possible for unauthe",
+      "version": "0.46"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/gff160l93qrfqlw7qa9sgzyibkijdgda-gcc-16.2.0.drv",
+          "name": "gcc",
+          "purl": "pkg:nix/gcc@16.2.0"
+        }
+      ],
+      "id": "CVE-2023-4039",
+      "justification": null,
+      "matchedBy": "nvd:gcc",
+      "score": 4.8,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "**DISPUTED**A failure in the -fstack-protector feature in GCC-based toolchains \nthat target AArch64 allows an attacker to exploit an existing buffer \noverflow in dynamically-sized local variables in your application \nwithout this being detected. This stack-protector failure only applies \nto C99-styl",
+      "version": "16.2.0"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/85z4p2wqnzl11722gj3h2f9h2j55p0k8-perl5.42.3-Clone-0.46.drv",
+          "name": "Clone",
+          "purl": "pkg:nix/Clone@0.46"
+        }
+      ],
+      "id": "CVE-2023-6750",
+      "justification": null,
+      "matchedBy": "nvd:clone",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "The Clone WordPress plugin before 2.4.3 uses buffer files to store in-progress backup informations, which is stored at a publicly accessible, statically defined file path.",
+      "version": "0.46"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/85z4p2wqnzl11722gj3h2f9h2j55p0k8-perl5.42.3-Clone-0.46.drv",
+          "name": "Clone",
+          "purl": "pkg:nix/Clone@0.46"
+        }
+      ],
+      "id": "CVE-2024-43297",
+      "justification": null,
+      "matchedBy": "nvd:clone",
+      "score": 4.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "Missing Authorization vulnerability in Migrate Clone allows Exploiting Incorrectly Configured Access Control Security Levels.This issue affects Clone: from n/a through 2.4.5.",
+      "version": "0.46"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/85z4p2wqnzl11722gj3h2f9h2j55p0k8-perl5.42.3-Clone-0.46.drv",
+          "name": "Clone",
+          "purl": "pkg:nix/Clone@0.46"
+        }
+      ],
+      "id": "CVE-2024-43298",
+      "justification": null,
+      "matchedBy": "nvd:clone",
+      "score": 4.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "Missing Authorization vulnerability in Migrate Clone allows Exploiting Incorrectly Configured Access Control Security Levels.This issue affects Clone: from n/a through 2.4.5.",
+      "version": "0.46"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2025-15661",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1, fixed in commit 2dae302, contains an out-of-bounds heap read vulnerability in the sftp_symlink() function in src/sftp.c that allows a malicious SSH server or man-in-the-middle attacker to disclose heap memory contents or cause a crash by sending a crafted SSH_FXP_NAME respons",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
+          "name": "sudo",
+          "purl": "pkg:nix/sudo@1.9.17p2"
+        }
+      ],
+      "id": "CVE-2025-32462",
+      "justification": null,
+      "matchedBy": "nvd:sudo",
+      "score": 2.8,
+      "severity": "low",
+      "status": "unassessed",
+      "summary": "Sudo before 1.9.17p1, when used with a sudoers file that specifies a host that is neither the current host nor ALL, allows listed users to execute commands on unintended machines.",
+      "version": "1.9.17"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
+          "name": "sudo",
+          "purl": "pkg:nix/sudo@1.9.17p2"
+        }
+      ],
+      "id": "CVE-2025-32463",
+      "justification": null,
+      "matchedBy": "nvd:sudo",
+      "score": 9.3,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "Sudo before 1.9.17p1 allows local users to obtain root access because /etc/nsswitch.conf from a user-controlled directory is used with the --chroot option.",
+      "version": "1.9.17"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/980p62i353c838jfigyhjpirfx5lqqz9-perl5.42.3-FCGI-0.82.drv",
+          "name": "FCGI",
+          "purl": "pkg:nix/FCGI@0.82"
+        }
+      ],
+      "id": "CVE-2025-40907",
+      "justification": null,
+      "matchedBy": "nvd:fcgi",
+      "score": 5.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "FCGI versions 0.44 through 0.82, for Perl, include a vulnerable version of the FastCGI fcgi2 (aka fcgi) library.\n\nThe included FastCGI library is affected by  CVE-2025-23016, causing an integer overflow (and resultant heap-based buffer overflow) via crafted nameLen or valueLen values in data to the ",
+      "version": "0.82"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/2xw511p3859pzrjqbvyfzx6r23v1m3np-busybox-1.37.0.drv",
+          "name": "busybox",
+          "purl": "pkg:nix/busybox@1.37.0"
+        }
+      ],
+      "id": "CVE-2025-46394",
+      "justification": null,
+      "matchedBy": "nvd:busybox",
+      "score": 3.2,
+      "severity": "low",
+      "status": "unassessed",
+      "summary": "In tar in BusyBox through 1.37.0, a TAR archive can have filenames hidden from a listing through the use of terminal escape sequences.",
+      "version": "1.37.0"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/2xw511p3859pzrjqbvyfzx6r23v1m3np-busybox-1.37.0.drv",
+          "name": "busybox",
+          "purl": "pkg:nix/busybox@1.37.0"
+        }
+      ],
+      "id": "CVE-2025-60876",
+      "justification": null,
+      "matchedBy": "nvd:busybox",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "BusyBox wget thru 1.3.7 accepted raw CR (0x0D)/LF (0x0A) and other C0 control bytes in the HTTP request-target (path/query), allowing the request line to be split and attacker-controlled headers to be injected. To preserve the HTTP/1.1 request-line shape METHOD SP request-target SP HTTP/1.1, a raw s",
+      "version": "1.37.0"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2025-71074",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nfunctionfs: fix the open/removal races\n\nffs_epfile_open() can race with removal, ending up with file->private_data\npointing to freed object.\n\nThere is a total count of opened files on functionfs (both ep0 and\ndynamic ones) and when",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2025-71289",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nfs/ntfs3: handle attr_set_size() errors when truncating files\n\nIf attr_set_size() fails while truncating down, the error is silently\nignored and the inode may be left in an inconsistent state.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2025-71306",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nima: Fix stack-out-of-bounds in is_bprm_creds_for_exec()\n\nKASAN reported a stack-out-of-bounds access in ima_appraise_measurement\nfrom is_bprm_creds_for_exec:\n\nBUG: KASAN: stack-out-of-bounds in ima_appraise_measurement+0x12dc/0x16",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2025-71308",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\naccel/amdxdna: Fix potential NULL pointer dereference in context cleanup\n\naie_destroy_context() is invoked during error handling in\naie2_create_context(). However, aie_destroy_context() assumes that the\ncontext's mailbox channel po",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2025-71313",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nPCI: endpoint: Add missing NULL check for alloc_workqueue()\n\nalloc_workqueue() can return NULL on memory allocation failure. Without\nproper error checking, this may lead to a NULL pointer dereference when\nqueue_work() is later call",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-100072",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nACPI: platform: Use acpi_bus_get_primary_device()\n\nThe acpi_get_first_physical_node() usage in acpi_platform_fill_resource()\nand acpi_create_platform_device() is generally unsafe because in theory\nthe device returned by it may be f",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-100073",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\next4: fix transaction overflow during writeback\n\nCommit 95ad8ee45cdb (\"ext4: correct the reserved credits for extent\nconversion\") was correct to note that we need to reserve enough credits\nfor all extents possibly underlying a larg",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/ydza0y8phhd78qb64y1bpbhaz1mallkq-openssh-10.6p2.drv",
+          "name": "openssh",
+          "purl": "pkg:nix/openssh@10.6p2"
+        }
+      ],
+      "id": "CVE-2026-123158",
+      "justification": null,
+      "matchedBy": "nvd:openssh",
+      "score": 8.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "sshd in OpenSSH before 10.6p2 on Linux, when musl libc is used without PAM, lacks a workaround for a password authentication bypass (related to misinterpretation of whether a string is intended to be a password hash). For some configurations of accounts, any password between 256 and 1024 characters ",
+      "version": "10.6"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-129515",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, up to and including version 1.26.2, a malicious actor who controls an authoritative server for a delegated zone can crash the resolver with one crafted response to an ANY or RRSIG query. The response places an RRSIG covering CNAME before a CNAME whose RDATA is byte-identical. ",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-131913",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "When NLnet Labs Unbound, 1.22.0 up to and including version 1.26.2, runs with a verbosity value of 3 or higher and the DNS-over-QUIC (DoQ) listener is active, receiving a QUIC CONNECTION_CLOSE frame with a zero-length reason field crashes the process with a NULL pointer dereference. Any DoQ client c",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-133557",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.22.0 up to and including version 1.26.2, the DNS-over-QUIC (DoQ) client answer buffer is freed when Unbound acknowledges the buffer's content length. However, there are 2 extra bytes (2-byte length prefix) that Unbound does not account for resulting in freeing memory too ear",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-133569",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.22.0 up to and including version 1.26.2, during mesh query jostling, cleanup of a request belonging to one DNS-over-QUIC (DoQ) connection can perform a stream lookup through a different, currently executing connection. When the two connections use the same stream ID, Unbound",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-133572",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 5.9,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.9.0 up to and including version 1.26.2, there is an error path when processing cleartext messages over the DNSCrypt port that returns the contents of the whole buffer for TCP queries. Unbound allocates TCP DNSCrypt buffer(s) on demand on the first incoming DNSCrypt query ove",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-134909",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 6.4,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.13.0 up to and including version 1.26.2, its TCP outbound path reuses one connection to send and read at the same time controlled by a state flag. When an in-progress query is freed, the write state on its connection is cleared so no later event touches the freed query.  Whe",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-134912",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 3.7,
+      "severity": "low",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.5.0 up to and including version 1.26.2, when the dns64 module is enabled, PTR synthesis is decided by a case-sensitive comparison to lowercase 'ip6.arpa.'. A single PTR query for a 32-nibble ip6.arpa name with the suffix in any non-lowercase spelling bypasses synthesis and i",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-134918",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 5.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.23.0 up to and including version 1.26.2, when ``fast_reload`` is used with a logically malformed configuration (e.g., a disallowed value that is detected only while setting up Unbound, after successful configuration parsing) an error triggers halfway of reloading. At that po",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w4p8yz6bvmfn1s7bn6ijrd05mlpbfcvq-unbound-1.26.2.drv",
+          "name": "unbound",
+          "purl": "pkg:nix/unbound@1.26.2"
+        }
+      ],
+      "id": "CVE-2026-137154",
+      "justification": null,
+      "matchedBy": "nvd:unbound",
+      "score": 5.3,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In NLnet Labs Unbound, 1.23.0 up to and including version 1.26.2, when the ``tcp-connection-limit`` is used and its limit is reached, Unbound does not acocunt properly for the now closed connection and leaves a pointer dangling. On listener teardown events like reload/fast_reload, a use-after-free c",
+      "version": "1.26.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23327",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ncxl/mbox: validate payload size before accessing contents in cxl_payload_from_user_allowed()\n\ncxl_payload_from_user_allowed() casts and dereferences the input\npayload without first verifying its size. When a raw mailbox command\nis ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23328",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\naccel/amdxdna: Fix NULL pointer dereference of mgmt_chann\n\nmgmt_chann may be set to NULL if the firmware returns an unexpected\nerror in aie2_send_mgmt_msg_wait(). This can later lead to a NULL\npointer dereference in aie2_hw_stop().",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23371",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsched/deadline: Fix missing ENQUEUE_REPLENISH during PI de-boosting\n\nRunning stress-ng --schedpolicy 0 on an RT kernel on a big machine\nmight lead to the following WARNINGs (edited).\n\n sched: DL de-boosted task PID 22725: REPLENISH",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23374",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nblktrace: fix __this_cpu_read/write in preemptible context\n\ntracing_record_cmdline() internally uses __this_cpu_read() and\n__this_cpu_write() on the per-CPU variable trace_cmdline_save, and\ntrace_save_cmdline() explicitly asserts p",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23377",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nice: change XDP RxQ frag_size from DMA write length to xdp.frame_sz\n\nThe only user of frag_size field in XDP RxQ info is\nbpf_xdp_frags_increase_tail(). It clearly expects whole buff size instead\nof DMA write size. Different assumpt",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23442",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nipv6: add NULL checks for idev in SRv6 paths\n\n__in6_dev_get() can return NULL when the device has no IPv6 configuration\n(e.g. MTU < IPV6_MIN_MTU or after NETDEV_UNREGISTER).\n\nAdd NULL checks for idev returned by __in6_dev_get() in ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-23459",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.2,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nip_tunnel: adapt iptunnel_xmit_stats() to NETDEV_PCPU_STAT_DSTATS\n\nBlamed commits forgot that vxlan/geneve use udp_tunnel[6]_xmit_skb() which\ncall iptunnel_xmit_stats().\n\niptunnel_xmit_stats() was assuming tunnels were only using\nN",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31420",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbridge: mrp: reject zero test interval to avoid OOM panic\n\nbr_mrp_start_test() and br_mrp_start_in_test() accept the user-supplied\ninterval value from netlink without validation. When interval is 0,\nusecs_to_jiffies(0) yields 0, ca",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31501",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: ti: icssg-prueth: fix use-after-free of CPPI descriptor in RX path\n\ncppi5_hdesc_get_psdata() returns a pointer into the CPPI descriptor.\nIn both emac_rx_packet() and emac_rx_packet_zc(), the descriptor is\nfreed via k3_cppi_des",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31560",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nspi: spi-dw-dma: fix print error log when wait finish transaction\n\nIf an error occurs, the device may not have a current message. In this\ncase, the system will crash.\n\nIn this case, it's better to use dev from the struct ctlr (stru",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31589",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm: call ->free_folio() directly in folio_unmap_invalidate()\n\nWe can only call filemap_free_folio() if we have a reference to (or hold a\nlock on) the mapping.  Otherwise, we've already removed the folio from the\nmapping so it no lo",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31709",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb: client: validate the whole DACL before rewriting it in cifsacl\n\nbuild_sec_desc() and id_mode_to_cifs_acl() derive a DACL pointer from a\nserver-supplied dacloffset and then use the incoming ACL to rebuild the\nchmod/chown securi",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31771",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nBluetooth: hci_event: move wake reason storage into validated event handlers\n\nhci_store_wake_reason() is called from hci_event_packet() immediately\nafter stripping the HCI event header but before hci_event_func()\nenforces the per-e",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-31777",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nALSA: ctxfi: Check the error for index mapping\n\nThe ctxfi driver blindly assumed a proper value returned from\ndaio_device_index(), but it's not always true.  Add a proper error\ncheck to deal with the error from the function.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
+          "name": "sudo",
+          "purl": "pkg:nix/sudo@1.9.17p2"
+        }
+      ],
+      "id": "CVE-2026-35535",
+      "justification": null,
+      "matchedBy": "nvd:sudo",
+      "score": 7.4,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In Sudo through 1.9.17p2 before 3e474c2, a failure of a setuid, setgid, or setgroups call, during a privilege drop before running the mailer, is not a fatal error and can lead to privilege escalation.",
+      "version": "1.9.17"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43009",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Fix incorrect pruning due to atomic fetch precision tracking\n\nWhen backtrack_insn encounters a BPF_STX instruction with BPF_ATOMIC\nand BPF_FETCH, the src register (or r0 for BPF_CMPXCHG) also acts as\na destination, thus receiv",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43022",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nBluetooth: hci_sync: hci_cmd_sync_queue_once() return -EEXIST if exists\n\nhci_cmd_sync_queue_once() needs to indicate whether a queue item was\nadded, so caller can know if callbacks are called, so it can avoid\nleaking resources.\n\nCh",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43042",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmpls: add seqcount to protect the platform_label{,s} pair\n\nThe RCU-protected codepaths (mpls_forward, mpls_dump_routes) can have\nan inconsistent view of platform_labels vs platform_label in case of a\nconcurrent resize (resize_platf",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43045",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmshv: Fix error handling in mshv_region_pin\n\nThe current error handling has two issues:\n\nFirst, pin_user_pages_fast() can return a short pin count (less than\nrequested but greater than zero) when it cannot pin all requested pages.\n",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43053",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.7,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nxfs: close crash window in attr dabtree inactivation\n\nWhen inactivating an inode with node-format extended attributes,\nxfs_attr3_node_inactive() invalidates all child leaf/node blocks via\nxfs_trans_binval(), but intentionally does ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43095",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: SDCA: Fix errors in IRQ cleanup\n\nIRQs are enabled through sdca_irq_populate() from component probe\nusing devm_request_threaded_irq(), this however means the IRQs can\npersist if the sound card is torn down. Some of the IRQ han",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43115",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsrcu: Use irq_work to start GP in tiny SRCU\n\nTiny SRCU's srcu_gp_start_if_needed() directly calls schedule_work(),\nwhich acquires the workqueue pool->lock.\n\nThis causes a lockdep splat when call_srcu() is called with a scheduler\nlo",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43131",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/pm: Fix null pointer dereference issue\n\nIf SMU is disabled, during RAS initialization,\nthere will be null pointer dereference issue here.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43174",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nio_uring/zcrx: fix post open error handling\n\nClosing a queue doesn't guarantee that all associated page pools are\nterminated right away, let the refcounting do the work instead of\nreleasing the zcrx ctx directly.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43191",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/display: Adjust PHY FSM transition to TX_EN-to-PLL_ON for TMDS on DCN35\n\n[Why]\nA backport of the change made for DCN401 that addresses an issue where\nwe turn off the PHY PLL when disabling TMDS output, which causes the\nOTG ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43204",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: qcom: q6asm: drop DSP responses for closed data streams\n\n'Commit a354f030dbce (\"ASoC: qcom: q6asm: handle the responses\nafter closing\")' attempted to ignore DSP responses arriving\nafter a stream had been closed.\n\nHowever, tho",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43228",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nhfs: Replace BUG_ON with error handling for CNID count checks\n\nIn a06ec283e125 next_id, folder_count, and file_count in the super block\ninfo were expanded to 64 bits, and BUG_ONs were added to detect\noverflow. This triggered an err",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43299",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbtrfs: do not ASSERT() when the fs flips RO inside btrfs_repair_io_failure()\n\n[BUG]\nThere is a bug report that when btrfs hits ENOSPC error in a critical\npath, btrfs flips RO (this part is expected, although the ENOSPC bug\nstill ne",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43308",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbtrfs: don't BUG() on unexpected delayed ref type in run_one_delayed_ref()\n\nThere is no need to BUG(), we can just return an error and log an error\nmessage.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43310",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmedia: verisilicon: Avoid G2 bus error while decoding H.264 and HEVC\n\nFor the i.MX8MQ platform, there is a hardware limitation: the g1 VPU and\ng2 VPU cannot decode simultaneously; otherwise, it will cause below bus\nerror and produc",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43311",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsoc/tegra: pmc: Fix unsafe generic_handle_irq() call\n\nCurrently, when resuming from system suspend on Tegra platforms,\nthe following warning is observed:\n\nWARNING: CPU: 0 PID: 14459 at kernel/irq/irqdesc.c:666\nCall trace:\n handle_i",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43326",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsched_ext: Fix SCX_KICK_WAIT deadlock by deferring wait to balance callback\n\nSCX_KICK_WAIT busy-waits in kick_cpus_irq_workfn() using\nsmp_cond_load_acquire() until the target CPU's kick_sync advances. Because\nthe irq_work runs in h",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43344",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nperf/x86/intel/uncore: Fix die ID init and look up bugs\n\nIn snbep_pci2phy_map_init(), in the nr_node_ids > 8 path,\nuncore_device_to_die() may return -1 when all CPUs associated\nwith the UBOX device are offline.\n\nRemove the WARN_ON_",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43391",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnsfs: tighten permission checks for handle opening\n\nEven privileged services should not necessarily be able to see other\nprivileged service's namespaces so they can't leak information to each\nother. Use may_see_all_namespaces() hel",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43414",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nscsi: qla2xxx: Completely fix fcport double free\n\nIn qla24xx_els_dcmd_iocb() sp->free is set to qla2x00_els_dcmd_sp_free().\nWhen an error happens, this function is called by qla2x00_sp_release(),\nwhen kref_put() releases the first ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-43443",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: amd: acp-mach-common: Add missing error check for clock acquisition\n\nThe acp_card_rt5682_init() and acp_card_rt5682s_init() functions did not\ncheck the return values of clk_get(). This could lead to a kernel crash\nwhen the in",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/1jfsw8w1f2xf7vfzn7m2xzwx0k4rly7b-jq-1.8.2.drv",
+          "name": "jq",
+          "purl": "pkg:nix/jq@1.8.2"
+        }
+      ],
+      "id": "CVE-2026-44777",
+      "justification": null,
+      "matchedBy": "nvd:jq",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "jq is a command-line JSON processor. In 1.8.2rc1 and earlier, the ordinary module loader recurses without cycle detection when two\notherwise valid modules include each other.",
+      "version": "1.8.2"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-45897",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: nft_counter: serialize reset with spinlock\n\nAdd a global static spinlock to serialize counter fetch+reset\noperations, preventing concurrent dump-and-reset from underrunning\nvalues.\n\nThe lock is taken before fetching the ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-45901",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: nf_tables: revert commit_mutex usage in reset path\n\nIt causes circular lock dependency between commit_mutex, nfnl_subsys_ipset\nand nlk_cb_mutex when nft reset, ipset list, and iptables-nft with '-m set'\nrule run at the s",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-45945",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\niommu/vt-d: Fix race condition during PASID entry replacement\n\nThe Intel VT-d PASID table entry is 512 bits (64 bytes). When replacing\nan active PASID entry (e.g., during domain replacement), the current\nimplementation calculates a",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-45961",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ngfs2: fix memory leaks in gfs2_fill_super error path\n\nFix two memory leaks in the gfs2_fill_super() error handling path when\ntransitioning a filesystem to read-write mode fails.\n\nFirst leak: kthread objects (thread_struct, task_str",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-45963",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nASoC: nau8821: Cancel delayed work on component remove\n\nAttempting to unload the driver while a jack detection work is pending\nwould likely crash the kernel when it is eventually scheduled for\nexecution:\n\n[ 1984.896308] BUG: unable",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-45991",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nudf: fix partition descriptor append bookkeeping\n\nMounting a crafted UDF image with repeated partition descriptors can\ntrigger a heap out-of-bounds write in part_descs_loc[].\n\nhandle_partition_descriptor() deduplicates entries by p",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46008",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.7,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/damon/core: fix damos_walk() vs kdamond_fn() exit race\n\nWhen kdamond_fn() main loop is finished, the function cancels remaining\ndamos_walk() request and unset the damon_ctx->kdamond so that API callers\nand API functions themselv",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46017",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.7,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm: fix deferred split queue races during migration\n\nmigrate_folio_move() records the deferred split queue state from src and\nreplays it on dst.  Replaying it after remove_migration_ptes(src, dst, 0)\nmakes dst visible before it is ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46032",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nKVM: nSVM: Triple fault if restore host CR3 fails on nested #VMEXIT\n\nIf loading L1's CR3 fails on a nested #VMEXIT, nested_svm_vmexit()\nreturns an error code that is ignored by most callers, and continues to\nrun L1 with corrupted s",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46054",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: fix overlayfs mmap() and mprotect() access checks\n\nThe existing SELinux security model for overlayfs is to allow access if\nthe current task is able to access the top level file (the \"user\" file)\nand the mounter's credentia",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46092",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: rtw88: check for PCI upstream bridge existence\n\npci_upstream_bridge() returns NULL if the device is on a root bus.  If\n8821CE is installed in the system with such a PCI topology, the probing\nroutine will crash.  This has prob",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46130",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndm-verity-fec: fix reading parity bytes split across blocks (take 3)\n\nfec_decode_bufs() assumes that the parity bytes of the first RS codeword\nit decodes are never split across parity blocks.\n\nThis assumption is false.  Consider v-",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46153",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\n8021q: delete cleared egress QoS mappings\n\nvlan_dev_set_egress_priority() currently keeps cleared egress\npriority mappings in the hash as tombstones. Repeated set/clear cycles\nwith distinct skb priorities therefore accumulate mappi",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46203",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nspi: cadence-quadspi: fix unclocked access on unbind\n\nMake sure that the controller is runtime resumed before disabling it\nduring driver unbind to avoid an unclocked register access.\n\nThis issue was flagged by Sashiko when reviewin",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46210",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmedia: iris: fix use-after-free of fmt_src during MBPF check\n\nDuring concurrency testing, multiple instances can run in parallel, and\neach instance uses its own inst->lock while the core->lock protects the\nlist of active instances.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46245",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/display: Fix dc_link NULL handling in HPD init\n\namdgpu_dm_hpd_init() may see connectors without a valid dc_link.\n\nThe code already checks dc_link for the polling decision, but later\nunconditionally dereferences it when sett",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46252",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nregulator: core: fix locking in regulator_resolve_supply() error path\n\nIf late enabling of a supply regulator fails in\nregulator_resolve_supply(), the code currently triggers a lockdep\nwarning:\n\n    WARNING: drivers/regulator/core.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46298",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.7,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\npseries/papr-hvpipe: Fix race with interrupt handler\n\nWhile executing ->ioctl handler or ->release handler, if an interrupt\nfires on the same cpu, then we can enter into a deadlock.\n\nThis patch fixes both these handlers to take spi",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46302",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nselinux: allow multiple opens of /sys/fs/selinux/policy\n\nCurrently there can only be a single open of /sys/fs/selinux/policy at\nany time. This allows any process to block any other process from\nreading the kernel policy. The origin",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46311",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdgpu/userq: fix access to stale wptr mapping\n\nUse drm_exec to take both locks i.e vm root bo and\nwptr_obj bo to access the mapping data properly.\n\nThis fixes the security issue of unmap the wptr_obj while\na queue creation is ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-46330",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nRevert \"net/smc: Introduce TCP ULP support\"\n\nThis reverts commit d7cd421da9da2cc7b4d25b8537f66db5c8331c40.\n\nAs reported by Al Viro, the TCP ULP support for SMC is fundamentally\nbroken. The implementation attempts to convert an acti",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-52949",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/ttm: Fix ttm_bo_shrink() infinite LRU walk on backup failure\n\nApply the same fix as b2ed01e7ad (\"drm/ttm: Fix ttm_bo_swapout()\ninfinite LRU walk on swapout failure\") to the ttm_bo_shrink() path.\n\nMove del_bulk_move from before ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-52956",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nlibceph: Fix potential out-of-bounds access in __ceph_x_decrypt()\n\nIn __ceph_x_decrypt(), a part of the buffer p is interpreted as a\nceph_x_encrypt_header, and the magic field of this struct is accessed.\nThis happens without any gu",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-52960",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nceph: put folios not suitable for writeback\n\nThe batch holds references to the folios (see `filemap_get_folios`,\n`folio_batch_release`), so we need to `folio_put` the folios we remove.\n\nTested on v6.18.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-52965",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/ttm: Fix ttm_bo_swapout() infinite LRU walk on swapout failure\n\nWhen ttm_tt_swapout() fails, the current code calls\nttm_resource_add_bulk_move() followed by ttm_resource_move_to_lru_tail()\nto restore the resource's bulk_move me",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-52988",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: nf_tables: join hook list via splice_list_rcu() in commit phase\n\nPublish new hooks in the list into the basechain/flowtable using\nsplice_list_rcu() to ensure netlink dump list traversal via rcu is safe\nwhile concurrent r",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53005",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\naf_unix: Drop all SCM attributes for SOCKMAP.\n\nSOCKMAP can hide inflight fd from AF_UNIX GC.\n\nWhen a socket in SOCKMAP receives skb with inflight fd,\nsk_psock_verdict_data_ready() looks up the mapped socket and\nenqueue skb to its p",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53007",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nice: fix potential NULL pointer deref in error path of ice_set_ringparam()\n\nice_set_ringparam nullifies tstamp_ring of temporary tx_rings, without\nclearing ICE_TX_RING_FLAGS_TXTIME bit.\nWhen ICE_TX_RING_FLAGS_TXTIME is set and the ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53008",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.7,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nice: fix race condition in TX timestamp ring cleanup\n\nFix a race condition between ice_free_tx_tstamp_ring() and ice_tx_map()\nthat can cause a NULL pointer dereference.\n\nice_free_tx_tstamp_ring currently clears the ICE_TX_FLAGS_TXT",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53009",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nice: fix double-free of tx_buf skb\n\nIf ice_tso() or ice_tx_csum() fail, the error path in\nice_xmit_frame_ring() frees the skb, but the 'first' tx_buf still points\nto it and is marked as valid (ICE_TX_BUF_SKB).\n'next_to_use' remains",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53017",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nf2fs: fix data loss caused by incorrect use of nat_entry flag\n\nData loss can occur when fsync is performed on a newly created file\n(before any checkpoint has been written) concurrently with a checkpoint\noperation. The scenario is a",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53024",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ngreybus: raw: fix use-after-free if write is called after disconnect\n\nIf a user writes to the chardev after disconnect has been called, the\nkernel panics with the following trace (with\nCONFIG_INIT_ON_FREE_DEFAULT_ON=y):\n\n        BU",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53025",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ngreybus: raw: fix use-after-free on cdev close\n\nThis addresses a use-after-free bug when a raw bundle is disconnected\nbut its chardev is still opened by an application. When the application\nreleases the cdev, it causes the followin",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53027",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nfs/ntfs3: fix missing run load for vcn0 in attr_data_get_block_locked()\n\nWhen a compressed or sparse attribute has its clusters frame-aligned,\nvcn is rounded down to the frame start using cmask, which can result\nin vcn != vcn0. In ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53078",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Fix same-register dst/src OOB read and pointer leak in sock_ops\n\nWhen a BPF sock_ops program accesses ctx fields with dst_reg == src_reg,\nthe SOCK_OPS_GET_SK() and SOCK_OPS_GET_FIELD() macros fail to zero the\ndestination regis",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53089",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Fix use-after-free in offloaded map/prog info fill\n\nWhen querying info for an offloaded BPF map or program,\nbpf_map_offload_info_fill_ns() and bpf_prog_offload_info_fill_ns()\nobtain the network namespace with get_net(dev_net(o",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53090",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Fix ld_{abs,ind} failure path analysis in subprogs\n\nUsage of ld_{abs,ind} instructions got extended into subprogs some time\nago via commit 09b28d76eac4 (\"bpf: Add abnormal return checks.\"). These\nare only allowed in subprogram",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53091",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.4,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: pull headers in qdisc_pkt_len_segs_init()\n\nMost ndo_start_xmit() methods expects headers of gso packets\nto be already in skb->head.\n\nnet/core/tso.c users are particularly at risk, because tso_build_hdr()\ndoes a memcpy(hdr, skb",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53102",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: mt76: Fix memory leak after mt76_connac_mcu_alloc_sta_req()\n\nmt76_connac_mcu_alloc_sta_req() allocates an skb which is expected to\nbe freed eventually by mt76_mcu_skb_send_msg(). However, currently if\nan intermediate function",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53106",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: Do not allow deleting local storage in NMI\n\nCurrently, local storage may deadlock when deferring freeing selem or\nlocal storage through kfree_rcu(), call_rcu() or call_rcu_tasks_trace()\nin NMI or reentrant. Since deleting sele",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53108",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 4.7,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\npowerpc/64s: Fix unmap race with PMD migration entries\n\nThe following race is possible with migration swap entries or\ndevice-private THP entries. e.g. when move_pages is called on a PMD THP\npage, then there maybe an intermediate st",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53113",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: ath11k: fix memory leaks in beacon template setup\n\nThe functions ath11k_mac_setup_bcn_tmpl_ema() and\nath11k_mac_setup_bcn_tmpl_mbssid() allocate memory for beacon templates\nbut fail to free it when parameter setup returns an ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53124",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nublk: reset per-IO canceled flag on each fetch\n\nIf a ublk server starts recovering devices but dies before issuing fetch\ncommands for all IOs, cancellation of the fetch commands that were\nsuccessfully issued may never complete. Thi",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53178",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nstaging: rtl8723bs: rtw_mlme: add bounds checks before ie_length subtraction\n\nAdd guards to ensure ie_length is large enough before subtracting\nfixed IE offsets to prevent unsigned integer underflow.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53222",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nptp: ocp: fix resource freeing order\n\nCommit a60fc3294a37 (\"ptp: rework ptp_clock_unregister() to disable\nevents\") added a call to ptp_disable_all_events() which changes the\nconfiguration of pins if they support EXTTS events. In pt",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53232",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: phy: clean the sfp upstream if phy probing fails\n\nSashiko reported that we don't call sfp_bus_del_upstream() in the probe\nfailure path, so let's add it, otherwise the sfp-bus is left with a\ndangling 'upstream' field, that may ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53257",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: cfg80211: enforce HE/EHT cap/oper consistency\n\nXiang Mei reports that mac80211 could crash if eht_cap is set\nbut eht_oper isn't. Rather than fixing that for the individual\nuser(s), enforce that both HE/EHT have consistent ele",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53260",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ntcp: Add preempt_{disable,enable}_nested() in reqsk_queue_hash_req().\n\nsyzbot reported a weird reqsk->rsk_refcnt underflow in\n__inet_csk_reqsk_queue_drop().\n\nThe captured reqsk_put() in __inet_csk_reqsk_queue_drop()\nis called only ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53285",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/display: Wrap DCN32 phantom-plane allocation in DC_RUN_WITH_PREEMPTION_ENABLED\n\n[Why]\ndcn32_validate_bandwidth() wraps dcn32_internal_validate_bw() with\nDC_FP_START()/DC_FP_END(). In x86 non-RT, DC_FP_START takes fpregs_loc",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53292",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: phonet: do not BUG_ON() in pn_socket_autobind() on failed bind\n\nsyzbot reported a kernel BUG triggered from pn_socket_sendmsg() via\npn_socket_autobind():\n\n  kernel BUG at net/phonet/socket.c:213!\n  RIP: 0010:pn_socket_autobind",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53308",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\npower: supply: max77705: Free allocated workqueue and fix removal order\n\nUse devm interface for allocating workqueue to fix two bugs at the same\ntime:\n\n1. Driver leaks the memory on remove(), because the workqueue is not\n   destroy",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53313",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amd/display: Avoid NULL dereference in dc_dmub_srv error paths\n\nIn dc_dmub_srv_log_diagnostic_data() and\ndc_dmub_srv_enable_dpia_trace().\n\nBoth functions check:\n\n  if (!dc_dmub_srv || !dc_dmub_srv->dmub)\n\nand then call DC_LOG_E",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-53401",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nfbdev: omap2: fix use-after-free in omapfb_mmap\n\nomapfb_mmap() has a race condition with OMAPFB_SETUP_PLANE ioctl that\ncan lead to use-after-free:\n\nThe fb_mmap() entry point holds mm_lock but not lock (fb_info->lock),\nwhile ioctl h",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9gr330pzx2s5vl12ksmvsmma88bfb0a6-getent-glibc-2.44-79.drv",
+          "name": "glibc",
+          "purl": "pkg:nix/glibc@2.44"
+        },
+        {
+          "bom-ref": "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
+          "name": "glibc",
+          "purl": "pkg:nix/glibc@2.44-79"
+        }
+      ],
+      "id": "CVE-2026-5435",
+      "justification": null,
+      "matchedBy": "nvd:glibc",
+      "score": 7.3,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "The deprecated functions ns_printrrf, ns_printrr and fp_nquery in the GNU C Library version 2.2 and newer fail to enforce the caller-supplied buffer length, and can result in an out-of-bounds write when printing TSIG records.",
+      "version": "2.44"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-55199",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 5.9,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1, fixed in commit 1762685, contains a pre-authentication denial of service vulnerability in the SSH_MSG_EXT_INFO handler in src/packet.c that allows a malicious SSH server to cause a client CPU exhaustion loop by sending a crafted extension count value. A malicious server can s",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-55200",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 8.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "libssh2 1.11.1, fixed in commit 97acf3d, contains an out-of-bounds write vulnerability in ssh2_transport_read() that fails to enforce upper bounds on packet_length field. Remote attackers can send crafted SSH packets with excessively large packet_length values to corrupt heap memory and achieve remo",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-58050",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 7.0,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1 reads an attacker-controlled 32-bit attribute count from a publickey-subsystem response and uses it in the allocation num_attrs * sizeof(libssh2_publickey_attribute) without bounds checking, so on 32-bit platforms the multiplication overflows to an undersized buffer. A malicio",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-58051",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1 grows its publickey list with SSH2_REALLOC but does not zero-initialize new entries before parsing populates them, so a parse failure reaching the cleanup path leaves libssh2_publickey_list_free operating on an uninitialized entry. A malicious SSH server offering the publickey",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9gr330pzx2s5vl12ksmvsmma88bfb0a6-getent-glibc-2.44-79.drv",
+          "name": "glibc",
+          "purl": "pkg:nix/glibc@2.44"
+        },
+        {
+          "bom-ref": "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
+          "name": "glibc",
+          "purl": "pkg:nix/glibc@2.44-79"
+        }
+      ],
+      "id": "CVE-2026-6238",
+      "justification": null,
+      "matchedBy": "nvd:glibc",
+      "score": 6.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "The deprecated functions ns_printrrf, ns_printrr and fp_nquery in the GNU C Library version 2.0.1 to version 2.43 fail to validate the RDATA content against the RDATA length in a DNS response when processing A6, CERT, LOC, TKEY or TSIG records, which may allow an attacker to craft a DNS response, ca",
+      "version": "2.44"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-62840",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.0,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "Time-of-check time-of-use (toctou) race condition in Linux Kernel allows an authorized attacker to elevate privileges locally.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-63977",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndpll: zl3073x: use __dpll_device_change_ntf() and remove change_work\n\nThe change_work was introduced to send device change notifications\nfrom DPLL device callbacks without deadlocking on dpll_lock, since\nthe callbacks are already i",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64013",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nACPI: button: Fix ACPI GPE handler leak during removal\n\nCommit a7e23ec17fee (\"ACPI: button: Install notifier for system events\nas well\") changed the ACPI notify handler type for ACPI buttons to\nACPI_ALL_NOTIFY, but it forgot to upd",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64019",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnvme-pci: fix dma mapping leak on data setup error\n\nWe're leaking the initial DMA mapping during iteration if we fail to\nallocate the tracking descriptor for both PRP and SGL. Unmap the\niterator directly; we can't use the existing ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64020",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnvme-pci: fix dma_vecs leak on p2p memory\n\nWe don't unmap P2P memory, so we don't need to track it. The dma_vec\nallocation was getting leaked on the completion.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64040",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ncachefiles: Fix error return when vfs_mkdir() fails\n\nWhen vfs_mkdir() fails, the error code is not extracted from the\nreturned error pointer. This causes mkdir_error to be reached with\nret=0, which leads to returning ERR_PTR(0) (NU",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64057",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nafs: Fix the locking used by afs_get_link()\n\nThe afs filesystem in the kernel doesn't do locking correctly for symbolic\nlinks.  There are a number of problems:\n\n (1) It doesn't do any locking around afs_read_single() to prevent rac",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64067",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfs: Fix missing barriers when accessing stream->subrequests locklessly\n\nThe list of subrequests attached to stream->subrequests is accessed without\nlocks by netfs_collect_read_results() and netfs_collect_write_results(),\nand the",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64068",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfs: Fix missing locking around retry adding new subreqs\n\nFix netfs_retry_read_subrequests() and netfs_retry_write_stream() to take\nthe appropriate lock when adding extra subrequests into\nstream->subrequests.",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64079",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfilter: x_tables: allocate hook ops while under mutex\n\narp/ip(6)t_register_table() add the table to the per-netns list via\nxt_register_table() before allocating the per-netns hook ops copy\nvia kmemdup_array().  This leaves a win",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64082",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nriscv: Fix register corruption from uninitialized cregs on error\n\ncompat_riscv_gpr_set() calls cregs_to_regs() unconditionally, even when\nuser_regset_copyin() fails. Since cregs is an uninitialized stack\nvariable, a copyin failure ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64117",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: mac80211: capture fast-RX rate before mesh reuses skb->cb\n\nieee80211_invoke_fast_rx() reads RX status through\nIEEE80211_SKB_RXCB(skb), which aliases the same skb->cb storage\nthat ieee80211_rx_mesh_data() reuses as IEEE80211_T",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64123",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: hsr: defer node table free until after RCU readers\n\nHSR node-list and node-status generic-netlink operations run under\nrcu_read_lock(). They walk hsr->node_db through hsr_get_next_node() and\nhsr_get_node_data(), but RTM_DELLIN",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64146",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nerofs: fix metabuf leak in inode xattr initialization\n\ncommit bb88e8da0025 (\"erofs: use meta buffers for xattr operations\")\nconverted xattr operations to use on-stack erofs_buf instances.\nerofs_init_inode_xattrs() uses such a metab",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64154",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/msm/adreno: Fix a reference leak in a6xx_gpu_init()\n\nIn a6xx_gpu_init(), node is obtained via of_parse_phandle().\nWhile there was a manual of_node_put() at the end of the\ncommon path, several early error returns would bypass th",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64159",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfs: Fix zeropoint update where i_size > remote_i_size\n\nFix the update of the zero point[*] by netfs_release_folio() when there is\nuncommitted data in the pagecache beyond the folio being released but the\non-server EOF is in this",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64160",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 9.8,
+      "severity": "critical",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfs: Fix potential for tearing in ->remote_i_size and ->zero_point\n\nFix potential tearing in using ->remote_i_size and ->zero_point by copying\ni_size_read() and i_size_write() and using the same seqcount as for i_size.\n\nWe need t",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64210",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet/mlx5e: xsk: Fix unlocked writing to ICOSQ\n\nDuring napi poll, when the affinity changes and there's still XSK work\nto be done, we trigger an ICOSQ interrupt on the new CPU. However, this\ntriggering on the ICOSQ is done unprotect",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64283",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.0,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nKVM: guest_memfd: Treat memslot binding offset+size as unsigned values\n\nWhen binding a memslot to a guest_memfd file, treat the offset and size as\nunsigned values to fix a bug where the sum of the two can result in a false\nnegative",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64325",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nwifi: mt76: mt7921/mt7925: fix NULL dereference in CSA beacon\n\nThis patch is based on a BUG as reported by Bongani Hlope at\nhttps://lore.kernel.org/all/20260502125824.425d7159@bongani-mini.home.org.za/\n\nWhen a channel-switch announ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64341",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nUSB: iowarrior: fix use-after-free on disconnect race\n\nmutex_unlock() may access the mutex structure after releasing the lock\nand therefore cannot be used to manage lifetime of objects directly\n(unlike spinlocks and refcounts). [1]",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64388",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb/client: fix chown/chgrp with SMB3 POSIX Extensions\n\nOwnership (chown) and group (chgrp) modifications were being ignored when\nmounting with SMB3 POSIX Extensions unless CIFS_MOUNT_CIFS_ACL or\nCIFS_MOUNT_MODE_FROM_SID were also ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-64400",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.6,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nksmbd: prevent path traversal bypass by restricting caseless retry\n\nksmbd_vfs_path_lookup() enforces LOOKUP_BENEATH to restrict path\nresolution within the share root. When a crafted path attempts to\nescape the share boundary using ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-66032",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1, fixed in commit 5e47761, contains a double-free vulnerability in the sftp_open() function in src/sftp.c that allows a malicious SSH server to corrupt the heap of any authenticated client opening an SFTP session. When a server responds to SSH_FXP_OPEN with SSH_FXP_STATUS conta",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-66033",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1, fixed in commit a2ed82d, contains a pre-authentication integer underflow vulnerability in the ssh2_cipher_crypt() function in src/openssl.c that allows a malicious SSH server to crash any connecting client by negotiating AES-GCM ciphers during handshake. Attackers can exploit",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-66034",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1, fixed in commit a13bb6c, contains a missing bounds check vulnerability that allows a malicious SSH server to trigger an arbitrary-length heap out-of-bounds read and a free of an uninitialized pointer via the publickey subsystem. In libssh2_publickey_list_fetch(), the version ",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-66035",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 7.5,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "libssh2 through 1.11.1, fixed in commit 42e33d8, contains a pre-authentication heap buffer overflow vulnerability that allows a malicious SSH server to corrupt heap metadata in any connecting client by sending a packet with a packet_length smaller than the cipher's block size during Encrypt-then-MAC",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-68086",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nmm/khugepaged: write all dirty file folios when collapsing\n\n[There is no upstream commit, as this code was removed by upstream\n commit 044925f9b565 (\"mm: fs: remove filemap_nr_thps*() functions and their users\")]\n\nAs-is, khugepaged",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-68103",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/amdgpu: reject mapping a reserved doorbell to a new queue\n\nWhen creating an user-queue, the user space\nprovides a doorbell BO handle and an offset within\nthe bo to obtain a doorbell.\n\nHowever current implementation using xa_sto",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
+          "name": "libssh2",
+          "purl": "pkg:nix/libssh2@1.11.1"
+        }
+      ],
+      "id": "CVE-2026-7598",
+      "justification": null,
+      "matchedBy": "nvd:libssh2",
+      "score": 7.3,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "A security vulnerability has been detected in libssh2 up to 1.11.1. The impacted element is the function userauth_password of the file src/userauth.c. Such manipulation of the argument username_len/password_len leads to integer overflow. The attack may be launched remotely. The name of the patch is ",
+      "version": "1.11.1"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98049",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: zero extend the result of an arena 32-bit cmpxchg\n\nbpf_convert_ctx_accesses() rewrites an atomic on an arena pointer from\nBPF_STX | BPF_ATOMIC to BPF_STX | BPF_PROBE_ATOMIC, and it runs before\nbpf_opt_subreg_zext_lo32_rnd_hi32",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98106",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\ndrm/pagemap: Prevent double migration of device pages\n\nA device-private folio migrated to system memory by a CPU fault can\nremain reachable through the raw-PFN eviction path until migration\nfinalization drops the source reference.\n",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98115",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 8.8,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nksmbd: safely drain sessions during logoff\n\nSMB3 multichannel allows requests for one session to run on multiple\nconnections. Wait for all channels bound to a session before freeing\nshared session objects.\n\nA deferred byte-range lo",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98118",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 7.1,
+      "severity": "high",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnetfs: Fix readahead synchronisation issues by loading all folios upfront\n\nThere are some synchronisation issues that derive from the app thread\nadding more folios to the rolling buffer whilst the collector thread is\nlooking at the",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98124",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb/client: invalidate fscache for fallocate range operations\n\nsmb3_zero_range(), smb3_punch_hole(), smb3_insert_range(), and\nsmb3_collapse_range() modify file contents through server-side range\noperations. These operations discard",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98125",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb/client: fix stale page cache in insert/collapse range\n\nsmb3_insert_range() and smb3_collapse_range() use\ntruncate_pagecache_range() to invalidate the affected page cache.\nHowever, if off or old_eof is not page-aligned, the boun",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98131",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: stmmac: fix dma mapping leak in stmmac_tso_xmit()\n\nIn stmmac_tso_xmit(), if the DMA mapping of an skb fragment fails, the\nframe is dropped but the DMA mappings already created for the linear\npart and for the fragments mapped b",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98134",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nbpf: check_cond_jmp_op(): properly infer if register is null\n\nNicholas Carlini reported a bug when verifier can incorrectly infer\nthat a pointer is non-null. The bug occurs when two pointers are\ncompared and one of them has a type ",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98153",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nnvme: fix racy access to FDP placement id array\n\nnvme_query_fdp_info() is called per-path and therefore prone to races.\n\nIt populates head->nr_plids/head->plids for fdp registration.\nBut nothing protects that pair from concurrent a",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
+          "name": "linux",
+          "purl": "pkg:nix/linux@6.18.70"
+        }
+      ],
+      "id": "CVE-2026-98162",
+      "justification": null,
+      "matchedBy": "nvd:linux_kernel",
+      "score": 5.5,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\nsmb/server: fix tree connection leak in smb2_tree_connect()\n\nSee the procedure below:\n\n  smb2_tree_connect\n    ksmbd_tree_conn_connect\n      xa_store(&sess->tree_conns, tree_conn->id, tree_conn)\n      ksmbd_counter_inc(KSMBD_COUNTE",
+      "version": "6.18.70"
+    },
+    {
+      "aliases": [
+        "CVE-2026-25727",
+        "RUSTSEC-2026-0009"
+      ],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv#pkg:cargo/time@0.3.36",
+          "name": "time",
+          "purl": "pkg:cargo/time@0.3.36"
+        }
+      ],
+      "id": "GHSA-r6v5-fh4h-64xc",
+      "justification": null,
+      "matchedBy": "osv:crates.io/time",
+      "score": null,
+      "severity": "medium",
+      "status": "unassessed",
+      "summary": "time vulnerable to stack exhaustion Denial of Service attack",
+      "version": "0.3.36"
+    },
+    {
+      "aliases": [
+        "CVE-2026-25727",
+        "GHSA-r6v5-fh4h-64xc"
+      ],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv#pkg:cargo/time@0.3.36",
+          "name": "time",
+          "purl": "pkg:cargo/time@0.3.36"
+        }
+      ],
+      "id": "RUSTSEC-2026-0009",
+      "justification": null,
+      "matchedBy": "osv:crates.io/time",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Denial of Service via Stack Exhaustion",
+      "version": "0.3.36"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/w8hmmpksdy1wjhkv75m3q7gw6y4viii0-switch-to-configuration-0.1.0.drv#pkg:cargo/anyhow@1.0.101",
+          "name": "anyhow",
+          "purl": "pkg:cargo/anyhow@1.0.101"
+        }
+      ],
+      "id": "RUSTSEC-2026-0190",
+      "justification": null,
+      "matchedBy": "osv:crates.io/anyhow",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Unsoundness in `Error::downcast_mut()`",
+      "version": "1.0.101"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv#pkg:cargo/crossbeam-epoch@0.9.18",
+          "name": "crossbeam-epoch",
+          "purl": "pkg:cargo/crossbeam-epoch@0.9.18"
+        }
+      ],
+      "id": "RUSTSEC-2026-0204",
+      "justification": null,
+      "matchedBy": "osv:crates.io/crossbeam-epoch",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Invalid pointer dereference in `fmt::Pointer` impl for `Atomic` and `Shared` when the underlying pointer is invalid",
+      "version": "0.9.18"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv#pkg:cargo/chrono@0.4.41",
+          "name": "chrono",
+          "purl": "pkg:cargo/chrono@0.4.41"
+        }
+      ],
+      "id": "RUSTSEC-2026-0543",
+      "justification": null,
+      "matchedBy": "osv:crates.io/chrono",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "chrono is unmaintained",
+      "version": "0.4.41"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/2a52w56mmgk91zpvrgiw16hkq3km28m7-make-initrd-ng-0.1.0.drv#pkg:cargo/serde_json@1.0.118",
+          "name": "serde_json",
+          "purl": "pkg:cargo/serde_json@1.0.118"
+        }
+      ],
+      "id": "RUSTSEC-2026-0650",
+      "justification": null,
+      "matchedBy": "osv:crates.io/serde_json",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Parsing Value from untrusted input can overflow stack",
+      "version": "1.0.118"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv#pkg:cargo/serde_json@1.0.128",
+          "name": "serde_json",
+          "purl": "pkg:cargo/serde_json@1.0.128"
+        }
+      ],
+      "id": "RUSTSEC-2026-0650",
+      "justification": null,
+      "matchedBy": "osv:crates.io/serde_json",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Parsing Value from untrusted input can overflow stack",
+      "version": "1.0.128"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/2a52w56mmgk91zpvrgiw16hkq3km28m7-make-initrd-ng-0.1.0.drv#pkg:cargo/serde_json@1.0.118",
+          "name": "serde_json",
+          "purl": "pkg:cargo/serde_json@1.0.118"
+        }
+      ],
+      "id": "RUSTSEC-2026-0659",
+      "justification": null,
+      "matchedBy": "osv:crates.io/serde_json",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Deserialization of `bool` in a map key can produce non-UTF-8 error message",
+      "version": "1.0.118"
+    },
+    {
+      "aliases": [],
+      "components": [
+        {
+          "bom-ref": "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv#pkg:cargo/serde_json@1.0.128",
+          "name": "serde_json",
+          "purl": "pkg:cargo/serde_json@1.0.128"
+        }
+      ],
+      "id": "RUSTSEC-2026-0659",
+      "justification": null,
+      "matchedBy": "osv:crates.io/serde_json",
+      "score": null,
+      "severity": "unknown",
+      "status": "unassessed",
+      "summary": "Deserialization of `bool` in a map key can produce non-UTF-8 error message",
+      "version": "1.0.128"
+    }
+  ],
+  "suppressed": 0
+}
