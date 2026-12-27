@@ -1027,11 +1027,25 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     select_attr(ev, cli, v, path)
 }
 
+/// The value of the file a command line names, which may be `<nixpkgs>`.
+fn import_file(ev: &Eval, file: &str) -> cranix_eval::R<Value> {
+    if file.starts_with('<') && file.ends_with('>') {
+        return ev.eval_string(&format!("import {file}"), &cwd());
+    }
+    match file.starts_with('/') {
+        true => ev.import(file),
+        false => ev.import(&format!("{}/{file}", cwd())),
+    }
+}
+
 /// The attribute `path` of `v`, with numeric components indexing into
 /// lists, as in `nix-instantiate`. Each value on the way is auto-called, the
 /// last one is left to the caller.
 fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R<Value> {
     use cranix_eval::eval::err;
+    if path.matches('"').count() % 2 == 1 {
+        return err(format!("missing closing quote in selection path '{path}'"));
+    }
     for k in flake_cmd::parse_attr_path(path) {
         v = match (auto_call(ev, cli, v)?, k.parse::<usize>()) {
             (Value::List(l), Ok(i)) => match l.get(i) {

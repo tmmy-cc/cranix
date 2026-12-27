@@ -246,10 +246,13 @@ impl<'a> Printer<'a> {
     fn value(&mut self, v: &Value, depth: usize) -> R<()> {
         // A lazily produced structure can be infinitely deep without a call.
         if depth > self.ev.opts.max_call_depth {
-            return err("stack overflow; max-call-depth exceeded");
+            return crate::error::err_kind(
+                crate::error::ErrKind::Overflow,
+                "stack overflow; max-call-depth exceeded",
+            );
         }
         match self.value_at(v, depth) {
-            Err(e) if self.style == Style::Value && !e.msg.starts_with("stack overflow") => {
+            Err(e) if self.style == Style::Value && e.kind != crate::error::ErrKind::Overflow => {
                 write!(self.out, "«error: {}»", e.msg).unwrap();
                 Ok(())
             }
@@ -512,7 +515,10 @@ fn to_json_at(
     opts: JsonOptions,
 ) -> R<()> {
     if depth > ev.opts.max_call_depth {
-        return err("stack overflow; max-call-depth exceeded");
+        return crate::error::err_kind(
+            crate::error::ErrKind::Overflow,
+            "stack overflow; max-call-depth exceeded",
+        );
     }
     let v = match v {
         Value::Thunk(t) if !opts.strict => match t.peek() {

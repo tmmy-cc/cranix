@@ -142,7 +142,10 @@ impl Writer<'_> {
         crate::stack::check()?;
         // Attributes add an element of their own to each level.
         if self.level > self.ev.opts.max_call_depth {
-            return crate::eval::err("stack overflow; max-call-depth exceeded");
+            return crate::error::err_kind(
+                crate::error::ErrKind::Overflow,
+                "stack overflow; max-call-depth exceeded",
+            );
         }
         self.level += 1;
         let r = self.element(v, top);

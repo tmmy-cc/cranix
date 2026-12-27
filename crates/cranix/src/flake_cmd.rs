@@ -155,7 +155,7 @@ pub fn parse_attr_path(s: &str) -> Vec<String> {
             c => cur.push(c),
         }
     }
-    if !cur.is_empty() || !out.is_empty() {
+    if !cur.is_empty() {
         out.push(cur);
     }
     out

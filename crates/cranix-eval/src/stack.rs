@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use crate::error::{R, err};
+use crate::error::R;
 
 thread_local! {
     /// The lowest stack address evaluation may reach, or 0 if unknown.
@@ -31,7 +31,10 @@ pub fn set_size(size: usize) {
 pub fn check() -> R<()> {
     let limit = LIMIT.with(Cell::get);
     if limit != 0 && sp() < limit {
-        return err("stack overflow (possible infinite recursion)");
+        return crate::error::err_kind(
+            crate::error::ErrKind::Overflow,
+            "stack overflow (possible infinite recursion)",
+        );
     }
     Ok(())
 }
