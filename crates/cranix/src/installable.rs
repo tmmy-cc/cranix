@@ -101,6 +101,9 @@ pub struct View {
     /// holds what was evaluated and added here.
     local: Option<Store>,
     daemon: Option<remote::Session>,
+    /// Where evaluation keeps the derivations for `daemon` when a setting
+    /// names it.
+    evaluated: Option<Store>,
     cache: Option<(BinaryCache, String)>,
     /// The evaluator, whose store holds the derivations it made.
     ev: Option<Rc<Eval>>,
@@ -115,6 +118,7 @@ impl View {
             dir: StoreDir::default(),
             local: None,
             daemon: None,
+            evaluated: None,
             cache: None,
             ev: None,
             known: BTreeMap::new(),
@@ -128,6 +132,8 @@ impl View {
             let mut s = remote::Session::open(u)?;
             v.dir = s.store_dir()?;
             v.daemon = Some(s);
+            // A home directory that cannot be written to has none.
+            v.evaluated = remote::eval_store(u).ok();
         } else {
             let store = crate::open_store(cli)?;
             v.dir = store.dir.clone();
@@ -156,14 +162,26 @@ impl View {
     }
 
     fn lookup(&mut self, p: &StorePath) -> Result<Option<Entry>, String> {
-        if let Some(s) = &mut self.daemon
-            && let Some((info, reg)) = s.query_registered(p)?
-        {
-            return Ok(Some(Entry {
-                info,
-                reg,
-                cached: None,
-            }));
+        if let Some(s) = &mut self.daemon {
+            let mut known = s.query_registered(p)?;
+            // A derivation that was evaluated for the daemon, which gets it
+            // when a command asks for it.
+            if known.is_none()
+                && let Some(ev) = &self.evaluated
+                && p.name().ends_with(".drv")
+                && ev.dir == self.dir
+                && ev.is_valid(p)
+            {
+                s.copy_closure(ev, std::slice::from_ref(p))?;
+                known = s.query_registered(p)?;
+            }
+            if let Some((info, reg)) = known {
+                return Ok(Some(Entry {
+                    info,
+                    reg,
+                    cached: None,
+                }));
+            }
         }
         if let Some(s) = &self.local
             && let Some(info) = s.query_info(p)?
@@ -291,7 +309,11 @@ impl View {
     }
 
     pub fn read_derivation(&mut self, p: &StorePath) -> Result<Derivation, String> {
-        let stores = [self.ev.as_ref().map(|e| &e.store), self.local.as_ref()];
+        let stores = [
+            self.ev.as_ref().map(|e| &e.store),
+            self.local.as_ref(),
+            self.evaluated.as_ref(),
+        ];
         for s in stores.into_iter().flatten() {
             if s.dir == self.dir && s.is_valid(p) {
                 return s.read_derivation(p);
