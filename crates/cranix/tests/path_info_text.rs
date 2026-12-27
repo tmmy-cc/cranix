@@ -254,6 +254,27 @@ fn content_addressed_outputs_are_found_in_every_store() {
     let e = info(&here, "inside").unwrap_err();
     assert!(e.contains("is not the right placeholder"), "{e}");
 
+    // A set that stands for a function is called on the way, and shown as
+    // it is.
+    let functor = "{ __functor = s: { a ? 5 }: { z = a; }; w = 1; }";
+    let eval = |path: &[&str]| {
+        run(
+            &here,
+            &[&["eval", "--json", "--expr", functor][..], path].concat(),
+        )
+    };
+    assert_eq!(eval(&["-A", "z"]).unwrap(), "5");
+    assert!(eval(&[]).is_err());
+
+    // A slash after a link is what completion leaves there.
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&found[0], &link).unwrap();
+    let slash = format!("{}/", link.display());
+    assert_eq!(
+        run(&here, &["store", "path-info", &slash]).as_ref(),
+        Ok(&found[0])
+    );
+
     let mut daemon = command(&here)
         .args(["daemon", "--socket", root.join("k").to_str().unwrap()])
         .spawn()
