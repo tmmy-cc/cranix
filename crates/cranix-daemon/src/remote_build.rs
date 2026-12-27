@@ -2,14 +2,17 @@
 //! setting, copies the input closure there, builds with `BuildDerivation`
 //! and copies the outputs back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use cranix_core::{Derivation, StorePath};
-use cranix_store::build::{BuildHook, BuildLog, BuildOptions, HookOutcome};
+use cranix_store::build::{
+    BuildHook, BuildLog, BuildOptions, HookOutcome, prefers_local_build, required_features,
+};
 use cranix_store::{PathInfo, Store};
 
 use crate::client::{ClientOptions, LogOptions};
@@ -20,13 +23,11 @@ struct State {
     running: Vec<usize>,
     /// Machines that could not be reached or set up; skipped from then on.
     failed: Vec<bool>,
-    local_running: usize,
 }
 
 #[derive(Debug)]
 struct Inner {
     machines: Vec<Machine>,
-    local_jobs: usize,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -48,11 +49,12 @@ pub struct RemoteBuilders {
 }
 
 /// Held while a build runs locally; frees the local slot when dropped.
-struct LocalSlot(Arc<Inner>);
+struct LocalSlot(Arc<Inner>, Arc<AtomicUsize>);
 
 impl Drop for LocalSlot {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().local_running -= 1;
+        let _state = self.0.state.lock().unwrap();
+        self.1.fetch_sub(1, Ordering::Relaxed);
         self.0.cv.notify_all();
     }
 }
@@ -74,53 +76,41 @@ enum Failure {
     Build(String),
 }
 
-/// `requiredSystemFeatures` of a derivation, from its environment or its
-/// structured attributes.
-pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
-    cranix_store::build::required_features(drv)
-}
-
 impl RemoteBuilders {
-    /// `local_jobs` is the number of builds allowed to run locally at once
-    /// (`max-jobs`); 0 sends everything to the machines.
-    pub fn new(machines: Vec<Machine>, local_jobs: usize) -> RemoteBuilders {
+    pub fn new(machines: Vec<Machine>) -> RemoteBuilders {
         let n = machines.len();
         RemoteBuilders {
             inner: Arc::new(Inner {
                 machines,
-                local_jobs,
                 state: Mutex::new(State {
                     running: vec![0; n],
                     failed: vec![false; n],
-                    local_running: 0,
                 }),
                 cv: Condvar::new(),
             }),
         }
     }
 
-    /// Concurrent builds the machines and the local host can take.
-    pub fn total_slots(&self) -> usize {
-        self.inner.local_jobs
-            + self
-                .inner
-                .machines
-                .iter()
-                .map(|m| m.max_jobs)
-                .sum::<usize>()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.inner.machines.is_empty()
     }
 
-    fn local_slot(&self, st: &mut State) -> Box<dyn std::any::Any + Send> {
-        st.local_running += 1;
-        Box::new(LocalSlot(Arc::clone(&self.inner)))
+    /// Takes one of the local slots of `opts`; the caller holds the state
+    /// lock.
+    fn local_slot(&self, opts: &BuildOptions) -> Box<dyn std::any::Any + Send> {
+        opts.local_running.fetch_add(1, Ordering::Relaxed);
+        Box::new(LocalSlot(
+            Arc::clone(&self.inner),
+            Arc::clone(&opts.local_running),
+        ))
     }
 }
 
 impl BuildHook for RemoteBuilders {
+    fn slots(&self) -> usize {
+        self.inner.machines.iter().map(|m| m.max_jobs).sum()
+    }
+
     fn build(
         &self,
         store: &Store,
@@ -131,9 +121,10 @@ impl BuildHook for RemoteBuilders {
     ) -> Result<HookOutcome, String> {
         let inner = &self.inner;
         let features = required_features(drv);
-        let local_ok =
-            inner.local_jobs > 0 && store.can_build() && opts.can_build_platform(&drv.platform);
-        let prefer_local = local_ok && drv.env.get("preferLocalBuild").is_some_and(|v| v == "1");
+        let refusal = opts.refusal(&store.dir.print(drv_path), drv);
+        let local_ok = store.can_build() && refusal.is_none();
+        let local_busy = || opts.local_running.load(Ordering::Relaxed) >= opts.jobs;
+        let prefer_local = local_ok && prefers_local_build(drv);
         let mut errors = Vec::new();
         loop {
             opts.check_cancelled()?;
@@ -144,25 +135,17 @@ impl BuildHook for RemoteBuilders {
             if candidates.is_empty() || prefer_local {
                 if local_ok {
                     // Waits for a local slot like any other local build.
-                    while st.local_running >= inner.local_jobs {
+                    while local_busy() {
                         st = inner.wait(st);
                         opts.check_cancelled()?;
                     }
-                    return Ok(HookOutcome::Local(Some(self.local_slot(&mut st))));
+                    return Ok(HookOutcome::Local(Some(self.local_slot(opts))));
                 }
                 if !errors.is_empty() {
                     return Err(format!(
                         "cannot build '{}' on any remote machine:\n{}",
                         store.dir.print(drv_path),
                         errors.join("\n")
-                    ));
-                }
-                if inner.local_jobs == 0 {
-                    let feats = features.iter().cloned().collect::<Vec<_>>().join(", ");
-                    return Err(format!(
-                        "unable to build '{}' with max-jobs = 0: no configured machine is a '{}' with features {{{feats}}}",
-                        store.dir.print(drv_path),
-                        drv.platform
                     ));
                 }
                 // The local builder reports why it cannot build this.
@@ -181,11 +164,8 @@ impl BuildHook for RemoteBuilders {
                 // As in Nix, only a system this machine runs is built here
                 // while the machines for it are busy: an external builder is
                 // for systems without any.
-                if local_ok
-                    && opts.runs_platform(&drv.platform)
-                    && st.local_running < inner.local_jobs
-                {
-                    return Ok(HookOutcome::Local(Some(self.local_slot(&mut st))));
+                if local_ok && opts.runs_platform(&drv.platform) && !local_busy() {
+                    return Ok(HookOutcome::Local(Some(self.local_slot(opts))));
                 }
                 drop(inner.wait(st));
                 continue;
@@ -195,7 +175,7 @@ impl BuildHook for RemoteBuilders {
             let _slot = MachineSlot(Arc::clone(inner), i);
             let m = &inner.machines[i];
             match build_on(m, store, drv_path, drv, opts, log) {
-                Ok(()) => return Ok(HookOutcome::Built),
+                Ok(outputs) => return Ok(HookOutcome::Built(outputs)),
                 Err(Failure::Build(e)) => return Err(e),
                 Err(Failure::Machine(e)) => {
                     log.info(&format!(
@@ -210,6 +190,7 @@ impl BuildHook for RemoteBuilders {
     }
 }
 
+/// Builds `drv` on `m` and copies its outputs back. Returns their paths.
 fn build_on(
     m: &Machine,
     store: &Store,
@@ -217,7 +198,7 @@ fn build_on(
     drv: &Derivation,
     opts: &BuildOptions,
     log: &BuildLog,
-) -> Result<(), Failure> {
+) -> Result<BTreeMap<String, StorePath>, Failure> {
     let sd = &store.dir;
     let fail = Failure::Machine;
     let uri = m.store_uri().map_err(fail)?;
@@ -287,9 +268,19 @@ fn build_on(
         )));
     }
 
+    let mut outputs = BTreeMap::new();
     let mut fetched = Vec::new();
     for (name, o) in &drv.outputs {
-        let Some(p) = &o.path else { continue };
+        // The machine tells the paths only the build determines.
+        let built = res.built_outputs.get(name).map(|r| &r.out_path);
+        let p = o.path.as_ref().or(built).ok_or_else(|| {
+            Failure::Build(format!(
+                "remote builder '{}' did not report the path of output '{name}' of '{}'",
+                m.uri,
+                sd.print(drv_path)
+            ))
+        })?;
+        outputs.insert(name.clone(), p.clone());
         if store.is_valid(p) {
             continue;
         }
@@ -331,7 +322,7 @@ fn build_on(
             ))
         })?;
     }
-    Ok(())
+    Ok(outputs)
 }
 
 /// Orders the outputs fetched from a builder so that each comes after the

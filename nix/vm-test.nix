@@ -140,6 +140,8 @@ pkgs.testers.runNixOSTest {
       substituters = pkgs.lib.mkForce [ ];
       use-cgroups = true;
       extra-experimental-features = [ "cgroups" ];
+      # The NixOS module sets `system-features` without it.
+      extra-system-features = [ "uid-range" ];
     };
     users.users.alice.isNormalUser = true;
     users.groups.build-devices = {
@@ -180,6 +182,7 @@ pkgs.testers.runNixOSTest {
         "auto-allocate-uids"
         "cgroups"
       ];
+      extra-system-features = [ "uid-range" ];
     };
     users.users.alice.isNormalUser = true;
     virtualisation.writableStore = true;

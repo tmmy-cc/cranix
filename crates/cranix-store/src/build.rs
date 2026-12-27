@@ -28,8 +28,12 @@ use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
 #[derive(Clone, Debug)]
 pub struct BuildOptions {
-    /// Number of builds run concurrently.
+    /// `max-jobs`: the number of builds run on this machine at once; with 0
+    /// none is.
     pub jobs: usize,
+    /// The builds of the running realisation that use one of `jobs`, counted
+    /// by `hook`.
+    pub local_running: Arc<AtomicUsize>,
     /// Value of `NIX_BUILD_CORES` passed to each builder.
     pub cores: usize,
     /// Stream build logs to stderr.
@@ -240,10 +244,14 @@ pub trait BuildHook: Send + Sync + std::fmt::Debug {
         opts: &BuildOptions,
         log: &BuildLog,
     ) -> Result<HookOutcome>;
+
+    /// The number of builds the hook runs elsewhere at once.
+    fn slots(&self) -> usize;
 }
 
 pub enum HookOutcome {
-    Built,
+    /// Built elsewhere, with the path of each output, now in this store.
+    Built(BTreeMap<String, StorePath>),
     Local(Option<Box<dyn std::any::Any + Send>>),
 }
 
@@ -254,6 +262,7 @@ impl Default for BuildOptions {
             .unwrap_or(1);
         BuildOptions {
             jobs: n,
+            local_running: Default::default(),
             cores: n,
             print_logs: false,
             keep_failed: false,
@@ -433,7 +442,8 @@ fn default_system_features() -> Vec<String> {
         .to_vec();
     if cfg!(target_os = "linux") {
         v.push("uid-range".into());
-        if Path::new("/dev/kvm").exists() {
+        // SAFETY: access only reads the NUL-terminated path.
+        if unsafe { libc::access(c"/dev/kvm".as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
             v.push("kvm".into());
         }
     }
@@ -735,11 +745,14 @@ impl Store {
         let cancel = Arc::new(Cancel::default());
         let opts = &BuildOptions {
             cancel: (!opts.keep_going).then(|| cancel.clone()),
+            local_running: Default::default(),
             ..opts.clone()
         };
+        let remote = opts.hook.as_ref().map_or(0, |h| h.slots());
+        let slots = opts.jobs.saturating_add(remote);
 
         std::thread::scope(|scope| {
-            for _ in 0..opts.jobs.max(1).min(total) {
+            for _ in 0..slots.max(1).min(total) {
                 scope.spawn(|| {
                     loop {
                         let next = {
@@ -935,6 +948,12 @@ impl Store {
         }
         opts.check_cancelled()?;
         let drv_s = self.dir.print(drv_path);
+        if opts.hook.is_none()
+            && self.can_build()
+            && let Some(e) = opts.refusal(&drv_s, drv)
+        {
+            return Err(e);
+        }
         let log = BuildLog::start(
             opts,
             &drv_s,
@@ -942,6 +961,18 @@ impl Store {
             &format!("building '{drv_s}'{progress}"),
         );
         let _activity = Activity(&log);
+        let realised = |result: &BTreeMap<String, StorePath>| -> Result<()> {
+            if opts.ca_derivations && !drv.is_impure() {
+                for (name, p) in result {
+                    let id = crate::realisation::DrvOutput::new(drv_path.clone(), name.clone());
+                    self.register_realisation(&crate::realisation::Realisation::new(
+                        id,
+                        p.clone(),
+                    ))?;
+                }
+            }
+            Ok(())
+        };
         let r = (|| -> Result<BTreeMap<String, StorePath>> {
             for (_, p) in &outputs {
                 self.add_temp_root(p)?;
@@ -949,22 +980,23 @@ impl Store {
             }
 
             let _slot = match &opts.hook {
-                Some(h) if !drv.builder.starts_with("builtin:") => {
-                    match h.build(self, drv_path, drv, opts, &log)? {
-                        HookOutcome::Built => {
-                            let outs = self.output_paths(drv_path, drv)?;
-                            self.run_post_build_hook(drv_path, &outs, opts)?;
-                            return Ok(outs);
-                        }
-                        HookOutcome::Local(slot) => slot,
+                Some(h) => match h.build(self, drv_path, drv, opts, &log)? {
+                    HookOutcome::Built(result) => {
+                        realised(&result)?;
+                        self.run_post_build_hook(drv_path, &result, opts)?;
+                        return Ok(result);
                     }
-                }
-                _ => None,
+                    HookOutcome::Local(slot) => slot,
+                },
+                None => None,
             };
             // It may have waited for a slot.
             opts.check_cancelled()?;
             if !self.can_build() {
                 return Err(self.cannot_build());
+            }
+            if let Some(e) = opts.refusal(&drv_s, drv) {
+                return Err(e);
             }
 
             let inputs = self.input_closure(drv, all)?;
@@ -980,14 +1012,6 @@ impl Store {
                     _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
                 }
             } else {
-                if !opts.can_build_platform(&drv.platform) {
-                    return Err(format!(
-                        "a '{}' is required to build '{}', but this machine is a '{}'",
-                        drv.platform,
-                        self.dir.print(drv_path),
-                        opts.system
-                    ));
-                }
                 let outs: Vec<&StorePath> = outputs.iter().map(|(_, p)| p).collect();
                 self.run_builder(drv_path, drv, &inputs, &outs, opts, &log, &rewrites)?;
             }
@@ -1000,15 +1024,7 @@ impl Store {
             } else {
                 self.register_input_addressed(drv_path, drv, &outputs, &candidates)?
             };
-            if opts.ca_derivations && !drv.is_impure() {
-                for (name, p) in &result {
-                    let id = crate::realisation::DrvOutput::new(drv_path.clone(), name.clone());
-                    self.register_realisation(&crate::realisation::Realisation::new(
-                        id,
-                        p.clone(),
-                    ))?;
-                }
-            }
+            realised(&result)?;
             self.run_post_build_hook(drv_path, &result, opts)?;
             Ok(result)
         })();
@@ -1413,12 +1429,15 @@ impl Store {
         env.insert("NIX_STORE".into(), self.dir.as_str().into());
         env.insert("NIX_BUILD_CORES".into(), opts.cores.to_string());
 
+        // The builder of a derivation with structured attributes finds them
+        // in files alone.
+        let structured = drv.env.contains_key("__json");
         let pass_as_file: BTreeSet<&str> = drv
             .env
             .get("passAsFile")
             .map(|s| s.split_whitespace().collect())
             .unwrap_or_default();
-        for (k, v) in &drv.env {
+        for (k, v) in drv.env.iter().filter(|_| !structured) {
             let v = &rewrite_strings(v, rewrites);
             if pass_as_file.contains(k.as_str()) {
                 let f = format!(".attr-{}", Hash::sha256(k.as_bytes()).to_nix32());
@@ -1430,7 +1449,6 @@ impl Store {
         }
         if let Some(json) = drv.env.get("__json") {
             let json = rewrite_strings(json, rewrites);
-            env.remove("__json");
             let mut v: serde_json::Value =
                 serde_json::from_str(&json).map_err(|e| format!("parsing __json: {e}"))?;
             // As Nix does, `outputs` maps each output to its path.
@@ -1438,7 +1456,10 @@ impl Store {
                 let outs: serde_json::Map<String, serde_json::Value> = drv
                     .outputs
                     .keys()
-                    .filter_map(|n| Some((n.clone(), env.get(n)?.clone().into())))
+                    .filter_map(|n| {
+                        let path = rewrite_strings(drv.env.get(n)?, rewrites);
+                        Some((n.clone(), path.into()))
+                    })
                     .collect();
                 o.insert("outputs".into(), outs.into());
                 // Each graph lists the path infos of the closure of its paths.
@@ -1499,21 +1520,18 @@ impl Store {
                     .map_err(|e| format!("writing {name}: {e}"))?;
             }
         }
-        if drv.is_fixed_output() || drv.is_impure() {
-            for v in drv
-                .env
-                .get("impureEnvVars")
-                .map(|s| s.split_whitespace())
-                .into_iter()
-                .flatten()
-            {
-                if let Ok(val) = std::env::var(v) {
-                    env.insert(v.to_string(), val);
-                }
-            }
-        }
         for k in ["NIX_BUILD_TOP", "TMPDIR", "TEMPDIR", "TMP", "TEMP", "PWD"] {
             env.insert(k.into(), tmp.clone());
+        }
+        // Tells `fetchurl` that the output is checked after the build.
+        if drv.is_fixed_output() {
+            env.insert("NIX_OUTPUT_CHECKED".into(), "1".into());
+        }
+        if drv.is_fixed_output() || drv.is_impure() {
+            for v in list_attr(drv, "impureEnvVars") {
+                let val = std::env::var(&v).unwrap_or_default();
+                env.insert(v, val);
+            }
         }
         env.insert("NIX_LOG_FD".into(), "2".into());
         env.insert("TERM".into(), "xterm-256color".into());
@@ -2152,22 +2170,43 @@ fn needs_resolution(drv: &Derivation) -> bool {
     !drv.input_drvs.is_empty() && drv.has_unknown_outputs()
 }
 
-/// `requiredSystemFeatures` of a derivation, from its environment or its
-/// structured attributes.
-pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
-    if let Some(json) = drv.env.get("__json")
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(json)
-        && let Some(a) = v.get("requiredSystemFeatures").and_then(|x| x.as_array())
-    {
-        return a
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect();
+/// The attribute `name` of `drv` as a list of words, from its environment or
+/// its structured attributes.
+fn list_attr(drv: &Derivation, name: &str) -> BTreeSet<String> {
+    if let Some(json) = drv.env.get("__json") {
+        return serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|v| {
+                let words = v.get(name)?.as_array()?.iter();
+                Some(words.filter_map(|x| x.as_str().map(String::from)).collect())
+            })
+            .unwrap_or_default();
     }
     drv.env
-        .get("requiredSystemFeatures")
+        .get(name)
         .map(|s| s.split_whitespace().map(String::from).collect())
         .unwrap_or_default()
+}
+
+/// `preferLocalBuild` of a derivation, from its environment or its structured
+/// attributes.
+pub fn prefers_local_build(drv: &Derivation) -> bool {
+    match drv.env.get("__json") {
+        Some(json) => serde_json::from_str::<serde_json::Value>(json)
+            .is_ok_and(|v| v["preferLocalBuild"] == true),
+        None => drv.env.get("preferLocalBuild").is_some_and(|v| v == "1"),
+    }
+}
+
+/// The system features a machine needs to build `drv`: its
+/// `requiredSystemFeatures`, and `ca-derivations` when the paths of its
+/// outputs are not known before the build.
+pub fn required_features(drv: &Derivation) -> BTreeSet<String> {
+    let mut features = list_attr(drv, "requiredSystemFeatures");
+    if drv.has_unknown_outputs() {
+        features.insert("ca-derivations".into());
+    }
+    features
 }
 
 fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
@@ -2195,6 +2234,40 @@ impl BuildOptions {
     /// one of `extra-platforms` or one with an external builder.
     pub fn can_build_platform(&self, want: &str) -> bool {
         self.runs_platform(want) || self.external_builder(want).is_some()
+    }
+
+    /// Why this machine does not build `drv`, in the words of Nix; `None`
+    /// when it does.
+    pub fn refusal(&self, drv_path: &str, drv: &Derivation) -> Option<String> {
+        let mut reasons = String::new();
+        if self.jobs == 0 {
+            reasons += "\nReason: local builds are disabled (max-jobs = 0)\
+                \nHint: set 'max-jobs' to a non-zero value to enable local builds, \
+                or configure remote builders via 'builders'";
+        }
+        // An external builder takes every derivation for its systems.
+        if self.external_builder(&drv.platform).is_none() {
+            if !drv.builder.starts_with("builtin:") && !self.runs_platform(&drv.platform) {
+                reasons += &format!(
+                    "\nReason: platform mismatch\nRequired system: '{}'\nCurrent system: '{}'",
+                    drv.platform, self.system
+                );
+            }
+            let required = required_features(drv);
+            let mut available: BTreeSet<String> = self.system_features.iter().cloned().collect();
+            if self.ca_derivations || self.impure_derivations {
+                available.insert("ca-derivations".into());
+            }
+            if !required.is_subset(&available) {
+                let list = |s: BTreeSet<String>| s.into_iter().collect::<Vec<_>>().join(", ");
+                reasons += &format!(
+                    "\nReason: missing system features\nRequired features: {{{}}}\nAvailable features: {{{}}}",
+                    list(required),
+                    list(available)
+                );
+            }
+        }
+        (!reasons.is_empty()).then(|| format!("Cannot build '{drv_path}'.{reasons}"))
     }
 
     /// Fails once the realisation this belongs to ends its builds.

@@ -83,12 +83,12 @@ fn only_a_local_daemon_gets_the_settings() {
         root.join("bin").display(),
         std::env::var("PATH").unwrap()
     );
-    let build = |uri: String, tag: &str| {
+    let build = |uri: String, tag: &str, jobs: &str| {
         cranix(&root)
             .env("PATH", &path)
             .env(
                 "NIX_CONFIG",
-                "substituters =\ntimeout = 1\nnetrc-file = /secret-netrc\nextra-substituters = file:///secret-cache",
+                format!("substituters =\nmax-jobs = {jobs}\ntimeout = 1\nnetrc-file = /secret-netrc\nextra-substituters = file:///secret-cache"),
             )
             .args(["--store", &uri, "build", "--no-link"])
             .arg(root.join("x.nix"))
@@ -100,11 +100,32 @@ fn only_a_local_daemon_gets_the_settings() {
     let o = build(
         format!("unix://{}?store={}", socket.display(), store.display()),
         "local",
+        "2",
     );
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("timed out"), "{err}");
 
-    let o = build(format!("ssh-ng://host?store={}", store.display()), "ssh");
+    // `max-jobs` reaches it as well.
+    let o = cranix(&root)
+        .args(["--store"])
+        .arg(format!(
+            "unix://{}?store={}",
+            socket.display(),
+            store.display()
+        ))
+        .args(["build", "--no-link", "-j0", "--argstr", "t", "none"])
+        .arg(root.join("x.nix"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("local builds are disabled"), "{err}");
+
+    // Without jobs of this machine's own the other one still builds.
+    let o = build(
+        format!("ssh-ng://host?store={}", store.display()),
+        "ssh",
+        "0",
+    );
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{err}");
     let wire = fs::read(root.join("wire")).unwrap();

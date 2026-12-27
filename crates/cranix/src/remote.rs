@@ -17,16 +17,13 @@ use cranix_store::Store;
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::Settings;
 
-/// Installs remote builders from `spec` into `opts`, raising the number of
-/// concurrent builds by the machines' job slots.
+/// Installs remote builders from `spec` into `opts`.
 pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), String> {
     let machines = cranix_daemon::machines::parse(spec, &opts.system)?;
     if machines.is_empty() {
         return Ok(());
     }
-    let hook = RemoteBuilders::new(machines, opts.jobs);
-    opts.jobs = hook.total_slots().max(1);
-    opts.hook = Some(Arc::new(hook));
+    opts.hook = Some(Arc::new(RemoteBuilders::new(machines)));
     Ok(())
 }
 
@@ -106,7 +103,11 @@ impl Session {
         let mut copts = ClientOptions {
             keep_failed: opts.keep_failed,
             keep_going: opts.keep_going,
-            max_jobs: opts.jobs as u64,
+            // `max-jobs = 0` keeps builds off this machine alone.
+            max_jobs: match self.local {
+                true => opts.jobs as u64,
+                false => opts.jobs.max(1) as u64,
+            },
             cores: opts.cores as u64,
             verbose_build: opts.print_logs,
             ..Default::default()
