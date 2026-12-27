@@ -131,6 +131,10 @@ impl Session {
                 continue;
             };
             if !res.status.success() {
+                if let Some(f) = &opts.failures {
+                    let failed = &mut f.lock().unwrap().failed;
+                    failed.insert(drv, res.error_msg.clone());
+                }
                 errors.push(res.error_msg);
                 continue;
             }

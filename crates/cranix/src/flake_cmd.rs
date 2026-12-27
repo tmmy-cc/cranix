@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use cranix_core::StorePath;
 use cranix_eval::error::ErrKind;
@@ -14,6 +15,8 @@ use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, EvalError, Options, R, Value, print};
 use cranix_fetchers::Attr;
+use cranix_store::build::BuildOptions;
+use cranix_store::cancel::Failures;
 
 use crate::Cli;
 
@@ -333,7 +336,15 @@ enum BuildError {
 /// daemon, else in this store, which substitutes what it can and hands
 /// builds to the configured remote builders.
 fn build_missing(ev: &Eval, cli: &Cli, missing: &[StorePath]) -> Result<(), BuildError> {
-    let mut opts = crate::build_options(cli);
+    build_with(ev, cli, missing, crate::build_options(cli))
+}
+
+fn build_with(
+    ev: &Eval,
+    cli: &Cli,
+    missing: &[StorePath],
+    mut opts: BuildOptions,
+) -> Result<(), BuildError> {
     if let Some(u) = &cli.remote {
         let mut session = crate::remote::Session::open(u).map_err(BuildError::Failed)?;
         session
@@ -1059,7 +1070,7 @@ fn check_flake(
 ) -> R<()> {
     use crate::flake_check::{Checked, Checker};
     let given = |name: &str| crate::given_bool(cli, name).or_else(err);
-    let keep_going = o.keep_going || given("keep-going")?.unwrap_or(false);
+    let keep_going = o.keep_going || cli.settings.build_options().keep_going;
     let default_ifd = match given("allow-import-from-derivation")? {
         Some(_) => None,
         None => {
@@ -1112,19 +1123,24 @@ fn check_flake(
             // What a cache has builds, and is not needed here.
             drvs = to_build(ev, cli, &drvs);
         }
+        let failures = Arc::new(Mutex::new(Failures::default()));
+        let mut opts = crate::build_options(cli);
+        opts.keep_going |= keep_going;
+        opts.failures = Some(failures.clone());
         let built = match drvs.is_empty() {
             true => Ok(()),
-            false => build_missing(ev, cli, &drvs),
+            false => build_with(ev, cli, &drvs, opts),
         };
         if let Err(BuildError::Failed(e) | BuildError::Impossible(e)) = built {
             let e = e.strip_prefix("error: ").unwrap_or(&e);
-            let named = named_derivations(ev, e);
+            let failures = std::mem::take(&mut *failures.lock().unwrap());
             for d in &drvs {
-                // The error may be that of something the check needs.
-                let needed = ev.store.closure([d.clone()]).or_else(err)?;
-                if needed.is_disjoint(&named) {
-                    continue;
-                }
+                let e = match failures.failed.get(d) {
+                    Some(own) => own.strip_prefix("error: ").unwrap_or(own),
+                    // What it needs could not be built.
+                    None if failures.blocked.contains_key(d) => e,
+                    None => continue,
+                };
                 for path in &found.checks[d] {
                     let e = EvalError::new(
                         ErrKind::Other,
@@ -1181,21 +1197,6 @@ fn check_flake(
         link_result(ev, &link, &p).or_else(err)?;
     }
     Ok(())
-}
-
-/// The derivations whose paths are in the text `e`.
-fn named_derivations(ev: &Eval, e: &str) -> std::collections::BTreeSet<StorePath> {
-    let dir = format!("{}/", ev.store.dir.as_str());
-    e.match_indices(&dir)
-        .filter_map(|(i, _)| {
-            let rest = &e[i + dir.len()..];
-            let end = rest
-                .find(['\'', '"', ' ', '^', '\n', ':'])
-                .unwrap_or(rest.len());
-            StorePath::from_base_name(&rest[..end]).ok()
-        })
-        .filter(StorePath::is_derivation)
-        .collect()
 }
 
 /// Makes `link` a link to the store path `target` that keeps it from being

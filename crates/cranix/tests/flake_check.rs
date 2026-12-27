@@ -9,6 +9,14 @@ const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
 
 struct Scratch(PathBuf);
 
+fn system() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        o => o,
+    };
+    format!("{}-{os}", std::env::consts::ARCH)
+}
+
 impl Scratch {
     /// A flake with `outputs`, in which `SYS` is this system.
     fn new(name: &str, outputs: &str) -> Scratch {
@@ -21,16 +29,15 @@ impl Scratch {
     }
 
     fn outputs(&self, outputs: &str) {
-        let os = match std::env::consts::OS {
-            "macos" => "darwin",
-            o => o,
-        };
-        let system = format!("{}-{os}", std::env::consts::ARCH);
         let text = format!(
             "{{ outputs = {{ self }}: let mk = name: script: derivation {{ inherit name; system = \"SYS\"; \
              builder = \"/bin/sh\"; args = [ \"-c\" script ]; }}; in {{ {outputs} }}; }}"
         );
-        fs::write(self.0.join("flake/flake.nix"), text.replace("SYS", &system)).unwrap();
+        fs::write(
+            self.0.join("flake/flake.nix"),
+            text.replace("SYS", &system()),
+        )
+        .unwrap();
     }
 
     /// Whether `cranix flake ARGS` succeeds, what it prints and its
@@ -186,6 +193,27 @@ fn checks_are_built() {
     assert!(ok, "{e}");
     assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from(out.trim_end()));
     assert_eq!(fs::read_to_string(&link).unwrap(), "b\n");
+}
+
+#[test]
+fn only_checks_that_failed_are_named() {
+    let s = Scratch::new(
+        "named",
+        "checks.SYS = rec {
+           good = mk \"good\" \"echo x > $out\";
+           bad = mk \"bad\" \"echo ${good} ${toString (mk \"other\" \"echo > $out\")} >&2; exit 3\";
+           needs = mk \"needs\" \"cat ${bad} > $out\";
+         };",
+    );
+    let (ok, _, e) = s.run(&["check", "--keep-going"]);
+    assert!(!ok);
+    let named = |name: &str| {
+        e.contains(&format!(
+            "failed to build attribute 'checks.{}.{name}'",
+            system()
+        ))
+    };
+    assert!(named("bad") && named("needs") && !named("good"), "{e}");
 }
 
 #[test]
