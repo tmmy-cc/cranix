@@ -72,6 +72,7 @@ in
     # sandbox tests run outside Nix there (cargo test).
     checkFlags = map (t: "--skip=${t}") (
       lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
+        "outputs_that_are_not_wanted_are_not_built_in_a_sandbox"
         "sandbox_isolates_builds"
         "no_chroot_needs_relaxed_mode"
         "build_nix_in_sandbox"
