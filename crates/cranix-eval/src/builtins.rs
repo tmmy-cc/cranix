@@ -1602,8 +1602,10 @@ fn copy_value_to_store(
     }
     // As Nix, a symbolic link is followed: the tree it names is added, and
     // the filter sees the paths of that tree.
-    let target = resolve_symlinks(ev, &canon_path(real))?;
-    ev.check_access(&target)?;
+    let target = match ev.is_restricted() {
+        true => ev.checked_path(real, true)?,
+        false => resolve_symlinks(ev, &canon_path(real))?,
+    };
     let host = ev.store.resolve(&target);
     let base = if shown == real { &target } else { shown };
     let partial = ev.is_partial(&target).then_some(target.as_str());

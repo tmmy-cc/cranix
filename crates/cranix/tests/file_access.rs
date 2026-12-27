@@ -145,3 +145,27 @@ fn restricted_evaluation_reads_the_search_path() {
     assert!(feature("").unwrap_err().contains("access to URI 'path:"));
     assert_eq!(feature("path:").unwrap(), "true");
 }
+
+#[test]
+fn a_copy_has_what_was_hashed() {
+    let d = Dir::new("snapshot");
+    // The filter adds paths to the directory that is copied.
+    let e = "let a = builtins.toFile \"seed\" \"s\"; in builtins.seq a (builtins.length
+        (builtins.attrNames (builtins.readDir (builtins.path {
+          path = /. + dirOf (builtins.unsafeDiscardStringContext a); name = \"x\";
+          filter = p: t: builtins.seq (builtins.toFile \"late\" \"l\") true;
+        }))))";
+    assert_eq!(d.eval(&["--pure"], e).unwrap(), "1");
+}
+
+#[test]
+fn a_linked_lock_file_is_refused() {
+    let d = Dir::new("lock");
+    let f = d.0.join("f");
+    fs::create_dir(&f).unwrap();
+    fs::write(f.join("flake.nix"), "{ outputs = _: { v = 1; }; }").unwrap();
+    fs::write(d.0.join("lock"), "{}").unwrap();
+    std::os::unix::fs::symlink("../lock", f.join("flake.lock")).unwrap();
+    let err = d.eval(&["--impure"], "(builtins.getFlake \"path:DIR/f\").v");
+    assert!(err.unwrap_err().contains("flake.lock' is a symlink"));
+}
