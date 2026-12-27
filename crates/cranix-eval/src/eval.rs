@@ -81,10 +81,29 @@ pub(crate) fn disabled_feature(name: &str) -> String {
     )
 }
 
+/// The text positions refer to.
+#[derive(Clone)]
+pub enum Source {
+    Text(Rc<str>),
+    /// An imported file. Only messages and `unsafeGetAttrPos` need its text
+    /// again, so it is read again for those, as Nix does.
+    File(Rc<str>),
+}
+
+impl Source {
+    /// The text, which is empty when the file is gone.
+    pub fn text(&self) -> Rc<str> {
+        match self {
+            Source::Text(t) => t.clone(),
+            Source::File(p) => std::fs::read_to_string(&**p).unwrap_or_default().into(),
+        }
+    }
+}
+
 pub struct Eval {
     pub store: Store,
     pub opts: Options,
-    pub files: RefCell<Vec<(String, Rc<str>)>>,
+    pub files: RefCell<Vec<(String, Source)>>,
     /// Where the lines of a file start, by its number, once a position in it
     /// was asked for.
     line_starts: RefCell<HashMap<u32, Vec<u32>>>,
@@ -246,14 +265,14 @@ impl Eval {
         };
         let mut cache = self.line_starts.borrow_mut();
         let starts = cache.entry(pos.file).or_insert_with(|| {
+            let src = src.text();
             let breaks = src.bytes().enumerate().filter(|(_, c)| *c == b'\n');
             std::iter::once(0)
                 .chain(breaks.map(|(i, _)| i as u32 + 1))
                 .collect()
         });
-        let offset = pos.offset.min(src.len() as u32);
-        let line = starts.partition_point(|s| *s <= offset);
-        let col = offset - starts[line - 1] + 1;
+        let line = starts.partition_point(|s| *s <= pos.offset);
+        let col = pos.offset - starts[line - 1] + 1;
         (name.clone(), line, col as usize)
     }
 
@@ -363,7 +382,7 @@ impl Eval {
     ) -> R<crate::ast::Ast> {
         let file = {
             let mut files = self.files.borrow_mut();
-            files.push((file_name.to_string(), src.into()));
+            files.push((file_name.to_string(), Source::Text(src.into())));
             (files.len() - 1) as u32
         };
         // A cached tree does not know which deprecated constructs it has.
@@ -523,7 +542,14 @@ impl Eval {
             return Ok(v.clone());
         }
         let (src, dir) = self.import_source(&path)?;
+        let file = self.files.borrow().len();
         let e = self.parse(&src, &name, &dir)?;
+        drop(src);
+        if !key.starts_with("/__corepkgs__/")
+            && let Some((_, src)) = self.files.borrow_mut().get_mut(file)
+        {
+            *src = Source::File(key.as_str().into());
+        }
         let v = self.eval(e, &self.base_env().clone())?;
         self.import_cache.borrow_mut().insert(key, v.clone());
         Ok(v)
@@ -737,6 +763,12 @@ impl Eval {
                 let (f, name, x) = &**app;
                 self.force(&**f)
                     .and_then(|f| self.call2(&f, name.as_value(), x.clone()))
+            }
+            ThunkState::MapAttr(call, name) => {
+                let (f, set) = &**call;
+                let x = set.get(name).expect("an attribute of the mapped set");
+                self.force(f)
+                    .and_then(|f| self.call2(&f, name.as_value(), x))
             }
             ThunkState::Native(f) => f(self).and_then(|v| self.force(&v)),
             ThunkState::Blackhole => {
@@ -1190,7 +1222,7 @@ impl Eval {
         let Some((_, src)) = files.get(pos.file as usize) else {
             return String::new();
         };
-        crate::parser::assert_condition(src, pos.offset as usize).unwrap_or_default()
+        crate::parser::assert_condition(&src.text(), pos.offset as usize).unwrap_or_default()
     }
 
     /// Error for a variable that neither the static scope nor any `with`

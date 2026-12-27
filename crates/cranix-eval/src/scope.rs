@@ -120,7 +120,7 @@ impl Eval {
         let parse = |text: &str| {
             let file = {
                 let mut files = self.files.borrow_mut();
-                files.push((TYPED.to_string(), src.into()));
+                files.push((TYPED.to_string(), crate::eval::Source::Text(src.into())));
                 (files.len() - 1) as u32
             };
             Parser::new(text, file, base_dir)
@@ -231,6 +231,7 @@ impl Eval {
     /// `pos`.
     fn doc_comment(&self, pos: Pos) -> Option<String> {
         let (name, src) = self.files.borrow().get(pos.file as usize)?.clone();
+        let src = src.text();
         let docs = match name == TYPED {
             true => Docs::read_typed(&src, "/"),
             false => Docs::read(&src, "/"),

@@ -383,6 +383,7 @@ impl Eval {
             st.magenta(&format!("{name}:{line}:{col}"))
         )
         .unwrap();
+        let src = src.text();
         let lines: Vec<&str> = src.split('\n').collect();
         let gutter = |n: usize| format!("{n:>13}|");
         let first = line.saturating_sub(1).max(1);

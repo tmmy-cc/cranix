@@ -589,16 +589,11 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("mapAttrs", 2, |ev, a| {
         let s = ev.force_attrs(&a[1])?;
-        let f = Rc::new(a[0].clone());
+        let call = Rc::new((a[0].clone(), s.clone()));
         Ok(Value::attrs(Attrs::from_sorted(
             s.entries_uncached()
                 .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        Value::attr_app_thunk(f.clone(), k.clone(), v.get()),
-                    )
-                })
+                .map(|(k, _)| (k.clone(), Value::map_attr_thunk(call.clone(), k.clone())))
                 .collect(),
         )))
     }),

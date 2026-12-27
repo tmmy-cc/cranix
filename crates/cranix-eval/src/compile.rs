@@ -5,7 +5,8 @@
 //! Compiled expressions are leaked: they live as long as the evaluator,
 //! which lets thunks refer to them with a plain `&'static` pointer.
 
-use std::cell::RefCell;
+use std::alloc::Layout;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
@@ -67,7 +68,7 @@ pub enum Expr {
         e: &'static Expr,
         path: Box<[Key]>,
     },
-    Attrs(AttrsDef),
+    Attrs(&'static AttrsDef),
     Let {
         slots: Box<[&'static Expr]>,
         body: &'static Expr,
@@ -109,11 +110,58 @@ pub enum Expr {
     },
     CurPos(Pos),
     /// The expression run as bytecode, compiled on first use.
-    Code(&'static crate::vm::Code),
+    Code(crate::vm::Code),
 }
 
-fn leak<T>(t: T) -> &'static T {
-    Box::leak(Box::new(t))
+/// Room for the compiled code of many expressions, which lives as long as
+/// the process.
+const ARENA: usize = 64 << 10;
+
+/// Keeps `t` for good, side by side with what was kept before it.
+pub(crate) fn leak<T>(t: T) -> &'static T {
+    thread_local! {
+        static FREE: Cell<(*mut u8, usize)> = const { Cell::new((std::ptr::null_mut(), 0)) };
+    }
+    let layout = Layout::new::<T>().pad_to_align();
+    let size = layout.size().next_multiple_of(align_of::<u64>());
+    if align_of::<T>() > align_of::<u64>() || size > ARENA / 16 {
+        return Box::leak(Box::new(t));
+    }
+    let (mut at, mut left) = FREE.get();
+    if left < size {
+        let room = Box::leak(Box::<[u64]>::new_uninit_slice(ARENA / size_of::<u64>()));
+        (at, left) = (room.as_mut_ptr().cast(), ARENA);
+    }
+    // SAFETY: `at` starts at least `size` bytes that nothing else uses,
+    // aligned as a `u64`, and moves in steps of that alignment.
+    unsafe {
+        FREE.set((at.add(size), left - size));
+        let p = at.cast::<T>();
+        p.write(t);
+        &*p
+    }
+}
+
+/// A reference to a variable. The few with small numbers make up most of
+/// them, and are shared.
+fn local(up: u32, idx: u32) -> &'static Expr {
+    const UPS: usize = 8;
+    const SLOTS: usize = 32;
+    thread_local! {
+        static SHARED: [[Cell<Option<&'static Expr>>; SLOTS]; UPS] =
+            const { [const { [const { Cell::new(None) }; SLOTS] }; UPS] };
+    }
+    SHARED.with(|s| {
+        let known = s.get(up as usize).and_then(|s| s.get(idx as usize));
+        if let Some(e) = known.and_then(Cell::get) {
+            return e;
+        }
+        let e = leak(Expr::Local { up, idx });
+        if let Some(c) = known {
+            c.set(Some(e));
+        }
+        e
+    })
 }
 
 struct Scope {
@@ -372,7 +420,7 @@ impl Compiler {
         self
     }
 
-    fn resolve(&self, name: &Sym, skip: usize, pos: Pos) -> R<Expr> {
+    fn resolve(&self, name: &Sym, skip: usize, pos: Pos) -> R<&'static Expr> {
         let mut has_with = false;
         for (depth, s) in self.scopes.iter().rev().enumerate().skip(skip) {
             if s.with {
@@ -385,17 +433,14 @@ impl Compiler {
                         .borrow_mut()
                         .push((Deprecation::RecShadowing, pos));
                 }
-                return Ok(Expr::Local {
-                    up: depth as u32,
-                    idx,
-                });
+                return Ok(local(depth as u32, idx));
             }
         }
         if has_with {
-            Ok(Expr::WithVar {
+            Ok(leak(Expr::WithVar {
                 name: name.clone(),
                 pos,
-            })
+            }))
         } else {
             let mut e = CompileError::new(pos, format!("undefined variable '{name}'"));
             let names = self
@@ -467,8 +512,8 @@ impl Compiler {
             Ast::Path(p) => leak(Expr::Const(Value::Path(p.into()))),
             Ast::PathInterp(parts, pos) => self.concat(parts.into_vec(), true, pos)?,
             Ast::SearchPath(p, pos) => {
-                let f = leak(self.resolve(&Sym::new("__findFile"), 0, pos)?);
-                let np = leak(self.resolve(&Sym::new("__nixPath"), 0, pos)?);
+                let f = self.resolve(&Sym::new("__findFile"), 0, pos)?;
+                let np = self.resolve(&Sym::new("__nixPath"), 0, pos)?;
                 let s = leak(Expr::Const(Value::str(p.into_string())));
                 leak(Expr::App {
                     f,
@@ -476,7 +521,7 @@ impl Compiler {
                     pos,
                 })
             }
-            Ast::Var(n, pos) => leak(self.resolve(&n, 0, pos)?),
+            Ast::Var(n, pos) => self.resolve(&n, 0, pos)?,
             Ast::CurPos(pos) => leak(Expr::CurPos(pos)),
             Ast::Select(node, pos) => {
                 let ast::SelectNode {
@@ -654,13 +699,10 @@ impl Compiler {
     fn node(&mut self, name: &Sym, node: Node, sources_base: Option<u32>) -> R<&'static Expr> {
         Ok(match node {
             Node::Leaf(ast, _) => self.expr(ast, Some(name))?,
-            Node::Inherit(n, pos) => leak(self.resolve(&n, 1, pos)?),
+            Node::Inherit(n, pos) => self.resolve(&n, 1, pos)?,
             Node::InheritFrom(i, n, pos) => {
                 let base = sources_base.expect("inherit source without environment");
-                let src = leak(Expr::Local {
-                    up: 0,
-                    idx: base + i as u32,
-                });
+                let src = local(0, base + i as u32);
                 leak(Expr::Select {
                     e: src,
                     path: Box::new([Key::Static(n)]),
@@ -694,7 +736,7 @@ impl Compiler {
             for (k, v) in tree.statics {
                 let v = match v {
                     // Without a new scope `inherit x` resolves right here.
-                    Node::Inherit(n, pos) if !new_env => leak(self.resolve(&n, 0, pos)?),
+                    Node::Inherit(n, pos) if !new_env => self.resolve(&n, 0, pos)?,
                     v => self.node(&k, v, Some(0))?,
                 };
                 statics.push((k, v));
@@ -705,14 +747,14 @@ impl Compiler {
                 let v = self.node(&Sym::new("<dynamic>"), v, Some(0))?;
                 dynamics.push((k, v));
             }
-            Ok(leak(Expr::Attrs(AttrsDef {
+            Ok(leak(Expr::Attrs(leak(AttrsDef {
                 slots: slots.into_boxed_slice(),
                 new_env,
                 rec: false,
                 statics: statics.into_boxed_slice(),
                 dynamics: dynamics.into_boxed_slice(),
                 positions,
-            })))
+            }))))
         })();
         if new_env {
             self.pop();
@@ -780,14 +822,14 @@ impl Compiler {
                 let v = self.node(&Sym::new("<dynamic>"), v, None)?;
                 dynamics.push((k, v));
             }
-            Ok(leak(Expr::Attrs(AttrsDef {
+            Ok(leak(Expr::Attrs(leak(AttrsDef {
                 slots,
                 new_env: true,
                 rec: true,
                 statics,
                 dynamics: dynamics.into_boxed_slice(),
                 positions,
-            })))
+            }))))
         })();
         self.pop();
         result

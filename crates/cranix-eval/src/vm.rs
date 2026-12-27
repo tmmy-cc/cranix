@@ -20,7 +20,7 @@ use std::cell::{Cell, OnceCell};
 use smallvec::SmallVec;
 
 use crate::ast::{BinOp, Pos};
-use crate::compile::{AttrsDef, Expr, FormalsDef, Key, LambdaDef};
+use crate::compile::{AttrsDef, Expr, FormalsDef, Key, LambdaDef, leak};
 use crate::eval::{Eval, R};
 use crate::value::{Context, Env, Value};
 
@@ -129,10 +129,6 @@ pub struct Chunk {
     regions: Box<[Region]>,
 }
 
-fn leak<T>(t: T) -> &'static T {
-    Box::leak(Box::new(t))
-}
-
 fn leak_slice<T>(v: Vec<T>) -> &'static [T] {
     Box::leak(v.into_boxed_slice())
 }
@@ -142,10 +138,10 @@ pub fn lower(e: &'static Expr) -> &'static Expr {
     match e {
         Expr::Const(_) | Expr::Local { .. } | Expr::Code(_) => e,
         Expr::Lambda(def) => leak(Expr::Lambda(lower_lambda(def))),
-        _ => leak(Expr::Code(leak(Code {
+        _ => leak(Expr::Code(Code {
             src: e,
             chunk: OnceCell::new(),
-        }))),
+        })),
     }
 }
 

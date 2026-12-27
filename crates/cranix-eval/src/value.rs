@@ -792,10 +792,14 @@ pub enum ThunkState {
     /// Lazy `f x`, used by builtins such as `map`; the function is shared
     /// by all elements of one call.
     App(Rc<Value>, Value),
-    /// Lazy `f name x` for one attribute of `mapAttrs` or `zipAttrsWith`;
+    /// Lazy `f name x` for one attribute of `zipAttrsWith`;
     /// the function is shared by all attributes of one call. Boxed so the
     /// other states set the size of every thunk.
     AttrApp(Box<(Rc<Value>, Sym, Value)>),
+    /// The attribute of this name of a `mapAttrs`. All attributes of a call
+    /// share the function and the set it maps, so that a thunk, of which
+    /// the module system makes many, needs no memory beside its own.
+    MapAttr(Rc<(Value, Rc<Attrs>)>, Sym),
     Native(NativeThunk),
     Blackhole,
     Done(Value),
@@ -1003,6 +1007,9 @@ impl Value {
     }
     pub fn app_thunk(f: Rc<Value>, x: Value) -> Value {
         Value::Thunk(ThunkRef::new(ThunkState::App(f, x)))
+    }
+    pub fn map_attr_thunk(call: Rc<(Value, Rc<Attrs>)>, name: Sym) -> Value {
+        Value::Thunk(ThunkRef::new(ThunkState::MapAttr(call, name)))
     }
     pub fn attr_app_thunk(f: Rc<Value>, name: Sym, x: Value) -> Value {
         let app = Box::new((f, name, x));
