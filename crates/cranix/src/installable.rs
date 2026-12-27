@@ -790,7 +790,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                     if named.as_ref() != Some(&path) {
                         return err(format!(
                             "path string '{}' has context with the different path '{p}'",
-                            s.s
+                            &s.s
                         ));
                     }
                     Item::Path(path, what.into())
@@ -798,7 +798,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                 [CtxElem::DrvDeep(_)] => {
                     return err(format!(
                         "string '{}' has a context which refers to a complete source and binary closure. This is not supported at this time",
-                        s.s
+                        &s.s
                     ));
                 }
                 [CtxElem::Built { drv, output }] => {
@@ -809,10 +809,10 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                         Some(p) => ev.store.dir.print(p),
                         None => downstream_placeholder(&path, output),
                     };
-                    if want.as_str() != &*s.s {
+                    if want.as_str() != &s.s {
                         return err(format!(
                             "string '{}' has context with the output '{output}' from derivation '{drv}', but the string is not the right placeholder for this derivation output. It should be '{want}'",
-                            s.s
+                            &s.s
                         ));
                     }
                     Item::Built(path, Some(BTreeSet::from([output.to_string()])))
@@ -820,7 +820,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                 ctx => {
                     return err(format!(
                         "string '{}' has {} entries in its context. It should only have exactly one entry",
-                        s.s,
+                        &s.s,
                         ctx.len()
                     ));
                 }

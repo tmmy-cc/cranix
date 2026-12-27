@@ -26,7 +26,7 @@ struct SymInner {
     name: Box<str>,
     /// The name as a Nix string, shared by every `attrNames` and `mapAttrs`
     /// result that mentions it.
-    value: OnceCell<Rc<NixStr>>,
+    value: OnceCell<StrRef>,
 }
 
 /// Interner key: the name, with a weak pointer to the symbol that carries it.
@@ -112,7 +112,7 @@ impl Sym {
         Value::Str(
             self.0
                 .value
-                .get_or_init(|| Rc::new(NixStr::plain(&*self.0.name)))
+                .get_or_init(|| StrRef::new(&self.0.name, Context::new()))
                 .clone(),
         )
     }
@@ -359,19 +359,165 @@ impl fmt::Debug for Context {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// A string with its context.
+#[repr(C)]
 pub struct NixStr {
-    pub s: String,
     pub ctx: Context,
+    pub s: str,
 }
 
-impl NixStr {
-    pub fn plain(s: impl Into<String>) -> NixStr {
-        NixStr {
-            s: exact_string(s.into()),
-            ctx: Context::new(),
+/// A shared pointer to a string. The count, the length, the context and the
+/// text are one allocation, since most strings are short.
+pub struct StrRef(NonNull<StrHeader>);
+
+#[repr(C)]
+struct StrHeader {
+    refs: Cell<u32>,
+    len: u32,
+    /// The first field of the [`NixStr`], with the text behind it.
+    ctx: Context,
+}
+
+fn str_layout(len: usize) -> Layout {
+    let size = size_of::<StrHeader>().checked_add(len);
+    let layout = size.map(|n| Layout::from_size_align(n, align_of::<StrHeader>()));
+    let layout = layout.and_then(Result::ok).expect("string size");
+    // A `NixStr` has a size that is a multiple of its alignment.
+    layout.pad_to_align()
+}
+
+impl StrRef {
+    pub fn new(s: &str, ctx: Context) -> StrRef {
+        let len = u32::try_from(s.len()).expect("a string of less than 4 GiB");
+        let layout = str_layout(s.len());
+        // SAFETY: the layout has room for the header and the text, which
+        // are written before the string is shared.
+        unsafe {
+            let Some(p) = NonNull::new(alloc(layout).cast::<StrHeader>()) else {
+                handle_alloc_error(layout)
+            };
+            let refs = Cell::new(1);
+            p.write(StrHeader { refs, len, ctx });
+            let text = p.add(1).cast::<u8>().as_ptr();
+            std::ptr::copy_nonoverlapping(s.as_ptr(), text, s.len());
+            StrRef(p)
         }
     }
+
+    fn header(&self) -> &StrHeader {
+        // SAFETY: the allocation lives while this reference does.
+        unsafe { self.0.as_ref() }
+    }
+
+    fn is_unique(&self) -> bool {
+        self.header().refs.get() == 1
+    }
+}
+
+impl std::ops::Deref for StrRef {
+    type Target = NixStr;
+    fn deref(&self) -> &NixStr {
+        let len = self.header().len as usize;
+        // SAFETY: a `NixStr` with a text of `len` bytes starts at the
+        // context, and lives while this reference does.
+        unsafe {
+            let ctx = &raw const (*self.0.as_ptr()).ctx;
+            &*(std::ptr::slice_from_raw_parts(ctx.cast::<u8>(), len) as *const NixStr)
+        }
+    }
+}
+
+impl Clone for StrRef {
+    fn clone(&self) -> StrRef {
+        let refs = &self.header().refs;
+        let n = refs.get().checked_add(1);
+        refs.set(n.unwrap_or_else(|| std::process::abort()));
+        StrRef(self.0)
+    }
+}
+
+impl Drop for StrRef {
+    fn drop(&mut self) {
+        let refs = &self.header().refs;
+        let n = refs.get() - 1;
+        refs.set(n);
+        if n == 0 {
+            // SAFETY: this was the last reference.
+            unsafe {
+                let layout = str_layout(self.0.as_ref().len as usize);
+                self.0.drop_in_place();
+                dealloc(self.0.as_ptr().cast(), layout);
+            }
+        }
+    }
+}
+
+impl fmt::Debug for StrRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} {:?}", &self.s, self.ctx)
+    }
+}
+
+/// Strings of this many bytes are compared with ones made before.
+const SHARE_MIN: usize = 256;
+
+thread_local! {
+    static TEXTS: RefCell<Texts> = RefCell::default();
+}
+
+/// Long strings by [`text_key`], so that the scripts that thousands of
+/// packages build from the same parts take their memory once.
+#[derive(Default)]
+struct Texts {
+    known: HashMap<u64, StrRef>,
+    /// The bytes added since strings without another user were dropped,
+    /// and how many bytes were left then.
+    added: usize,
+    kept: usize,
+}
+
+impl Texts {
+    /// Bytes of unused strings that may stay at least.
+    const SLACK: usize = 1 << 20;
+
+    fn add(&mut self, key: u64, s: StrRef) {
+        self.added += s.s.len();
+        self.known.insert(key, s);
+        if self.added > self.kept.max(Texts::SLACK) {
+            self.known.retain(|_, s| !s.is_unique());
+            self.added = 0;
+            self.kept = self.known.values().map(|s| s.s.len()).sum();
+        }
+    }
+}
+
+/// A key made from the length and up to 32 words spread over `s`.
+fn text_key(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let step = (b.len() / 32).max(8);
+    let words = (0..b.len() - 7)
+        .step_by(step)
+        .chain([b.len() - 8])
+        .map(|i| u64::from_le_bytes(b[i..i + 8].try_into().expect("eight bytes")));
+    words.fold(b.len() as u64, |h, w| {
+        (h.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95)
+    })
+}
+
+/// The string `s` with `ctx`, which is one made before if there is one.
+fn share_text(s: &str, ctx: Context) -> StrRef {
+    let key = text_key(s);
+    TEXTS.with_borrow_mut(|t| {
+        if let Some(known) = t.known.get(&key)
+            && known.s == *s
+            && known.ctx == ctx
+        {
+            return known.clone();
+        }
+        let new = StrRef::new(s, ctx);
+        t.add(key, new.clone());
+        new
+    })
 }
 
 pub type Entry = (Sym, Item);
@@ -394,10 +540,19 @@ impl Item {
 
     #[inline]
     pub fn get(&self) -> Value {
-        // SAFETY: no `&mut` to the value outlives `set_forced`, which runs
-        // no evaluator code while it holds one, and cloning a value only
-        // touches reference counts.
-        unsafe { (*self.0.get()).clone() }
+        // SAFETY: the cell is only reached through this module, whose
+        // accesses run no evaluator code.
+        unsafe { read_shared(self.0.get()) }
+    }
+
+    /// The value, out of an item that is read no more.
+    fn take(&mut self) -> Value {
+        std::mem::replace(self.0.get_mut(), Value::Null)
+    }
+
+    /// Where the value is, for forcing it there.
+    pub(crate) fn place(&self) -> *mut Value {
+        self.0.get()
     }
 
     /// Replaces the item's thunk with the value it was forced to, so every
@@ -545,35 +700,62 @@ fn exact<T>(mut v: Vec<T>) -> Vec<T> {
     out
 }
 
-fn exact_string(s: String) -> String {
-    let v = exact(s.into_bytes());
-    // SAFETY: the bytes are those of a `String`.
-    unsafe { String::from_utf8_unchecked(v) }
+/// The entries of a set that `//` reads: those of a set nothing else uses
+/// are taken out of it, so that what waits in them stays unshared.
+enum Entries<'a> {
+    Taken(Box<[Entry]>),
+    Shared(Cow<'a, [Entry]>),
+}
+
+impl<'a> Entries<'a> {
+    fn of(set: &'a mut Rc<Attrs>) -> Entries<'a> {
+        if set.layer.is_none() && Rc::get_mut(set).is_some() {
+            let set = Rc::get_mut(set).expect("a set with one reference");
+            return Entries::Taken(std::mem::take(&mut set.entries));
+        }
+        Entries::Shared(set.entries_uncached())
+    }
+
+    fn list(&self) -> &[Entry] {
+        match self {
+            Entries::Taken(v) => v,
+            Entries::Shared(v) => v,
+        }
+    }
+
+    /// Entry `i`, which is not asked for again.
+    fn entry(&mut self, i: usize) -> Entry {
+        match self {
+            Entries::Taken(v) => (v[i].0.clone(), Item::new(v[i].1.take())),
+            Entries::Shared(v) => v[i].clone(),
+        }
+    }
+
+    fn into_box(self) -> Box<[Entry]> {
+        match self {
+            Entries::Taken(v) => v,
+            Entries::Shared(v) => exact(v.into_owned()).into(),
+        }
+    }
 }
 
 /// Merges two sorted entry lists; `b` wins on equal keys.
-fn merge(a: &[Entry], b: &[Entry]) -> Vec<Entry> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
+fn merge(mut a: Entries, mut b: Entries) -> Vec<Entry> {
+    let (x, y) = (a.list().len(), b.list().len());
+    let mut out = Vec::with_capacity(x + y);
     let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].0.cmp(&b[j].0) {
-            std::cmp::Ordering::Less => {
-                out.push(a[i].clone());
-                i += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                out.push(b[j].clone());
-                j += 1;
-            }
-            std::cmp::Ordering::Equal => {
-                out.push(b[j].clone());
-                i += 1;
-                j += 1;
-            }
-        }
+    while i < x && j < y {
+        let order = a.list()[i].0.cmp(&b.list()[j].0);
+        out.push(if order.is_lt() {
+            a.entry(i)
+        } else {
+            b.entry(j)
+        });
+        i += usize::from(order.is_le());
+        j += usize::from(order.is_ge());
     }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
+    out.extend((i..x).map(|i| a.entry(i)));
+    out.extend((j..y).map(|j| b.entry(j)));
     out
 }
 
@@ -627,6 +809,17 @@ impl Attrs {
             Some(l) if v.is_none() => l.base.item(k),
             _ => v,
         }
+    }
+
+    /// The attribute `k`, out of `set` when nothing else uses that.
+    pub(crate) fn take(set: &mut Rc<Attrs>, k: &Sym) -> Option<Value> {
+        if set.layer.is_none()
+            && let Some(set) = Rc::get_mut(set)
+        {
+            let i = set.entries.iter().position(|(s, _)| s == k)?;
+            return Some(set.entries[i].1.take());
+        }
+        set.get(k)
     }
 
     pub fn get(&self, k: &Sym) -> Option<Value> {
@@ -692,9 +885,7 @@ impl Attrs {
     pub fn entries(&self) -> &[Entry] {
         match &self.layer {
             None => &self.entries,
-            Some(l) => l
-                .flat
-                .get_or_init(|| exact(merge(&l.base.entries_uncached(), &self.entries)).into()),
+            Some(l) => l.flat.get_or_init(|| exact(self.merged(l)).into()),
         }
     }
 
@@ -705,9 +896,16 @@ impl Attrs {
             None => Cow::Borrowed(&self.entries),
             Some(l) => match l.flat.get() {
                 Some(v) => Cow::Borrowed(v),
-                None => Cow::Owned(merge(&l.base.entries_uncached(), &self.entries)),
+                None => Cow::Owned(self.merged(l)),
             },
         }
+    }
+
+    fn merged(&self, l: &Layer) -> Vec<Entry> {
+        merge(
+            Entries::Shared(l.base.entries_uncached()),
+            Entries::Shared(Cow::Borrowed(&self.entries)),
+        )
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Entry> {
@@ -719,29 +917,31 @@ impl Attrs {
     }
 
     /// `a // b`.
-    pub fn update(a: &Rc<Attrs>, b: &Rc<Attrs>) -> Rc<Attrs> {
+    pub fn update(mut a: Rc<Attrs>, mut b: Rc<Attrs>) -> Rc<Attrs> {
         if a.is_empty() {
-            return b.clone();
+            return b;
         }
         if b.is_empty() {
-            return a.clone();
+            return a;
         }
+        let pos = Attrs::merged_positions(&a, &b);
         if a.len() >= LAYER_MIN && b.len() <= a.len() && a.depth() < LAYER_MAX_DEPTH {
-            let top: Box<[Entry]> = exact(b.entries_uncached().into_owned()).into();
+            let top = Entries::of(&mut b).into_box();
             let shadowed = top.iter().filter(|(k, _)| a.contains(k)).count();
             return Rc::new(Attrs {
                 layer: Some(Box::new(Layer {
-                    base: a.clone(),
                     len: (a.len() + top.len() - shadowed) as u32,
                     depth: a.depth() + 1,
+                    base: a,
                     flat: OnceCell::new(),
                 })),
                 entries: top,
-                pos: Attrs::merged_positions(a, b),
+                pos,
             });
         }
-        let mut out = Attrs::from_entries(merge(&a.entries_uncached(), &b.entries_uncached()));
-        out.pos = Attrs::merged_positions(a, b);
+        let merged = merge(Entries::of(&mut a), Entries::of(&mut b));
+        let mut out = Attrs::from_entries(merged);
+        out.pos = pos;
         Rc::new(out)
     }
 
@@ -799,7 +999,7 @@ pub enum ThunkState {
     /// The attribute of this name of a `mapAttrs`. All attributes of a call
     /// share the function and the set it maps, so that a thunk, of which
     /// the module system makes many, needs no memory beside its own.
-    MapAttr(Rc<(Value, Rc<Attrs>)>, Sym),
+    MapAttr(MapCall, Sym),
     Native(NativeThunk),
     Blackhole,
     Done(Value),
@@ -972,7 +1172,7 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Float(f64),
-    Str(Rc<NixStr>),
+    Str(StrRef),
     // `Rc<String>` keeps the pointer thin, so `Value` stays 16 bytes.
     Path(Rc<String>),
     Attrs(Rc<Attrs>),
@@ -980,17 +1180,138 @@ pub enum Value {
     Lambda(Rc<Closure>),
     PrimOp(Rc<PrimOpApp>),
     Thunk(ThunkRef),
+    /// An expression to evaluate, in the one place that holds it: a set
+    /// entry, a list item or a variable, which then takes the result.
+    /// Reading the place moves the expression to a thunk that the place and
+    /// the reader share.
+    Lazy(Code, Env),
+    /// The attribute of this name of a `mapAttrs`, in one place like
+    /// [`Value::Lazy`].
+    LazyAttr(MapRef, Sym),
+    /// What is in the place of a value being evaluated there.
+    Busy,
+}
+
+/// The address of an expression in the seven bytes that a [`Value`] has
+/// beside its tag and a pointer. Addresses of the supported systems have at
+/// most 56 bits.
+#[derive(Clone, Copy)]
+pub struct Code([u8; 7]);
+
+const _: () = assert!(size_of::<usize>() == 8 && size_of::<Value>() == 16);
+
+impl Code {
+    fn new(e: &'static Expr) -> Code {
+        Code(pack((&raw const *e).expose_provenance()))
+    }
+
+    pub(crate) fn expr(self) -> &'static Expr {
+        // SAFETY: `new` got the address from a `&'static Expr`.
+        unsafe { &*std::ptr::with_exposed_provenance(unpack(self.0)) }
+    }
+}
+
+fn pack(address: usize) -> [u8; 7] {
+    let [a, b, c, d, e, f, g, high] = address.to_le_bytes();
+    assert_eq!(high, 0, "an address of more than 56 bits");
+    [a, b, c, d, e, f, g]
+}
+
+fn unpack([a, b, c, d, e, f, g]: [u8; 7]) -> usize {
+    usize::from_le_bytes([a, b, c, d, e, f, g, 0])
+}
+
+/// The function of a `mapAttrs` and the set it maps, which all attributes of
+/// a call share.
+pub type MapCall = Rc<(Value, Rc<Attrs>)>;
+
+/// A [`MapCall`] in the seven bytes of a [`Code`].
+pub struct MapRef([u8; 7]);
+
+impl MapRef {
+    pub fn new(call: MapCall) -> MapRef {
+        MapRef(pack(Rc::into_raw(call).expose_provenance()))
+    }
+
+    fn raw(&self) -> *const (Value, Rc<Attrs>) {
+        std::ptr::with_exposed_provenance(unpack(self.0))
+    }
+
+    pub(crate) fn call(&self) -> MapCall {
+        // SAFETY: the pointer is that of an `Rc` this holds a count of, and
+        // the new one gets its own.
+        unsafe {
+            Rc::increment_strong_count(self.raw());
+            Rc::from_raw(self.raw())
+        }
+    }
+}
+
+impl Clone for MapRef {
+    fn clone(&self) -> MapRef {
+        MapRef::new(self.call())
+    }
+}
+
+impl Drop for MapRef {
+    fn drop(&mut self) {
+        // SAFETY: gives back the count that `new` took over.
+        drop(unsafe { Rc::from_raw(self.raw()) });
+    }
+}
+
+/// A copy of the value at `at`. An expression that waits there moves to a
+/// thunk first, so that it is evaluated once for both.
+///
+/// # Safety
+/// `at` is a value that nothing refers to during the call.
+#[inline]
+unsafe fn read_shared(at: *mut Value) -> Value {
+    // SAFETY: as the caller promises; nothing below runs evaluator code.
+    unsafe {
+        if matches!(*at, Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy) {
+            let v = std::ptr::replace(at, Value::Null).shared();
+            at.write(v);
+        }
+        (*at).clone()
+    }
 }
 
 impl Value {
-    pub fn str(s: impl Into<String>) -> Value {
-        Value::Str(Rc::new(NixStr::plain(s)))
+    /// `e` to evaluate in `env`, for a place that evaluates it there.
+    pub fn lazy(e: &'static Expr, env: Env) -> Value {
+        Value::Lazy(Code::new(e), env)
     }
-    pub fn str_ctx(s: impl Into<String>, ctx: Context) -> Value {
-        Value::Str(Rc::new(NixStr {
-            s: exact_string(s.into()),
-            ctx,
-        }))
+
+    /// The state of a thunk that evaluates to what this one waits for.
+    pub(crate) fn state(self) -> ThunkState {
+        match self {
+            Value::Lazy(e, env) => ThunkState::Pending(e.expr(), env),
+            Value::LazyAttr(map, name) => ThunkState::MapAttr(map.call(), name),
+            Value::Busy => ThunkState::Blackhole,
+            v => ThunkState::Done(v),
+        }
+    }
+
+    /// This value for more than one place.
+    pub fn shared(self) -> Value {
+        match self {
+            Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => {
+                Value::Thunk(ThunkRef::new(self.state()))
+            }
+            v => v,
+        }
+    }
+
+    pub fn str(s: impl AsRef<str>) -> Value {
+        Value::str_ctx(s, Context::new())
+    }
+    pub fn str_ctx(s: impl AsRef<str>, ctx: Context) -> Value {
+        let s = s.as_ref();
+        Value::Str(match s.len() >= SHARE_MIN {
+            true => share_text(s, ctx),
+            false => StrRef::new(s, ctx),
+        })
     }
     pub fn attrs(a: Attrs) -> Value {
         Value::Attrs(Rc::new(a))
@@ -1007,9 +1328,6 @@ impl Value {
     }
     pub fn app_thunk(f: Rc<Value>, x: Value) -> Value {
         Value::Thunk(ThunkRef::new(ThunkState::App(f, x)))
-    }
-    pub fn map_attr_thunk(call: Rc<(Value, Rc<Attrs>)>, name: Sym) -> Value {
-        Value::Thunk(ThunkRef::new(ThunkState::MapAttr(call, name)))
     }
     pub fn attr_app_thunk(f: Rc<Value>, name: Sym, x: Value) -> Value {
         let app = Box::new((f, name, x));
@@ -1039,7 +1357,7 @@ impl Value {
             Value::Attrs(_) => "set",
             Value::List(_) => "list",
             Value::Lambda(_) | Value::PrimOp(_) => "lambda",
-            Value::Thunk(_) => "thunk",
+            Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => "thunk",
         }
     }
 
@@ -1061,7 +1379,7 @@ impl Value {
             Value::PrimOp(p) => {
                 return format!("the partially applied built-in function '{}'", p.op.name).into();
             }
-            Value::Thunk(_) => "a thunk",
+            Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => "a thunk",
         };
         s.into()
     }
@@ -1191,9 +1509,29 @@ impl Env {
     }
 
     pub fn slot(&self, i: usize) -> Value {
-        // SAFETY: shared read; no reference into the slots outlives `slot`
-        // or `set`, and cloning a value runs no evaluator code.
-        unsafe { self.slot_ptr(i).as_ref().clone() }
+        // SAFETY: the slots are only reached through this module, whose
+        // accesses run no evaluator code.
+        unsafe { read_shared(self.slot_ptr(i).as_ptr()) }
+    }
+
+    /// The value of slot `i` for another place. What waits in the slot
+    /// waits there for both, as long as that takes one step.
+    pub(crate) fn alias(&self, i: usize) -> Value {
+        // SAFETY: as in `slot`.
+        if let Value::Lazy(code, env) = unsafe { self.slot_ptr(i).as_ref() } {
+            if let Expr::Local { .. } = code.expr() {
+                return Value::Lazy(*code, env.clone());
+            }
+            if let Some(e) = crate::compile::shared_local(i) {
+                return Value::lazy(e, self.clone());
+            }
+        }
+        self.slot(i).unthunked()
+    }
+
+    /// Where slot `i` is, for forcing it there.
+    pub(crate) fn place(&self, i: usize) -> *mut Value {
+        self.slot_ptr(i).as_ptr()
     }
 
     pub fn set(&self, i: usize, v: Value) {
@@ -1305,7 +1643,7 @@ mod tests {
                 (format!("k{:03}", round * 13 % 200), 2000 + round),
                 (format!("new{round:02}"), 3000 + round),
             ]);
-            layered = Attrs::update(&layered, &b);
+            layered = Attrs::update(layered, b.clone());
             flat = Rc::new(Attrs::from_entries(merge(flat.entries(), b.entries())));
             assert_eq!(layered.len(), flat.len());
             for (k, _) in flat.iter() {

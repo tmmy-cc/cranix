@@ -680,35 +680,71 @@ impl Eval {
                 def,
                 env: env.clone(),
             })),
-            Expr::Local { up, idx } if *up > 0 || filled => {
-                lookup(env, *up).slot(*idx as usize).unthunked()
-            }
-            _ => Value::thunk(e, env.clone()),
+            Expr::Local { up, idx } if *up > 0 || filled => lookup(env, *up).alias(*idx as usize),
+            _ => Value::lazy(e, env.clone()),
         }
     }
 
     /// Forces slot `i` of `en` and stores the result in the slot, so the
     /// slot no longer keeps the thunk's allocation alive.
     pub(crate) fn force_slot(&self, en: &Env, i: usize) -> R<Value> {
-        let v = en.slot(i);
-        if let Value::Thunk(_) = v {
-            let r = self.force(&v)?;
-            en.set(i, r.clone());
-            return Ok(r);
-        }
-        Ok(v)
+        // SAFETY: `en` keeps the slot.
+        unsafe { self.force_place(en.place(i)) }
     }
 
     /// Forces a set entry or list item and stores the result in it, so it
     /// no longer keeps the thunk's allocation alive.
     pub(crate) fn force_item(&self, it: &Item) -> R<Value> {
-        let v = it.get();
-        if let Value::Thunk(_) = v {
-            let r = self.force_value(&v)?;
-            it.set_forced(r.clone());
-            return Ok(r);
+        // SAFETY: whoever lends `it` keeps the set or list it is in.
+        unsafe { self.force_place(it.place()) }
+    }
+
+    /// Forces the value at `at` and stores the result there.
+    ///
+    /// # Safety
+    /// `at` is an item or a slot, and stays one during the call.
+    unsafe fn force_place(&self, at: *mut Value) -> R<Value> {
+        // SAFETY: no reference to the value at `at` is held while evaluator
+        // code runs, which may read and write it.
+        unsafe {
+            let v = match &*at {
+                Value::Lazy(..) | Value::LazyAttr(..) => {
+                    self.count_step()?;
+                    crate::stack::check()?;
+                    let waiting = std::ptr::replace(at, Value::Busy);
+                    let r = match &waiting {
+                        Value::Lazy(code, env) => self.eval(code.expr(), env),
+                        Value::LazyAttr(map, name) => self.map_attr(&map.call(), name),
+                        _ => unreachable!(),
+                    };
+                    // A reader in the meantime left a thunk to complete.
+                    let shared = match &*at {
+                        Value::Thunk(t) if t.is_blackhole() => Some(t.clone()),
+                        _ => None,
+                    };
+                    let now = match (&r, shared) {
+                        (Ok(v), Some(t)) => {
+                            t.put(ThunkState::Done(v.clone()));
+                            v.clone()
+                        }
+                        (Ok(v), None) => v.clone(),
+                        (Err(_), Some(t)) => {
+                            t.put(waiting.state());
+                            Value::Thunk(t)
+                        }
+                        (Err(_), None) => waiting,
+                    };
+                    drop(std::ptr::replace(at, now));
+                    return r;
+                }
+                Value::Busy => return err("infinite recursion encountered"),
+                Value::Thunk(t) => t.clone(),
+                v => return Ok(v.clone()),
+            };
+            let r = self.force_thunk(&v)?;
+            drop(std::ptr::replace(at, r.clone()));
+            Ok(r)
         }
-        Ok(v)
     }
 
     /// Forces a value, or a set entry or list item, which then keeps the
@@ -721,6 +757,16 @@ impl Eval {
     fn force_value(&self, v: &Value) -> R<Value> {
         match v {
             Value::Thunk(t) => self.force_thunk(t),
+            Value::Lazy(code, env) => {
+                self.count_step()?;
+                crate::stack::check()?;
+                self.eval(code.expr(), env)
+            }
+            Value::LazyAttr(map, name) => {
+                self.count_step()?;
+                crate::stack::check()?;
+                self.map_attr(&map.call(), name)
+            }
             v => Ok(v.clone()),
         }
     }
@@ -749,6 +795,14 @@ impl Eval {
         Ok(())
     }
 
+    /// Applies the function of a `mapAttrs` to the attribute `name`.
+    fn map_attr(&self, call: &MapCall, name: &Sym) -> R<Value> {
+        let (f, set) = &**call;
+        let x = set.get(name).expect("an attribute of the mapped set");
+        let f = self.force(f)?;
+        self.call2(&f, name.as_value(), x)
+    }
+
     fn force_thunk(&self, t: &ThunkRef) -> R<Value> {
         if let Some(v) = t.peek() {
             return Ok(v);
@@ -764,12 +818,7 @@ impl Eval {
                 self.force(&**f)
                     .and_then(|f| self.call2(&f, name.as_value(), x.clone()))
             }
-            ThunkState::MapAttr(call, name) => {
-                let (f, set) = &**call;
-                let x = set.get(name).expect("an attribute of the mapped set");
-                self.force(f)
-                    .and_then(|f| self.call2(&f, name.as_value(), x))
-            }
+            ThunkState::MapAttr(call, name) => self.map_attr(call, name),
             ThunkState::Native(f) => f(self).and_then(|v| self.force(&v)),
             ThunkState::Blackhole => {
                 return err("infinite recursion encountered");
@@ -859,7 +908,7 @@ impl Eval {
             Expr::Concat { parts, path, pos } => {
                 if *path {
                     let mut s = match self.eval(parts[0], env)? {
-                        Value::Str(s) => s.s.clone(),
+                        Value::Str(s) => s.s.to_string(),
                         _ => unreachable!(),
                     };
                     for p in &parts[1..] {
@@ -1251,6 +1300,12 @@ impl Eval {
     /// Applies `f` to `arg`; `site` is the position of the application in
     /// the source, if there is one.
     pub fn call_at(&self, f: &Value, arg: Value, site: Option<Pos>) -> R<Value> {
+        // A function of one variable evaluates its argument in its scope,
+        // and one with a set pattern right away. Others may use it twice.
+        let arg = match f {
+            Value::Lambda(_) => arg,
+            _ => arg.shared(),
+        };
         match f {
             Value::Lambda(c) => {
                 let r = self.call_lambda(c, arg, site);
@@ -1293,7 +1348,7 @@ impl Eval {
                     self.preview(f)
                 )),
             },
-            Value::Thunk(_) => {
+            Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) => {
                 let f = self.force(f)?;
                 self.call_at(&f, arg, site)
             }
@@ -1408,7 +1463,7 @@ impl Eval {
             Some(n) => format!("function '{n}'"),
             None => "function 'anonymous lambda'".to_string(),
         };
-        let attrs = match self.force(&arg) {
+        let mut attrs = match self.force(&arg) {
             Ok(Value::Attrs(a)) => a,
             r => {
                 let r = match r {
@@ -1431,13 +1486,15 @@ impl Eval {
                 });
             }
         };
+        drop(arg);
+        let (count, whole) = (attrs.len(), def.arg.is_some().then(|| attrs.clone()));
         let en = Env::empty(c.env.clone(), def.n_slots);
         let mut matched = 0;
         for (i, (fname, default)) in formals.entries.iter().enumerate() {
-            match attrs.get(fname) {
+            match Attrs::take(&mut attrs, fname) {
                 Some(v) => {
                     matched += 1;
-                    en.set(i, v.clone().unthunked());
+                    en.set(i, v.unthunked());
                 }
                 None => match default {
                     Some(d) => en.set(i, self.lazy(d, &en, false)),
@@ -1464,7 +1521,7 @@ impl Eval {
                 },
             }
         }
-        if !formals.ellipsis && matched != attrs.len() {
+        if !formals.ellipsis && matched != count {
             let extra = attrs
                 .iter()
                 .find(|(k, _)| !formals.entries.iter().any(|(n, _)| n == k))
@@ -1484,8 +1541,8 @@ impl Eval {
                 hint,
             );
         }
-        if def.arg.is_some() {
-            en.set(def.n_slots - 1, arg);
+        if let Some(whole) = whole {
+            en.set(def.n_slots - 1, Value::Attrs(whole));
         }
         self.eval(def.body, &en)
     }
@@ -1520,7 +1577,7 @@ impl Eval {
         }
     }
 
-    pub fn force_str(&self, v: &(impl Force + ?Sized)) -> R<Rc<NixStr>> {
+    pub fn force_str(&self, v: &(impl Force + ?Sized)) -> R<StrRef> {
         match self.force(v)? {
             Value::Str(s) => Ok(s),
             v => self.type_error("a string", &v),
@@ -1529,7 +1586,7 @@ impl Eval {
 
     /// A string without context (attribute names, regexes, …).
     pub fn force_plain_str(&self, v: &(impl Force + ?Sized)) -> R<String> {
-        Ok(self.force_str(v)?.s.clone())
+        Ok(self.force_str(v)?.s.to_string())
     }
 
     pub fn force_fn(&self, v: &(impl Force + ?Sized)) -> R<Value> {
@@ -1583,7 +1640,7 @@ impl Eval {
     pub fn is_derivation(&self, a: &Attrs) -> R<bool> {
         match a.item(&self.syms.ty) {
             Some(t) => match self.force(t)? {
-                Value::Str(s) => Ok(s.s == "derivation"),
+                Value::Str(s) => Ok(s.s == *"derivation"),
                 _ => Ok(false),
             },
             None => Ok(false),
@@ -1602,7 +1659,7 @@ impl Eval {
         match &v {
             Value::Str(s) => {
                 ctx.union(&s.ctx);
-                Ok(s.s.clone())
+                Ok(s.s.to_string())
             }
             Value::Path(p) => {
                 if o.copy {
@@ -1872,7 +1929,9 @@ impl Eval {
             BinOp::Update => {
                 let x = self.operand_attrs(&a, "left")?;
                 let y = self.operand_attrs(&b, "right")?;
-                Ok(Value::Attrs(Attrs::update(&x, &y)))
+                // The sets of the operands may have no other use.
+                drop((a, b));
+                Ok(Value::Attrs(Attrs::update(x, y)))
             }
             BinOp::Concat => {
                 let x = self.operand_list(&a, "left")?;

@@ -120,7 +120,7 @@ fn fetch_or_substitute_tree(
 
 fn expect_str(ev: &Eval, v: &Value, what: &str) -> R<String> {
     match ev.force_trivial(v)? {
-        Value::Str(s) => Ok(s.s.clone()),
+        Value::Str(s) => Ok(s.s.to_string()),
         v => err(format!(
             "expected a string but got {} at {what}",
             v.describe()
@@ -131,7 +131,7 @@ fn expect_str(ev: &Eval, v: &Value, what: &str) -> R<String> {
 /// An attribute of a flake reference written as a set.
 fn input_attr(ev: &Eval, name: &str, v: &Value) -> R<Attr> {
     match ev.force_trivial(v)? {
-        Value::Str(s) => Ok(Attr::Str(s.s.clone())),
+        Value::Str(s) => Ok(Attr::Str(s.s.to_string())),
         Value::Bool(b) => Ok(Attr::Bool(b)),
         Value::Int(i) if i < 0 => err(format!(
             "negative value given for flake input attribute {name}: {i}"
@@ -216,7 +216,7 @@ fn parse_input(ev: &Eval, v: &Value, dir: &str, lock_root: &InputPath) -> R<Flak
             match k.as_str() {
                 "url" => {
                     let s = match ev.force_trivial(&v.get())? {
-                        Value::Str(s) => s.s.clone(),
+                        Value::Str(s) => s.s.to_string(),
                         Value::Path(p) => {
                             let p = crate::parser::real_path(&p).to_string();
                             let tree = |p: &str| ev.store.dir.to_store_path(p).map(|(s, _)| s);
@@ -352,7 +352,7 @@ fn read_flake(
         };
         for (k, v) in c.iter() {
             let cv = match ev.force_trivial(&v.get())? {
-                Value::Str(s) => ConfigValue::Str(s.s.clone()),
+                Value::Str(s) => ConfigValue::Str(s.s.to_string()),
                 Value::Path(p) => ConfigValue::Str(p.to_string()),
                 Value::Int(n) => ConfigValue::Int(n),
                 Value::Bool(b) => ConfigValue::Bool(b),
@@ -360,7 +360,7 @@ fn read_flake(
                     let mut ss = Vec::new();
                     for x in l.iter() {
                         match ev.force_trivial(&x.get())? {
-                            Value::Str(s) => ss.push(s.s.clone()),
+                            Value::Str(s) => ss.push(s.s.to_string()),
                             _ => {
                                 return err(format!(
                                     "list element in flake configuration setting '{}' is a list while a string is expected",

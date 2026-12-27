@@ -240,7 +240,11 @@ impl Writer<'_> {
                 }
                 self.close();
             }
-            Value::PrimOp(_) | Value::Thunk(_) => self.empty("unevaluated", &[]),
+            Value::PrimOp(_)
+            | Value::Thunk(_)
+            | Value::Lazy(..)
+            | Value::LazyAttr(..)
+            | Value::Busy => self.empty("unevaluated", &[]),
         }
         Ok(())
     }
@@ -269,7 +273,7 @@ impl Writer<'_> {
             v => self.ev.force(v)?,
         };
         Ok(match v {
-            Value::Str(s) => Some(s.s.clone()),
+            Value::Str(s) => Some(s.s.to_string()),
             _ => None,
         })
     }

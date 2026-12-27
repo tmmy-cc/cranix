@@ -508,7 +508,7 @@ impl Eval {
                 stack.push(Value::str_ctx(s, ctx));
             }
             Op::PathStart => match stack.pop() {
-                Some(Value::Str(s)) => strs.push((s.s.clone(), Context::new())),
+                Some(Value::Str(s)) => strs.push((s.s.to_string(), Context::new())),
                 _ => unreachable!(),
             },
             Op::PathPart(pos) => {

@@ -2063,7 +2063,7 @@ fn save_dev_env(
 fn program_of(ev: &Eval, cli: &Cli, v: &Value) -> Result<String, String> {
     let show = |e: Box<cranix_eval::eval::EvalError>| crate::render_error(ev, cli, &e);
     let a = ev.force_attrs(v).map_err(show)?;
-    let is_app = matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == "app");
+    let is_app = matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == *"app");
     if !is_app {
         if a.get_str("type").is_none() {
             return Err("attribute 'type' does not exist".into());

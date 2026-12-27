@@ -60,7 +60,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("addErrorContext", 2, |ev, a| {
         ev.force(&a[1]).map_err(|mut e| {
             if let Ok(s) = ev.force_str(&a[0]) {
-                e.trace.push(s.s.clone());
+                e.trace.push(s.s.to_string());
             }
             e
         })
@@ -71,7 +71,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let [elem] = elems.as_slice() else {
             return err(format!(
                 "context of string '{}' must have exactly one element, but has {}",
-                s.s,
+                &s.s,
                 elems.len()
             ));
         };
@@ -85,7 +85,10 @@ pub static PRIMOPS: &[PrimOp] = &[
                 ));
             }
         };
-        Ok(Value::str_ctx(s.s.clone(), [deep].into_iter().collect()))
+        Ok(Value::str_ctx(
+            s.s.to_string(),
+            [deep].into_iter().collect(),
+        ))
     }),
     prim!("all", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
@@ -130,7 +133,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 }
             }
         }
-        Ok(Value::str_ctx(s.s.clone(), ctx))
+        Ok(Value::str_ctx(s.s.to_string(), ctx))
     }),
     prim!("attrNames", 1, |ev, a| {
         let s = ev.force_attrs(&a[0])?;
@@ -593,7 +596,12 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::attrs(Attrs::from_sorted(
             s.entries_uncached()
                 .iter()
-                .map(|(k, _)| (k.clone(), Value::map_attr_thunk(call.clone(), k.clone())))
+                .map(|(k, _)| {
+                    (
+                        k.clone(),
+                        Value::LazyAttr(MapRef::new(call.clone()), k.clone()),
+                    )
+                })
                 .collect(),
         )))
     }),
@@ -831,7 +839,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         // Matches are found as std::regex_iterator finds them: the search
         // goes on at the end of a match, where an empty match counts too,
         // and moves one character past an empty match.
-        let text = s.s.as_str();
+        let text = &s.s;
         let mut out = Vec::new();
         let mut last = 0;
         let mut pos = 0;
@@ -1422,7 +1430,7 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
             Value::Path(p) => p.to_string(),
             _ => {
                 let s = ev.force_str(&p)?;
-                realise_context(ev, s.s.clone(), &s.ctx)?
+                realise_context(ev, s.s.to_string(), &s.ctx)?
             }
         };
         let rest = if prefix.is_empty() {
@@ -1744,7 +1752,7 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
 pub const REGEX_CACHE_SIZE: usize = 512;
 
 fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
-    let from: Vec<Rc<NixStr>> = ev
+    let from: Vec<StrRef> = ev
         .force_list(&a[0])?
         .iter()
         .map(|x| ev.force_str(x))
@@ -1755,7 +1763,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
             "'from' and 'to' arguments passed to builtins.replaceStrings have different lengths",
         );
     }
-    let mut to: Vec<Option<Rc<NixStr>>> = vec![None; to_l.len()];
+    let mut to: Vec<Option<StrRef>> = vec![None; to_l.len()];
     let s = ev.force_str(&a[2])?;
     let b = s.s.as_bytes();
     let mut ctx = s.ctx.clone();
@@ -1832,7 +1840,7 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
         }
         let fast = match &k {
             Value::Int(n) => Some(format!("i{n}")),
-            Value::Str(s) => Some(format!("s{}", s.s)),
+            Value::Str(s) => Some(format!("s{}", &s.s)),
             Value::Path(p) => Some(format!("p{p}")),
             _ => None,
         };

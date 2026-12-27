@@ -145,6 +145,15 @@ pub(crate) fn leak<T>(t: T) -> &'static T {
 /// A reference to a variable. The few with small numbers make up most of
 /// them, and are shared.
 fn local(up: u32, idx: u32) -> &'static Expr {
+    shared_or_new(up, idx, true).expect("a new expression")
+}
+
+/// The variable `idx` of the innermost scope, if it is one of those shared.
+pub(crate) fn shared_local(idx: usize) -> Option<&'static Expr> {
+    shared_or_new(0, u32::try_from(idx).ok()?, false)
+}
+
+fn shared_or_new(up: u32, idx: u32, new: bool) -> Option<&'static Expr> {
     const UPS: usize = 8;
     const SLOTS: usize = 32;
     thread_local! {
@@ -154,13 +163,16 @@ fn local(up: u32, idx: u32) -> &'static Expr {
     SHARED.with(|s| {
         let known = s.get(up as usize).and_then(|s| s.get(idx as usize));
         if let Some(e) = known.and_then(Cell::get) {
-            return e;
+            return Some(e);
+        }
+        if known.is_none() && !new {
+            return None;
         }
         let e = leak(Expr::Local { up, idx });
         if let Some(c) = known {
             c.set(Some(e));
         }
-        e
+        Some(e)
     })
 }
 

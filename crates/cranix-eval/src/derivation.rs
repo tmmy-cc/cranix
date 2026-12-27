@@ -191,7 +191,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             json.push(':');
             crate::print::to_json(ev, &v.get(), &mut json, &mut ctx).map_err(ctxmsg)?;
             match key {
-                "builder" => drv.builder = ev.force_str(v)?.s.clone(),
+                "builder" => drv.builder = ev.force_str(v)?.s.to_string(),
                 "system" => drv.platform = ev.force_plain_str(v)?,
                 "outputHash" => output_hash = Some(ev.force_plain_str(v)?),
                 "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(v)?),

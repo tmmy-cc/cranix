@@ -36,7 +36,7 @@ fn eval(name: &str) -> Rc<Eval> {
 fn string(ev: &Eval, src: &str) -> String {
     let v = ev.eval_string(src, "/").unwrap();
     let v = ev.deep_force(&v).unwrap();
-    ev.force_str(&v).unwrap().s.clone()
+    ev.force_str(&v).unwrap().s.to_string()
 }
 
 /// The rendered error of evaluating `src` strictly.

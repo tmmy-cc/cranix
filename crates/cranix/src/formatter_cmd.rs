@@ -197,7 +197,7 @@ fn select_formatter(
 /// `bin/PNAME` (`bin/NAME` without a pname) of the derivation's output.
 fn program(ev: &Eval, v: &Value, out: Option<&String>) -> Result<String, String> {
     match ev.force(v).map_err(|e| e.to_string())? {
-        Value::Str(s) => Ok(s.s.clone()),
+        Value::Str(s) => Ok(s.s.to_string()),
         Value::Path(_) => {
             let mut ctx = Default::default();
             ev.coerce_to_string(

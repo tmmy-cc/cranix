@@ -95,7 +95,7 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
         Value::Bool(b) => Some(J::Bool(b)),
         Value::Int(i) => Some(J::from(i)),
         Value::Float(f) => serde_json::Number::from_f64(f).map(J::Number),
-        Value::Str(s) => Some(J::String(s.s.clone())),
+        Value::Str(s) => Some(J::String(s.s.to_string())),
         Value::List(l) => {
             let mut out = Vec::new();
             for x in l.iter() {
@@ -125,7 +125,7 @@ fn meta_json(ev: &Eval, v: &Value, depth: usize) -> cranix_eval::R<Option<J>> {
 
 fn get_str(ev: &Eval, a: &cranix_eval::value::Attrs, k: &str) -> cranix_eval::R<Option<String>> {
     match a.get_str(k) {
-        Some(v) => Ok(Some(ev.force_str(&v)?.s.clone())),
+        Some(v) => Ok(Some(ev.force_str(&v)?.s.to_string())),
         None => Ok(None),
     }
 }

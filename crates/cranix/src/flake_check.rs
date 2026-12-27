@@ -154,7 +154,7 @@ impl Checker<'_> {
             match refers.filter(|_| name != "program") {
                 Some(p) => err(format!(
                     "the string '{}' is not allowed to refer to a store path (such as '{p}')",
-                    s.s
+                    &s.s
                 )),
                 None => Ok(()),
             }
