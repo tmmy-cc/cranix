@@ -1721,11 +1721,9 @@ impl Conn<'_> {
                         .collect();
                     let unknown = outputs.iter().flatten().any(|n| !d.outputs.contains_key(n));
                     if let (true, Err(e)) = (unknown, &all) {
-                        BuildResult {
-                            status: BuildStatus::PermanentFailure,
-                            ..BuildResult::failure(e.clone())
-                        }
-                    } else if let Some(e) = failure(&front_path, &d, &present, &wanted) {
+                        return Err(e.clone());
+                    }
+                    if let Some(e) = failure(&front_path, &d, &present, &wanted) {
                         BuildResult {
                             status: BuildStatus::PermanentFailure,
                             ..BuildResult::failure(e.clone())

@@ -573,7 +573,10 @@ impl Store {
         // Discover the subgraph of derivations that lack a wanted output.
         // Those whose wanted outputs can all be substituted are fetched
         // instead, together with their closures, and their inputs are not
-        // needed; those whose substitution fails are built after all.
+        // needed; those whose substitution fails are built after all. Of a
+        // derivation that has to be built, the wanted outputs a cache has
+        // are fetched too, so that what needs only those does not depend on
+        // the build.
         let mut loaded: HashMap<StorePath, Derivation> = HashMap::new();
         let built = Mutex::new(HashMap::new());
         let mut no_subst: BTreeSet<StorePath> = BTreeSet::new();
@@ -602,11 +605,22 @@ impl Store {
                 }
                 let mut next = Vec::new();
                 for p in frontier {
+                    let d = &loaded[&p];
+                    // The wanted outputs a cache has.
+                    let cached = |p: &StorePath| -> Vec<StorePath> {
+                        let mut v = self
+                            .missing_output_paths(p, d, &wanted)
+                            .filter(|_| opts.substitute && !no_subst.contains(p))
+                            .unwrap_or_default();
+                        v.retain(|o| self.substitutable(std::slice::from_ref(o)));
+                        v
+                    };
                     // A build makes all outputs.
                     if needed.contains(&p) {
+                        let cached = cached(&p);
+                        fetch.insert(p, cached);
                         continue;
                     }
-                    let d = &loaded[&p];
                     if !self.missing_wanted(&p, d, &wanted)? {
                         continue;
                     }
@@ -627,6 +641,7 @@ impl Store {
                             fetch.insert(p, outs);
                         }
                         _ => {
+                            let cached = cached(&p);
                             // More may be wanted of a derivation that was
                             // looked at before.
                             for (i, outs) in &d.input_drvs {
@@ -634,17 +649,17 @@ impl Store {
                                     next.push(i.clone());
                                 }
                             }
-                            fetch.remove(&p);
+                            fetch.insert(p.clone(), cached);
                             needed.insert(p);
                         }
                     }
                 }
                 frontier = next;
             }
-            if fetch.is_empty() {
+            let all: Vec<StorePath> = fetch.values().flatten().cloned().collect();
+            if all.is_empty() {
                 break needed;
             }
-            let all: Vec<StorePath> = fetch.values().flatten().cloned().collect();
             let failed = self.substitute_paths_logged(&all, opts.logger.as_ref())?;
             if failed.is_empty() {
                 break needed;
@@ -752,11 +767,20 @@ impl Store {
             failures: Vec::new(),
         };
         for p in needed {
+            // An input whose outputs `p` needs are all there is built for
+            // something else.
+            let there = |d: &StorePath, outs: &BTreeSet<String>| {
+                !drvs[d].is_impure()
+                    && outs.iter().all(|n| {
+                        let path = drvs[d].outputs.get(n).and_then(|o| o.path.as_ref());
+                        path.is_some_and(|p| self.is_valid(p))
+                    })
+            };
             let deps: Vec<_> = drvs[p]
                 .input_drvs
-                .keys()
-                .filter(|d| needed.contains(*d))
-                .cloned()
+                .iter()
+                .filter(|(d, outs)| needed.contains(*d) && !there(d, outs))
+                .map(|(d, _)| d.clone())
                 .collect();
             for d in &deps {
                 s.dependents.entry(d.clone()).or_default().push(p.clone());
@@ -2308,8 +2332,6 @@ pub(crate) fn kill_group(pgid: libc::pid_t) {
 /// Outputs built so far in one `realise` call, by derivation.
 pub(crate) type Built = Mutex<HashMap<StorePath, BTreeMap<String, StorePath>>>;
 
-/// Derivations whose inputs have to be substituted by their realised paths
-/// before building: content-addressed floating, impure and deferred ones.
 /// Files that are removed when this is dropped.
 struct Unused(Vec<PathBuf>);
 
@@ -2321,6 +2343,8 @@ impl Drop for Unused {
     }
 }
 
+/// Derivations whose inputs have to be substituted by their realised paths
+/// before building: content-addressed floating, impure and deferred ones.
 fn needs_resolution(drv: &Derivation) -> bool {
     !drv.input_drvs.is_empty() && drv.has_unknown_outputs()
 }
