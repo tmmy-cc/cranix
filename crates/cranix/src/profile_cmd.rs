@@ -287,11 +287,7 @@ fn eval_file(
     let r = (|| {
         let mut v = match (expr, file) {
             (Some(e), _) => ev.eval_string(e, &cwd())?,
-            (None, Some(f)) => ev.import(&if f.starts_with('/') {
-                f.to_string()
-            } else {
-                format!("{}/{f}", cwd())
-            })?,
+            (None, Some(f)) => crate::import_file(ev, f)?,
             (None, None) => unreachable!(),
         };
         v = crate::auto_call(ev, cli, v)?;
