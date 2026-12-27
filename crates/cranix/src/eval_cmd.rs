@@ -164,10 +164,9 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
     let t = crate::parse_target(&args, &[])?;
     let installable = t.file.as_deref().filter(|f| flake_cmd::is_installable(f));
     if let (Some(spec), None) = (installable, &t.expr) {
-        print!(
-            "{}",
-            flake_cmd::eval_installable_text(cli, spec, &flags, &output)?
-        );
+        let text = flake_cmd::eval_installable_text(cli, spec, &flags, &output)?;
+        crate::progress::close();
+        print!("{text}");
         return Ok(());
     }
     let ev = crate::new_eval(cli)?;
@@ -178,7 +177,9 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         }
         output.text(&ev, &v)
     })();
-    print!("{}", text.map_err(|e| render_error(&ev, cli, &e))?);
+    let text = text.map_err(|e| render_error(&ev, cli, &e))?;
+    crate::progress::close();
+    print!("{text}");
     Ok(())
 }
 
@@ -200,7 +201,9 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
         let v = crate::select_attr(&ev, cli, v, path)?;
         output.text(&ev, &v)
     })();
-    print!("{}", text.map_err(|e| render_error(&ev, cli, &e))?);
+    let text = text.map_err(|e| render_error(&ev, cli, &e))?;
+    crate::progress::close();
+    print!("{text}");
     Ok(())
 }
 
@@ -290,6 +293,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                 true => ev.force(&v)?,
                 false => crate::auto_call(&ev, cli, v)?,
             };
+            crate::progress::close();
             match form {
                 Form::Raw => {
                     let opts = CoerceOpts {

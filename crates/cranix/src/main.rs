@@ -876,6 +876,7 @@ impl JsonPretty {
 
 /// Prints `value` on standard output, with a newline.
 pub fn print_json(pretty: &JsonPretty, value: &serde_json::Value) {
+    progress::close();
     println!("{}", pretty.render(value));
 }
 
