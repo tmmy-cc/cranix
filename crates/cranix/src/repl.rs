@@ -163,7 +163,16 @@ impl Repl<'_> {
                 self.ev.limit(u64::MAX - 1, Some(interrupt::is_pending));
                 let done = self.process(input.trim());
                 self.ev.limit(u64::MAX, None);
-                done
+                match done {
+                    // Programs that the interrupt ended fail in other words.
+                    Err(Failure::Error(e))
+                        if interrupt::is_pending()
+                            && !e.to_string().contains(interrupt::MESSAGE) =>
+                    {
+                        Err(interrupt::MESSAGE.to_string().into())
+                    }
+                    done => done,
+                }
             };
             match done {
                 Ok(Next::Prompt) => {}

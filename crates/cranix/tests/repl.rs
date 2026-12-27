@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 
 const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
@@ -719,6 +720,7 @@ fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
         .stdin(side.try_clone().unwrap())
         .stderr(side)
         .stdout(Stdio::piped())
+        .process_group(0)
         .spawn()
         .unwrap();
     let mut keyboard = terminal.try_clone().unwrap();
@@ -738,8 +740,9 @@ fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
             // The line before is echoed whole when it is carried out.
             read_until(&mut shown, |s| s.contains("\r\r\n"));
             std::thread::sleep(std::time::Duration::from_millis(500));
-            // SAFETY: the process is a child that has not been waited for.
-            unsafe { libc::kill(process.id() as i32, libc::SIGINT) };
+            // SAFETY: the process is a child that has not been waited for. It
+            // leads a group, which a terminal interrupts as a whole.
+            unsafe { libc::kill(-(process.id() as i32), libc::SIGINT) };
             continue;
         }
         read_until(&mut shown, |s| s.ends_with("> \x1b[K"));
@@ -783,4 +786,81 @@ fn an_interrupt_ends_the_evaluation_only() {
         "{shown}"
     );
     assert!(begun.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn an_interrupt_ends_waiting_for_a_server() {
+    let repl = Repl::new("interrupt-server");
+    // It takes connections and never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    fs::create_dir_all(repl.root.join("etc")).unwrap();
+    fs::write(
+        repl.root.join("etc/nix.conf"),
+        format!("substituters = {url}\nconnect-timeout = 100\n"),
+    )
+    .unwrap();
+    let build =
+        ":b derivation { name = \"d\"; system = builtins.currentSystem; builder = \"/bin/sh\"; }";
+    let fetch = format!("builtins.fetchTarball \"{url}/x.tar.gz\"");
+    let git = format!("builtins.fetchGit \"{url}/x\"");
+    let begun = std::time::Instant::now();
+    let (out, shown) = on_a_terminal(
+        &repl,
+        &[
+            build, "^C", build, "^C", &fetch, "^C", &git, "^C", "40 + 2", ":q",
+        ],
+    );
+    assert_eq!(out, ["42"], "{shown}");
+    assert_eq!(
+        shown.matches("interrupted by the user").count(),
+        4,
+        "{shown}"
+    );
+    assert!(!shown.contains("retrying"), "{shown}");
+    assert!(!shown.contains("ignoring substituter"), "{shown}");
+    assert!(begun.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn an_interrupted_download_is_made_again() {
+    use std::io::Read;
+    let repl = Repl::new("interrupt-download");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/x", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // No answer comes to the second request.
+        let mut waiting = Vec::new();
+        for (n, client) in server.incoming().enumerate() {
+            let mut client = client.unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            let body = match n {
+                0 => "old",
+                1 => {
+                    waiting.push(client);
+                    continue;
+                }
+                _ => "new",
+            };
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n";
+            let _ = client.write_all(format!("{head}{body}").as_bytes());
+        }
+    });
+    fs::create_dir_all(repl.root.join("etc")).unwrap();
+    let conf = "substituters =\ntarball-ttl = 0\n";
+    fs::write(repl.root.join("etc/nix.conf"), conf).unwrap();
+    let fetch = format!("builtins.fetchurl \"{url}\"");
+    let read = format!("builtins.readFile ({fetch})");
+    let (out, shown) = on_a_terminal(
+        &repl,
+        &[
+            &read,
+            &format!("x = {fetch}"),
+            "builtins.readFile x",
+            "^C",
+            "builtins.readFile x",
+            ":q",
+        ],
+    );
+    assert_eq!(out, ["\"old\"", "\"new\""], "{shown}");
 }

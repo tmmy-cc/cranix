@@ -46,3 +46,11 @@ pub(crate) fn is_collected() -> bool {
 pub fn is_pending() -> bool {
     PENDING.load(Ordering::Relaxed)
 }
+
+/// Fails with [`MESSAGE`] when an interrupt was noted.
+pub fn check() -> crate::Result<()> {
+    match is_pending() {
+        true => Err(MESSAGE.into()),
+        false => Ok(()),
+    }
+}

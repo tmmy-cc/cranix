@@ -240,6 +240,7 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
             } else {
                 read_head_cached(store, &info.url)
             };
+            cranix_store::interrupt::check()?;
             head.unwrap_or_else(|| {
                 crate::warn(format!(
                     "could not read HEAD ref from repo at '{}', using 'master'",
@@ -302,7 +303,9 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
             }
             args.extend(["--", info.url.as_str(), refspec.as_str()]);
             eprintln!("fetching Git repository '{}'", info.url);
-            if let Err(e) = git(&repo_dir, &args) {
+            let fetched = git(&repo_dir, &args);
+            cranix_store::interrupt::check()?;
+            if let Err(e) = fetched {
                 if !local_ref.exists() {
                     return Err(e);
                 }

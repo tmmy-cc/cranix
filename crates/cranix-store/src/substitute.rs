@@ -17,6 +17,7 @@ use crate::activity::{Act, act};
 use crate::binary_cache::BinaryCache;
 use crate::build::{BuildLogger, log_message};
 use crate::http::HttpClient;
+use crate::interrupt;
 use crate::narinfo_cache::{self, NarinfoCache};
 use crate::realisation::DrvOutput;
 use crate::settings::Settings;
@@ -248,24 +249,35 @@ impl Store {
         &self.subst
     }
 
+    /// None after an interrupt, which a later operation does not remember.
     fn cache_order(&self) -> &[usize] {
-        self.subst.order.get_or_init(|| {
-            let mut v = Vec::new();
-            for (i, c) in self.subst.caches.iter().enumerate() {
-                match c.info() {
-                    Ok(info) if info.store_dir == self.dir.as_str() => v.push((info.priority, i)),
-                    Ok(info) => eprintln!(
-                        "warning: ignoring substituter '{}': it holds paths of '{}', not '{}'",
-                        c.shown(),
-                        info.store_dir,
-                        self.dir.as_str()
-                    ),
-                    Err(e) => eprintln!("warning: ignoring substituter '{}': {e}", c.shown()),
-                }
+        if let Some(order) = self.subst.order.get() {
+            return order;
+        }
+        let order = self.find_cache_order();
+        match interrupt::is_pending() {
+            true => &[],
+            false => self.subst.order.get_or_init(|| order),
+        }
+    }
+
+    fn find_cache_order(&self) -> Vec<usize> {
+        let mut v = Vec::new();
+        for (i, c) in self.subst.caches.iter().enumerate() {
+            match c.info() {
+                _ if interrupt::is_pending() => break,
+                Ok(info) if info.store_dir == self.dir.as_str() => v.push((info.priority, i)),
+                Ok(info) => eprintln!(
+                    "warning: ignoring substituter '{}': it holds paths of '{}', not '{}'",
+                    c.shown(),
+                    info.store_dir,
+                    self.dir.as_str()
+                ),
+                Err(e) => eprintln!("warning: ignoring substituter '{}': {e}", c.shown()),
             }
-            v.sort();
-            v.into_iter().map(|(_, i)| i).collect()
-        })
+        }
+        v.sort();
+        v.into_iter().map(|(_, i)| i).collect()
     }
 
     /// The first cache, by priority, offering a trusted copy of `p`.
@@ -277,6 +289,7 @@ impl Store {
         for &i in self.cache_order() {
             let c = &self.subst.caches[i];
             match c.query_narinfo(&self.dir, p.hash_part()) {
+                _ if interrupt::is_pending() => return None,
                 Ok(Some(ni)) if ni.path != *p => {
                     eprintln!(
                         "warning: substituter '{}' returned the narinfo of '{}' for '{p}'",
@@ -302,6 +315,10 @@ impl Store {
                 Ok(None) => {}
                 Err(e) => eprintln!("warning: {e}"),
             }
+        }
+        // The caches were not all asked then.
+        if interrupt::is_pending() {
+            return found;
         }
         let mut lookups = self.subst.lookups.lock().unwrap();
         // A memo for one operation's closure, not a cache for the life of a
@@ -483,6 +500,7 @@ impl Store {
             let legacy = format!("sha256:{}!{name}", h.to_base16());
             let mut found = None;
             for &i in self.cache_order() {
+                interrupt::check()?;
                 let c = &self.subst.caches[i];
                 // A cache of cranix before 2.35 files the build trace under
                 // the hash modulo; Nix reads such caches for the caches it
@@ -495,6 +513,7 @@ impl Store {
                 {
                     looked = Ok(Some((id.clone(), r)));
                 }
+                interrupt::check()?;
                 match looked {
                     Ok(Some((asked, r))) if r.id != asked => {
                         log_message(

@@ -644,28 +644,34 @@ impl BinaryCache {
     /// `nix-cache-info`, fetched once. A cache without one is taken to
     /// hold `/nix/store` paths.
     pub fn info(&self) -> Result<CacheInfo> {
-        self.info
-            .get_or_init(|| {
-                let mut info = CacheInfo::default();
-                let data = match self.disk.as_ref().and_then(NarinfoCache::cache_info) {
-                    Some(d) => d,
-                    None => {
-                        let d = self.get_file("nix-cache-info")?;
-                        if let Some(disk) = &self.disk {
-                            disk.put_cache_info(&d);
-                        }
-                        d
-                    }
-                };
-                if let Some(data) = data {
-                    info = CacheInfo::parse(&data);
+        if let Some(known) = self.info.get() {
+            return known.clone();
+        }
+        let info = self.find_info();
+        // An interrupt tells nothing about the cache.
+        crate::interrupt::check()?;
+        self.info.get_or_init(|| info).clone()
+    }
+
+    fn find_info(&self) -> Result<CacheInfo> {
+        let mut info = CacheInfo::default();
+        let data = match self.disk.as_ref().and_then(NarinfoCache::cache_info) {
+            Some(d) => d,
+            None => {
+                let d = self.get_file("nix-cache-info")?;
+                if let Some(disk) = &self.disk {
+                    disk.put_cache_info(&d);
                 }
-                if let Some(p) = self.param("priority").and_then(|p| p.parse().ok()) {
-                    info.priority = p;
-                }
-                Ok(info)
-            })
-            .clone()
+                d
+            }
+        };
+        if let Some(data) = data {
+            info = CacheInfo::parse(&data);
+        }
+        if let Some(p) = self.param("priority").and_then(|p| p.parse().ok()) {
+            info.priority = p;
+        }
+        Ok(info)
     }
 
     /// Creates `nix-cache-info` for a new cache, and checks the store

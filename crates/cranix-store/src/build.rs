@@ -590,6 +590,7 @@ impl Store {
             let mut wanted = roots.clone();
             let mut frontier: Vec<StorePath> = roots.drvs().cloned().collect();
             while !frontier.is_empty() {
+                crate::interrupt::check()?;
                 let mut missing = Vec::new();
                 for p in &frontier {
                     if !loaded.contains_key(p) {
@@ -607,6 +608,8 @@ impl Store {
                 if opts.substitute {
                     self.query_substitutable(&missing);
                 }
+                // The caches were not asked about every path then.
+                crate::interrupt::check()?;
                 let mut next = Vec::new();
                 for p in frontier {
                     let d = &loaded[&p];
