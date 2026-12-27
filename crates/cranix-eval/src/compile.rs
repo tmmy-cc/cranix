@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
 use crate::parser::Deprecation;
-use crate::value::{Sym, Value};
+use crate::value::{Positions, Sym, Value};
 
 pub enum Key {
     Static(Sym),
@@ -21,7 +21,7 @@ pub struct FormalsDef {
     pub entries: Box<[(Sym, Option<&'static Expr>)]>,
     pub ellipsis: bool,
     /// Where each argument is named, sorted by name.
-    pub positions: crate::value::PosTable,
+    pub positions: &'static Positions,
 }
 
 pub struct LambdaDef {
@@ -44,7 +44,7 @@ pub struct AttrsDef {
     pub statics: Box<[(Sym, &'static Expr)]>,
     pub dynamics: Box<[(&'static Expr, &'static Expr)]>,
     /// Where each static attribute is defined, sorted by name.
-    pub positions: crate::value::PosTable,
+    pub positions: &'static Positions,
 }
 
 pub enum Expr {
@@ -161,12 +161,6 @@ pub(crate) enum Node {
     Inherit(Sym, Pos),
     InheritFrom(usize, Sym, Pos),
     Nested(Tree, Pos),
-}
-
-/// A sorted position table, leaked like the rest of the compiled code.
-fn pos_table(mut v: Vec<(Sym, Pos)>) -> crate::value::PosTable {
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    Box::leak(v.into_boxed_slice())
 }
 
 #[derive(Default)]
@@ -550,7 +544,7 @@ impl Compiler {
                         ellipsis,
                         positions,
                     }) => {
-                        let positions = pos_table(
+                        let positions = Positions::new(
                             entries
                                 .iter()
                                 .map(|(k, _)| k.clone())
@@ -691,7 +685,7 @@ impl Compiler {
         }
         let result = (|| {
             let mut statics = Vec::new();
-            let positions = pos_table(
+            let positions = Positions::new(
                 tree.statics
                     .iter()
                     .map(|(k, v)| (k.clone(), v.pos()))
@@ -755,7 +749,7 @@ impl Compiler {
             sources,
             ..
         } = tree;
-        let positions = pos_table(statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
+        let positions = Positions::new(statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
         let (slots, names) = self.rec_scope(
             Tree {
                 statics,

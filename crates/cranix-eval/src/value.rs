@@ -3,7 +3,7 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
@@ -229,15 +229,31 @@ impl CtxElem {
     }
 }
 
-/// A string's context. The set is shared: interpolating a string with a
-/// context into one without copies a pointer, and only joining two
-/// non-empty contexts builds a new set.
+/// A string's context: its elements in order, without duplicates. The list
+/// is shared: interpolating a string with a context into one without copies
+/// a pointer, and only joining two non-empty contexts builds a new list.
+/// Most contexts have one or two elements, for which a list takes a tenth
+/// of the memory of a tree.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct Context(Option<Rc<BTreeSet<CtxElem>>>);
+pub struct Context(Option<Rc<Vec<CtxElem>>>);
 
 impl Context {
     pub const fn new() -> Context {
         Context(None)
+    }
+
+    fn from_vec(mut v: Vec<CtxElem>) -> Context {
+        v.sort_unstable();
+        v.dedup();
+        v.shrink_to_fit();
+        match v.is_empty() {
+            true => Context(None),
+            false => Context(Some(Rc::new(v))),
+        }
+    }
+
+    fn elems(&self) -> &[CtxElem] {
+        self.0.as_ref().map_or(&[], |v| v)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -245,62 +261,71 @@ impl Context {
     }
 
     pub fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |s| s.len())
+        self.elems().len()
     }
 
     pub fn iter(&self) -> CtxIter<'_> {
-        CtxIter(self.0.as_ref().map(|s| s.iter()))
+        self.elems().iter()
     }
 
     pub fn contains(&self, e: &CtxElem) -> bool {
-        self.0.as_ref().is_some_and(|s| s.contains(e))
-    }
-
-    fn set_mut(&mut self) -> &mut BTreeSet<CtxElem> {
-        Rc::make_mut(self.0.get_or_insert_with(Default::default))
+        self.elems().binary_search(e).is_ok()
     }
 
     pub fn insert(&mut self, e: CtxElem) {
-        if !self.contains(&e) {
-            self.set_mut().insert(e.interned());
+        let Err(i) = self.elems().binary_search(&e) else {
+            return;
+        };
+        let e = e.interned();
+        match &mut self.0 {
+            None => self.0 = Some(Rc::new(vec![e])),
+            Some(v) => Rc::make_mut(v).insert(i, e),
         }
     }
 
-    /// Adds the elements of `other`, sharing its set when this one is
-    /// empty or the two are the same set.
+    /// Adds the elements of `other`, sharing its list when this one is
+    /// empty or a part of it.
     pub fn union(&mut self, other: &Context) {
         let Some(o) = &other.0 else { return };
-        match &self.0 {
-            None => self.0 = Some(o.clone()),
-            Some(s) if Rc::ptr_eq(s, o) => {}
-            Some(s) if o.iter().all(|e| s.contains(e)) => {}
-            Some(s) if s.len() < o.len() && s.iter().all(|e| o.contains(e)) => {
-                self.0 = Some(o.clone())
-            }
-            Some(_) => {
-                let set = self.set_mut();
-                set.extend(o.iter().cloned());
-            }
+        let Some(s) = &self.0 else {
+            self.0 = Some(o.clone());
+            return;
+        };
+        if Rc::ptr_eq(s, o) || (o.len() <= s.len() && o.iter().all(|e| self.contains(e))) {
+            return;
         }
+        let merged = merge_sorted(s, o);
+        self.0 = Some(match merged.len() == o.len() {
+            true => o.clone(),
+            false => Rc::new(merged.into_iter().cloned().collect()),
+        });
     }
+}
+
+/// The elements of two sorted lists in order, each once.
+fn merge_sorted<'a, T: Ord>(a: &'a [T], b: &'a [T]) -> Vec<&'a T> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let order = a[i].cmp(&b[j]);
+        out.push(if order.is_le() { &a[i] } else { &b[j] });
+        i += usize::from(order.is_le());
+        j += usize::from(order.is_ge());
+    }
+    out.extend(&a[i..]);
+    out.extend(&b[j..]);
+    out
 }
 
 impl Extend<CtxElem> for Context {
     fn extend<I: IntoIterator<Item = CtxElem>>(&mut self, it: I) {
-        for e in it {
-            self.insert(e);
-        }
+        self.union(&it.into_iter().collect());
     }
 }
 
 impl FromIterator<CtxElem> for Context {
     fn from_iter<I: IntoIterator<Item = CtxElem>>(it: I) -> Context {
-        let set: BTreeSet<CtxElem> = it.into_iter().map(CtxElem::interned).collect();
-        if set.is_empty() {
-            Context::new()
-        } else {
-            Context(Some(Rc::new(set)))
-        }
+        Context::from_vec(it.into_iter().map(CtxElem::interned).collect())
     }
 }
 
@@ -311,14 +336,7 @@ impl<const N: usize> From<[CtxElem; N]> for Context {
 }
 
 /// The elements of a [`Context`], in order.
-pub struct CtxIter<'a>(Option<std::collections::btree_set::Iter<'a, CtxElem>>);
-
-impl<'a> Iterator for CtxIter<'a> {
-    type Item = &'a CtxElem;
-    fn next(&mut self) -> Option<&'a CtxElem> {
-        self.0.as_mut()?.next()
-    }
-}
+pub type CtxIter<'a> = std::slice::Iter<'a, CtxElem>;
 
 impl<'a> IntoIterator for &'a Context {
     type Item = &'a CtxElem;
@@ -343,7 +361,7 @@ pub struct NixStr {
 impl NixStr {
     pub fn plain(s: impl Into<String>) -> NixStr {
         NixStr {
-            s: s.into(),
+            s: exact_string(s.into()),
             ctx: Context::new(),
         }
     }
@@ -402,20 +420,77 @@ pub struct Attrs {
     layer: Option<Box<Layer>>,
     /// Where the attributes were defined: tables of the set expressions
     /// the set came from, the ones of `//`'s right side first.
-    pos: Option<Rc<[PosTable]>>,
+    pos: Option<&'static Positions>,
 }
 
-/// The positions of the static attributes of one set expression, sorted
-/// by name.
-pub type PosTable = &'static [(Sym, crate::ast::Pos)];
+/// Positions of attributes by name, sorted.
+type PosTable = &'static [(Sym, crate::ast::Pos)];
+
+/// Where the attributes of a set were defined: one table for a set
+/// expression, several for the result of `//`. The tables belong to the
+/// compiled code, which lives as long as the process, and sets that `//`
+/// makes of the same expressions share one list.
+pub struct Positions(Box<[PosTable]>);
 
 /// Position tables kept for a set made by `//`.
 const POS_TABLES_MAX: usize = 8;
 
+#[derive(Default)]
+struct MergedPositions {
+    /// By the addresses of the two lists.
+    pairs: HashMap<(usize, usize), &'static Positions>,
+    /// By the addresses of the tables.
+    lists: HashMap<Vec<usize>, &'static Positions>,
+}
+
+thread_local! {
+    static MERGED_POSITIONS: RefCell<MergedPositions> = RefCell::default();
+}
+
+impl Positions {
+    /// The table of one set expression.
+    pub fn new(mut v: Vec<(Sym, crate::ast::Pos)>) -> &'static Positions {
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        Box::leak(Box::new(Positions(Box::new([Box::leak(
+            v.into_boxed_slice(),
+        )]))))
+    }
+
+    fn get(&self, k: &Sym) -> Option<crate::ast::Pos> {
+        self.0
+            .iter()
+            .find_map(|t| t.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| t[i].1))
+    }
+
+    /// The positions of `a // b`.
+    fn merged(a: &'static Positions, b: &'static Positions) -> &'static Positions {
+        let addr = |p: &'static Positions| std::ptr::from_ref(p).addr();
+        if addr(a) == addr(b) {
+            return a;
+        }
+        MERGED_POSITIONS.with_borrow_mut(|m| {
+            *m.pairs.entry((addr(a), addr(b))).or_insert_with(|| {
+                let mut tables: Vec<PosTable> = Vec::new();
+                let mut key = Vec::new();
+                for t in b.0.iter().chain(&a.0) {
+                    let at = t.as_ptr().addr();
+                    if key.len() < POS_TABLES_MAX && !key.contains(&at) {
+                        key.push(at);
+                        tables.push(t);
+                    }
+                }
+                m.lists
+                    .entry(key)
+                    .or_insert_with(|| Box::leak(Box::new(Positions(tables.into()))))
+            })
+        })
+    }
+}
+
 /// What a layered set adds to its top layer of entries.
 struct Layer {
     base: Rc<Attrs>,
-    len: usize,
+    len: u32,
     depth: u8,
     /// Sorted entries, materialised on first iteration.
     flat: OnceCell<Box<[Entry]>>,
@@ -449,6 +524,24 @@ fn find_str<'a>(v: &'a [Entry], k: &str) -> Option<&'a Item> {
     v.binary_search_by(|(s, _)| s.as_str().cmp(k))
         .ok()
         .map(|i| &v[i].1)
+}
+
+/// `v` in an allocation of its own size when it wastes much of the one it
+/// has. Values live long, and the allocator hands back nothing when a block
+/// shrinks to more than half of its size.
+fn exact<T>(mut v: Vec<T>) -> Vec<T> {
+    if v.capacity() - v.len() <= v.len() / 8 {
+        return v;
+    }
+    let mut out = Vec::with_capacity(v.len());
+    out.append(&mut v);
+    out
+}
+
+fn exact_string(s: String) -> String {
+    let v = exact(s.into_bytes());
+    // SAFETY: the bytes are those of a `String`.
+    unsafe { String::from_utf8_unchecked(v) }
 }
 
 /// Merges two sorted entry lists; `b` wins on equal keys.
@@ -487,40 +580,29 @@ impl Attrs {
     /// Wraps entries that are already sorted by key without duplicates.
     pub fn from_entries(v: Vec<Entry>) -> Attrs {
         Attrs {
-            entries: v.into_boxed_slice(),
+            entries: exact(v).into_boxed_slice(),
             layer: None,
             pos: None,
         }
     }
 
     /// The set with the attribute positions of one set expression.
-    pub fn with_positions(mut self, table: PosTable) -> Attrs {
-        if !table.is_empty() {
-            self.pos = Some(Rc::from([table]));
+    pub fn with_positions(mut self, table: &'static Positions) -> Attrs {
+        if table.0.iter().any(|t| !t.is_empty()) {
+            self.pos = Some(table);
         }
         self
     }
 
     /// Where the attribute `k` was defined, if a set expression made it.
     pub fn position(&self, k: &Sym) -> Option<crate::ast::Pos> {
-        self.pos
-            .as_ref()?
-            .iter()
-            .find_map(|t| t.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| t[i].1))
+        self.pos?.get(k)
     }
 
-    fn merged_positions(a: &Attrs, b: &Attrs) -> Option<Rc<[PosTable]>> {
-        match (&a.pos, &b.pos) {
-            (None, None) => None,
-            (Some(x), None) => Some(x.clone()),
-            (None, Some(y)) => Some(y.clone()),
-            (Some(x), Some(y)) => Some(
-                y.iter()
-                    .chain(x.iter())
-                    .take(POS_TABLES_MAX)
-                    .copied()
-                    .collect(),
-            ),
+    fn merged_positions(a: &Attrs, b: &Attrs) -> Option<&'static Positions> {
+        match (a.pos, b.pos) {
+            (Some(a), Some(b)) => Some(Positions::merged(a, b)),
+            (a, b) => b.or(a),
         }
     }
 
@@ -582,7 +664,7 @@ impl Attrs {
 
     pub fn len(&self) -> usize {
         match &self.layer {
-            Some(l) => l.len,
+            Some(l) => l.len as usize,
             None => self.entries.len(),
         }
     }
@@ -598,7 +680,7 @@ impl Attrs {
             None => &self.entries,
             Some(l) => l
                 .flat
-                .get_or_init(|| merge(&l.base.entries_uncached(), &self.entries).into()),
+                .get_or_init(|| exact(merge(&l.base.entries_uncached(), &self.entries)).into()),
         }
     }
 
@@ -631,12 +713,12 @@ impl Attrs {
             return a.clone();
         }
         if a.len() >= LAYER_MIN && b.len() <= a.len() && a.depth() < LAYER_MAX_DEPTH {
-            let top: Box<[Entry]> = b.entries().into();
+            let top: Box<[Entry]> = exact(b.entries_uncached().into_owned()).into();
             let shadowed = top.iter().filter(|(k, _)| a.contains(k)).count();
             return Rc::new(Attrs {
                 layer: Some(Box::new(Layer {
                     base: a.clone(),
-                    len: a.len() + top.len() - shadowed,
+                    len: (a.len() + top.len() - shadowed) as u32,
                     depth: a.depth() + 1,
                     flat: OnceCell::new(),
                 })),
@@ -887,14 +969,17 @@ impl Value {
         Value::Str(Rc::new(NixStr::plain(s)))
     }
     pub fn str_ctx(s: impl Into<String>, ctx: Context) -> Value {
-        Value::Str(Rc::new(NixStr { s: s.into(), ctx }))
+        Value::Str(Rc::new(NixStr {
+            s: exact_string(s.into()),
+            ctx,
+        }))
     }
     pub fn attrs(a: Attrs) -> Value {
         Value::Attrs(Rc::new(a))
     }
     pub fn list(v: Vec<Value>) -> Value {
         // Collecting into the same layout reuses the allocation.
-        Value::items(v.into_iter().map(Item::new).collect())
+        Value::items(exact(v).into_iter().map(Item::new).collect())
     }
     pub fn items(v: Vec<Item>) -> Value {
         Value::List(Rc::new(v))
@@ -968,12 +1053,23 @@ impl Value {
 /// what makes the shared writes sound in this single-threaded evaluator.
 pub struct Env(NonNull<EnvHeader>);
 
+/// 16 bytes, so that no size of scope leaves a part of its block unused;
+/// the allocator hands out multiples of 16.
 struct EnvHeader {
-    refs: Cell<usize>,
-    parent: Option<Env>,
+    refs: Cell<u32>,
+    /// The number of slots, or [`WITH`].
     len: u32,
-    /// The scope of a `with`, whose one slot is the (lazy) attribute set.
-    with: bool,
+    parent: Option<Env>,
+}
+
+/// The length of the scope of a `with`, whose one slot is the (lazy)
+/// attribute set.
+const WITH: u32 = u32::MAX;
+
+impl EnvHeader {
+    fn slots(&self) -> usize {
+        if self.len == WITH { 1 } else { self.len as usize }
+    }
 }
 
 /// The slots start right behind the header.
@@ -996,7 +1092,10 @@ impl Env {
         len: usize,
         mut values: impl FnMut(usize) -> Value,
     ) -> Env {
-        let count = u32::try_from(len).expect("scope size");
+        let count = match with {
+            true => WITH,
+            false => u32::try_from(len).expect("scope size"),
+        };
         let layout = env_layout(len);
         // SAFETY: the layout has the size of the header at least. The
         // header and every slot are written before the scope is shared; if
@@ -1007,9 +1106,8 @@ impl Env {
             };
             p.write(EnvHeader {
                 refs: Cell::new(1),
-                parent,
                 len: count,
-                with,
+                parent,
             });
             let slots = p.add(1).cast::<Value>();
             for i in 0..len {
@@ -1052,7 +1150,7 @@ impl Env {
     }
 
     fn slot_ptr(&self, i: usize) -> NonNull<Value> {
-        let len = self.header().len as usize;
+        let len = self.header().slots();
         assert!(i < len, "slot {i} of a scope with {len}");
         // SAFETY: the slot is inside the allocation.
         unsafe { self.0.add(1).cast::<Value>().add(i) }
@@ -1064,7 +1162,7 @@ impl Env {
 
     /// The attribute set of a `with` scope.
     pub fn with_attrs(&self) -> Option<Value> {
-        self.header().with.then(|| self.slot(0))
+        (self.header().len == WITH).then(|| self.slot(0))
     }
 
     pub fn slot(&self, i: usize) -> Value {
@@ -1112,7 +1210,7 @@ impl Drop for DeadEnv {
         // SAFETY: the last reference made this one, so nothing else reaches
         // the allocation, and every slot was initialised by `build`.
         unsafe {
-            let len = self.0.as_ref().len as usize;
+            let len = self.0.as_ref().slots();
             let slots = self.0.add(1).cast::<Value>();
             std::ptr::slice_from_raw_parts_mut(slots.as_ptr(), len).drop_in_place();
             self.0.drop_in_place();
@@ -1134,6 +1232,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
         assert_eq!(std::mem::size_of::<ThunkBox>(), 32);
+        assert_eq!(std::mem::size_of::<EnvHeader>(), 16);
+        // With the two counts of an `Rc`.
+        assert_eq!(std::mem::size_of::<Attrs>(), 32);
+        assert_eq!(std::mem::size_of::<Layer>(), 32);
         assert_eq!(std::mem::size_of::<Env>(), 8);
         assert_eq!(std::mem::size_of::<EnvHeader>(), 24);
         assert_eq!(std::mem::size_of::<Attrs>(), 40);
