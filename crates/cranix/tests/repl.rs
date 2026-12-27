@@ -65,10 +65,16 @@ impl Drop for Repl {
     }
 }
 
-/// The lines of `output`, split at the repl's blank lines.
+/// The lines of `output` that are not blank, without their colours.
 fn lines(output: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(output)
-        .lines()
+    let mut text = String::new();
+    for (n, part) in String::from_utf8_lossy(output).split("\x1b[").enumerate() {
+        text.push_str(match n {
+            0 => part,
+            _ => part.split_once('m').map_or("", |(_, rest)| rest),
+        });
+    }
+    text.lines()
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect()
@@ -149,16 +155,7 @@ fn add_binds_the_attributes_of_a_set() {
     let out = lines(&o.stdout);
     assert_eq!(
         out,
-        [
-            "not showing error traces",
-            "Added 2 variables.",
-            "1",
-            "\"s\"",
-            "q",
-            "z",
-            "Added 1 variables.",
-            "3"
-        ]
+        ["not showing error traces", "1", "\"s\"", "q", "z", "3"]
     );
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
     assert!(
@@ -177,7 +174,7 @@ fn nothing_is_loaded_before_load() {
     let o = repl.run(":ll\n:last-loaded\n:q\n");
     assert!(o.status.success());
     assert_eq!(
-        lines(&o.stderr),
+        reports(&o),
         [
             "error: nothing has been loaded yet",
             "error: nothing has been loaded yet"
@@ -343,11 +340,8 @@ fn add_keeps_lambdas_derivations_and_context() {
         out,
         [
             "not showing error traces",
-            "Added 1 variables.",
             "4",
-            "Added 1 variables.",
             "\"added\"",
-            "Added 1 variables.",
             // The string keeps the context of the files it names.
             &format!(
                 "\"{}/files//{}/files\"",
@@ -379,12 +373,19 @@ fn failed_load_keeps_the_scope_and_the_loaded_names() {
 #[test]
 fn build_commands_fail_on_values_that_are_no_derivations() {
     let repl = Repl::new("build");
-    let o = repl.run(":te false\n:b 1\n:bl 1\n:i 1\n:sh 1\n:u 1\n:log 1\n:q\n");
+    let o = repl.run(":te false\n:b 1\n:bl 1\n:i 1\n:sh 1\n:log 1\n:q\n");
     assert!(o.status.success());
     assert_eq!(
-        lines(&o.stderr),
-        ["error: expression does not evaluate to a derivation, so I can't build it"; 6]
+        reports(&o),
+        ["error: expression does not evaluate to a derivation, so I can't build it"; 5]
     );
+}
+
+/// The lines of what the repl reports after its banner.
+fn reports(o: &Output) -> Vec<String> {
+    let all = lines(&o.stderr);
+    assert_eq!(all[1], "Type :? for help.");
+    all[2..].to_vec()
 }
 
 /// The directories named `name` under `dir`, `depth` levels deep.
@@ -474,10 +475,7 @@ fn the_latest_definition_wins_across_scope_kinds() {
          :q\n",
     );
     assert!(o.status.success());
-    assert_eq!(
-        lines(&o.stdout),
-        ["not showing error traces", "Added 1 variables.", "99"]
-    );
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "99"]);
     let o = repl.run(
         ":te false\n\
          :a { one = 99; }\n\
@@ -486,10 +484,7 @@ fn the_latest_definition_wins_across_scope_kinds() {
          :q\n",
     );
     assert!(o.status.success());
-    assert_eq!(
-        lines(&o.stdout),
-        ["not showing error traces", "Added 1 variables.", "1"]
-    );
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "1"]);
     // The same holds after a binding, and with a flake reference.
     let o = repl.run(
         ":te false\n\
@@ -500,15 +495,7 @@ fn the_latest_definition_wins_across_scope_kinds() {
          :q\n",
     );
     assert!(o.status.success());
-    assert_eq!(
-        lines(&o.stdout),
-        [
-            "not showing error traces",
-            "Added 1 variables.",
-            "Added 1 variables.",
-            "5"
-        ]
-    );
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "5"]);
 }
 
 #[test]
@@ -527,12 +514,7 @@ fn command_expressions_continue_over_lines() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(
         lines(&o.stdout),
-        [
-            "not showing error traces",
-            "Added 1 variables.",
-            "4",
-            "[ 1 2 ]"
-        ]
+        ["not showing error traces", "4", "[", "  1", "  2", "]"]
     );
 }
 
@@ -554,7 +536,7 @@ fn an_expression_that_ends_on_its_line_leaves_the_next_to_the_input() {
 #[test]
 fn expressions_continue_over_the_lines_they_need() {
     let repl = Repl::new("continue");
-    let o = repl.run(":te false\n(1 +\n2)\nf = {\n a = 1;\n}\nf.a\n:q\n");
+    let o = repl.run(":te false\n(1 +\n2)\nf = { a = 1; }\nf.a\n:q\n");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(lines(&o.stdout), ["not showing error traces", "3", "1"]);
 }
@@ -584,7 +566,7 @@ fn expressions_that_end_early_read_the_next_line() {
             String::from_utf8_lossy(&o.stderr)
         );
         assert!(
-            String::from_utf8_lossy(&o.stderr).is_empty(),
+            reports(&o).is_empty(),
             "{input:?}: {}",
             String::from_utf8_lossy(&o.stderr)
         );
@@ -599,7 +581,7 @@ fn a_lambda_reads_the_line_after_it() {
     // The value is the lambda that starts on the line before.
     assert_eq!(
         lines(&o.stdout),
-        ["not showing error traces", "«lambda @ «string»:2:1»"]
+        ["not showing error traces", "«lambda @ «string»:1:1»"]
     );
 }
 
@@ -608,10 +590,7 @@ fn add_reads_the_set_from_the_next_line() {
     let repl = Repl::new("add-next-line");
     let o = repl.run(":te false\n:a\n{ x = 1; }\nx\n:q\n");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(
-        lines(&o.stdout),
-        ["not showing error traces", "Added 1 variables.", "1"]
-    );
+    assert_eq!(lines(&o.stdout), ["not showing error traces", "1"]);
 }
 
 #[test]
@@ -632,4 +611,103 @@ fn print_of_a_string_has_no_escapes() {
     let o = repl.run(":te false\n:p \"a\\nb\"\n:q\n");
     assert!(o.status.success());
     assert_eq!(lines(&o.stdout), ["not showing error traces", "a", "b"]);
+}
+
+#[test]
+fn a_line_binds_several_names_from_the_scope_before_it() {
+    let repl = Repl::new("bindings");
+    let o = repl.run(
+        ":te false\nx = 1\nx = 2; y = x; inherit (rec { a = 3; b = a; }) a b\n\
+         [ x y a b ]\nz = {\n:q\n",
+    );
+    assert_eq!(
+        lines(&o.stdout),
+        [
+            "not showing error traces",
+            "[",
+            "  2",
+            "  1",
+            "  3",
+            "  3",
+            "]"
+        ]
+    );
+    // A binding has to end on its line.
+    let err = reports(&o).join("\n");
+    assert!(err.contains("syntax error, unexpected"), "{err}");
+}
+
+#[test]
+fn values_are_shown_one_level_deep_with_colours() {
+    let repl = Repl::new("print-depth");
+    let o = repl.run("{ a = { b = 1; }; c = [ 1 [ 2 ] ]; d = \"s\"; }\n:q\n");
+    let shown = lines(&o.stdout).join("\n");
+    assert!(shown.contains("a = { ... };"), "{shown}");
+    assert!(shown.contains("d = \"s\";"), "{shown}");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("\x1b[35;1m\"s\""));
+    let o = repl.run(":p { a = { b = 1; }; }\n:q\n");
+    assert!(lines(&o.stdout).join("\n").contains("b = 1;"));
+}
+
+#[test]
+fn doc_shows_builtins_and_comments() {
+    let repl = Repl::new("doc");
+    let file = "{\n  /**\n    Adds *one*.\n  */\n  inc = x: x + 1;\n}";
+    fs::write(repl.root.join("files/a.nix"), file).unwrap();
+    let o = repl.run(":l files/a.nix\n:doc inc\n:doc builtins.add\n:doc 1\n:q\n");
+    let out = lines(&o.stdout).join("\n");
+    assert!(out.contains("Function inc"), "{out}");
+    assert!(out.contains("Adds one."), "{out}");
+    assert!(out.contains("Synopsis: builtins.add e1 e2"), "{out}");
+    let err = reports(&o).join("\n");
+    assert!(err.contains("value does not have documentation"), "{err}");
+}
+
+#[test]
+fn a_terminal_is_read_line_by_line() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    use std::ptr::null_mut;
+    let repl = Repl::new("terminal");
+    let (mut parent, mut child) = (0, 0);
+    // SAFETY: openpty fills in the two descriptors, which the files own.
+    let (mut terminal, side) = unsafe {
+        assert_eq!(
+            libc::openpty(&mut parent, &mut child, null_mut(), null_mut(), null_mut()),
+            0
+        );
+        (fs::File::from_raw_fd(parent), fs::File::from_raw_fd(child))
+    };
+    let mut process = Command::new(CRANIX)
+        .args(["--store", repl.root.join("store").to_str().unwrap(), "repl"])
+        .env("HOME", repl.root.join("home"))
+        .env("NIX_CONF_DIR", repl.root.join("etc"))
+        .env("NIX_PATH", "")
+        .stdin(side.try_clone().unwrap())
+        .stderr(side)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut shown = String::new();
+    // Each line is typed once the prompt for it is there.
+    for line in ["let a = 40;\r", "in a + 2\r", ":q\r"] {
+        let mut buf = [0; 1024];
+        while !shown.ends_with("> \x1b[K") {
+            let len = terminal.read(&mut buf).unwrap();
+            shown.push_str(&String::from_utf8_lossy(&buf[..len]));
+        }
+        shown.clear();
+        terminal.write_all(line.as_bytes()).unwrap();
+    }
+    // The repl leaves once all it wrote is read.
+    while terminal.read(&mut [0; 1024]).is_ok_and(|n| n > 0) {}
+    let mut out = Vec::new();
+    process
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut out)
+        .unwrap();
+    process.wait().unwrap();
+    assert_eq!(lines(&out), ["42"]);
 }

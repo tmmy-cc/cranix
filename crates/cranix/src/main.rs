@@ -27,6 +27,7 @@ mod formatter_cmd;
 mod installable;
 mod lineedit;
 mod man;
+mod markdown;
 mod multicall;
 mod nix_env_cmd;
 mod nswrapper;

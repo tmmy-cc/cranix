@@ -3,6 +3,8 @@
 //! The lexer is driven by the parser: string and path bodies are scanned
 //! on demand so interpolations nest without a separate lexer state stack.
 
+use std::collections::HashMap;
+
 use crate::ast::*;
 use crate::value::Sym;
 
@@ -60,6 +62,65 @@ pub struct Parser<'a> {
     /// Literals the `lint-*` settings of Nix 2.35 look at, with their text
     /// and offsets.
     pub lints: Vec<(LiteralLint, String, usize)>,
+    /// The `/** … */` comments, when they are wanted.
+    pub docs: Option<Docs>,
+}
+
+/// The documentation comments of a file, by the offsets they belong to.
+#[derive(Default)]
+pub struct Docs {
+    /// Start and end of the comment in front of the token at an offset.
+    comments: std::cell::RefCell<HashMap<usize, (usize, usize)>>,
+    /// For the function at an offset, the offset of the attribute it is the
+    /// value of, or of the function it is the body of.
+    outer: HashMap<usize, usize>,
+}
+
+impl Docs {
+    /// Reads the comments of `src`.
+    pub fn read(src: &str, base_dir: &str) -> Docs {
+        let mut parser = Parser::new(src, 0, base_dir);
+        parser.docs = Some(Docs::default());
+        // What was read up to a syntax error is all there is.
+        let _ = parser.parse_file();
+        parser.docs.unwrap_or_default()
+    }
+
+    /// The text of the comment in front of the attribute or function at
+    /// `offset`. A function without one has that of its attribute, or of the
+    /// function it is the body of.
+    pub fn text(&self, src: &str, mut offset: usize) -> Option<String> {
+        let comments = self.comments.borrow();
+        let (start, end) = loop {
+            match comments.get(&offset) {
+                Some(c) => break *c,
+                None => offset = *self.outer.get(&offset)?,
+            }
+        };
+        let inner = &src[start + "/**".len()..end - "*/".len()];
+        // The opening of the comment counts as indentation.
+        (!inner.is_empty()).then(|| strip_indentation(&format!("   {inner}")))
+    }
+
+    fn set_outer(&mut self, value: &Ast, outer: usize) {
+        if let Ast::Lambda(_, pos) = value {
+            self.outer.insert(pos.offset as usize, outer);
+        }
+    }
+}
+
+/// Drops the indentation that all lines of `s` with text share.
+pub fn strip_indentation(s: &str) -> String {
+    let indent = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let min = s
+        .lines()
+        .filter(|l| !l.trim_matches(' ').is_empty())
+        .map(indent)
+        .min()
+        .unwrap_or(0);
+    s.lines()
+        .map(|l| l.get(min..).unwrap_or_default().to_string() + "\n")
+        .collect()
 }
 
 /// The literals Nix 2.35's `lint-url-literals`, `lint-short-path-literals`
@@ -269,6 +330,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             deprecated: Vec::new(),
             lints: Vec::new(),
+            docs: None,
         }
     }
 
@@ -321,6 +383,7 @@ impl<'a> Parser<'a> {
 
     fn skip_ws(&self, mut i: usize) -> R<usize> {
         let s = self.src;
+        let mut doc = None;
         loop {
             while i < s.len() && s[i].is_ascii_whitespace() {
                 i += 1;
@@ -344,7 +407,14 @@ impl<'a> Parser<'a> {
                     }
                     i += 1;
                 }
+                let is_doc = s[start..].starts_with(b"/**") && !b"/*".contains(&s[start + 3]);
+                if is_doc {
+                    doc = Some((start, i));
+                }
             } else {
+                if let Some((docs, doc)) = self.docs.as_ref().zip(doc) {
+                    docs.comments.borrow_mut().insert(i, doc);
+                }
                 return Ok(i);
             }
         }
@@ -625,11 +695,28 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
+    /// The bindings of a line of the REPL, as the set that has them.
+    pub fn parse_bindings(&mut self) -> R<Ast> {
+        Ok(Ast::Attrs {
+            rec: false,
+            bindings: self.bindings("")?.into(),
+            pos: self.mkpos(0),
+        })
+    }
+
     fn expr(&mut self) -> R<Ast> {
         self.nested(|p| p.expr_inner())
     }
 
     fn expr_inner(&mut self) -> R<Ast> {
+        let e = self.expr_inner_undocumented()?;
+        if let (Some(docs), Ast::Lambda(l, pos)) = (&mut self.docs, &e) {
+            docs.set_outer(&l.body, pos.offset as usize);
+        }
+        Ok(e)
+    }
+
+    fn expr_inner_undocumented(&mut self) -> R<Ast> {
         let start = self.tok_start()?;
         let pos = self.mkpos(start);
         match self.peek2()? {
@@ -828,10 +915,12 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 
+    /// Bindings up to the token `end`, or up to the end of the text when it
+    /// is empty.
     fn bindings(&mut self, end: &str) -> R<Vec<Binding>> {
         let mut out = Vec::new();
         loop {
-            if self.is(end)? {
+            if self.is(end)? || end.is_empty() && self.peek()? == Tok::Eof {
                 return Ok(out);
             }
             let start = self.tok_start()?;
@@ -913,6 +1002,9 @@ impl<'a> Parser<'a> {
             self.expect("=")?;
             let e = self.expr()?;
             self.expect(";")?;
+            if let Some(docs) = &mut self.docs {
+                docs.set_outer(&e, start);
+            }
             out.push(Binding::Attr(path, e, self.mkpos(start)));
         }
     }

@@ -113,6 +113,7 @@ pub enum Kind {
     Build,
     Run,
     Develop,
+    Repl,
 }
 
 fn defaults(kind: Kind, sys: &str) -> (Vec<String>, Vec<String>) {
@@ -123,6 +124,8 @@ fn defaults(kind: Kind, sys: &str) -> (Vec<String>, Vec<String>) {
     ];
     match kind {
         Kind::Eval | Kind::Build => (pkg_default, pkgs),
+        // All outputs of the flake.
+        Kind::Repl => (vec![String::new()], pkgs),
         Kind::Run => {
             let mut d = vec![format!("apps.{sys}.default"), format!("defaultApp.{sys}")];
             d.extend(pkg_default);

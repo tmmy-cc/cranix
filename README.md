@@ -921,7 +921,7 @@ such as close names for a missing attribute or an undefined variable.
 variables, attribute paths (`pkgs.hel<Tab>`) and commands with Tab, keeps
 its history in `$XDG_STATE_HOME/cranix/repl-history` (default
 `~/.local/state`), and shows Nix 2.35.6's documentation of builtins with
-`:doc map`. Piped input is read as before. It has no debugger.
+`:doc map`, and the `/** … */` comment of a function or attribute. Piped input is read as before. It has no debugger.
 
 Deprecated constructs that Lix warns about, and the `rec { }` shadowing
 that cranix lints, are accepted silently, as in Nix. The settings `deprecation-warnings` and `deprecation-errors` (in

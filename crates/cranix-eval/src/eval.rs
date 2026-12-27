@@ -186,6 +186,11 @@ impl Eval {
         self.base_env.get().unwrap()
     }
 
+    /// The names that are in scope everywhere.
+    pub fn global_names(&self) -> impl Iterator<Item = &str> {
+        self.globals.iter().map(Sym::as_str)
+    }
+
     pub fn global(&self, name: &str) -> Option<Value> {
         let i = self.globals.iter().position(|s| s.as_str() == name)?;
         Some(self.base_env().slot(i))
@@ -287,6 +292,17 @@ impl Eval {
         base_dir: &str,
         scope: &[Sym],
     ) -> R<&'static Expr> {
+        let ast = self.syntax_tree(src, file_name, base_dir)?;
+        self.compile(ast, scope)
+    }
+
+    /// The syntax tree of `src`.
+    pub(crate) fn syntax_tree(
+        &self,
+        src: &str,
+        file_name: &str,
+        base_dir: &str,
+    ) -> R<crate::ast::Ast> {
         let file = {
             let mut files = self.files.borrow_mut();
             files.push((file_name.to_string(), src.into()));
@@ -301,7 +317,7 @@ impl Eval {
             crate::astcache::AstCache::key(src, base_dir, &home)
         });
         let cached = cache.zip(key.as_deref()).and_then(|(c, k)| c.load(k, file));
-        let ast = match cached {
+        Ok(match cached {
             Some(ast) => ast,
             None => {
                 let mut parser = Parser::new(src, file, base_dir);
@@ -355,7 +371,12 @@ impl Eval {
                 }
                 ast
             }
-        };
+        })
+    }
+
+    /// Resolves the variables of `ast`, with the names `scope` in a scope in
+    /// front of the globals.
+    pub(crate) fn compile(&self, ast: crate::ast::Ast, scope: &[Sym]) -> R<&'static Expr> {
         let mut compiler = Compiler::new(&self.globals).lint_rec_shadowing(
             self.opts
                 .deprecations
@@ -364,18 +385,20 @@ impl Eval {
         if !scope.is_empty() {
             compiler = compiler.with_scope(scope.iter().cloned());
         }
-        let e = compiler.compile(ast).map_err(|e| {
-            let msg = match e.prev {
-                Some(p) => format!("{} at {}", e.msg, self.fmt_pos(p)),
-                None => e.msg,
-            };
-            let mut err = EvalError::new(ErrKind::Other, msg);
-            err.pos = Some(e.pos);
-            err.hint = e.hint;
-            Box::new(err)
-        })?;
+        let e = compiler.compile(ast).map_err(|e| self.compile_error(e))?;
         self.report_deprecated(&compiler.deprecated.take())?;
         Ok(if self.vm { crate::vm::lower(e) } else { e })
+    }
+
+    fn compile_error(&self, e: crate::compile::CompileError) -> Box<EvalError> {
+        let msg = match e.prev {
+            Some(p) => format!("{} at {}", e.msg, self.fmt_pos(p)),
+            None => e.msg,
+        };
+        let mut err = EvalError::new(ErrKind::Other, msg);
+        err.pos = Some(e.pos);
+        err.hint = e.hint;
+        Box::new(err)
     }
 
     /// Warns about, or fails on, the deprecated constructs `found`, as
@@ -407,6 +430,13 @@ impl Eval {
     pub fn eval_string(&self, src: &str, base_dir: &str) -> R<Value> {
         let e = self.parse(src, "«string»", base_dir)?;
         self.eval(e, &self.base_env().clone())
+    }
+
+    /// Forgets the files imported so far, so that the next import reads them
+    /// again.
+    pub fn reset_file_cache(&self) {
+        self.import_cache.borrow_mut().clear();
+        self.path_cache.borrow_mut().clear();
     }
 
     pub fn import(&self, path: &str) -> R<Value> {

@@ -21,9 +21,9 @@ use crate::{Cli, remote, render_error};
 /// Where installables are taken from: a file or an expression, or else the
 /// flakes and store paths they name.
 pub struct Source {
-    file: Option<String>,
-    expr: Option<String>,
-    flags: FlakeFlags,
+    pub file: Option<String>,
+    pub expr: Option<String>,
+    pub flags: FlakeFlags,
 }
 
 /// Removes the options that name a [`Source`] from `args`.
