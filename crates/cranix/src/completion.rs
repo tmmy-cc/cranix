@@ -1724,6 +1724,7 @@ fn complete_arg(
             }
             let mut out = Completions::files();
             out.words = registry_names(cur);
+            out.words.extend(store_paths(before, cur));
             out
         }
     }
