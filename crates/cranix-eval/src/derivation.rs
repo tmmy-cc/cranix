@@ -197,6 +197,9 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             "warning: In derivation '{}': setting structured attributes via '__json' is deprecated, and may be disallowed in future versions of Nix. Set '__structuredAttrs = true' instead.",
             drv.name
         );
+        if let Err(e) = serde_json::from_str::<serde_json::Value>(&drv.env["__json"]) {
+            return err(format!("cannot process __json attribute: {e}"));
+        }
     }
     if structured {
         json.push('}');
@@ -407,6 +410,7 @@ in
 
 /// The derivation in the file `path`, if that is a derivation of the store.
 pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
+    let path = &*crate::parser::canon_path(path);
     if !path.ends_with(".drv") {
         return Ok(None);
     }
@@ -415,7 +419,9 @@ pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
         .dir
         .parse(path)
         .ok()
-        .filter(|p| p.is_derivation() && ev.store.is_valid(p))
+        // Those in the host's store count, as for `storePath`: the store of
+        // a user next to the daemon does not know them.
+        .filter(|p| p.is_derivation() && (ev.store.is_valid(p) || ev.store.resolve(path).exists()))
     else {
         return Ok(None);
     };

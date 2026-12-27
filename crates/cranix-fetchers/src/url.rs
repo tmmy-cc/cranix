@@ -68,6 +68,9 @@ pub struct ParsedUrl {
     pub scheme: String,
     pub authority: Option<String>,
     pub path: String,
+    /// The parts of `path` when one of them may hold a `/`, which is then
+    /// printed encoded.
+    pub segments: Vec<String>,
     pub query: BTreeMap<String, String>,
     pub fragment: String,
 }
@@ -125,6 +128,7 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl> {
         scheme,
         authority,
         path: percent_decode(&path)?,
+        segments: Vec::new(),
         query: decode_query(m.get(6).map_or("", |q| q.as_str()))?,
         fragment: percent_decode(m.get(7).map_or("", |f| f.as_str()))?,
     })
@@ -207,7 +211,12 @@ impl ParsedUrl {
             // reading as one (RFC 3986, section 3.3).
             s.push_str("//");
         }
-        s.push_str(&percent_encode(&self.path, ":@/"));
+        if self.segments.is_empty() {
+            s.push_str(&percent_encode(&self.path, ":@/"));
+        } else {
+            let parts = self.segments.iter().map(|p| percent_encode(p, ":@"));
+            s.push_str(&parts.collect::<Vec<_>>().join("/"));
+        }
         if !self.query.is_empty() {
             s.push('?');
             s.push_str(&encode_query(&self.query));
