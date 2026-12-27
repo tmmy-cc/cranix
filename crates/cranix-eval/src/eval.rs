@@ -114,6 +114,9 @@ pub struct Eval {
     pub trace_ifd: Cell<bool>,
     /// `abort-on-warn`: whether `builtins.warn` ends the evaluation.
     pub abort_on_warn: Cell<bool>,
+    /// Computes the paths of derivations, texts and copied sources without
+    /// writing them to the store, as Nix's read-only mode.
+    pub read_only: Cell<bool>,
     depth: Cell<usize>,
     /// The evaluation profiler, when `eval-profiler` turns it on, and the
     /// file its profile goes to.
@@ -169,6 +172,7 @@ impl Eval {
             access: Default::default(),
             trace_ifd: Cell::new(false),
             abort_on_warn: Cell::new(false),
+            read_only: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),
             profiling: Cell::new(false),
@@ -1657,10 +1661,50 @@ impl Eval {
         crate::parser::shown_form(p).unwrap_or_else(|| crate::parser::displayed_path(p).to_string())
     }
 
+    /// Adds a file of `contents` to the store, or only names it in
+    /// read-only mode.
+    pub(crate) fn store_text(
+        &self,
+        name: &str,
+        contents: &[u8],
+        refs: &std::collections::BTreeSet<StorePath>,
+    ) -> Result<StorePath, String> {
+        if self.read_only.get() {
+            let hash = cranix_core::hash::Hash::sha256(contents);
+            return self.store.dir.make_text_path(name, &hash, refs);
+        }
+        self.store.add_text(name, contents, refs)
+    }
+
+    /// Copies `src` to the store, or only names the copy in read-only mode.
+    pub(crate) fn store_copy(
+        &self,
+        src: &std::path::Path,
+        name: &str,
+        method: FileIngestion,
+        filter: Option<cranix_core::nar::Filter<'_>>,
+        refs: &std::collections::BTreeSet<StorePath>,
+    ) -> Result<StorePath, String> {
+        if self.read_only.get() {
+            return self.store.path_of_copy(src, name, method, filter, refs);
+        }
+        self.store
+            .add_path_with_references(src, name, method, filter, refs)
+    }
+
+    /// Fails when `p` is a path that read-only mode has only named.
+    pub(crate) fn check_written(&self, p: &StorePath) -> R<()> {
+        if self.read_only.get() && !self.store.is_valid(p) {
+            return err(format!("path '{}' is not valid", self.store.dir.print(p)));
+        }
+        Ok(())
+    }
+
     pub fn copy_path_to_store(&self, p: &str) -> R<StorePath> {
         if let Some(sp) = self.path_cache.borrow().get(p) {
             return Ok(sp.clone());
         }
+        let refs = std::collections::BTreeSet::new();
         let shown = crate::parser::displayed_path(p);
         let display = self.path_display(p);
         let name = shown.rsplit('/').next().unwrap_or("source");
@@ -1675,8 +1719,7 @@ impl Eval {
             let sp = std::fs::write(dir.join("fetchurl.nix"), core)
                 .map_err(|e| format!("copying '{display}' to the store: {e}"))
                 .and_then(|()| {
-                    self.store
-                        .add_path(&dir, name, FileIngestion::Recursive, None)
+                    self.store_copy(&dir, name, FileIngestion::Recursive, None, &refs)
                         .map_err(|e| format!("copying '{display}' to the store: {e}"))
                 });
             let _ = std::fs::remove_dir_all(&dir);
@@ -1688,9 +1731,7 @@ impl Eval {
             // A corepkg is a memory file: copy it like any other file, from
             // a scratch file, since the store copies from the file system.
             let tmp = self.scratch_file("cranix-corepkg", core.as_bytes())?;
-            let r = self
-                .store
-                .add_path(&tmp, name, FileIngestion::Recursive, None);
+            let r = self.store_copy(&tmp, name, FileIngestion::Recursive, None, &refs);
             let _ = std::fs::remove_file(&tmp);
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
@@ -1708,8 +1749,7 @@ impl Eval {
             let filter = self
                 .is_partial(&real)
                 .then_some(&mut readable as cranix_core::nar::Filter<'_>);
-            self.store
-                .add_path(&host, name, FileIngestion::Recursive, filter)
+            self.store_copy(&host, name, FileIngestion::Recursive, filter, &refs)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         };
         self.allow(&sp);

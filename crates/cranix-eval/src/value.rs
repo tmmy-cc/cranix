@@ -21,6 +21,8 @@ pub type NativeThunk = Rc<dyn Fn(&Eval) -> R<Value>>;
 pub struct Sym(Rc<SymInner>);
 
 struct SymInner {
+    /// The first eight bytes of the name, which decide most comparisons.
+    prefix: u64,
     name: Box<str>,
     /// The name as a Nix string, shared by every `attrNames` and `mapAttrs`
     /// result that mentions it.
@@ -77,7 +79,11 @@ impl Sym {
             if let Some(r) = i.get(s).and_then(|k| k.sym.upgrade()) {
                 return Sym(r);
             }
+            let mut prefix = [0; 8];
+            let n = s.len().min(8);
+            prefix[..n].copy_from_slice(&s.as_bytes()[..n]);
             let r = Rc::new(SymInner {
+                prefix: u64::from_be_bytes(prefix),
                 name: s.into(),
                 value: OnceCell::new(),
             });
@@ -133,7 +139,8 @@ impl Ord for Sym {
         if Rc::ptr_eq(&self.0, &o.0) {
             std::cmp::Ordering::Equal
         } else {
-            self.0.name.cmp(&o.0.name)
+            let prefixes = self.0.prefix.cmp(&o.0.prefix);
+            prefixes.then_with(|| self.0.name.cmp(&o.0.name))
         }
     }
 }

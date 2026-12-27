@@ -219,6 +219,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut form = Form::Plain;
     let (mut exprs, mut strict, mut location) = (false, false, true);
     let mut find = false;
+    let mut read_only = true;
     let (mut attrs, mut files) = (Vec::new(), Vec::new());
     // `-kQ` stands for `-k -Q`.
     let args: Vec<String> = (args.iter())
@@ -244,10 +245,12 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--no-location" => location = false,
             "--strict" => strict = true,
             "--find-file" => find = true,
+            "--read-write-mode" => read_only = false,
+            "--readonly-mode" => read_only = true,
             // These concern builds and output that an evaluation lacks.
-            "--read-write-mode" | "--readonly-mode" | "--dry-run" | "--indirect" | "--debug"
-            | "-v" | "--eval" | "--eval-only" | "--repair" | "--fallback" | "-k"
-            | "--keep-going" | "-K" | "--keep-failed" | "-Q" | "--no-build-output" => {}
+            "--dry-run" | "--indirect" | "--debug" | "-v" | "--eval" | "--eval-only"
+            | "--repair" | "--fallback" | "-k" | "--keep-going" | "-K" | "--keep-failed" | "-Q"
+            | "--no-build-output" => {}
             "--add-root" | "-j" | "--eval-store" => {
                 it.next()
                     .ok_or_else(|| format!("'{a}' requires an argument"))?;
@@ -270,6 +273,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
         files.push("./default.nix");
     }
     let ev = crate::new_eval(cli)?;
+    ev.read_only.set(read_only);
     let run = |file: &str| -> R<()> {
         if find {
             let v = ev.eval_string(&format!("toString <{file}>"), &crate::cwd())?;

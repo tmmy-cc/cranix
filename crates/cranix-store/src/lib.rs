@@ -1016,6 +1016,34 @@ impl Store {
         self.add_computed(src, info, method, &mut replay)
     }
 
+    /// The path [`Store::add_path_with_references`] gives a copy of `src`,
+    /// without copying anything.
+    pub fn path_of_copy(
+        &self,
+        src: &Path,
+        name: &str,
+        method: FileIngestion,
+        filter: Option<nar::Filter<'_>>,
+        refs: &BTreeSet<StorePath>,
+    ) -> Result<StorePath> {
+        let hash = match method {
+            FileIngestion::Recursive => {
+                let (p, ..) = self.compute_path_with_references(src, name, filter, refs)?;
+                return Ok(p);
+            }
+            FileIngestion::Flat => Hash::sha256(
+                &fs::read(src).map_err(io_err(format!("reading '{}'", src.display())))?,
+            ),
+            FileIngestion::Git => {
+                cranix_core::git::dump_hash(src, HashAlgo::Sha256)
+                    .map_err(io_err(format!("hashing '{}'", src.display())))?
+                    .1
+            }
+        };
+        self.dir
+            .make_fixed_output_path(method, &hash, name, refs, false)
+    }
+
     /// Copies `src` into the store as the path an add computed, and registers
     /// `info`, which describes it.
     fn add_computed(

@@ -899,7 +899,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.store.dir.print(&sp);
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
-        if !ev.store.is_valid(&sp) && !ev.store.resolve(&s).exists() {
+        if !ev.read_only.get() && !ev.store.is_valid(&sp) && !ev.store.resolve(&s).exists() {
             ev.store.ensure_path(&sp).or_else(err)?;
         }
         ctx.insert(CtxElem::Opaque(s.as_str().into()));
@@ -977,10 +977,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 }
             }
         }
-        let p = ev
-            .store
-            .add_text(&name, c.s.as_bytes(), &refs)
-            .or_else(err)?;
+        let p = ev.store_text(&name, c.s.as_bytes(), &refs).or_else(err)?;
         ev.allow(&p);
         let s = ev.store.dir.print(&p);
         Ok(Value::str_ctx(
@@ -1336,6 +1333,12 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
 /// Builds the derivation outputs in the context `ctx` of the path `p`,
 /// which is about to be read, and returns the path of the built output.
 fn realise_context(ev: &Eval, p: String, ctx: &Context) -> R<String> {
+    for c in ctx {
+        let (CtxElem::Opaque(p) | CtxElem::DrvDeep(p) | CtxElem::Built { drv: p, .. }) = c;
+        if let Ok(p) = ev.store.dir.parse(p) {
+            ev.check_written(&p)?;
+        }
+    }
     let mut first = None;
     let outputs: Vec<_> = ctx
         .iter()
@@ -1549,7 +1552,9 @@ fn add_value_to_store(
     };
     let sp = match &expected {
         Some(e) if ev.store.is_valid(e) => {
-            ev.store.add_temp_root(e).or_else(err)?;
+            if !ev.read_only.get() {
+                ev.store.add_temp_root(e).or_else(err)?;
+            }
             e.clone()
         }
         _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
@@ -1699,7 +1704,7 @@ fn add_path_source(
             }
         }
     };
-    let r = ev.store.add_path_with_references(
+    let r = ev.store_copy(
         real,
         name,
         method,

@@ -256,6 +256,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             }
             CtxElem::DrvDeep(d) => {
                 let p = sd.parse(d).or_else(err)?;
+                ev.check_written(&p)?;
                 for q in drv_closure(ev, &p)? {
                     if q.is_derivation() {
                         let record = ev.drv_record(&q)?;
@@ -373,8 +374,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
 
     let text = drv.to_aterm(sd);
     let drv_path = ev
-        .store
-        .add_text(&format!("{name}.drv"), text.as_bytes(), &drv.references())
+        .store_text(&format!("{name}.drv"), text.as_bytes(), &drv.references())
         .or_else(err)?;
     let drv_s = sd.print(&drv_path);
     let drv_rc: std::rc::Rc<str> = drv_s.as_str().into();
