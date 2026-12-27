@@ -749,7 +749,7 @@ fn forge_references_are_checked() {
         let cranix_eval::Value::Str(s) = v else {
             panic!("{src}")
         };
-        assert_eq!(s.s, want, "{src}");
+        assert_eq!(&s.s, want, "{src}");
     }
     for (attrs, want) in [
         ("ref = \"a..b\";", "contains an invalid branch/tag name"),

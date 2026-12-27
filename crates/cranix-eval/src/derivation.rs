@@ -478,7 +478,7 @@ pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
     attrs.retain(|(k, _)| !matches!(k.as_str(), "drvPath" | "name" | "outputs"));
     attrs.push((
         Sym::new("drvPath"),
-        Value::str_ctx(path.to_string(), [CtxElem::DrvDeep(path.into())].into()),
+        Value::str_ctx(path, [CtxElem::DrvDeep(path.into())].into()),
     ));
     attrs.push((
         Sym::new("name"),

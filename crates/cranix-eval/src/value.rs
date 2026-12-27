@@ -1293,8 +1293,15 @@ impl Value {
         }
     }
 
-    /// This value for more than one place.
+    /// This value for more than one place. A variable that waits is the thunk
+    /// of the variable, so that all its places are the same one.
     pub fn shared(self) -> Value {
+        if let Value::Lazy(code, env) = &self
+            && let Expr::Local { up, idx } = code.expr()
+            && let Some(v) = env.variable(*up, *idx)
+        {
+            return v;
+        }
         match self {
             Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => {
                 Value::Thunk(ThunkRef::new(self.state()))
@@ -1529,6 +1536,22 @@ impl Env {
         self.slot(i).unthunked()
     }
 
+    /// What the variable `idx`, `up` scopes further out, is for all its
+    /// places: its value, or the thunk of what waits in its slot. `None` for
+    /// a slot that is being filled or evaluated.
+    fn variable(&self, up: u32, idx: u32) -> Option<Value> {
+        let mut env = self;
+        for _ in 0..up {
+            env = env.parent()?;
+        }
+        // SAFETY: as in `slot`.
+        match unsafe { env.slot_ptr(idx as usize).as_ref() } {
+            Value::Null | Value::Busy => None,
+            Value::Lazy(code, _) if matches!(code.expr(), Expr::Local { .. }) => None,
+            _ => Some(env.slot(idx as usize)),
+        }
+    }
+
     /// Where slot `i` is, for forcing it there.
     pub(crate) fn place(&self, i: usize) -> *mut Value {
         self.slot_ptr(i).as_ptr()
@@ -1644,7 +1667,10 @@ mod tests {
                 (format!("new{round:02}"), 3000 + round),
             ]);
             layered = Attrs::update(layered, b.clone());
-            flat = Rc::new(Attrs::from_entries(merge(flat.entries(), b.entries())));
+            flat = Rc::new(Attrs::from_entries(merge(
+                Entries::Shared(Cow::Borrowed(flat.entries())),
+                Entries::Shared(Cow::Borrowed(b.entries())),
+            )));
             assert_eq!(layered.len(), flat.len());
             for (k, _) in flat.iter() {
                 assert!(layered.get(k).is_some());

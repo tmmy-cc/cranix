@@ -85,10 +85,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 ));
             }
         };
-        Ok(Value::str_ctx(
-            s.s.to_string(),
-            [deep].into_iter().collect(),
-        ))
+        Ok(Value::str_ctx(&s.s, [deep].into_iter().collect()))
     }),
     prim!("all", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
@@ -133,7 +130,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 }
             }
         }
-        Ok(Value::str_ctx(s.s.to_string(), ctx))
+        Ok(Value::str_ctx(&s.s, ctx))
     }),
     prim!("attrNames", 1, |ev, a| {
         let s = ev.force_attrs(&a[0])?;
@@ -758,7 +755,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("readFile", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
         let data = read_file(ev, &p)?;
-        Ok(Value::str(String::from_utf8_lossy(&data).into_owned()))
+        Ok(Value::str(String::from_utf8_lossy(&data)))
     }),
     prim!("readFileType", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
@@ -941,10 +938,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         } else {
             start.saturating_add(len as usize).min(b.len())
         };
-        Ok(Value::str_ctx(
-            String::from_utf8_lossy(&b[start..end]).into_owned(),
-            ctx,
-        ))
+        Ok(Value::str_ctx(String::from_utf8_lossy(&b[start..end]), ctx))
     }),
     prim!("tail", 1, |ev, a| {
         let l = ev.force_list(&a[0])?;
@@ -1799,10 +1793,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
             p += 1;
         }
     }
-    Ok(Value::str_ctx(
-        String::from_utf8_lossy(&out).into_owned(),
-        ctx,
-    ))
+    Ok(Value::str_ctx(String::from_utf8_lossy(&out), ctx))
 }
 
 fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
