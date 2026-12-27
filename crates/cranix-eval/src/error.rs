@@ -7,7 +7,6 @@ use std::fmt::{self, Write as _};
 
 use crate::ast::Pos;
 use crate::eval::Eval;
-use crate::print::{fmt_float, is_ident, nix_string};
 use crate::value::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,101 +396,7 @@ impl Eval {
     /// unevaluated parts print as `«thunk»`, and long strings, lists and
     /// sets are cut short.
     pub fn preview(&self, v: &Value) -> String {
-        let mut out = String::new();
-        self.preview_inner(v, 0, &mut out);
-        out
-    }
-
-    fn preview_inner(&self, v: &Value, depth: usize, out: &mut String) {
-        const MAX_DEPTH: usize = 3;
-        const MAX_ITEMS: usize = 10;
-        const MAX_STRING: usize = 1024;
-        let v = match v {
-            Value::Thunk(t) => match t.peek() {
-                Some(v) => v,
-                None => {
-                    out.push_str("«thunk»");
-                    return;
-                }
-            },
-            v => v.clone(),
-        };
-        match &v {
-            Value::Null => out.push_str("null"),
-            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Value::Int(n) => write!(out, "{n}").unwrap(),
-            Value::Float(f) => out.push_str(&fmt_float(*f)),
-            Value::Str(s) if s.s.len() > MAX_STRING => {
-                let mut cut = MAX_STRING;
-                while !s.s.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                nix_string(&s.s[..cut], out);
-                write!(out, "«{} bytes elided»", s.s.len() - cut).unwrap();
-            }
-            Value::Str(s) => nix_string(&s.s, out),
-            Value::Path(p) => match crate::parser::shown_form(p) {
-                Some(shown) => out.push_str(&shown),
-                None => out.push_str(p),
-            },
-            Value::Lambda(c) => {
-                out.push_str("«lambda ");
-                if let Some(n) = &c.def.name {
-                    write!(out, "{n} ").unwrap();
-                }
-                write!(out, "@ {}»", self.fmt_pos(c.def.pos)).unwrap();
-            }
-            Value::PrimOp(p) if p.args.is_empty() => write!(out, "«primop {}»", p.op.name).unwrap(),
-            Value::PrimOp(p) => write!(out, "«partially applied primop {}»", p.op.name).unwrap(),
-            Value::Thunk(_) => out.push_str("«thunk»"),
-            Value::List(l) if l.is_empty() => out.push_str("[ ]"),
-            Value::List(_) if depth >= MAX_DEPTH => out.push_str("[ … ]"),
-            Value::List(l) => {
-                out.push('[');
-                for x in l.iter().take(MAX_ITEMS) {
-                    out.push(' ');
-                    self.preview_inner(&x.get(), depth + 1, out);
-                }
-                if l.len() > MAX_ITEMS {
-                    write!(out, " «{} items elided»", l.len() - MAX_ITEMS).unwrap();
-                }
-                out.push_str(" ]");
-            }
-            Value::Attrs(a) => {
-                let is_drv = a.get(&self.syms.ty).and_then(|t| match t {
-                    Value::Thunk(t) => t.peek(),
-                    v => Some(v.clone()),
-                });
-                if matches!(is_drv, Some(Value::Str(s)) if s.s == "derivation") {
-                    out.push_str("«derivation»");
-                    return;
-                }
-                if a.is_empty() {
-                    out.push_str("{ }");
-                    return;
-                }
-                if depth >= MAX_DEPTH {
-                    out.push_str("{ … }");
-                    return;
-                }
-                out.push('{');
-                for (k, x) in a.iter().take(MAX_ITEMS) {
-                    out.push(' ');
-                    if is_ident(k.as_str()) {
-                        out.push_str(k.as_str());
-                    } else {
-                        nix_string(k.as_str(), out);
-                    }
-                    out.push_str(" = ");
-                    self.preview_inner(&x.get(), depth + 1, out);
-                    out.push(';');
-                }
-                if a.len() > MAX_ITEMS {
-                    write!(out, " «{} attributes elided»", a.len() - MAX_ITEMS).unwrap();
-                }
-                out.push_str(" }");
-            }
-        }
+        crate::print::preview(self, v)
     }
 
     /// "expected a list but found an integer: 5".

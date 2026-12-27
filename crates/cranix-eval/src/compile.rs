@@ -528,6 +528,8 @@ impl Compiler {
                     self.attrs(tree)?
                 }
             }
+            // Nothing is left to evaluate, which printing shows.
+            Ast::List(items) if items.is_empty() => leak(Expr::Const(Value::list(Vec::new()))),
             Ast::List(items) => {
                 let items = items
                     .into_iter()

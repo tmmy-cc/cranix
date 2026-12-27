@@ -928,8 +928,8 @@ impl Value {
     }
 
     /// Wording used in type errors ("a string", "an integer").
-    pub fn describe(&self) -> &'static str {
-        match self {
+    pub fn describe(&self) -> Cow<'static, str> {
+        let s = match self {
             Value::Null => "null",
             Value::Bool(_) => "a Boolean",
             Value::Int(_) => "an integer",
@@ -939,9 +939,15 @@ impl Value {
             Value::Attrs(_) => "a set",
             Value::List(_) => "a list",
             Value::Lambda(_) => "a function",
-            Value::PrimOp(_) => "a built-in function",
+            Value::PrimOp(p) if p.args.is_empty() => {
+                return format!("the built-in function '{}'", p.op.name).into();
+            }
+            Value::PrimOp(p) => {
+                return format!("the partially applied built-in function '{}'", p.op.name).into();
+            }
             Value::Thunk(_) => "a thunk",
-        }
+        };
+        s.into()
     }
 }
 

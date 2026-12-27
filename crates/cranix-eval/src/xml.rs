@@ -11,27 +11,76 @@ use crate::value::*;
 struct Writer<'a> {
     ev: &'a Eval,
     out: String,
-    depth: usize,
+    /// The elements that are open.
+    open: Vec<&'static str>,
     ctx: Context,
+    opts: XmlOptions,
+    /// How deep the value being written is nested.
+    level: usize,
     /// `.drv` paths already written; repeats print as `<repeated />`.
     drvs_seen: HashSet<String>,
+}
+
+/// How values are written as XML.
+#[derive(Clone, Copy)]
+pub struct XmlOptions {
+    /// Evaluates nested values; without it they are `<unevaluated />`.
+    pub strict: bool,
+    /// Says where attributes and functions are defined.
+    pub location: bool,
 }
 
 /// The XML document for `v`, forcing it deeply, and the union of the
 /// contexts of all strings in it.
 pub fn to_xml(ev: &Eval, v: &Value) -> R<(String, Context)> {
+    let opts = XmlOptions {
+        strict: true,
+        location: false,
+    };
+    let (text, r) = write_xml(ev, v, opts);
+    r.map(|ctx| (text, ctx))
+}
+
+/// The XML document for `v` as far as it could be written.
+pub fn write_xml(ev: &Eval, v: &Value, opts: XmlOptions) -> (String, R<Context>) {
     let mut w = Writer {
         ev,
         out: String::new(),
-        depth: 0,
+        open: Vec::new(),
         ctx: Context::new(),
         drvs_seen: HashSet::new(),
+        opts,
+        level: 0,
     };
     w.out.push_str("<?xml version='1.0' encoding='utf-8'?>\n");
     w.open("expr", &[]);
-    w.value(v)?;
-    w.close("expr");
-    Ok((w.out, w.ctx))
+    let r = w.value(v, true);
+    // Nix closes the elements on its way out of an error as well.
+    while !w.open.is_empty() {
+        w.close();
+    }
+    (w.out, r.map(|()| w.ctx))
+}
+
+/// Where something is defined, as attributes of its element.
+#[derive(Default)]
+struct Location {
+    at: Option<(String, String)>,
+    path: Option<String>,
+}
+
+impl Location {
+    /// The attributes, sorted, with the `name` of the element.
+    fn attrs<'a>(&'a self, name: Option<&'a str>) -> Vec<(&'static str, &'a str)> {
+        let mut out = Vec::new();
+        if let Some((column, line)) = &self.at {
+            out.push(("column", column.as_str()));
+            out.push(("line", line.as_str()));
+        }
+        out.extend(name.map(|n| ("name", n)));
+        out.extend(self.path.as_deref().map(|p| ("path", p)));
+        out
+    }
 }
 
 fn escape(s: &str, out: &mut String) {
@@ -49,7 +98,7 @@ fn escape(s: &str, out: &mut String) {
 
 impl Writer<'_> {
     fn start_tag(&mut self, name: &str, attrs: &[(&str, &str)]) {
-        for _ in 0..self.depth {
+        for _ in 0..self.open.len() {
             self.out.push_str("  ");
         }
         self.out.push('<');
@@ -62,15 +111,16 @@ impl Writer<'_> {
     }
 
     /// `attrs` must be sorted by name, as Nix writes them.
-    fn open(&mut self, name: &str, attrs: &[(&str, &str)]) {
+    fn open(&mut self, name: &'static str, attrs: &[(&str, &str)]) {
         self.start_tag(name, attrs);
         self.out.push_str(">\n");
-        self.depth += 1;
+        self.open.push(name);
     }
 
-    fn close(&mut self, name: &str) {
-        self.depth -= 1;
-        for _ in 0..self.depth {
+    /// Ends the element opened last.
+    fn close(&mut self) {
+        let Some(name) = self.open.pop() else { return };
+        for _ in 0..self.open.len() {
             self.out.push_str("  ");
         }
         writeln!(self.out, "</{name}>").unwrap();
@@ -85,12 +135,31 @@ impl Writer<'_> {
     /// of nesting to pay for the indentation, and checks the stack: a set
     /// that contains itself, such as `builtins`, is written forever without
     /// forcing anything new.
-    fn value(&mut self, v: &Value) -> R<()> {
-        for _ in 0..=self.depth / 64 {
+    fn value(&mut self, v: &Value, top: bool) -> R<()> {
+        for _ in 0..=self.open.len() / 64 {
             self.ev.count_step()?;
         }
         crate::stack::check()?;
-        let v = self.ev.force(v)?;
+        // Attributes add an element of their own to each level.
+        if self.level > self.ev.opts.max_call_depth {
+            return crate::eval::err("stack overflow; max-call-depth exceeded");
+        }
+        self.level += 1;
+        let r = self.element(v, top);
+        self.level -= 1;
+        r
+    }
+
+    fn element(&mut self, v: &Value, top: bool) -> R<()> {
+        let v = match v {
+            Value::Thunk(t) if !self.opts.strict => t.peek(),
+            Value::Lambda(_) if !self.opts.strict && !top => None,
+            v => Some(self.ev.force(v)?),
+        };
+        let Some(v) = v else {
+            self.empty("unevaluated", &[]);
+            return Ok(());
+        };
         match &v {
             Value::Int(n) => self.empty("int", &[("value", &n.to_string())]),
             Value::Bool(b) => self.empty("bool", &[("value", if *b { "true" } else { "false" })]),
@@ -112,9 +181,9 @@ impl Writer<'_> {
             Value::List(l) => {
                 self.open("list", &[]);
                 for x in l.iter() {
-                    self.value(&x.get())?;
+                    self.value(&x.get(), false)?;
                 }
-                self.close("list");
+                self.close();
             }
             Value::Attrs(a) if self.ev.is_derivation(a)? => {
                 let drv_path = self.string_attr(a, &self.ev.syms.drv_path.clone())?;
@@ -133,15 +202,16 @@ impl Writer<'_> {
                 } else {
                     self.empty("repeated", &[]);
                 }
-                self.close("derivation");
+                self.close();
             }
             Value::Attrs(a) => {
                 self.open("attrs", &[]);
                 self.attrs(a)?;
-                self.close("attrs");
+                self.close();
             }
             Value::Lambda(c) => {
-                self.open("function", &[]);
+                let at = self.location(Some(c.def.pos));
+                self.open("function", &at.attrs(None));
                 match &c.def.formals {
                     Some(f) => {
                         let mut attrs = Vec::new();
@@ -158,25 +228,44 @@ impl Writer<'_> {
                         for n in names {
                             self.empty("attr", &[("name", n)]);
                         }
-                        self.close("attrspat");
+                        self.close();
                     }
                     None => {
                         let arg = c.def.arg.as_ref().map_or("", |a| a.as_str());
                         self.empty("varpat", &[("name", arg)]);
                     }
                 }
-                self.close("function");
+                self.close();
             }
             Value::PrimOp(_) | Value::Thunk(_) => self.empty("unevaluated", &[]),
         }
         Ok(())
     }
 
+    /// Where `pos` is, if locations are written.
+    fn location(&self, pos: Option<crate::ast::Pos>) -> Location {
+        let Some(pos) = pos.filter(|_| self.opts.location) else {
+            return Location::default();
+        };
+        let (file, line, column) = self.ev.pos_info(pos);
+        Location {
+            path: file.starts_with('/').then_some(file),
+            at: Some((column.to_string(), line.to_string())),
+        }
+    }
+
     /// The value of a derivation's `drvPath` or `outPath`, if it is a
     /// string. Its context is collected when the attribute itself is written.
     fn string_attr(&mut self, a: &Attrs, k: &Sym) -> R<Option<String>> {
         let Some(v) = a.get(k) else { return Ok(None) };
-        Ok(match self.ev.force(&v)? {
+        let v = match &v {
+            Value::Thunk(t) if !self.opts.strict => match t.peek() {
+                Some(v) => v,
+                None => return Ok(None),
+            },
+            v => self.ev.force(v)?,
+        };
+        Ok(match v {
             Value::Str(s) => Some(s.s.clone()),
             _ => None,
         })
@@ -184,9 +273,10 @@ impl Writer<'_> {
 
     fn attrs(&mut self, a: &Attrs) -> R<()> {
         for (k, x) in a.iter() {
-            self.open("attr", &[("name", k.as_str())]);
-            self.value(&x.get())?;
-            self.close("attr");
+            let at = self.location(a.position(k));
+            self.open("attr", &at.attrs(Some(k.as_str())));
+            self.value(&x.get(), false)?;
+            self.close();
         }
         Ok(())
     }
