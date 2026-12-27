@@ -134,6 +134,9 @@ reads them.
   and `fsync-metadata` decide what is flushed to disk, `build --rebuild` and
   `--check` work through a daemon, `copy --include-outputs` copies the outputs
   a daemon has, and a closed output ends a command without a panic (#331).
+- `build --rebuild` and `--check` leave the outputs in place while they are
+  rebuilt, as in Nix, so that other builds and programs go on using them
+  (#331).
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
   also copy the valid outputs of the derivations in the closure, as in Nix.
 - `store add --mode git` and `hash path --mode git` ingest Git objects

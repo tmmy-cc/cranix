@@ -1109,48 +1109,67 @@ impl<'d> Conn<'d> {
     }
 
     /// Rebuilds the derivations of `targets`, whose outputs have to be
-    /// valid, and compares the outputs.
+    /// valid, and compares all their outputs. Paths are made valid.
     fn check_with_results(
         &self,
         targets: &[DerivedPath],
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let s = self.store();
-        let mut opts = self.opts.clone();
-        opts.logger = Some(self.logger());
+        for t in targets {
+            if let DerivedPath::Built {
+                drv,
+                outputs: Some(names),
+            } = t
+            {
+                let mut wanted = Wanted::default();
+                wanted.add(drv, Some(names));
+                s.check_wanted(&wanted, drv, &s.read_derivation(drv)?)?;
+            }
+        }
         let mut done: BTreeMap<StorePath, BuildResult> = BTreeMap::new();
         let mut out = Vec::new();
         for t in targets {
-            let DerivedPath::Built { drv, .. } = t else {
-                out.push((t.clone(), BuildResult::new(BuildStatus::AlreadyValid)));
+            let DerivedPath::Built { drv, outputs } = t else {
+                out.extend(self.build_with_results(std::slice::from_ref(t))?);
                 continue;
             };
             if !done.contains_key(drv) {
-                let failed = |status, msg| {
-                    let mut res = BuildResult::new(status);
-                    res.error_msg = msg;
-                    res
-                };
-                let res = match s.check_derivation(drv, &opts) {
-                    Err(e) => failed(BuildStatus::MiscFailure, e),
-                    Ok(diffs) if diffs.is_empty() => {
-                        let mut res = BuildResult::new(BuildStatus::Built);
-                        for (n, p) in self.present_outputs(drv, &s.read_derivation(drv)?) {
-                            res.built_outputs
-                                .insert(n.clone(), proto::Realisation::new(n, p));
-                        }
-                        res
-                    }
-                    Ok(diffs) => {
-                        let msgs: Vec<String> =
-                            diffs.iter().map(|d| d.message(&s.dir, drv)).collect();
-                        failed(BuildStatus::NotDeterministic, msgs.join("\n"))
-                    }
-                };
-                done.insert(drv.clone(), res);
+                done.insert(drv.clone(), self.check(drv)?);
             }
-            out.push((t.clone(), done[drv].clone()));
+            let mut res = done[drv].clone();
+            res.built_outputs
+                .retain(|n, _| outputs.as_ref().is_none_or(|o| o.contains(n)));
+            out.push((t.clone(), res));
         }
         Ok(out)
+    }
+
+    /// Rebuilds `drv` and compares its outputs.
+    fn check(&self, drv: &StorePath) -> Result<BuildResult> {
+        // No collection of this process takes what the rebuild uses.
+        let _g = self.d.gc.read().unwrap();
+        let s = self.store();
+        let mut opts = self.build_opts();
+        opts.substitute &= self.substitute;
+        let failed = |status, error_msg| BuildResult {
+            error_msg,
+            ..BuildResult::new(status)
+        };
+        Ok(match s.check_derivation(drv, &opts) {
+            Err(e) => failed(BuildStatus::MiscFailure, e),
+            Ok(diffs) if diffs.is_empty() => {
+                let mut res = BuildResult::new(BuildStatus::Built);
+                for (n, p) in self.present_outputs(drv, &s.read_derivation(drv)?) {
+                    res.built_outputs
+                        .insert(n.clone(), proto::Realisation::new(n, p));
+                }
+                res
+            }
+            Ok(diffs) => {
+                let msgs: Vec<String> = diffs.iter().map(|d| d.message(&s.dir, drv)).collect();
+                failed(BuildStatus::NotDeterministic, msgs.join("\n"))
+            }
+        })
     }
 
     fn check_mode(&self, mode: u64) -> Result<()> {

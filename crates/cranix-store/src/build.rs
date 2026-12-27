@@ -1218,7 +1218,8 @@ impl Store {
                 }
             } else {
                 let outs: Vec<&StorePath> = places.iter().map(|(_, p)| p).collect();
-                self.run_builder(drv_path, drv, &inputs, &outs, opts, &log, &rewrites)?;
+                let dests: Vec<PathBuf> = outs.iter().map(|p| self.real_path(p)).collect();
+                self.run_builder(drv_path, drv, &inputs, &outs, &dests, opts, &log, &rewrites)?;
             }
 
             let mut candidates = inputs;
@@ -1495,12 +1496,16 @@ impl Store {
         Ok(())
     }
 
+    /// Runs the builder of `drv`, which writes `outputs`. A sandbox with a
+    /// store of its own has them there; they are moved to `dests` then.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_builder(
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
         inputs: &BTreeSet<StorePath>,
         outputs: &[&StorePath],
+        dests: &[PathBuf],
         opts: &BuildOptions,
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
@@ -1615,6 +1620,7 @@ impl Store {
                 &top_s,
                 inputs,
                 outputs,
+                dests,
                 opts,
                 build_log,
                 rewrites,
@@ -1635,11 +1641,10 @@ impl Store {
         }
         if let (Ok(()), Some(u)) = (&r, &user) {
             // The outputs go back to root before they are canonicalised.
-            r = outputs
+            r = dests
                 .iter()
-                .map(|p| self.real_path(p))
                 .filter(|p| p.symlink_metadata().is_ok())
-                .try_for_each(|p| u.take_back(&p));
+                .try_for_each(|p| u.take_back(p));
         }
         let failed = r.is_err();
         let cleaned = sb.cleanup();
@@ -1665,6 +1670,7 @@ impl Store {
         top_s: &str,
         inputs: &BTreeSet<StorePath>,
         outputs: &[&StorePath],
+        dests: &[PathBuf],
         opts: &BuildOptions,
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
@@ -2087,7 +2093,7 @@ impl Store {
                 self.dir.print(drv_path)
             )));
         }
-        sb.collect_outputs(self, outputs)
+        sb.collect_outputs(self, outputs, dests)
     }
 
     pub(crate) fn builtin_fetchurl(
@@ -2444,7 +2450,7 @@ pub(crate) fn kill_group(pgid: libc::pid_t) {
 pub(crate) type Built = Mutex<HashMap<StorePath, BTreeMap<String, StorePath>>>;
 
 /// Files that are removed when this is dropped.
-struct Unused(Vec<PathBuf>);
+pub(crate) struct Unused(pub(crate) Vec<PathBuf>);
 
 impl Drop for Unused {
     fn drop(&mut self) {

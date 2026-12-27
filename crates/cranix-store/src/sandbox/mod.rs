@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::RawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cranix_core::{Derivation, StorePath};
@@ -508,13 +508,18 @@ impl Sandbox {
         }
     }
 
-    /// Moves the outputs a build left inside the sandbox into the store.
-    pub fn collect_outputs(&self, store: &Store, outputs: &[&StorePath]) -> Result<()> {
+    /// Moves the outputs a build left inside the sandbox to `dests`.
+    pub fn collect_outputs(
+        &self,
+        store: &Store,
+        outputs: &[&StorePath],
+        dests: &[PathBuf],
+    ) -> Result<()> {
         match self {
             #[cfg(target_os = "linux")]
-            Sandbox::Linux(c) => c.collect_outputs(store, outputs),
+            Sandbox::Linux(c) => c.collect_outputs(store, outputs, dests),
             _ => {
-                let _ = (store, outputs);
+                let _ = (store, outputs, dests);
                 Ok(())
             }
         }

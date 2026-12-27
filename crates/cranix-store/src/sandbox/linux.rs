@@ -385,16 +385,20 @@ impl Chroot {
         c
     }
 
-    pub fn collect_outputs(&self, store: &Store, outputs: &[&StorePath]) -> Result<()> {
-        for p in outputs {
+    pub fn collect_outputs(
+        &self,
+        store: &Store,
+        outputs: &[&StorePath],
+        dests: &[PathBuf],
+    ) -> Result<()> {
+        for (p, real) in outputs.iter().zip(dests) {
             let inside = self.root.join(store.dir.print(p).trim_start_matches('/'));
             if inside.symlink_metadata().is_ok() {
-                let real = store.real_path(p);
                 // An output that was valid before the build stays.
                 if real.symlink_metadata().is_ok() {
                     continue;
                 }
-                fs::rename(&inside, &real).map_err(io_err("moving output", &inside))?;
+                fs::rename(&inside, real).map_err(io_err("moving output", &inside))?;
             }
         }
         Ok(())

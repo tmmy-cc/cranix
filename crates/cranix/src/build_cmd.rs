@@ -316,7 +316,8 @@ fn build(
         true => Wanted::all(&paths),
         false => drvs.iter().collect(),
     };
-    let present = || match how.hosted {
+    // It takes a store that has the outputs itself.
+    let present = || match how.hosted && !how.check {
         true => flake_cmd::present_outputs(ev, &wanted),
         false => None,
     };

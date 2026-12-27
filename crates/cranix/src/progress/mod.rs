@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cranix_store::activity::{Field, act, lvl, res};
+use cranix_store::activity::{Field, act, build_name, lvl, res};
 use cranix_store::build::BuildLogger;
 use serde_json::{Value, json};
 
@@ -291,9 +291,7 @@ impl Sink for RawSink {
                 if ty == act::BUILD
                     && let Some(Field::Str(drv)) = fields.first()
                 {
-                    let base = drv.rsplit('/').next().unwrap_or(drv);
-                    let name = base.split_once('-').map_or(base, |(_, n)| n);
-                    let name = name.strip_suffix(".drv").unwrap_or(name).to_string();
+                    let name = build_name(drv).to_string();
                     self.names.lock().unwrap().insert(id, name);
                 }
             }
@@ -301,6 +299,8 @@ impl Sink for RawSink {
                 if ty == res::BUILD_LOG_LINE
                     && self.show_output.load(Ordering::Relaxed)
                     && let Some(Field::Str(line)) = fields.first()
+                    // Structured messages of the builder are no output.
+                    && !line.starts_with("@nix ")
                 {
                     let names = self.names.lock().unwrap();
                     match names.get(&id) {
@@ -418,17 +418,20 @@ pub fn set_graph(
 
 /// Prints an informational line on stderr in the chosen format.
 pub fn info(text: &str) {
+    message(lvl::INFO, text);
+}
+
+/// Prints `text`, a message of `level`, on stderr in the chosen format.
+pub fn message(level: u64, text: &str) {
+    let e = Event::Msg {
+        level,
+        text: text.to_string(),
+    };
     match ACTIVE.get() {
         None => eprintln!("{text}"),
-        Some(Active::Raw(l)) => l.message(text),
-        Some(Active::Json(l)) => l.0.event(Event::Msg {
-            level: lvl::INFO,
-            text: text.to_string(),
-        }),
-        Some(Active::Tree(l)) => l.0.event(Event::Msg {
-            level: lvl::INFO,
-            text: text.to_string(),
-        }),
+        Some(Active::Raw(l)) => l.0.event(e),
+        Some(Active::Json(l)) => l.0.event(e),
+        Some(Active::Tree(l)) => l.0.event(e),
     }
 }
 
@@ -443,10 +446,7 @@ pub fn close() {
 /// the activity it was in follows, which nix-output-monitor reads.
 pub fn interrupted(waiting: u64) {
     if let Some(Active::Json(l)) = ACTIVE.get() {
-        l.0.event(Event::Msg {
-            level: lvl::ERROR,
-            text: cranix_store::interrupt::MESSAGE.to_string(),
-        });
+        message(lvl::ERROR, cranix_store::interrupt::MESSAGE);
         l.0.event(Event::Stop { id: waiting });
     } else {
         finish(Some(&format!(
@@ -458,31 +458,9 @@ pub fn interrupted(waiting: u64) {
 
 /// Ends the display and prints `error`, if any, in the chosen format.
 pub fn finish(error: Option<&str>) {
-    match ACTIVE.get() {
-        None => {
-            if let Some(e) = error {
-                eprintln!("{e}");
-            }
-        }
-        Some(Active::Raw(l)) => {
-            if let Some(e) = error {
-                l.message(e);
-            }
-        }
-        Some(Active::Json(l)) => {
-            if let Some(e) = error {
-                l.0.event(Event::Msg {
-                    level: lvl::ERROR,
-                    text: e.to_string(),
-                });
-            }
-        }
-        Some(Active::Tree(l)) => {
-            l.0.finish();
-            if let Some(e) = error {
-                eprintln!("{e}");
-            }
-        }
+    close();
+    if let Some(e) = error {
+        message(lvl::ERROR, e);
     }
 }
 

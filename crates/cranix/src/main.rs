@@ -708,6 +708,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     end_with_closed_output();
+    cranix_fetchers::print_messages_with(progress::message);
     default_ssl_cert_file();
     raise_open_file_limit();
     install_interrupt_handler();

@@ -259,7 +259,7 @@ fn copy_between_local_stores(
     for (info, reg) in src.infos_to_send(&missing.iter().cloned().collect())? {
         check_signature(&dst, &info, &reg, keys)?;
         let p = info.path.clone();
-        let real = src.real_path(&p);
+        let real = src.readable_path(&p);
         let nar = if real.exists() {
             let mut nar = Vec::new();
             nar::dump(&real, &mut nar).map_err(|e| e.to_string())?;
@@ -435,7 +435,8 @@ fn copy_to_ssh(
     for (i, _) in &infos {
         eprintln!("copying path '{}' to '{uri}'...", store.dir.print(&i.path));
     }
-    let nar_of = |info: &PathInfo, w: &mut dyn Write| nar::dump(&store.real_path(&info.path), w);
+    let nar_of =
+        |info: &PathInfo, w: &mut dyn Write| nar::dump(&store.readable_path(&info.path), w);
     remote.add_paths(&infos, &nar_of, check_sigs)
 }
 
@@ -575,7 +576,7 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
             .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
         cache.add_path(
             &store.dir,
-            &store.real_path(p),
+            &store.readable_path(p),
             &info,
             &store.query_sigs(p)?,
             &keys,
@@ -603,7 +604,7 @@ fn export_nars(store: &Store, sel: &Selection, dir: &std::path::Path) -> Result<
         let f =
             fs::File::create(&file).map_err(|e| format!("creating '{}': {e}", file.display()))?;
         let mut w = std::io::BufWriter::new(f);
-        nar::dump(&store.real_path(p), &mut w)
+        nar::dump(&store.readable_path(p), &mut w)
             .and_then(|_| w.flush())
             .map_err(|e| format!("writing '{}': {e}", file.display()))?;
         index.push(serde_json::json!({

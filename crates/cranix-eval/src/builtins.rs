@@ -1021,18 +1021,18 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("trace", 2, |ev, a| {
         let v = ev.force(&a[0])?;
-        cranix_fetchers::count_message();
-        match &v {
-            Value::Str(s) => eprintln!("trace: {}", s.s),
-            _ => eprintln!("trace: {}", crate::print::print_value(ev, &v, false)?),
-        }
+        let text = match &v {
+            Value::Str(s) => s.s.to_string(),
+            _ => crate::print::print_value(ev, &v, false)?,
+        };
+        cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
         ev.force(&a[1])
     }),
     prim!("traceVerbose", 2, |ev, a| {
         if ev.opts.trace_verbose {
             let v = ev.force(&a[0])?;
-            cranix_fetchers::count_message();
-            eprintln!("trace: {}", crate::print::print_value(ev, &v, false)?);
+            let text = crate::print::print_value(ev, &v, false)?;
+            cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
         }
         ev.force(&a[1])
     }),
@@ -1093,8 +1093,8 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("warn", 2, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;
-        cranix_fetchers::count_message();
-        eprintln!("evaluation warning: {s}");
+        let text = format!("evaluation warning: {s}");
+        cranix_fetchers::message(cranix_fetchers::LEVEL_WARN, &text);
         if ev.abort_on_warn.get() {
             return err_kind(
                 ErrKind::Abort,

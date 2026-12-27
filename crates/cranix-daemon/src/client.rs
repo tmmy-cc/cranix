@@ -1,7 +1,7 @@
 //! Client side of the worker protocol: talks to `nix-daemon` (or `cranix
 //! daemon`) over a Unix socket or over `ssh … nix-daemon --stdio`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
+use cranix_store::activity::{act, build_name};
 use cranix_store::cancel::Cancel;
 use cranix_store::{Missing, PathInfo, Registered};
 
@@ -889,34 +890,46 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
     if let Some(l) = &log.activities {
         return forward_stderr(r, version, l.as_ref());
     }
+    // The names of the builds that run.
+    let mut names: HashMap<u64, String> = HashMap::new();
     loop {
         match r.read_u64().map_err(&e)? {
             proto::STDERR_LAST => return Ok(()),
             proto::STDERR_NEXT => print(&r.read_string().map_err(&e)?),
             proto::STDERR_ERROR => return Err(proto::read_error(r, version).map_err(&e)?),
             proto::STDERR_START_ACTIVITY => {
-                let _id = r.read_u64().map_err(&e)?;
+                let id = r.read_u64().map_err(&e)?;
                 let level = r.read_u64().map_err(&e)?;
-                let _ty = r.read_u64().map_err(&e)?;
+                let ty = r.read_u64().map_err(&e)?;
                 let text = r.read_string().map_err(&e)?;
-                proto::read_fields(r).map_err(&e)?;
+                let fields = proto::read_fields(r).map_err(&e)?;
+                if ty == act::BUILD
+                    && let Some(Field::Str(drv)) = fields.first()
+                {
+                    names.insert(id, build_name(drv).to_string());
+                }
                 let _parent = r.read_u64().map_err(&e)?;
                 if level <= 3 && !text.is_empty() && log.sink.is_none() {
                     print(&text);
                 }
             }
             proto::STDERR_STOP_ACTIVITY => {
-                r.read_u64().map_err(&e)?;
+                names.remove(&r.read_u64().map_err(&e)?);
             }
             proto::STDERR_RESULT => {
-                let _id = r.read_u64().map_err(&e)?;
+                let id = r.read_u64().map_err(&e)?;
                 let ty = r.read_u64().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
                 if ty == proto::RES_BUILD_LOG_LINE
                     && (log.build_logs || log.sink.is_some())
                     && let Some(Field::Str(s)) = fields.first()
                 {
-                    print(s);
+                    // Structured messages of the builder are no output.
+                    match names.get(&id).filter(|_| log.sink.is_none()) {
+                        Some(_) if s.starts_with("@nix ") => {}
+                        Some(n) => print(&format!("{n}> {s}")),
+                        None => print(s),
+                    }
                 }
             }
             proto::STDERR_READ | proto::STDERR_WRITE => {

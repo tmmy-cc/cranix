@@ -116,3 +116,26 @@ fn timestamp_fails_with_the_difference() {
     assert!(again.status.success());
     assert_eq!(String::from_utf8(again.stdout).unwrap().trim(), out);
 }
+
+/// The rebuild gets other paths where the outputs are in place; what it
+/// writes about its own paths is the same afterwards.
+#[test]
+fn outputs_that_name_themselves_and_each_other_pass() {
+    let env = Env::new("self");
+    let e = r#"derivation { name = "names"; system = builtins.currentSystem; builder = "/bin/sh";
+      outputs = [ "out" "dev" ]; args = [ "-c" "echo $out > $out; echo $dev $out > $dev" ]; }"#;
+    let first = env.build(e, &[]);
+    let err = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{err}");
+    let o = env.build(e, &["--check"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    let names = fs::read_dir(env.root.join("store/store")).unwrap();
+    let names = names.map(|n| n.unwrap().file_name().into_string().unwrap());
+    let left: Vec<String> = names.filter(|n| n.contains("-names")).collect();
+    assert_eq!(
+        left.iter().filter(|n| !n.ends_with(".drv")).count(),
+        2,
+        "{left:?}"
+    );
+}

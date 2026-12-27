@@ -248,7 +248,7 @@ impl Session {
         if !missing.is_empty() {
             let infos = eval.infos_to_send(&missing)?;
             let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
-                cranix_core::nar::dump(&eval.real_path(&info.path), w)
+                cranix_core::nar::dump(&eval.readable_path(&info.path), w)
             };
             c.add_paths(&infos, &nar_of, false)?;
         }

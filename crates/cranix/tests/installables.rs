@@ -297,6 +297,31 @@ fn copy_from_a_daemon() {
     assert_eq!(e.narinfos("all"), 3);
 }
 
+/// The derivation names one that names another, whose outputs the
+/// evaluation wrote no files for.
+#[test]
+fn copy_the_outputs_of_dependencies_from_a_daemon() {
+    let e = Env::new("deps");
+    let (_daemon, store) = e.daemon();
+    fs::write(
+        e.0.join("deps.nix"),
+        r#"let d = name: text: derivation { inherit name; system = builtins.currentSystem;
+          builder = "/bin/sh"; args = [ "-c" text ]; };
+          low = d "low" "echo 1 > $out"; mid = d "mid" "read x < ${low}; echo $x ${low} > $out";
+        in d "top" "read x < ${mid}; echo $x ${mid} > $out""#,
+    )
+    .unwrap();
+    let build = ["--store", &store, "build", "--no-link", "-f", "deps.nix"];
+    e.run(&build, "").unwrap();
+    let drv = ["--store", &store, "instantiate", "deps.nix"];
+    let drv = e.run(&drv, "").unwrap();
+    let to = format!("file://{}", e.0.join("deps").display());
+    let copy = ["--store", &store, "copy", "--to", &to];
+    let args = [&copy[..], &["--include-outputs", drv.trim()]].concat();
+    e.run(&args, "").unwrap();
+    assert_eq!(e.narinfos("deps"), 6);
+}
+
 #[test]
 fn a_daemon_compares_a_rebuild() {
     let e = Env::new("dcheck");
@@ -319,6 +344,43 @@ fn a_daemon_compares_a_rebuild() {
     build(&["--rebuild", "same"]).unwrap();
     let err = build(&["--rebuild", "same", "other"]).unwrap_err();
     assert!(err.contains("differs from its rebuild"), "{err}");
+
+    fs::create_dir(e.0.join("fl")).unwrap();
+    fs::write(
+        e.0.join("fl/flake.nix"),
+        r#"{ outputs = _: { same = (import ./c.nix).same; }; }"#.replace(
+            "(import ./c.nix)",
+            &format!("(import {}/c.nix)", e.0.display()),
+        ),
+    )
+    .unwrap();
+    let flake = format!("path:{}/fl#same", e.0.display());
+    let args = ["--store", &store, "build", "--no-link", "--impure"];
+    e.run(&[&args[..], &["--rebuild", &flake]].concat(), "")
+        .unwrap();
+}
+
+/// The lines of a build start with its name, with a daemon and a log or
+/// without.
+#[test]
+fn a_daemon_build_prints_named_lines() {
+    let e = Env::new("lines");
+    let (_daemon, store) = e.daemon();
+    let log = e.0.join("log");
+    let set = ["--option", "json-log-path", log.to_str().unwrap()];
+    for (name, extra) in [("one", &[][..]), ("two", &set)] {
+        let expr = format!(
+            r#"derivation {{ name = "{name}"; system = builtins.currentSystem;
+              builder = "/bin/sh"; args = [ "-c" "echo hi; echo '@nix {{}}'; exit 1" ]; }}"#
+        );
+        let args = ["--store", &store, "build", "--no-link", "-L", "--expr"];
+        let err = e
+            .run(&[&args[..], &[&expr], extra].concat(), "")
+            .unwrap_err();
+        let lines: Vec<&str> = err.lines().filter(|l| l.contains("> ")).collect();
+        assert_eq!(lines[0], format!("{name}> hi"), "{err}");
+        assert!(!err.contains(&format!("{name}> @nix")), "{err}");
+    }
 }
 
 #[test]
@@ -343,6 +405,25 @@ fn a_log_file_has_the_events_as_json() {
     let text = fs::read_to_string(&log).unwrap();
     let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     assert!(last["msg"].as_str().unwrap().contains("gone"), "{text}");
+    assert_eq!(last["level"], 0);
+
+    let warn = [
+        "eval",
+        "--expr",
+        "builtins.trace \"seen\" (builtins.warn \"old\" 1)",
+    ];
+    e.run(&[&warn[..], &set].concat(), "").unwrap();
+    let text = fs::read_to_string(&log).unwrap();
+    let last: Vec<serde_json::Value> = text
+        .lines()
+        .rev()
+        .take(2)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(last[0]["msg"], "evaluation warning: old");
+    assert_eq!(last[0]["level"], 1);
+    assert_eq!(last[1]["msg"], "trace: seen");
+    assert_eq!(last[1]["level"], 0);
     assert!(text.lines().count() > events.len());
 
     let nowhere = [

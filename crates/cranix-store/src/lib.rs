@@ -574,6 +574,11 @@ impl Store {
         PathBuf::from(logical)
     }
 
+    /// [`Store::resolve`] of the store path `p`.
+    pub fn readable_path(&self, p: &StorePath) -> PathBuf {
+        self.resolve(&self.dir.print(p))
+    }
+
     /// The state directory of Nix (`…/var/nix`).
     pub fn nix_state_dir(&self) -> Option<PathBuf> {
         Some(self.nix().state().to_path_buf())

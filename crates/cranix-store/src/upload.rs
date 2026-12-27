@@ -338,7 +338,7 @@ impl<'a> Uploads<'a> {
             copy.progress(0, info.nar_size, 0, 0);
             self.cache.add_path(
                 &store.dir,
-                &store.real_path(p),
+                &store.readable_path(p),
                 &info,
                 &store.query_sigs(p)?,
                 &self.target.keys,
