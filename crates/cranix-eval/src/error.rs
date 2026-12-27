@@ -16,6 +16,8 @@ pub enum ErrKind {
     /// Failed `assert`; catchable by `tryEval`.
     Assert,
     Abort,
+    /// The evaluation is nested too deeply.
+    Overflow,
     Other,
 }
 

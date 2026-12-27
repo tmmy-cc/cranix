@@ -1147,7 +1147,10 @@ impl Eval {
     fn call_lambda(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
         let d = self.depth.get();
         if d >= self.opts.max_call_depth {
-            return err("stack overflow; max-call-depth exceeded");
+            return crate::error::err_kind(
+                crate::error::ErrKind::Overflow,
+                "stack overflow; max-call-depth exceeded",
+            );
         }
         self.count_step()?;
         crate::stack::check()?;

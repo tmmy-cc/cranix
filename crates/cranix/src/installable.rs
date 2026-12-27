@@ -674,8 +674,7 @@ fn source_value(ev: &Eval, source: &Source) -> R<Value> {
                 .or_else(|e| err(format!("reading standard input: {e}")))?;
             ev.eval_string(&text, &crate::cwd())?
         }
-        (None, Some(f)) if Path::new(f).is_absolute() => ev.import(f)?,
-        (None, Some(f)) => ev.import(&format!("{}/{f}", crate::cwd()))?,
+        (None, Some(f)) => crate::import_file(ev, f)?,
         (None, None) => return err("no file or expression to evaluate"),
     };
     ev.force(&v)

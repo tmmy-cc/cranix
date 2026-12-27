@@ -235,7 +235,9 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         return Ok(Plan::Cranix(v));
     }
     let (store, args) = store_args(args, env);
-    let args = if matches!(name, "nix-build" | "nix-instantiate") {
+    // `--eval` looks its files up itself, next to expressions and others.
+    let eval = |a: &String| a == "--eval" || a == "--eval-only";
+    let args = if matches!(name, "nix-build" | "nix-instantiate") && !args.iter().any(eval) {
         lookup_files(args)
     } else {
         args
@@ -244,18 +246,8 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
     match name {
         "nix" => nix(&store, args),
         "nix-instantiate" => {
-            if let Some(i) = args.iter().position(|a| a == "--find-file") {
-                let name = args.get(i + 1).ok_or("--find-file requires an argument")?;
-                let mut rest: Vec<String> = args[..i].to_vec();
-                rest.extend(args[i + 2..].iter().cloned());
-                return Ok(cranix(
-                    [
-                        s(&["eval", "--raw", "--expr"]),
-                        vec![format!("toString <{name}>")],
-                        rest,
-                    ]
-                    .concat(),
-                ));
+            if args.iter().any(|a| a == "--find-file") {
+                return Ok(cranix([s(&["eval", "--instantiate"]), args].concat()));
             }
             if args.iter().any(|a| a == "--eval" || a == "--eval-only") {
                 let rest = args
@@ -1365,7 +1357,7 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-instantiate", &["--find-file", "nixpkgs"]),
-            cranix(&["eval", "--raw", "--expr", "toString <nixpkgs>"])
+            cranix(&["eval", "--instantiate", "--find-file", "nixpkgs"])
         );
         assert_eq!(
             plan_of(

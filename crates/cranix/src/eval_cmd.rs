@@ -214,6 +214,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let mut form = Form::Plain;
     let (mut exprs, mut strict, mut location) = (false, false, true);
+    let mut find = false;
     let (mut attrs, mut files) = (Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -229,8 +230,16 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--json" => form = Form::Json,
             "--no-location" => location = false,
             "--strict" => strict = true,
-            "--read-write-mode" | "--dry-run" | "--indirect" => {}
-            "--add-root" => drop(it.next()),
+            "--find-file" => find = true,
+            // These concern builds and output that an evaluation lacks.
+            "--read-write-mode" | "--readonly-mode" | "--dry-run" | "--indirect" | "--debug"
+            | "--vomit" | "--repair" | "--fallback" | "-k" | "--keep-going" | "-K"
+            | "--keep-failed" | "-Q" | "--no-build-output" => {}
+            "--add-root" | "-j" | "--eval-store" => {
+                it.next()
+                    .ok_or_else(|| format!("'{a}' requires an argument"))?;
+            }
+            f if f.len() > 1 && f.starts_with('-') && f[1..].bytes().all(|c| c == b'v') => {}
             "--impure" => {}
             f if f.starts_with('-') && f != "-" => {
                 return Err(format!("unrecognised flag '{f}'"));
@@ -250,6 +259,11 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let ev = crate::new_eval(cli)?;
     let run = |file: &str| -> R<()> {
+        if find {
+            let v = ev.eval_string(&format!("toString <{file}>"), &crate::cwd())?;
+            println!("{}", ev.force_plain_str(&v)?);
+            return Ok(());
+        }
         let root = match file {
             "-" => {
                 let mut text = String::new();
@@ -259,10 +273,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                 ev.eval_string(&text, &crate::cwd())?
             }
             e if exprs => ev.eval_string(e, &crate::cwd())?,
-            f => ev.import(&match f.starts_with('/') {
-                true => f.to_string(),
-                false => format!("{}/{f}", crate::cwd()),
-            })?,
+            f => crate::import_file(&ev, f)?,
         };
         for path in &attrs {
             let mut v = crate::select_attr(&ev, cli, root.clone(), path)?;

@@ -121,3 +121,39 @@ fn write_to_makes_files_and_directories() {
     assert_eq!((read("a"), read("b/c")), ("x".into(), "y".into()));
     assert!(write("\"z\"").unwrap_err().ends_with("already exists"));
 }
+
+#[test]
+fn instantiate_finds_files_and_takes_build_flags() {
+    let d = Dir::new("flags");
+    std::fs::write(d.0.join("a.nix"), "{ a = 5; }").unwrap();
+    std::fs::create_dir(d.0.join("np")).unwrap();
+    std::fs::write(d.0.join("np/default.nix"), "{ a = 1; }").unwrap();
+    let run = |args: &[&str]| d.run("nix-instantiate", &[&["-I", "."], args].concat());
+    for flags in [
+        &["--readonly-mode"][..],
+        &["-v"],
+        &["-vv"],
+        &["-j", "3"],
+        &["-k", "-K", "-Q"],
+        &["--eval-store", "dummy://"],
+    ] {
+        let args = [&["--eval", "a.nix", "-A", "a"], flags].concat();
+        assert_eq!(run(&args).unwrap(), "5\n", "{flags:?}");
+    }
+    assert!(run(&["--eval", "a.nix", "--nonsense"]).is_err());
+    assert_eq!(
+        run(&["--eval", "a.nix", "<np>", "-A", "a."]).unwrap(),
+        "5\n1\n"
+    );
+    let np = d.0.canonicalize().unwrap().join("np");
+    let found = run(&["--find-file", "np", "np/default.nix"]).unwrap();
+    let names: Vec<_> = found
+        .lines()
+        .map(|l| std::path::Path::new(l).canonicalize().unwrap())
+        .collect();
+    assert_eq!(names, [np.clone(), np.join("default.nix")]);
+    assert_eq!(
+        run(&["--eval", "a.nix", "-A", "\"a"]).unwrap_err(),
+        "error: missing closing quote in selection path '\"a'"
+    );
+}
