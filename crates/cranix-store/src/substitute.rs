@@ -42,6 +42,25 @@ pub struct Substituters {
     lookups: Mutex<HashMap<StorePath, Option<(usize, NarInfo)>>>,
 }
 
+/// What is known of closures in the substituters.
+#[derive(Default)]
+pub(crate) struct Closures {
+    /// Valid in the store already.
+    valid: BTreeSet<StorePath>,
+    /// Paths that a substituter has.
+    found: BTreeMap<StorePath, NarInfo>,
+    /// Paths that no substituter has, or not with their closure.
+    broken: BTreeSet<StorePath>,
+    /// The ones [`Store::extend_plan`] has returned.
+    planned: BTreeSet<StorePath>,
+}
+
+impl Closures {
+    fn known(&self, p: &StorePath) -> bool {
+        self.valid.contains(p) || self.found.contains_key(p) || self.broken.contains(p)
+    }
+}
+
 impl Substituters {
     pub fn new(
         caches: Vec<BinaryCache>,
@@ -363,7 +382,70 @@ impl Store {
         Some(plan)
     }
 
-    /// Fetches the realisations of the outputs `wanted` of `drv` that have no static path
+    /// The paths that [`Store::substitution_plan`] would add to what the
+    /// earlier calls with `seen` returned; every path is looked at once.
+    pub(crate) fn extend_plan(
+        &self,
+        seen: &mut Closures,
+        paths: &[StorePath],
+    ) -> Option<Vec<(StorePath, NarInfo)>> {
+        self.explore(seen, paths);
+        if paths.iter().any(|p| seen.broken.contains(p)) {
+            return None;
+        }
+        let mut new = Vec::new();
+        let mut todo = paths.to_vec();
+        while let Some(p) = todo.pop() {
+            if let Some(ni) = seen.found.get(&p)
+                && seen.planned.insert(p.clone())
+            {
+                todo.extend(ni.references.iter().cloned());
+                new.push((p, ni.clone()));
+            }
+        }
+        Some(new)
+    }
+
+    /// Looks at the closures of `paths` as far as `seen` lacks them.
+    fn explore(&self, seen: &mut Closures, paths: &[StorePath]) {
+        let mut referrers: BTreeMap<StorePath, Vec<StorePath>> = BTreeMap::new();
+        let mut broken = Vec::new();
+        let mut frontier: BTreeSet<StorePath> = paths.iter().cloned().collect();
+        while !frontier.is_empty() {
+            frontier.retain(|p| !seen.known(p));
+            let (valid, missing): (Vec<_>, Vec<_>) =
+                frontier.into_iter().partition(|p| self.is_valid(p));
+            seen.valid.extend(valid);
+            let mut infos = self.substitutable_infos(&missing);
+            frontier = BTreeSet::new();
+            for p in missing {
+                let Some(ni) = infos.remove(&p) else {
+                    seen.broken.insert(p.clone());
+                    broken.push(p);
+                    continue;
+                };
+                for r in ni.references.iter().filter(|r| **r != p) {
+                    if seen.broken.contains(r) {
+                        broken.push(r.clone());
+                    }
+                    referrers.entry(r.clone()).or_default().push(p.clone());
+                    frontier.insert(r.clone());
+                }
+                seen.found.insert(p, ni);
+            }
+        }
+        // What refers to a path that cannot be fetched cannot be either.
+        while let Some(p) = broken.pop() {
+            for r in referrers.remove(&p).unwrap_or_default() {
+                if seen.broken.insert(r.clone()) {
+                    broken.push(r);
+                }
+            }
+        }
+    }
+
+    /// Fetches the realisations of the outputs `wanted` of `drv` that have no
+    /// static path
     /// from the caches, with the paths they name. Realisations need a
     /// signature by a trusted key when `require-sigs` is set. Returns
     /// whether every output of `drv` is known afterwards.

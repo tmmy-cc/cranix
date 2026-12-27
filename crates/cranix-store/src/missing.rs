@@ -2,11 +2,12 @@
 //! which paths it fetches from substituters and which it cannot obtain,
 //! and Nix's summary of that (`printMissing`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use cranix_core::{NarInfo, StoreDir, StorePath};
 
 use crate::Store;
+use crate::substitute::Closures;
 use crate::wanted::Wanted;
 
 /// The answer to a missing-paths query.
@@ -21,7 +22,7 @@ pub struct Missing {
 
 impl Missing {
     /// Adds the paths of a substitution plan and their sizes.
-    pub fn add_plan(&mut self, plan: BTreeMap<StorePath, NarInfo>) {
+    pub fn add_plan(&mut self, plan: impl IntoIterator<Item = (StorePath, NarInfo)>) {
         for (p, ni) in plan {
             if self.substitute.insert(p) {
                 self.download_size += ni.file_size.unwrap_or(0);
@@ -65,7 +66,8 @@ impl Missing {
 }
 
 impl Store {
-    /// What realising the outputs `wanted` and the paths `opaque` would do, substituting only when `substitute` is set.
+    /// What realising the outputs `wanted` and the paths `opaque` would do,
+    /// substituting only when `substitute` is set.
     pub fn query_missing(
         &self,
         wanted: &Wanted,
@@ -73,6 +75,7 @@ impl Store {
         substitute: bool,
     ) -> Missing {
         let mut m = Missing::default();
+        let mut closures = Closures::default();
         // Each request is looked at on its own, as in Nix: what one needs
         // may be in a cache while another needs a build of the derivation.
         let mut todo: Vec<(StorePath, Option<BTreeSet<String>>)> = wanted
@@ -101,7 +104,7 @@ impl Store {
                 .map(|n| d.outputs[n].path.clone())
                 .collect();
             if let Some(outs) = static_outs.filter(|_| substitute)
-                && let Some(plan) = self.substitution_plan(&outs)
+                && let Some(plan) = self.extend_plan(&mut closures, &outs)
             {
                 m.add_plan(plan);
                 continue;
@@ -118,10 +121,10 @@ impl Store {
             want_subst.extend(d.input_srcs.iter().filter(|q| !self.is_valid(q)).cloned());
         }
         for p in want_subst {
-            match self
-                .substitution_plan(std::slice::from_ref(&p))
-                .filter(|_| substitute)
-            {
+            let plan = substitute
+                .then(|| self.extend_plan(&mut closures, std::slice::from_ref(&p)))
+                .flatten();
+            match plan {
                 Some(plan) => m.add_plan(plan),
                 None => {
                     m.unknown.insert(p);
