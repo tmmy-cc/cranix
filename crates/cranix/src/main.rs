@@ -479,6 +479,10 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
                         .contains("local-overlay-store");
                     store.set_use_roots_daemon(on, feature);
                 }
+                if let Some(v) = params.get("ignore-gc-delete-failure") {
+                    let on = parse_bool_param("ignore-gc-delete-failure", v)?;
+                    store.set_ignore_delete_failure(on);
+                }
                 Ok(store)
             }
             None => Store::open_at(d),

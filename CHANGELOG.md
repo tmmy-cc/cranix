@@ -132,6 +132,7 @@ reads them.
 - `store delete` works on every local store, takes `--also-referrers` without `--skip-alive`, and runs in the process itself
 - `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without a store, and `store info` prints the URL with its parameters
 - `netrc-file` is `/etc/nix/netrc` by default, as in Nix, unless `~/.config/cranix/netrc` exists
+- The store parameter `ignore-gc-delete-failure` keeps a collection going after a path that it cannot delete
 - An `external-builders` setting that cannot be read is a warning, as in Nix, and `config show` leaves out the settings that only Linux has on other systems
 - A derivation evaluated for a daemon, with `--store` or `NIX_REMOTE`, is in the store of the daemon afterwards
 

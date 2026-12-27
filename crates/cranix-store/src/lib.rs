@@ -142,6 +142,9 @@ pub struct Store {
     /// roots-daemon`, when the `local-overlay-store` feature (the value)
     /// is enabled.
     use_roots_daemon: Option<bool>,
+    /// `ignore-gc-delete-failure`: a collection leaves the paths that it
+    /// cannot delete.
+    ignore_delete_failure: bool,
     /// Derivations by the path of their resolved form, for the keys of
     /// realisations.
     pub(crate) resolved: Arc<Mutex<HashMap<StorePath, (Derivation, StorePath)>>>,
@@ -372,6 +375,7 @@ impl Store {
             nix_gcroots,
             nix: NixRef::Owned(Arc::clone(&nix)),
             use_roots_daemon: None,
+            ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
         };
@@ -420,6 +424,7 @@ impl Store {
             nix_gcroots: self.nix_gcroots.clone(),
             nix: NixRef::Owned(self.nix()),
             use_roots_daemon: self.use_roots_daemon,
+            ignore_delete_failure: self.ignore_delete_failure,
             resolved: Arc::clone(&self.resolved),
             unrestrained_gc: self.unrestrained_gc,
         }
@@ -459,11 +464,16 @@ impl Store {
             nix_gcroots: Some(db.state().join("gcroots")),
             nix: NixRef::Owned(Arc::clone(&db)),
             use_roots_daemon: None,
+            ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
         };
         db.attach(&store);
         store
+    }
+
+    pub fn set_ignore_delete_failure(&mut self, on: bool) {
+        self.ignore_delete_failure = on;
     }
 
     /// A handle whose garbage collections ignore this process's temporary

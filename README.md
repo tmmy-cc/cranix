@@ -168,7 +168,9 @@ chroot store below `DIR`, as in Nix. `--store local` is the system store
 at `/nix`; with `local?use-roots-daemon=true` (and the experimental
 feature `local-overlay-store`) the collector asks `nix store roots-daemon`
 on `/nix/var/nix/gc-roots-socket/socket` for runtime roots instead of
-reading `/proc`, as a daemon running as an unprivileged user must.
+reading `/proc`, as a daemon running as an unprivileged user must. With
+`ignore-gc-delete-failure=true` it goes on after a path that it cannot
+delete.
 
 Path metadata lives in Nix's SQLite database, `var/nix/db/db.sqlite`
 beside the store directory (`/nix/var/nix` for `--store /nix`,

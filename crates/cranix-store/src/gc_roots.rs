@@ -199,9 +199,7 @@ impl Store {
                     continue;
                 }
             }
-            if let Some(info) = self.query_info(&p)? {
-                freed += info.nar_size;
-            }
+            let size = self.query_info(&p)?.map_or(0, |i| i.nar_size);
             if action != GcAction::ReturnDead {
                 if !self.is_valid(&p) {
                     continue;
@@ -216,13 +214,25 @@ impl Store {
                 {
                     continue;
                 }
-                let removed =
-                    fsutil::remove_all(&self.real_path(&p)).and_then(|()| self.unregister(&p));
+                let deleted = fsutil::remove_all(&self.real_path(&p));
+                let ignored = self.ignore_delete_failure && deleted.is_err();
+                let removed = match &deleted {
+                    // What is left of the path is no longer valid.
+                    Err(e) if ignored => {
+                        eprintln!("warning: ignoring: {e}");
+                        self.unregister(&p)
+                    }
+                    _ => deleted.and_then(|()| self.unregister(&p)),
+                };
                 if let Some(s) = &session {
                     s.end_removal();
                 }
                 removed?;
+                if ignored {
+                    continue;
+                }
             }
+            freed += size;
             out.push(p);
         }
         // A full collection also removes what the store directory holds
