@@ -96,7 +96,9 @@ commands:
   store path-info [-f FILE | --expr E] [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--derivation] [--all | --stdin] [INSTALLABLE...]
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
-  copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
+  copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache,
+                                                 a local store, a daemon or an ssh:// store
+        [--no-check-sigs]   copy to and from stores without trusted signatures
         [--to-nars DIR] [--dry-run] [--type TYPES] [--exclude-host GLOB] [--exclude-name GLOB]
         [--exclude-class system|test] [--exclude-local]   choose what is copied
         [--include-outputs] [--profile PATH | --out-link LINK]   also the outputs of

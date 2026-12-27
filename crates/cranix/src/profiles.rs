@@ -538,7 +538,7 @@ pub fn fetch_from_remote(
     match &cli.remote {
         Some(u) => {
             let roots: Vec<StorePath> = refs.iter().cloned().collect();
-            crate::copy_cmd::copy_from_ssh(store, &roots, u)
+            crate::copy_cmd::copy_from_ssh(store, &roots, u, None)
         }
         None => Ok(()),
     }

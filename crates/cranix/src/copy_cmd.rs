@@ -9,19 +9,19 @@ use std::path::{Path, PathBuf};
 
 use cranix_core::StorePath;
 use cranix_core::nar;
+use cranix_core::signing::PublicKey;
 use cranix_daemon::client::StoreUri;
 use cranix_daemon::remote_store;
-use cranix_store::PathInfo;
-use cranix_store::Store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::select::{Filter, Reason, Selection, Selector};
 use cranix_store::substitute::{Substituters, open_cache, trusted_keys};
+use cranix_store::{PathInfo, Registered, Store};
 
 use crate::{Cli, open_local_store, parse_store_path};
 
 const USAGE: &str = "usage: cranix copy (--to URL | --to-nars DIR) [--dry-run] [--type TYPES] [--exclude-host GLOB]...
                    [--exclude-name GLOB]... [--exclude-class system|test] [--exclude-local] [--include-outputs]
-                   [--profile PATH] [--out-link LINK] PATH...
+                   [--no-check-sigs] [--profile PATH] [--out-link LINK] PATH...
        cranix copy --from URL [--no-check-sigs] [--profile PATH] [--out-link LINK] PATH...";
 
 pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -95,6 +95,8 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         None => Some(None),
         Some(u) => local_root(Some(u)).map(Some),
     };
+    // The keys that the paths of another store have to be signed by.
+    let keys = check_sigs.then(|| trusted_keys(&cli.settings.trusted_public_keys));
     if let (Some(t), Some(f)) = (local_dest, local_source)
         && filter.is_empty()
         && !dry_run
@@ -114,18 +116,20 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             &tops_local,
             profile.as_deref(),
             out_link.as_deref(),
+            keys.as_deref(),
         );
     }
-    // A store reached over ssh:// or ssh-ng://, as nix-copy-closure uses.
-    let ssh = |u: &Option<String>| {
-        u.as_deref()
-            .filter(|u| u.starts_with("ssh://") || u.starts_with("ssh-ng://"))
-            .and_then(StoreUri::parse)
-    };
+    // A daemon, or a store reached over ssh:// or ssh-ng://, as
+    // nix-copy-closure uses.
+    let ssh = |u: &Option<String>| u.as_deref().and_then(StoreUri::parse);
     if filter.is_empty() && !dry_run && to_nars.is_none() {
         match (ssh(&to), ssh(&from)) {
-            (Some(uri), None) if from.is_none() => return copy_to_ssh(&store, &roots, &uri),
-            (None, Some(uri)) if to.is_none() => return copy_from_ssh(&store, &roots, &uri),
+            (Some(uri), None) if from.is_none() => {
+                return copy_to_ssh(&store, &roots, &uri, keys.is_some());
+            }
+            (None, Some(uri)) if to.is_none() => {
+                return copy_from_ssh(&store, &roots, &uri, keys.as_deref());
+            }
             _ => {}
         }
     }
@@ -197,6 +201,7 @@ fn copy_between_local_stores(
     tops: &[StorePath],
     profile: Option<&str>,
     out_link: Option<&str>,
+    keys: Option<&[PublicKey]>,
 ) -> Result<(), String> {
     let mut src = crate::open_local_store_of(src, "source")?;
     src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
@@ -206,10 +211,9 @@ fn copy_between_local_stores(
     let missing: Vec<StorePath> = closure.into_iter().filter(|p| !dst.is_valid(p)).collect();
     eprintln!("copying {} paths...", missing.len());
     // References come before the paths that refer to them.
-    for p in src.topo_sort(&missing.iter().cloned().collect())? {
-        let info = src
-            .query_info(&p)?
-            .ok_or_else(|| format!("path '{}' is not valid", src.dir.print(&p)))?;
+    for (info, reg) in src.infos_to_send(&missing.iter().cloned().collect())? {
+        check_signature(&dst, &info, &reg, keys)?;
+        let p = info.path.clone();
         let real = src.real_path(&p);
         let nar = if real.exists() {
             let mut nar = Vec::new();
@@ -239,7 +243,7 @@ fn copy_between_local_stores(
                 format!("{}/", dst.dir.as_str())
             }
         );
-        dst.import_nar(&info, &nar[..])?;
+        dst.import_from(&info, &reg, &nar[..])?;
     }
     let top = tops.first().map(|p| dst.dir.print(p));
     link_result(cli, &dst, top.as_deref(), profile, out_link)
@@ -335,53 +339,74 @@ fn with_outputs(store: &Store, roots: Vec<StorePath>) -> Result<Vec<StorePath>, 
 
 /// Copies the closure of `roots` to the store at `uri`, references
 /// first, leaving out what it has.
-fn copy_to_ssh(store: &Store, roots: &[StorePath], uri: &StoreUri) -> Result<(), String> {
+fn copy_to_ssh(
+    store: &Store,
+    roots: &[StorePath],
+    uri: &StoreUri,
+    check_sigs: bool,
+) -> Result<(), String> {
     let mut remote = remote_store::open(uri)?;
     remote.set_store_dir(store.dir.clone());
     let closure = store.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
     let present = remote.query_valid_paths(&closure)?;
     let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
-    let mut infos = Vec::new();
-    for p in store.topo_sort(&missing)? {
-        infos.push(
-            store
-                .query_info(&p)?
-                .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(&p)))?,
-        );
-    }
-    for i in &infos {
+    let infos = store.infos_to_send(&missing)?;
+    for (i, _) in &infos {
         eprintln!("copying path '{}' to '{uri}'...", store.dir.print(&i.path));
     }
     let nar_of = |info: &PathInfo, w: &mut dyn Write| nar::dump(&store.real_path(&info.path), w);
-    remote.add_paths(&infos, &nar_of)
+    remote.add_paths(&infos, &nar_of, check_sigs)
+}
+
+/// Refuses a path of another store that is neither content-addressed nor
+/// signed by one of `keys`; `None` takes every path.
+fn check_signature(
+    store: &Store,
+    info: &PathInfo,
+    reg: &Registered,
+    keys: Option<&[PublicKey]>,
+) -> Result<(), String> {
+    match keys {
+        Some(keys) if !info.is_trusted(&store.dir, keys, &reg.sigs) => Err(format!(
+            "cannot add path '{}' because it lacks a signature by a trusted key",
+            store.dir.print(&info.path)
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Copies the closure of `roots` from the store at `uri` into `store`,
-/// references first, leaving out what it has.
+/// references first, leaving out what it has. The paths have to be signed
+/// by one of `keys`, if there are any.
 pub(crate) fn copy_from_ssh(
     store: &Store,
     roots: &[StorePath],
     uri: &StoreUri,
+    keys: Option<&[PublicKey]>,
 ) -> Result<(), String> {
     let mut remote = remote_store::open(uri)?;
     remote.set_store_dir(store.dir.clone());
-    let mut infos: BTreeMap<StorePath, PathInfo> = BTreeMap::new();
+    let mut infos: BTreeMap<StorePath, (PathInfo, Registered)> = BTreeMap::new();
     let mut todo: Vec<StorePath> = roots.to_vec();
     while let Some(p) = todo.pop() {
         if infos.contains_key(&p) || store.is_valid(&p) {
             continue;
         }
-        let info = remote
-            .query_path_info(&p)?
+        let (info, reg) = remote
+            .query_registered(&p)?
             .ok_or_else(|| format!("path '{}' is not valid on '{uri}'", store.dir.print(&p)))?;
         todo.extend(info.references.iter().filter(|r| **r != p).cloned());
-        infos.insert(p, info);
+        let reg = Registered {
+            ultimate: false,
+            ..reg
+        };
+        infos.insert(p, (info, reg));
     }
     // References before the paths that refer to them.
     let mut done = BTreeSet::new();
     while done.len() < infos.len() {
         let before = done.len();
-        for (p, info) in &infos {
+        for (p, (info, reg)) in &infos {
             if done.contains(p)
                 || info
                     .references
@@ -390,10 +415,11 @@ pub(crate) fn copy_from_ssh(
             {
                 continue;
             }
+            check_signature(store, info, reg, keys)?;
             eprintln!("copying path '{}' from '{uri}'...", store.dir.print(p));
             let mut nar = Vec::new();
             remote.nar_from_path(p, &mut nar)?;
-            store.import_nar(info, &nar[..])?;
+            store.import_from(info, reg, &nar[..])?;
             done.insert(p.clone());
         }
         if done.len() == before {

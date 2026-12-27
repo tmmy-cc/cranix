@@ -1373,7 +1373,7 @@ impl Store {
                 })
                 // Outputs cannot refer to each other in a cycle.
                 .unwrap_or(0);
-            self.register(&infos.remove(ready))?;
+            self.register_built(&infos.remove(ready))?;
         }
         Ok(())
     }

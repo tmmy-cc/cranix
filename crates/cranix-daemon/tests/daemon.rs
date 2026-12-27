@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cranix_core::signing::SecretKey;
-use cranix_core::{Derivation, Output, StoreDir, StorePath, nar};
+use cranix_core::{Derivation, Hash, Output, StoreDir, StorePath, nar};
 use cranix_daemon::client::{ClientOptions, Connection};
 use cranix_daemon::machines;
 use cranix_daemon::proto::{BuildStatus, DerivedPath};
@@ -92,15 +92,17 @@ fn copy_query_and_temp_roots() {
 
     let order = src.topo_sort(&all).unwrap();
     assert!(order.iter().position(|p| *p == a) < order.iter().position(|p| *p == b));
-    let infos: Vec<PathInfo> = order
-        .iter()
-        .map(|p| src.query_info(p).unwrap().unwrap())
-        .collect();
+    src.add_signatures(&a, &["test-1:c2ln".into()]).unwrap();
+    let infos = src.infos_to_send(&all).unwrap();
     c.add_multiple_to_store(&infos, &nar_of(&src), true)
         .unwrap();
     assert_eq!(c.query_valid_paths(&all).unwrap(), all);
-    for i in &infos {
-        assert_eq!(c.query_path_info(&i.path).unwrap().as_ref(), Some(i));
+    for info in &infos {
+        assert_eq!(
+            c.query_registered(&info.0.path).unwrap().as_ref(),
+            Some(info)
+        );
+        let i = &info.0;
         let mut got = Vec::new();
         c.nar_from_path(&i.path, &mut got).unwrap();
         let mut want = Vec::new();
@@ -110,11 +112,9 @@ fn copy_query_and_temp_roots() {
     assert_eq!(c.query_referrers(&a).unwrap(), [b.clone()].into());
     assert_eq!(c.query_all_valid_paths().unwrap(), all);
     // What the store recorded of a path reaches the client.
-    let sig = cranix_store::Registered {
-        sigs: vec!["test-1:c2ln".into()],
-        ..daemon.store.query_registered(&a).unwrap()
-    };
-    daemon.store.add_signatures(&a, &sig.sigs).unwrap();
+    let sig = src.query_registered(&a).unwrap();
+    assert_eq!(sig.sigs, ["test-1:c2ln"]);
+    assert!(!sig.ultimate);
     assert!(sig.time > 0);
     assert_eq!(c.query_registered(&a).unwrap().unwrap().1, sig);
     let missing = StorePath::from_base_name("00000000000000000000000000000000-nope").unwrap();
@@ -160,6 +160,87 @@ fn derivers_are_the_derivations_with_the_output() {
     assert!(c.query_valid_derivers(&drv).unwrap().is_empty());
 }
 
+/// An input-addressed path needs the signature of a trusted key, unless a
+/// trusted client asks to skip the check or `require-sigs` is off.
+#[test]
+fn added_paths_need_signatures() {
+    let root = scratch("signed");
+    let src = Store::open_at(&root.join("src")).unwrap();
+    let key = SecretKey::generate("test-1").unwrap();
+    let mut info = {
+        let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
+        src.query_info(&a).unwrap().unwrap()
+    };
+    let mut nar_bytes = Vec::new();
+    nar::dump(&src.real_path(&info.path), &mut nar_bytes).unwrap();
+    info.path = StorePath::from_base_name(&format!("{}-a", "1".repeat(32))).unwrap();
+    info.ca = None;
+    let fp = cranix_core::signing::fingerprint(
+        &src.dir,
+        &info.path,
+        &info.nar_hash,
+        info.nar_size,
+        &info.references,
+    );
+    let signed = cranix_store::Registered {
+        time: 7,
+        ultimate: true,
+        sigs: vec![key.sign(fp.unwrap().as_bytes())],
+    };
+    let unsigned = cranix_store::Registered {
+        sigs: Vec::new(),
+        ..signed.clone()
+    };
+    // The registration of the added path, or the error.
+    let add = |n: u32, trusted: bool, check: bool, require: bool, reg, multiple: bool| {
+        let dst = Store::open(
+            src.dir.clone(),
+            root.join(format!("{n}/store")),
+            root.join(format!("{n}/var")),
+        )
+        .unwrap();
+        let mut config = DaemonConfig::default();
+        config.settings.require_sigs = require;
+        config.settings.trusted_public_keys = vec![key.to_public().to_string()];
+        let daemon = Arc::new(Daemon::new(dst, config));
+        let mut c = connect(&daemon, trusted);
+        let r = if multiple {
+            let nar_of = |_: &PathInfo, w: &mut dyn Write| w.write_all(&nar_bytes);
+            c.add_multiple_to_store(&[(info.clone(), Clone::clone(reg))], &nar_of, check)
+        } else {
+            c.add_to_store_nar(&info, reg, &mut &nar_bytes[..], check)
+        };
+        r.map(|()| daemon.store.query_registered(&info.path).unwrap())
+    };
+    let other = |r: &cranix_store::Registered| cranix_store::Registered {
+        ultimate: false,
+        ..r.clone()
+    };
+    assert_eq!(
+        add(1, false, true, true, &signed, false).unwrap(),
+        other(&signed)
+    );
+    assert_eq!(
+        add(2, false, false, true, &signed, true).unwrap(),
+        other(&signed)
+    );
+    assert_eq!(add(3, true, true, true, &signed, false).unwrap(), signed);
+    assert_eq!(
+        add(4, true, false, true, &unsigned, true).unwrap(),
+        other(&unsigned)
+    );
+    assert_eq!(
+        add(5, false, true, false, &unsigned, false).unwrap(),
+        other(&unsigned)
+    );
+    for (n, trusted, check) in [(6, false, false), (7, false, true), (8, true, true)] {
+        for multiple in [false, true] {
+            let e = add(n, trusted, check, true, &unsigned, multiple).unwrap_err();
+            assert!(e.contains("lacks a signature by a trusted key"), "{e}");
+        }
+    }
+}
+
 #[test]
 fn untrusted_clients_need_content_addresses() {
     let root = scratch("untrusted");
@@ -176,8 +257,9 @@ fn untrusted_clients_need_content_addresses() {
 
     let a = src.add_text("a", b"alpha", &BTreeSet::new()).unwrap();
     let mut info = src.query_info(&a).unwrap().unwrap();
+    let reg = cranix_store::Registered::default();
     // A content-addressed path is accepted from anyone.
-    c.add_multiple_to_store(&[info.clone()], &nar_of(&src), true)
+    c.add_multiple_to_store(&[(info.clone(), reg.clone())], &nar_of(&src), true)
         .unwrap();
     assert!(daemon.store.is_valid(&a));
 
@@ -190,16 +272,29 @@ fn untrusted_clients_need_content_addresses() {
         v
     };
     let e = c
-        .add_to_store_nar(&info, &mut &nar_bytes[..], true)
+        .add_to_store_nar(&info, &reg, &mut &nar_bytes[..], true)
         .unwrap_err();
     assert!(e.contains("lacks a signature"), "{e}");
-    // A false content address is caught too.
+    // A content address that does not give the path counts for nothing.
     info.ca = src.query_info(&a).unwrap().unwrap().ca;
     let e = c
-        .add_to_store_nar(&info, &mut &nar_bytes[..], true)
+        .add_to_store_nar(&info, &reg, &mut &nar_bytes[..], true)
+        .unwrap_err();
+    assert!(e.contains("lacks a signature"), "{e}");
+    assert!(!daemon.store.is_valid(&info.path));
+    // One that gives the path has to match the contents.
+    let beta = Hash::sha256(b"beta");
+    info.path = src
+        .dir
+        .make_text_path("a", &beta, &info.references)
+        .unwrap();
+    info.ca = Some(format!("text:sha256:{}", beta.to_nix32()));
+    let e = c
+        .add_to_store_nar(&info, &reg, &mut &nar_bytes[..], true)
         .unwrap_err();
     assert!(e.contains("does not match"), "{e}");
     assert!(!daemon.store.is_valid(&info.path));
+    assert!(!daemon.store.real_path(&info.path).exists());
     // The connection is still usable after errors.
     assert!(c.is_valid_path(&a).unwrap());
 
@@ -1179,7 +1274,7 @@ fn a_manifest_added_after_a_build_finds_its_output_valid() {
     let info = c.query_path_info(&out).unwrap().unwrap();
     let mut nar_bytes = Vec::new();
     c.nar_from_path(&out, &mut nar_bytes).unwrap();
-    let src = Store::open_at(&root.join("src")).unwrap();
+    let src = Store::open(sd.clone(), root.join("src/store"), root.join("src/var")).unwrap();
     src.import_nar(&info, &nar_bytes[..]).unwrap();
     let text = format!(
         "{{\"version\":2,\"elements\":[{{\"path\":\"{}\"}}]}}",
@@ -1188,9 +1283,9 @@ fn a_manifest_added_after_a_build_finds_its_output_valid() {
     let manifest = src
         .add_text("manifest.json", text.as_bytes(), &refs)
         .unwrap();
-    let info = src.query_info(&manifest).unwrap().unwrap();
-    assert_eq!(info.references, refs);
-    c.add_multiple_to_store(&[info], &nar_of(&src), true)
+    let infos = src.infos_to_send(&[manifest.clone()].into()).unwrap();
+    assert_eq!(infos[0].0.references, refs);
+    c.add_multiple_to_store(&infos, &nar_of(&src), true)
         .unwrap();
     assert!(daemon.store.is_valid(&manifest));
     assert!(c.query_valid_paths(&refs).unwrap().contains(&out));
@@ -1235,10 +1330,9 @@ fn serve_protocol_roundtrip() {
             &[a.clone()].into(),
         )
         .unwrap();
-    let infos: Vec<PathInfo> = [&a, &b]
-        .iter()
-        .map(|p| src.query_info(p).unwrap().unwrap())
-        .collect();
+    src.add_signatures(&a, &["test-1:c2ln".into()]).unwrap();
+    let all: BTreeSet<StorePath> = [a.clone(), b.clone()].into();
+    let mut infos = src.infos_to_send(&all).unwrap();
 
     let mut ro = serve_client(Arc::clone(&dst), false);
     assert_eq!(ro.version, cranix_daemon::serve::SERVE_PROTOCOL_VERSION);
@@ -1248,12 +1342,17 @@ fn serve_protocol_roundtrip() {
     );
 
     let mut c = serve_client(Arc::clone(&dst), true);
-    let all: BTreeSet<StorePath> = [a.clone(), b.clone()].into();
     assert!(c.query_valid_paths(&all).unwrap().is_empty());
     c.add_paths(&infos, &nar_of(&src)).unwrap();
+    // The protocol tells no registration time.
+    infos.iter_mut().for_each(|i| i.1.time = 0);
     assert_eq!(c.query_valid_paths(&all).unwrap(), all);
-    for i in &infos {
-        assert_eq!(c.query_path_info(&i.path).unwrap().as_ref(), Some(i));
+    for info in &infos {
+        assert_eq!(
+            c.query_registered(&info.0.path).unwrap().as_ref(),
+            Some(info)
+        );
+        let i = &info.0;
         let mut got = Vec::new();
         c.nar_from_path(&i.path, &mut got).unwrap();
         let mut want = Vec::new();
@@ -1399,8 +1498,8 @@ fn daemon_substitutes_signed_paths() {
 
     // A derivation whose output is in the cache is substituted, although
     // this store cannot build.
-    let drv_info = src.query_info(&drv).unwrap().unwrap();
-    c.add_multiple_to_store(&[drv_info], &nar_of(&src), true)
+    let infos = src.infos_to_send(&[drv.clone()].into()).unwrap();
+    c.add_multiple_to_store(&infos, &nar_of(&src), true)
         .unwrap();
     let target = DerivedPath::Built {
         drv: drv.clone(),

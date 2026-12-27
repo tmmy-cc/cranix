@@ -317,6 +317,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             if !v.iter().any(|a| a == "--to" || a == "--from") {
                 return Err("nix-copy-closure: give --to HOST or --from HOST".into());
             }
+            v.push("--no-check-sigs".into());
             v.extend(paths);
             Ok(Plan::Cranix([store, v].concat()))
         }

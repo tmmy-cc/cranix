@@ -12,15 +12,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
+use cranix_core::signing::PublicKey;
 use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
 use cranix_store::cancel::Failures;
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
 use cranix_store::settings::Settings;
-use cranix_store::substitute::Substituters;
+use cranix_store::substitute::{Substituters, trusted_keys};
 use cranix_store::wanted::Wanted;
-use cranix_store::{Missing, PathInfo, Store};
+use cranix_store::{Missing, PathInfo, Registered, Store};
 
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Op, Realisation, minor};
 use crate::wire::{FramedReader, ReadExt, WriteExt, bad};
@@ -64,6 +65,8 @@ impl Default for DaemonConfig {
 pub struct Daemon {
     pub store: Store,
     pub config: DaemonConfig,
+    /// The `trusted-public-keys` of the settings.
+    keys: Vec<PublicKey>,
     /// Temporary GC roots of each open connection.
     temp_roots: Mutex<HashMap<u64, BTreeSet<StorePath>>>,
     /// Held shared by operations that add paths and exclusively by the
@@ -328,6 +331,7 @@ impl Daemon {
     pub fn new(store: Store, config: DaemonConfig) -> Daemon {
         Daemon {
             store,
+            keys: trusted_keys(&config.settings.trusted_public_keys),
             config,
             temp_roots: Mutex::new(HashMap::new()),
             gc: RwLock::new(()),
@@ -441,7 +445,7 @@ impl Daemon {
     }
 }
 
-impl Conn<'_> {
+impl<'d> Conn<'d> {
     fn sd(&self) -> StoreDir {
         self.d.store.dir.clone()
     }
@@ -1204,13 +1208,15 @@ impl Conn<'_> {
     fn add_to_store_nar(&mut self) -> io::Result<Reply> {
         let sd = self.sd();
         let path = self.path()?;
-        let info =
-            proto::read_path_info_unkeyed(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
+        let (info, mut reg) =
+            proto::read_registered(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
         let _repair = self.r.read_bool()?;
-        let _dont_check_sigs = self.r.read_bool()?;
+        let check_sigs = !self.r.read_bool()?;
+        reg.ultimate &= self.trusted;
         let _g = self.d.gc.read().unwrap();
+        let ctx = self.import_ctx();
         let mut f = FramedReader::new(&mut self.r);
-        let res = Conn::import_with(self.d, self.trusted, self.id, &info, &mut f);
+        let res = ctx.import(&info, &reg, check_sigs, &mut f);
         drop(f);
         Ok(res.and_then(|()| reply_none()))
     }
@@ -1218,17 +1224,19 @@ impl Conn<'_> {
     fn add_multiple_to_store(&mut self) -> io::Result<Reply> {
         let sd = self.sd();
         let _repair = self.r.read_bool()?;
-        let _dont_check_sigs = self.r.read_bool()?;
+        let check_sigs = !self.r.read_bool()?;
         let _g = self.d.gc.read().unwrap();
-        let (d, trusted, id) = (self.d, self.trusted, self.id);
+        let ctx = self.import_ctx();
         let mut f = FramedReader::new(&mut self.r);
         let n = f.read_u64()?;
         let mut res = Ok(());
         for _ in 0..n {
-            let info = proto::read_path_info(&mut f, &sd, 1 << 8 | 16)?;
+            let path = proto::read_path(&mut f, &sd)?;
+            let (info, mut reg) = proto::read_registered(&mut f, &sd, path, 1 << 8 | 16)?;
+            reg.ultimate = false;
             let mut nar = (&mut f).take(info.nar_size);
             let r = if res.is_ok() {
-                Conn::import_with(d, trusted, id, &info, &mut nar)
+                ctx.import(&info, &reg, check_sigs, &mut nar)
             } else {
                 Ok(())
             };
@@ -1241,15 +1249,12 @@ impl Conn<'_> {
         Ok(res.and_then(|()| reply_none()))
     }
 
-    fn import_with(
-        d: &Daemon,
-        trusted: bool,
-        id: u64,
-        info: &PathInfo,
-        nar: &mut dyn Read,
-    ) -> Result<()> {
-        let c = ImportCtx { d, trusted, id };
-        c.import(info, nar)
+    fn import_ctx(&self) -> ImportCtx<'d> {
+        ImportCtx {
+            d: self.d,
+            trusted: self.trusted,
+            id: self.id,
+        }
     }
 
     fn add_perm_root(&self, p: &StorePath, link: &str) -> Result<()> {
@@ -1978,20 +1983,27 @@ struct ImportCtx<'d> {
 }
 
 impl ImportCtx<'_> {
-    /// Imports one path received with its metadata. Untrusted clients may
-    /// only add content-addressed paths, whose names are checked against
-    /// their contents.
-    fn import(&self, info: &PathInfo, nar: &mut dyn Read) -> Result<()> {
+    /// Imports one path received with its metadata. It has to be
+    /// content-addressed or signed by a trusted key, unless a trusted
+    /// client asks to skip the check or `require-sigs` is off.
+    fn import(
+        &self,
+        info: &PathInfo,
+        reg: &Registered,
+        check_sigs: bool,
+        nar: &mut dyn Read,
+    ) -> Result<()> {
         let s = &self.d.store;
-        if !self.trusted && info.ca.is_none() {
+        let settings = &self.d.config.settings;
+        let check = settings.require_sigs && (check_sigs || !self.trusted);
+        if check && !info.is_trusted(&s.dir, &self.d.keys, &reg.sigs) {
             io::copy(nar, &mut io::sink()).map_err(|e| e.to_string())?;
             return Err(format!(
                 "cannot add path '{}' because it lacks a signature by a trusted key",
                 s.dir.print(&info.path)
             ));
         }
-        let was_valid = s.is_valid(&info.path);
-        s.import_nar(info, nar)?;
+        s.import_from(info, reg, nar)?;
         self.d
             .temp_roots
             .lock()
@@ -1999,18 +2011,6 @@ impl ImportCtx<'_> {
             .entry(self.id)
             .or_default()
             .insert(info.path.clone());
-        if !self.trusted
-            && !was_valid
-            && let Err(e) = s.check_content_address(info)
-        {
-            let _ = s.collect_garbage_with(
-                GcAction::DeleteSpecific,
-                &[info.path.clone()].into(),
-                &BTreeSet::new(),
-                0,
-            );
-            return Err(e);
-        }
         Ok(())
     }
 }
