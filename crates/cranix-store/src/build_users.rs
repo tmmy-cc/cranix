@@ -157,6 +157,19 @@ fn try_lock(pool: &Path, gid: u32, members: &[Account]) -> Result<Option<BuildUs
     Ok(None)
 }
 
+/// Lets the group `gid` create paths in the store directory `store`, which
+/// stays root's; the sticky bit keeps a build from removing other paths.
+fn share_store(store: &Path, gid: u32) -> Result<()> {
+    const MODE: u32 = 0o1775;
+    let e = |e| format!("changing the group of '{}': {e}", store.display());
+    let m = fs::metadata(store).map_err(e)?;
+    if (m.uid(), m.gid(), m.mode() & 0o7777) != (0, gid, MODE) {
+        std::os::unix::fs::chown(store, Some(0), Some(gid)).map_err(e)?;
+        fs::set_permissions(store, fs::Permissions::from_mode(MODE)).map_err(e)?;
+    }
+    Ok(())
+}
+
 /// The directory holding the lock files of the build users.
 pub fn pool_dir(state: &Path) -> PathBuf {
     state.join("userpool")
@@ -240,12 +253,14 @@ fn try_lock_slot(
 /// Locks a free build user of `build-users-group`, or with
 /// `auto-allocate-uids` a slot of `ids` uids, waiting while all are busy.
 /// `user_namespace` tells whether the build runs in a user namespace.
-/// Returns `None` when builds run as the calling user: no group is set
+/// Builders without one write to the directory `store` as members of the
+/// group, which gets it as in Nix. Returns `None` when builds run as the calling user: no group is set
 /// and uids are not auto-allocated, or the process is not root.
 pub fn acquire(
     opts: &BuildOptions,
     ids: u32,
     user_namespace: bool,
+    store: &Path,
     state: &Path,
 ) -> Result<Option<BuildUser>> {
     let group = opts.build_users_group.as_str();
@@ -268,6 +283,9 @@ pub fn acquire(
         let mut warned = false;
         loop {
             if let Some(u) = try_lock_slot(&pool, opts, ids, user_namespace)? {
+                if !user_namespace {
+                    share_store(store, u.gid)?;
+                }
                 return Ok(Some(u));
             }
             if !warned {
@@ -284,6 +302,7 @@ pub fn acquire(
     if members.is_empty() {
         return Err(format!("the build users group '{group}' has no members"));
     }
+    share_store(store, gid)?;
     let pool = pool_dir(state);
     fs::create_dir_all(&pool).map_err(|e| format!("creating '{}': {e}", pool.display()))?;
     let _ = fs::set_permissions(&pool, fs::Permissions::from_mode(0o755));
@@ -469,7 +488,14 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             return;
         }
-        let e = acquire(&opts("nixbld", true), 1, true, Path::new("/nonexistent")).unwrap_err();
+        let e = acquire(
+            &opts("nixbld", true),
+            1,
+            true,
+            Path::new("/nonexistent"),
+            Path::new("/nonexistent"),
+        )
+        .unwrap_err();
         assert!(
             e.contains("experimental Nix feature 'auto-allocate-uids'"),
             "{e}"
@@ -487,18 +513,30 @@ mod tests {
             ..opts("nixbld", true)
         };
         assert!(
-            acquire(&o, 1, true, Path::new("/nonexistent"))
-                .unwrap()
-                .is_none()
+            acquire(
+                &o,
+                1,
+                true,
+                Path::new("/nonexistent"),
+                Path::new("/nonexistent")
+            )
+            .unwrap()
+            .is_none()
         );
     }
 
     #[test]
     fn no_group_builds_as_the_caller() {
         assert!(
-            acquire(&opts("", false), 1, true, Path::new("/nonexistent"))
-                .unwrap()
-                .is_none()
+            acquire(
+                &opts("", false),
+                1,
+                true,
+                Path::new("/nonexistent"),
+                Path::new("/nonexistent")
+            )
+            .unwrap()
+            .is_none()
         );
     }
 
@@ -512,6 +550,7 @@ mod tests {
             &opts("cranix-no-such-group", false),
             1,
             true,
+            Path::new("/nonexistent"),
             Path::new("/nonexistent"),
         )
         .unwrap_err();
