@@ -166,6 +166,16 @@ fn a_linked_lock_file_is_refused() {
     fs::write(f.join("flake.nix"), "{ outputs = _: { v = 1; }; }").unwrap();
     fs::write(d.0.join("lock"), "{}").unwrap();
     std::os::unix::fs::symlink("../lock", f.join("flake.lock")).unwrap();
-    let err = d.eval(&["--impure"], "(builtins.getFlake \"path:DIR/f\").v");
-    assert!(err.unwrap_err().contains("flake.lock' is a symlink"));
+    let g = d.0.join("g");
+    fs::create_dir(&g).unwrap();
+    let outer = format!(
+        "{{ inputs.f.url = \"path:{}\"; outputs = {{ f, ... }}: {{ v = f.v; }}; }}",
+        f.display()
+    );
+    fs::write(g.join("flake.nix"), outer).unwrap();
+    for flake in ["f", "g"] {
+        let e = format!("(builtins.getFlake \"path:DIR/{flake}\").v");
+        let err = d.eval(&["--impure"], &e).unwrap_err();
+        assert!(err.contains("flake.lock' is a symlink"), "{err}");
+    }
 }

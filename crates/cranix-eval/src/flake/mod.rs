@@ -508,6 +508,10 @@ impl LockedFlake {
 
 fn read_lock_file(ev: &Eval, path: &str) -> R<LockFile> {
     let real = ev.store.resolve(path);
+    // A link could lead out of the flake.
+    if real.is_symlink() {
+        return err(format!("path '{path}' is a symlink"));
+    }
     match std::fs::read_to_string(&real) {
         Ok(t) => lift(LockFile::parse(&t, path)),
         Err(_) => Ok(LockFile::default()),
@@ -874,17 +878,13 @@ fn lock_flake_of(
     flags: &LockFlags,
 ) -> R<LockedFlake> {
     let r: R<LockedFlake> = (|| {
-        let old = match &flags.reference_lock_file {
-            Some(path) => read_lock_file(ev, path)?,
-            None => {
-                // A link could lead out of the flake.
-                let path = flake.lock_file_path();
-                if ev.store.resolve(&path).is_symlink() {
-                    return err(format!("path '{path}' is a symlink"));
-                }
-                read_lock_file(ev, &path)?
-            }
-        };
+        let old = read_lock_file(
+            ev,
+            flags
+                .reference_lock_file
+                .as_deref()
+                .unwrap_or(&flake.lock_file_path()),
+        )?;
         let mut locker = Locker {
             ev,
             flags,
