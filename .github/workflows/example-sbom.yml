@@ -121,11 +121,15 @@ jobs:
           git commit -m "chore(examples): SBOM and CVE report of nixos-26.11 ${REV:0:12}" \
             -m "- Update examples/nixos to nixpkgs $REV and regenerate the CycloneDX and SPDX documents and the CVE report"
           git push --force origin "$branch"
-          if [ "$(gh pr list --head "$branch" --state open --json number -q length)" = 0 ]; then
+          open=$(gh pr list --head "$branch" --state open --json number -q length)
+          if [ "$open" = 0 ]; then
             # The repository can keep Actions from creating pull requests
             # (Settings, Actions, General); the branch is there either way.
-            gh pr create --base "${{ github.event.repository.default_branch || github.ref_name }}" --head "$branch" \
+            if ! gh pr create --base "${{ github.event.repository.default_branch || github.ref_name }}" --head "$branch" \
               --title "chore(examples): SBOM and CVE report of nixos-26.11 ${REV:0:12}" \
-              --body "The weekly run of .github/workflows/example-sbom.yml evaluated nixpkgs \`$REV\`." ||
-              echo "::warning::branch $branch is pushed, but its pull request could not be opened"
+              --body "The weekly run of .github/workflows/example-sbom.yml evaluated nixpkgs \`$REV\`." 2>err; then
+              cat err >&2
+              grep -q "not permitted to create" err || exit 1
+              echo "::warning::branch $branch is pushed; Actions may not open its pull request"
+            fi
           fi

@@ -314,7 +314,7 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path class="accent" d="M10.5 8v3M10.5 13.5v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                                 <h3>Vulnerability scanning</h3>
-                                <p>Check an SBOM against OSV and NVD data, record assessments with OpenVEX, and fail CI while an unassessed finding remains. A weekly workflow makes the SBOMs and a CVE report of an example <a href="https://github.com/tmmy-cc/cranix/tree/main/examples/nixos">NixOS system</a>.</p>
+                                <p>Check an SBOM against OSV and NVD data, record assessments with OpenVEX, and fail CI while an unassessed finding remains. A weekly workflow makes the <a href="https://github.com/tmmy-cc/cranix/tree/main/examples/sbom">SBOMs and a CVE report</a> of an example <a href="https://github.com/tmmy-cc/cranix/tree/main/examples/nixos">NixOS system</a>.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z" fill="none" stroke="currentColor" stroke-width="1.8"/><path class="accent" d="m8 12 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -697,6 +697,7 @@
                     <h4>Fixed</h4>
                     <ul>
                         <li>The macOS daemon's launchd job sets <code>NIX_SSL_CERT_FILE</code> to <code>/etc/ssl/cert.pem</code>, as Nix's does: without it the daemon's curl failed on every HTTPS substituter and <code>builtin:fetchurl</code> download with exit status 60.</li>
+                        <li><code>vuln-scan</code> tells patch releases apart: <code>sudo 1.9.17p2</code> is no longer reported for a CVE that only <code>1.9.17</code> has (<a href="https://github.com/tmmy-cc/cranix/issues/328">#328</a>).</li>
                         <li>Without <code>NIX_SSL_CERT_FILE</code> cranix verifies HTTPS with <code>SSL_CERT_FILE</code> or the first CA bundle found, as Nix's <code>ssl-cert-file</code> default, so <code>sudo darwin-rebuild switch</code> fetches its flake inputs.</li>
                         <li>A build registers its outputs in dependency order, so an output that refers to another (<code>foo</code> to <code>out</code>) no longer fails with "its reference is not valid", on remote builders as well (<a href="https://github.com/tmmy-cc/cranix/issues/164">#164</a>).</li>
                         <li><code>nix-store --load-db</code> run as root gives what it creates below <code>/nix/var</code> to the owner of <code>/nix/var</code>, so a daemon running as <code>nix.daemonUser</code> can open the store when the NixOS VM registers its paths after systemd-tmpfiles handed <code>/nix/var</code> to that user (<a href="https://github.com/tmmy-cc/cranix/issues/172">#172</a>).</li>

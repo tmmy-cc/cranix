@@ -1,6 +1,6 @@
 {
   "database": {
-    "updated": 1798335266
+    "updated": 1798385705
   },
   "findings": [
     {
@@ -462,42 +462,6 @@
       "aliases": [],
       "components": [
         {
-          "bom-ref": "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
-          "name": "sudo",
-          "purl": "pkg:nix/sudo@1.9.17p2"
-        }
-      ],
-      "id": "CVE-2025-32462",
-      "justification": null,
-      "matchedBy": "nvd:sudo",
-      "score": 2.8,
-      "severity": "low",
-      "status": "unassessed",
-      "summary": "Sudo before 1.9.17p1, when used with a sudoers file that specifies a host that is neither the current host nor ALL, allows listed users to execute commands on unintended machines.",
-      "version": "1.9.17"
-    },
-    {
-      "aliases": [],
-      "components": [
-        {
-          "bom-ref": "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
-          "name": "sudo",
-          "purl": "pkg:nix/sudo@1.9.17p2"
-        }
-      ],
-      "id": "CVE-2025-32463",
-      "justification": null,
-      "matchedBy": "nvd:sudo",
-      "score": 9.3,
-      "severity": "critical",
-      "status": "unassessed",
-      "summary": "Sudo before 1.9.17p1 allows local users to obtain root access because /etc/nsswitch.conf from a user-controlled directory is used with the --chroot option.",
-      "version": "1.9.17"
-    },
-    {
-      "aliases": [],
-      "components": [
-        {
           "bom-ref": "/nix/store/980p62i353c838jfigyhjpirfx5lqqz9-perl5.42.3-FCGI-0.82.drv",
           "name": "FCGI",
           "purl": "pkg:nix/FCGI@0.82"
@@ -673,24 +637,6 @@
       "status": "unassessed",
       "summary": "In the Linux kernel, the following vulnerability has been resolved:\n\next4: fix transaction overflow during writeback\n\nCommit 95ad8ee45cdb (\"ext4: correct the reserved credits for extent\nconversion\") was correct to note that we need to reserve enough credits\nfor all extents possibly underlying a larg",
       "version": "6.18.70"
-    },
-    {
-      "aliases": [],
-      "components": [
-        {
-          "bom-ref": "/nix/store/ydza0y8phhd78qb64y1bpbhaz1mallkq-openssh-10.6p2.drv",
-          "name": "openssh",
-          "purl": "pkg:nix/openssh@10.6p2"
-        }
-      ],
-      "id": "CVE-2026-123158",
-      "justification": null,
-      "matchedBy": "nvd:openssh",
-      "score": 8.1,
-      "severity": "high",
-      "status": "unassessed",
-      "summary": "sshd in OpenSSH before 10.6p2 on Linux, when musl libc is used without PAM, lacks a workaround for a password authentication bypass (related to misinterpretation of whether a string is intended to be a password hash). For some configurations of accounts, any password between 256 and 1024 characters ",
-      "version": "10.6"
     },
     {
       "aliases": [],
