@@ -214,11 +214,24 @@ impl LockFile {
                         let l = Locked {
                             locked: flake_ref_of(jn2, "locked", Some("info"))?,
                             original: flake_ref_of(jn2, "original", None)?,
-                            is_flake: jn2.get("flake").and_then(|f| f.as_bool()).unwrap_or(true),
-                            parent: jn2
-                                .get("parent")
-                                .and_then(|p| p.as_array())
-                                .map(|p| input_path_of(p)),
+                            is_flake: match jn2.get("flake") {
+                                None => true,
+                                Some(f) => f.as_bool().ok_or(
+                                    "attribute 'flake' of a lock file node is not a Boolean",
+                                )?,
+                            },
+                            parent: match jn2.get("parent") {
+                                None => None,
+                                Some(Json::Array(p)) if p.iter().all(Json::is_string) => {
+                                    Some(input_path_of(p))
+                                }
+                                Some(_) => {
+                                    return Err(
+                                        "attribute 'parent' of a lock file node is not a list of strings"
+                                            .into(),
+                                    );
+                                }
+                            },
                         };
                         let input = &l.locked.input;
                         if !input.is_locked() && input.relative_path().is_none() {
@@ -447,7 +460,11 @@ impl LockFile {
                 }
                 (Some(x), Some(y)) => {
                     let (sx, sy) = (show(x), show(y));
-                    if sx != sy {
+                    let parent = |e: &Edge| match e {
+                        Edge::Node(n) => n.locked.as_ref().and_then(|l| l.parent.clone()),
+                        Edge::Follows(_) => None,
+                    };
+                    if sx != sy || parent(x) != parent(y) {
                         out.push_str(&format!(
                             "• Updated input '{}':\n    {sx}\n  → {sy}\n",
                             print_input_path(k)

@@ -854,7 +854,12 @@ fn path_from_url(u: &ParsedUrl) -> Result<Input> {
     }
     let mut i = Input::default();
     i.set("type", "path");
-    i.set("path", u.path.clone());
+    // Empty parts of a relative path are left out, as in Nix.
+    let mut path = u.path.clone();
+    while !path.starts_with('/') && path.contains("//") {
+        path = path.replace("//", "/");
+    }
+    i.set("path", path);
     for (k, v) in &u.query {
         match k.as_str() {
             "rev" | "narHash" => i.set(k, v.clone()),

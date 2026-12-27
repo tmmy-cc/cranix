@@ -102,6 +102,11 @@ pub struct Code {
 }
 
 impl Code {
+    /// The expression this is the bytecode of.
+    pub fn source(&self) -> &'static Expr {
+        self.src
+    }
+
     fn chunk(&self) -> &'static Chunk {
         self.chunk.get_or_init(|| {
             let mut b = Builder {

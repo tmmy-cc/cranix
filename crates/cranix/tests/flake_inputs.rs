@@ -28,10 +28,18 @@ impl Scratch {
     }
 
     fn git(&self, args: &[&str]) {
+        self.git_in("flake", args);
+    }
+
+    fn git_in(&self, dir: &str, args: &[&str]) {
         let ok = Command::new("git")
             .args(args)
-            .current_dir(self.0.join("flake"))
+            .current_dir(self.0.join(dir))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.org")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.org")
             .status()
             .unwrap();
         assert!(ok.success());
@@ -178,4 +186,159 @@ fn inputs_do_not_use_the_registry_of_the_user() {
     assert_eq!(s.run(&["eval", "--raw", "zork#x"]).unwrap(), "z");
     let e = s.run(&["flake", "lock"]).unwrap_err();
     assert!(e.contains("zork"), "{e}");
+}
+
+/// The URL of a second repository with `files`, beside the flake of `s`.
+fn with_dependency(s: &Scratch, files: &[(&str, &str)]) -> String {
+    let dir = s.0.join("dep");
+    for (file, text) in files {
+        let p = dir.join(file);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    s.git_in("dep", &["init", "-q"]);
+    s.git_in("dep", &["add", "."]);
+    s.git_in("dep", &["commit", "-q", "-m", "init"]);
+    format!("git+file://{}", dir.display())
+}
+
+#[test]
+fn a_relative_path_out_of_a_dependency_is_locked() {
+    let s = Scratch::new("transitive", &[("flake.nix", "{ outputs = _: { }; }")]);
+    let url = with_dependency(
+        &s,
+        &[
+            (
+                "flake.nix",
+                "{ inputs.x.url = \"path:./s\"; outputs = { self, x }: { x = x.x; }; }",
+            ),
+            (
+                "s/flake.nix",
+                "{ inputs.c = { url = \"path:../../c\"; flake = false; }; outputs = _: { x = 1; }; }",
+            ),
+        ],
+    );
+    fs::write(
+        s.0.join("flake/flake.nix"),
+        format!("{{ inputs.g.url = \"{url}\"; outputs = {{ self, g }}: {{ x = g.x; }}; }}"),
+    )
+    .unwrap();
+    s.run(&["flake", "lock"]).unwrap();
+    assert_eq!(
+        s.lock()["nodes"]["c"]["parent"],
+        serde_json::json!(["g", "x"])
+    );
+    assert_eq!(s.run(&["eval", "--json", ".#x"]).unwrap(), "1");
+    s.run(&["flake", "metadata"]).unwrap();
+    s.run(&["flake", "update"]).unwrap();
+}
+
+#[test]
+fn a_dirty_input_is_checked_by_its_hash() {
+    let s = Scratch::new("dirty", &[("flake.nix", "{ outputs = _: { }; }")]);
+    let dep = "{ outputs = _: { x = 1; }; }";
+    let url = with_dependency(&s, &[("flake.nix", dep)]);
+    fs::write(s.0.join("dep/flake.nix"), format!("{dep}\n")).unwrap();
+    fs::write(
+        s.0.join("flake/flake.nix"),
+        format!("{{ inputs.g.url = \"{url}\"; outputs = {{ self, g }}: {{ x = g.x; }}; }}"),
+    )
+    .unwrap();
+    s.run(&["--option", "allow-dirty-locks", "true", "flake", "lock"])
+        .unwrap();
+    assert_eq!(s.run(&["eval", "--json", ".#x"]).unwrap(), "1");
+    // The locked source stays in the store, so later changes have no effect
+    // until the store is empty.
+    fs::write(s.0.join("dep/flake.nix"), format!("{dep}\n\n")).unwrap();
+    assert_eq!(s.run(&["eval", "--json", ".#x"]).unwrap(), "1");
+    let other = s.0.join("other");
+    let e = s
+        .run(&["--store", other.to_str().unwrap(), "eval", "--json", ".#x"])
+        .unwrap_err();
+    assert!(e.contains("mismatch"), "{e}");
+}
+
+#[test]
+fn relative_inputs_stay_in_the_source_tree() {
+    let s = Scratch::new("symlink", NESTED);
+    let dir = s.0.join("flake");
+    let outside = s.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("flake.nix"), "{ outputs = _: { x = 1; }; }").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("out")).unwrap();
+    std::os::unix::fs::symlink("b", dir.join("in")).unwrap();
+    for link in ["out", "in"] {
+        fs::write(
+            dir.join("flake.nix"),
+            format!(
+                "{{ inputs.a.url = \"path:./{link}\"; outputs = {{ self, a }}: {{ x = a.x; }}; }}"
+            ),
+        )
+        .unwrap();
+        s.git(&["add", "."]);
+        let e = s.run(&["eval", "--json", ".#x"]).unwrap_err();
+        assert!(e.contains("(or its ancestor) is a symlink"), "{e}");
+    }
+}
+
+#[test]
+fn paths_are_locked_without_empty_parts() {
+    let s = Scratch::new("slashes", NESTED);
+    fs::write(
+        s.0.join("flake/flake.nix"),
+        "{ inputs.a.url = \"path:.//a\"; outputs = { self, a }: { x = a.x; }; }",
+    )
+    .unwrap();
+    s.run(&["flake", "lock"]).unwrap();
+    assert_eq!(s.lock()["nodes"]["a"]["locked"]["path"], "./a");
+}
+
+#[test]
+fn a_flake_is_read_without_computing() {
+    let s = Scratch::new("trivial", NESTED);
+    for (text, error) in [
+        (
+            "{ nixConfig.x = \"a\" + \"b\"; outputs = _: { }; }",
+            "flake configuration setting 'x' is a thunk",
+        ),
+        (
+            "{ nixConfig.x = [ [ ] ]; outputs = _: { }; }",
+            "list element in flake configuration setting 'x' is a list while a string is expected",
+        ),
+        (
+            "{ inputs.a.url = ./. + \"/a\"; outputs = _: { }; }",
+            "expected a string or a path but got a thunk",
+        ),
+        (
+            "{ outputs = import ./x.nix; }",
+            "expected a function but got a thunk",
+        ),
+        (
+            "let a = 1; in { outputs = _: { }; }",
+            "must be an attribute set",
+        ),
+    ] {
+        fs::write(s.0.join("flake/flake.nix"), text).unwrap();
+        let e = s.run(&["flake", "metadata"]).unwrap_err();
+        assert!(e.contains(error), "{text}: {e}");
+    }
+    let ok = "rec { description = \"d\"; nixConfig = { a = true; b = (1); c = [ \"x\" ]; d = description; }; outputs = { self }: { }; }";
+    fs::write(s.0.join("flake/flake.nix"), ok).unwrap();
+    s.run(&["flake", "metadata"]).unwrap();
+}
+
+#[test]
+fn flags_that_make_no_sense_are_refused() {
+    let s = Scratch::new("flags", NESTED);
+    for sub in ["lock", "update"] {
+        let e = s.run(&["flake", sub, "--no-write-lock-file"]).unwrap_err();
+        assert!(
+            e.contains("unrecognised flag '--no-write-lock-file'"),
+            "{e}"
+        );
+    }
+    let e = s
+        .run(&["flake", "metadata", "--override-input", "/", "path:./c"])
+        .unwrap_err();
+    assert!(e.contains("cannot be zero-length"), "{e}");
 }

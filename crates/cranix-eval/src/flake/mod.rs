@@ -119,7 +119,7 @@ fn fetch_or_substitute_tree(
 }
 
 fn expect_str(ev: &Eval, v: &Value, what: &str) -> R<String> {
-    match ev.force(v)? {
+    match ev.force_trivial(v)? {
         Value::Str(s) => Ok(s.s.clone()),
         v => err(format!(
             "expected a string but got {} at {what}",
@@ -130,7 +130,7 @@ fn expect_str(ev: &Eval, v: &Value, what: &str) -> R<String> {
 
 /// An attribute of a flake reference written as a set.
 fn input_attr(ev: &Eval, name: &str, v: &Value) -> R<Attr> {
-    match ev.force(v)? {
+    match ev.force_trivial(v)? {
         Value::Str(s) => Ok(Attr::Str(s.s.clone())),
         Value::Bool(b) => Ok(Attr::Bool(b)),
         Value::Int(i) if i < 0 => err(format!(
@@ -172,7 +172,7 @@ fn parse_inputs(
     lock_root: &InputPath,
     mut self_attrs: Option<&mut cranix_fetchers::Attrs>,
 ) -> R<FlakeInputs> {
-    let a = match ev.force(v)? {
+    let a = match ev.force_trivial(v)? {
         Value::Attrs(a) => a,
         v => return err(format!("expected a set but got {}", v.describe())),
     };
@@ -182,7 +182,7 @@ fn parse_inputs(
             let Some(attrs) = self_attrs.as_deref_mut() else {
                 return err("'self' input attribute not allowed");
             };
-            match ev.force(v)? {
+            match ev.force_trivial(&v.get())? {
                 Value::Attrs(a) => {
                     for (k, v) in a.iter() {
                         attrs.insert(k.as_str().into(), input_attr(ev, k.as_str(), &v.get())?);
@@ -201,7 +201,7 @@ fn parse_inputs(
 }
 
 fn parse_input(ev: &Eval, v: &Value, dir: &str, lock_root: &InputPath) -> R<FlakeInput> {
-    let a = match ev.force(v)? {
+    let a = match ev.force_trivial(v)? {
         Value::Attrs(a) => a,
         v => return err(format!("expected a set but got {}", v.describe())),
     };
@@ -215,7 +215,7 @@ fn parse_input(ev: &Eval, v: &Value, dir: &str, lock_root: &InputPath) -> R<Flak
         let r: R<()> = (|| {
             match k.as_str() {
                 "url" => {
-                    let s = match ev.force(v)? {
+                    let s = match ev.force_trivial(&v.get())? {
                         Value::Str(s) => s.s.clone(),
                         Value::Path(p) => {
                             let p = crate::parser::real_path(&p).to_string();
@@ -237,7 +237,10 @@ fn parse_input(ev: &Eval, v: &Value, dir: &str, lock_root: &InputPath) -> R<Flak
                     attrs.insert("url".into(), Attr::Str(s.clone()));
                     url = Some(s);
                 }
-                "flake" => input.is_flake = ev.force_bool(v)?,
+                "flake" => match ev.force_trivial(&v.get())? {
+                    Value::Bool(b) => input.is_flake = b,
+                    v => return err(format!("expected a Boolean but got {}", v.describe())),
+                },
                 "inputs" => input.overrides = parse_inputs(ev, &v.get(), dir, lock_root, None)?,
                 "follows" => {
                     let s = expect_str(ev, &v.get(), "follows")?;
@@ -297,16 +300,8 @@ fn read_flake(
             }
         ));
     }
-    let v = ev.import(&file)?;
-    let a = match ev.force(&v)? {
-        Value::Attrs(a) => a,
-        v => {
-            return err(format!(
-                "file '{file}' must be an attribute set, but it is {}",
-                v.describe()
-            ));
-        }
-    };
+    let v = ev.import_set(&file)?;
+    let a = ev.force_attrs(&v)?;
     let mut flake = Flake {
         original_ref: original,
         resolved_ref: resolved.clone(),
@@ -326,7 +321,7 @@ fn read_flake(
         flake.inputs = parse_inputs(ev, &i, &dir, lock_root, Some(&mut flake.self_attrs))?;
     }
     match a.get_str("outputs") {
-        Some(o) => match ev.force(&o)? {
+        Some(o) => match ev.force_trivial(&o)? {
             Value::Lambda(c) => {
                 if let Some(f) = &c.def.formals {
                     for (s, _) in f.entries.iter() {
@@ -350,8 +345,12 @@ fn read_flake(
         None => return err(format!("flake '{}' lacks attribute 'outputs'", resolved)),
     }
     if let Some(c) = a.get_str("nixConfig") {
-        for (k, v) in ev.force_attrs(&c)?.iter() {
-            let cv = match ev.force(v)? {
+        let c = match ev.force_trivial(&c)? {
+            Value::Attrs(a) => a,
+            v => return err(format!("expected a set but got {}", v.describe())),
+        };
+        for (k, v) in c.iter() {
+            let cv = match ev.force_trivial(&v.get())? {
                 Value::Str(s) => ConfigValue::Str(s.s.clone()),
                 Value::Path(p) => ConfigValue::Str(p.to_string()),
                 Value::Int(n) => ConfigValue::Int(n),
@@ -359,7 +358,15 @@ fn read_flake(
                 Value::List(l) => {
                     let mut ss = Vec::new();
                     for x in l.iter() {
-                        ss.push(ev.force_plain_str(x)?);
+                        match ev.force_trivial(&x.get())? {
+                            Value::Str(s) => ss.push(s.s.clone()),
+                            _ => {
+                                return err(format!(
+                                    "list element in flake configuration setting '{}' is a list while a string is expected",
+                                    k.as_str()
+                                ));
+                            }
+                        }
                     }
                     ConfigValue::List(ss)
                 }
@@ -716,12 +723,14 @@ impl Locker<'_> {
             self.parents.pop();
             r?;
         } else {
+            // Nix records a path that leads out of the tree; reading it fails.
             let (at, locked) = match relative {
-                Some(p) => (self.relative_dir(&base, &p)?, iref),
+                Some(p) => (self.relative_dir(&base, &p).ok(), iref),
                 None => {
                     let (sp, _, locked) =
                         fetch_or_substitute_tree(self.ev, &iref, self.registries, &mut self.cache)?;
-                    (self.ev.store.dir.print(&sp), locked)
+                    let locked = FlakeRef::new(locked.input, iref.subdir.clone());
+                    (Some(self.ev.store.dir.print(&sp)), locked)
                 }
             };
             let child = Node::locked(Locked {
@@ -730,7 +739,9 @@ impl Locker<'_> {
                 is_flake: false,
                 parent,
             });
-            self.node_paths.push((child.clone(), at));
+            if let Some(at) = at {
+                self.node_paths.push((child.clone(), at));
+            }
             set(Edge::Node(child));
         }
         Ok(())
@@ -789,6 +800,24 @@ impl Locker<'_> {
         }
     }
 
+    /// Fails when a part of `dir` below the tree of `base` is a symlink,
+    /// which could lead out of the tree.
+    fn refuse_symlinks(&self, base: &str, dir: &str) -> R<()> {
+        let root = self.ev.store.dir.to_store_path(base).map(|(sp, _)| sp);
+        let root = root.map_or(0, |sp| self.ev.store.dir.print(&sp).len());
+        let dir = cranix_fetchers::input::canon(dir);
+        for (i, _) in dir.match_indices('/').chain([(dir.len(), "")]) {
+            let part = &dir[..i];
+            if i > root
+                && std::fs::symlink_metadata(self.ev.store.resolve(part))
+                    .is_ok_and(|m| m.is_symlink())
+            {
+                return err(format!("path '{part}' (or its ancestor) is a symlink"));
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the flake of an input. A relative path starts from `base`.
     fn input_flake(
         &mut self,
@@ -800,6 +829,7 @@ impl Locker<'_> {
         match r.input.relative_path() {
             Some(p) => {
                 let dir = format!("{}/{}", self.relative_dir(base, &p)?, r.subdir);
+                self.refuse_symlinks(base, &dir)?;
                 read_flake(self.ev, r.clone(), r.clone(), r.clone(), &dir, path)
             }
             None => get_flake(self.ev, r, registries, &mut self.cache, path),

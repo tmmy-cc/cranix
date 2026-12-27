@@ -91,6 +91,14 @@ pub fn parse(
 
 /// Parses the `url` of a flake input, whose relative paths are kept.
 pub fn parse_input(u: &str, is_flake: bool) -> Result<FlakeRef> {
+    let r = parse_input_ref(u, is_flake)?;
+    match r.input.relative_path() {
+        Some(p) if p.is_empty() => Err(format!("flake reference '{u}' has an empty path")),
+        _ => Ok(r),
+    }
+}
+
+fn parse_input_ref(u: &str, is_flake: bool) -> Result<FlakeRef> {
     if !flake_id_ref_regex().is_match(u) && parse_url(u).is_err() && !u.starts_with('/') {
         let (path, query) = u.split_once('?').unwrap_or((u, ""));
         if path.contains('#') || query.contains('#') {

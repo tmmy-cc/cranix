@@ -177,9 +177,14 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         } else {
             "fetchTree"
         };
-        return err(format!(
-            "in pure evaluation mode, '{f}' will not fetch unlocked input '{}'",
-            input
+        if !matches!(input.get_nar_hash(), Ok(Some(_))) {
+            return err(format!(
+                "in pure evaluation mode, '{f}' will not fetch unlocked input '{}'",
+                input
+            ));
+        }
+        cranix_fetchers::warn(format!(
+            "Input '{input}' is unlocked (e.g. lacks a Git revision) but is checked by NAR hash. This is not reproducible and will break after garbage collection or when shared."
         ));
     }
     let (sp, fin) = lift(input.fetch_to_store(&ev.store))?;

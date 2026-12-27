@@ -447,6 +447,47 @@ impl Eval {
         self.eval(e, &env)
     }
 
+    /// Imports `path`, whose expression has to be a set, as that of a
+    /// `flake.nix`.
+    pub fn import_set(&self, path: &str) -> R<Value> {
+        let (src, dir) = self.import_source(path)?;
+        let e = self.parse(&src, path, &dir)?;
+        let e = match e {
+            Expr::Code(c) => c.source(),
+            e => e,
+        };
+        if !matches!(e, Expr::Attrs(_)) {
+            return err(format!("file '{path}' must be an attribute set"));
+        }
+        self.import(path)
+    }
+
+    /// Forces `v` if that takes no computation: it is a literal set, list
+    /// or function. Nix reads the parts of a `flake.nix` that it needs
+    /// before the inputs are there this way; others stay thunks.
+    pub fn force_trivial(&self, v: &Value) -> R<Value> {
+        let Value::Thunk(t) = v else {
+            return Ok(v.clone());
+        };
+        if let Some((e, _)) = t.pending() {
+            let e = match e {
+                Expr::Code(c) => c.source(),
+                e => e,
+            };
+            let trivial = match e {
+                Expr::Attrs(a) => a.dynamics.is_empty(),
+                Expr::Const(_) | Expr::List(_) | Expr::Lambda(_) => true,
+                // Another name of a value that has one already.
+                Expr::Local { .. } => true,
+                _ => false,
+            };
+            if !trivial {
+                return Ok(v.clone());
+            }
+        }
+        self.force(v)
+    }
+
     /// The file to import: a directory names its `default.nix`. A search
     /// path value is reported as the accessor shows it and is never read
     /// from the host.
