@@ -673,3 +673,92 @@ fn a_store_derivation_is_imported() {
     let e = render(r#"import (builtins.toFile "x.drv" "")"#, false);
     assert!(e.contains("file is empty"), "{e}");
 }
+
+#[test]
+fn an_old_let_is_an_operand() {
+    for (e, want) in [
+        ("let { body = { x = 1; }; }.x", "1"),
+        ("let { body = x: x; } 2", "2"),
+        ("let { body = 1; } + 2", "3"),
+    ] {
+        let ev = eval();
+        let v = ev.eval_string(e, "/").unwrap();
+        assert_eq!(
+            cranix_eval::print::print_value(&ev, &v, true).unwrap(),
+            want
+        );
+    }
+}
+
+/// The message of the error `src` gives, and the column it points at.
+fn message(src: &str) -> (String, String) {
+    let ev = eval();
+    let Err(e) = ev.eval_string(src, "/").and_then(|v| ev.deep_force(&v)) else {
+        panic!("{src} evaluates");
+    };
+    let text = render(src, false);
+    let at = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("at «string»:1:"));
+    (e.msg.to_string(), at.unwrap_or("").replace(':', ""))
+}
+
+#[test]
+fn syntax_errors_name_what_nix_names() {
+    for (src, want, at) in [
+        (
+            "f let x = 1; in x",
+            "syntax error, unexpected identifier, expecting '{'",
+            "7",
+        ),
+        ("1 /* a", "syntax error, unexpected '*'", "4"),
+        ("a: ) |> b", "syntax error, unexpected ')'", "4"),
+        (
+            "a@{a}b: 1",
+            "syntax error, unexpected identifier, expecting ':'",
+            "6",
+        ),
+        ("{a,a}: )", "syntax error, unexpected ')'", "8"),
+        ("{a,a}: 1", "duplicate formal function argument 'a'", "4"),
+        ("./foo/", "path has a trailing slash", "1"),
+        ("./foo/${\"a\"}/", "path has a trailing slash", "13"),
+        ("[ /a/b/ ]", "path has a trailing slash", "8"),
+        ("<a/b/>", "syntax error, unexpected '<'", "1"),
+    ] {
+        assert_eq!(message(src), (want.into(), at.into()), "{src}");
+    }
+}
+
+#[test]
+fn forge_references_are_checked() {
+    let ev = eval();
+    for (src, want) in [
+        (
+            "parseFlakeRef \"gitlab:o%2Fg/r\"",
+            "{\"owner\":\"o/g\",\"repo\":\"r\",\"type\":\"gitlab\"}",
+        ),
+        ("(parseFlakeRef \"github:o/r/a%23b\").ref", "\"a#b\""),
+        (
+            "flakeRefToString { type = \"gitlab\"; owner = \"o/g\"; repo = \"r\"; host = \"a.b\"; }",
+            "\"gitlab:o%2Fg/r?host=a.b\"",
+        ),
+    ] {
+        let v = ev
+            .eval_string(&format!("builtins.toJSON (with builtins; {src})"), "/")
+            .unwrap();
+        let cranix_eval::Value::Str(s) = v else {
+            panic!("{src}")
+        };
+        assert_eq!(s.s, want, "{src}");
+    }
+    for (attrs, want) in [
+        ("ref = \"a..b\";", "contains an invalid branch/tag name"),
+        ("host = \"a/b\";", "contains an invalid instance host"),
+    ] {
+        let src = format!(
+            "builtins.flakeRefToString {{ type = \"github\"; owner = \"o\"; repo = \"r\"; {attrs} }}"
+        );
+        let e = ev.eval_string(&src, "/").err().unwrap();
+        assert!(e.msg.contains(want), "{}", e.msg);
+    }
+}

@@ -3,6 +3,8 @@
 //! The lexer is driven by the parser: string and path bodies are scanned
 //! on demand so interpolations nest without a separate lexer state stack.
 
+use std::collections::HashSet;
+
 use crate::ast::*;
 use crate::value::Sym;
 
@@ -338,21 +340,13 @@ impl<'a> Parser<'a> {
                 while i < s.len() && s[i] != b'\n' && s[i] != b'\r' {
                     i += 1;
                 }
-            } else if s[i..].starts_with(b"/*") {
-                let start = i;
-                i += 2;
-                loop {
-                    if i + 1 >= s.len() {
-                        return self
-                            .err(start, "unterminated comment: '/*' without a matching '*/'");
-                    }
-                    if s[i] == b'*' && s[i + 1] == b'/' {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
+            } else if let Some(end) = s[i..]
+                .strip_prefix(b"/*")
+                .and_then(|rest| rest.windows(2).position(|w| w == b"*/"))
+            {
+                i += end + 4;
             } else {
+                // Without its end, `/*` is a division and a product.
                 return Ok(i);
             }
         }
@@ -386,6 +380,20 @@ impl<'a> Parser<'a> {
             return None;
         }
         Some((j - i, s[j..].starts_with(b"${")))
+    }
+
+    /// Fails if a path from `start` to `end` goes on with a lone `/`.
+    fn no_trailing_slash(&self, start: usize, end: usize) -> R<()> {
+        // At the end of the file, Nix points at the path.
+        let at = if end + 1 < self.src.len() {
+            end + 1
+        } else {
+            start
+        };
+        match self.src.get(end) {
+            Some(b'/') => self.err(at, "path has a trailing slash"),
+            _ => Ok(()),
+        }
     }
 
     fn lex_at(&self, at: usize) -> R<(Tok, usize, usize)> {
@@ -438,6 +446,7 @@ impl<'a> Parser<'a> {
             if interp {
                 return Ok((Tok::PathStart(text(i, i + 1 + n)), i, i + 1 + n));
             }
+            self.no_trailing_slash(i, i + 1 + n)?;
             return Ok((Tok::HPath(text(i + 1, i + 1 + n)), i, i + 1 + n));
         }
         if c == b'<' {
@@ -445,7 +454,8 @@ impl<'a> Parser<'a> {
             while j < s.len() && (is_path_char(s[j]) || s[j] == b'/') {
                 j += 1;
             }
-            if j > i + 1 && s.get(j) == Some(&b'>') {
+            // `<a/b/>` and `<a//b>` are comparisons.
+            if s.get(j) == Some(&b'>') && !s[i + 1..j].split(|b| *b == b'/').any(|p| p.is_empty()) {
                 return Ok((Tok::SPath(text(i + 1, j)), i, j + 1));
             }
         }
@@ -545,6 +555,9 @@ impl<'a> Parser<'a> {
             );
         }
         if let Some((t, n)) = best {
+            if matches!(t, Tok::Path(_)) {
+                self.no_trailing_slash(i, i + n)?;
+            }
             return Ok((t, i, i + n));
         }
         for p in PUNCT {
@@ -572,7 +585,8 @@ impl<'a> Parser<'a> {
         ) {
             return Ok((a, Tok::Eof));
         }
-        let (b, _, _) = self.lex_at(e)?;
+        // What is wrong with the second token matters once it is reached.
+        let b = self.lex_at(e).map_or(Tok::Invalid, |(t, _, _)| t);
         Ok((a, b))
     }
 
@@ -667,14 +681,9 @@ impl<'a> Parser<'a> {
                 self.expect("{")?;
                 let formals = self.formals()?;
                 let arg = Sym::new(&name);
-                if formals.entries.iter().any(|(s, _)| *s == arg) {
-                    return self.err(
-                        start,
-                        format!("duplicate formal function argument '{name}'"),
-                    );
-                }
                 self.expect(":")?;
                 let body = self.expr()?;
+                self.no_duplicates(&formals, Some(&arg), start)?;
                 Ok(Ast::Lambda(
                     Box::new(LambdaNode {
                         arg: Some(arg),
@@ -691,16 +700,7 @@ impl<'a> Parser<'a> {
                 if self.is("@")? {
                     self.next()?;
                     match self.next()? {
-                        (Tok::Id(n), _) => {
-                            let sym = Sym::new(&n);
-                            if formals.entries.iter().any(|(s, _)| *s == sym) {
-                                return self.err(
-                                    start,
-                                    format!("duplicate formal function argument '{n}'"),
-                                );
-                            }
-                            arg = Some(sym)
-                        }
+                        (Tok::Id(n), _) => arg = Some(Sym::new(&n)),
                         (t, at) => return self.unexpected(at, &t, "identifier"),
                     }
                     self.expect(":")?;
@@ -708,6 +708,7 @@ impl<'a> Parser<'a> {
                     self.expect_or(":", "':' or '@'")?;
                 }
                 let body = self.expr()?;
+                self.no_duplicates(&formals, arg.as_ref(), start)?;
                 Ok(Ast::Lambda(
                     Box::new(LambdaNode {
                         arg,
@@ -747,15 +748,7 @@ impl<'a> Parser<'a> {
                 let b = self.expr()?;
                 Ok(Ast::With(Box::new(a), Box::new(b), pos))
             }
-            (Tok::Kw("let"), Tok::Sym("{")) => {
-                self.next()?;
-                self.next()?;
-                self.deprecated.push((Deprecation::AncientLet, start));
-                let b = self.bindings("}", "'inherit' or '}'")?;
-                self.expect("}")?;
-                Ok(Ast::LegacyLet(b.into(), pos))
-            }
-            (Tok::Kw("let"), _) => {
+            (Tok::Kw("let"), t) if t != Tok::Sym("{") => {
                 self.next()?;
                 let b = self.bindings("in", "'in' or 'inherit'")?;
                 self.expect("in")?;
@@ -789,6 +782,26 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Fails for arguments with the same name, which Nix looks for once it
+    /// has read the body.
+    fn no_duplicates(&self, f: &Formals, arg: Option<&Sym>, start: usize) -> R<()> {
+        let mut seen = HashSet::new();
+        for ((name, _), pos) in f.entries.iter().zip(&f.positions) {
+            if !seen.insert(name) {
+                return self.err(
+                    pos.offset as usize,
+                    format!("duplicate formal function argument '{name}'"),
+                );
+            }
+        }
+        match arg {
+            Some(a) if seen.contains(a) => {
+                self.err(start, format!("duplicate formal function argument '{a}'"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn formals(&mut self) -> R<Formals> {
         let mut f = Formals {
             entries: Vec::new(),
@@ -805,9 +818,6 @@ impl<'a> Parser<'a> {
                 }
                 (Tok::Id(n), at) => {
                     let sym = Sym::new(&n);
-                    if f.entries.iter().any(|(s, _)| *s == sym) {
-                        return self.err(at, format!("duplicate formal function argument '{n}'"));
-                    }
                     let def = if self.is("?")? {
                         self.next()?;
                         Some(self.expr()?)
@@ -1097,12 +1107,8 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         loop {
             let t = self.peek()?;
-            if t == Tok::Kw("let") {
-                let (_, t2) = self.peek2()?;
-                if t2 != Tok::Sym("{") {
-                    break;
-                }
-            } else if !Self::starts_primary(&t) {
+            // A `let` here can only begin the old `let { … }`.
+            if t != Tok::Kw("let") && !Self::starts_primary(&t) {
                 break;
             }
             args.push(self.select()?);
@@ -1192,6 +1198,10 @@ impl<'a> Parser<'a> {
                 Ast::Str(Box::new([StrPart::Lit(u)]), pos)
             }
             Tok::PathStart(p) => {
+                match p.starts_with('~') {
+                    true => self.lints.push((LiteralLint::HomePath, p.clone(), at)),
+                    false => self.lint_path(&p, at),
+                }
                 let mut prefix = match p.strip_prefix('~') {
                     Some(rest) => canon_path(&format!("{}{rest}", self.home)),
                     None => self.resolve_path(&p),
@@ -1206,7 +1216,8 @@ impl<'a> Parser<'a> {
                     self.expect("}")?;
                     parts.push(StrPart::Interp(Box::new(e)));
                     let s = self.src;
-                    let mut j = self.pos;
+                    let from = self.pos;
+                    let mut j = from;
                     while j < s.len()
                         && (is_path_char(s[j]) || s[j] == b'/')
                         && !s[j..].starts_with(b"${")
@@ -1222,6 +1233,9 @@ impl<'a> Parser<'a> {
                     if self.src[self.pos..].starts_with(b"${") {
                         self.pos += 2;
                         continue;
+                    }
+                    if self.src[self.pos - 1] == b'/' {
+                        self.no_trailing_slash(from, self.pos - 1)?;
                     }
                     break;
                 }

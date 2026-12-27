@@ -233,8 +233,7 @@ impl Input {
                 parse_url(&req_str(&input.attrs, "url")?)?;
             }
             "github" | "gitlab" | "sourcehut" => {
-                req_str(&input.attrs, "owner")?;
-                req_str(&input.attrs, "repo")?;
+                crate::github::check(&input.attrs)?;
             }
             "indirect" => {
                 let id = req_str(&input.attrs, "id")?;
@@ -380,15 +379,15 @@ impl Input {
                 Ok(u)
             }
             "github" | "gitlab" | "sourcehut" => {
-                let mut path = format!("{}/{}", req_str(a, "owner")?, req_str(a, "repo")?);
-                if let Some(r) = self.get_ref()? {
-                    path = format!("{path}/{r}");
-                }
-                if let Some(r) = self.get_rev()? {
-                    path = format!("{path}/{r}");
-                }
-                let mut u = ParsedUrl::new(&self.ty(), None, &path);
+                let mut path = vec![req_str(a, "owner")?, req_str(a, "repo")?];
+                path.extend(self.get_ref()?);
+                path.extend(self.get_rev()?);
+                let mut u = ParsedUrl::new(&self.ty(), None, &path.join("/"));
+                u.segments = path;
                 nar_query(&mut u)?;
+                if let Some(h) = get_str(a, "host")? {
+                    u.query.insert("host".into(), h);
+                }
                 Ok(u)
             }
             "indirect" => {
@@ -804,7 +803,7 @@ fn indirect_from_url(u: &ParsedUrl) -> Result<Input> {
         2 => {
             if url::rev_regex().is_match(parts[1]) {
                 rev = Some(parse_rev(parts[1])?);
-            } else if url::ref_regex().is_match(parts[1]) {
+            } else if !url::is_bad_git_ref(parts[1]) {
                 r = Some(parts[1].to_string());
             } else {
                 return Err(format!(
@@ -814,7 +813,7 @@ fn indirect_from_url(u: &ParsedUrl) -> Result<Input> {
             }
         }
         3 => {
-            if !url::ref_regex().is_match(parts[1]) {
+            if url::is_bad_git_ref(parts[1]) {
                 return Err(format!(
                     "in flake URL '{}', '{}' is not a branch/tag name",
                     u.url, parts[1]

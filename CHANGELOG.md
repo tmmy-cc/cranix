@@ -41,6 +41,7 @@ reads them.
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI
 - `external-builders`: helper programs build derivations for systems this machine is not, with the experimental feature of the same name. They get the JSON description of the build that Nix gives them; the setting was accepted and ignored before
+- Syntax errors point at the token Nix points at for a misplaced `let`, an unterminated comment, `<a/b/>` and duplicate arguments, and a path with a trailing slash is refused; the old `let { … }` can be applied and selected from; an invalid `__json` fails the derivation; references to GitHub, GitLab and SourceHut accept every valid branch name and nested groups (`gitlab:group%2Fsub/project`), and refuse invalid branch names and hosts given as attributes
 - `scopedImport {}` no longer panics when the imported file uses a builtin
 - `builtins.fromTOML` bounds the nesting of dotted keys and table headers at 2048 levels as it does for arrays and inline tables, so a key of thousands of parts is an error instead of a stack overflow
 - `builtins.parseFlakeRef` keeps `dir` as an attribute of `path:` references, bare paths and `git+file:` URLs, as Nix does
