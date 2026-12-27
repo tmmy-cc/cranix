@@ -1199,7 +1199,16 @@ impl<'a> Parser<'a> {
             }
             Tok::Id(n) => Ast::Var(Sym::new(&n), pos),
             Tok::Int(n) => Ast::Int(n),
-            Tok::Float(f) => Ast::Float(f),
+            Tok::Float(f) => {
+                // Numbers a double cannot hold in full are refused.
+                let text = String::from_utf8_lossy(&self.src[at..self.pos]);
+                let digits = text.split(['e', 'E']).next().unwrap_or_default();
+                let zero = !digits.contains(|c: char| matches!(c, '1'..='9'));
+                if !f.is_normal() && !zero {
+                    return self.err(at, format!("invalid float '{text}'"));
+                }
+                Ast::Float(f)
+            }
             Tok::Path(p) => {
                 self.lint_path(&p, at);
                 Ast::Path(self.resolve_path(&p))
@@ -1262,6 +1271,9 @@ impl<'a> Parser<'a> {
                         self.no_trailing_slash(from, self.pos - 1)?;
                     }
                     break;
+                }
+                if self.split_strings {
+                    parts = parts.into_iter().flat_map(split_path).collect();
                 }
                 Ast::PathInterp(parts.into(), pos)
             }
@@ -1489,10 +1501,6 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if min_indent == usize::MAX {
-            min_indent = cur;
-        }
-
         // Pass 2: drop the indentation and a whitespace-only last line.
         let n = raw.len();
         let split = self.split_strings;
@@ -1502,7 +1510,7 @@ impl<'a> Parser<'a> {
         for (idx, p) in raw.into_iter().enumerate() {
             let mut lit: Vec<u8> = Vec::new();
             match p {
-                P::Text(t) => {
+                P::Text(t) | P::Escaped(t) => {
                     for c in t {
                         if at_sol {
                             if c == b' ' {
@@ -1532,11 +1540,6 @@ impl<'a> Parser<'a> {
                         lit.truncate(p + 1);
                     }
                 }
-                P::Escaped(t) => {
-                    at_sol = false;
-                    dropped = 0;
-                    lit.extend(t);
-                }
                 P::Interp(e) => {
                     at_sol = false;
                     dropped = 0;
@@ -1552,8 +1555,30 @@ impl<'a> Parser<'a> {
                 _ => out.push(StrPart::Lit(lit.into_owned())),
             }
         }
+        // A string that is one plain string is that string.
+        if let [StrPart::Interp(e)] = out.as_mut_slice()
+            && let Ast::Str(parts, _) = e.as_mut()
+            && matches!(**parts, [] | [StrPart::Lit(_)])
+        {
+            return Ok(std::mem::take(parts).into_vec());
+        }
         Ok(out)
     }
+}
+
+/// The tokens of a part of a path, which end between two slashes.
+fn split_path(part: StrPart) -> Vec<StrPart> {
+    let StrPart::Lit(text) = part else {
+        return vec![part];
+    };
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("//") {
+        out.push(StrPart::Lit(rest[..=at].to_string()));
+        rest = &rest[at + 1..];
+    }
+    out.push(StrPart::Lit(rest.to_string()));
+    out
 }
 
 /// Source text of the condition of the `assert` keyword at `offset`.

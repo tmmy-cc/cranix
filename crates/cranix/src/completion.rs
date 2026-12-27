@@ -127,7 +127,11 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         &[Any],
         "remote builders in Nix's machines format, or @FILE"
     ),
-    o!(&["-I"], &[File], "add [PREFIX=]PATH to the search path"),
+    o!(
+        &["-I", "--include"],
+        &[File],
+        "add [PREFIX=]PATH to the search path"
+    ),
     o!(
         &["--arg"],
         &[Any, Any],

@@ -137,7 +137,8 @@ global options:
                     build through a Nix daemon (evaluation still writes to the default store)
   --builders SPEC   remote builders in Nix's machines format, or @FILE
                     (the `builders` setting; default @/etc/nix/machines)
-  -I [PREFIX=]PATH  add to the search path (also read from $NIX_PATH)
+  -I, --include [PREFIX=]PATH  add to the search path (also read from
+                    $NIX_PATH)
   --arg NAME EXPR, --argstr NAME STRING   arguments for auto-called functions
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
@@ -296,8 +297,8 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                     None => cli.store = Some(PathBuf::from(v)),
                 }
             }
-            "-I" => {
-                let v = val("-I")?;
+            "-I" | "--include" => {
+                let v = val(&a)?;
                 cli.add_search(&v);
             }
             "--arg" => {

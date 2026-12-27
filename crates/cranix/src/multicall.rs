@@ -235,7 +235,8 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         return Ok(Plan::Cranix(v));
     }
     let (store, args) = store_args(args, env);
-    let args = if matches!(name, "nix-build" | "nix-instantiate") {
+    let parses = args.iter().any(|a| a == "--parse" || a == "--parse-only");
+    let args = if matches!(name, "nix-build" | "nix-instantiate") && !parses {
         lookup_files(args)
     } else {
         args
@@ -257,7 +258,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     .concat(),
                 ));
             }
-            if args.iter().any(|a| a == "--parse" || a == "--parse-only") {
+            if parses {
                 let rest = (args.into_iter())
                     .filter(|a| a != "--eval" && a != "--parse" && a != "--parse-only");
                 return Ok(cranix(

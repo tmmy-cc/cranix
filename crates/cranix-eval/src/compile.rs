@@ -292,12 +292,10 @@ impl Tree {
                 return Err(e);
             }
         };
-        let from_path = incoming.from_path;
         merged.0.merge(incoming).map_err(|mut e| {
-            // A duplicate inside a merged attribute set literal keeps its own
-            // name; one on the path gets this attribute's name in front.
+            // The attribute that was merged comes in front of the name.
             match e.dup_path.as_mut() {
-                Some(path) if from_path => {
+                Some(path) => {
                     path.insert(0, name.to_string());
                     e.msg = format!("attribute '{}' already defined", path.join("."));
                 }

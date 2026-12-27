@@ -15,7 +15,7 @@ use cranix_core::hash::Hash;
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
 use crate::value::Sym;
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const MAGIC: &[u8; 8] = b"cranixA\0";
 
 /// Sources below this size are parsed directly; their entries would cost

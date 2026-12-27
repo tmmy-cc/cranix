@@ -27,6 +27,9 @@ fn parsed_expressions_print_as_in_nix() {
     let ev = eval(&dir);
     let show = |e: &str| ev.show_parsed(e, "«string»", "/w").map_err(|e| e.msg);
     for (e, want) in [
+        ("''${\"i\"}''", "\"i\""),
+        ("/a//b/c${\"d\"}", "(/a/ + \"/b/c\" + \"d\")"),
+        ("''\n  a''\\n  ''", "(\"a\" + \"\\n\")"),
         ("-1 - 2", "(__sub (__sub 0 1) 2)"),
         ("1 <= 2", "(! (__lessThan 2 1))"),
         ("1 > 2", "(__lessThan 2 1)"),
