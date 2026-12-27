@@ -136,7 +136,10 @@ reads them.
   a daemon has, and a closed output ends a command without a panic (#331).
 - `build --rebuild` and `--check` leave the outputs in place while they are
   rebuilt, as in Nix, so that other builds and programs go on using them
-  (#331).
+  (#331). The rebuild runs at another path of the same length, which is
+  replaced afterwards. A file that depends on its path in another way, such
+  as a signed macOS library with its own path as install name or a
+  compressed file, is reported as different, as Nix does.
 - `nix-copy-closure --include-outputs` and `cranix copy --include-outputs`
   also copy the valid outputs of the derivations in the closure, as in Nix.
 - `store add --mode git` and `hash path --mode git` ingest Git objects
