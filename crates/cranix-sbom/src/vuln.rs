@@ -93,6 +93,20 @@ pub fn release_part(v: &str) -> &str {
     v[..end].trim_end_matches('.')
 }
 
+/// The patch release that follows the release part: `p2` of `1.9.17p2` and
+/// of `10.6-p2`, as sudo, OpenSSH and NTP number them.
+fn patch_part(v: &str) -> Option<&str> {
+    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    let rest = v[release_part(v).len()..].trim_start_matches(['-', '_', '.']);
+    let digits = rest.strip_prefix(['p', 'P'])?;
+    let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let ends = digits
+        .as_bytes()
+        .get(n)
+        .is_none_or(|c| !c.is_ascii_alphanumeric());
+    (n > 0 && ends).then(|| &rest[..n + 1])
+}
+
 /// Severity levels, as `--fail-on` names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -535,6 +549,7 @@ impl DbWriter {
                 json!({
                     "vendor": f[3],
                     "version": f[5],
+                    "update": f.get(6),
                     "startIncluding": m["versionStartIncluding"],
                     "startExcluding": m["versionStartExcluding"],
                     "endIncluding": m["versionEndIncluding"],
@@ -726,17 +741,45 @@ fn nvd_matches(e: &Value, version: &str) -> bool {
     if rel.is_empty() {
         return false;
     }
+    let patch = patch_part(version);
+    // `1.9.17p1` follows `1.9.17`, so a bound that names a patch release is
+    // compared as `1.9.17.1`.
+    let numbered = |v: &str| match patch_part(v) {
+        Some(p) => format!("{}.{}", release_part(v), &p[1..]),
+        None => release_part(v).to_string(),
+    };
     let cmp = |k: &str| {
-        e[k].as_str()
-            .filter(|s| !s.is_empty())
-            .map(|b| compare_versions(rel, b))
+        e[k].as_str().filter(|s| !s.is_empty()).map(|b| {
+            if patch_part(b).is_some() {
+                compare_versions(&numbered(version), &numbered(b))
+            } else {
+                compare_versions(rel, b)
+            }
+        })
     };
     match e["version"].as_str() {
         Some("*") | Some("-") | None => {}
         Some(v) => {
             let v = v.replace('\\', "");
-            return compare_versions(rel, &v) == Ordering::Equal
-                || compare_versions(version, &v) == Ordering::Equal;
+            if compare_versions(version, &v) != Ordering::Equal
+                && compare_versions(rel, &v) != Ordering::Equal
+            {
+                return false;
+            }
+            // The update field of a CPE names a patch release or a release
+            // candidate of that version; `-` is the version itself.
+            return match e["update"].as_str() {
+                None | Some("" | "*") => true,
+                Some("-") => patch.is_none(),
+                Some(u) => {
+                    let u = u.replace('\\', "");
+                    let rest = &version.strip_prefix(['v', 'V']).unwrap_or(version)[rel.len()..];
+                    patch.is_some_and(|p| p.eq_ignore_ascii_case(&u))
+                        || rest
+                            .trim_start_matches(['-', '_', '.'])
+                            .eq_ignore_ascii_case(&u)
+                }
+            };
         }
     }
     let bounded = [
@@ -1156,6 +1199,45 @@ mod tests {
         );
         assert!(Threshold::parse("any").unwrap().fails(Severity::Low));
         assert!(Threshold::parse("nope").is_err());
+    }
+
+    #[test]
+    fn patch_releases() {
+        assert_eq!(patch_part("1.9.17p2"), Some("p2"));
+        assert_eq!(patch_part("10.6-p2-doc"), Some("p2"));
+        for v in ["1.9.17", "1.0pre1", "1.0-patched", "2.0p", "1.0p1a"] {
+            assert_eq!(patch_part(v), None, "{v}");
+        }
+        let e = |version: &str, update: &str| json!({ "version": version, "update": update });
+        for (entry, version, matches) in [
+            (e("1.9.17", "-"), "1.9.17", true),
+            (e("1.9.17", "-"), "1.9.17p2", false),
+            (e("1.9.17", "p1"), "1.9.17p2", false),
+            (e("1.9.17", "p2"), "1.9.17p2", true),
+            (e("1.9.17", "p2"), "1.9.17", false),
+            (e("1.9.17", "*"), "1.9.17p2", true),
+            (e("3.0", "rc1"), "3.0-rc1", true),
+            (e("3.0", "rc1"), "3.0", false),
+            (e("3.0", "-"), "3.0-modules", true),
+            (json!({ "version": "1.9.17" }), "1.9.17p2", true),
+            (
+                json!({ "version": "*", "endExcluding": "1.9.17p1" }),
+                "1.9.17p2",
+                false,
+            ),
+            (
+                json!({ "version": "*", "endExcluding": "1.9.17p1" }),
+                "1.9.17",
+                true,
+            ),
+            (
+                json!({ "version": "*", "endIncluding": "5.2" }),
+                "5.2p37",
+                true,
+            ),
+        ] {
+            assert_eq!(nvd_matches(&entry, version), matches, "{entry} {version}");
+        }
     }
 
     #[test]

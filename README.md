@@ -478,9 +478,9 @@ Matching by product name has limits. A Nix package name that differs from
 the NVD product (`python3` against `python`, `gtk3` against
 `gtk+`) misses CVEs, and a name shared by unrelated software can match
 CVEs of the other one; a CPE in `meta.identifiers.cpe` with its vendor
-makes the match exact. Versions are compared by their release part, so
-Nix's patch levels and distribution patches are invisible: a package
-patched against a CVE still matches until a VEX statement says `fixed`.
+makes the match exact. Versions are compared by their release part and
+an upstream patch release such as `p2` of `1.9.17p2`, so the patches of a
+distribution are invisible: a package patched against a CVE still matches until a VEX statement says `fixed`.
 NVD ranges written for another versioning scheme compare loosely.
 
 **Example.** [`examples/nixos`](examples/nixos) is a small NixOS system on
@@ -489,9 +489,10 @@ NVD ranges written for another versioning scheme compare loosely.
 `cranix sbom` for it in CycloneDX and SPDX form and `cranix vuln-scan`
 against a fresh database, writes the revision and the findings by severity
 in its job summary, uploads the three documents as the artifact
-`example-sbom` and opens a pull request that commits them to
-[`examples/sbom`](examples/sbom) when the revision changed. The documents are deterministic: two runs on one revision give
-identical files (about 2.4 MB CycloneDX and 4 MB SPDX for 1500 components).
+`example-sbom` and commits them to [`examples/sbom`](examples/sbom)
+through a pull request when the revision changed. The documents are
+deterministic: two runs on one revision give identical files (about
+0.5 MB CycloneDX and 0.6 MB SPDX for 540 components).
 
 **Hardware and remote signing.** Every place that signs (`store sign`,
 `copy --to`, upload while building, `cache serve --sign`, `provenance`,

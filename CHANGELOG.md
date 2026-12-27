@@ -214,6 +214,8 @@ cranix 0.2.0 stays compatible with Nix 2.24.10.
   `/etc/ssl/cert.pem`, as Nix's does: without it the daemon's curl
   failed on every HTTPS substituter and `builtin:fetchurl` download with
   exit status 60.
+- `vuln-scan` tells patch releases apart: `sudo 1.9.17p2` is no longer
+  reported for a CVE that only `1.9.17` has (#328).
 - Without `NIX_SSL_CERT_FILE` cranix verifies HTTPS with `SSL_CERT_FILE`
   or the first CA bundle found, as Nix's `ssl-cert-file` default, so
   `sudo darwin-rebuild switch` fetches its flake inputs.
