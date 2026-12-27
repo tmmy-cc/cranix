@@ -6,11 +6,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use cranix_core::{Derivation, DrvHash, FileIngestion, StorePath};
+use cranix_core::{DrvHash, FileIngestion, StorePath};
 use cranix_store::Store;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
+use crate::derivation::DrvRecord;
 pub use crate::parser::Deprecation;
 use crate::parser::{Parser, canon_path};
 use crate::profiler::Func;
@@ -84,6 +85,9 @@ pub struct Eval {
     pub store: Store,
     pub opts: Options,
     pub files: RefCell<Vec<(String, Rc<str>)>>,
+    /// Where the lines of a file start, by its number, once a position in it
+    /// was asked for.
+    line_starts: RefCell<HashMap<u32, Vec<u32>>>,
     pub syms: Syms,
     globals: Vec<Sym>,
     base_env: OnceCell<Env>,
@@ -91,8 +95,9 @@ pub struct Eval {
     ast_cache: Option<crate::astcache::AstCache>,
     vm: bool,
     pub path_cache: RefCell<HashMap<String, StorePath>>,
-    /// Derivations instantiated (or read) during this evaluation.
-    pub drvs: RefCell<HashMap<StorePath, Rc<Derivation>>>,
+    /// What closures need of the derivations instantiated (or read) during
+    /// this evaluation, whose files a read-only evaluation does not write.
+    pub(crate) drvs: RefCell<HashMap<Rc<StorePath>, DrvRecord>>,
     /// `hashDerivationModulo` results, keyed by `.drv` path.
     pub drv_hashes: RefCell<HashMap<StorePath, DrvHash>>,
     pub regex_cache: RefCell<HashMap<String, Rc<regex::Regex>>>,
@@ -136,6 +141,7 @@ impl Eval {
             store,
             opts,
             files: RefCell::new(Vec::new()),
+            line_starts: RefCell::default(),
             syms: Syms {
                 out_path: Sym::new("outPath"),
                 to_string: Sym::new("__toString"),
@@ -234,10 +240,17 @@ impl Eval {
         let Some((name, src)) = files.get(pos.file as usize) else {
             return ("«unknown»".into(), 0, 0);
         };
-        let upto = &src.as_bytes()[..(pos.offset as usize).min(src.len())];
-        let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
-        let col = upto.len() - upto.iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
-        (name.clone(), line, col)
+        let mut cache = self.line_starts.borrow_mut();
+        let starts = cache.entry(pos.file).or_insert_with(|| {
+            let breaks = src.bytes().enumerate().filter(|(_, c)| *c == b'\n');
+            std::iter::once(0)
+                .chain(breaks.map(|(i, _)| i as u32 + 1))
+                .collect()
+        });
+        let offset = pos.offset.min(src.len() as u32);
+        let line = starts.partition_point(|s| *s <= offset);
+        let col = offset - starts[line - 1] + 1;
+        (name.clone(), line, col as usize)
     }
 
     /// Applies the `__overrides` attribute of a recursive set: each of its
