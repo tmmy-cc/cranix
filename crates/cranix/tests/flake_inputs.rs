@@ -298,6 +298,7 @@ fn relative_inputs_stay_in_the_source_tree() {
     s.git(&["add", "."]);
     let e = s.run(&["eval", "--json", ".#x"]).unwrap_err();
     assert!(e.contains("forbidden in pure evaluation mode"), "{e}");
+    assert_eq!(s.run(&["eval", "--impure", "--json", ".#x"]).unwrap(), "1");
 }
 
 #[test]

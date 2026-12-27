@@ -801,7 +801,7 @@ impl Locker<'_> {
     }
 
     /// Fails when a part of `dir` below the tree of `base` is a symlink, or
-    /// its `flake.nix` one that leads out of the tree.
+    /// its `flake.nix` one that leads out of the tree in pure mode.
     fn refuse_symlinks(&self, base: &str, dir: &str) -> R<()> {
         let root = self.ev.store.dir.to_store_path(base).map(|(sp, _)| sp);
         let root = root.map_or(0, |sp| self.ev.store.dir.print(&sp).len());
@@ -816,7 +816,8 @@ impl Locker<'_> {
             }
         }
         let real = |p: &str| std::fs::canonicalize(self.ev.store.resolve(p));
-        if root > 0
+        if self.ev.opts.pure
+            && root > 0
             && let (Ok(tree), Ok(file)) = (real(&dir[..root]), real(&format!("{dir}/flake.nix")))
             && !file.starts_with(tree)
         {
