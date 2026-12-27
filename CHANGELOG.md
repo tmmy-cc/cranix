@@ -118,8 +118,8 @@ reads them.
   memory, where they took several gigabytes. The database is now one SQLite
   file, `db.sqlite`; one built by an earlier version has to be updated.
 - Evaluation needs less memory and time: every `drvPath` of
-  `haskellPackages` takes 12 s and 2.4 GiB in place of 20 s and 3.4 GiB, and
-  the top level of a small NixOS system 0.7 GiB in place of 0.85 GiB (#220).
+  `haskellPackages` takes 10 s and 2.0 GiB in place of 20 s and 3.4 GiB, and
+  the top level of a small NixOS system 0.5 GiB in place of 0.85 GiB (#220).
 - `builtins.unsafeGetAttrPos` knows the attributes that `removeAttrs` and
   `intersectAttrs` keep.
 - `eval --log-format tree` leaves its result on the terminal.

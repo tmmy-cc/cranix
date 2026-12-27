@@ -150,12 +150,12 @@
                         <span class="stat-label"><code>.drv</code> paths to Nix 2.35.6, down to the darwin stdenv bootstrap</span>
                     </li>
                     <li class="stat reveal">
-                        <span class="stat-value">−6&#8202;%</span>
-                        <span class="stat-label">peak memory evaluating <code>hello</code> from nixpkgs (115 vs. 122 MiB)</span>
+                        <span class="stat-value">−43&#8202;%</span>
+                        <span class="stat-label">peak memory evaluating <code>hello</code> from nixpkgs (62 vs. 108 MiB)</span>
                     </li>
                     <li class="stat reveal">
-                        <span class="stat-value">0.25&#8202;s</span>
-                        <span class="stat-label">to evaluate <code>hello.drvPath</code> on a warm parse cache, against 0.26&#8202;s for Nix</span>
+                        <span class="stat-value">0.21&#8202;s</span>
+                        <span class="stat-label">to evaluate <code>hello.drvPath</code> on a warm parse cache, against 0.28&#8202;s for Nix</span>
                     </li>
                     <li class="stat reveal">
                         <span class="stat-value">~115</span>
@@ -235,7 +235,7 @@
                 <div class="design-grid" data-stagger>
                     <article class="design-card reveal">
                         <h3>Evaluator</h3>
-                        <p>Evaluates nixpkgs and NixOS in the same time range as Nix, with about the same memory on packages, and reports undefined variables before evaluation even starts.</p>
+                        <p>Evaluates nixpkgs and NixOS in the same time range as Nix, with less memory, and reports undefined variables before evaluation even starts.</p>
                     </article>
                     <article class="design-card reveal">
                         <h3>Store</h3>
@@ -359,7 +359,7 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 3 5 13h6l-1 8 8-10h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M13 3 5 13h6z" fill="currentColor" opacity="0.5"/></svg>
                                 <h3>Faster repeated evaluation</h3>
-                                <p>Repeated work is cached: a NixOS system evaluates about 12% faster on a warm cache (2.52&#8202;s against 2.86&#8202;s), and a repeated <code>eval</code> or <code>flake check</code> of a locked flake takes milliseconds.</p>
+                                <p>Repeated work is cached: a NixOS system evaluates about 23% faster on a warm cache (1.50&#8202;s against 1.96&#8202;s), and a repeated <code>eval</code> or <code>flake check</code> of a locked flake takes milliseconds.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v11m-4-4 4 4 4-4M4 17v3h16v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle class="accent" cx="12" cy="3.5" r="1.8" fill="currentColor"/></svg>
@@ -411,12 +411,12 @@
             <div class="container">
                 <div class="section-header reveal">
                     <p class="section-kicker">Performance</p>
-                    <h2 id="performance-title">Nix speed, at Nix memory</h2>
+                    <h2 id="performance-title">Nix speed, with less memory</h2>
                     <p>Evaluating <code>(import &lt;nixpkgs&gt; {}).&lt;attr&gt;.drvPath</code> with both tools. Both print the same path.</p>
                 </div>
                 <div class="table-wrap reveal">
                     <table class="perf-table">
-                        <caption>Apple M-series (aarch64-darwin), the nixpkgs the flake pins, best of three runs, <code>.drv</code> files already in both stores. Snix needs 0.98&#8202;s and 534 MiB for <code>hello</code>, from its last measurement.</caption>
+                        <caption>Apple M-series (aarch64-darwin), nixpkgs 26.11pre, best of several runs, without writing <code>.drv</code> files. Snix needs 0.98&#8202;s and 534 MiB for <code>hello</code>, from its last measurement.</caption>
                         <thead>
                             <tr>
                                 <th scope="col">Attribute</th>
@@ -430,33 +430,33 @@
                         <tbody>
                             <tr>
                                 <th scope="row"><code>hello</code></th>
-                                <td>0.26&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 65%"></span></span></td>
-                                <td class="ours">0.30&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 75%"></span></span></td>
-                                <td class="ours">0.25&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 63%"></span></span></td>
-                                <td>122 MiB<span class="bar" aria-hidden="true"><span style="--value: 71%"></span></span></td>
-                                <td class="ours">115 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 67%"></span></span></td>
+                                <td>0.28&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 70%"></span></span></td>
+                                <td class="ours">0.25&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 62%"></span></span></td>
+                                <td class="ours">0.21&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 52%"></span></span></td>
+                                <td>108 MiB<span class="bar" aria-hidden="true"><span style="--value: 68%"></span></span></td>
+                                <td class="ours">62 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 39%"></span></span></td>
                             </tr>
                             <tr>
                                 <th scope="row"><code>python3</code></th>
-                                <td>0.24&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 60%"></span></span></td>
-                                <td class="ours">0.30&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 75%"></span></span></td>
-                                <td class="ours">0.26&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 65%"></span></span></td>
-                                <td>123 MiB<span class="bar" aria-hidden="true"><span style="--value: 72%"></span></span></td>
-                                <td class="ours">116 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 68%"></span></span></td>
+                                <td>0.27&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 68%"></span></span></td>
+                                <td class="ours">0.25&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 62%"></span></span></td>
+                                <td class="ours">0.19&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 48%"></span></span></td>
+                                <td>109 MiB<span class="bar" aria-hidden="true"><span style="--value: 68%"></span></span></td>
+                                <td class="ours">64 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 40%"></span></span></td>
                             </tr>
                             <tr>
                                 <th scope="row"><code>git</code></th>
-                                <td>0.34&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 85%"></span></span></td>
-                                <td class="ours">0.44&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 100%"></span></span></td>
-                                <td class="ours">0.40&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 91%"></span></span></td>
-                                <td>165 MiB<span class="bar" aria-hidden="true"><span style="--value: 96%"></span></span></td>
-                                <td class="ours">168 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 98%"></span></span></td>
+                                <td>0.35&#8202;s<span class="bar" aria-hidden="true"><span style="--value: 87%"></span></span></td>
+                                <td class="ours">0.36&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 90%"></span></span></td>
+                                <td class="ours">0.33&#8202;s<span class="bar bar-ours" aria-hidden="true"><span style="--value: 82%"></span></span></td>
+                                <td>146 MiB<span class="bar" aria-hidden="true"><span style="--value: 91%"></span></span></td>
+                                <td class="ours">89 MiB<span class="bar bar-ours" aria-hidden="true"><span style="--value: 56%"></span></span></td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
                 <div class="perf-notes" data-stagger>
-                    <p class="reveal">cranix evaluates a package in 15–29&#8202;% longer than Nix with the parse cache off, and from 4&#8202;% faster to 18&#8202;% longer with it warm, using 6&#8202;% less to 2&#8202;% more memory. A minimal NixOS system evaluates in 2.52&#8202;s against 1.72&#8202;s for Nix, with about 70&#8202;% more memory. For a locked flake, a repeated <code>eval</code> takes under 5&#8202;ms against 1.98&#8202;s for Nix, and <code>flake check</code> under 5&#8202;ms against 2.09&#8202;s. Evaluation speed is tracked in <a href="https://github.com/tmmy-cc/cranix/issues/220">#220</a>.</p>
+                    <p class="reveal">With its parse cache warm, cranix evaluates a package 6&#8202;% to 30&#8202;% faster than Nix with about 40&#8202;% less memory. A minimal NixOS system evaluates in 1.47&#8202;s against 1.42&#8202;s for Nix, with 7&#8202;% less memory. For a locked flake, a repeated <code>eval</code> takes under 5&#8202;ms against 1.98&#8202;s for Nix, and <code>flake check</code> under 5&#8202;ms against 2.09&#8202;s. Evaluation speed is tracked in <a href="https://github.com/tmmy-cc/cranix/issues/220">#220</a>.</p>
                     <p class="reveal">Correctness is pinned to Nix: the test suites check hashes, store paths and <code>.drv</code> paths against the values Nix produces, and evaluate the same code with both tools, from the builtins to the <code>drvPath</code>s of <code>hello</code>, <code>python3</code> and <code>git</code>.</p>
                 </div>
             </div>

@@ -122,23 +122,26 @@ variables are reported before evaluation starts. Nested attribute paths
 Parsed files are cached on disk under `$XDG_CACHE_HOME/cranix/ast` (default
 `~/.cache/cranix/ast`) in a compact binary form with a shared string table,
 keyed by the SHA-256 of the cranix version, the source text and the
-directories that path literals resolve against. A file read again is decoded
-instead of lexed and parsed; entries are written by a background thread, and
-a damaged entry is parsed again. `CRANIX_AST_CACHE=0` turns the cache off.
+directories that path literals resolve against. A file that was not changed
+since is found by its path, inode, size and times alone. Files in the cache
+are decoded instead of lexed and parsed; entries are written by a background
+thread, and a damaged entry is parsed again. `CRANIX_AST_CACHE=0` turns the cache off.
 
 `CRANIX_EVAL=vm` runs a bytecode VM in place of the tree walker. Each file,
 lambda body and thunk body is compiled on first use into a chunk of ops on
 a value stack; the ops share the tree walker's operations, and the error
 frames and positions the walker adds around a sub-expression are regions
-over its ops. Attribute selections keep an inline cache of the index where
-they last found their key. Results, errors and traces are the same as the
-tree walker's; the VM is 3–18% slower on nixpkgs, and the profile in
+over its ops. Results, errors and traces are the same as the
+tree walker's; the VM is 7–16% slower on nixpkgs, and the profile in
 [docs/comparison.md](docs/comparison.md) shows why it is not the default
 and why there is no JIT.
 
-Compiled expressions are leaked to `&'static`, so a thunk is just
-`(&'static Expr, Rc<Env>)`. Values are a 16-byte enum of immediates and `Rc`
-pointers; attribute sets are sorted vectors keyed by interned symbols
+Compiled expressions are leaked to `&'static`. Values are a 16-byte enum of
+immediates and reference-counted pointers. A lazy value is an expression and
+its environment in the set entry, list item or variable that holds it, and
+the result replaces it there; only a value with several places gets a thunk
+of its own. Attribute selections remember the index where they last found
+their key; attribute sets are sorted vectors keyed by interned symbols
 (pointer equality, string ordering), so `attrNames` needs no sort. Thunks black-hole while being forced (infinite
 recursion detection) and restore themselves when forcing fails, which keeps
 `tryEval` semantics identical to Nix. `map`, `genList` and friends allocate
@@ -149,10 +152,10 @@ not reclaimed while an evaluation runs, which suits one-shot CLI evaluation.
 To keep that affordable, `a // b` with a small `b` on a large `a` is a layer
 over the shared `a` (overlays and bootstrap stages do not copy the package
 set), `mapAttrs` results share one function and the attribute's interned
-name, and `intersectAttrs` walks its smaller argument. Evaluating a single
-package attribute of nixpkgs takes within 30% of Nix 2.35.6's time and uses
-less memory; whole-top-level workloads such as every
-`haskellPackages` `drvPath` need about a fifth more memory, as the table under
+name, and `intersectAttrs` walks its smaller argument. A set that nothing
+else uses gives its entries to the result of `//`. Evaluating nixpkgs takes
+less memory than Nix 2.35.6 and Lix need, and less time than Nix except for a
+whole NixOS system, which takes a few percent more, as the table under
 [Profiling](#profiling) shows.
 
 **Store.** A store has a *logical* directory (the one baked into hashes) and
@@ -1253,12 +1256,12 @@ Memory is compared with Nix by the peak memory footprint that macOS
 0.8 GB between runs there, since macOS compresses memory.
 `scripts/bench-parity.sh NIXPKGS [NAME=NIX_INSTANTIATE]...` runs cranix as
 `nix-instantiate` beside other tools with `--eval --strict
---readonly-mode` and prints a row for each tool. The table has the best of three runs (two for
+--readonly-mode` and prints a row for each tool. The table has the best of eight runs (two for
 haskellPackages) after one that fills the parse cache, on an aarch64-darwin
 machine with nixpkgs 26.11pre, Nix 2.35.6 and Lix 2.95.4. The results of
 the tools are identical.
 
-- *hello*, *git*: the `drvPath` of the package.
+- *hello*, *python3*, *git*: the `drvPath` of the package.
 - *NixOS*: the `drvPath` of the top level of a minimal `x86_64-linux` system.
 - *release.nix*: the number of top-level jobs of
   `pkgs/top-level/release.nix` with `supportedSystems = [ "x86_64-linux" ]`
@@ -1268,11 +1271,12 @@ the tools are identical.
 
 | Workload        | cranix            | Nix               | Lix               |
 |-----------------|------------------:|------------------:|------------------:|
-| hello           |   90 MiB, 0.24 s  |  106 MiB, 0.24 s  |  135 MiB, 0.21 s  |
-| git             |  123 MiB, 0.37 s  |  147 MiB, 0.33 s  |  190 MiB, 0.28 s  |
-| NixOS           |  696 MiB, 1.71 s  |  567 MiB, 1.39 s  |  611 MiB, 1.28 s  |
-| release.nix     |   63 MiB, 0.10 s  |   66 MiB, 0.13 s  |   81 MiB, 0.11 s  |
-| haskellPackages | 2445 MiB, 11.61 s | 2073 MiB, 10.38 s | 2985 MiB, 10.23 s |
+| hello           |   62 MiB, 0.21 s  |  108 MiB, 0.28 s  |  136 MiB, 0.22 s  |
+| python3         |   64 MiB, 0.19 s  |  109 MiB, 0.27 s  |  140 MiB, 0.24 s  |
+| git             |   89 MiB, 0.33 s  |  146 MiB, 0.35 s  |  190 MiB, 0.30 s  |
+| NixOS           |  525 MiB, 1.47 s  |  566 MiB, 1.42 s  |  613 MiB, 1.29 s  |
+| release.nix     |   42 MiB, 0.08 s  |   67 MiB, 0.13 s  |   82 MiB, 0.11 s  |
+| haskellPackages | 2066 MiB, 9.91 s  | 2078 MiB, 11.34 s | 2987 MiB, 11.69 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
 values with the smallest footprint for haskellPackages. Single release.nix
