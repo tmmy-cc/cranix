@@ -197,9 +197,10 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             "warning: In derivation '{}': setting structured attributes via '__json' is deprecated, and may be disallowed in future versions of Nix. Set '__structuredAttrs = true' instead.",
             drv.name
         );
-        if let Err(e) = serde_json::from_str::<serde_json::Value>(&drv.env["__json"]) {
-            return err(format!("cannot process __json attribute: {e}"));
-        }
+        let json = crate::print::normal_json_object(&drv.env["__json"])
+            .map_err(|e| format!("cannot process __json attribute: {e}"))
+            .or_else(err)?;
+        drv.env.insert("__json".into(), json);
     }
     if structured {
         json.push('}');
@@ -419,9 +420,15 @@ pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
         .dir
         .parse(path)
         .ok()
-        // Those in the host's store count, as for `storePath`: the store of
-        // a user next to the daemon does not know them.
-        .filter(|p| p.is_derivation() && (ev.store.is_valid(p) || ev.store.resolve(path).exists()))
+        // The store of a user next to the daemon does not know those of the
+        // host, so what the file holds decides about others.
+        .filter(|p| {
+            p.is_derivation()
+                && (ev.store.is_valid(p)
+                    || std::fs::read(ev.store.resolve(path)).is_ok_and(|text| {
+                        text.starts_with(b"Derive(") || text.starts_with(b"DrvWithVersion(")
+                    }))
+        })
     else {
         return Ok(None);
     };

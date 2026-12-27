@@ -459,6 +459,60 @@ pub fn from_json(s: &str) -> R<Value> {
     convert(j)
 }
 
+/// The JSON object `s` as Nix writes it: without spaces, its keys sorted.
+pub fn normal_json_object(s: &str) -> Result<String, String> {
+    if json_depth(s) > MAX_JSON_DEPTH {
+        return Err(format!("nested deeper than {MAX_JSON_DEPTH} levels"));
+    }
+    let mut de = serde_json::Deserializer::from_str(s);
+    de.disable_recursion_limit();
+    let j = <serde_json::Value as serde::Deserialize>::deserialize(&mut de)
+        .and_then(|j| de.end().map(|()| j))
+        .map_err(|e| e.to_string())?;
+    let what = match &j {
+        serde_json::Value::Object(_) => {
+            let mut out = String::new();
+            write_json(&j, &mut out);
+            return Ok(out);
+        }
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+    };
+    Err(format!("type must be object, but is {what}"))
+}
+
+fn write_json(j: &serde_json::Value, out: &mut String) {
+    use serde_json::Value as J;
+    match j {
+        J::Number(n) if n.is_f64() => out.push_str(&json_float(n.as_f64().unwrap_or(0.0))),
+        J::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(x, out);
+            }
+            out.push(']');
+        }
+        J::Object(o) => {
+            out.push('{');
+            for (i, (k, x)) in o.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write!(out, "{}:", J::from(k.as_str())).unwrap();
+                write_json(x, out);
+            }
+            out.push('}');
+        }
+        j => write!(out, "{j}").unwrap(),
+    }
+}
+
 /// Fails, as Nix 2.35 does, for a string holding NUL bytes, which Nix
 /// strings cannot represent.
 pub fn check_no_nul(s: &str) -> R<()> {

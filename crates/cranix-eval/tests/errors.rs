@@ -762,3 +762,23 @@ fn forge_references_are_checked() {
         assert!(e.msg.contains(want), "{}", e.msg);
     }
 }
+
+#[test]
+fn json_of_a_derivation_is_an_object() {
+    let ev = eval();
+    let path = |json: &str| {
+        let e = format!(
+            "(derivation {{ name = \"y\"; system = \"s\"; builder = \"b\"; __json = ''{json}''; }}).drvPath"
+        );
+        ev.eval_string(&e, "/").and_then(|v| ev.force_plain_str(&v))
+    };
+    // The text is written anew, so its spelling does not matter.
+    assert_eq!(
+        path(" { \"b\": 1.50, \"a\": 1, \"a\": 2 } ").unwrap(),
+        path("{\"a\":2,\"b\":1.5}").unwrap()
+    );
+    for (json, want) in [("[1]", "is array"), ("null", "is null"), ("{x", "line 1")] {
+        let e = path(json).unwrap_err();
+        assert!(e.msg.contains(want), "{}", e.msg);
+    }
+}
