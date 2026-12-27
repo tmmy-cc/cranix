@@ -7,6 +7,7 @@ use cranix_eval::print::{self, JsonOptions};
 use cranix_eval::value::{Context, Value};
 use cranix_eval::{Eval, R, xml};
 
+use crate::remote;
 use crate::{Cli, JsonPretty, flake_cmd, installable, render_error};
 
 /// What to do with the value of `cranix eval`.
@@ -168,6 +169,7 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
     let installable = t.file.as_deref().filter(|f| flake_cmd::is_installable(f));
     if let (Some(spec), None) = (installable, &t.expr) {
         let text = flake_cmd::eval_installable_text(cli, spec, &flags, &output)?;
+        remote::send_derivations(cli, &text)?;
         crate::progress::close();
         print!("{text}");
         return Ok(());
@@ -182,6 +184,7 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         output.text(&ev, &v)
     })();
     let text = text.map_err(|e| render_error(&ev, cli, &e))?;
+    remote::send_derivations(cli, &text)?;
     crate::progress::close();
     print!("{text}");
     Ok(())
@@ -207,6 +210,7 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
         output.text(&ev, &v)
     })();
     let text = text.map_err(|e| render_error(&ev, cli, &e))?;
+    remote::send_derivations(cli, &text)?;
     crate::progress::close();
     print!("{text}");
     Ok(())

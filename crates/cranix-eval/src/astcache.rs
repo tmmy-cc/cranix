@@ -162,9 +162,11 @@ fn write_entry(path: &std::path::Path, entry: &Entry) {
         Entry::New(data) => std::fs::write(&tmp, data),
         Entry::Same(other) => std::fs::hard_link(other, &tmp),
     };
-    if written.is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, path);
     }
+    // Renaming a file to another name of itself leaves both.
+    let _ = std::fs::remove_file(&tmp);
 }
 
 // ---- encoding ----

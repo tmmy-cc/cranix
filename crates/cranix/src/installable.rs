@@ -162,26 +162,14 @@ impl View {
     }
 
     fn lookup(&mut self, p: &StorePath) -> Result<Option<Entry>, String> {
-        if let Some(s) = &mut self.daemon {
-            let mut known = s.query_registered(p)?;
-            // A derivation that was evaluated for the daemon, which gets it
-            // when a command asks for it.
-            if known.is_none()
-                && let Some(ev) = &self.evaluated
-                && p.name().ends_with(".drv")
-                && ev.dir == self.dir
-                && ev.is_valid(p)
-            {
-                s.copy_closure(ev, std::slice::from_ref(p))?;
-                known = s.query_registered(p)?;
-            }
-            if let Some((info, reg)) = known {
-                return Ok(Some(Entry {
-                    info,
-                    reg,
-                    cached: None,
-                }));
-            }
+        if let Some(s) = &mut self.daemon
+            && let Some((info, reg)) = s.query_registered(p)?
+        {
+            return Ok(Some(Entry {
+                info,
+                reg,
+                cached: None,
+            }));
         }
         if let Some(s) = &self.local
             && let Some(info) = s.query_info(p)?

@@ -34,6 +34,8 @@ pub struct Elem {
     pub out_path: String,
     pub drv_path: Option<String>,
     pub outputs: Vec<(String, String)>,
+    /// The output that was selected, which a profile does not record.
+    pub output_name: String,
     pub meta: Map<String, J>,
     /// Where the element was found in the `-f` expression.
     pub attr_path: String,
@@ -192,6 +194,7 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
         out_path,
         drv_path: get_str(ev, &a, "drvPath")?,
         outputs,
+        output_name: get_str(ev, &a, "outputName")?.unwrap_or_default(),
         meta,
         attr_path: attr_path.to_string(),
     })
@@ -792,6 +795,7 @@ fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
             out_path,
             drv_path: Some(s),
             outputs,
+            output_name: String::new(),
             meta: Map::new(),
             attr_path: String::new(),
         });
@@ -802,6 +806,7 @@ fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
         out_path: s.clone(),
         drv_path: None,
         outputs: vec![("out".into(), s)],
+        output_name: String::new(),
         meta: Map::new(),
         attr_path: String::new(),
     })
@@ -1145,8 +1150,7 @@ fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, oth
     if let Some(p) = e.drv_path.as_ref().filter(|_| o.drv_path_col) {
         attrs.insert("drvPath", p.clone());
     }
-    let output = if o.available { "out" } else { "" };
-    attrs.insert("outputName", output.into());
+    attrs.insert("outputName", e.output_name.clone());
     if o.description_col && !e.description().is_empty() {
         attrs.insert("description", e.description().into());
     }
@@ -1200,9 +1204,7 @@ fn query_json(e: &Elem, o: &Opts) -> J {
         obj.insert("meta".into(), J::Object(e.meta.clone()));
     }
     obj.insert("name".into(), J::String(e.name.clone()));
-    // Installed elements do not record which output was selected.
-    let output_name = if o.available { "out" } else { "" };
-    obj.insert("outputName".into(), J::String(output_name.into()));
+    obj.insert("outputName".into(), J::String(e.output_name.clone()));
     let outputs: Map<String, J> = e
         .outputs
         .iter()

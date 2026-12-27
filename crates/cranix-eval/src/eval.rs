@@ -791,8 +791,9 @@ impl Eval {
                 v => return Ok(v.clone()),
             };
             let r = self.force_thunk(&v)?;
-            // The thunk tells printing that its places are one list.
-            if matches!(r, Value::List(_)) && !v.is_unique() {
+            // The thunk tells printing that its places are one list. `v` and
+            // the place refer to it in any case.
+            if matches!(r, Value::List(_)) && v.refs() > 2 {
                 return Ok(r);
             }
             drop(std::ptr::replace(at, r.clone()));

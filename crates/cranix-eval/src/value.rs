@@ -1126,10 +1126,10 @@ impl ThunkRef {
         unsafe { &raw const (*self.0.as_ptr()).thunk }
     }
 
-    /// Whether this is the only reference.
-    pub(crate) fn is_unique(&self) -> bool {
+    /// The number of references.
+    pub(crate) fn refs(&self) -> usize {
         // SAFETY: the box lives while this reference does.
-        unsafe { self.0.as_ref().refs.get() == 1 }
+        unsafe { self.0.as_ref().refs.get() }
     }
 
     pub fn ptr_eq(a: &ThunkRef, b: &ThunkRef) -> bool {

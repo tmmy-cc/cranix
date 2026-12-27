@@ -1429,9 +1429,10 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         r.map_err(|e| render_error(&ev, cli, &e))?;
     }
     if !build {
-        for (d, _) in &drvs {
-            println!("{}", ev.store.dir.print(d));
-        }
+        let paths = drvs.iter().map(|(d, _)| ev.store.dir.print(d) + "\n");
+        let text: String = paths.collect();
+        remote::send_derivations(cli, &text)?;
+        print!("{text}");
         return Ok(());
     }
     build_cmd::build_file(cli, &ev, &t, drvs, installable.is_some())

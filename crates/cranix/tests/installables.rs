@@ -313,6 +313,12 @@ fn a_daemon_gets_evaluated_derivations() {
         let drv = run(&["instantiate", "-E", &expr]).unwrap();
         run(&[command, &[drv.trim()]].concat()).unwrap();
     }
+    let expr = r#"(derivation { name = "e"; system = "x"; builder = ./f.nix; }).drvPath"#;
+    let drv = run(&["eval", "--impure", "--raw", "--expr", expr]).unwrap();
+    run(&["store", "path-info", &drv]).unwrap();
+    // The daemon does not get it again from a query.
+    run(&["store", "delete", &drv]).unwrap();
+    run(&["store", "path-info", &drv]).unwrap_err();
 }
 
 /// The derivation names one that names another, whose outputs the
