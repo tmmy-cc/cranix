@@ -12,6 +12,7 @@ pub mod build;
 pub mod build_users;
 pub mod buildenv;
 mod ca;
+pub mod cancel;
 pub mod cgroup;
 pub mod check;
 pub mod external_builder;

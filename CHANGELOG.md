@@ -41,6 +41,8 @@ reads them.
 - `vuln-db update` downloads the OSV data from the address OSV publishes it at; the one it used does not exist, so the update failed; advisories OSV has withdrawn are left out of the database
 - `--eval-profiler flamegraph` with `--eval-profile-file` and `--eval-profiler-frequency`: a stack sampling profile of the functions an evaluation ran, in the folded format that `flamegraph.pl` reads
 - The installer VM test waits longer for a machine to boot without KVM, as on the arm runners of CI
+- A build lasts until the processes its builder leaves behind have closed the log, as in Nix; they were killed when the builder exited
+- `keep-going` and `build -k` go on with the builds that do not need a failed one; the setting and the flag of `nix-build` and `nix-store --realise` were ignored. Without it, a failed build ends the ones that run, as in Nix, where they ran to their end before
 - `external-builders`: helper programs build derivations for systems this machine is not, with the experimental feature of the same name. They get the JSON description of the build that Nix gives them; the setting was accepted and ignored before
 - `.zip` archives are unpacked on Linux systems without `bsdtar`, with the `unzip` of the package; cranix ran GNU tar, which cannot read them. `lastModified` of a `.zip` archive is the time of its newest entry, as in Nix; it was the time of the download
 - `scopedImport {}` no longer panics when the imported file uses a builtin
