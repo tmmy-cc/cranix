@@ -14,8 +14,6 @@ use crate::{Result, TempDir, cache, storeutil};
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     pub attrs: Attrs,
-    /// Directory relative `path:` inputs are resolved against.
-    pub parent: Option<String>,
 }
 
 impl PartialEq for Input {
@@ -137,10 +135,7 @@ pub fn parse_rev(s: &str) -> Result<String> {
 
 impl Input {
     pub fn from_attrs_unchecked(attrs: Attrs) -> Input {
-        Input {
-            attrs,
-            parent: None,
-        }
+        Input { attrs }
     }
 
     pub fn from_url(u: &str, require_tree: bool) -> Result<Input> {
@@ -183,10 +178,7 @@ impl Input {
     pub fn from_attrs(attrs: Attrs) -> Result<Input> {
         let ty = get_str(&attrs, "type")?
             .ok_or("'type' attribute to specify input scheme is required but not provided")?;
-        let input = Input {
-            attrs,
-            parent: None,
-        };
+        let input = Input { attrs };
         if !SCHEMES.contains(&ty.as_str()) {
             input.fixup()?;
             return Ok(input);
@@ -316,6 +308,15 @@ impl Input {
 
     pub fn is_direct(&self) -> bool {
         self.ty() != "indirect"
+    }
+
+    /// The path of a `path:` input that is relative to the flake naming it.
+    pub fn relative_path(&self) -> Option<String> {
+        if self.ty() != "path" {
+            return None;
+        }
+        let p = get_str(&self.attrs, "path").ok().flatten()?;
+        (!p.starts_with('/')).then_some(p)
     }
 
     pub fn is_locked(&self) -> bool {
@@ -880,26 +881,12 @@ fn path_from_url(u: &ParsedUrl) -> Result<Input> {
 fn fetch_path(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     let mut i = input.clone();
     let path = req_str(&i.attrs, "path")?;
-    let abs = if path.starts_with('/') {
-        path
-    } else {
-        let parent = i.parent.clone().ok_or_else(|| {
-            format!(
-                "cannot fetch input '{}' because it uses a relative path",
-                input
-            )
-        })?;
-        let abs = canon(&format!("{parent}/{path}"));
-        if let Some((sp, _)) = store.dir.to_store_path(&parent) {
-            let root = store.dir.print(&sp);
-            if abs != root && !abs.starts_with(&format!("{root}/")) {
-                return Err(format!(
-                    "relative path '{path}' points outside of its parent's store path '{root}'"
-                ));
-            }
-        }
-        abs
-    };
+    if i.relative_path().is_some() {
+        return Err(format!(
+            "cannot fetch input '{input}' because it uses a relative path"
+        ));
+    }
+    let abs = canon(&path);
     let as_store_path = store
         .dir
         .to_store_path(&abs)

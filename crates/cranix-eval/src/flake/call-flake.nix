@@ -1,7 +1,7 @@
-# Copied from Nix 2.24.10, src/libexpr/call-flake.nix.
-# Copyright (c) 2003-2024 Eelco Dolstra and the Nix contributors.
+# Copied from Nix 2.35.6, src/libflake/call-flake.nix.
+# Copyright (c) 2003-2026 Eelco Dolstra and the Nix contributors.
 # Nix is licensed under the GNU Lesser General Public License, version 2.1
-# (LGPL-2.1); see https://github.com/NixOS/nix/blob/2.24.10/COPYING.
+# (LGPL-2.1); see https://github.com/NixOS/nix/blob/2.35.6/COPYING.
 
 # This is a helper to callFlake() to lazily fetch flake inputs.
 
@@ -16,6 +16,9 @@ lockFileStr:
 overrides:
 
 let
+  inherit (builtins) mapAttrs;
+
+  fetchTreeFinal = fetchTree;
 
   lockFile = builtins.fromJSON lockFileStr;
 
@@ -25,7 +28,7 @@ let
   resolveInput =
     inputSpec: if builtins.isList inputSpec then getInputByPath lockFile.root inputSpec else inputSpec;
 
-  # Follow an input path (e.g. ["dwarffs" "nixpkgs"]) from the
+  # Follow an input attrpath (e.g. ["dwarffs" "nixpkgs"]) from the
   # root node, returning the final node.
   getInputByPath =
     nodeName: path:
@@ -37,24 +40,35 @@ let
         (resolveInput lockFile.nodes.${nodeName}.inputs.${builtins.head path})
         (builtins.tail path);
 
-  allNodes = builtins.mapAttrs (
+  allNodes = mapAttrs (
     key: node:
     let
+      hasOverride = overrides ? ${key};
+      isRelative = node.locked.type or null == "path" && builtins.substring 0 1 node.locked.path != "/";
+
+      parentNode = allNodes.${getInputByPath lockFile.root node.parent};
 
       sourceInfo =
-        if overrides ? ${key} then
+        if hasOverride then
           overrides.${key}.sourceInfo
+        else if isRelative then
+          parentNode.sourceInfo
         else
           # FIXME: remove obsolete node.info.
-          fetchTree (node.info or { } // removeAttrs node.locked [ "dir" ]);
+          # Note: lock file entries are always final.
+          fetchTreeFinal (node.info or { } // removeAttrs node.locked [ "dir" ]);
 
       subdir = overrides.${key}.dir or node.locked.dir or "";
 
-      outPath = sourceInfo + ((if subdir == "" then "" else "/") + subdir);
+      outPath =
+        if !hasOverride && isRelative then
+          parentNode.outPath + (if node.locked.path == "" then "" else "/" + node.locked.path)
+        else
+          sourceInfo.outPath + (if subdir == "" then "" else "/" + subdir);
 
       flake = import (outPath + "/flake.nix");
 
-      inputs = builtins.mapAttrs (inputName: inputSpec: allNodes.${resolveInput inputSpec}) (
+      inputs = mapAttrs (inputName: inputSpec: allNodes.${resolveInput inputSpec}.result) (
         node.inputs or { }
       );
 
@@ -79,12 +93,17 @@ let
         };
 
     in
-    if node.flake or true then
-      assert builtins.isFunction flake.outputs;
-      result
-    else
-      sourceInfo
+    {
+      result =
+        if node.flake or true then
+          assert builtins.isFunction flake.outputs;
+          result
+        else
+          sourceInfo // { inherit sourceInfo outPath; };
+
+      inherit outPath sourceInfo;
+    }
   ) lockFile.nodes;
 
 in
-allNodes.${lockFile.root}
+allNodes.${lockFile.root}.result

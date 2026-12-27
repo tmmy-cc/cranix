@@ -27,10 +27,9 @@ pub fn emit_tree_attrs(
 ) -> R<Value> {
     let mut v: Vec<(Sym, Value)> = Vec::new();
     v.push((Sym::new("outPath"), store_path_value(ev, sp)));
-    let nar = lift(input.get_nar_hash())?
-        .ok_or(())
-        .or_else(|_| err("fetched input has no NAR hash"))?;
-    v.push((Sym::new("narHash"), Value::str(nar.to_sri())));
+    if let Some(nar) = lift(input.get_nar_hash())? {
+        v.push((Sym::new("narHash"), Value::str(nar.to_sri())));
+    }
     if input.ty() == "git" {
         let s = lift(fattrs::get_bool(&input.attrs, "submodules"))?.unwrap_or(false);
         v.push((Sym::new("submodules"), Value::Bool(s)));
@@ -170,7 +169,7 @@ pub fn fetch_tree(ev: &Eval, arg: &Value, p: &FetchTreeParams) -> R<Value> {
         }
     };
     if !ev.opts.pure && !input.is_direct() {
-        input = lift(cranix_fetchers::registry::lookup(&ev.store, &input))?.0;
+        input = lift(cranix_fetchers::registry::lookup(&ev.store, &input, false))?.0;
     }
     if ev.opts.pure && !input.is_locked() {
         let f = if p.is_fetch_git {

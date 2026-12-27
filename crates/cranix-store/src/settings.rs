@@ -55,7 +55,6 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "filetransfer-retry-max-delay" => "60000",
         "abort-on-warn" => "false",
         "accept-flake-config" => "false",
-        "allow-dirty-locks" => "false",
         "allow-import-from-derivation" => "true",
         "allow-symlinked-store" => "false",
         "allow-unsafe-native-code-during-evaluation" => "false",
@@ -337,6 +336,8 @@ pub struct FetchSettings {
     pub access_tokens: BTreeMap<String, String>,
     pub allow_dirty: bool,
     pub warn_dirty: bool,
+    /// Whether a lock file may hold inputs known by their NAR hash alone.
+    pub allow_dirty_locks: bool,
     pub use_registries: bool,
     /// The directory of the system `nix.conf` and `registry.json`.
     pub nix_conf_dir: String,
@@ -350,6 +351,7 @@ impl Default for FetchSettings {
             access_tokens: BTreeMap::new(),
             allow_dirty: true,
             warn_dirty: true,
+            allow_dirty_locks: false,
             use_registries: true,
             nix_conf_dir: nix_conf_dir().to_string_lossy().into_owned(),
         }
@@ -695,6 +697,7 @@ impl Settings {
             "flake-registry" => self.fetch.flake_registry = value.to_string(),
             "allow-dirty" => self.fetch.allow_dirty = parse_bool(name, value)?,
             "warn-dirty" => self.fetch.warn_dirty = parse_bool(name, value)?,
+            "allow-dirty-locks" => self.fetch.allow_dirty_locks = parse_bool(name, value)?,
             "use-registries" => self.fetch.use_registries = parse_bool(name, value)?,
             _ => return self.build.set(name, value),
         }
@@ -777,6 +780,7 @@ impl Settings {
             "tarball-ttl" => self.fetch.tarball_ttl.to_string(),
             "flake-registry" => self.fetch.flake_registry.clone(),
             "allow-dirty" => self.fetch.allow_dirty.to_string(),
+            "allow-dirty-locks" => self.fetch.allow_dirty_locks.to_string(),
             "warn-dirty" => self.fetch.warn_dirty.to_string(),
             "use-registries" => self.fetch.use_registries.to_string(),
             "access-tokens" => self

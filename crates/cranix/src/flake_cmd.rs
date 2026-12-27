@@ -523,11 +523,13 @@ fn archive_inputs(
     for (name, edge) in node.inputs.borrow().iter() {
         let Edge::Node(n) = edge else { continue };
         let Some(l) = &n.locked else { continue };
-        let (sp, _) = l.locked.fetch_tree(&ev.store)?;
-        out.insert(
-            name.clone(),
-            serde_json::json!({"path": ev.store.dir.print(&sp), "inputs": archive_inputs(ev, n)?}),
-        );
+        let mut entry = serde_json::json!({ "inputs": archive_inputs(ev, n)? });
+        // A relative path is part of its parent's source.
+        if l.locked.input.relative_path().is_none() {
+            let (sp, _) = l.locked.fetch_tree(&ev.store)?;
+            entry["path"] = ev.store.dir.print(&sp).into();
+        }
+        out.insert(name.clone(), entry);
     }
     Ok(out.into())
 }
@@ -1178,7 +1180,7 @@ pub fn cmd_flake(
                 let (rest, link) = take_out_link(&args).or_else(err)?;
                 check_args(&rest, &["--json"]).or_else(err)?;
                 let r = flake_ref_arg(&rest).or_else(err)?;
-                let resolved = r.resolve(&ev.store).or_else(err)?;
+                let resolved = r.resolve(&ev.store, false).or_else(err)?;
                 let (path, locked) = resolved.fetch_tree(&ev.store).or_else(err)?;
                 let hash = locked
                     .input
@@ -1239,7 +1241,7 @@ pub fn cmd_flake(
                 };
                 check_args(&rest, &[]).or_else(err)?;
                 let r = flake_ref_arg(&rest).or_else(err)?;
-                let resolved = r.resolve(&ev.store).or_else(err)?;
+                let resolved = r.resolve(&ev.store, false).or_else(err)?;
                 // A directory is copied.
                 if resolved.input.ty() == "path"
                     && let Some(src) =
@@ -1275,6 +1277,7 @@ pub fn cmd_flake(
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let mut l = flags.lock.clone();
                 l.write_lock_file = true;
+                l.fail_on_unlocked = true;
                 flake::lock_flake(&ev, &r, &l)?;
             }
             "update" => {
@@ -1901,7 +1904,7 @@ pub fn resolve_search_entry(store: &cranix_store::Store, entry: &str) -> Result<
     let fr = if fr.input.is_direct() {
         fr
     } else {
-        fr.resolve(store)?
+        fr.resolve(store, false)?
     };
     let (sp, _) = fr.fetch_tree(store)?;
     let p = store.dir.print(&sp);

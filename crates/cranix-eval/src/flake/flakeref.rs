@@ -44,10 +44,28 @@ impl FlakeRef {
     }
 
     /// Resolves an indirect reference through the registries.
-    pub fn resolve(&self, store: &Store) -> Result<FlakeRef> {
-        let (i, extra) = cranix_fetchers::registry::lookup(store, &self.input)?;
+    /// `limited` leaves out those of the user and the system.
+    pub fn resolve(&self, store: &Store, limited: bool) -> Result<FlakeRef> {
+        let (i, extra) = cranix_fetchers::registry::lookup(store, &self.input, limited)?;
         let dir = attrs::get_str(&extra, "dir")?.unwrap_or_else(|| self.subdir.clone());
         Ok(FlakeRef::new(i, dir))
+    }
+
+    /// The reference with a `?dir=` that repeats the subdirectory taken out
+    /// of its URL, where old lock files have it.
+    pub fn canonicalize(&self) -> FlakeRef {
+        let mut r = self.clone();
+        if let Ok(Some(url)) = attrs::get_str(&r.input.attrs, "url")
+            && let Ok(mut u) = parse_url(&url)
+        {
+            if !r.subdir.is_empty() && u.query.get("dir") == Some(&r.subdir) {
+                u.query.remove("dir");
+            }
+            r.input
+                .attrs
+                .insert("url".into(), Attr::Str(u.to_url_string()));
+        }
+        r
     }
 
     pub fn fetch_tree(&self, store: &Store) -> Result<(StorePath, FlakeRef)> {
@@ -69,6 +87,24 @@ pub fn parse(
         ));
     }
     Ok(r)
+}
+
+/// Parses the `url` of a flake input, whose relative paths are kept.
+pub fn parse_input(u: &str, is_flake: bool) -> Result<FlakeRef> {
+    if !flake_id_ref_regex().is_match(u) && parse_url(u).is_err() && !u.starts_with('/') {
+        let (path, query) = u.split_once('?').unwrap_or((u, ""));
+        if path.contains('#') || query.contains('#') {
+            let frag = u.split_once('#').map_or("", |(_, f)| f);
+            return Err(format!(
+                "unexpected fragment '{frag}' in flake reference '{u}'"
+            ));
+        }
+        let mut pu = ParsedUrl::new("path", None, path);
+        pu.query = url::decode_query(query)?;
+        let dir = pu.query.remove("dir").unwrap_or_default();
+        return Ok(FlakeRef::new(Input::from_parsed_url(&pu, is_flake)?, dir));
+    }
+    parse(u, None, true, is_flake)
 }
 
 fn flake_id_ref_regex() -> &'static Regex {
@@ -108,9 +144,16 @@ pub fn parse_with_fragment(
         let frag = std::mem::take(&mut pu.fragment);
         // `dir` belongs to the flake reference, not to the input.
         let dir = pu.query.remove("dir").unwrap_or_default();
-        let mut i = Input::from_parsed_url(&pu, is_flake)?;
-        i.parent = base_dir.map(String::from);
-        return Ok((FlakeRef::new(i, dir), frag));
+        if let Some(base) = base_dir
+            && (pu.scheme == "path" || pu.scheme == "git+file")
+            && !pu.path.starts_with('/')
+        {
+            pu.path = canon(&format!("{base}/{}", pu.path));
+        }
+        return Ok((
+            FlakeRef::new(Input::from_parsed_url(&pu, is_flake)?, dir),
+            frag,
+        ));
     }
     parse_path(u, base_dir, allow_missing, is_flake)
 }
