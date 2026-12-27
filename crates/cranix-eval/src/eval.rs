@@ -106,6 +106,15 @@ struct LineStarts {
     len: u32,
 }
 
+/// The directory of the file `path`.
+fn source_dir(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) => "/",
+        Some(i) => &path[..i],
+        None => ".",
+    }
+}
+
 pub struct Eval {
     pub store: Store,
     pub opts: Options,
@@ -383,6 +392,13 @@ impl Eval {
         self.show_parsed(&src, &path, &dir)
     }
 
+    /// The cache of syntax trees. A cached tree does not know which
+    /// deprecated constructs it has.
+    fn tree_cache(&self) -> Option<&crate::astcache::AstCache> {
+        let lints = !self.opts.deprecations.is_empty() || !self.opts.literal_lints.is_empty();
+        self.ast_cache.as_ref().filter(|_| !lints)
+    }
+
     /// The syntax tree of `src`, with strings as written if `split` is set.
     pub(crate) fn syntax_tree(
         &self,
@@ -396,13 +412,7 @@ impl Eval {
             files.push((file_name.to_string(), Source::Text(src.into())));
             (files.len() - 1) as u32
         };
-        // A cached tree does not know which deprecated constructs it has.
-        let cache = self.ast_cache.as_ref().filter(|c| {
-            !split
-                && self.opts.deprecations.is_empty()
-                && self.opts.literal_lints.is_empty()
-                && c.wants(src)
-        });
+        let cache = self.tree_cache().filter(|c| !split && c.wants(src));
         let key = cache.map(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
             crate::astcache::AstCache::key(src, base_dir, &home)
@@ -552,20 +562,45 @@ impl Eval {
         if let Some(v) = self.import_cache.borrow().get(&key) {
             return Ok(v.clone());
         }
-        let (src, dir) = self.import_source(&path)?;
-        let file = self.files.borrow().len();
-        let e = self.parse(&src, &name, &dir)?;
-        drop(src);
-        // A pipe gives its text once.
-        if !key.starts_with("/__corepkgs__/")
-            && std::fs::metadata(&key).is_ok_and(|m| m.is_file())
-            && let Some((_, src)) = self.files.borrow_mut().get_mut(file)
-        {
-            *src = Source::File(key.as_str().into());
-        }
+        let e = self.compile(self.file_tree(&path, &name, &key)?, &[])?;
         let v = self.eval(e, &self.base_env().clone())?;
         self.import_cache.borrow_mut().insert(key, v.clone());
         Ok(v)
+    }
+
+    /// The syntax tree of the file at `path`, which is `key` without links.
+    fn file_tree(&self, path: &str, name: &str, key: &str) -> R<crate::ast::Ast> {
+        // A pipe gives its text once, and what comes with cranix is no file.
+        let meta = match key.starts_with("/__corepkgs__/") {
+            true => None,
+            false => std::fs::metadata(key).ok().filter(|m| m.is_file()),
+        };
+        let file = self.files.borrow().len();
+        let dir = source_dir(crate::parser::real_path(path));
+        let home = std::env::var("HOME").unwrap_or_default();
+        let known = self
+            .tree_cache()
+            .zip(meta.as_ref())
+            .and_then(|(c, m)| Some((c, crate::astcache::AstCache::file_key(key, m, dir, &home)?)));
+        if let Some((c, k)) = &known
+            && let Some(ast) = c.load(k, file as u32)
+        {
+            let src = Source::File(key.into());
+            self.files.borrow_mut().push((name.to_string(), src));
+            return Ok(ast);
+        }
+        let (src, dir) = self.import_source(path)?;
+        let ast = self.syntax_tree(&src, name, &dir, false)?;
+        if let Some((c, k)) = known {
+            c.link(&crate::astcache::AstCache::key(&src, &dir, &home), &k);
+        }
+        drop(src);
+        if meta.is_some()
+            && let Some((_, src)) = self.files.borrow_mut().get_mut(file)
+        {
+            *src = Source::File(key.into());
+        }
+        Ok(ast)
     }
 
     /// Evaluates the file at `path` with the attributes of `scope` as
@@ -674,12 +709,7 @@ impl Eval {
                 })?
             }
         };
-        let dir = match path.rfind('/') {
-            Some(0) => "/".to_string(),
-            Some(i) => path[..i].to_string(),
-            None => ".".to_string(),
-        };
-        Ok((src, dir))
+        Ok((src, source_dir(path).to_string()))
     }
 
     // ---- core evaluation ----
