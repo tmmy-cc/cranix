@@ -3,7 +3,7 @@
 //!
 //! `vuln-scan` exits with 0 when no unassessed finding of at least
 //! `--fail-on` severity remains, 2 when one does, 3 when the database is
-//! missing or older than `--max-db-age`, and 64 for wrong arguments.
+//! missing, broken or older than `--max-db-age`, and 64 for wrong arguments.
 
 use std::io::BufReader;
 use std::path::{Path, PathBuf};

@@ -609,6 +609,17 @@ pub struct Db {
 
 impl Db {
     pub fn open(dir: &Path) -> Result<Db> {
+        // An update may put a smaller file in place between the opening and
+        // the look at the size.
+        for _ in 0..2 {
+            if let Ok(db) = Db::open_once(dir) {
+                return Ok(db);
+            }
+        }
+        Db::open_once(dir)
+    }
+
+    fn open_once(dir: &Path) -> Result<Db> {
         let path = dir.join(DB_FILE);
         let db = rusqlite::Connection::open_with_flags(
             &path,
