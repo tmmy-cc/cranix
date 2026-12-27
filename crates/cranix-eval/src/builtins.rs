@@ -1313,14 +1313,16 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
 /// Builds the derivation outputs in `ctx`, and gives `p` with the paths of
 /// those that were unknown until now.
 fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
-    let drvs: Vec<_> = ctx
+    let outputs: Vec<_> = ctx
         .iter()
         .filter_map(|c| match c {
-            CtxElem::Built { drv, .. } => ev.store.dir.parse(drv).ok(),
+            CtxElem::Built { drv, output } => {
+                Some((ev.store.dir.parse(drv).ok()?, output.to_string()))
+            }
             _ => None,
         })
         .collect();
-    if drvs.is_empty() {
+    if outputs.is_empty() {
         return Ok(p);
     }
     let opts = cranix_store::build::BuildOptions {
@@ -1331,7 +1333,7 @@ fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
     };
     let built = ev
         .store
-        .realise(&drvs, &opts)
+        .realise_outputs(&outputs.iter().collect(), &opts)
         .or_else(|e| err(format!("building for import from derivation: {e}")))?;
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.

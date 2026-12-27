@@ -24,6 +24,7 @@ use crate::external_builder::{self, ExternalBuilder};
 use crate::nar_import::PathLock;
 use crate::sandbox::{self, Sandbox, SandboxMode};
 use crate::upload::Uploads;
+use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
 #[derive(Clone, Debug)]
@@ -478,11 +479,21 @@ impl Store {
     /// Whether some output of `d` has to be built. Outputs without a static
     /// path are present when a realisation records them.
     pub(crate) fn missing_outputs(&self, drv_path: &StorePath, d: &Derivation) -> Result<bool> {
+        self.missing_wanted(drv_path, d, &Wanted::all(std::slice::from_ref(drv_path)))
+    }
+
+    /// Whether some output `wanted` of `d` has to be built.
+    pub(crate) fn missing_wanted(
+        &self,
+        drv_path: &StorePath,
+        d: &Derivation,
+        wanted: &Wanted,
+    ) -> Result<bool> {
         if d.is_impure() {
             return Ok(true);
         }
-        for (name, o) in &d.outputs {
-            let present = match &o.path {
+        for name in wanted.of(drv_path, d) {
+            let present = match &d.outputs[name].path {
                 Some(p) => self.is_valid(p),
                 None => self.query_output_realisation(drv_path, name)?.is_some(),
             };
@@ -493,12 +504,17 @@ impl Store {
         Ok(false)
     }
 
-    /// The invalid output paths of `d`; `None` if an output's path is only
-    /// known after building it.
-    fn missing_output_paths(&self, d: &Derivation) -> Option<Vec<StorePath>> {
+    /// The invalid paths of the outputs `wanted` of `d`; `None` if an
+    /// output's path is only known after building it.
+    fn missing_output_paths(
+        &self,
+        drv_path: &StorePath,
+        d: &Derivation,
+        wanted: &Wanted,
+    ) -> Option<Vec<StorePath>> {
         let mut v = Vec::new();
-        for o in d.outputs.values() {
-            let p = o.path.as_ref()?;
+        for n in wanted.of(drv_path, d) {
+            let p = d.outputs[n].path.as_ref()?;
             if !self.is_valid(p) {
                 v.push(p.clone());
             }
@@ -516,6 +532,18 @@ impl Store {
         drvs: &[StorePath],
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
+        self.realise_outputs(&Wanted::all(drvs), opts)
+    }
+
+    /// [`Store::realise`] of the outputs `wanted`. A derivation is built if
+    /// one of the outputs wanted of it is neither valid nor in a cache.
+    /// Returns the paths of the wanted outputs, and of all outputs of a
+    /// derivation that was built.
+    pub fn realise_outputs(
+        &self,
+        wanted: &Wanted,
+        opts: &BuildOptions,
+    ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         use crate::activity::{Act, act};
         // Shared with the collector: a path registered here is not removed by
         // a garbage collection of this process while the build runs.
@@ -524,11 +552,12 @@ impl Store {
         let builds = Act::start(opts.logger.as_ref(), act::BUILDS, "", &[], 0);
         let _copies = Act::start(opts.logger.as_ref(), act::COPY_PATHS, "", &[], 0);
         crate::upload::with_uploads(self, opts, |up| {
-            let out = self.realise_with(drvs, opts, up, &builds)?;
+            let out = self.realise_with(wanted, opts, up, &builds)?;
             if let Some(up) = up {
                 let outputs: Vec<StorePath> =
                     out.values().flat_map(|m| m.values()).cloned().collect();
-                up.submit_final(drvs, &outputs);
+                let drvs: Vec<StorePath> = wanted.drvs().cloned().collect();
+                up.submit_final(&drvs, &outputs);
             }
             Ok(out)
         })
@@ -536,13 +565,13 @@ impl Store {
 
     fn realise_with(
         &self,
-        drvs: &[StorePath],
+        roots: &Wanted,
         opts: &BuildOptions,
         up: Option<&Uploads>,
         builds: &crate::activity::Act,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
-        // Discover the subgraph of derivations that have missing outputs.
-        // Derivations whose outputs can all be substituted are fetched
+        // Discover the subgraph of derivations that lack a wanted output.
+        // Those whose wanted outputs can all be substituted are fetched
         // instead, together with their closures, and their inputs are not
         // needed; those whose substitution fails are built after all.
         let mut loaded: HashMap<StorePath, Derivation> = HashMap::new();
@@ -551,16 +580,21 @@ impl Store {
         let needed = loop {
             let mut needed: BTreeSet<StorePath> = BTreeSet::new();
             let mut fetch: BTreeMap<StorePath, Vec<StorePath>> = BTreeMap::new();
-            let mut seen: BTreeSet<StorePath> = BTreeSet::new();
-            let mut frontier: Vec<StorePath> = drvs.to_vec();
+            let mut wanted = roots.clone();
+            let mut frontier: Vec<StorePath> = roots.drvs().cloned().collect();
             while !frontier.is_empty() {
                 let mut missing = Vec::new();
                 for p in &frontier {
                     if !loaded.contains_key(p) {
                         loaded.insert(p.clone(), self.read_derivation(p)?);
                     }
+                    self.check_wanted(&wanted, p, &loaded[p])?;
                     if !no_subst.contains(p) {
-                        missing.extend(self.missing_output_paths(&loaded[p]).into_iter().flatten());
+                        missing.extend(
+                            self.missing_output_paths(p, &loaded[p], &wanted)
+                                .into_iter()
+                                .flatten(),
+                        );
                     }
                 }
                 if opts.substitute {
@@ -568,22 +602,23 @@ impl Store {
                 }
                 let mut next = Vec::new();
                 for p in frontier {
-                    if !seen.insert(p.clone()) {
+                    // A build makes all outputs.
+                    if needed.contains(&p) {
                         continue;
                     }
                     let d = &loaded[&p];
-                    if !self.missing_outputs(&p, d)? {
+                    if !self.missing_wanted(&p, d, &wanted)? {
                         continue;
                     }
                     let floating = opts.ca_derivations && d.has_unknown_outputs() && !d.is_impure();
                     if floating
                         && opts.substitute
                         && !no_subst.contains(&p)
-                        && self.substitute_realisations(&p, d, opts.logger.as_ref())?
+                        && self.substitute_realisations(&p, d, &wanted, opts.logger.as_ref())?
                     {
                         continue;
                     }
-                    match self.missing_output_paths(d) {
+                    match self.missing_output_paths(&p, d, &wanted) {
                         Some(outs)
                             if opts.substitute
                                 && !no_subst.contains(&p)
@@ -592,9 +627,14 @@ impl Store {
                             fetch.insert(p, outs);
                         }
                         _ => {
-                            next.extend(
-                                d.input_drvs.keys().filter(|i| !seen.contains(*i)).cloned(),
-                            );
+                            // More may be wanted of a derivation that was
+                            // looked at before.
+                            for (i, outs) in &d.input_drvs {
+                                if wanted.add(i, Some(outs)) {
+                                    next.push(i.clone());
+                                }
+                            }
+                            fetch.remove(&p);
                             needed.insert(p);
                         }
                     }
@@ -638,10 +678,10 @@ impl Store {
 
         let built = built.into_inner().unwrap();
         let mut out = BTreeMap::new();
-        for p in drvs {
+        for p in roots.drvs() {
             let m = match built.get(p) {
                 Some(m) => m.clone(),
-                None => self.output_paths(p, &loaded[p])?,
+                None => self.wanted_paths(p, &loaded[p], roots)?,
             };
             out.insert(p.clone(), m);
         }
@@ -984,6 +1024,13 @@ impl Store {
         if !self.missing_outputs(drv_path, drv)? {
             return self.output_paths(drv_path, drv);
         }
+        // These stay as they are: others may use them.
+        let valid: BTreeSet<&String> = drv
+            .outputs
+            .iter()
+            .filter(|(_, o)| o.path.as_ref().is_some_and(|p| self.is_valid(p)))
+            .map(|(n, _)| n)
+            .collect();
         opts.check_cancelled()?;
         let drv_s = self.dir.print(drv_path);
         if opts.hook.is_none()
@@ -1012,9 +1059,11 @@ impl Store {
             Ok(())
         };
         let r = (|| -> Result<BTreeMap<String, StorePath>> {
-            for (_, p) in &outputs {
+            for (n, p) in &outputs {
                 self.add_temp_root(p)?;
-                fsutil::remove_all(&self.real_path(p))?;
+                if !valid.contains(n) {
+                    fsutil::remove_all(&self.real_path(p))?;
+                }
             }
 
             let _slot = match &opts.hook {
@@ -1038,10 +1087,36 @@ impl Store {
             }
 
             let inputs = self.input_closure(drv, all)?;
-            let rewrites: BTreeMap<String, String> = outputs
+            // The builder makes valid outputs again. A Linux sandbox has a
+            // store of its own for that; elsewhere they go to other paths,
+            // as in Nix.
+            let mut places = outputs.clone();
+            let mut unused = Unused(Vec::new());
+            let mut redirected: BTreeMap<String, String> = BTreeMap::new();
+            let own_store = cfg!(target_os = "linux")
+                && opts.external_builder(&drv.platform).is_none()
+                && !valid.is_empty()
+                && sandbox::plan(self, drv_path, drv, &inputs, opts)?.is_some();
+            if !valid.is_empty() && !own_store {
+                for (_, p) in places.iter_mut().filter(|(n, _)| valid.contains(n)) {
+                    let other = self.fallback_path(drv_path, p)?;
+                    let real = self.real_path(&other);
+                    fsutil::remove_all(&real)?;
+                    self.add_temp_root(&other)?;
+                    unused.0.push(real);
+                    redirected.insert(other.hash_part().into(), p.hash_part().into());
+                    *p = other;
+                }
+            }
+            let mut rewrites: BTreeMap<String, String> = places
                 .iter()
                 .map(|(n, p)| (hash_placeholder(n), self.dir.print(p)))
                 .collect();
+            rewrites.extend(
+                redirected
+                    .iter()
+                    .map(|(new, old)| (old.clone(), new.clone())),
+            );
 
             if let Some(b) = drv.builder.strip_prefix("builtin:") {
                 match b {
@@ -1050,7 +1125,7 @@ impl Store {
                     _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
                 }
             } else {
-                let outs: Vec<&StorePath> = outputs.iter().map(|(_, p)| p).collect();
+                let outs: Vec<&StorePath> = places.iter().map(|(_, p)| p).collect();
                 self.run_builder(drv_path, drv, &inputs, &outs, opts, &log, &rewrites)?;
             }
 
@@ -1060,7 +1135,16 @@ impl Store {
             let result = if drv.has_unknown_outputs() {
                 self.register_floating(drv_path, drv, &outputs, &candidates)?
             } else {
-                self.register_input_addressed(drv_path, drv, &outputs, &candidates)?
+                let new: Vec<_> = outputs
+                    .iter()
+                    .filter(|(n, _)| !valid.contains(n))
+                    .cloned()
+                    .collect();
+                self.register_input_addressed(drv_path, drv, &new, &candidates, &redirected)?;
+                outputs
+                    .iter()
+                    .map(|(n, p)| ((*n).clone(), p.clone()))
+                    .collect()
             };
             realised(&result)?;
             self.run_post_build_hook(drv_path, &result, opts)?;
@@ -1183,13 +1267,16 @@ impl Store {
         self.closure(inputs)
     }
 
+    /// Registers `outputs`. `redirected` maps the hash parts of the paths
+    /// that stood in for outputs of the build to those of the outputs.
     fn register_input_addressed(
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
         outputs: &[(&String, StorePath)],
         candidates: &BTreeSet<StorePath>,
-    ) -> Result<BTreeMap<String, StorePath>> {
+        redirected: &BTreeMap<String, String>,
+    ) -> Result<()> {
         let mut infos = Vec::with_capacity(outputs.len());
         for (name, p) in outputs {
             let real = self.real_path(p);
@@ -1201,6 +1288,9 @@ impl Store {
                 ));
             }
             canonicalise(&real)?;
+            if !redirected.is_empty() {
+                self.rewrite_path(&real, redirected)?;
+            }
             let (nar_hash, nar_size) = Store::nar_hash(&real)?;
             let mut ca = None;
             if let Some((method, want)) = drv.outputs[*name].fixed() {
@@ -1261,10 +1351,7 @@ impl Store {
                 .unwrap_or(0);
             self.register(&infos.remove(ready))?;
         }
-        Ok(outputs
-            .iter()
-            .map(|(n, p)| ((*n).clone(), p.clone()))
-            .collect())
+        Ok(())
     }
 
     pub(crate) fn run_builder(
@@ -2223,6 +2310,17 @@ pub(crate) type Built = Mutex<HashMap<StorePath, BTreeMap<String, StorePath>>>;
 
 /// Derivations whose inputs have to be substituted by their realised paths
 /// before building: content-addressed floating, impure and deferred ones.
+/// Files that are removed when this is dropped.
+struct Unused(Vec<PathBuf>);
+
+impl Drop for Unused {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = fsutil::remove_all(p);
+        }
+    }
+}
+
 fn needs_resolution(drv: &Derivation) -> bool {
     !drv.input_drvs.is_empty() && drv.has_unknown_outputs()
 }

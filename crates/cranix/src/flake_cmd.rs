@@ -13,6 +13,7 @@ use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, Options, R, Value, print};
 use cranix_fetchers::Attr;
+use cranix_store::wanted::Wanted;
 
 use crate::Cli;
 
@@ -256,17 +257,24 @@ pub fn drvs_of(ev: &Eval, v: &Value) -> R<Vec<(StorePath, String)>> {
     Ok(out)
 }
 
-/// The outputs of `drvs` when every one of them is already present in
-/// this store or the host store.
+/// The paths of the outputs `wanted` when every one of them is already
+/// present in this store or the host store.
 pub fn present_outputs(
     ev: &Eval,
-    drvs: &[StorePath],
+    wanted: &Wanted,
 ) -> Option<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
     let mut res = BTreeMap::new();
-    for d in drvs {
+    for (d, names) in wanted.iter() {
         let drv = ev.store.read_derivation(d).ok()?;
+        if names
+            .into_iter()
+            .flatten()
+            .any(|n| !drv.outputs.contains_key(n))
+        {
+            return None;
+        }
         let mut outs = BTreeMap::new();
-        for (name, o) in &drv.outputs {
+        for (name, o) in drv.outputs.iter().filter(|(n, _)| wanted.wants(d, n)) {
             let p = o.path.clone()?;
             if !ev.store.is_valid(&p) && !ev.store.resolve(&ev.store.dir.print(&p)).exists() {
                 return None;
@@ -302,7 +310,7 @@ fn realise_opt(
             .ok_or_else(|| format!("derivation has no output '{o}'"))?;
         let s = ev.store.dir.print(&out);
         if !ev.store.is_valid(&out) && !ev.store.resolve(&s).exists() {
-            missing.push(d.clone());
+            missing.push((d.clone(), o.clone()));
         }
         paths.push(s);
     }
@@ -325,21 +333,22 @@ enum BuildError {
 /// Builds `missing`: through the store `--store` names when it is a
 /// daemon, else in this store, which substitutes what it can and hands
 /// builds to the configured remote builders.
-fn build_missing(ev: &Eval, cli: &Cli, missing: &[StorePath]) -> Result<(), BuildError> {
+fn build_missing(ev: &Eval, cli: &Cli, missing: &[(StorePath, String)]) -> Result<(), BuildError> {
+    let wanted: Wanted = missing.iter().collect();
     let mut opts = crate::build_options(cli);
     if let Some(u) = &cli.remote {
         let mut session = crate::remote::Session::open(u).map_err(BuildError::Failed)?;
         session
-            .realise(&ev.store, missing, &opts)
+            .realise(&ev.store, &wanted, &opts)
             .map_err(BuildError::Failed)?;
         return Ok(());
     }
     crate::remote::configure_builders(&mut opts, &cli.settings.builders)
         .map_err(BuildError::Failed)?;
-    let res = ev.store.realise(missing, &opts);
+    let res = ev.store.realise_outputs(&wanted, &opts);
     if res.is_err() && !ev.store.can_build() && opts.hook.is_none() {
-        let names: Vec<String> = missing
-            .iter()
+        let names: Vec<String> = wanted
+            .drvs()
             .map(|d| format!("'{}'", ev.store.dir.print(d)))
             .collect();
         return Err(BuildError::Impossible(format!(

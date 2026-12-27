@@ -598,7 +598,11 @@ pub fn build_user_env(
         Some(u) => {
             let mut s = remote::Session::open(u)?;
             (
-                s.realise(store, std::slice::from_ref(&drv_path), &opts)?,
+                s.realise(
+                    store,
+                    &cranix_store::wanted::Wanted::all(std::slice::from_ref(&drv_path)),
+                    &opts,
+                )?,
                 Some(s),
             )
         }

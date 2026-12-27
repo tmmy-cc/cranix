@@ -1049,8 +1049,8 @@ fn results_tell_failures_apart() {
     );
     assert!(res[2].1.status.success(), "{res:?}");
 
-    // `half` fails although the output that is wanted of it is there. The
-    // result of the build it ended has to tell of the failure.
+    // One output of `half` is there and the other fails. Each result tells
+    // of the outputs that were asked for.
     let sd = store.dir.clone();
     let mut d = Derivation {
         name: "half".into(),
@@ -1071,7 +1071,7 @@ fn results_tell_failures_apart() {
     std::fs::copy(store.real_path(&ok_out), store.real_path(&dev)).unwrap();
     let info = store.query_info(&ok_out).unwrap().unwrap();
     store.register(&PathInfo { path: dev, ..info }).unwrap();
-    let last = write_drv(&store, "last", "while :; do :; done", &[]);
+    let last = write_drv(&store, "last", "echo > $out", &[(half.clone(), "out")]);
 
     let mut config = DaemonConfig::default();
     config.build.jobs = 2;

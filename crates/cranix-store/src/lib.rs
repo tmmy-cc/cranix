@@ -36,6 +36,7 @@ pub mod settings;
 pub mod signer;
 pub mod substitute;
 pub mod upload;
+pub mod wanted;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
