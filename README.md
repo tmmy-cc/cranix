@@ -432,8 +432,8 @@ cranix sbom .#app -o app.cdx.json
 cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age 7d --report findings.json
 ```
 
-* The database lives in `~/.cache/cranix/vulndb` (`--db DIR`) as compact
-  indexes with the time of the update. `vuln-db update` downloads the OSV
+* The database lives in `~/.cache/cranix/vulndb` (`--db DIR`) as an SQLite
+  file with the time of the update. `vuln-db update` downloads the OSV
   dumps of `--ecosystems` and the NVD 2.0 feeds of `--nvd-years` (or
   `--no-nvd`); `vuln-db import --osv FILE|DIR|ZIP --nvd FEED.json[.gz]`
   builds one from files already at hand, such as a mirror.
@@ -455,9 +455,9 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age
   as assessed. Later statements win.
 * Exit codes: 0 when no unassessed finding of at least `--fail-on` severity
   (`any`, the default, `low`, `medium`, `high`, `critical`) remains, 2 when
-  one does, 3 when the database is missing or older than `--max-db-age`
-  (`7d`, `12h`; without it, an older than a week database gives a
-  warning), 64 for wrong arguments. Findings without a score count at every
+  one does, 3 when the database is missing, broken or older than
+  `--max-db-age` (`7d`, `12h`; without it, a database older than a week
+  gives a warning), 64 for wrong arguments. Findings without a score count at every
   threshold. Severities are CVSS base scores (CVSS 3 vectors are computed),
   else the advisory's own severity.
 * `--report FILE` writes the remaining findings as JSON: ID, aliases,

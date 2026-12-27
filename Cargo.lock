@@ -124,6 +124,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "regex",
+ "rusqlite",
  "serde_json",
 ]
 
@@ -186,6 +187,8 @@ dependencies = [
  "cranix-core",
  "cranix-store",
  "flate2",
+ "rusqlite",
+ "serde",
  "serde_json",
 ]
 
