@@ -75,7 +75,8 @@ impl Store {
         let mut opts = opts.clone();
         opts.upload = None;
         opts.hook = None;
-        if let Some(e) = opts.refusal(&drv_s, &drv) {
+        let malformed = crate::build::malformed_attribute(&drv_s, &drv);
+        if let Some(e) = malformed.or_else(|| opts.refusal(&drv_s, &drv)) {
             return Err(e);
         }
         let log = BuildLog::start(

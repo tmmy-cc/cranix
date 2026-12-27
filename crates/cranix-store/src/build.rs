@@ -1107,6 +1107,10 @@ impl Store {
             .collect();
         opts.check_cancelled()?;
         let drv_s = self.dir.print(drv_path);
+        // No machine is asked to build it then.
+        if let Some(e) = malformed_attribute(&drv_s, drv) {
+            return Err(e);
+        }
         if opts.hook.is_none()
             && self.can_build()
             && let Some(e) = opts.refusal(&drv_s, drv)
@@ -2419,6 +2423,48 @@ fn list_attr(drv: &Derivation, name: &str) -> BTreeSet<String> {
         .get(name)
         .map(|s| s.split_whitespace().map(String::from).collect())
         .unwrap_or_default()
+}
+
+/// The structured attributes that tell how to build, with the type that Nix
+/// expects of each and, for an array, of its items.
+const TYPED_ATTRS: [(&str, &str); 8] = [
+    ("__sandboxProfile", "string"),
+    ("__noChroot", "boolean"),
+    ("__impureHostDeps", "array"),
+    ("impureEnvVars", "array"),
+    ("__darwinAllowLocalNetworking", "boolean"),
+    ("requiredSystemFeatures", "array"),
+    ("preferLocalBuild", "boolean"),
+    ("allowSubstitutes", "boolean"),
+];
+
+/// The error of Nix about the first structured attribute of `drv` that has
+/// the wrong type.
+pub(crate) fn malformed_attribute(drv_path: &str, drv: &Derivation) -> Option<String> {
+    let json = drv.env.get("__json")?;
+    let attrs: serde_json::Value = serde_json::from_str(json).ok()?;
+    let kind = |v: &serde_json::Value| match v {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    };
+    let wrong = |v: &serde_json::Value, want: &str| {
+        (kind(v) != want).then(|| {
+            let got = kind(v);
+            format!("Expected JSON value to be of type '{want}' but it is of type '{got}': {v}")
+        })
+    };
+    TYPED_ATTRS.iter().find_map(|(name, want)| {
+        let value = attrs.get(name)?;
+        let items = value.as_array().into_iter().flatten();
+        let error = wrong(value, want).or_else(|| items.into_iter().find_map(|i| wrong(i, "string")))?;
+        Some(format!(
+            "… while parsing derivation '{drv_path}'\n\n       … while parsing attribute \"{name}\"\n\n       error: {error}"
+        ))
+    })
 }
 
 /// `preferLocalBuild` of a derivation, from its environment or its structured
