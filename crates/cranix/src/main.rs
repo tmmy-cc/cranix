@@ -11,7 +11,7 @@ use cranix_core::{FileIngestion, OutputKind, StoreDir, StorePath, nar};
 use cranix_eval::value::{Attrs, Sym};
 use cranix_eval::{Eval, Options, RenderOptions, Value, print};
 use cranix_store::Store;
-use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
+use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{Substituters, open_cache};
@@ -23,11 +23,13 @@ mod copy_cmd;
 mod eval_cache;
 mod flake_cmd;
 mod formatter_cmd;
+mod installable;
 mod lineedit;
 mod man;
 mod multicall;
 mod nix_env_cmd;
 mod nswrapper;
+mod path_info;
 mod profile_cmd;
 mod profiles;
 mod progress;
@@ -69,8 +71,8 @@ commands:
   flake prefetch-inputs [FLAKE]   fetch the inputs of a flake into the store
   flake clone FLAKEREF (-f | --dest) DIR   clone the repository of a flake
   registry list|add|remove|resolve [ARGS...]     manage the flake registry
-  show-derivation [-r] DRV...                    print derivations as JSON (-r: and those they need)
-  derivation show [-r] DRV... | add              print derivations as JSON, or add one read as JSON
+  show-derivation [-r] [INSTALLABLE...]          print derivations as JSON (-r: and those they need)
+  derivation show [-r] [INSTALLABLE...] | add    print derivations as JSON, or add one read as JSON
                                                  from standard input (format 4 only) and print its path
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
@@ -91,7 +93,7 @@ commands:
   store path-from-hash-part HASH   print the valid path with that hash part
   store add-path | add-file [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
   store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
-  store path-info [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--all] [--stdin] [PATH...]
+  store path-info [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--derivation] [--all | --stdin] [INSTALLABLE...]
   store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
                                                  KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache
@@ -167,6 +169,7 @@ installables are flake references with an optional attribute path, e.g.
   .#hello, nixpkgs#hello, github:NixOS/nixpkgs/nixos-24.05#hello
 ";
 
+#[derive(Clone)]
 struct Cli {
     store: Option<PathBuf>,
     remote: Option<cranix_daemon::client::StoreUri>,
@@ -182,6 +185,7 @@ struct Cli {
     rest: Vec<String>,
 }
 
+#[derive(Clone)]
 enum ArgVal {
     Expr(String),
     Str(String),
@@ -434,6 +438,23 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
     }
 }
 
+/// Whether this process may write the state directory of the system store:
+/// `access(R_OK | W_OK)`, as Nix asks.
+fn writes_system_store() -> bool {
+    // SAFETY: access has no preconditions.
+    unsafe { libc::access(c"/nix/var/nix".as_ptr(), libc::R_OK | libc::W_OK) == 0 }
+}
+
+/// The daemon that Nix's `auto` store uses: the one that listens, for a
+/// process that may not write the system store.
+fn auto_daemon() -> Option<cranix_daemon::client::StoreUri> {
+    let socket = std::env::var("NIX_DAEMON_SOCKET_PATH")
+        .unwrap_or_else(|_| cranix_daemon::client::DEFAULT_SOCKET.to_string());
+    (!writes_system_store() && Path::new(&socket).exists())
+        .then(|| cranix_daemon::client::StoreUri::parse("daemon"))
+        .flatten()
+}
+
 /// Nix's `auto` store: the local store when this process may write its
 /// state directory, else the daemon when one listens, else — below a
 /// `/nix` that does not exist, as an unprivileged user — a chroot store of
@@ -441,18 +462,10 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
 /// whose paths no daemon ever built.
 fn auto_store() -> Result<Store, String> {
     let state = Path::new("/nix/var/nix");
-    // `access(R_OK | W_OK)` on the state directory, as Nix asks.
-    // SAFETY: access has no preconditions.
-    if unsafe { libc::access(c"/nix/var/nix".as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
+    if writes_system_store() {
         return Store::open_at(Path::new("/nix"));
     }
-    let socket = std::env::var("NIX_DAEMON_SOCKET_PATH")
-        .unwrap_or_else(|_| cranix_daemon::client::DEFAULT_SOCKET.to_string());
-    if let Some(u) = Path::new(&socket)
-        .exists()
-        .then(|| cranix_daemon::client::StoreUri::parse("daemon"))
-        .flatten()
-    {
+    if let Some(u) = auto_daemon() {
         return remote::eval_store(&u);
     }
     let root = default_root().join("nix/root");
@@ -1658,18 +1671,22 @@ fn check_reproducible(
 }
 
 fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
-    let store = open_store(cli)?;
+    let mut args = args.to_vec();
+    let source = installable::take_source(&mut args)?;
     let mut recursive = false;
-    let mut roots = Vec::new();
+    let mut specs = Vec::new();
     for a in args {
         match a.as_str() {
             "-r" | "--recursive" => recursive = true,
-            _ => roots.push(store.dir.parse(a)?),
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
+            _ => specs.push(a),
         }
     }
+    let (mut store, items) = installable::resolve(cli, &source, specs)?;
+    let roots = store.derivers(&items)?;
     // With `--recursive`, the derivations the given ones need too.
     let mut drvs = serde_json::Map::new();
-    let mut todo = roots;
+    let mut todo: Vec<StorePath> = roots.into_iter().collect();
     while let Some(p) = todo.pop() {
         if drvs.contains_key(p.base_name()) {
             continue;
@@ -1687,7 +1704,7 @@ fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<
 
 /// `derivation show` and `derivation add`, as Nix 2.35 has them.
 fn cmd_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
-    let usage = "usage: cranix derivation show [-r] DRV... | add";
+    let usage = "usage: cranix derivation show [-r] [INSTALLABLE...] | add";
     match args.split_first() {
         Some((sub, rest)) if sub == "show" => cmd_show_derivation(cli, rest, json),
         Some((sub, rest)) if sub == "add" && rest.is_empty() => {
@@ -2459,10 +2476,8 @@ fn daemon_of(cli: &Cli, store: &Store) -> Option<cranix_daemon::client::StoreUri
 }
 
 fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
-    if args.first().map(String::as_str) == Some("path-info")
-        && let Some(u) = store_url(cli)
-    {
-        return cmd_cache_path_info(cli, &u, &args[1..], json_pretty);
+    if args.first().map(String::as_str) == Some("path-info") {
+        return path_info::cmd_path_info(cli, &args[1..], json_pretty);
     }
     if matches!(args.first().map(String::as_str), Some("ping" | "info")) {
         if args[0] == "ping" {
@@ -2645,7 +2660,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
             }
         }
-        Some("path-info") => return cmd_path_info(cli, &store, &args[1..], json_pretty),
         Some("load-db") => return cmd_load_db(&store),
         Some("dump-db") => {
             return cmd_dump_db(
@@ -3117,396 +3131,6 @@ fn parse_store_path(dir: &cranix_core::StoreDir, s: &str) -> Result<StorePath, S
     }
 }
 
-struct PathInfoArgs {
-    json: bool,
-    /// `--json-format`: 1, 2 or 3; without it Nix 2.35 warns and prints 1.
-    json_format: Option<u8>,
-    recursive: bool,
-    closure_size: bool,
-    /// `-s`: print the NAR size of each path.
-    size: bool,
-    /// `-h`: print sizes in KiB, MiB, ...
-    human: bool,
-    /// `--sigs`: print the signatures.
-    sigs: bool,
-    /// `--all`: every valid path of the store.
-    all: bool,
-    /// `--stdin`: read the paths from standard input.
-    stdin: bool,
-    /// Width of the longest path printed, which pads the path before the
-    /// columns.
-    width: usize,
-    paths: Vec<String>,
-}
-
-fn parse_path_info_args(args: &[String]) -> Result<PathInfoArgs, String> {
-    let mut a = PathInfoArgs {
-        json: false,
-        json_format: None,
-        recursive: false,
-        closure_size: false,
-        size: false,
-        human: false,
-        sigs: false,
-        all: false,
-        stdin: false,
-        width: 0,
-        paths: Vec::new(),
-    };
-    let mut it = args.iter();
-    while let Some(x) = it.next() {
-        match x.as_str() {
-            "--json" => a.json = true,
-            "--json-format" => {
-                let v = it.next().ok_or("'--json-format' requires an argument")?;
-                a.json_format = Some(match v.as_str() {
-                    "1" => 1,
-                    "2" => 2,
-                    "3" => 3,
-                    _ => {
-                        return Err(format!(
-                            "unsupported path info JSON format version {v}; supported versions are 1, 2 and 3"
-                        ));
-                    }
-                });
-            }
-            "-r" | "--recursive" => a.recursive = true,
-            "-S" | "--closure-size" => a.closure_size = true,
-            "-s" | "--size" => a.size = true,
-            "-h" | "--human-readable" => a.human = true,
-            "--sigs" => a.sigs = true,
-            "--all" => a.all = true,
-            "--stdin" => a.stdin = true,
-            // Short flags may be combined, as `-sSh`.
-            f if f.len() > 2
-                && f.starts_with('-')
-                && !f.starts_with("--")
-                && f[1..].chars().all(|c| "rsSh".contains(c)) =>
-            {
-                for c in f[1..].chars() {
-                    match c {
-                        'r' => a.recursive = true,
-                        's' => a.size = true,
-                        'S' => a.closure_size = true,
-                        _ => a.human = true,
-                    }
-                }
-            }
-            f if f.starts_with('-') => return Err(format!("path-info: unknown flag '{f}'")),
-            p => a.paths.push(p.to_string()),
-        }
-    }
-    if a.stdin {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-            .map_err(|e| format!("reading standard input: {e}"))?;
-        a.paths.extend(text.split_whitespace().map(String::from));
-    }
-    if a.all && !a.paths.is_empty() {
-        return Err("'--all' does not expect arguments".into());
-    }
-    Ok(a)
-}
-
-/// The JSON of `nix path-info --json` in `format` (Nix 2.35's
-/// `--json-format`), from the entries of `json` in format 1 without its
-/// `version` and `storeDir` fields, keyed by printed store path.
-fn path_info_json_format(
-    dir: &cranix_core::StoreDir,
-    json: serde_json::Map<String, serde_json::Value>,
-    format: Option<u8>,
-) -> serde_json::Value {
-    use serde_json::Value as J;
-    let format = format.unwrap_or_else(|| {
-        eprintln!(
-            "warning: '--json' without '--json-format' is deprecated; please specify '--json-format 1' or '--json-format 2'. This will become an error in a future release."
-        );
-        1
-    });
-    let base = |v: &J| match v {
-        J::String(s) => J::String(
-            dir.to_store_path(s)
-                .map_or_else(|| s.clone(), |(p, _)| p.base_name().to_string()),
-        ),
-        v => v.clone(),
-    };
-    let mut info = serde_json::Map::new();
-    for (k, v) in json {
-        let J::Object(mut m) = v else {
-            info.insert(k, v);
-            continue;
-        };
-        m.insert("storeDir".into(), J::String(dir.as_str().into()));
-        m.insert("version".into(), format.into());
-        if format == 1 {
-            info.insert(k, J::Object(m));
-            continue;
-        }
-        if let Some(J::Array(refs)) = m.get_mut("references") {
-            for r in refs.iter_mut() {
-                *r = base(r);
-            }
-        }
-        if let Some(d) = m.get_mut("deriver") {
-            *d = base(d);
-        }
-        if let Some(J::String(ca)) = m.get("ca") {
-            let ca = ca_json(ca);
-            m.insert("ca".into(), ca);
-        }
-        if format == 3
-            && let Some(J::Array(sigs)) = m.get_mut("signatures")
-        {
-            for sig in sigs.iter_mut() {
-                if let J::String(x) = sig {
-                    *sig = signature_json(x);
-                }
-            }
-        }
-        info.insert(
-            base(&J::String(k.clone()))
-                .as_str()
-                .unwrap_or(&k)
-                .to_string(),
-            J::Object(m),
-        );
-    }
-    if format == 1 {
-        return J::Object(info);
-    }
-    serde_json::json!({ "info": info, "storeDir": dir.as_str(), "version": format })
-}
-
-/// A content address (`fixed:r:sha256:...`) as the JSON object of Nix 2.35:
-/// its method and its hash in SRI form.
-fn ca_json(ca: &str) -> serde_json::Value {
-    let (method, rest) = if let Some(r) = ca.strip_prefix("text:") {
-        ("text", r)
-    } else if let Some(r) = ca.strip_prefix("fixed:r:") {
-        ("nar", r)
-    } else if let Some(r) = ca.strip_prefix("fixed:git:") {
-        ("git", r)
-    } else if let Some(r) = ca.strip_prefix("fixed:") {
-        ("flat", r)
-    } else {
-        return serde_json::Value::String(ca.into());
-    };
-    match cranix_core::hash::Hash::parse(rest, None) {
-        Ok(h) => serde_json::json!({ "hash": h.to_sri(), "method": method }),
-        Err(_) => serde_json::Value::String(ca.into()),
-    }
-}
-
-/// The fields `nix path-info --json` prints for every store.
-fn path_info_json(
-    dir: &cranix_core::StoreDir,
-    info: &cranix_store::PathInfo,
-    sigs: &[String],
-) -> serde_json::Map<String, serde_json::Value> {
-    use serde_json::Value as J;
-    let mut m = serde_json::Map::new();
-    m.insert("ca".into(), info.ca.clone().map_or(J::Null, J::String));
-    m.insert(
-        "deriver".into(),
-        info.deriver
-            .as_ref()
-            .map_or(J::Null, |d| J::String(dir.print(d))),
-    );
-    m.insert("narHash".into(), J::String(info.nar_hash.to_sri()));
-    m.insert("narSize".into(), J::from(info.nar_size));
-    m.insert(
-        "references".into(),
-        J::Array(
-            info.references
-                .iter()
-                .map(|r| J::String(dir.print(r)))
-                .collect(),
-        ),
-    );
-    m.insert(
-        "signatures".into(),
-        J::Array(sigs.iter().cloned().map(J::String).collect()),
-    );
-    m
-}
-
-/// A size as Nix prints it with `-h`: in KiB or a larger unit.
-fn padded_human_size(bytes: u64) -> String {
-    let mut v = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while v >= 1024.0 && unit < 7 {
-        v /= 1024.0;
-        unit += 1;
-    }
-    format!("{v:6.1} {}iB", "KMGTPEZY".as_bytes()[unit] as char)
-}
-
-/// `nix path-info` without `--json`: the path, then the columns the flags
-/// ask for, separated by tabs.
-fn print_path_info_text(
-    out: &mut impl Write,
-    a: &PathInfoArgs,
-    dir: &cranix_core::StoreDir,
-    info: &cranix_store::PathInfo,
-    sigs: &[String],
-    ultimate: bool,
-    closure_size: Option<u64>,
-) {
-    let size = |n: u64| {
-        if a.human {
-            padded_human_size(n)
-        } else {
-            format!("{n:11}")
-        }
-    };
-    let printed = dir.print(&info.path);
-    write!(out, "{printed}").ok();
-    if a.size || a.closure_size || a.sigs {
-        write!(out, "{:1$}", "", a.width.saturating_sub(printed.len())).ok();
-    }
-    if a.size {
-        write!(out, "\t{}", size(info.nar_size)).ok();
-    }
-    if let Some(n) = closure_size {
-        write!(out, "\t{}", size(n)).ok();
-    }
-    if a.sigs {
-        let mut parts = Vec::new();
-        if ultimate {
-            parts.push("ultimate".to_string());
-        }
-        if let Some(ca) = &info.ca {
-            parts.push(format!("ca:{ca}"));
-        }
-        parts.extend(sigs.iter().cloned());
-        write!(out, "\t{}", parts.join(" ")).ok();
-    }
-    writeln!(out).ok();
-}
-
-fn cmd_path_info(
-    _cli: &Cli,
-    store: &Store,
-    args: &[String],
-    json_pretty: &JsonPretty,
-) -> Result<(), String> {
-    let mut a = parse_path_info_args(args)?;
-    // Nix collects the paths in a set: sorted, without duplicates.
-    let mut roots = BTreeSet::new();
-    if a.all {
-        roots.extend(store.valid_paths()?);
-    }
-    for p in &a.paths {
-        let sp = parse_store_path(&store.dir, p)?;
-        if !store.is_valid(&sp) {
-            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
-        }
-        roots.insert(sp);
-    }
-    let paths: Vec<StorePath> = if a.recursive {
-        store.closure(roots)?.into_iter().collect()
-    } else {
-        roots.into_iter().collect()
-    };
-    a.width = paths
-        .iter()
-        .map(|p| store.dir.print(p).len())
-        .max()
-        .unwrap_or(0);
-    let mut json = serde_json::Map::new();
-    let mut out = std::io::stdout().lock();
-    for p in &paths {
-        let info = store
-            .query_info(p)?
-            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
-        let sigs = store.query_sigs(p)?;
-        let closure_size = if a.closure_size {
-            let mut n = 0;
-            for q in store.closure([p.clone()])? {
-                n += store.query_info(&q)?.map_or(0, |i| i.nar_size);
-            }
-            Some(n)
-        } else {
-            None
-        };
-        if a.json {
-            let mut m = path_info_json(&store.dir, &info, &sigs);
-            if let Some(n) = closure_size {
-                m.insert("closureSize".into(), n.into());
-            }
-            m.insert(
-                "registrationTime".into(),
-                store
-                    .registration_time(p)
-                    .map_or(serde_json::Value::Null, Into::into),
-            );
-            m.insert("ultimate".into(), store.is_ultimate(p)?.into());
-            json.insert(store.dir.print(p), m.into());
-        } else {
-            print_path_info_text(
-                &mut out,
-                &a,
-                &store.dir,
-                &info,
-                &sigs,
-                store.is_ultimate(p)?,
-                closure_size,
-            );
-        }
-    }
-    if a.json {
-        writeln!(
-            out,
-            "{}",
-            json_pretty.render(&path_info_json_format(&store.dir, json, a.json_format))
-        )
-        .ok();
-    }
-    Ok(())
-}
-
-type NarInfos = std::collections::BTreeMap<StorePath, cranix_core::NarInfo>;
-
-fn cache_info(
-    cache: &BinaryCache,
-    dir: &cranix_core::StoreDir,
-    p: &StorePath,
-    infos: &mut NarInfos,
-) -> Result<(), String> {
-    if !infos.contains_key(p) {
-        let ni = cache
-            .query_narinfo(dir, p.hash_part())?
-            .filter(|ni| ni.path == *p)
-            .ok_or_else(|| format!("path '{}' is not valid", dir.print(p)))?;
-        infos.insert(p.clone(), ni);
-    }
-    Ok(())
-}
-
-fn cache_closure(
-    cache: &BinaryCache,
-    dir: &cranix_core::StoreDir,
-    root: &StorePath,
-    infos: &mut NarInfos,
-) -> Result<BTreeSet<StorePath>, String> {
-    let mut seen = BTreeSet::new();
-    let mut todo = vec![root.clone()];
-    while let Some(p) = todo.pop() {
-        if seen.insert(p.clone()) {
-            cache_info(cache, dir, &p, infos)?;
-            todo.extend(
-                infos[&p]
-                    .references
-                    .iter()
-                    .filter(|r| !seen.contains(*r))
-                    .cloned(),
-            );
-        }
-    }
-    Ok(seen)
-}
-
-/// `store path-info --store URL`: reads narinfos from a binary cache.
 /// `nix store roots-daemon`: serves the runtime roots of the local store
 /// on `gc-roots-socket/socket` in Nix's state directory, or the socket
 /// systemd passes, to a collector with `use-roots-daemon` that cannot read
@@ -4255,104 +3879,6 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
         if let Some(t) = trusted {
             println!("Trusted: {}", u8::from(t));
         }
-    }
-    Ok(())
-}
-
-fn cmd_cache_path_info(
-    cli: &Cli,
-    url: &str,
-    args: &[String],
-    json_pretty: &JsonPretty,
-) -> Result<(), String> {
-    let mut a = parse_path_info_args(args)?;
-    if a.all {
-        return Err("'--all' is not supported by a binary cache".into());
-    }
-    let cache = open_cache(url, &cli.settings)?;
-    let dir = cranix_core::StoreDir::new(cache.info()?.store_dir);
-    let mut infos = NarInfos::new();
-    let mut roots = BTreeSet::new();
-    for p in &a.paths {
-        let sp = match dir.to_store_path(p) {
-            Some((sp, _)) => sp,
-            None => StorePath::from_base_name(p)?,
-        };
-        cache_info(&cache, &dir, &sp, &mut infos)?;
-        roots.insert(sp);
-    }
-    let paths: Vec<StorePath> = if a.recursive {
-        let mut all = BTreeSet::new();
-        for r in &roots {
-            all.extend(cache_closure(&cache, &dir, r, &mut infos)?);
-        }
-        all.into_iter().collect()
-    } else {
-        roots.into_iter().collect()
-    };
-    a.width = paths.iter().map(|p| dir.print(p).len()).max().unwrap_or(0);
-    let mut json = serde_json::Map::new();
-    let mut out = std::io::stdout().lock();
-    for p in &paths {
-        let sizes = if a.closure_size {
-            let c = cache_closure(&cache, &dir, p, &mut infos)?;
-            Some((
-                c.iter().map(|q| infos[q].nar_size).sum::<u64>(),
-                c.iter()
-                    .map(|q| infos[q].file_size.unwrap_or(0))
-                    .sum::<u64>(),
-            ))
-        } else {
-            None
-        };
-        let ni = &infos[p];
-        let info = cranix_store::PathInfo {
-            path: ni.path.clone(),
-            nar_hash: ni.nar_hash.clone(),
-            nar_size: ni.nar_size,
-            references: ni.references.clone(),
-            deriver: ni.deriver.clone(),
-            ca: ni.ca.clone(),
-        };
-        if a.json {
-            use serde_json::Value as J;
-            let mut m = path_info_json(&dir, &info, &ni.sigs);
-            if let Some((n, d)) = sizes {
-                m.insert("closureSize".into(), n.into());
-                m.insert("closureDownloadSize".into(), d.into());
-            }
-            m.insert("compression".into(), J::String(ni.compression.clone()));
-            m.insert(
-                "downloadHash".into(),
-                ni.file_hash
-                    .as_ref()
-                    .map_or(J::Null, |h| J::String(h.to_sri())),
-            );
-            m.insert(
-                "downloadSize".into(),
-                ni.file_size.map_or(J::Null, Into::into),
-            );
-            m.insert("registrationTime".into(), J::Null);
-            m.insert("ultimate".into(), false.into());
-            m.insert("url".into(), J::String(ni.url.clone()));
-            json.insert(dir.print(p), m.into());
-        } else {
-            print_path_info_text(
-                &mut out,
-                &a,
-                &dir,
-                &info,
-                &ni.sigs,
-                false,
-                sizes.map(|s| s.0),
-            );
-        }
-    }
-    if a.json {
-        print_json(
-            json_pretty,
-            &path_info_json_format(&dir, json, a.json_format),
-        );
     }
     Ok(())
 }

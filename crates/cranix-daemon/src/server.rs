@@ -585,15 +585,15 @@ impl Conn<'_> {
                 let p = self.path()?;
                 self.referrers(&p).and_then(reply_paths)
             }
-            Op::QueryValidDerivers | Op::QueryDeriver => {
+            Op::QueryValidDerivers => {
                 let p = self.path()?;
-                let deriver = self.info(&p).map(|i| i.deriver);
-                match op {
-                    Op::QueryDeriver => deriver.and_then(|d| {
-                        reply(move |w, sd, _| proto::write_opt_path(w, sd, d.as_ref()))
-                    }),
-                    _ => deriver.and_then(|d| reply_paths(d.into_iter().collect())),
-                }
+                self.store().valid_derivers(&p).and_then(reply_paths)
+            }
+            Op::QueryDeriver => {
+                let p = self.path()?;
+                self.info(&p)
+                    .map(|i| i.deriver)
+                    .and_then(|d| reply(move |w, sd, _| proto::write_opt_path(w, sd, d.as_ref())))
             }
             Op::QueryDerivationOutputs
             | Op::QueryDerivationOutputNames
@@ -651,11 +651,13 @@ impl Conn<'_> {
                         Err(format!("path '{}' is not valid", sd.print(&p)))
                     }
                     Ok(None) => reply_u64(0),
-                    Ok(Some(info)) => reply(move |w, sd, v| {
-                        if minor(v) >= 17 {
-                            w.write_u64(1)?;
-                        }
-                        proto::write_path_info_unkeyed(w, sd, &info, v)
+                    Ok(Some(info)) => self.store().query_registered(&p).and_then(|reg| {
+                        reply(move |w, sd, v| {
+                            if minor(v) >= 17 {
+                                w.write_u64(1)?;
+                            }
+                            proto::write_registered(w, sd, &info, &reg, v)
+                        })
                     }),
                 }
             }

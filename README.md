@@ -733,7 +733,8 @@ filters of `copy`),
 `realisation info`,
 `hash path|file|convert`, `nar dump|restore`, and
 `store add|path-info|sign|closure|ls|verify|gc|serve` (`path-info --json -r
---closure-size`, also against a cache with `--store URL`), `copy --to URL` and
+--closure-size`, for store paths, flake outputs, `--file` and `--expr`, also
+against a daemon or a cache with `--store URL`), `copy --to URL` and
 `copy --from URL` for `file://`, `http(s)://`, `s3://`, `gitlab://` and `github://`
 caches (uploads with `PUT`; filters, `--dry-run` and `--to-nars`), `cache serve`, and
 `key generate-secret|convert-secret-to-public`, `config show [NAME]`, and

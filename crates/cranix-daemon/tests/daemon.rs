@@ -108,6 +108,15 @@ fn copy_query_and_temp_roots() {
         assert_eq!(got, want);
     }
     assert_eq!(c.query_referrers(&a).unwrap(), [b.clone()].into());
+    assert_eq!(c.query_all_valid_paths().unwrap(), all);
+    // What the store recorded of a path reaches the client.
+    let sig = cranix_store::Registered {
+        sigs: vec!["test-1:c2ln".into()],
+        ..daemon.store.query_registered(&a).unwrap()
+    };
+    daemon.store.add_signatures(&a, &sig.sigs).unwrap();
+    assert!(sig.time > 0);
+    assert_eq!(c.query_registered(&a).unwrap().unwrap().1, sig);
     let missing = StorePath::from_base_name("00000000000000000000000000000000-nope").unwrap();
     assert_eq!(c.query_path_info(&missing).unwrap(), None);
     assert!(
@@ -138,6 +147,17 @@ fn copy_query_and_temp_roots() {
     }
     assert_eq!(deleted.len(), 3);
     assert!(!daemon.store.is_valid(&b));
+}
+
+#[test]
+fn derivers_are_the_derivations_with_the_output() {
+    let store = Store::open_at(&scratch("derivers")).unwrap();
+    let drv = write_drv(&store, "derived", "", &[]);
+    let outputs = store.read_derivation(&drv).unwrap().outputs;
+    let out = outputs["out"].path.clone().unwrap();
+    let mut c = connect(&Arc::new(Daemon::new(store, DaemonConfig::default())), true);
+    assert_eq!(c.query_valid_derivers(&out).unwrap(), [drv.clone()].into());
+    assert!(c.query_valid_derivers(&drv).unwrap().is_empty());
 }
 
 #[test]

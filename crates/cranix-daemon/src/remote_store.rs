@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::{Missing, PathInfo};
+use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::client::{ClientOptions, Connection, LogOptions, StoreUri, UriKind};
 use crate::proto::{BuildResult, DerivedPath};
@@ -24,6 +24,18 @@ pub trait RemoteStore: Send {
     fn set_options(&mut self, opts: &ClientOptions) -> Result<()>;
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>>;
+    /// [`RemoteStore::query_path_info`] with what the store recorded of the
+    /// path, as far as the protocol can say.
+    fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>>;
+    /// Every valid path, where the protocol can say.
+    fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>> {
+        Err("operation 'queryAllValidPaths' is not supported by this store".into())
+    }
+    /// The valid derivations that have `p` as an output, where the protocol
+    /// can say.
+    fn query_valid_derivers(&mut self, _p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Ok(BTreeSet::new())
+    }
     /// Adds paths given in dependency order.
     fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()>;
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()>;
@@ -94,6 +106,15 @@ impl RemoteStore for Connection {
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         Connection::query_path_info(self, p)
     }
+    fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
+        Connection::query_registered(self, p)
+    }
+    fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>> {
+        Connection::query_all_valid_paths(self)
+    }
+    fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Connection::query_valid_derivers(self, p)
+    }
     fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>> {
         Connection::query_path_from_hash_part(self, hash)
     }
@@ -147,6 +168,9 @@ impl RemoteStore for ServeConnection {
     }
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         ServeConnection::query_path_info(self, p)
+    }
+    fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
+        ServeConnection::query_registered(self, p)
     }
     fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()> {
         ServeConnection::add_paths(self, infos, nar_of)
