@@ -1289,7 +1289,6 @@ impl Conn<'_> {
             a => return Err(format!("invalid garbage collector action {a}")),
         };
         let _g = self.d.gc.write().unwrap();
-        let max = if max_freed == u64::MAX { 0 } else { max_freed };
         let roots = self.d.all_temp_roots();
         let s = self.store();
         match (action, specific) {
@@ -1313,10 +1312,10 @@ impl Conn<'_> {
                 if dead.is_empty() {
                     return Ok((Vec::new(), 0));
                 }
-                s.collect_garbage_with(GcAction::DeleteSpecific, &dead, &roots, max)
+                s.collect_garbage_with(GcAction::DeleteSpecific, &dead, &roots, max_freed)
             }
             (action, specific) => {
-                s.collect_garbage_with(action, &specific.unwrap_or_default(), &roots, max)
+                s.collect_garbage_with(action, &specific.unwrap_or_default(), &roots, max_freed)
             }
         }
     }

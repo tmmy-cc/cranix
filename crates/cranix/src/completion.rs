@@ -875,11 +875,29 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             c!(
                 "gc",
-                &[o!(
-                    &["--dry-run"],
-                    &[],
-                    "print the paths that would be deleted and delete nothing"
-                )],
+                &[
+                    o!(
+                        &["--dry-run"],
+                        &[],
+                        "print how many paths would be deleted and delete nothing"
+                    ),
+                    o!(&["--max"], &[Any], "stop after this many bytes, e.g. 10G"),
+                    o!(
+                        &["--print-roots"],
+                        &[],
+                        "print the garbage collector roots and delete nothing"
+                    ),
+                    o!(
+                        &["--print-live"],
+                        &[],
+                        "print the paths in use and delete nothing"
+                    ),
+                    o!(
+                        &["--print-dead"],
+                        &[],
+                        "print the paths not in use and delete nothing"
+                    ),
+                ],
                 None
             ),
             c!(

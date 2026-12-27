@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -1050,17 +1050,22 @@ impl NixDb {
     fn temp_roots(&self) -> Result<BTreeSet<StorePath>> {
         let mut out = BTreeSet::new();
         let dir = self.state.join("temproots");
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return Ok(out);
+        // What cannot be read may keep a path alive.
+        let err = |path: &Path, e: io::Error| format!("reading '{}': {e}", path.display());
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+            r => r.map_err(|e| err(&dir, e))?,
         };
         let own = dir.join(std::process::id().to_string());
-        for e in entries.flatten() {
-            let path = e.path();
-            if path == own {
+        for e in entries {
+            let path = e.map_err(|e| err(&dir, e))?.path();
+            let hidden = |n: &std::ffi::OsStr| n.as_encoded_bytes().starts_with(b".");
+            if path == own || path.file_name().is_some_and(hidden) {
                 continue;
             }
-            let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
-                continue;
+            let mut f = match fs::OpenOptions::new().read(true).write(true).open(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                r => r.map_err(|e| err(&path, e))?,
             };
             if flock(&f, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
                 let _ = fs::remove_file(&path);
@@ -1068,7 +1073,7 @@ impl NixDb {
                 continue;
             }
             let mut text = String::new();
-            let _ = f.read_to_string(&mut text);
+            f.read_to_string(&mut text).map_err(|e| err(&path, e))?;
             for s in text.split('\0').filter(|s| !s.is_empty()) {
                 if let Some((p, _)) = self.dir.to_store_path(s) {
                     out.insert(p);

@@ -66,6 +66,18 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The socket of the daemon that `NIX_DAEMON_SOCKET_PATH` names, or else the
+/// one in the state directory.
+pub fn default_socket() -> PathBuf {
+    match std::env::var_os("NIX_DAEMON_SOCKET_PATH").filter(|p| !p.is_empty()) {
+        Some(p) => p.into(),
+        None => match cranix_store::nix_state_dir() {
+            Some(d) => d.join("daemon-socket/socket"),
+            None => DEFAULT_SOCKET.into(),
+        },
+    }
+}
+
 impl StoreUri {
     /// Recognises the URIs served by this module; `None` for anything else
     /// (such as a local store directory).
@@ -77,9 +89,7 @@ impl StoreUri {
             params.insert(percent_decode(k), percent_decode(v));
         }
         let kind = if base == "daemon" || base == "unix://" {
-            let sock =
-                std::env::var("NIX_DAEMON_SOCKET_PATH").unwrap_or_else(|_| DEFAULT_SOCKET.into());
-            UriKind::Unix(PathBuf::from(sock))
+            UriKind::Unix(default_socket())
         } else if let Some(p) = base.strip_prefix("unix://") {
             UriKind::Unix(PathBuf::from(percent_decode(p)))
         } else if let Some((legacy, h)) = base

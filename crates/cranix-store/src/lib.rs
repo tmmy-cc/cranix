@@ -213,6 +213,13 @@ fn make_store_writable(real: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The state directory of the store in `/nix` that `NIX_STATE_DIR` names.
+pub fn nix_state_dir() -> Option<PathBuf> {
+    std::env::var_os("NIX_STATE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
@@ -413,7 +420,38 @@ impl Store {
             .canonicalize()
             .map_err(io_err("resolving store directory"))?;
         let dir = StoreDir::new(real.to_string_lossy().into_owned());
-        Store::open(dir, real, root.join("var"))
+        // Nix's state of the system store can be elsewhere.
+        match nix_state_dir() {
+            Some(s) if dir == StoreDir::default() => {
+                Store::open_with_nix_state(dir, real, root.join("var"), &s)
+            }
+            _ => Store::open(dir, real, root.join("var")),
+        }
+    }
+
+    /// The store of Nix's URL `local?root=…&real=…&state=…`: `/nix/store`,
+    /// kept in `real` or below `root`, with Nix's state in `state`.
+    pub fn open_local(
+        root: Option<&Path>,
+        real: Option<&Path>,
+        state: Option<&Path>,
+    ) -> Result<Store> {
+        if (real, state) == (None, None) {
+            return match root {
+                Some(root) => Store::open_chroot(root),
+                None => Store::open_at(Path::new("/nix")),
+            };
+        }
+        let top = root.unwrap_or(Path::new("/")).join("nix");
+        let real = real.map_or_else(|| top.join("store"), Path::to_path_buf);
+        let var = match root {
+            Some(_) => top.join("var/cranix"),
+            None => top.join("var"),
+        };
+        let given = state.map(Path::to_path_buf);
+        let env = || nix_state_dir().filter(|_| root.is_none());
+        let state = given.or_else(env).unwrap_or_else(|| top.join("var/nix"));
+        Store::open_with_nix_state(StoreDir::default(), real, var, &state)
     }
 
     /// Keeps `/nix/store` as the logical directory and stores objects below
@@ -996,17 +1034,36 @@ impl Store {
         std::os::unix::fs::symlink(&abs, &root).map_err(io_err("creating GC root"))
     }
 
-    fn roots(&self) -> Result<BTreeSet<StorePath>> {
-        let mut roots = BTreeSet::new();
+    fn roots(&self, deleting: bool) -> Result<BTreeSet<StorePath>> {
+        let mut roots: BTreeSet<StorePath> = self.own_roots(deleting)?.into_values().collect();
+        roots.extend(self.nix_roots()?.into_iter().map(|(_, p)| p));
+        roots.extend(self.runtime_roots()?.into_iter().map(|(_, p)| p));
+        Ok(roots)
+    }
+
+    /// The links in cranix's own directory of roots and the paths they keep
+    /// alive. Indirect ones point at a symlink that points into the store.
+    /// `prune` removes those whose target is gone.
+    fn own_roots(&self, prune: bool) -> Result<BTreeMap<PathBuf, StorePath>> {
+        let mut roots = BTreeMap::new();
         for e in fs::read_dir(self.state.join("gcroots")).map_err(io_err("listing GC roots"))? {
             let e = e.map_err(io_err("listing GC roots"))?;
-            let mut target = e.path();
-            // Indirect roots point at a symlink that points into the store.
+            let mut link = e.path();
+            let mut target = link.clone();
+            let inside = |t: &Path| t.starts_with(self.dir.as_str()) || t.starts_with(&self.real);
             for _ in 0..2 {
-                match fs::read_link(&target) {
-                    Ok(t) => target = t,
-                    Err(_) => break,
+                // An object of the store can be a link itself.
+                if inside(&target) {
+                    break;
                 }
+                let t = match fs::read_link(&target) {
+                    // The target is no link.
+                    Err(e) if e.kind() == io::ErrorKind::InvalidInput => break,
+                    r => nix_roots::readable(&target, r)?,
+                };
+                let Some(t) = t else { break };
+                link = target;
+                target = nix_roots::target_of(&link, t);
             }
             let t = target.to_string_lossy();
             let found = self.dir.to_store_path(&t).map(|(p, _)| p).or_else(|| {
@@ -1015,15 +1072,18 @@ impl Store {
             });
             match found {
                 Some(p) => {
-                    roots.insert(p);
+                    roots.insert(link, p);
                 }
-                None => {
-                    let _ = fs::remove_file(e.path());
+                None if prune => {
+                    let gone = fs::symlink_metadata(&target)
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+                    if gone {
+                        let _ = fs::remove_file(e.path());
+                    }
                 }
+                None => {}
             }
         }
-        roots.extend(self.nix_roots().into_iter().map(|(_, p)| p));
-        roots.extend(self.runtime_roots()?.into_iter().map(|(_, p)| p));
         Ok(roots)
     }
 
@@ -1032,17 +1092,28 @@ impl Store {
     /// Fails while another process has the store open, since its new paths
     /// may not be rooted yet.
     pub fn collect_garbage(&self, dry_run: bool) -> Result<(Vec<StorePath>, u64)> {
+        self.collect(
+            match dry_run {
+                true => gc_roots::GcAction::ReturnDead,
+                false => gc_roots::GcAction::DeleteDead,
+            },
+            u64::MAX,
+        )
+    }
+
+    /// Like [`Store::collect_garbage`], for the live or the dead paths, or a
+    /// deletion that stops once more than `max_freed` bytes are free.
+    pub fn collect(
+        &self,
+        action: gc_roots::GcAction,
+        max_freed: u64,
+    ) -> Result<(Vec<StorePath>, u64)> {
         flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
             .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
         let none = BTreeSet::new();
-        let action = if dry_run {
-            gc_roots::GcAction::ReturnDead
-        } else {
-            gc_roots::GcAction::DeleteDead
-        };
-        let mut r = self.gc_locked(action, &none, &none, u64::MAX);
+        let mut r = self.gc_locked(action, &none, &none, max_freed);
         // The files of `.links` that nothing links to any more go too.
-        if !dry_run
+        if action == gc_roots::GcAction::DeleteDead
             && let Ok((_, freed)) = &mut r
             && let Ok(more) = self.remove_unused_links()
         {

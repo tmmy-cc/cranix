@@ -43,8 +43,8 @@ pub fn nix_user_state_dir() -> PathBuf {
 
 /// Nix's state directory: `NIX_STATE_DIR` or `/nix/var/nix`, whatever
 /// store `--store` names.
-fn nix_state_dir() -> PathBuf {
-    env_path("NIX_STATE_DIR").unwrap_or_else(|| PathBuf::from("/nix/var/nix"))
+pub fn nix_state_dir() -> PathBuf {
+    cranix_store::nix_state_dir().unwrap_or_else(|| PathBuf::from("/nix/var/nix"))
 }
 
 fn is_root() -> bool {

@@ -93,9 +93,7 @@ pub struct Env {
 
 impl Env {
     pub fn current() -> Env {
-        let socket = std::env::var_os("NIX_DAEMON_SOCKET_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/nix/var/nix/daemon-socket/socket"));
+        let socket = cranix_daemon::client::default_socket();
         Env {
             cranix_store: std::env::var("CRANIX_STORE")
                 .ok()
@@ -153,6 +151,37 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
+/// Whether `a` is an option of every command that a collection has no use
+/// for.
+pub fn is_unused_here(a: &str) -> bool {
+    matches!(
+        a,
+        "--offline"
+            | "--refresh"
+            | "--print-build-logs"
+            | "-L"
+            | "-k"
+            | "--keep-going"
+            | "-K"
+            | "--keep-failed"
+            | "--show-trace"
+    )
+}
+
+/// Whether `a` only changes how much a command prints.
+pub fn is_verbosity(a: &str) -> bool {
+    matches!(
+        a,
+        "--verbose" | "--quiet" | "--debug" | "-Q" | "--no-build-output"
+    ) || a
+        .strip_prefix('-')
+        .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c == b'v'))
+}
+
+fn no_arguments() -> String {
+    "no arguments expected\nTry 'nix-store --help' for more information.".into()
+}
+
 fn unsupported(cmd: &str, hint: &str) -> String {
     if hint.is_empty() {
         format!("'{cmd}' is not implemented by cranix")
@@ -175,7 +204,7 @@ fn store_args(args: &[String], env: &Env) -> (Vec<String>, Vec<String>) {
                 // To Nix a path is a chroot store: its `/nix/store` paths
                 // live below it.
                 store.push(if v.starts_with('/') || v.starts_with('.') {
-                    format!("local?root={v}")
+                    crate::local_url::of_root(Path::new(v))
                 } else {
                     v.clone()
                 });
@@ -206,13 +235,14 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
     if name == "nix-daemon" {
         // Serves the store at /nix on Nix's socket; under systemd the socket
         // is passed by nix-daemon.socket instead.
-        let socket = std::env::var("NIX_DAEMON_SOCKET_PATH")
-            .unwrap_or_else(|_| "/nix/var/nix/daemon-socket/socket".into());
+        let socket = cranix_daemon::client::default_socket()
+            .to_string_lossy()
+            .into_owned();
         // `NIX_REMOTE` may name the local store with its settings, as the
         // nixpkgs module does for a daemon running as an unprivileged user.
         let local = std::env::var("NIX_REMOTE")
             .ok()
-            .filter(|v| v == "local" || v.starts_with("local?"));
+            .filter(|v| crate::local_url::is_local(v));
         // Like Nix, a user other than root (`nix.sshServe`'s nix-ssh) talks
         // to the running daemon instead of opening the store itself.
         if local.is_none()
@@ -321,9 +351,22 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             Ok(Plan::Cranix([store, v].concat()))
         }
         "nix-collect-garbage" => {
+            let (settings, _, args) = setting_args(args)?;
+            let mut store = [store, settings].concat();
             let mut older_than = None;
             let mut gc = Vec::new();
-            let mut it = args.into_iter();
+            // `-dv` is `-d -v`.
+            let mut it = args.into_iter().flat_map(|a| {
+                let short = a.strip_prefix('-').filter(|s| {
+                    s.len() > 1
+                        && s.bytes()
+                            .all(|c| matches!(c, b'd' | b'v' | b'k' | b'K' | b'Q'))
+                });
+                match short {
+                    Some(s) => s.chars().map(|c| format!("-{c}")).collect(),
+                    None => vec![a],
+                }
+            });
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "-d" | "--delete-old" => older_than = Some(String::new()),
@@ -334,10 +377,34 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                         )
                     }
                     "--max-freed" => {
-                        return Err(unsupported("nix-collect-garbage --max-freed", ""));
+                        let n = it.next().ok_or("--max-freed requires an argument")?;
+                        crate::parse_amount(&n)?;
+                        gc.extend(["--max".into(), n]);
                     }
-                    _ => gc.push(a),
+                    "--dry-run" => gc.push(a),
+                    "--log-format" => {
+                        let format = it.next().ok_or("--log-format requires an argument")?;
+                        store.extend([a, format]);
+                    }
+                    "-j" => {
+                        it.next().ok_or("-j requires an argument")?;
+                    }
+                    _ if is_verbosity(&a) || is_unused_here(&a) => {}
+                    // Before any generation is removed.
+                    _ if a.starts_with('-') => {
+                        return Err(format!(
+                            "unrecognised flag '{a}'\nTry 'nix-collect-garbage --help' for more information."
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unexpected argument '{a}'\nTry 'nix-collect-garbage --help' for more information."
+                        ));
+                    }
                 }
+            }
+            if gc.iter().any(|a| a == "--dry-run") && gc.iter().any(|a| a == "--max") {
+                return Err("options --max-freed and --dry-run cannot be combined\nTry 'nix-collect-garbage --help' for more information.".into());
             }
             // `-d` and `--delete-older-than` prune profiles first, then
             // collect, in a process of this program.
@@ -574,11 +641,52 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
         "--load-db" => c(&["store", "load-db"], rest),
         "--dump-db" => c(&["store", "dump-db"], rest),
         "--add" => c(&["store", "add"], rest),
-        "--verify" => c(&["store", "verify"], Vec::new()),
-        "--gc" => c(
-            &["store", "gc"],
-            rest.into_iter().filter(|a| a != "--print-dead").collect(),
-        ),
+        "--verify" => {
+            for a in &rest {
+                match a.as_str() {
+                    // It checks them anyway.
+                    "--check-contents" => {}
+                    "--repair" => return Err(unsupported("nix-store --verify --repair", "")),
+                    _ if is_verbosity(a) => {}
+                    _ if a.starts_with('-') => {
+                        return Err(format!(
+                            "unknown flag '{a}'\nTry 'nix-store --help' for more information."
+                        ));
+                    }
+                    _ => return Err(no_arguments()),
+                }
+            }
+            c(&["store", "verify"], Vec::new())
+        }
+        "--gc" => {
+            let mut gc = Vec::new();
+            let mut global = store.to_vec();
+            let mut it = rest.into_iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--print-roots" | "--print-live" | "--print-dead" => gc.push(a),
+                    "--max-freed" => gc.extend([
+                        "--max".into(),
+                        it.next().ok_or("--max-freed requires an argument")?,
+                    ]),
+                    "--log-format" => {
+                        let format = it.next().ok_or("--log-format requires an argument")?;
+                        global.extend([a, format]);
+                    }
+                    "-j" => {
+                        it.next().ok_or("-j requires an argument")?;
+                    }
+                    _ if is_verbosity(&a) || is_unused_here(&a) => {}
+                    _ if a.starts_with('-') => {
+                        return Err(format!(
+                            "bad sub-operation '{a}' in GC\nTry 'nix-store --help' for more information."
+                        ));
+                    }
+                    _ => return Err(no_arguments()),
+                }
+            }
+            Ok(Plan::Cranix([global, s(&["store", "gc"]), gc].concat()))
+        }
         "-l" | "--read-log" => c(&["store", "read-log"], rest),
         // Fails for a path that is not valid, as path-info does.
         "--check-validity" => c(&["store", "path-info"], rest),
@@ -805,9 +913,7 @@ pub fn run_cranix(args: &[String]) -> Result<(), String> {
 /// The profiles `nix-collect-garbage -d` prunes: the user's and, for root,
 /// every profile in Nix's state directory.
 fn gc_profiles() -> Vec<PathBuf> {
-    let state = std::env::var_os("NIX_STATE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/nix/var/nix"));
+    let state = crate::profiles::nix_state_dir();
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
     let user_state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -936,18 +1042,19 @@ pub fn run_native(n: Native) -> Result<(), String> {
             older_than,
             gc,
         } => {
+            let dry = gc.iter().any(|a| a == "--dry-run");
             if let Some(d) = &older_than {
                 if d.is_empty() {
                     for p in gc_profiles() {
                         eprintln!("removing old generations of profile {}", p.display());
-                        if let Err(e) = profiles::delete_old_generations(&p, false) {
+                        if let Err(e) = profiles::delete_old_generations(&p, dry) {
                             eprintln!("warning: {}: {e}", p.display());
                         }
                     }
                 } else {
                     let age = profiles::parse_older_than(d)?;
                     for p in gc_profiles() {
-                        if let Err(e) = profiles::delete_generations_older_than(&p, age, false) {
+                        if let Err(e) = profiles::delete_generations_older_than(&p, age, dry) {
                             eprintln!("warning: {}: {e}", p.display());
                         }
                     }
@@ -1147,9 +1254,7 @@ fn channel(store: Vec<String>, op: ChannelOp) -> Result<(), String> {
 fn channels_profile() -> PathBuf {
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        let state = std::env::var_os("NIX_STATE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/nix/var/nix"));
+        let state = crate::profiles::nix_state_dir();
         return state.join("profiles/per-user/root/channels");
     }
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));

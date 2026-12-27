@@ -52,7 +52,16 @@
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
         <dl class="Bl-tag">
           <dt id="dry"><a class="permalink" href="#dry"><b>--dry-run</b></a></dt>
-          <dd>Print the paths that would be deleted and delete nothing.</dd>
+          <dd>Print how many paths would be deleted and delete nothing.</dd>
+          <dt id="max"><a class="permalink" href="#max"><b>--max</b>
+            <i>VALUE</i></a></dt>
+          <dd>Stop after this many bytes, e.g. 10G.</dd>
+          <dt id="print"><a class="permalink" href="#print"><b>--print-roots</b></a></dt>
+          <dd>Print the garbage collector roots and delete nothing.</dd>
+          <dt id="print~2"><a class="permalink" href="#print~2"><b>--print-live</b></a></dt>
+          <dd>Print the paths in use and delete nothing.</dd>
+          <dt id="print~3"><a class="permalink" href="#print~3"><b>--print-dead</b></a></dt>
+          <dd>Print the paths not in use and delete nothing.</dd>
         </dl>
         </section>
         <section class="Sh">

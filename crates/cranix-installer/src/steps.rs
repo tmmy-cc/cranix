@@ -463,7 +463,9 @@ fn load_closure(sys: &System, dir: &Path) -> Result<(), String> {
     let input = std::fs::File::open(&reg).map_err(|e| format!("{}: {e}", reg.display()))?;
     // A fake root is a chroot store: /nix/store paths kept below the root.
     let store_arg = if sys.is_fake() {
-        format!("local?root={}", sys.root.display())
+        let root = sys.root.display().to_string();
+        let root = root.replace('%', "%25").replace('&', "%26");
+        format!("local?root={}", root.replace('#', "%23"))
     } else {
         "/nix".to_string()
     };
