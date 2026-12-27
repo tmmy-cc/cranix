@@ -132,7 +132,7 @@ lambda body and thunk body is compiled on first use into a chunk of ops on
 a value stack; the ops share the tree walker's operations, and the error
 frames and positions the walker adds around a sub-expression are regions
 over its ops. Results, errors and traces are the same as the
-tree walker's; the VM is 7–16% slower on nixpkgs, and the profile in
+tree walker's; the VM is up to 6% slower on nixpkgs, and the profile in
 [docs/comparison.md](docs/comparison.md) shows why it is not the default
 and why there is no JIT.
 
@@ -155,7 +155,7 @@ set), `mapAttrs` results share one function and the attribute's interned
 name, and `intersectAttrs` walks its smaller argument. A set that nothing
 else uses gives its entries to the result of `//`. Evaluating nixpkgs takes
 less memory than Nix 2.35.6 and Lix need, and less time than Nix except for a
-whole NixOS system, which takes a few percent more, as the table under
+whole NixOS system, which takes about 1% more, as the table under
 [Profiling](#profiling) shows.
 
 **Store.** A store has a *logical* directory (the one baked into hashes) and
@@ -1259,7 +1259,7 @@ Memory is compared with Nix by the peak memory footprint that macOS
 0.8 GB between runs there, since macOS compresses memory.
 `scripts/bench-parity.sh NIXPKGS [NAME=NIX_INSTANTIATE]...` runs cranix as
 `nix-instantiate` beside other tools with `--eval --strict
---readonly-mode` and prints a row for each tool. The table has the best of eight runs (two for
+--readonly-mode` and prints a row for each tool. The table has the best of ten runs (two for
 haskellPackages) after one that fills the parse cache, on an aarch64-darwin
 machine with nixpkgs 26.11pre, Nix 2.35.6 and Lix 2.95.4. The results of
 the tools are identical.
@@ -1274,12 +1274,12 @@ the tools are identical.
 
 | Workload        | cranix            | Nix               | Lix               |
 |-----------------|------------------:|------------------:|------------------:|
-| hello           |   62 MiB, 0.21 s  |  108 MiB, 0.28 s  |  136 MiB, 0.22 s  |
-| python3         |   64 MiB, 0.19 s  |  109 MiB, 0.27 s  |  140 MiB, 0.24 s  |
-| git             |   89 MiB, 0.33 s  |  146 MiB, 0.35 s  |  190 MiB, 0.30 s  |
-| NixOS           |  525 MiB, 1.47 s  |  566 MiB, 1.42 s  |  613 MiB, 1.29 s  |
-| release.nix     |   42 MiB, 0.08 s  |   67 MiB, 0.13 s  |   82 MiB, 0.11 s  |
-| haskellPackages | 2066 MiB, 9.91 s  | 2078 MiB, 11.34 s | 2987 MiB, 11.69 s |
+| hello           |   63 MiB, 0.17 s  |  106 MiB, 0.23 s  |  135 MiB, 0.20 s  |
+| python3         |   63 MiB, 0.18 s  |  107 MiB, 0.24 s  |  137 MiB, 0.20 s  |
+| git             |   88 MiB, 0.26 s  |  148 MiB, 0.31 s  |  190 MiB, 0.28 s  |
+| NixOS           |  523 MiB, 1.39 s  |  566 MiB, 1.37 s  |  611 MiB, 1.26 s  |
+| release.nix     |   42 MiB, 0.08 s  |   66 MiB, 0.12 s  |   81 MiB, 0.10 s  |
+| haskellPackages | 2066 MiB, 9.35 s  | 2076 MiB, 10.81 s | 2984 MiB, 10.43 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
 values with the smallest footprint for haskellPackages. Single release.nix

@@ -118,7 +118,7 @@ reads them.
   memory, where they took several gigabytes. The database is now one SQLite
   file, `db.sqlite`; one built by an earlier version has to be updated.
 - Evaluation needs less memory and time: every `drvPath` of
-  `haskellPackages` takes 10 s and 2.0 GiB in place of 20 s and 3.4 GiB, and
+  `haskellPackages` takes 9 s and 2.0 GiB in place of 20 s and 3.4 GiB, and
   the top level of a small NixOS system 0.5 GiB in place of 0.85 GiB (#220).
 - `builtins.unsafeGetAttrPos` knows the attributes that `removeAttrs` and
   `intersectAttrs` keep.
@@ -129,8 +129,8 @@ reads them.
 - Every error starts with `error:`, as in Nix, and `nix-store -r` reports a path that nothing has once, after it asked the `ssh` stores too, and ends with the exit status of the failed build
 - `NIX_STORE_DIR` names the store directory, and with `NIX_STATE_DIR` cranix keeps its own files there if it cannot write to `/nix/var`
 - Errors of operators name the operand and the operator as Nix does: `… while calling the 'div' builtin` for `1 / 0`, `… in the left operand of the AND (&&) operator`, and the values that cannot be compared
-- `store delete` works on every local store, takes `--also-referrers` without `--skip-alive`, and runs in the process itself
-- `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without a store, and `store info` prints the URL with its parameters
+- `store delete` works on every local store, leaves a path that another one refers to with `--skip-alive`, takes `--also-referrers` without `--skip-alive`, and runs in the process itself
+- `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without writing to a store, and `store info` prints the URL with its parameters
 - `netrc-file` is `/etc/nix/netrc` by default, as in Nix, unless `~/.config/cranix/netrc` exists
 - The store parameter `ignore-gc-delete-failure` keeps a collection going after a path that it cannot delete
 - An `external-builders` setting that cannot be read is a warning, as in Nix, and `config show` leaves out the settings that only Linux has on other systems

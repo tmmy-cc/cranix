@@ -175,7 +175,7 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         return Ok(());
     }
     let ev = crate::new_eval(cli)?;
-    ev.read_only.set(output.read_only);
+    ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
         let mut v = crate::eval_value(&ev, cli, &t)?;
         if !cli.args.is_empty() {
@@ -203,7 +203,7 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
     };
     let path = if path == "." { "" } else { path };
     let ev = crate::new_eval(cli)?;
-    ev.read_only.set(output.read_only);
+    ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
         let v = source.value(&ev)?;
         let v = crate::select_attr(&ev, cli, v, path)?;
@@ -282,7 +282,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
         files.push("./default.nix");
     }
     let ev = crate::new_eval(cli)?;
-    ev.read_only.set(read_only);
+    ev.read_only.set(read_only || crate::is_dummy(cli));
     let run = |file: &str| -> R<()> {
         if find {
             let v = ev.eval_string(&format!("toString <{file}>"), &crate::cwd())?;

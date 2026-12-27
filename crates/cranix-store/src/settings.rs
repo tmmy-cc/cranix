@@ -409,6 +409,8 @@ pub struct Settings {
     /// The names among [`DAEMON_SETTINGS`] set outside the system's
     /// `nix.conf`, which a daemon reads itself.
     pub overridden: BTreeSet<&'static str>,
+    /// Whether the command line has `pure-eval`.
+    pub pure_eval_given: bool,
     pub substituters: Vec<String>,
     /// `trusted-substituters`: caches daemon clients may choose with
     /// `substituters` in addition to the daemon's own.
@@ -505,6 +507,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             overridden: BTreeSet::new(),
+            pure_eval_given: false,
             substituters: vec![DEFAULT_CACHE.into()],
             trusted_substituters: Vec::new(),
             trusted_public_keys: vec![DEFAULT_CACHE_KEY.into()],
@@ -671,6 +674,7 @@ impl Settings {
             };
             DAEMON_SETTINGS.iter().find(|s| **s == n)
         };
+        self.pure_eval_given |= name == "pure-eval";
         if let Some(n) = find(name).or_else(|| find(name.strip_prefix("extra-")?)) {
             self.overridden.insert(n);
         }
@@ -1029,6 +1033,7 @@ impl Settings {
         for t in texts {
             s.apply_text(t, Path::new("/"))?;
         }
+        s.pure_eval_given = false;
         Ok(s)
     }
 

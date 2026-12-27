@@ -148,9 +148,22 @@ impl Store {
                         }
                     }
                 }
+                requested.retain(|p| !live.contains(p));
+                // A path stays as long as one that stays refers to it.
+                let mut kept: Vec<StorePath> = Vec::new();
+                for q in valid.iter().filter(|q| !requested.contains(q)) {
+                    kept.push(q.clone());
+                }
+                while let Some(q) = kept.pop() {
+                    for r in self.query_info(&q)?.into_iter().flat_map(|i| i.references) {
+                        if requested.remove(&r) {
+                            kept.push(r);
+                        }
+                    }
+                }
                 valid
                     .into_iter()
-                    .filter(|p| requested.contains(p) && !live.contains(p))
+                    .filter(|p| requested.contains(p))
                     .collect()
             }
             GcAction::DeleteSpecific => {

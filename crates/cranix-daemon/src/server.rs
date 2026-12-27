@@ -611,7 +611,7 @@ impl<'d> Conn<'d> {
             }
             Op::QueryReferrers => {
                 let p = self.path()?;
-                self.store().referrers(&p).and_then(reply_paths)
+                self.store().referring_paths(&p).and_then(reply_paths)
             }
             Op::QueryValidDerivers => {
                 let p = self.path()?;
@@ -1421,7 +1421,7 @@ impl<'d> Conn<'d> {
                 if referrers {
                     let mut todo: Vec<StorePath> = paths.iter().cloned().collect();
                     while let Some(p) = todo.pop() {
-                        for q in self.store().referrers(&p)? {
+                        for q in self.store().referring_paths(&p)? {
                             if paths.insert(q.clone()) {
                                 todo.push(q);
                             }

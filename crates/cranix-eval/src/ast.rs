@@ -118,7 +118,9 @@ pub enum Ast {
     With(Box<Ast>, Box<Ast>, Pos),
     If(Box<IfNode>, Pos),
     Assert(Box<Ast>, Box<Ast>, Pos),
-    BinOp(BinOp, Box<Ast>, Box<Ast>, Pos),
+    /// The operator with its position, for `+` that of the right operand, and
+    /// the offset of the left operand, for others that of the operator.
+    BinOp(BinOp, Box<Ast>, Box<Ast>, Pos, u32),
     Not(Box<Ast>, Pos),
     Neg(Box<Ast>, Pos),
 }

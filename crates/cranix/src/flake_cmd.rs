@@ -144,7 +144,7 @@ pub fn is_installable(s: &str) -> bool {
 }
 
 pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
-    let store = crate::open_store(cli)?;
+    let store = crate::open_eval_store(cli)?;
     let pure = cli.pure || !impure;
     let search_path = if pure { Vec::new() } else { cli.search.clone() };
     let ev = Eval::new(
@@ -1149,7 +1149,7 @@ fn check_flake(
 ) -> R<()> {
     use crate::flake_check::{Checked, Checker};
     let given = |name: &str| crate::given_bool(cli, name).or_else(err);
-    ev.read_only.set(!o.build);
+    ev.read_only.set(!o.build || crate::is_dummy(cli));
     let keep_going = o.keep_going || cli.settings.build_options().keep_going;
     let default_ifd = match given("allow-import-from-derivation")? {
         Some(_) => None,
@@ -1713,7 +1713,7 @@ pub fn eval_installable_text(
     output: &crate::eval_cmd::Output,
 ) -> Result<String, String> {
     let ev = new_eval(cli, flags.impure)?;
-    ev.read_only.set(output.read_only);
+    ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let r = (|| -> R<String> {
         let inst = lock_installable(&ev, flags, spec)?;
         let cache = output.cache_name().and_then(|name| {

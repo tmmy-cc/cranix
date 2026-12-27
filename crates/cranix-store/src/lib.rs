@@ -539,28 +539,32 @@ impl Store {
                 None => Store::open_system(),
             };
         }
-        let top = root.unwrap_or(Path::new("/"));
-        let logical = dir.unwrap_or(Path::new("/nix/store"));
-        let below = |p: &Path| top.join(p.strip_prefix("/").unwrap_or(p));
-        let real = real.map_or_else(|| below(logical), Path::to_path_buf);
-        let var = match root {
-            Some(_) => top.join("nix/var/cranix"),
-            None => top.join("nix/var"),
+        let dir = dir.unwrap_or(Path::new("/nix/store"));
+        if !dir.is_absolute() {
+            return Err(format!(
+                "the store directory '{}' is not an absolute path",
+                dir.display()
+            ));
+        }
+        let top = root.unwrap_or(Path::new("/")).join("nix");
+        let real = match (real, root) {
+            (Some(real), _) => real.to_path_buf(),
+            // A chroot store has its objects there for every `store`.
+            (None, Some(_)) => top.join("store"),
+            (None, None) => dir.to_path_buf(),
         };
-        let given = state.map(Path::to_path_buf);
         let env = || nix_state_dir().filter(|_| root.is_none());
-        // A store that does not belong to the state in `/nix/var`, or whose
-        // user may not write there, has cranix's files with its own.
-        let var = match &given {
-            Some(state) if root.is_none() && (dir.is_some() || !writable(&var)) => {
-                state.join("cranix")
-            }
-            _ => var,
+        let given = state.map(Path::to_path_buf).or_else(env);
+        let state = given.unwrap_or_else(|| top.join("var/nix"));
+        // The files of cranix are in one place for each state directory, as
+        // its lock has to be one for every URL of the store.
+        let var = match (root, state.strip_prefix("/nix/var/nix")) {
+            (Some(_), _) => top.join("var/cranix"),
+            (None, Ok(rest)) if rest.as_os_str().is_empty() => top.join("var"),
+            (None, _) if state.ends_with("nix/var/nix") => state.with_file_name("cranix"),
+            (None, _) => state.join("cranix"),
         };
-        let state = given
-            .or_else(env)
-            .unwrap_or_else(|| top.join("nix/var/nix"));
-        let dir = StoreDir::new(logical.to_string_lossy().into_owned());
+        let dir = StoreDir::new(dir.to_string_lossy().into_owned());
         Store::open_with_nix_state(dir, real, var, &state)
     }
 
@@ -1309,20 +1313,6 @@ impl Store {
         }
         flock(&self.lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         r
-    }
-
-    /// The valid paths that refer to `p`.
-    pub fn referrers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
-        let mut out = BTreeSet::new();
-        for q in self.valid_paths()? {
-            if self
-                .query_info(&q)?
-                .is_some_and(|i| i.references.contains(p))
-            {
-                out.insert(q);
-            }
-        }
-        Ok(out)
     }
 
     pub fn verify(&self, p: &StorePath) -> Result<bool> {

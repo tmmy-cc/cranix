@@ -462,8 +462,7 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
         ));
     }
     if is_dummy(cli) {
-        // What the evaluation of a daemon's client writes goes there as well.
-        return Store::open_chroot(&default_root());
+        return Err("the store 'dummy://' only evaluates".into());
     }
     match &cli.store {
         Some(d) => match d.to_str().map_or(Ok(None), local_url::parse)? {
@@ -567,6 +566,14 @@ fn open_store(cli: &Cli) -> Result<Store, String> {
         &cli.settings,
     )?);
     Ok(store)
+}
+
+/// Opens the store for an evaluation, which writes nothing for `dummy://`.
+fn open_eval_store(cli: &Cli) -> Result<Store, String> {
+    match is_dummy(cli) {
+        true => Store::open_chroot(&default_root()),
+        false => open_store(cli),
+    }
 }
 
 /// Runs `run` on a thread with a large stack: deeply recursive Nix code
@@ -999,7 +1006,7 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
 fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     let mut search_path = cli.search.clone();
     search_path.extend(cli.flake_search.iter().cloned());
-    let store = open_store(cli)?;
+    let store = open_eval_store(cli)?;
     let pure = cli.pure || given_bool(cli, "pure-eval")?.unwrap_or(false);
     if pure {
         search_path.clear();
@@ -1032,6 +1039,7 @@ pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> 
 /// Applies the settings for importing from derivations and for what may be
 /// read to `ev`.
 fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    ev.read_only.set(is_dummy(cli));
     ev.allow_ifd
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
     ev.trace_ifd
@@ -2910,7 +2918,7 @@ impl Collected {
                 continue;
             }
             match (&mut *self, referrers) {
-                (Collected::Local(s), true) => todo.extend(s.referrers(&p)?),
+                (Collected::Local(s), true) => todo.extend(s.referring_paths(&p)?),
                 (Collected::Daemon(c, _), true) => todo.extend(c.query_referrers(&p)?),
                 (Collected::Local(s), false) => {
                     todo.extend(s.query_info(&p)?.into_iter().flat_map(|i| i.references));
@@ -3673,7 +3681,10 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
     // trusted, where it can tell.
     let mut version: Option<String> = None;
     let mut trusted: Option<bool> = None;
-    let url = if let Some(u) = store_url(cli) {
+    let url = if is_dummy(cli) {
+        trusted = Some(true);
+        "dummy://".to_string()
+    } else if let Some(u) = store_url(cli) {
         open_cache(&u, &cli.settings)?.info()?;
         // Only a binary cache on this machine knows its user.
         if u.starts_with("file://") {
@@ -3712,7 +3723,6 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
         version = Some(multicall::NIX_VERSION.to_string());
         trusted = Some(true);
         match cli.store.as_ref().and_then(|s| s.to_str()) {
-            Some(_) if is_dummy(cli) => "dummy://".to_string(),
             Some(s) => local_url::parse(s)?.map_or("local".into(), |p| local_url::print(&p)),
             None => "local".to_string(),
         }

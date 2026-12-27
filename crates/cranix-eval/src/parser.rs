@@ -1141,6 +1141,7 @@ impl<'a> Parser<'a> {
     }
 
     fn binop(&mut self, min: u8) -> R<Ast> {
+        let start = self.tok_start()?;
         let mut lhs = self.prefix()?;
         // The level of the comparison `lhs` is, if it is one.
         let mut compared = None;
@@ -1182,12 +1183,18 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // `+` is where its right operand is, as in Nix.
-            let at = match op {
-                BinOp::Add => self.tok_start()?,
-                _ => at,
+            let (at, left) = match op {
+                BinOp::Add => (self.tok_start()?, start),
+                _ => (at, at),
             };
             let rhs = self.nested(|p| p.binop(if assoc == 'r' { prec } else { prec + 1 }))?;
-            lhs = Ast::BinOp(op, Box::new(lhs), Box::new(rhs), self.mkpos(at));
+            lhs = Ast::BinOp(
+                op,
+                Box::new(lhs),
+                Box::new(rhs),
+                self.mkpos(at),
+                left as u32,
+            );
         }
         Ok(lhs)
     }

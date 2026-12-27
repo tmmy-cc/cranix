@@ -19,7 +19,7 @@ use cranix_core::hash::Hash;
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
 use crate::value::Sym;
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const MAGIC: &[u8; 8] = b"cranixA\0";
 
 /// Sources below this size are parsed directly; their entries would cost
@@ -426,12 +426,15 @@ impl Enc {
                 self.ast(b);
                 self.pos(*pos);
             }
-            Ast::BinOp(op, l, r, pos) => {
+            Ast::BinOp(op, l, r, pos, left) => {
                 self.b(19);
                 self.b(binop_code(*op));
                 self.ast(l);
                 self.ast(r);
                 self.pos(*pos);
+                if *op == BinOp::Add {
+                    self.u((pos.offset - left).into());
+                }
             }
             Ast::Not(e, pos) => {
                 self.b(20);
@@ -772,7 +775,12 @@ impl Dec<'_> {
                 let op = *BINOPS.get(self.b()? as usize)?;
                 let l = self.boxed()?;
                 let r = self.boxed()?;
-                Ast::BinOp(op, l, r, self.pos()?)
+                let pos = self.pos()?;
+                let left = match op {
+                    BinOp::Add => pos.offset.checked_sub(self.u()?.try_into().ok()?)?,
+                    _ => pos.offset,
+                };
+                Ast::BinOp(op, l, r, pos, left)
             }
             20 => {
                 let e = self.boxed()?;

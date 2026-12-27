@@ -68,8 +68,8 @@ pub enum Op {
         result: bool,
         target: u32,
     },
-    /// The left operand and the operator, with their positions.
-    BinOp(BinOp, Option<Pos>, Pos),
+    /// The operator, the offset of its left operand and its position.
+    BinOp(BinOp, u32, Pos),
     Not(Pos),
     Neg(Pos),
     StrStart,
@@ -295,7 +295,13 @@ impl Builder {
                 self.ops.push(Op::Assert(*pos));
                 self.r#gen(body);
             }
-            Expr::BinOp { op, l, r, pos } => {
+            Expr::BinOp {
+                op,
+                l,
+                r,
+                pos,
+                left,
+            } => {
                 let start = self.here();
                 match op {
                     BinOp::And | BinOp::Or | BinOp::Impl => {
@@ -327,7 +333,7 @@ impl Builder {
                     _ => {
                         self.r#gen(l);
                         self.r#gen(r);
-                        self.ops.push(Op::BinOp(*op, l.pos(), *pos));
+                        self.ops.push(Op::BinOp(*op, *left, *pos));
                     }
                 }
                 if let Some(name) = builtin_of(*op) {

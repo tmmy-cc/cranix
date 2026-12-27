@@ -471,7 +471,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let op = op.ok_or_else(|| format!("no operation specified\n{USAGE}"))?;
     let profile = o.profile.clone();
-    ev.read_only.set(op == "query");
+    ev.read_only.set(op == "query" || crate::is_dummy(cli));
     match op.as_str() {
         "install" => install(cli, &ev, &o, &rest),
         "set" => {

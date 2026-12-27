@@ -471,3 +471,33 @@ fn a_path_that_cannot_be_deleted_is_left() {
     assert!(ignored.status.success(), "{}", err(&ignored));
     assert_eq!(left, ["a", "kept"]);
 }
+
+/// Not deleting what a path that stays refers to, alone and in a closure.
+#[test]
+fn a_referenced_path_is_left() {
+    let e = Env::new("referenced");
+    let expr = r#"
+        let d = name: x: derivation { inherit name x; system = "s"; builder = "b"; };
+            low = d "low" 1; mid = d "mid" low; in [ (d "top" mid) (d "other" low) ]"#;
+    let o = e.run("nix-instantiate", &["-E", expr]);
+    assert!(o.status.success(), "{}", err(&o));
+    let top = String::from_utf8(o.stdout).unwrap();
+    let top = top.lines().next().unwrap();
+    let low = format!(
+        "/nix/store/{}",
+        std::fs::read_dir(e.root.join("s/nix/store"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .find(|n| n.ends_with("-low.drv"))
+            .unwrap()
+    );
+    let delete = ["store", "delete", "--skip-alive"];
+    let o = e.run("nix", &[&delete[..], &[&low]].concat());
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(e.left().iter().filter(|n| n.ends_with(".drv")).count(), 4);
+    let o = e.run("nix", &[&delete[..], &["--recursive", top]].concat());
+    assert!(o.status.success(), "{}", err(&o));
+    let left = e.left();
+    let left: Vec<&String> = left.iter().filter(|n| n.ends_with(".drv")).collect();
+    assert_eq!(left, ["low.drv", "other.drv"]);
+}

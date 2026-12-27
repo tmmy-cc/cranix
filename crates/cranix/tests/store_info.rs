@@ -125,8 +125,8 @@ fn stores_are_named_by_url() {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let r = root.display();
-    let run = |store: &str, args: &[&str]| {
-        let o = Command::new(CRANIX)
+    let output = |store: &str, args: &[&str]| {
+        Command::new(CRANIX)
             .env("HOME", &root)
             .env("XDG_DATA_HOME", root.join("data"))
             .env("NIX_CONF_DIR", root.join("etc"))
@@ -136,7 +136,10 @@ fn stores_are_named_by_url() {
             .args(["--store", store])
             .args(args)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = |store: &str, args: &[&str]| {
+        let o = output(store, args);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
     };
@@ -150,6 +153,17 @@ fn stores_are_named_by_url() {
     let info = run(&store, &["store", "info"]);
     let url = format!("Store URL: local://?state={r}/state&store={r}/s\n");
     assert!(info.starts_with(&url), "{info}");
+    // The objects of a chroot store are below its root for every `store`.
+    let chroot = format!("local?root={r}/c&store=/foo/store");
+    let path = run(&chroot, &["store", "add", file.to_str().unwrap()]);
+    let base = path.trim().strip_prefix("/foo/store/").unwrap();
+    assert!(root.join("c/nix/store").join(base).exists());
     assert_eq!(run("dummy://", &["eval", "--expr", "1 + 1"]), "2\n");
+    let info = run("dummy://", &["store", "info"]);
+    assert_eq!(info, "Store URL: dummy://\nTrusted: 1\n");
+    for args in [&["store", "gc"][..], &["store", "add", "f"]] {
+        assert!(!output("dummy://", args).status.success());
+    }
+    assert!(!output("local?store=s", &["store", "info"]).status.success());
     let _ = fs::remove_dir_all(&root);
 }

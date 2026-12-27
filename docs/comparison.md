@@ -287,10 +287,10 @@ walker and VM) print the same paths for all four rows.
 
 | Attribute | Nix 2.35.6 | cranix, cache off | cranix, warm cache |
 |-----------|-----------:|------------------:|-------------------:|
-| `hello`   | 0.28 s, 108 MiB | 0.25 s, 66 MiB | 0.21 s, 62 MiB |
-| `python3` | 0.27 s, 109 MiB | 0.25 s, 67 MiB | 0.19 s, 64 MiB |
-| `git`     | 0.35 s, 146 MiB | 0.36 s, 90 MiB | 0.33 s, 89 MiB |
-| NixOS `toplevel` | 1.42 s, 566 MiB | 1.96 s, 534 MiB | 1.47 s, 525 MiB |
+| `hello`   | 0.23 s, 106 MiB | 0.22 s, 66 MiB | 0.17 s, 63 MiB |
+| `python3` | 0.24 s, 107 MiB | 0.23 s, 68 MiB | 0.18 s, 63 MiB |
+| `git`     | 0.31 s, 148 MiB | 0.32 s, 90 MiB | 0.26 s, 88 MiB |
+| NixOS `toplevel` | 1.37 s, 566 MiB | 1.82 s, 533 MiB | 1.39 s, 523 MiB |
 
 The cache columns refer to the on-disk cache of parsed files
 (`CRANIX_AST_CACHE=0` turns it off). The NixOS row evaluates
@@ -298,11 +298,11 @@ The cache columns refer to the on-disk cache of parsed files
 configuration.
 
 With a warm cache cranix takes about 40% less memory than Nix for a package
-and 7% less for NixOS. It is faster for the packages and takes about 3% longer
+and 8% less for NixOS. It is faster for the packages and takes about 1% longer
 for NixOS, where it spends less processor time than Nix, whose garbage
 collector works on several threads. The [Profiling](../README.md#profiling)
 section of the README has more workloads and Lix, which is faster than both
-for NixOS and `git` and needs more memory everywhere. The work is in
+for NixOS and needs more memory everywhere. The work is in
 [#220](https://github.com/tmmy-cc/cranix/issues/220).
 
 Snix was measured once, against nixpkgs 24.11pre, with `snix-eval` at the
@@ -343,12 +343,12 @@ hits 58% of lookups for `hello` and 75% for NixOS. With a warm parse cache:
 
 | Attribute        | Tree walker      | VM               |
 |------------------|-----------------:|-----------------:|
-| `hello`          | 0.19 s, 63 MiB   | 0.21 s, 67 MiB   |
-| `python3`        | 0.19 s, 64 MiB   | 0.22 s, 68 MiB   |
-| `git`            | 0.29 s, 87 MiB   | 0.33 s, 95 MiB   |
-| NixOS `toplevel` | 1.50 s, 523 MiB  | 1.61 s, 552 MiB  |
+| `hello`          | 0.18 s, 64 MiB   | 0.18 s, 68 MiB   |
+| `python3`        | 0.18 s, 64 MiB   | 0.19 s, 69 MiB   |
+| `git`            | 0.27 s, 88 MiB   | 0.28 s, 96 MiB   |
+| NixOS `toplevel` | 1.42 s, 527 MiB  | 1.49 s, 552 MiB  |
 
-The VM is 7% to 16% slower and uses 5% to 9% more memory, so the tree walker
+The VM is up to 6% slower and uses 5% to 9% more memory, so the tree walker
 stays the default. Dispatch is 8–13% of the time, below the 20% at which a
 VM would pay off, and the VM moves values through its stack where the
 walker returns them in registers, which adds reference-count traffic. Its

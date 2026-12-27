@@ -105,6 +105,8 @@ pub enum Expr {
         l: &'static Expr,
         r: &'static Expr,
         pos: Pos,
+        /// Offset of the left operand.
+        left: u32,
     },
     Not(&'static Expr, Pos),
     Neg(&'static Expr, Pos),
@@ -123,18 +125,6 @@ pub enum Expr {
 const ARENA: usize = 64 << 10;
 
 /// Keeps `t` for good, side by side with what was kept before it.
-impl Expr {
-    /// Where the expression is, if it has a position.
-    pub(crate) fn pos(&self) -> Option<Pos> {
-        match self {
-            Expr::WithVar { pos, .. } | Expr::Select { pos, .. } | Expr::App { pos, .. } => {
-                Some(*pos)
-            }
-            _ => None,
-        }
-    }
-}
-
 pub(crate) fn leak<T>(t: T) -> &'static T {
     thread_local! {
         static FREE: Cell<(*mut u8, usize)> = const { Cell::new((std::ptr::null_mut(), 0)) };
@@ -714,10 +704,16 @@ impl Compiler {
                 let body = self.expr(*b, None)?;
                 leak(Expr::Assert { c, body, pos })
             }
-            Ast::BinOp(op, l, r, pos) => {
+            Ast::BinOp(op, l, r, pos, left) => {
                 let l = self.expr(*l, None)?;
                 let r = self.expr(*r, None)?;
-                leak(Expr::BinOp { op, l, r, pos })
+                leak(Expr::BinOp {
+                    op,
+                    l,
+                    r,
+                    pos,
+                    left,
+                })
             }
             Ast::Not(e, pos) => leak(Expr::Not(self.expr(*e, None)?, pos)),
             Ast::Neg(e, pos) => leak(Expr::Neg(self.expr(*e, None)?, pos)),

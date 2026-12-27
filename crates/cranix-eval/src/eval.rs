@@ -950,7 +950,15 @@ impl Eval {
                 self.assert_check(cv, *pos)?;
                 self.eval(body, env)
             }
-            Expr::BinOp { op, l, r, pos } => self.locate(self.binop(*op, l, r, env, *pos), *pos),
+            Expr::BinOp {
+                op,
+                l,
+                r,
+                pos,
+                left,
+            } => self
+                .binop(*op, l, r, env, *left, *pos)
+                .map_err(|e| binop_error(e, *op, *pos)),
             Expr::Not(e, pos) => {
                 let v = self.eval(e, env)?;
                 self.not(v, *pos)
@@ -1942,6 +1950,7 @@ impl Eval {
         l: &'static Expr,
         r: &'static Expr,
         env: &Env,
+        left: u32,
         pos: Pos,
     ) -> R<Value> {
         let lhs = |s: &Self| s.eval_bool(l, env, "left", op, pos);
@@ -1952,24 +1961,19 @@ impl Eval {
             BinOp::Impl => return Ok(Value::Bool(!lhs(self)? || rhs(self)?)),
             _ => {}
         }
-        let apply = || {
-            let a = self.eval(l, env)?;
-            let b = self.eval(r, env)?;
-            self.binop_values(op, a, b, l.pos(), pos)
-        };
-        match builtin_of(op) {
-            Some(name) => self.with_frame(apply(), || builtin_frame(name, pos)),
-            None => apply(),
-        }
+        let a = self.eval(l, env)?;
+        let b = self.eval(r, env)?;
+        self.binop_values(op, a, b, left, pos)
     }
 
-    /// `a op b`, for the operand `a` at `left` and an operator at `pos`.
+    /// `a op b`, for an operand `a` at the offset `left` of the file and an
+    /// operator at `pos`.
     pub(crate) fn binop_values(
         &self,
         op: BinOp,
         a: Value,
         b: Value,
-        left: Option<Pos>,
+        left: u32,
         pos: Pos,
     ) -> R<Value> {
         match op {
@@ -2000,7 +2004,7 @@ impl Eval {
                 v.extend(y.iter().cloned());
                 Ok(Value::items(v))
             }
-            BinOp::Add => self.add(&a, &b, left.unwrap_or(pos), pos),
+            BinOp::Add => self.add(&a, &b, left, pos),
             BinOp::Sub | BinOp::Mul | BinOp::Div => self.arith(op, &a, &b),
             _ => unreachable!(),
         }
@@ -2027,11 +2031,15 @@ impl Eval {
         }
     }
 
-    /// `a + b`, for operands at `left` and `right`.
-    fn add(&self, a: &Value, b: &Value, left: Pos, right: Pos) -> R<Value> {
+    /// `a + b`, for operands at the offset `left` and at `right`.
+    fn add(&self, a: &Value, b: &Value, left: u32, right: Pos) -> R<Value> {
+        let left = Pos {
+            offset: left,
+            ..right
+        };
         let segment = |r: R<String>, pos| {
             r.map_err(|mut e| {
-                if e.trace.is_empty() {
+                if e.trace.is_empty() && e.msg.starts_with("cannot coerce") {
                     e.trace
                         .push(Frame::new("while evaluating a path segment", Some(pos)));
                 }
@@ -2323,6 +2331,17 @@ pub(crate) fn builtin_of(op: BinOp) -> Option<&'static str> {
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => Some("lessThan"),
         _ => None,
     }
+}
+
+/// An error from an operator at `pos` or from its operands.
+#[cold]
+fn binop_error(mut e: Box<EvalError>, op: BinOp, pos: Pos) -> Box<EvalError> {
+    match builtin_of(op) {
+        Some(name) => e.trace.push(builtin_frame(name, pos)),
+        None if e.pos.is_none() && e.trace.is_empty() => e.pos = Some(pos),
+        None => {}
+    }
+    e
 }
 
 pub(crate) fn builtin_frame(name: &str, pos: Pos) -> Frame {
