@@ -28,7 +28,7 @@ real `/nix/store` paths, or, when a daemon is listening on
 
 | Output | Contents |
 |--------|----------|
-| `packages.<system>.cranix` | `bin/cranix` and `bin/cranix-installer`, with `curl`, `git`, `ssh`, `gzip`, `tar`, `unzip` and `xz` on its `PATH`; the `nix-*` names; on Linux the `nix-daemon` systemd units |
+| `packages.<system>.cranix` | `bin/cranix` and `bin/cranix-installer`, with `brotli`, `bzip2`, `curl`, `git`, `ssh`, `gzip`, `tar`, `unzip`, `xz` and `zstd` on its `PATH`; the `nix-*` names; on Linux the `nix-daemon` systemd units |
 | `packages.<system>.installer-bundle` | the cranix closure, its registration and an `install` script, as a directory and a `.tar.xz` ([install.md](install.md)) |
 | `apps.<system>.installer` | `cranix-installer`, for `nix run .#installer -- upgrade` |
 | `packages.<system>.default` | the same, versioned `2.35.6` after the Nix release whose protocol and settings cranix follows; the version matches a Nix package's own, so `nix upgrade-nix` and `nix-env -i` replace an installed Nix in a profile. NixOS and nix-darwin choose `nix.conf` syntax and commands by `nix.package.version` |
