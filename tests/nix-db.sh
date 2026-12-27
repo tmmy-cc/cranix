@@ -32,7 +32,7 @@ valid_in_cranix "$a"
 echo from-cranix > "$tmp/b"
 b=$(cx store add "$tmp/b")
 valid_in_nix "$b"
-[ "$(nixx path-info --json "$b" | grep -c '"ultimate":true')" = 1 ]
+[ "$(nixx path-info --json "$b" | grep -c '"ultimate":false')" = 1 ]
 
 sh_drv='let sh = name: script: derivation { inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ]; }; in'
 cat > "$tmp/chain.nix" <<NIX

@@ -149,7 +149,7 @@ fuzz_target!(|data: &[u8]| {
             BASE.store(LIVE.load(Relaxed), Relaxed);
             e.ev.limit(STEP_LIMIT, Some(over_memory));
             let v =
-                e.ev.parse_scoped(&src, "«string»", "/fuzz-base", &e.names)
+                e.ev.parse_scoped(&src, "«string»", "/fuzz-base", &[&e.names])
                     .and_then(|x| e.ev.eval(x, &e.scope));
             if let Ok(v) = v {
                 let _ = print::print_value(&e.ev, &v, true);
