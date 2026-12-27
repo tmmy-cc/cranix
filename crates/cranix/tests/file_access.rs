@@ -179,3 +179,35 @@ fn a_linked_lock_file_is_refused() {
         assert!(err.contains("flake.lock' is a symlink"), "{err}");
     }
 }
+
+#[test]
+fn restricted_evaluation_does_not_use_cached_results() {
+    let d = Dir::new("cached");
+    let write = |name: &str, text: String| {
+        fs::create_dir(d.0.join(name)).unwrap();
+        fs::write(d.0.join(name).join("flake.nix"), text).unwrap();
+    };
+    write("p", "{ outputs = _: { v = 1; }; }".into());
+    let url = d.0.join("p").display().to_string();
+    write(
+        "f",
+        format!("{{ inputs.p.url = \"path:{url}\"; outputs = {{ p, ... }}: {{ v = p.v; }}; }}"),
+    );
+    let run = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cranix"))
+            .args(["eval", &format!("path:{}/f#v", d.0.display())])
+            .args(options)
+            .env("HOME", &d.0)
+            .env_remove("XDG_CACHE_HOME")
+            .env("CRANIX_STORE", d.0.join("store"))
+            .env("NIX_CONFIG", "substituters =")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert!(run(&[]).status.success());
+    let o = run(&["--option", "restrict-eval", "true"]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success());
+    assert!(err.contains("is forbidden in restricted mode"), "{err}");
+}

@@ -33,9 +33,11 @@ impl EvalCache {
         what: &str,
         frag: &str,
     ) -> Option<EvalCache> {
+        let restricted = cli.settings.get("restrict-eval").as_deref() == Some("true");
         // A profile is of an evaluation that runs, which a cached result
-        // skips.
+        // skips. A restricted evaluation is one that checks what it reads.
         if impure
+            || restricted
             || !ev.opts.pure
             || !cli.settings.eval_cache
             || cli.settings.eval_profiler != "disabled"
