@@ -1,10 +1,12 @@
 //! `cranix nix-env`: installs, upgrades, removes and queries packages in a
 //! profile whose generations hold `manifest.nix`, as `nix-env` does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use cranix_eval::print::fmt_float;
 use cranix_eval::value::Sym;
+use cranix_eval::xml::XmlText;
 use cranix_eval::{Eval, Value};
 use serde_json::{Map, Value as J, json};
 
@@ -17,7 +19,8 @@ operations:
   -i, --install [-A] [-r] [--preserve-installed] NAME|ATTR|PATH...
   -e, --uninstall NAME...
   -u, --upgrade [NAME...]
-  -q, --query [-a] [-s] [-P] [--out-path] [--json [--meta]] [NAME...]
+  -q, --query [-a] [-s] [-P] [-c] [-b] [--no-name] [--system] [--drv-path] [--out-path]
+      [--description] [--json | --xml] [--meta] [-A ATTR] [NAME...]
   --set [-A] NAME|ATTR|PATH
   --set-flag NAME VALUE NAME...
   --rollback | --switch-generation N | -G N
@@ -39,6 +42,13 @@ pub struct Elem {
 impl Elem {
     pub fn drv_name(&self) -> DrvName {
         DrvName::parse(&self.name)
+    }
+
+    fn description(&self) -> &str {
+        self.meta
+            .get("description")
+            .and_then(J::as_str)
+            .unwrap_or("")
     }
 
     fn priority(&self) -> i64 {
@@ -325,12 +335,29 @@ struct Opts {
     available: bool,
     attr_path_col: bool,
     out_path_col: bool,
+    drv_path_col: bool,
+    system_col: bool,
+    description_col: bool,
+    no_name: bool,
+    /// Compares each package with those of the other place.
+    compare: bool,
+    /// Only what is in the store or a substituter.
+    prebuilt: bool,
+    /// Only packages of this system, or `*`.
+    system_filter: String,
+    xml: bool,
     remove_all: bool,
     preserve: bool,
     dry_run: bool,
     json: bool,
     meta: bool,
     status: bool,
+}
+
+impl Opts {
+    fn shows_system(&self, e: &Elem) -> bool {
+        self.system_filter == "*" || e.system.as_ref() == Some(&self.system_filter)
+    }
 }
 
 /// Splits clustered short options (`-iA`, `-qaP`) into separate ones.
@@ -347,11 +374,7 @@ fn expand(args: &[String]) -> Vec<String> {
     out
 }
 
-pub fn cmd_nix_env(
-    cli: &Cli,
-    args: &[String],
-    json_pretty: &crate::JsonPretty,
-) -> Result<(), String> {
+pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     let args = expand(args);
     let ev = crate::new_eval(cli)?;
     let mut o = Opts {
@@ -361,6 +384,14 @@ pub fn cmd_nix_env(
         available: false,
         attr_path_col: false,
         out_path_col: false,
+        drv_path_col: false,
+        system_col: false,
+        description_col: false,
+        no_name: false,
+        compare: false,
+        prebuilt: false,
+        system_filter: "*".into(),
+        xml: false,
         remove_all: false,
         preserve: false,
         dry_run: false,
@@ -370,6 +401,8 @@ pub fn cmd_nix_env(
     };
     let mut op: Option<String> = None;
     let mut rest = Vec::new();
+    // Where in `rest` the argument after the last `-A` is.
+    let mut attr_at = 0;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -380,11 +413,22 @@ pub fn cmd_nix_env(
         match a.as_str() {
             "-p" | "--profile" => o.profile = PathBuf::from(val()?),
             "-f" | "--file" => o.file = Some(val()?),
-            "-A" | "--attr" => o.attr = true,
+            "-A" | "--attr" => {
+                o.attr = true;
+                attr_at = rest.len();
+            }
             "-a" | "--available" => o.available = true,
             "--installed" => o.available = false,
             "-P" | "--attr-path" => o.attr_path_col = true,
             "--out-path" => o.out_path_col = true,
+            "--drv-path" => o.drv_path_col = true,
+            "--system" => o.system_col = true,
+            "--description" => o.description_col = true,
+            "--no-name" => o.no_name = true,
+            "-c" | "--compare-versions" => o.compare = true,
+            "-b" | "--prebuilt-only" => o.prebuilt = true,
+            "--system-filter" => o.system_filter = val()?,
+            "--xml" => o.xml = true,
             "-r" | "--remove-all" => o.remove_all = true,
             "--preserve-installed" => o.preserve = true,
             "--dry-run" => o.dry_run = true,
@@ -408,6 +452,8 @@ pub fn cmd_nix_env(
                 println!("{USAGE}");
                 return Ok(());
             }
+            f if crate::multicall::is_unused_here(f) => {}
+            f if f.starts_with('-') => return Err(format!("unknown flag '{f}'")),
             _ => rest.push(a.clone()),
         }
     }
@@ -422,6 +468,7 @@ pub fn cmd_nix_env(
     }
     let op = op.ok_or_else(|| format!("no operation specified\n{USAGE}"))?;
     let profile = o.profile.clone();
+    ev.read_only.set(op == "query");
     match op.as_str() {
         "install" => install(cli, &ev, &o, &rest),
         "set" => {
@@ -452,7 +499,15 @@ pub fn cmd_nix_env(
             create_user_env(cli, &ev, &profile, &kept)
         }
         "upgrade" => upgrade(cli, &ev, &o, &rest),
-        "query" => query(cli, &ev, &o, &rest, json_pretty),
+        "query" => {
+            // One attribute path, beside the names.
+            let attr = o.attr.then(|| {
+                let given = attr_at < rest.len();
+                given.then(|| rest.remove(attr_at))
+            });
+            let attr = attr.map(|a| a.ok_or("--attr requires an argument"));
+            query(cli, &ev, &o, attr.transpose()?.as_deref(), &rest)
+        }
         "set-flag" => {
             let [flag, value, names @ ..] = rest.as_slice() else {
                 return Err("--set-flag requires a flag name, a value and package names".into());
@@ -683,6 +738,7 @@ fn available(cli: &Cli, ev: &Eval, o: &Opts) -> Result<Vec<Elem>, String> {
             }
             None => derivations(ev, &v, "", true, &mut out)?,
         }
+        out.retain(|e| o.shows_system(e));
         Ok(out)
     });
     r.map_err(|e| render_error(ev, cli, &e))
@@ -703,6 +759,7 @@ fn by_attr(cli: &Cli, ev: &Eval, o: &Opts, path: &str) -> Result<Vec<Elem>, Stri
         }
         let mut out = Vec::new();
         derivations(ev, &v, path, true, &mut out)?;
+        out.retain(|e| o.shows_system(e));
         Ok(out)
     });
     r.map_err(|e| render_error(ev, cli, &e))
@@ -863,35 +920,76 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
     create_user_env(cli, ev, &o.profile, &elems)
 }
 
+/// How the newest version of `e` among `others` compares with its own: the
+/// character Nix shows for it, and that version.
+fn compare_with(e: &Elem, others: &[Elem]) -> (char, String) {
+    let own = e.drv_name();
+    let (mut sign, mut version) = ('-', "?".to_string());
+    for other in others.iter().map(Elem::drv_name) {
+        if other.name != own.name {
+            continue;
+        }
+        let order = compare_versions(&own.version, &other.version);
+        if order.is_lt() {
+            // Each newer version replaces the one before.
+            (sign, version) = ('<', other.version);
+        } else if order.is_eq() && sign != '<' {
+            (sign, version) = ('=', other.version);
+        } else if order.is_gt() && !matches!(sign, '<' | '=') {
+            let newer = sign == '-' || compare_versions(&version, &other.version).is_lt();
+            sign = '>';
+            if newer {
+                version = other.version;
+            }
+        }
+    }
+    (sign, version)
+}
+
 fn query(
     cli: &Cli,
     ev: &Eval,
     o: &Opts,
+    attr: Option<&str>,
     args: &[String],
-    json_pretty: &crate::JsonPretty,
 ) -> Result<(), String> {
-    let mut elems = if o.available {
-        available(cli, ev, o)?
-    } else {
-        installed(ev, &o.profile)?
+    if o.attr_path_col && !o.available {
+        return Err("--attr-path(-P) only works with --available".into());
+    }
+    let in_expression = || match attr {
+        Some(path) => by_attr(cli, ev, o, path),
+        None => available(cli, ev, o),
+    };
+    let (mut elems, others) = match (o.available, o.compare) {
+        (true, true) => (in_expression()?, installed(ev, &o.profile)?),
+        (true, false) => (in_expression()?, Vec::new()),
+        (false, true) => (installed(ev, &o.profile)?, in_expression()?),
+        (false, false) => (installed(ev, &o.profile)?, Vec::new()),
     };
     if !args.is_empty() {
         let sel: Vec<DrvName> = args.iter().map(|s| DrvName::parse(s)).collect();
-        elems.retain(|e| sel.iter().any(|s| s.matches(&e.drv_name())));
+        let mut hit = vec![false; sel.len()];
+        elems.retain(|e| {
+            let name = e.drv_name();
+            let mut found = false;
+            for (s, hit) in sel.iter().zip(&mut hit) {
+                let matches = s.matches(&name);
+                *hit |= matches;
+                found |= matches;
+            }
+            found
+        });
+        let miss = hit.iter().zip(args).find(|(hit, s)| !**hit && *s != "*");
+        if let Some((_, s)) = miss {
+            return Err(format!("selector '{s}' matches no derivations"));
+        }
     }
     elems.sort_by(|a, b| {
-        a.name
-            .cmp(&b.name)
+        let lower = |e: &Elem| e.name.to_ascii_lowercase();
+        lower(a)
+            .cmp(&lower(b))
             .then_with(|| a.attr_path.cmp(&b.attr_path))
     });
-    if o.json {
-        let mut root = Map::new();
-        for e in &elems {
-            root.insert(e.attr_path.clone(), query_json(e, o));
-        }
-        crate::print_json(json_pretty, &serde_json::Value::Object(root));
-        return Ok(());
-    }
     let installed_paths: BTreeSet<String> = if o.status {
         if o.available {
             installed(ev, &o.profile)?
@@ -905,7 +1003,8 @@ fn query(
         BTreeSet::new()
     };
     // Validity and substitutes come from the daemon when `--store` names one.
-    let valid_paths: BTreeSet<cranix_core::StorePath> = match (&cli.remote, o.status) {
+    let valid_paths: BTreeSet<cranix_core::StorePath> = match (&cli.remote, o.status || o.prebuilt)
+    {
         (Some(u), true) => {
             let paths = elems
                 .iter()
@@ -916,52 +1015,84 @@ fn query(
         }
         _ => BTreeSet::new(),
     };
-    let status = |e: &Elem| -> String {
+    // Whether an element is valid, and whether a substituter has it.
+    let presence = |e: &Elem| -> (bool, bool) {
         let sp = ev.store.dir.to_store_path(&e.out_path).map(|(p, _)| p);
-        let valid = sp.as_ref().is_some_and(|p| {
-            if cli.remote.is_some() {
-                valid_paths.contains(p)
-            } else {
-                ev.store.is_valid(p)
-            }
+        let valid = sp.as_ref().is_some_and(|p| match cli.remote {
+            Some(_) => valid_paths.contains(p),
+            None => ev.store.is_valid(p),
         });
         let subst = !valid
             && cli.remote.is_none()
             && sp
                 .as_ref()
                 .is_some_and(|p| ev.store.substitutable(std::slice::from_ref(p)));
-        let flag = |b: bool, c: char| if b { c } else { '-' };
-        [
-            flag(installed_paths.contains(&e.out_path), 'I'),
-            flag(valid, 'P'),
-            flag(subst, 'S'),
-        ]
-        .iter()
-        .collect()
+        (valid, subst)
     };
+    if o.prebuilt {
+        elems.retain(|e| matches!(presence(e), (true, _) | (_, true)));
+    }
+    if o.json {
+        let mut root = Map::new();
+        for e in &elems {
+            root.insert(e.attr_path.clone(), query_json(e, o));
+        }
+        println!("{}", crate::JsonPretty(true).render(&J::Object(root)));
+        return Ok(());
+    }
+    if o.xml {
+        let mut x = XmlText::new();
+        x.open("items", &[]);
+        for e in &elems {
+            let status = o.status.then(|| {
+                let (valid, subst) = presence(e);
+                [installed_paths.contains(&e.out_path), subst, valid]
+            });
+            query_xml(&mut x, e, o, status, &others);
+        }
+        x.close();
+        print!("{}", x.finish());
+        return Ok(());
+    }
     let rows: Vec<Vec<String>> = elems
         .iter()
         .map(|e| {
             let mut row = Vec::new();
             if o.status {
-                row.push(status(e));
+                let (valid, subst) = presence(e);
+                let flag = |b: bool, c: char| if b { c } else { '-' };
+                let flags = [
+                    flag(installed_paths.contains(&e.out_path), 'I'),
+                    flag(valid, 'P'),
+                    flag(subst, 'S'),
+                ];
+                row.push(flags.iter().collect());
             }
             if o.attr_path_col {
                 row.push(e.attr_path.clone());
             }
-            row.push(e.name.clone());
+            if !o.no_name {
+                row.push(e.name.clone());
+            }
+            if o.compare {
+                let (sign, version) = compare_with(e, &others);
+                row.push(format!("{sign} {version}"));
+            }
+            if o.system_col {
+                row.push(e.system.clone().unwrap_or_else(|| "unknown".into()));
+            }
+            if o.drv_path_col {
+                row.push(e.drv_path.clone().unwrap_or_else(|| "-".into()));
+            }
             if o.out_path_col {
-                if e.outputs.len() == 1 && e.outputs[0].0 == "out" {
-                    row.push(e.outputs[0].1.clone());
-                } else {
-                    row.push(
-                        e.outputs
-                            .iter()
-                            .map(|(n, p)| format!("{n}={p}"))
-                            .collect::<Vec<_>>()
-                            .join(";"),
-                    );
-                }
+                let outputs = e.outputs.iter().map(|(n, p)| match n.as_str() {
+                    "out" => p.clone(),
+                    n => format!("{n}={p}"),
+                });
+                row.push(outputs.collect::<Vec<_>>().join(";"));
+            }
+            if o.description_col {
+                row.push(e.description().replace('\n', " "));
             }
             row
         })
@@ -983,10 +1114,88 @@ fn query(
     Ok(())
 }
 
+/// An element as `nix-env -q --xml` prints it. `status` is whether it is
+/// installed, substitutable and valid.
+fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, others: &[Elem]) {
+    let name = e.drv_name();
+    let mut attrs: BTreeMap<&str, String> = BTreeMap::new();
+    if let Some(flags) = status {
+        for (k, v) in ["installed", "substitutable", "valid"]
+            .into_iter()
+            .zip(flags)
+        {
+            attrs.insert(k, u8::from(v).to_string());
+        }
+    }
+    attrs.insert("attrPath", e.attr_path.clone());
+    attrs.insert("name", e.name.clone());
+    attrs.insert("pname", name.name);
+    attrs.insert("version", name.version);
+    if o.compare
+        && let (sign, version) = compare_with(e, others)
+        && sign != '-'
+    {
+        attrs.insert("versionDiff", sign.to_string());
+        attrs.insert("maxComparedVersion", version);
+    }
+    attrs.insert(
+        "system",
+        e.system.clone().unwrap_or_else(|| "unknown".into()),
+    );
+    if let Some(p) = e.drv_path.as_ref().filter(|_| o.drv_path_col) {
+        attrs.insert("drvPath", p.clone());
+    }
+    let output = if o.available { "out" } else { "" };
+    attrs.insert("outputName", output.into());
+    if o.description_col && !e.description().is_empty() {
+        attrs.insert("description", e.description().into());
+    }
+    let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    x.open("item", &attrs);
+    for (name, path) in &e.outputs {
+        match o.out_path_col {
+            true => x.empty("output", &[("name", name), ("path", path)]),
+            false => x.empty("output", &[("name", name)]),
+        }
+    }
+    for (name, v) in e.meta.iter().filter(|_| o.meta) {
+        let mut one = |kind: &str, v: &str| {
+            x.empty("meta", &[("name", name), ("type", kind), ("value", v)]);
+        };
+        match v {
+            J::String(s) => one("string", s),
+            J::Bool(b) => one("bool", if *b { "true" } else { "false" }),
+            J::Number(n) if n.is_f64() => {
+                one("float", &fmt_float(n.as_f64().unwrap_or(0.0)));
+            }
+            J::Number(n) => one("int", &n.to_string()),
+            J::Array(l) => {
+                x.open("meta", &[("name", name), ("type", "strings")]);
+                for v in l.iter().filter_map(J::as_str) {
+                    x.empty("string", &[("value", v)]);
+                }
+                x.close();
+            }
+            J::Object(m) => {
+                x.open("meta", &[("name", name), ("type", "strings")]);
+                for (k, v) in m.iter().filter_map(|(k, v)| Some((k, v.as_str()?))) {
+                    x.empty("string", &[("type", k), ("value", v)]);
+                }
+                x.close();
+            }
+            J::Null => {}
+        }
+    }
+    x.close();
+}
+
 /// An element as `nix-env -q --json` prints it.
 fn query_json(e: &Elem, o: &Opts) -> J {
     let n = e.drv_name();
     let mut obj = Map::new();
+    if let Some(p) = e.drv_path.as_ref().filter(|_| o.drv_path_col) {
+        obj.insert("drvPath".into(), J::String(p.clone()));
+    }
     if o.meta {
         obj.insert("meta".into(), J::Object(e.meta.clone()));
     }

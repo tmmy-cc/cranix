@@ -39,6 +39,7 @@ pub fn build_name(drv: &str) -> &str {
 /// Verbosity levels, numbered as in Nix.
 pub mod lvl {
     pub const ERROR: u64 = 0;
+    pub const NOTICE: u64 = 2;
     pub const INFO: u64 = 3;
 }
 

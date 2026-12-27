@@ -46,6 +46,7 @@ pub mod upload;
 pub mod wanted;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -256,6 +257,30 @@ pub fn nix_state_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The store directory that `NIX_STORE_DIR` names.
+fn nix_store_dir() -> Option<PathBuf> {
+    std::env::var_os("NIX_STORE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where cranix keeps its own files of a store: `var`, or a directory in the
+/// state directory that `NIX_STATE_DIR` names if this user cannot write to
+/// `var`.
+fn own_state(var: PathBuf) -> PathBuf {
+    let existing = var.ancestors().find(|d| d.exists());
+    let writable = existing.is_some_and(|d| {
+        CString::new(d.as_os_str().as_encoded_bytes()).is_ok_and(|d| {
+            // SAFETY: `d` is a C string.
+            unsafe { libc::access(d.as_ptr(), libc::W_OK) == 0 }
+        })
+    });
+    match nix_state_dir() {
+        Some(state) if !writable => state.join("cranix"),
+        _ => var,
+    }
+}
+
 impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
@@ -450,6 +475,9 @@ impl Store {
     /// A store where the logical and physical directories coincide; this is
     /// the layout in which derivations can be built.
     pub fn open_at(root: &Path) -> Result<Store> {
+        if let Some(real) = nix_store_dir().filter(|_| root == Path::new("/nix")) {
+            return Store::open_named(&real);
+        }
         let real = root.join("store");
         fs::create_dir_all(&real).map_err(io_err(format!("creating '{}'", real.display())))?;
         let real = real
@@ -459,10 +487,28 @@ impl Store {
         // Nix's state of the system store can be elsewhere.
         match nix_state_dir() {
             Some(s) if dir == StoreDir::default() => {
-                Store::open_with_nix_state(dir, real, root.join("var"), &s)
+                Store::open_with_nix_state(dir, real, own_state(root.join("var")), &s)
             }
             _ => Store::open(dir, real, root.join("var")),
         }
+    }
+
+    /// The store of this machine: `/nix/store`, or the directory that
+    /// `NIX_STORE_DIR` names.
+    pub fn open_system() -> Result<Store> {
+        Store::open_at(Path::new("/nix"))
+    }
+
+    /// The store in `real`, which `NIX_STORE_DIR` names.
+    fn open_named(real: &Path) -> Result<Store> {
+        fs::create_dir_all(real).map_err(io_err(format!("creating '{}'", real.display())))?;
+        let real = real
+            .canonicalize()
+            .map_err(io_err("resolving store directory"))?;
+        let dir = StoreDir::new(real.to_string_lossy().into_owned());
+        let var = real.parent().unwrap_or(&real).join("var");
+        let state = nix_state_dir().unwrap_or_else(|| PathBuf::from("/nix/var/nix"));
+        Store::open_with_nix_state(dir, real, own_state(var), &state)
     }
 
     /// The store of Nix's URL `local?root=…&real=…&state=…`: `/nix/store`,
@@ -475,7 +521,7 @@ impl Store {
         if (real, state) == (None, None) {
             return match root {
                 Some(root) => Store::open_chroot(root),
-                None => Store::open_at(Path::new("/nix")),
+                None => Store::open_system(),
             };
         }
         let top = root.unwrap_or(Path::new("/")).join("nix");

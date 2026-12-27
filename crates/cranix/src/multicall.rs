@@ -165,6 +165,8 @@ pub fn is_unused_here(a: &str) -> bool {
             | "-K"
             | "--keep-failed"
             | "--show-trace"
+            | "-Q"
+            | "--no-build-output"
     )
 }
 

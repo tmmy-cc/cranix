@@ -174,13 +174,9 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         "set a setting; see cranix-conf(5)"
     ),
     o!(&["--relaxed-sandbox"], &[], "set sandbox to relaxed"),
+    o!(&["--quiet"], &[], "leave out what is no warning or error"),
     o!(
-        &["--quiet"],
-        &[],
-        "accepted for Nix; cranix has one log level"
-    ),
-    o!(
-        &["--verbose"],
+        &["-v", "--verbose"],
         &[],
         "accepted for Nix; cranix has one log level"
     ),
@@ -385,6 +381,11 @@ pub const COMMANDS: &[Cmd] = &[
                 &["--lazy"],
                 &[],
                 "print the value without forcing it deeply"
+            ),
+            o!(
+                &["--read-only"],
+                &[],
+                "evaluate without writing derivations and files to the store"
             )
         ],
         Some(Installable)
@@ -1439,6 +1440,33 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             o!(&["--out-path"], &[], "show the output path of each package"),
             o!(
+                &["--drv-path"],
+                &[],
+                "show the store derivation of each package"
+            ),
+            o!(
+                &["--description"],
+                &[],
+                "show the description of each package"
+            ),
+            o!(&["--no-name"], &[], "leave out the names of the packages"),
+            o!(
+                &["-c", "--compare-versions"],
+                &[],
+                "compare the versions with those installed or available"
+            ),
+            o!(
+                &["-b", "--prebuilt-only"],
+                &[],
+                "query only packages that are built or in a substituter"
+            ),
+            o!(
+                &["--system-filter"],
+                &[Any],
+                "take only packages of this system from the expression"
+            ),
+            o!(&["--xml"], &[], "print the query as XML"),
+            o!(
                 &["-r", "--remove-all"],
                 &[],
                 "remove all other packages from the profile"
@@ -1471,7 +1499,7 @@ pub const COMMANDS: &[Cmd] = &[
             o!(
                 &["--meta"],
                 &[],
-                "include the meta attributes in the JSON output"
+                "include the meta attributes in the JSON or XML output"
             ),
             o!(
                 &["-s", "--status"],
@@ -1985,6 +2013,7 @@ fn completion_cli(before: &[String]) -> Option<crate::Cli> {
         args: Vec::new(),
         pure: true,
         show_trace: false,
+        quiet: false,
         settings,
         rest: Vec::new(),
     })

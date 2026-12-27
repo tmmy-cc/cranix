@@ -134,6 +134,13 @@ def main():
         run(ox + ["nix-env", "-p", p, "-f", pkgs, "--arg", "version", "2", "-u", "hello"], env)
         check("nix sees cranix's upgrade", ["cowsay-1.0", "hello-2.0", "hello-alt-1.0"], q(nix_env, p))
         check("upgraded program", "hello 2", hello(p))
+        for args in ["--drv-path --out-path --system --description -s", "-c -f F", "--no-name --system",
+                     "--json --meta --out-path --drv-path", "--xml --meta --out-path --drv-path --description -s -c -f F",
+                     "-a -f F -P --drv-path --out-path --system --description -s -c", "-a -f F --xml --meta -c",
+                     "-a -f F --json --meta --drv-path", "-a -f F -A hello", "-a -f F -A cowsay -b", "-f F -a hello.*",
+                     "-a -f F --system-filter none", "hello cowsay --drv-path"]:
+            args = [pkgs if a == "F" else a for a in args.split()]
+            check(f"query {' '.join(args)}", q(nix_env, p, *args), q(ox + ["nix-env"], p, *args))
         run(nix_env + ["-p", p, "--rollback"], env)
         check("cranix sees nix's rollback", [(1, False), (2, True), (3, False)], gens(ox + ["nix-env"], p))
         run(ox + ["nix-env", "-p", p, "-e", "cowsay"], env)

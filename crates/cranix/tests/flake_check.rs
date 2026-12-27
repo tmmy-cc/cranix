@@ -316,11 +316,11 @@ fn an_import_that_is_built_is_read_without_building() {
         &format!("checks.SYS.a = mk \"a-${{toString ({IFD})}}\" \"echo > $out\";"),
     );
     let (ok, _, e) = s.run(&["check", "--no-build"]);
-    assert!(!ok && e.contains("'allow-import-from-derivation'"), "{e}");
+    assert!(!ok && e.contains("-i.drv' is not valid"), "{e}");
     let (ok, _, e) = s.run(&["check"]);
     assert!(ok, "{e}");
-    let (ok, _, e) = s.run(&["check", "--no-build"]);
-    assert!(ok, "{e}");
+    let (ok, _, e) = s.run(&["check", "--no-build", "-v"]);
+    assert!(ok && e.contains("all checks passed!"), "{e}");
 }
 
 #[test]

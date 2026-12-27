@@ -63,7 +63,7 @@ usage: cranix [global options] <command> [args]
 
 commands:
   eval [FILE | INSTALLABLE | (-f FILE | --expr E) [ATTR]] [-A ATTR] [--json | --raw | --write-to PATH]
-       [--apply FUNCTION] [--lazy]               evaluate and print a value
+       [--apply FUNCTION] [--lazy] [--read-only] evaluate and print a value
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
   instantiate --parse [FILE... | - | --expr E]  print the parsed expression
   build [FILE | INSTALLABLE... | (-f FILE | --expr E) [ATTR...]] [-A ATTR] [-o LINK | --no-link] [--profile PATH]
@@ -139,7 +139,9 @@ commands:
                                                  print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
   nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
-        | -q [-a] [-s] [-P] [--out-path] [--json [--meta]]
+        | -q [-a] [-s] [-P] [--compare-versions] [--prebuilt-only] [--no-name]
+             [--system] [--drv-path] [--out-path] [--description] [--json | --xml]
+             [--meta] [-A ATTR] [--system-filter SYSTEM]
         | --rollback | --list-generations | --switch-generation N | --delete-generations old|Nd|+N|N...
                                                  manage a profile with manifest.nix, as nix-env does
   profile install|remove|upgrade|list|rollback|history|diff-closures|wipe-history [--profile PATH] ...
@@ -200,6 +202,8 @@ struct Cli {
     args: Vec<(String, ArgVal)>,
     pure: bool,
     show_trace: bool,
+    /// Leaves out what is no warning or error.
+    quiet: bool,
     /// The configuration files, the environment and the command line's
     /// settings, in that order of precedence.
     settings: Settings,
@@ -293,6 +297,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         args: Vec::new(),
         pure: false,
         show_trace: false,
+        quiet: false,
         settings: Settings::load()?,
         rest: Vec::new(),
     };
@@ -348,6 +353,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.args.push((n, ArgVal::Str(s)));
             }
             "--pure" => cli.pure = true,
+            // A column of `nix-env --query`.
+            "--system" if matches!(cli.rest.first(), Some(c) if c == "nix-env" || c == "env") => {
+                cli.rest.push(a)
+            }
             "--show-trace" => cli.show_trace = true,
             "--log-format" => progress::init(progress::LogFormat::parse(&val("--log-format")?)?),
             "--option" => {
@@ -361,7 +370,9 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.settings.set("max-jobs", &f[2..])?
             }
             // Nix's verbosity flags; cranix has one log level.
-            "--quiet" | "--verbose" => {}
+            "--quiet" => cli.quiet = true,
+            "--verbose" => {}
+            f if f.len() > 1 && f[1..].bytes().all(|c| c == b'v') && f.starts_with('-') => {}
             // `-h` is `--human-readable` of `store path-info`.
             "-h" if cli.rest.iter().any(|r| r == "path-info") => cli.rest.push(a),
             "-h" | "--help" => {
@@ -516,7 +527,7 @@ fn pick_auto() -> Result<Auto, String> {
 
 fn auto_store() -> Result<Store, String> {
     match pick_auto()? {
-        Auto::System => Store::open_at(Path::new("/nix")),
+        Auto::System => Store::open_system(),
         Auto::Daemon(u) => remote::eval_store(&u),
         Auto::Chroot(root) => {
             std::fs::create_dir_all(&root)
@@ -834,7 +845,7 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "flake" => flake_cmd::cmd_flake(&cli, &args, json),
         "registry" => registry_cmd::cmd_registry(&cli, &args),
         "fmt" | "formatter" => formatter_cmd::cmd_formatter(&cli, &args, cmd.as_str() == "fmt"),
-        "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args, json),
+        "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
         "profile" => profile_cmd::cmd_profile(&cli, &args, json),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         "repl" => repl::cmd_repl(&cli, &args),

@@ -123,6 +123,10 @@ reads them.
 - `builtins.unsafeGetAttrPos` knows the attributes that `removeAttrs` and
   `intersectAttrs` keep.
 - `eval --log-format tree` leaves its result on the terminal.
+- `nix-instantiate --eval`, `nix-env -q`, `flake check --no-build` and `eval --read-only` evaluate without writing derivations and files to the store, as in Nix; `nix-instantiate --eval --read-write-mode` writes them
+- `nix-env -q` takes `--drv-path`, `--system`, `--description`, `--no-name`, `--compare-versions`, `--prebuilt-only`, `--system-filter`, `--xml` and `-A ATTR`, and reports unknown options and names that match nothing; it took options it did not know for names of packages and printed nothing
+- `flake check` ends with `all checks passed!`, which `--quiet` leaves out, and `-v` is accepted by every command
+- `NIX_STORE_DIR` names the store directory, and with `NIX_STATE_DIR` cranix keeps its own files there if it cannot write to `/nix/var`
 
 ### Added
 

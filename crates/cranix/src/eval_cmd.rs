@@ -18,6 +18,8 @@ pub struct Output {
     pub pretty: bool,
     /// Prints without evaluating nested values.
     pub lazy: bool,
+    /// Evaluates without writing derivations and files to the store.
+    pub read_only: bool,
     /// A function to apply to the value first.
     pub apply: Option<String>,
     /// Writes strings and sets of strings to this path.
@@ -39,6 +41,7 @@ impl Output {
                 "--json" => o.json = true,
                 "--raw" => o.raw = true,
                 "--lazy" => o.lazy = true,
+                "--read-only" => o.read_only = true,
                 "--apply" => o.apply = Some(value()?),
                 "--write-to" => o.write_to = Some(value()?),
                 // The values of the options that name what is evaluated.
@@ -170,6 +173,7 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         return Ok(());
     }
     let ev = crate::new_eval(cli)?;
+    ev.read_only.set(output.read_only);
     let text = (|| {
         let mut v = crate::eval_value(&ev, cli, &t)?;
         if !cli.args.is_empty() {
@@ -196,6 +200,7 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
     };
     let path = if path == "." { "" } else { path };
     let ev = crate::new_eval(cli)?;
+    ev.read_only.set(output.read_only);
     let text = (|| {
         let v = source.value(&ev)?;
         let v = crate::select_attr(&ev, cli, v, path)?;
