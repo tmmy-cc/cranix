@@ -1640,8 +1640,11 @@ pub fn eval_installable_text(
         {
             return Ok(s);
         }
+        let before = cranix_fetchers::messages();
         let s = eval_value(&ev, cli, &inst, json, raw, pretty)?;
-        if let Some(c) = &cache {
+        // What the evaluation itself printed has to appear every time.
+        let silent = cranix_fetchers::messages() == before;
+        if let Some(c) = cache.as_ref().filter(|_| silent) {
             c.put(serde_json::Value::String(s.clone()));
         }
         Ok(s)

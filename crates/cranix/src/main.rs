@@ -852,6 +852,9 @@ fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
     ev.trace_ifd
         .set(given_bool(cli, "trace-import-from-derivation")?.unwrap_or(false));
+    let abort = cli.settings.get("abort-on-warn").unwrap_or_default();
+    ev.abort_on_warn
+        .set(cranix_store::settings::parse_bool("abort-on-warn", &abort)?);
     if given_bool(cli, "restrict-eval")?.unwrap_or(false) {
         let uris = cli.settings.build.accepted.get("allowed-uris");
         let uris = uris.map_or("", String::as_str).split_whitespace();

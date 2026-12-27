@@ -1089,6 +1089,12 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.force_plain_str(&a[0])?;
         cranix_fetchers::count_message();
         eprintln!("evaluation warning: {s}");
+        if ev.abort_on_warn.get() {
+            return err_kind(
+                ErrKind::Abort,
+                "aborting to reveal stack trace of warning, as abort-on-warn is set",
+            );
+        }
         ev.force(&a[1])
     }),
     prim!("zipAttrsWith", 2, |ev, a| {

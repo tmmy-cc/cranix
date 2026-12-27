@@ -53,7 +53,10 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "filetransfer-retry-delay-rate-limited" => "5000",
         "filetransfer-retry-jitter" => "true",
         "filetransfer-retry-max-delay" => "60000",
-        "abort-on-warn" => "false",
+        "abort-on-warn" => match std::env::var("NIX_ABORT_ON_WARN").as_deref() {
+            Ok("1" | "true" | "yes") => "true",
+            _ => "false",
+        },
         "accept-flake-config" => "false",
         "allow-import-from-derivation" => "true",
         "allow-symlinked-store" => "false",

@@ -63,7 +63,7 @@ impl EvalCache {
             o.max_call_depth,
             ev.allow_ifd.get(),
             ev.trace_ifd.get(),
-            cli.settings.build.accepted.get("abort-on-warn"),
+            ev.abort_on_warn.get(),
         );
         let key = format!(
             "{what}\u{0}{}\u{0}{}\u{0}{settings}\u{0}{frag}",

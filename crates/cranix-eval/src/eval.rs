@@ -102,6 +102,8 @@ pub struct Eval {
     pub(crate) access: crate::access::Access,
     /// Warns of every such build (`trace-import-from-derivation`).
     pub trace_ifd: Cell<bool>,
+    /// `abort-on-warn`: whether `builtins.warn` ends the evaluation.
+    pub abort_on_warn: Cell<bool>,
     depth: Cell<usize>,
     /// The evaluation profiler, when `eval-profiler` turns it on, and the
     /// file its profile goes to.
@@ -155,6 +157,7 @@ impl Eval {
             present_ifd: Cell::new(false),
             access: Default::default(),
             trace_ifd: Cell::new(false),
+            abort_on_warn: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),
             profiling: Cell::new(false),
