@@ -611,7 +611,7 @@ impl<'d> Conn<'d> {
             }
             Op::QueryReferrers => {
                 let p = self.path()?;
-                self.referrers(&p).and_then(reply_paths)
+                self.store().referrers(&p).and_then(reply_paths)
             }
             Op::QueryValidDerivers => {
                 let p = self.path()?;
@@ -1084,20 +1084,6 @@ impl<'d> Conn<'d> {
         }
     }
 
-    fn referrers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
-        let mut out = BTreeSet::new();
-        for q in self.store().valid_paths()? {
-            if self
-                .store()
-                .query_info(&q)?
-                .is_some_and(|i| i.references.contains(p))
-            {
-                out.insert(q);
-            }
-        }
-        Ok(out)
-    }
-
     /// Rebuilds the derivations of `targets` and fails if an output differs.
     fn check_all(&self, targets: &[DerivedPath]) -> Result<()> {
         for (_, res) in self.check_with_results(targets)? {
@@ -1435,7 +1421,7 @@ impl<'d> Conn<'d> {
                 if referrers {
                     let mut todo: Vec<StorePath> = paths.iter().cloned().collect();
                     while let Some(p) = todo.pop() {
-                        for q in self.referrers(&p)? {
+                        for q in self.store().referrers(&p)? {
                             if paths.insert(q.clone()) {
                                 todo.push(q);
                             }

@@ -264,19 +264,23 @@ fn nix_store_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Where cranix keeps its own files of a store: `var`, or a directory in the
-/// state directory that `NIX_STATE_DIR` names if this user cannot write to
-/// `var`.
-fn own_state(var: PathBuf) -> PathBuf {
-    let existing = var.ancestors().find(|d| d.exists());
-    let writable = existing.is_some_and(|d| {
+/// Whether this user may write to `dir`, or create it.
+fn writable(dir: &Path) -> bool {
+    let existing = dir.ancestors().find(|d| d.exists());
+    existing.is_some_and(|d| {
         CString::new(d.as_os_str().as_encoded_bytes()).is_ok_and(|d| {
             // SAFETY: `d` is a C string.
             unsafe { libc::access(d.as_ptr(), libc::W_OK) == 0 }
         })
-    });
+    })
+}
+
+/// Where cranix keeps its own files of a store: `var`, or a directory in the
+/// state directory that `NIX_STATE_DIR` names if this user cannot write to
+/// `var`.
+fn own_state(var: PathBuf) -> PathBuf {
     match nix_state_dir() {
-        Some(state) if !writable => state.join("cranix"),
+        Some(state) if !writable(&var) => state.join("cranix"),
         _ => var,
     }
 }
@@ -515,25 +519,39 @@ impl Store {
     /// kept in `real` or below `root`, with Nix's state in `state`.
     pub fn open_local(
         root: Option<&Path>,
+        dir: Option<&Path>,
         real: Option<&Path>,
         state: Option<&Path>,
     ) -> Result<Store> {
-        if (real, state) == (None, None) {
+        if (dir, real, state) == (None, None, None) {
             return match root {
                 Some(root) => Store::open_chroot(root),
                 None => Store::open_system(),
             };
         }
-        let top = root.unwrap_or(Path::new("/")).join("nix");
-        let real = real.map_or_else(|| top.join("store"), Path::to_path_buf);
+        let top = root.unwrap_or(Path::new("/"));
+        let logical = dir.unwrap_or(Path::new("/nix/store"));
+        let below = |p: &Path| top.join(p.strip_prefix("/").unwrap_or(p));
+        let real = real.map_or_else(|| below(logical), Path::to_path_buf);
         let var = match root {
-            Some(_) => top.join("var/cranix"),
-            None => top.join("var"),
+            Some(_) => top.join("nix/var/cranix"),
+            None => top.join("nix/var"),
         };
         let given = state.map(Path::to_path_buf);
         let env = || nix_state_dir().filter(|_| root.is_none());
-        let state = given.or_else(env).unwrap_or_else(|| top.join("var/nix"));
-        Store::open_with_nix_state(StoreDir::default(), real, var, &state)
+        // A store that does not belong to the state in `/nix/var`, or whose
+        // user may not write there, has cranix's files with its own.
+        let var = match &given {
+            Some(state) if root.is_none() && (dir.is_some() || !writable(&var)) => {
+                state.join("cranix")
+            }
+            _ => var,
+        };
+        let state = given
+            .or_else(env)
+            .unwrap_or_else(|| top.join("nix/var/nix"));
+        let dir = StoreDir::new(logical.to_string_lossy().into_owned());
+        Store::open_with_nix_state(dir, real, var, &state)
     }
 
     /// Keeps `/nix/store` as the logical directory and stores objects below
@@ -1281,6 +1299,20 @@ impl Store {
         }
         flock(&self.lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         r
+    }
+
+    /// The valid paths that refer to `p`.
+    pub fn referrers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        let mut out = BTreeSet::new();
+        for q in self.valid_paths()? {
+            if self
+                .query_info(&q)?
+                .is_some_and(|i| i.references.contains(p))
+            {
+                out.insert(q);
+            }
+        }
+        Ok(out)
     }
 
     pub fn verify(&self, p: &StorePath) -> Result<bool> {

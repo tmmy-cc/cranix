@@ -157,7 +157,7 @@ impl Store {
                 for p in specific {
                     if live.contains(p) {
                         return Err(format!(
-                            "cannot delete path '{}' since it is still alive",
+                            "Cannot delete path '{}' since it is still alive. To find out why, use: nix-store --query --roots and nix-store --query --referrers",
                             self.dir.print(p)
                         ));
                     }

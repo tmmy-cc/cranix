@@ -177,16 +177,17 @@ fn select_formatter(
     let locked = cranix_eval::flake::lock_flake(ev, &r, &lock).map_err(|e| e.to_string())?;
     let outputs = cranix_eval::flake::call_flake(ev, &locked).map_err(|e| e.to_string())?;
     let a = ev.force_attrs(&outputs).map_err(|e| e.to_string())?;
+    let resolved = &locked.flake.resolved_ref;
     let Some(formatter) = a.get(&Sym::new("formatter")) else {
         return Err(format!(
-            "flake '{flake}' does not provide attribute 'formatter.{}'",
+            "flake '{resolved}' does not provide attribute 'formatter.{}'",
             cli.system()
         ));
     };
     let formatter = ev.force_attrs(&formatter).map_err(|e| e.to_string())?;
     let Some(m) = formatter.get(&Sym::new(cli.system())) else {
         return Err(format!(
-            "flake '{flake}' does not provide attribute 'formatter.{}'",
+            "flake '{resolved}' does not provide attribute 'formatter.{}'",
             cli.system()
         ));
     };

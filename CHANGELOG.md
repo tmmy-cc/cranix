@@ -128,6 +128,12 @@ reads them.
 - `flake check` ends with `all checks passed!`, which `--quiet` leaves out, and `-v` is accepted by every command
 - Every error starts with `error:`, as in Nix, and `nix-store -r` reports a path that nothing has once, after it asked the `ssh` stores too, and ends with the exit status of the failed build
 - `NIX_STORE_DIR` names the store directory, and with `NIX_STATE_DIR` cranix keeps its own files there if it cannot write to `/nix/var`
+- Errors of operators name the operand and the operator as Nix does: `… while calling the 'div' builtin` for `1 / 0`, `… in the left operand of the AND (&&) operator`, and the values that cannot be compared
+- `store delete` works on every local store, takes `--also-referrers` without `--skip-alive`, and runs in the process itself
+- `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without a store, and `store info` prints the URL with its parameters
+- `netrc-file` is `/etc/nix/netrc` by default, as in Nix, unless `~/.config/cranix/netrc` exists
+- An `external-builders` setting that cannot be read is a warning, as in Nix, and `config show` leaves out the settings that only Linux has on other systems
+- A derivation evaluated for a daemon, with `--store` or `NIX_REMOTE`, is in the store of the daemon afterwards
 
 ### Added
 

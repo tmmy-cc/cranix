@@ -233,7 +233,8 @@ missing paths the same way. Caches hold `/nix/store` paths, so substitution
 applies to the default chroot store. HTTP requests are retried on
 connection errors, 408, 429 and most 5xx (the `filetransfer-retry-*`
 settings, or `retry-*` parameters of the cache URL), and take
-credentials from `netrc-file` (default `~/.config/cranix/netrc`). Lookups,
+credentials from `netrc-file` (default `~/.config/cranix/netrc` if it exists,
+else `/etc/nix/netrc`). Lookups,
 including misses, are remembered per cache under the store's
 `narinfo-cache` directory for `narinfo-cache-positive-ttl` (30 days) and
 `narinfo-cache-negative-ttl` (1 hour). `copy --to` uploads each NAR before

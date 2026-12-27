@@ -441,7 +441,13 @@ fn setting_flag(flag: &str) -> Option<(String, Option<()>)> {
 
 fn store_url(cli: &Cli) -> Option<String> {
     let s = cli.store.as_ref()?.to_string_lossy().into_owned();
-    (s.contains("://") && !local_url::is_local(&s)).then_some(s)
+    (s.contains("://") && !local_url::is_local(&s) && !is_dummy(cli)).then_some(s)
+}
+
+/// Whether the store is Nix's `dummy://`, for evaluations that need none.
+fn is_dummy(cli: &Cli) -> bool {
+    let store = cli.store.as_ref().map(|s| s.to_string_lossy());
+    store.is_some_and(|s| s.split('?').next() == Some("dummy://"))
 }
 
 /// Opens the local store without substituters.
@@ -454,6 +460,10 @@ fn open_local_store(cli: &Cli) -> Result<Store, String> {
             "binary cache '{}' can only be used with 'store path-info'",
             redact_url(&u)
         ));
+    }
+    if is_dummy(cli) {
+        // What the evaluation of a daemon's client writes goes there as well.
+        return Store::open_chroot(&default_root());
     }
     match &cli.store {
         Some(d) => match d.to_str().map_or(Ok(None), local_url::parse)? {
@@ -2338,8 +2348,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         }
         return Ok(());
     }
-    // The deletion takes the store's lock, which a store opened here would
-    // hold: it works with the store's own path names only.
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
     }
@@ -2814,178 +2822,49 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("reading the standard input: {e}"))?;
         names.extend(text.split_whitespace().map(String::from));
     }
-    if also_referrers && !skip_alive {
-        return Err("'--also-referrers' requires '--skip-alive'".into());
-    }
     if ignore_liveness {
         return Err(
             "you are not allowed to ignore liveness: specify '--skip-alive' instead".into(),
         );
     }
-    // The deletion takes the store's lock, which a store opened here would
-    // hold: a daemon of the store does it, in a process of this program.
-    let mut uri = cli.remote.clone();
-    // The store of the daemon to run, `None` for the one in `/nix`.
-    let to_delete: Option<Option<PathBuf>> = match &cli.store {
-        _ if uri.is_some() => None,
-        Some(d) if d == Path::new("/nix") => Some(None),
-        Some(d) => {
-            let d = d.to_string_lossy();
-            match local_url::parse(&d)? {
-                Some(p) if p.keys().any(|k| k != "root") => {
-                    return Err(format!(
-                        "deleting paths of a store with other parameters than 'root' is not implemented: '{d}'"
-                    ));
-                }
-                Some(mut p) => Some(p.remove("root").map(PathBuf::from)),
-                None => None,
-            }
-        }
-        None => match pick_auto()? {
-            Auto::System => Some(None),
-            Auto::Daemon(u) => {
-                uri = Some(u);
-                None
-            }
-            Auto::Chroot(root) => Some(Some(root)),
-        },
+    let mut target = match cli.remote.clone().or_else(|| match cli.store {
+        None => auto_daemon(),
+        Some(_) => None,
+    }) {
+        Some(u) => Collected::Daemon(
+            Box::new(cranix_daemon::client::Connection::open(&u)?),
+            u.store_dir(),
+        ),
+        None => Collected::Local(Box::new(open_store(cli)?)),
     };
-    if let Some(root) = &to_delete {
-        // The paths are the daemon's, by the store directory below the root.
-        let store_dir = cranix_core::StoreDir::default();
-        let paths: Vec<String> = names
-            .iter()
-            .map(|p| parse_store_path(&store_dir, p).map(|p| store_dir.print(&p)))
-            .collect::<Result<_, _>>()?;
-        return delete_through_daemon(
-            &paths,
-            root.as_deref(),
-            recursive,
-            skip_alive,
-            also_referrers,
-        );
-    }
-    // Another store is the daemon's: a daemon of it collects as well, with
-    // the paths it named.
-    let store_dir = match (&uri, &cli.store) {
-        (Some(u), _) => u.store_dir(),
-        (None, Some(d)) => cranix_core::StoreDir::new(d.to_string_lossy().into_owned()),
-        (None, None) => cranix_core::StoreDir::default(),
-    };
-    let roots: Vec<StorePath> = names
+    let dir = target.dir().clone();
+    let roots: BTreeSet<StorePath> = names
         .iter()
-        .map(|p| parse_store_path(&store_dir, p))
+        .map(|p| parse_store_path(&dir, p))
         .collect::<Result<_, _>>()?;
-    let uri = uri.ok_or("nix store delete needs a store of its own")?;
-    let mut c = cranix_daemon::client::Connection::open(&uri)?;
-    let paths: BTreeSet<StorePath> = roots.into_iter().collect();
-    delete_with(&mut c, &paths, recursive, skip_alive, also_referrers)
-}
-
-/// `nix store delete` of the store below `root`, or of that in `/nix`, through a daemon of it that
-/// a process of this program runs.
-fn delete_through_daemon(
-    paths: &[String],
-    root: Option<&Path>,
-    recursive: bool,
-    skip_alive: bool,
-    also_referrers: bool,
-) -> Result<(), String> {
-    let store = match root {
-        Some(root) => {
-            cranix_store::Store::prepare_chroot(root)?;
-            local_url::of_root(root)
-        }
-        None => "local".to_string(),
+    let requested = match recursive {
+        true => target.closed_over(roots, false)?,
+        false => roots,
     };
-    // Unix sockets need short paths: the daemon is given a name below
-    // `$TMPDIR`.
-    let tag = cranix_core::hash::Hash::sha256(store.as_bytes()).to_nix32();
-    let sock_dir = std::env::temp_dir().join(format!("cx-{tag}"));
-    std::fs::create_dir_all(&sock_dir).map_err(|e| format!("{}: {e}", sock_dir.display()))?;
-    let socket = sock_dir.join("s");
-    let _ = std::fs::remove_file(&socket);
-    let log = std::env::temp_dir().join(format!("cx-{tag}.log"));
-    let mut cmd = std::process::Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg("exec \"$0\" daemon \"$@\" 2>> \"$LOG\"")
-        .arg(std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))?)
-        .arg("--store")
-        .arg(store)
-        .arg("--socket")
-        .arg(&socket)
-        .env("LOG", &log)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut daemon = cmd
-        .spawn()
-        .map_err(|e| format!("starting the daemon: {e}"))?;
-    let mut c = None;
-    for _ in 0..200 {
-        if let Some(uri) =
-            cranix_daemon::client::StoreUri::parse(&format!("unix://{}", socket.display()))
-            && let Ok(conn) = cranix_daemon::client::Connection::open(&uri)
-        {
-            c = Some(conn);
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    let r = match &mut c {
-        Some(conn) => {
-            let roots: BTreeSet<StorePath> = paths
-                .iter()
-                .map(|p| StorePath::from_base_name(p.trim_start_matches("/nix/store/")))
-                .collect::<Result<_, _>>()?;
-            delete_with(conn, &roots, recursive, skip_alive, also_referrers)
-        }
-        None => Err(format!(
-            "the daemon of the store did not start: {}",
-            std::fs::read_to_string(&log).unwrap_or_default()
-        )),
+    // Without `--skip-alive`, a referrer that is alive fails the deletion.
+    let requested = match also_referrers && !skip_alive {
+        true => target.closed_over(requested, true)?,
+        false => requested,
     };
-    let _ = daemon.kill();
-    let _ = daemon.wait();
-    r
-}
-
-/// The deletion itself, through the daemon `c`.
-fn delete_with(
-    c: &mut cranix_daemon::client::Connection,
-    roots: &BTreeSet<StorePath>,
-    recursive: bool,
-    skip_alive: bool,
-    also_referrers: bool,
-) -> Result<(), String> {
-    let requested: BTreeSet<StorePath> = if recursive {
-        let mut closure = BTreeSet::new();
-        let mut todo: Vec<StorePath> = roots.iter().cloned().collect();
-        while let Some(p) = todo.pop() {
-            if !closure.insert(p.clone()) {
-                continue;
-            }
-            if let Some(info) = c.query_path_info(&p)? {
-                todo.extend(info.references);
-            }
-        }
-        closure
-    } else {
-        roots.clone()
+    let (action, what) = match (skip_alive, also_referrers) {
+        (false, _) => (GcAction::DeleteSpecific, "deleting specified paths"),
+        (true, false) => (
+            GcAction::DeleteDeadWithin,
+            "deleting garbage within specified paths",
+        ),
+        (true, true) => (
+            GcAction::DeleteDeadWithinWithReferrers,
+            "deleting garbage within specified paths",
+        ),
     };
     eprintln!("finding garbage collector roots...");
-    eprintln!(
-        "{}...",
-        if skip_alive {
-            "deleting garbage within specified paths"
-        } else {
-            "deleting specified paths"
-        }
-    );
-    let (dead, freed) = if skip_alive {
-        c.collect_garbage(if also_referrers { 5 } else { 4 }, &requested, u64::MAX)?
-    } else {
-        c.collect_garbage(3, &requested, u64::MAX)?
-    };
+    eprintln!("{what}...");
+    let (dead, freed) = target.delete(action, &requested)?;
     for p in &dead {
         eprintln!("deleting '{p}'");
     }
@@ -2997,6 +2876,76 @@ fn delete_with(
         human_size(freed)
     );
     Ok(())
+}
+
+/// The store that `store delete` deletes from.
+enum Collected {
+    Local(Box<Store>),
+    Daemon(Box<cranix_daemon::client::Connection>, StoreDir),
+}
+
+impl Collected {
+    fn dir(&self) -> &StoreDir {
+        match self {
+            Collected::Local(s) => &s.dir,
+            Collected::Daemon(_, dir) => dir,
+        }
+    }
+
+    /// `paths` with the valid paths they refer to, or with those that refer
+    /// to them.
+    fn closed_over(
+        &mut self,
+        paths: BTreeSet<StorePath>,
+        referrers: bool,
+    ) -> Result<BTreeSet<StorePath>, String> {
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<StorePath> = paths.into_iter().collect();
+        while let Some(p) = todo.pop() {
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            match (&mut *self, referrers) {
+                (Collected::Local(s), true) => todo.extend(s.referrers(&p)?),
+                (Collected::Daemon(c, _), true) => todo.extend(c.query_referrers(&p)?),
+                (Collected::Local(s), false) => {
+                    todo.extend(s.query_info(&p)?.into_iter().flat_map(|i| i.references));
+                }
+                (Collected::Daemon(c, _), false) => {
+                    todo.extend(
+                        c.query_path_info(&p)?
+                            .into_iter()
+                            .flat_map(|i| i.references),
+                    );
+                }
+            }
+        }
+        Ok(seen)
+    }
+
+    /// The paths that were deleted, and the bytes that freed.
+    fn delete(
+        &mut self,
+        action: GcAction,
+        paths: &BTreeSet<StorePath>,
+    ) -> Result<(Vec<String>, u64), String> {
+        match self {
+            Collected::Local(s) => {
+                let (dead, freed) =
+                    s.collect_garbage_with(action, paths, &BTreeSet::new(), u64::MAX)?;
+                Ok((dead.iter().map(|p| s.dir.print(p)).collect(), freed))
+            }
+            Collected::Daemon(c, _) => c.collect_garbage(
+                match action {
+                    GcAction::DeleteSpecific => 3,
+                    GcAction::DeleteDeadWithin => 4,
+                    _ => 5,
+                },
+                paths,
+                u64::MAX,
+            ),
+        }
+    }
 }
 
 /// Bytes as Nix prints them: `1024.0 KiB`, `4.8 MiB`.
@@ -3758,7 +3707,11 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
         }
         version = Some(multicall::NIX_VERSION.to_string());
         trusted = Some(true);
-        "local".to_string()
+        match cli.store.as_ref().and_then(|s| s.to_str()) {
+            Some(_) if is_dummy(cli) => "dummy://".to_string(),
+            Some(s) => local_url::parse(s)?.map_or("local".into(), |p| local_url::print(&p)),
+            None => "local".to_string(),
+        }
     };
     if json {
         let mut m = serde_json::Map::new();

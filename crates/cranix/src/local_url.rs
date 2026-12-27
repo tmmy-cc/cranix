@@ -46,7 +46,19 @@ pub fn parse(s: &str) -> Result<Option<BTreeMap<String, String>>, String> {
 /// Opens the store that `params` of [`parse`] describe.
 pub fn open(params: &BTreeMap<String, String>) -> Result<Store, String> {
     let path = |name| params.get(name).map(Path::new);
-    Store::open_local(path("root"), path("real"), path("state"))
+    Store::open_local(path("root"), path("store"), path("real"), path("state"))
+}
+
+/// The URL with the parameters `params`, as Nix prints it.
+pub fn print(params: &BTreeMap<String, String>) -> String {
+    let query: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", percent_encode(v, "/:")))
+        .collect();
+    match query.is_empty() {
+        true => "local".into(),
+        false => format!("local://?{}", query.join("&")),
+    }
 }
 
 /// The URL of the store below `root`.

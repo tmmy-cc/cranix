@@ -23,6 +23,8 @@ pub fn run(cli: &Cli, args: &[String], pretty: &JsonPretty) -> Result<(), String
         }
     }
     let value = |n: &str| match secrets {
+        // The commands that take installables are pure unless told otherwise.
+        _ if n == "pure-eval" && !cli.settings.overridden.contains(n) => Some("true".into()),
         true => cli.settings.get(n),
         false => cli.settings.get_shown(n),
     };

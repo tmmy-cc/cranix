@@ -425,3 +425,23 @@ fn a_user_sees_the_garbage_of_the_daemon() {
     let roots = String::from_utf8(roots.stdout).unwrap();
     assert!(roots.trim_end().ends_with("-kept"), "{roots}");
 }
+
+#[test]
+fn paths_are_deleted_by_name() {
+    let e = Env::new("name");
+    let path = |name: &str| {
+        let real = std::fs::read_dir(e.root.join("s/nix/store")).unwrap();
+        let mut bases = real.map(|e| e.unwrap().file_name().into_string().unwrap());
+        let base = bases.find(|n| n.ends_with(&format!("-{name}"))).unwrap();
+        format!("/nix/store/{base}")
+    };
+    let delete = |args: &[&str]| e.run("nix", &[&["store", "delete"], args].concat());
+    let o = delete(&[&path("kept")]);
+    assert!(err(&o).contains("since it is still alive"), "{}", err(&o));
+    let o = delete(&["--also-referrers", &path("a")]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(e.left(), ["b", "c", "kept"]);
+    let o = delete(&["--skip-alive", &path("b"), &path("kept")]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(e.left(), ["c", "kept"]);
+}

@@ -298,7 +298,7 @@ impl Default for BuildOptions {
             external_builders_enabled: false,
             sandbox_dev_shm_size: "50%".into(),
             allowed_impure_host_deps: if cfg!(target_os = "macos") {
-                ["/System/Library", "/usr/lib", "/dev", "/bin/sh"]
+                ["/System/Library", "/bin/sh", "/dev", "/usr/lib"]
                     .map(String::from)
                     .to_vec()
             } else {
@@ -404,7 +404,11 @@ impl BuildOptions {
                 self.build_dir = value.to_string();
             }
             "post-build-hook" => self.post_build_hook = value.to_string(),
-            "external-builders" => self.external_builders = external_builder::parse(value)?,
+            // As Nix, which goes on without the setting.
+            "external-builders" => match external_builder::parse(value) {
+                Ok(b) => self.external_builders = b,
+                Err(e) => eprintln!("warning: {e}"),
+            },
             "sandbox-dev-shm-size" => self.sandbox_dev_shm_size = value.to_string(),
             "darwin-log-sandbox-violations" => {
                 self.darwin_log_sandbox_violations = parse_bool(name, value)?
