@@ -29,7 +29,7 @@ impl Repl {
     }
 
     /// Runs the repl with `args` on `input`, from the root.
-    fn run_with(&self, input: &str, args: &[&str]) -> Output {
+    fn run_with(&self, input: impl AsRef<[u8]>, args: &[&str]) -> Output {
         let mut c = Command::new(CRANIX)
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -50,11 +50,7 @@ impl Repl {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        c.stdin
-            .as_mut()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        c.stdin.as_mut().unwrap().write_all(input.as_ref()).unwrap();
         c.wait_with_output().unwrap()
     }
 }
@@ -664,11 +660,48 @@ fn doc_shows_builtins_and_comments() {
 }
 
 #[test]
-fn a_terminal_is_read_line_by_line() {
+fn doc_finds_comments_typed_in() {
+    let repl = Repl::new("doc-typed");
+    let o = repl.run(
+        "x = /** in *front* */ y: y\n/** before */ z = y: y\nh = a: b: 1\n\
+         :doc x\n:doc z\n:doc h 1\nh 1\n:q\n",
+    );
+    let out = lines(&o.stdout).join("\n");
+    assert!(out.contains("in front"), "{out}");
+    assert!(out.contains("before"), "{out}");
+    assert!(out.contains("Function h"), "{out}");
+    assert!(out.contains("«lambda h @ «string»:1:8»"), "{out}");
+}
+
+#[test]
+fn odd_input_does_not_end_the_session() {
+    let repl = Repl::new("odd-input");
+    let mut input = b"\xff\xfe\n# only a comment\n40 + 2\n".to_vec();
+    input.extend(b":q\n");
+    let o = repl.run_with(&input, &[]);
+    assert!(o.status.success());
+    assert_eq!(lines(&o.stdout), ["42"]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains("unexpected"), "{err}");
+}
+
+#[test]
+fn a_shell_returns_to_the_repl() {
+    let repl = Repl::new("shell");
+    let drv =
+        "derivation { name = \"d\"; system = builtins.currentSystem; builder = \"/bin/sh\"; }";
+    // The shell reads the rest of the input, of which nothing is left.
+    let o = repl.run(&format!("x = 41\n:sh {drv}\nx + 1\n:q\n"));
+    assert!(lines(&o.stdout).contains(&"42".to_string()), "{o:?}");
+}
+
+/// Types `inputs` into a repl on a terminal, each once the prompt is there
+/// again, and returns what it prints. An input of `^C` is typed while the
+/// one before it runs.
+fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
     use std::io::Read;
     use std::os::fd::FromRawFd;
     use std::ptr::null_mut;
-    let repl = Repl::new("terminal");
     let (mut parent, mut child) = (0, 0);
     // SAFETY: openpty fills in the two descriptors, which the files own.
     let (mut terminal, side) = unsafe {
@@ -688,16 +721,30 @@ fn a_terminal_is_read_line_by_line() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut keyboard = terminal.try_clone().unwrap();
+    let mut all = String::new();
     let mut shown = String::new();
-    // Each line is typed once the prompt for it is there.
-    for line in ["let a = 40;\r", "in a + 2\r", ":q\r"] {
+    let mut read_until = |shown: &mut String, done: fn(&str) -> bool| {
         let mut buf = [0; 1024];
-        while !shown.ends_with("> \x1b[K") {
+        while !done(shown) {
             let len = terminal.read(&mut buf).unwrap();
+            assert!(len > 0, "the repl ended: {shown}");
             shown.push_str(&String::from_utf8_lossy(&buf[..len]));
         }
-        shown.clear();
-        terminal.write_all(line.as_bytes()).unwrap();
+    };
+    // Each line is typed once the prompt for it is there.
+    for line in inputs {
+        if *line == "^C" {
+            // The line before is echoed whole when it is carried out.
+            read_until(&mut shown, |s| s.contains("\r\r\n"));
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            // SAFETY: the process is a child that has not been waited for.
+            unsafe { libc::kill(process.id() as i32, libc::SIGINT) };
+            continue;
+        }
+        read_until(&mut shown, |s| s.ends_with("> \x1b[K"));
+        all.push_str(&std::mem::take(&mut shown));
+        keyboard.write_all(format!("{line}\r").as_bytes()).unwrap();
     }
     // The repl leaves once all it wrote is read.
     while terminal.read(&mut [0; 1024]).is_ok_and(|n| n > 0) {}
@@ -709,5 +756,31 @@ fn a_terminal_is_read_line_by_line() {
         .read_to_end(&mut out)
         .unwrap();
     process.wait().unwrap();
-    assert_eq!(lines(&out), ["42"]);
+    (lines(&out), all)
+}
+
+#[test]
+fn a_terminal_is_read_line_by_line() {
+    let repl = Repl::new("terminal");
+    let (out, _) = on_a_terminal(&repl, &["let a = 40;", "in a + 2", ":q"]);
+    assert_eq!(out, ["42"]);
+}
+
+#[test]
+fn an_interrupt_ends_the_evaluation_only() {
+    let repl = Repl::new("interrupt");
+    let endless = "builtins.genericClosure { startSet = [ { key = 0; } ]; operator = x: [ { key = x.key + 1; } ]; }";
+    let sleep = "builtins.readFile (derivation { name = \"d\"; system = builtins.currentSystem; builder = \"/bin/sh\"; args = [ \"-c\" \"while :; do :; done\" ]; })";
+    let begun = std::time::Instant::now();
+    let (out, shown) = on_a_terminal(
+        &repl,
+        &["x = 41", endless, "^C", sleep, "^C", "x + 1", ":q"],
+    );
+    assert_eq!(out, ["42"], "{shown}");
+    assert_eq!(
+        shown.matches("interrupted by the user").count(),
+        2,
+        "{shown}"
+    );
+    assert!(begun.elapsed() < std::time::Duration::from_secs(60));
 }

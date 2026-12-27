@@ -833,24 +833,43 @@ impl Store {
         let state = Mutex::new(s);
         let cv = Condvar::new();
         // As in Nix, a failure ends the builds that run, unless
-        // `keep-going` is set.
+        // `keep-going` is set, and an interrupt ends them always.
         let cancel = Arc::new(Cancel::default());
+        let watched = crate::interrupt::is_collected();
         let opts = &BuildOptions {
-            cancel: (!opts.keep_going).then(|| cancel.clone()),
+            cancel: (!opts.keep_going || watched).then(|| cancel.clone()),
             local_running: Default::default(),
             ..opts.clone()
         };
         let remote = opts.hook.as_ref().map_or(0, |h| h.slots());
         let slots = opts.jobs.saturating_add(remote);
 
+        let workers = AtomicUsize::new(slots.max(1).min(total));
         std::thread::scope(|scope| {
+            if watched {
+                scope.spawn(|| {
+                    while workers.load(Ordering::SeqCst) > 0 {
+                        if crate::interrupt::is_pending() {
+                            let mut g = state.lock().unwrap();
+                            g.failures.push(crate::interrupt::MESSAGE.into());
+                            cancel.cancel();
+                            cv.notify_all();
+                            return;
+                        }
+                        std::thread::park_timeout(std::time::Duration::from_millis(20));
+                    }
+                });
+            }
             for _ in 0..slots.max(1).min(total) {
                 scope.spawn(|| {
+                    let _done = CountDown(&workers);
                     loop {
                         let next = {
                             let mut g = state.lock().unwrap();
                             loop {
-                                if !g.failures.is_empty() && !opts.keep_going {
+                                if !g.failures.is_empty()
+                                    && (!opts.keep_going || cancel.is_cancelled())
+                                {
                                     break None;
                                 }
                                 if let Some(p) = g.ready.pop_front() {
@@ -2577,6 +2596,15 @@ pub fn default_root() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".local/share/cranix")
+}
+
+/// Counts down when it is dropped, also by a panic.
+struct CountDown<'a>(&'a AtomicUsize);
+
+impl Drop for CountDown<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The `HOME` of every builder, which must not exist.

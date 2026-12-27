@@ -2,14 +2,15 @@
 //! with `x = …`, files loaded with `:l` and flakes loaded with `:lf` stay
 //! in scope for later lines.
 
-use std::io::IsTerminal;
+use std::io::{BufRead as _, IsTerminal, Write as _};
 use std::rc::Rc;
 
-use cranix_eval::error::{Frame, R};
+use cranix_eval::error::{ErrKind, Frame, R};
 use cranix_eval::flake::{self, flakeref};
 use cranix_eval::scope::{self, Doc, Scope};
 use cranix_eval::value::Value;
 use cranix_eval::{Eval, EvalError, print};
+use cranix_store::interrupt::{self, Collect};
 
 use crate::Cli;
 use crate::installable::Source;
@@ -145,10 +146,10 @@ impl Repl<'_> {
                     Input::Eof => None,
                 }
             } else {
-                let mut line = String::new();
-                let read = std::io::stdin().read_line(&mut line);
-                let end = line.trim_end_matches(['\n', '\r']).len();
-                line.truncate(end);
+                let mut line = Vec::new();
+                let read = std::io::stdin().lock().read_until(b'\n', &mut line);
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim_end_matches(['\n', '\r']).to_string();
                 (read.map_err(|e| e.to_string())? > 0).then_some(line)
             };
             let Some(line) = line else {
@@ -157,7 +158,14 @@ impl Repl<'_> {
             };
             input.push_str(&line);
             input.push('\n');
-            match self.process(input.trim()) {
+            let done = {
+                let _interrupts = interactive.then(Collect::start);
+                self.ev.limit(u64::MAX - 1, Some(interrupt::is_pending));
+                let done = self.process(input.trim());
+                self.ev.limit(u64::MAX, None);
+                done
+            };
+            match done {
                 Ok(Next::Prompt) => {}
                 Ok(Next::Quit) => return Ok(()),
                 Err(Failure::More) => continue,
@@ -285,22 +293,31 @@ impl Repl<'_> {
         let bindings = self.ev.bindings_in(input, &crate::cwd(), &self.scope);
         match self.parsed(bindings)? {
             Some(bindings) => {
-                for (name, value) in bindings {
-                    self.scope.insert(name, value);
-                }
+                self.scope.add(&self.ev, bindings);
                 Ok(())
             }
             None => self.print(&self.eval(input)?, 1),
         }
     }
 
-    /// Prints a value, and as much of it as there is if it fails.
+    /// Prints a value, and as much of it as there is if it fails. An
+    /// interrupt ends the output where it is.
     fn print(&self, v: &Value, max_depth: usize) -> Done<()> {
         let (text, r) = print::print_repl(&self.ev, v, max_depth, !crate::no_color());
-        print!("{text}");
-        if r.is_ok() {
-            println!();
+        if matches!(&r, Err(e) if e.kind == ErrKind::Interrupted) {
+            return self.lift(r);
         }
+        let mut out = std::io::stdout().lock();
+        for part in text.as_bytes().chunks(1 << 16) {
+            if interrupt::is_pending() {
+                return Err(interrupt::MESSAGE.to_string().into());
+            }
+            out.write_all(part).map_err(|e| e.to_string())?;
+        }
+        if r.is_ok() {
+            writeln!(out).map_err(|e| e.to_string())?;
+        }
+        drop(out);
         self.lift(r)
     }
 
@@ -343,7 +360,7 @@ impl Repl<'_> {
             e
         });
         let set = self.lift(set)?;
-        self.scope.extend(&set);
+        self.scope.extend(&self.ev, &set);
         let names: Vec<String> = set.iter().map(|(k, _)| k.to_string()).collect();
         eprintln!("Added {} variables.", names.len());
         let shown = names.iter().take(MAX_NAMES).map(|n| attribute_name(n));
@@ -740,7 +757,10 @@ fn shell_env(
     drv: &cranix_core::StorePath,
 ) -> Result<(), String> {
     let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv)?;
-    crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None)
+    let start = crate::flake_cmd::run_and_wait;
+    let r = crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None, start);
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
 }
 
 /// `:log drv`: the build log of `drv`, printed as the builder wrote it.

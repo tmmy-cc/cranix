@@ -86,6 +86,19 @@ impl Docs {
         parser.docs.unwrap_or_default()
     }
 
+    /// Reads the comments of an input of `nix repl`: bindings, the last of
+    /// which may lack its `;`, or an expression.
+    pub fn read_typed(src: &str, base_dir: &str) -> Docs {
+        for text in [src, &format!("{src};")] {
+            let mut parser = Parser::new(text, 0, base_dir);
+            parser.docs = Some(Docs::default());
+            if parser.parse_bindings().is_ok() {
+                return parser.docs.unwrap_or_default();
+            }
+        }
+        Docs::read(src, base_dir)
+    }
+
     /// The text of the comment in front of the attribute or function at
     /// `offset`. A function without one has that of its attribute, or of the
     /// function it is the body of.

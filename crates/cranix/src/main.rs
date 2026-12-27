@@ -574,6 +574,9 @@ static WAITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// the activity it was in precede it, which nix-output-monitor reads.
 pub fn install_interrupt_handler() {
     extern "C" fn on_interrupt(_sig: libc::c_int) {
+        if cranix_store::interrupt::note() {
+            return;
+        }
         let waiting = if WAITING.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             WAITING.load(std::sync::atomic::Ordering::Relaxed)
         } else {

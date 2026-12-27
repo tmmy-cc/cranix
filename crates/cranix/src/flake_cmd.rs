@@ -1503,14 +1503,35 @@ fn main_program(ev: &Eval, v: &Value) -> R<String> {
     ev.force_plain_str(&(ev.force_attrs(&parsed)?.get_str("name").unwrap()))
 }
 
-fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-    let mut c = std::process::Command::new(prog);
-    c.args(args);
-    for (k, v) in env {
-        c.env(k, v);
+/// How a program is started: [`exec`] or [`run_and_wait`].
+pub type Start = fn(&str, &[String], &BTreeMap<String, String>) -> Result<(), String>;
+
+/// Runs `prog` and returns when it ends.
+pub fn run_and_wait(
+    prog: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let status = std::process::Command::new(prog)
+        .args(args)
+        .envs(env)
+        .status()
+        .map_err(|e| format!("unable to execute '{prog}': {e}"))?;
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(0), _) => Ok(()),
+        (Some(c), _) => Err(format!("program '{prog}' failed with exit code {c}")),
+        (_, s) => Err(format!(
+            "program '{prog}' failed due to signal {}",
+            s.unwrap_or_default()
+        )),
     }
-    let e = c.exec();
+}
+
+/// Replaces this process with `prog`.
+pub fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let e = std::process::Command::new(prog).args(args).envs(env).exec();
     Err(format!("unable to execute '{prog}': {e}"))
 }
 
@@ -1717,6 +1738,7 @@ pub fn run_shell(
     rc: &str,
     tmp: &std::path::Path,
     command: Option<Vec<String>>,
+    start: Start,
 ) -> Result<(), String> {
     // As `nix-shell`: the prompt settings, and the `$SHELL` of the
     // derivation's environment.
@@ -1726,7 +1748,7 @@ pub fn run_shell(
         .get("SHELL")
         .filter(|s| ev.store.resolve(s).exists())
         .map(|s| ev.store.resolve(s).to_string_lossy().into_owned());
-    run_shell_impl(&rc, tmp, command, bash)
+    run_shell_impl(&rc, tmp, command, bash, start)
 }
 
 /// `nix develop`: the derivation's environment with its inputs built and
@@ -1753,7 +1775,7 @@ fn develop(
                 .map(|s| ev.store.resolve(s).to_string_lossy().into_owned())
                 .unwrap_or_else(|| "bash".into())
         });
-    run_shell_impl(&rc, &tmp, command, Some(bash))
+    run_shell_impl(&rc, &tmp, command, Some(bash), exec)
 }
 
 /// The shell code that starts the environment of `drv`: the variables of
@@ -1812,6 +1834,7 @@ fn run_shell_impl(
     tmp: &Path,
     command: Option<Vec<String>>,
     bash: Option<String>,
+    start: Start,
 ) -> Result<(), String> {
     let rcfile = tmp.join("rc");
     std::fs::File::create(&rcfile)
@@ -1826,16 +1849,16 @@ fn run_shell_impl(
     );
     env.insert("SHELL".into(), bash.clone());
     if command.is_some() {
-        return exec(&bash, &[rcpath], &env);
+        return start(&bash, &[rcpath], &env);
     }
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
-        exec(&bash, &["--rcfile".into(), rcpath], &env)
+        start(&bash, &["--rcfile".into(), rcpath], &env)
     } else {
         // Commands piped in run in a non-interactive bash, which reads
         // `$BASH_ENV` instead of an rc file.
         env.insert("BASH_ENV".into(), rcpath);
-        exec(&bash, &[], &env)
+        start(&bash, &[], &env)
     }
 }
 

@@ -290,7 +290,7 @@ impl Eval {
         src: &str,
         file_name: &str,
         base_dir: &str,
-        scope: &[Sym],
+        scope: &[&[Sym]],
     ) -> R<&'static Expr> {
         let ast = self.syntax_tree(src, file_name, base_dir)?;
         self.compile(ast, scope)
@@ -376,14 +376,14 @@ impl Eval {
 
     /// Resolves the variables of `ast`, with the names `scope` in a scope in
     /// front of the globals.
-    pub(crate) fn compile(&self, ast: crate::ast::Ast, scope: &[Sym]) -> R<&'static Expr> {
+    pub(crate) fn compile(&self, ast: crate::ast::Ast, scope: &[&[Sym]]) -> R<&'static Expr> {
         let mut compiler = Compiler::new(&self.globals).lint_rec_shadowing(
             self.opts
                 .deprecations
                 .contains_key(&Deprecation::RecShadowing),
         );
-        if !scope.is_empty() {
-            compiler = compiler.with_scope(scope.iter().cloned());
+        for names in scope.iter().filter(|s| !s.is_empty()) {
+            compiler = compiler.with_scope(names.iter().cloned());
         }
         let e = compiler.compile(ast).map_err(|e| self.compile_error(e))?;
         self.report_deprecated(&compiler.deprecated.take())?;
@@ -463,7 +463,7 @@ impl Eval {
         let name = self.path_display(&path);
         let (src, dir) = self.import_source(&path)?;
         let names: Vec<Sym> = scope.iter().map(|(k, _)| k.clone()).collect();
-        let e = self.parse_scoped(&src, &name, &dir, &names)?;
+        let e = self.parse_scoped(&src, &name, &dir, &[&names])?;
         // An empty scope adds no compile-time scope (see `parse_scoped`),
         // so it must not add an environment either.
         let env = if names.is_empty() {
@@ -599,8 +599,10 @@ impl Eval {
         if n == u64::MAX {
             return Ok(());
         }
-        if n == 0 || self.stop.get().is_some_and(|f| f()) {
-            self.steps_left.set(0);
+        if self.stop.get().is_some_and(|f| f()) {
+            return crate::error::err_kind(ErrKind::Interrupted, cranix_store::interrupt::MESSAGE);
+        }
+        if n == 0 {
             return err("evaluation limit reached");
         }
         self.steps_left.set(n - 1);
@@ -1040,6 +1042,8 @@ impl Eval {
     /// code is not from a file (`--expr`, stdin, the REPL).
     pub fn pos_value(&self, pos: Pos) -> Value {
         let (file, line, col) = self.pos_info(pos);
+        // Nix's own files have a path, unlike other text.
+        let file = file.strip_prefix("«nix-internal»").unwrap_or(&file);
         if file.starts_with('«') {
             return Value::Null;
         }

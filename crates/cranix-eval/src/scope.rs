@@ -1,7 +1,7 @@
 //! The variables of `nix repl`: expressions and bindings evaluated with
 //! names in front of the globals that later ones replace.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::ast::{Ast, AttrName, Pos};
@@ -14,10 +14,18 @@ use crate::value::{Attrs, Env, Sym, Value};
 /// The name that errors give to text typed in.
 const TYPED: &str = "«string»";
 
-/// Variables and their values.
+/// Variables and their values, in layers that later ones hide. A value that
+/// is not evaluated yet keeps the layers it was made with, so a new variable
+/// goes into a layer of its own instead of a copy of them all.
 #[derive(Default)]
 pub struct Scope {
-    vars: BTreeMap<Sym, Value>,
+    layers: Vec<Layer>,
+}
+
+struct Layer {
+    names: Vec<Sym>,
+    /// The values, in the order of `names`, in front of the layers before.
+    env: Rc<Env>,
 }
 
 /// What [`Eval::doc`] found.
@@ -38,29 +46,43 @@ pub enum Doc {
 }
 
 impl Scope {
-    pub fn insert(&mut self, name: Sym, value: Value) {
-        self.vars.insert(name, value);
+    /// Adds variables, which replace those of the same name.
+    pub fn add(&mut self, ev: &Eval, vars: impl IntoIterator<Item = (Sym, Value)>) {
+        let mut vars: BTreeMap<Sym, Value> = vars.into_iter().collect();
+        if vars.is_empty() {
+            return;
+        }
+        // Each layer has more than twice the names of the next one, which
+        // keeps them few.
+        while let Some(last) = self.layers.pop_if(|l| l.names.len() <= 2 * vars.len()) {
+            for (i, name) in last.names.into_iter().enumerate() {
+                vars.entry(name).or_insert_with(|| last.env.slot(i));
+            }
+        }
+        let (names, values) = vars.into_iter().unzip();
+        let env = Env::new(Some(self.env(ev)), values);
+        self.layers.push(Layer { names, env });
     }
 
     /// Adds the attributes of `set`.
-    pub fn extend(&mut self, set: &Attrs) {
-        self.vars
-            .extend(set.iter().map(|(k, v)| (k.clone(), v.get())));
+    pub fn extend(&mut self, ev: &Eval, set: &Attrs) {
+        self.add(ev, set.iter().map(|(k, v)| (k.clone(), v.get())));
     }
 
+    /// The names, sorted.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.vars.keys().map(Sym::as_str)
+        let names = self.layers.iter().flat_map(|l| &l.names);
+        names.map(Sym::as_str).collect::<BTreeSet<_>>().into_iter()
     }
 
-    fn syms(&self) -> Vec<Sym> {
-        self.vars.keys().cloned().collect()
+    fn syms(&self) -> Vec<&[Sym]> {
+        self.layers.iter().map(|l| l.names.as_slice()).collect()
     }
 
     fn env(&self, ev: &Eval) -> Rc<Env> {
-        let base = ev.base_env().clone();
-        match self.vars.is_empty() {
-            true => base,
-            false => Env::new(Some(base), self.vars.values().cloned().collect()),
+        match self.layers.last() {
+            Some(l) => l.env.clone(),
+            None => ev.base_env().clone(),
         }
     }
 }
@@ -106,7 +128,17 @@ impl Eval {
                 .parse_bindings()
                 .map_err(|e| (e, file))
         };
+        let more = |file, offset| {
+            let msg = "syntax error, unexpected end of file";
+            let mut err = EvalError::new(crate::error::ErrKind::Other, msg);
+            err.pos = Some(Pos { file, offset });
+            Box::new(err)
+        };
         let ast = match parse(src).or_else(|_| parse(&format!("{src};"))) {
+            // Only comments.
+            Ok(Ast::Attrs { bindings, pos, .. }) if bindings.is_empty() => {
+                return Err(more(pos.file, src.len() as u32));
+            }
             Ok(ast) => ast,
             Err((e, file)) if is_incomplete(&e.msg) => {
                 let mut err = EvalError::new(crate::error::ErrKind::Other, e.msg);
@@ -199,8 +231,12 @@ impl Eval {
     /// The text of the `/** … */` comment of the attribute or function at
     /// `pos`.
     fn doc_comment(&self, pos: Pos) -> Option<String> {
-        let src = self.files.borrow().get(pos.file as usize)?.1.clone();
-        Docs::read(&src, "/").text(&src, pos.offset as usize)
+        let (name, src) = self.files.borrow().get(pos.file as usize)?.clone();
+        let docs = match name == TYPED {
+            true => Docs::read_typed(&src, "/"),
+            false => Docs::read(&src, "/"),
+        };
+        docs.text(&src, pos.offset as usize)
     }
 }
 

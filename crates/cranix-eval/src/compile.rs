@@ -577,7 +577,9 @@ impl Compiler {
                     }
                     None => None,
                 };
-                let body = self.expr(body, None);
+                // The name of `f = x: y: z` is that of both functions.
+                let inner = name.filter(|_| matches!(body, Ast::Lambda(..)));
+                let body = self.expr(body, inner);
                 self.pop();
                 let def = leak(LambdaDef {
                     name: name.cloned(),

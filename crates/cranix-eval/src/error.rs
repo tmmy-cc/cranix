@@ -18,6 +18,8 @@ pub enum ErrKind {
     Abort,
     /// The evaluation is nested too deeply.
     Overflow,
+    /// The user asked to stop the evaluation.
+    Interrupted,
     Other,
 }
 

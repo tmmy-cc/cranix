@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+use crate::error::ErrKind;
 use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
@@ -257,11 +258,12 @@ impl<'a> Printer<'a> {
                 "stack overflow; max-call-depth exceeded",
             );
         }
+        self.ev.count_step()?;
         match self.value_at(v, depth) {
             // `nix repl` fails when the value itself does.
             Err(e)
                 if self.style == Style::Value
-                    && e.kind != crate::error::ErrKind::Overflow
+                    && !matches!(e.kind, ErrKind::Overflow | ErrKind::Interrupted)
                     && !(self.pretty && depth == 0) =>
             {
                 self.colored(color::RED, |out| write!(out, "«error: {}»", e.msg).unwrap());
