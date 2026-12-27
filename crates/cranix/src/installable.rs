@@ -1,7 +1,7 @@
 //! The installables of a command line, and the store they are looked up in.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use cranix_core::derivation::{Derivation, downstream_placeholder};
@@ -332,12 +332,14 @@ impl View {
         }
         let mut inputs = BTreeMap::new();
         for (i, outs) in &d.input_drvs {
-            let of = self.read_derivation(i)?;
             for o in outs {
                 let key = (i.clone(), o.clone());
                 let p = match self.outputs_of.get(&key) {
                     Some(p) => p.clone(),
-                    None => self.output_path(i, &of, o)?,
+                    None => {
+                        let of = self.read_derivation(i)?;
+                        self.output_path(i, &of, o)?
+                    }
                 };
                 self.outputs_of.insert(key.clone(), p.clone());
                 let Some(p) = p else { return Ok(None) };
@@ -538,16 +540,29 @@ fn store_path(dir: &StoreDir, s: &str) -> Option<StorePath> {
     if !s.contains('/') {
         return None;
     }
-    let mut at = std::path::absolute(s).ok()?;
+    let mut at = normal(&std::path::absolute(s).ok()?);
     for _ in 0..40 {
-        let target = at.parent()?.join(std::fs::read_link(&at).ok()?);
-        let text = target.to_string_lossy();
-        if let Some((p, _)) = dir.to_store_path(&text) {
+        if let Some((p, _)) = dir.to_store_path(&at.to_string_lossy()) {
             return Some(p);
         }
-        at = target.clone();
+        at = normal(&at.parent()?.join(std::fs::read_link(&at).ok()?));
     }
     None
+}
+
+/// `p` without `.`, `..` and a slash at the end, going by its text alone.
+fn normal(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The items that `specs` name, or the default package of the flake here
@@ -605,12 +620,13 @@ pub fn resolve(
         let r = if from_value {
             let v = match &top {
                 Some(v) => Ok(Value::clone(v)),
-                None => source_value(&ev, cli, source),
+                None => source_value(&ev, source),
             };
             v.and_then(|v| {
                 top = Some(v.clone());
                 let path = if prefix == "." { "" } else { prefix };
                 let v = crate::select_attr(&ev, cli, v, path)?;
+                let v = crate::auto_call(&ev, cli, v)?;
                 attr_items(&ev, prefix, &v, &outputs, &mut items)
             })
         } else {
@@ -642,7 +658,7 @@ fn eval_for(cli: &Cli, source: &Source) -> Result<Rc<Eval>, String> {
     }
 }
 
-fn source_value(ev: &Eval, cli: &Cli, source: &Source) -> R<Value> {
+fn source_value(ev: &Eval, source: &Source) -> R<Value> {
     let v = match (&source.expr, &source.file) {
         (Some(e), _) => ev.eval_string(e, &crate::cwd())?,
         (None, Some(f)) if f == "-" => {
@@ -655,7 +671,7 @@ fn source_value(ev: &Eval, cli: &Cli, source: &Source) -> R<Value> {
         (None, Some(f)) => ev.import(&format!("{}/{f}", crate::cwd()))?,
         (None, None) => return err("no file or expression to evaluate"),
     };
-    crate::auto_call(ev, cli, v)
+    ev.force(&v)
 }
 
 /// The item of a path, or of a string that is one store path or output.

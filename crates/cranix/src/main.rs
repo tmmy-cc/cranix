@@ -995,9 +995,17 @@ pub fn find_flake_root() -> Option<String> {
     }
 }
 
-/// Evaluates the target, auto-calls functions and selects `-A`.
+/// Evaluates the target, selects `-A` and calls what that gives, if it is
+/// a function that can be called with `--arg`.
 fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
-    let mut v = match (&t.expr, &t.file) {
+    let v = eval_value(ev, cli, t)?;
+    auto_call(ev, cli, v)
+}
+
+/// [`eval_target`] without the last call: `eval` shows functions as they
+/// are.
+fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
+    let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => {
             let p = if f.starts_with('/') {
@@ -1009,18 +1017,18 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
         }
         (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
     };
-    v = auto_call(ev, cli, v)?;
     let Some(path) = t.attrs.first() else {
-        return Ok(v);
+        return ev.force(&v);
     };
     select_attr(ev, cli, v, path)
 }
 
 /// The attribute `path` of `v`, with numeric components indexing into
-/// lists, as in `nix-instantiate`; each step is auto-called.
+/// lists, as in `nix-instantiate`. Each value on the way is auto-called, the
+/// last one is left to the caller.
 fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R<Value> {
     for k in path.split('.').filter(|k| !k.is_empty()) {
-        v = match (ev.force(&v)?, k.parse::<usize>()) {
+        v = match (auto_call(ev, cli, v)?, k.parse::<usize>()) {
             (Value::List(l), Ok(i)) => match l.get(i) {
                 Some(x) => ev.force(x)?,
                 None => {
@@ -1038,14 +1046,13 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
                 }
             },
         };
-        v = auto_call(ev, cli, v)?;
     }
     Ok(v)
 }
 
 /// The values of several `-A` attributes of the target, in order.
 fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> {
-    let mut v = match (&t.expr, &t.file) {
+    let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => {
             let p = if f.starts_with('/') {
@@ -1057,18 +1064,20 @@ fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> 
         }
         (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
     };
-    v = auto_call(ev, cli, v)?;
     // Without `-A`, the target itself is what is built.
     if t.attrs.is_empty() {
-        return Ok(vec![v]);
+        return Ok(vec![auto_call(ev, cli, v)?]);
     }
     let mut out = Vec::new();
     for path in &t.attrs {
-        out.push(select_attr(ev, cli, v.clone(), path)?);
+        let x = select_attr(ev, cli, v.clone(), path)?;
+        out.push(auto_call(ev, cli, x)?);
     }
     Ok(out)
 }
 
+/// Calls `v` with the `--arg`s it takes if it is a function with named
+/// arguments, or a set that stands for one.
 fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     let v = ev.force(&v)?;
     if let Value::Attrs(a) = &v
@@ -1168,7 +1177,10 @@ fn cmd_eval_to(
     }
     let ev = new_eval(cli)?;
     let r = (|| {
-        let v = eval_target(&ev, cli, &t)?;
+        let mut v = eval_value(&ev, cli, &t)?;
+        if !cli.args.is_empty() {
+            v = auto_call(&ev, cli, v)?;
+        }
         if t.flags.contains("--json") {
             let mut s = String::new();
             print::to_json(&ev, &v, &mut s, &mut Default::default())?;
