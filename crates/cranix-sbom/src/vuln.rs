@@ -93,18 +93,62 @@ pub fn release_part(v: &str) -> &str {
     v[..end].trim_end_matches('.')
 }
 
-/// The patch release that follows the release part: `p2` of `1.9.17p2` and
-/// of `10.6-p2`, as sudo, OpenSSH and NTP number them.
-fn patch_part(v: &str) -> Option<&str> {
-    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
-    let rest = v[release_part(v).len()..].trim_start_matches(['-', '_', '.']);
-    let digits = rest.strip_prefix(['p', 'P'])?;
-    let n = digits.bytes().take_while(u8::is_ascii_digit).count();
-    let ends = digits
-        .as_bytes()
-        .get(n)
-        .is_none_or(|c| !c.is_ascii_alphanumeric());
-    (n > 0 && ends).then(|| &rest[..n + 1])
+/// What a version adds to its release part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Suffix {
+    Alpha,
+    Beta,
+    Candidate,
+    /// `p2` of `1.9.17p2`, as sudo, OpenSSH and NTP number them.
+    Patch,
+    /// `u302` of `8u302`.
+    Update,
+}
+
+/// The first part of `s` when it is a numbered suffix, as versions and the
+/// update field of a CPE spell it: `rc1`, `-rc.1`, `a2` or `alpha2`.
+fn suffix(s: &str) -> Option<(Suffix, u32)> {
+    let s = s.trim_start_matches(['-', '_', '.']).to_lowercase();
+    let end = s.find(|c: char| !c.is_ascii_alphabetic())?;
+    let kind = match &s[..end] {
+        "a" | "alpha" => Suffix::Alpha,
+        "b" | "beta" => Suffix::Beta,
+        "rc" => Suffix::Candidate,
+        "p" | "patch" => Suffix::Patch,
+        "u" | "update" => Suffix::Update,
+        _ => return None,
+    };
+    let s = s[end..].trim_start_matches(['-', '_', '.']);
+    let end = s
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(s.len());
+    Some((kind, s[..end].parse().ok()?))
+}
+
+/// What follows the release part of a version.
+fn after_release(v: &str) -> &str {
+    &v.strip_prefix(['v', 'V']).unwrap_or(v)[release_part(v).len()..]
+}
+
+/// The number of the patch release that `v` is.
+fn patch(v: &str) -> Option<u32> {
+    match suffix(after_release(v))? {
+        (Suffix::Patch, n) => Some(n),
+        _ => None,
+    }
+}
+
+/// Whether the update field of a CPE for the release of `version` rules
+/// `version` out. Spellings that are not understood do not.
+fn other_update(version: &str, update: &str) -> bool {
+    let rest = after_release(version);
+    match (update, suffix(update), suffix(rest)) {
+        // The release itself.
+        ("-", _, own) => own.is_some_and(|(k, _)| k == Suffix::Patch),
+        (_, Some(theirs), Some(own)) => theirs != own,
+        (_, Some((kind, _)), None) => rest.is_empty() && kind != Suffix::Update,
+        _ => false,
+    }
 }
 
 /// Severity levels, as `--fail-on` names them.
@@ -741,44 +785,25 @@ fn nvd_matches(e: &Value, version: &str) -> bool {
     if rel.is_empty() {
         return false;
     }
-    let patch = patch_part(version);
-    // `1.9.17p1` follows `1.9.17`, so a bound that names a patch release is
-    // compared as `1.9.17.1`.
-    let numbered = |v: &str| match patch_part(v) {
-        Some(p) => format!("{}.{}", release_part(v), &p[1..]),
-        None => release_part(v).to_string(),
-    };
+    // `1.9.17p1` follows `1.9.17`, so the patch releases of one release are
+    // compared by number.
     let cmp = |k: &str| {
         e[k].as_str().filter(|s| !s.is_empty()).map(|b| {
-            if patch_part(b).is_some() {
-                compare_versions(&numbered(version), &numbered(b))
-            } else {
-                compare_versions(rel, b)
-            }
+            let Some(n) = patch(b) else {
+                return compare_versions(rel, b);
+            };
+            compare_versions(rel, release_part(b)).then(patch(version).unwrap_or(0).cmp(&n))
         })
     };
     match e["version"].as_str() {
         Some("*") | Some("-") | None => {}
         Some(v) => {
             let v = v.replace('\\', "");
-            if compare_versions(version, &v) != Ordering::Equal
-                && compare_versions(rel, &v) != Ordering::Equal
-            {
-                return false;
-            }
-            // The update field of a CPE names a patch release or a release
-            // candidate of that version; `-` is the version itself.
-            return match e["update"].as_str() {
-                None | Some("" | "*") => true,
-                Some("-") => patch.is_none(),
-                Some(u) => {
-                    let u = u.replace('\\', "");
-                    let rest = &version.strip_prefix(['v', 'V']).unwrap_or(version)[rel.len()..];
-                    patch.is_some_and(|p| p.eq_ignore_ascii_case(&u))
-                        || rest
-                            .trim_start_matches(['-', '_', '.'])
-                            .eq_ignore_ascii_case(&u)
-                }
+            let update = e["update"].as_str().unwrap_or("*").replace('\\', "");
+            // An entry that names more than the release has no other update.
+            return match compare_versions(rel, &v) {
+                Ordering::Equal => !other_update(version, &update),
+                _ => compare_versions(version, &v) == Ordering::Equal,
             };
         }
     }
@@ -1203,10 +1228,10 @@ mod tests {
 
     #[test]
     fn patch_releases() {
-        assert_eq!(patch_part("1.9.17p2"), Some("p2"));
-        assert_eq!(patch_part("10.6-p2-doc"), Some("p2"));
+        assert_eq!(patch("1.9.17p2"), Some(2));
+        assert_eq!(patch("10.6-p2-doc"), Some(2));
         for v in ["1.9.17", "1.0pre1", "1.0-patched", "2.0p", "1.0p1a"] {
-            assert_eq!(patch_part(v), None, "{v}");
+            assert_eq!(patch(v), None, "{v}");
         }
         let e = |version: &str, update: &str| json!({ "version": version, "update": update });
         for (entry, version, matches) in [
@@ -1219,6 +1244,19 @@ mod tests {
             (e("3.0", "rc1"), "3.0-rc1", true),
             (e("3.0", "rc1"), "3.0", false),
             (e("3.0", "-"), "3.0-modules", true),
+            (e("9.3p1", "-"), "9.3p1", true),
+            (e("7.0.7.7", "*"), "7.0.7-7", true),
+            (e("7.0.7.7", "-"), "7.0.7-7", true),
+            (e("7.0.7.7", "*"), "7.0.7-8", false),
+            (e("3.15.0", "alpha2"), "3.15.0a2", true),
+            (e("3.15.0", "alpha3"), "3.15.0a2", false),
+            (e("3.15.0", "beta1"), "3.15.0b1", true),
+            (e("8", "update302"), "8u302-b08", true),
+            (e("8", "update_302"), "8u302", true),
+            (e("8", "update301"), "8u302", false),
+            (e("2.0.0", "rc1"), "2.0.0-rc.1", true),
+            (e("2.0.0", "beta2"), "2.0.0-beta.2", true),
+            (e("2.4", "sp1"), "2.4", true),
             (json!({ "version": "1.9.17" }), "1.9.17p2", true),
             (
                 json!({ "version": "*", "endExcluding": "1.9.17p1" }),
