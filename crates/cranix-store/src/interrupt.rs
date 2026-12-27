@@ -123,10 +123,22 @@ pub(crate) fn is_handled() -> bool {
     HANDLED.load(Ordering::SeqCst) || COLLECTING.load(Ordering::SeqCst)
 }
 
-/// Ends the builders that run, and has what waits or evaluates fail.
+/// Has what waits or evaluates fail, and returns whether [`Collect`] exists.
+/// It is called in the signal handler, before the end of a program that got
+/// the same signal can be taken for a failure of its own.
+pub fn note() -> bool {
+    PENDING.store(true, Ordering::SeqCst);
+    COLLECTING.load(Ordering::SeqCst)
+}
+
+/// Ends the builders that run. `collected` is what [`note`] returned.
 /// Returns whether the program goes on afterwards. It does not at another
 /// interrupt of a build that does not end.
-pub fn stop() -> bool {
+pub fn stop(collected: bool) -> bool {
+    if collected && !COLLECTING.load(Ordering::SeqCst) {
+        // What the signal was for has ended by now.
+        return true;
+    }
     PENDING.store(true, Ordering::SeqCst);
     crate::cancel::cancel_all();
     let since = *SINCE.lock().unwrap().get_or_insert_with(Instant::now);
