@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, DrvHash, FileIngestion, StoreDir, StorePath, nar};
 
-pub use fsutil::canonicalise;
+pub use fsutil::{canonicalise, copy_new};
 pub use missing::Missing;
 
 /// What checking a valid path found.
@@ -917,7 +917,8 @@ impl Store {
             .join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
         fsutil::remove_all(&tmp)?;
         match method {
-            FileIngestion::Recursive | FileIngestion::Git => fsutil::copy_tree(src, &tmp, filter)?,
+            FileIngestion::Recursive => fsutil::copy_tree(src, &tmp, filter, true)?,
+            FileIngestion::Git => fsutil::copy_tree(src, &tmp, filter, false)?,
             FileIngestion::Flat => {
                 fs::copy(src, &tmp).map_err(io_err("copying into store"))?;
                 // Only the contents are hashed: the copy is never

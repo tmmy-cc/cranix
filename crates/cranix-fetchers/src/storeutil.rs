@@ -174,3 +174,16 @@ pub fn fixed_path(store: &Store, name: &str, nar_hash: &Hash) -> Result<StorePat
         false,
     )
 }
+
+/// Writes the file `rel` of the tree at `dir`, unless a link in the tree
+/// leads elsewhere.
+pub fn write_below(dir: &Path, rel: &str, contents: &str) -> Result<()> {
+    let mut p = dir.to_path_buf();
+    for c in Path::new(rel.trim_start_matches('/')).components() {
+        p.push(c);
+        if p.is_symlink() {
+            return Err(format!("path '{}' is a symlink", p.display()));
+        }
+    }
+    std::fs::write(&p, contents).map_err(|e| format!("writing '{}': {e}", p.display()))
+}

@@ -72,8 +72,7 @@ pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
         ));
     }
     let dir = Path::new(&r.url);
-    let p = dir.join(rel);
-    fs::write(&p, contents).map_err(|e| format!("writing '{}': {e}", p.display()))?;
+    crate::storeutil::write_below(dir, rel, contents)?;
     let ignored = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -392,6 +391,7 @@ struct Entry {
 fn ls_tree(dir: &Path, rev: &str) -> Result<Vec<Entry>> {
     let out = git(dir, &["ls-tree", "-r", "-z", "--full-tree", rev])?;
     let mut v = Vec::new();
+    let mut seen = BTreeSet::new();
     for rec in out.split('\0').filter(|s| !s.is_empty()) {
         let Some((meta, path)) = rec.split_once('\t') else {
             continue;
@@ -400,11 +400,32 @@ fn ls_tree(dir: &Path, rev: &str) -> Result<Vec<Entry>> {
         let mode = it.next().unwrap_or("").to_string();
         let _ty = it.next();
         let sha = it.next().unwrap_or("").to_string();
+        // Git makes no such trees, but a repository may hold them.
+        if path.split('/').any(|c| matches!(c, "" | "." | "..")) {
+            return Err(format!("invalid file name '{path}' in Git commit '{rev}'"));
+        }
+        if !seen.insert(path) {
+            let why = match path.contains('\u{fffd}') {
+                true => "is not valid UTF-8 and like another one",
+                false => "is there twice",
+            };
+            return Err(format!(
+                "the file name '{path}' in Git commit '{rev}' {why}"
+            ));
+        }
         v.push(Entry {
             mode,
             sha,
             path: path.to_string(),
         });
+    }
+    for p in &seen {
+        let mut parents = p.match_indices('/').map(|(i, _)| &p[..i]);
+        if let Some(d) = parents.find(|d| seen.contains(d)) {
+            return Err(format!(
+                "'{d}' is a file and a directory in Git commit '{rev}'"
+            ));
+        }
     }
     Ok(v)
 }
@@ -517,7 +538,10 @@ fn export_commit(
     write_blobs(dir, &blobs, dest)?;
     if submodules && !gitlinks.is_empty() {
         let modules = dest.join(".gitmodules");
-        if modules.exists() {
+        if let Ok(md) = fs::symlink_metadata(&modules) {
+            if !md.is_file() {
+                return Err("'/.gitmodules' is not a regular file".into());
+            }
             let base_url = git_ok(dir, &["config", "remote.origin.url"])
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| dir.to_string_lossy().into_owned());
@@ -538,13 +562,37 @@ fn export_commit(
                 a.insert("allRefs".into(), Attr::Bool(true));
                 let sub = Input::from_attrs(a)?;
                 let (tree, _) = sub.fetch_checked(store)?;
-                let target = dest.join(&sm.path);
-                crate::storeutil::remove_tree(&target);
-                copy_tree_out(store, tree, &target)?;
+                put_submodule(store, tree, dest, &sm.path)?;
             }
         }
     }
     Ok(())
+}
+
+/// Copies the submodule `tree` to `path` below `dest`. The tree or another
+/// submodule may have a link on the way, where names that differ in case
+/// are one.
+fn put_submodule(store: &Store, tree: Tree, dest: &Path, path: &str) -> Result<()> {
+    let mut target = dest.to_path_buf();
+    for c in path.split('/') {
+        if matches!(c, "" | "." | "..") {
+            return Err(format!("invalid submodule path '{path}'"));
+        }
+        match fs::symlink_metadata(&target) {
+            Ok(m) if m.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+            _ => {
+                return Err(format!(
+                    "the submodule '{path}' is below a file that is not a directory"
+                ));
+            }
+        }
+        target.push(c);
+    }
+    crate::storeutil::remove_tree(&target);
+    copy_tree_out(store, tree, &target)
 }
 
 fn copy_tree_out(store: &Store, tree: Tree, target: &Path) -> Result<()> {
@@ -583,7 +631,7 @@ fn copy_filtered(
             copy_filtered(&child, &dst.join(e.file_name()), root, keep)?;
         }
     } else {
-        fs::copy(src, dst).map_err(err)?;
+        cranix_store::copy_new(src, dst).map_err(err)?;
         let exec = md.permissions().mode() & 0o100 != 0;
         fs::set_permissions(
             dst,
@@ -623,14 +671,18 @@ fn write_blobs(dir: &Path, blobs: &[&Entry], dest: &Path) -> Result<()> {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| format!("unexpected git cat-file output '{line}'"))?;
         let p = dest.join(&e.path);
+        // A file system that ignores case has one file for `A` and `a`.
+        if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) {
+            fs::remove_file(&p).map_err(|er| format!("removing '{}': {er}", p.display()))?;
+        }
         if e.mode == "120000" {
             let mut t = vec![0u8; size as usize];
             out.read_exact(&mut t).map_err(|e| e.to_string())?;
             std::os::unix::fs::symlink(String::from_utf8_lossy(&t).as_ref(), &p)
                 .map_err(|e| e.to_string())?;
         } else {
-            let mut f =
-                fs::File::create(&p).map_err(|er| format!("creating '{}': {er}", p.display()))?;
+            let mut f = fs::File::create_new(&p)
+                .map_err(|er| format!("creating '{}': {er}", p.display()))?;
             std::io::copy(&mut (&mut out).take(size), &mut f).map_err(|e| e.to_string())?;
             let mode = if e.mode == "100755" { 0o755 } else { 0o644 };
             fs::set_permissions(&p, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
@@ -779,9 +831,7 @@ fn from_workdir(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tre
             if si.get_rev()?.is_none() {
                 dirty = true;
             }
-            let target = dest.join(sp);
-            crate::storeutil::remove_tree(&target);
-            copy_tree_out(store, t, &target)?;
+            put_submodule(store, t, &dest, sp)?;
         }
         Tree::Dir {
             path: dest,

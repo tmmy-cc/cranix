@@ -234,19 +234,41 @@ fn target(dest: &Path, comps: &[String]) -> PathBuf {
     p
 }
 
-fn prepare_parent(p: &Path) -> io::Result<()> {
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    // A later member replaces an earlier one of the same name.
-    if let Ok(md) = fs::symlink_metadata(p) {
-        if md.is_dir() {
-            fs::remove_dir_all(p)?;
-        } else {
-            fs::remove_file(p)?;
+/// Makes the directory `comps` names below `dest`. A symbolic link on the
+/// way is an error, as it may lead out of `dest`.
+fn make_dirs(dest: &Path, comps: &[String]) -> io::Result<PathBuf> {
+    let mut p = dest.to_path_buf();
+    for c in comps {
+        p.push(c);
+        match fs::symlink_metadata(&p) {
+            Ok(md) if md.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "tar member '{}' is below a file that is not a directory",
+                    comps.join("/")
+                )));
+            }
+            Err(_) => fs::create_dir_all(&p)?,
         }
     }
-    Ok(())
+    Ok(p)
+}
+
+/// The path of the member `comps` with its parents made and nothing there.
+fn prepare(dest: &Path, comps: &[String]) -> io::Result<PathBuf> {
+    let Some((name, parents)) = comps.split_last() else {
+        return Err(io::Error::other("tar member without a name"));
+    };
+    let p = make_dirs(dest, parents)?.join(name);
+    // A later member replaces an earlier one of the same name.
+    if let Ok(md) = fs::symlink_metadata(&p) {
+        if md.is_dir() {
+            fs::remove_dir_all(&p)?;
+        } else {
+            fs::remove_file(&p)?;
+        }
+    }
+    Ok(p)
 }
 
 fn parse_pax(data: &[u8], out: &mut Vec<(String, Vec<u8>)>) {
@@ -293,7 +315,7 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
         let mut size = octal(&hdr[124..136])?;
         let mut mtime = octal(&hdr[136..148])?;
         let mode = octal(&hdr[100..108])?;
-        let ty = hdr[156];
+        let mut ty = hdr[156];
         let mut name = cstr(&hdr[0..100]);
         if &hdr[257..263] == b"ustar\0" && hdr[345] != 0 {
             let mut p = cstr(&hdr[345..500]);
@@ -343,27 +365,23 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
         }
         last_modified = last_modified.max(mtime);
         let comps = components(&name)?;
-        let path = target(dest, &comps);
+        // How archives from before POSIX name a directory.
+        if matches!(ty, b'0' | 0) && name.ends_with(b"/") {
+            ty = b'5';
+        }
         match ty {
             b'5' => {
-                if !comps.is_empty() {
-                    if fs::symlink_metadata(&path)
-                        .map(|m| !m.is_dir())
-                        .unwrap_or(false)
-                    {
-                        fs::remove_file(&path)?;
-                    }
-                    fs::create_dir_all(&path)?;
+                let there = fs::symlink_metadata(target(dest, &comps));
+                if !comps.is_empty() && !there.is_ok_and(|m| m.is_dir()) {
+                    prepare(dest, &comps)?;
                 }
+                make_dirs(dest, &comps)?;
                 io::copy(&mut (&mut r).take(size), &mut io::sink())?;
                 skip_padding(&mut r, size)?;
             }
             b'0' | 0 | b'7' => {
-                if comps.is_empty() {
-                    return Err(io::Error::other("tar member without a name"));
-                }
-                prepare_parent(&path)?;
-                let mut f = fs::File::create(&path)?;
+                let path = prepare(dest, &comps)?;
+                let mut f = fs::File::create_new(&path)?;
                 let copied = io::copy(&mut (&mut r).take(size), &mut f)?;
                 if copied != size {
                     return Err(io::Error::new(
@@ -379,19 +397,30 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
                 )?;
             }
             b'2' => {
-                prepare_parent(&path)?;
+                let path = prepare(dest, &comps)?;
                 std::os::unix::fs::symlink(String::from_utf8_lossy(&link).as_ref(), &path)?;
                 skip_data(&mut r, size)?;
             }
             b'1' => {
-                let src = target(dest, &components(&link)?);
-                prepare_parent(&path)?;
-                fs::copy(&src, &path).map_err(|e| {
+                let link_error = |e: io::Error| {
                     io::Error::other(format!(
                         "hard link to '{}': {e}",
                         String::from_utf8_lossy(&link)
                     ))
-                })?;
+                };
+                let from = components(&link)?;
+                let src = target(dest, &from);
+                make_dirs(dest, &from[..from.len().saturating_sub(1)]).map_err(link_error)?;
+                let md = fs::symlink_metadata(&src).map_err(link_error)?;
+                // A member linked to itself stays as it is.
+                if from != comps {
+                    let path = prepare(dest, &comps)?;
+                    if md.is_symlink() {
+                        std::os::unix::fs::symlink(fs::read_link(&src)?, &path)?;
+                    } else {
+                        fs::copy(&src, &path).map_err(link_error)?;
+                    }
+                }
                 skip_data(&mut r, size)?;
             }
             t => {
@@ -486,5 +515,61 @@ mod tests {
     #[test]
     fn unpacks_zip_with_unzip() {
         check("unzip", |a, d| unpack_zip_with(None, a, d));
+    }
+
+    /// A tar archive of members with their type, name, link and contents.
+    fn archive(members: &[(u8, &str, &str, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (ty, name, link, text) in members {
+            let mut h = [0u8; 512];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[100..107].copy_from_slice(b"0000644");
+            h[124..135].copy_from_slice(format!("{:011o}", text.len()).as_bytes());
+            h[136..147].copy_from_slice(b"00000000001");
+            h[156] = *ty;
+            h[157..157 + link.len()].copy_from_slice(link.as_bytes());
+            h[257..263].copy_from_slice(b"ustar\0");
+            out.extend(h);
+            out.extend(text.as_bytes());
+            out.resize(out.len().next_multiple_of(512), 0);
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    #[test]
+    fn members_stay_below_the_directory() {
+        let tmp = std::env::temp_dir().join(format!("cranix-tar-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let (dest, out) = (tmp.join("dest"), tmp.join("out"));
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("secret"), "secret").unwrap();
+        let unpack = |members: &[(u8, &str, &str, &str)]| {
+            let _ = fs::remove_dir_all(&dest);
+            fs::create_dir_all(&dest).unwrap();
+            unpack_stream(&archive(members)[..], &dest)
+        };
+        // Through a link to a directory, or to one that is not there.
+        for to in ["../out", "../new"] {
+            let link = (b'2', "a", to, "");
+            assert!(unpack(&[link, (b'0', "a/x", "", "x")]).is_err());
+            assert!(unpack(&[link, (b'5', "a/d", "", "")]).is_err());
+            assert!(unpack(&[link, (b'2', "a/l", "x", "")]).is_err());
+            assert!(unpack(&[link, (b'1', "h", "a/secret", "")]).is_err());
+        }
+        // A file and a directory replace a link of the same name.
+        unpack(&[(b'2', "a", "../out/secret", ""), (b'0', "a", "", "new")]).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("a")).unwrap(), "new");
+        unpack(&[(b'2', "a", "../out", ""), (b'5', "a", "", "")]).unwrap();
+        assert!(fs::symlink_metadata(dest.join("a")).unwrap().is_dir());
+        unpack(&[(0, "old/", "", ""), (0, "old/f", "", "x")]).unwrap();
+        assert!(dest.join("old/f").is_file());
+        // A hard link to a link is that link.
+        unpack(&[(b'2', "a", "../out/secret", ""), (b'1', "h", "a", "")]).unwrap();
+        assert!(fs::symlink_metadata(dest.join("h")).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(out.join("secret")).unwrap(), "secret");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        assert!(!tmp.join("new").exists());
+        fs::remove_dir_all(&tmp).unwrap();
     }
 }

@@ -54,7 +54,7 @@ pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {
         )
     })?;
     let p = Path::new(&dir).join(rel);
-    std::fs::write(&p, contents).map_err(|e| format!("writing '{}': {e}", p.display()))?;
+    crate::storeutil::write_below(Path::new(&dir), rel, contents)?;
     hg(&["add", "-R", &dir, &p.to_string_lossy()])?;
     Ok(())
 }
