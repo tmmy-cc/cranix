@@ -292,6 +292,32 @@ impl Eval {
         base_dir: &str,
         scope: &[Sym],
     ) -> R<&'static Expr> {
+        let ast = self.syntax_tree(src, file_name, base_dir, false)?;
+        self.compile(ast, scope)
+    }
+
+    /// The parsed expression, as `nix-instantiate --parse` prints it.
+    pub fn show_parsed(&self, src: &str, file_name: &str, base_dir: &str) -> R<String> {
+        let ast = self.syntax_tree(src, file_name, base_dir, true)?;
+        self.compile(ast.clone(), &[])?;
+        crate::show::show(ast).map_err(|e| self.compile_error(e))
+    }
+
+    /// [`Eval::show_parsed`] of the file or directory `path`.
+    pub fn show_parsed_file(&self, path: &str) -> R<String> {
+        let path = self.import_path(path)?;
+        let (src, dir) = self.import_source(&path)?;
+        self.show_parsed(&src, &path, &dir)
+    }
+
+    /// The syntax tree of `src`, with strings as written if `split` is set.
+    fn syntax_tree(
+        &self,
+        src: &str,
+        file_name: &str,
+        base_dir: &str,
+        split: bool,
+    ) -> R<crate::ast::Ast> {
         let file = {
             let mut files = self.files.borrow_mut();
             files.push((file_name.to_string(), src.into()));
@@ -299,17 +325,21 @@ impl Eval {
         };
         // A cached tree does not know which deprecated constructs it has.
         let cache = self.ast_cache.as_ref().filter(|c| {
-            self.opts.deprecations.is_empty() && self.opts.literal_lints.is_empty() && c.wants(src)
+            !split
+                && self.opts.deprecations.is_empty()
+                && self.opts.literal_lints.is_empty()
+                && c.wants(src)
         });
         let key = cache.map(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
             crate::astcache::AstCache::key(src, base_dir, &home)
         });
         let cached = cache.zip(key.as_deref()).and_then(|(c, k)| c.load(k, file));
-        let ast = match cached {
+        Ok(match cached {
             Some(ast) => ast,
             None => {
                 let mut parser = Parser::new(src, file, base_dir);
+                parser.split_strings = split;
                 parser.pipe_operators = self.opts.experimental_features.contains("pipe-operators");
                 let ast = parser.parse_file().map_err(|e| {
                     let mut err = EvalError::new(ErrKind::Other, e.msg);
@@ -367,7 +397,10 @@ impl Eval {
                 }
                 ast
             }
-        };
+        })
+    }
+
+    fn compile(&self, ast: crate::ast::Ast, scope: &[Sym]) -> R<&'static Expr> {
         let mut compiler = Compiler::new(&self.globals).lint_rec_shadowing(
             self.opts
                 .deprecations
@@ -376,18 +409,20 @@ impl Eval {
         if !scope.is_empty() {
             compiler = compiler.with_scope(scope.iter().cloned());
         }
-        let e = compiler.compile(ast).map_err(|e| {
-            let msg = match e.prev {
-                Some(p) => format!("{} at {}", e.msg, self.fmt_pos(p)),
-                None => e.msg,
-            };
-            let mut err = EvalError::new(ErrKind::Other, msg);
-            err.pos = Some(e.pos);
-            err.hint = e.hint;
-            Box::new(err)
-        })?;
+        let e = compiler.compile(ast).map_err(|e| self.compile_error(e))?;
         self.report_deprecated(&compiler.deprecated.take())?;
         Ok(if self.vm { crate::vm::lower(e) } else { e })
+    }
+
+    fn compile_error(&self, e: crate::compile::CompileError) -> Box<EvalError> {
+        let msg = match e.prev {
+            Some(p) => format!("{} at {}", e.msg, self.fmt_pos(p)),
+            None => e.msg,
+        };
+        let mut err = EvalError::new(ErrKind::Other, msg);
+        err.pos = Some(e.pos);
+        err.hint = e.hint;
+        Box::new(err)
     }
 
     /// Warns about, or fails on, the deprecated constructs `found`, as

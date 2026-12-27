@@ -48,7 +48,7 @@ called by and maps Nix's command line onto its own:
 |------|------|
 | `nix` | `cranix`, including `nix profile`, `nix print-dev-env`, `nix show-config` and `nix config show --no-net`; `nix derivation show` and `nix derivation add` are `derivation show` and `derivation add`, `nix store roots-daemon` serves runtime roots on `/nix/var/nix/gc-roots-socket/socket` (or `nix-roots-daemon.socket`) to a collector with `use-roots-daemon`, `nix path-info` is `store path-info`, `nix upgrade-nix` points to `cranix-installer upgrade`; `nix repl` reads expressions, with `x = …`, `:l`, `:lf`, `:p`, `:t` and `:b` |
 | `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`); `NIX_REMOTE=local?...` selects the local store with its settings |
-| `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--find-file NAME` prints the search path entry; `--parse` checks the syntax (it prints nothing) |
+| `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--find-file NAME` prints the search path entry; `--parse` prints the parsed expression |
 | `nix-build` | `build`, with `--no-out-link` as `--no-link`; a file given as `<nixpkgs/nixos>` is looked up in the search path |
 | `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R`, and `--realise` of valid paths and of derivations (`DRV`, `DRV!OUT`, `DRV^OUT`), which builds them, with `--add-root` |
 | `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild`, `darwin-rebuild` and home-manager use to switch a profile, adds a generation |
@@ -238,8 +238,3 @@ roots-daemon`, which runs as root on
 `/nix/var/nix/gc-roots-socket/socket`, for runtime roots
 (`NIX_REMOTE=local?use-roots-daemon=true`, with the experimental feature
 `local-overlay-store`).
-
-## Differences from Nix on a system
-
-* `nix-instantiate --parse` checks the syntax without printing the parsed
-  expression.

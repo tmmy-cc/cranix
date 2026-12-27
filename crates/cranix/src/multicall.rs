@@ -257,6 +257,16 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     .concat(),
                 ));
             }
+            if args.iter().any(|a| a == "--parse" || a == "--parse-only") {
+                let rest = (args.into_iter())
+                    .filter(|a| a != "--eval" && a != "--parse" && a != "--parse-only");
+                return Ok(cranix(
+                    s(&["instantiate", "--parse"])
+                        .into_iter()
+                        .chain(rest)
+                        .collect(),
+                ));
+            }
             if args.iter().any(|a| a == "--eval") {
                 // `--eval --raw` prints a string as it is, without the
                 // newline that `eval --raw` adds.
@@ -1366,6 +1376,12 @@ mod tests {
 
     #[test]
     fn legacy_commands() {
+        for flags in [&["--parse"][..], &["--parse-only"], &["--eval", "--parse"]] {
+            assert_eq!(
+                plan_of("nix-instantiate", &[flags, &["-E", "1"]].concat()),
+                cranix(&["instantiate", "--parse", "-E", "1"])
+            );
+        }
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--strict", "-E", "1"]),
             cranix(&["eval", "-E", "1"])

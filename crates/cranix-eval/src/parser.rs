@@ -60,6 +60,9 @@ pub struct Parser<'a> {
     depth: usize,
     /// Whether the feature `pipe-operators` is on.
     pub pipe_operators: bool,
+    /// Keeps the tokens of an indented string apart, which are otherwise
+    /// joined up to the next interpolation.
+    pub split_strings: bool,
     /// Whether the text has one of them.
     pub has_pipes: bool,
     /// Deprecated constructs seen, with their offsets, for the warnings
@@ -276,6 +279,7 @@ impl<'a> Parser<'a> {
             home: std::env::var("HOME").unwrap_or_default(),
             depth: 0,
             pipe_operators: false,
+            split_strings: false,
             has_pipes: false,
             deprecated: Vec::new(),
             lints: Vec::new(),
@@ -1439,6 +1443,14 @@ impl<'a> Parser<'a> {
                 buf.push(b'$');
                 buf.push(s[i + 1]);
                 self.pos += 2;
+            } else if matches!(
+                (s[i], s.get(i + 1)),
+                (b'\'', Some(b'$')) | (b'$', Some(b'\''))
+            ) {
+                // These stand alone, as tokens of their own.
+                flush(&mut buf, &mut raw);
+                raw.push(P::Escaped(vec![s[i]]));
+                self.pos += 1;
             } else {
                 buf.push(s[i]);
                 self.pos += 1;
@@ -1483,11 +1495,12 @@ impl<'a> Parser<'a> {
 
         // Pass 2: drop the indentation and a whitespace-only last line.
         let n = raw.len();
+        let split = self.split_strings;
         let mut out: Vec<StrPart> = Vec::new();
-        let mut lit: Vec<u8> = Vec::new();
         let mut at_sol = true;
         let mut dropped = 0;
         for (idx, p) in raw.into_iter().enumerate() {
+            let mut lit: Vec<u8> = Vec::new();
             match p {
                 P::Text(t) => {
                     for c in t {
@@ -1527,17 +1540,17 @@ impl<'a> Parser<'a> {
                 P::Interp(e) => {
                     at_sol = false;
                     dropped = 0;
-                    if !lit.is_empty() {
-                        out.push(StrPart::Lit(
-                            String::from_utf8_lossy(&std::mem::take(&mut lit)).into_owned(),
-                        ));
-                    }
                     out.push(StrPart::Interp(Box::new(e)));
                 }
             }
-        }
-        if !lit.is_empty() {
-            out.push(StrPart::Lit(String::from_utf8_lossy(&lit).into_owned()));
+            if lit.is_empty() {
+                continue;
+            }
+            let lit = String::from_utf8_lossy(&lit);
+            match out.last_mut() {
+                Some(StrPart::Lit(l)) if !split => l.push_str(&lit),
+                _ => out.push(StrPart::Lit(lit.into_owned())),
+            }
         }
         Ok(out)
     }

@@ -315,11 +315,7 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             EXPR,
             ATTR,
-            o!(
-                &["--parse"],
-                &[],
-                "check the syntax of the expression and print nothing"
-            )
+            o!(&["--parse"], &[], "print the parsed expression")
         ],
         Some(File)
     ),

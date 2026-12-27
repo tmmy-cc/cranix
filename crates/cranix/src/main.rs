@@ -27,6 +27,7 @@ mod man;
 mod multicall;
 mod nix_env_cmd;
 mod nswrapper;
+mod parse_cmd;
 mod profile_cmd;
 mod profiles;
 mod progress;
@@ -53,7 +54,7 @@ usage: cranix [global options] <command> [args]
 commands:
   eval [FILE | --expr E | INSTALLABLE] [-A ATTR] [--json | --raw] [--lazy]
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
-  instantiate --parse [FILE | - | --expr E]     check the syntax
+  instantiate --parse [FILE... | - | --expr E]  print the parsed expression
   build [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o LINK | --no-link] [--dry-run] [--json] [-j N] [-L] [--keep-failed] [--keep-going] [--check]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run INSTALLABLE [-- ARGS]                      build and run a flake app or package
@@ -1372,10 +1373,10 @@ fn derived_path(f: &str) -> Option<(String, Option<String>)> {
 fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String> {
     let mut args = args.to_vec();
     let flags = flake_cmd::take_flake_flags(&mut args)?;
-    let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
-    if !build && t.flags.contains("--parse") {
-        return cmd_parse(cli, &t);
+    if !build && args.iter().any(|a| a == "--parse") {
+        return parse_cmd::cmd_parse(cli, &args);
     }
+    let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
     // Derivations given by store path, which are built together.
     let last_is_derived = t.file.as_deref().and_then(derived_path).is_some();
     let derived: Vec<(String, Option<String>)> =
@@ -4394,39 +4395,6 @@ fn cmd_config(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         _ => Err("usage: cranix config show [--show-secrets] [NAME]".into()),
     }
-}
-
-/// `instantiate --parse`: checks the syntax of a file or expression. Unlike
-/// Nix it prints nothing on success; the exit status is the answer.
-fn cmd_parse(cli: &Cli, t: &Target) -> Result<(), String> {
-    let (src, name, dir) = match (&t.expr, &t.file) {
-        (Some(e), _) => (e.clone(), "«string»".to_string(), cwd()),
-        (None, Some(f)) if f == "-" => {
-            let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
-                .map_err(|e| format!("reading stdin: {e}"))?;
-            (s, "«stdin»".to_string(), cwd())
-        }
-        (None, f) => {
-            let f = f.clone().unwrap_or_else(|| "default.nix".into());
-            let p = if f.starts_with('/') {
-                PathBuf::from(&f)
-            } else {
-                Path::new(&cwd()).join(&f)
-            };
-            let src = std::fs::read_to_string(&p)
-                .map_err(|e| format!("reading '{}': {e}", p.display()))?;
-            let dir = p
-                .parent()
-                .map(|d| d.to_string_lossy().into_owned())
-                .unwrap_or_else(cwd);
-            (src, p.to_string_lossy().into_owned(), dir)
-        }
-    };
-    let ev = new_eval(cli)?;
-    ev.parse(&src, &name, &dir)
-        .map_err(|e| render_error(&ev, cli, &e))?;
-    Ok(())
 }
 
 /// `store load-db`: registers paths that are already in the store from
