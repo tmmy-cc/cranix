@@ -157,6 +157,12 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     fn result(&self, id: u64, ty: u64, fields: &[crate::activity::Field]) {
         let _ = (id, ty, fields);
     }
+    /// A progress message about the activity `id`.
+    fn info(&self, id: u64, text: &str) {
+        self.line(id, text);
+    }
+    /// Whether a logger that writes plain text shows the output of builds.
+    fn show_output(&self, _on: bool) {}
     /// The build `id` failed with `error`, just before it stops.
     fn build_failed(&self, id: u64, error: &str) {
         let _ = (id, error);
@@ -186,7 +192,10 @@ impl BuildLog {
         let id = crate::activity::next_id();
         crate::activity::set_current(id);
         match &opts.logger {
-            Some(l) => l.start(id, drv_path, text),
+            Some(l) => {
+                l.show_output(opts.print_logs);
+                l.start(id, drv_path, text)
+            }
             None => eprintln!("{text}"),
         }
         BuildLog {
@@ -219,7 +228,7 @@ impl BuildLog {
     /// A progress message about the build.
     pub fn info(&self, msg: &str) {
         match &self.logger {
-            Some(l) => l.line(self.id, msg),
+            Some(l) => l.info(self.id, msg),
             None => eprintln!("{msg}"),
         }
     }
@@ -331,12 +340,8 @@ impl Default for BuildOptions {
     }
 }
 
-use crate::settings::parse_bool;
-
-fn parse_num<T: std::str::FromStr>(name: &str, v: &str) -> Result<T> {
-    v.parse()
-        .map_err(|_| format!("option '{name}' has invalid value '{v}'; expected an integer"))
-}
+use crate::compression::Compression;
+use crate::settings::{Kind, Settings, parse_bool, parse_int};
 
 impl BuildOptions {
     /// A message about realisation, sent where build output goes.
@@ -368,7 +373,16 @@ impl BuildOptions {
             "allowed-impure-host-deps" => set_list(&mut self.allowed_impure_host_deps),
             "system-features" => set_list(&mut self.system_features),
             "extra-platforms" | "build-extra-platforms" => set_list(&mut self.extra_platforms),
-            _ if append => return Ok(false),
+            _ if append => {
+                let is_list = Settings::kind(base) == Some(Kind::List);
+                let Some(default) = crate::settings::accepted_default(base).filter(|_| is_list)
+                else {
+                    return Ok(false);
+                };
+                let list = self.accepted.entry(base.to_string());
+                let list = list.or_insert_with(|| default.to_string());
+                *list = format!("{list} {value}").trim().to_string();
+            }
             "sandbox" | "build-use-sandbox" | "build-use-chroot" => {
                 self.sandbox = SandboxMode::parse(value)?
             }
@@ -395,16 +409,16 @@ impl BuildOptions {
             "darwin-log-sandbox-violations" => {
                 self.darwin_log_sandbox_violations = parse_bool(name, value)?
             }
-            "timeout" | "build-timeout" => self.timeout = parse_num(name, value)?,
+            "timeout" | "build-timeout" => self.timeout = parse_int(name, value)?,
             "max-silent-time" | "build-max-silent-time" => {
-                self.max_silent_time = parse_num(name, value)?
+                self.max_silent_time = parse_int(name, value)?
             }
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
             "keep-going" => self.keep_going = parse_bool(name, value)?,
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
-            "start-id" => self.start_id = parse_num(name, value)?,
-            "id-count" => self.id_count = parse_num(name, value)?,
+            "start-id" => self.start_id = parse_int(name, value)?,
+            "id-count" => self.id_count = parse_int(name, value)?,
             "filter-syscalls" => self.filter_syscalls = parse_bool(name, value)?,
             "allow-new-privileges" => self.allow_new_privileges = parse_bool(name, value)?,
             "use-cgroups" => self.use_cgroups = parse_bool(name, value)?,
@@ -414,11 +428,11 @@ impl BuildOptions {
                         .map(|n| n.get())
                         .unwrap_or(1)
                 } else {
-                    parse_num(name, value)?
+                    parse_int(name, value)?
                 }
             }
             "cores" | "build-cores" => {
-                let n: usize = parse_num(name, value)?;
+                let n: usize = parse_int(name, value)?;
                 self.cores = if n == 0 {
                     std::thread::available_parallelism()
                         .map(|n| n.get())
@@ -431,8 +445,8 @@ impl BuildOptions {
                 if crate::settings::accepted_default(name).is_none() {
                     return Ok(false);
                 }
-                crate::settings::validate(name, value)?;
-                self.accepted.insert(name.to_string(), value.to_string());
+                let value = crate::settings::normalize(name, value)?;
+                self.accepted.insert(name.to_string(), value);
                 return Ok(true);
             }
         }
@@ -1204,7 +1218,8 @@ impl Store {
                 }
             } else {
                 let outs: Vec<&StorePath> = places.iter().map(|(_, p)| p).collect();
-                self.run_builder(drv_path, drv, &inputs, &outs, opts, &log, &rewrites)?;
+                let dests: Vec<PathBuf> = outs.iter().map(|p| self.real_path(p)).collect();
+                self.run_builder(drv_path, drv, &inputs, &outs, &dests, opts, &log, &rewrites)?;
             }
 
             let mut candidates = inputs;
@@ -1481,12 +1496,16 @@ impl Store {
         Ok(())
     }
 
+    /// Runs the builder of `drv`, which writes `outputs`. A sandbox with a
+    /// store of its own has them there; they are moved to `dests` then.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_builder(
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
         inputs: &BTreeSet<StorePath>,
         outputs: &[&StorePath],
+        dests: &[PathBuf],
         opts: &BuildOptions,
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
@@ -1601,6 +1620,7 @@ impl Store {
                 &top_s,
                 inputs,
                 outputs,
+                dests,
                 opts,
                 build_log,
                 rewrites,
@@ -1621,11 +1641,10 @@ impl Store {
         }
         if let (Ok(()), Some(u)) = (&r, &user) {
             // The outputs go back to root before they are canonicalised.
-            r = outputs
+            r = dests
                 .iter()
-                .map(|p| self.real_path(p))
                 .filter(|p| p.symlink_metadata().is_ok())
-                .try_for_each(|p| u.take_back(&p));
+                .try_for_each(|p| u.take_back(p));
         }
         let failed = r.is_err();
         let cleaned = sb.cleanup();
@@ -1651,6 +1670,7 @@ impl Store {
         top_s: &str,
         inputs: &BTreeSet<StorePath>,
         outputs: &[&StorePath],
+        dests: &[PathBuf],
         opts: &BuildOptions,
         build_log: &BuildLog,
         rewrites: &BTreeMap<String, String>,
@@ -2073,7 +2093,7 @@ impl Store {
                 self.dir.print(drv_path)
             )));
         }
-        sb.collect_outputs(self, outputs)
+        sb.collect_outputs(self, outputs, dests)
     }
 
     pub(crate) fn builtin_fetchurl(
@@ -2097,28 +2117,29 @@ impl Store {
             real.clone()
         };
         log.info(&format!("downloading '{url}'"));
-        let mut cmd = Command::new("curl");
-        cmd.args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
-        .arg(&dest)
-        .arg(url);
-        let st = match &opts.cancel {
-            Some(c) => c.status(&mut cmd),
-            None => {
-                close_inherited(&mut cmd);
-                cmd.status()
+        let cancelled = || opts.check_cancelled();
+        crate::retry::Retry::configured().run_unless(cancelled, "download", url, || {
+            let mut cmd = Command::new("curl");
+            cmd.args(["--fail", "--location", "--silent", "--show-error"])
+                .args(crate::transfer::args())
+                .args(crate::http::REPORT)
+                .arg("--output")
+                .arg(&dest);
+            crate::http::download_with(&mut cmd, url)?;
+            let out = match &opts.cancel {
+                Some(c) => c.output(&mut cmd),
+                None => {
+                    close_inherited(&mut cmd);
+                    cmd.output()
+                }
             }
-        }
-        .map_err(|e| format!("running curl: {e}"))?;
-        opts.check_cancelled()?;
-        if !st.success() {
-            return Err(format!("downloading '{url}' failed ({st})"));
-        }
+            .map_err(|e| format!("running curl: {e}"))?;
+            opts.check_cancelled()?;
+            Ok(match out.status.success() {
+                true => Ok(()),
+                false => Err(crate::http::failure(out.status, &out.stderr)),
+            })
+        })?;
         if unpack {
             let r = unpack_nar(url, &dest, &real);
             let _ = fs::remove_file(&dest);
@@ -2136,34 +2157,17 @@ impl Store {
 /// Restores the NAR in `file` to `dest`, decompressing by the URL's
 /// extension like Nix's builtin fetcher.
 fn unpack_nar(url: &str, file: &Path, dest: &Path) -> Result<()> {
-    let tool = [
-        (".xz", "xz"),
-        (".bz2", "bzip2"),
-        (".zst", "zstd"),
-        (".gz", "gzip"),
-        (".br", "brotli"),
-    ]
-    .iter()
-    .find(|(ext, _)| url.ends_with(ext))
-    .map(|(_, t)| *t);
-    let err = |e: std::io::Error| format!("unpacking '{url}': {e}");
-    match tool {
-        None => nar::restore(fs::File::open(file).map_err(err)?, dest).map_err(err),
-        Some(t) => {
-            let mut child = Command::new(t)
-                .args(["-d", "-c"])
-                .arg(file)
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("running {t}: {e}"))?;
-            let r = nar::restore(child.stdout.take().unwrap(), dest).map_err(err);
-            let st = child.wait().map_err(|e| format!("waiting for {t}: {e}"))?;
-            if !st.success() {
-                return Err(format!("decompressing '{url}' with {t} failed ({st})"));
-            }
-            r
-        }
-    }
+    let methods = [
+        (".xz", Compression::Xz),
+        (".bz2", Compression::Bzip2),
+        (".zst", Compression::Zstd),
+        (".gz", Compression::Gzip),
+        (".br", Compression::Brotli),
+    ];
+    let method = methods.iter().find(|(ext, _)| url.ends_with(ext));
+    let method = method.map_or(Compression::None, |m| m.1);
+    let unpack = || nar::restore(method.decoder(fs::File::open(file)?)?, dest);
+    unpack().map_err(|e| format!("unpacking '{url}': {e}"))
 }
 
 /// The log pipe of a builder. It ends when every process that has it open
@@ -2446,7 +2450,7 @@ pub(crate) fn kill_group(pgid: libc::pid_t) {
 pub(crate) type Built = Mutex<HashMap<StorePath, BTreeMap<String, StorePath>>>;
 
 /// Files that are removed when this is dropped.
-struct Unused(Vec<PathBuf>);
+pub(crate) struct Unused(pub(crate) Vec<PathBuf>);
 
 impl Drop for Unused {
     fn drop(&mut self) {

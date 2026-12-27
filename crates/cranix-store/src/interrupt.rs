@@ -16,8 +16,6 @@ static COLLECTING: AtomicUsize = AtomicUsize::new(0);
 static COLLECTS: AtomicUsize = AtomicUsize::new(0);
 static BUILDING: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
-/// How many builds are at a point where the store is not as it was.
-static CRITICAL: AtomicUsize = AtomicUsize::new(0);
 /// The programs that do the work of this one.
 static CHILDREN: Mutex<Vec<libc::pid_t>> = Mutex::new(Vec::new());
 static REPORTED: AtomicBool = AtomicBool::new(false);
@@ -26,8 +24,8 @@ static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// How long the end of the program waits for its builds.
 const PATIENCE: Duration = Duration::from_secs(3);
-/// The same for builds that have to put the store in order.
-const LONG_PATIENCE: Duration = Duration::from_secs(60);
+/// The same for the programs that do the work of this one.
+const CHILD_PATIENCE: Duration = Duration::from_secs(63);
 
 /// Has the program go on after an interrupt until it is dropped.
 pub struct Collect(());
@@ -67,23 +65,6 @@ impl Building {
 impl Drop for Building {
     fn drop(&mut self) {
         BUILDING.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Has the end of the program wait longer until it is dropped, since the
-/// store is not as it was.
-pub(crate) struct Critical(());
-
-impl Critical {
-    pub(crate) fn start() -> Critical {
-        CRITICAL.fetch_add(1, Ordering::SeqCst);
-        Critical(())
-    }
-}
-
-impl Drop for Critical {
-    fn drop(&mut self) {
-        CRITICAL.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -182,11 +163,10 @@ pub fn is_reported() -> bool {
 pub fn wait_for_builds() {
     let start = Instant::now();
     while is_building() || !CHILDREN.lock().unwrap().is_empty() {
-        let patience = match CRITICAL.load(Ordering::SeqCst) > 0 {
-            true => LONG_PATIENCE,
-            false if is_building() => PATIENCE,
+        let patience = match is_building() {
+            true => PATIENCE,
             // A child waits for its own builds.
-            false => PATIENCE + LONG_PATIENCE,
+            false => CHILD_PATIENCE,
         };
         if start.elapsed() > patience {
             return;

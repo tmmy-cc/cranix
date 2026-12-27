@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::ffi::OsStrExt;
 use std::rc::Rc;
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
@@ -457,7 +456,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("getEnv", 1, |ev, a| {
         let k = ev.force_plain_str(&a[0])?;
-        if ev.opts.pure {
+        if ev.is_restricted() {
             return Ok(Value::str(""));
         }
         Ok(Value::str(std::env::var(k).unwrap_or_default()))
@@ -484,7 +483,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     ))),
     prim!("hashFile", 2, |ev, a| {
         let algo = parse_algo(&ev.force_plain_str(&a[0])?)?;
-        let p = ev.coerce_to_path_value(&a[1], &mut Context::new())?;
+        let mut ctx = Context::new();
+        let p = ev.coerce_to_path_value(&a[1], &mut ctx)?;
+        let p = realise_context(ev, p.to_string(), &ctx)?;
         let data = read_file(ev, &p)?;
         Ok(Value::str(Hash::digest(algo, &data).to_base16()))
     }),
@@ -499,7 +500,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("import", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
-        ev.import(&p)
+        match crate::derivation::imported(ev, &p)? {
+            Some(v) => Ok(v),
+            None => ev.import(&p),
+        }
     }),
     prim!("intersectAttrs", 2, |ev, a| {
         let x = ev.force_attrs(&a[0])?;
@@ -691,21 +695,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         add_value_to_store(ev, &p, &ctx, &name, filter, method, expected)
     }),
     prim!("pathExists", 1, |ev, a| {
-        let mut ctx = Context::new();
-        let p = ev.coerce_to_path_value(&a[0], &mut ctx)?;
-        // A trailing `/` or `/.` asks whether the path is a directory.
-        if let Some((_, shown, real)) = crate::parser::search_path_parts(&p) {
-            let must_be_dir = shown.ends_with('/') || shown.ends_with("/.");
-            return Ok(Value::Bool(search_path_exists(shown, real, must_be_dir)));
+        match path_exists(ev, &a[0]) {
+            // What must not be read is not there.
+            Err(e) if e.kind == ErrKind::Restricted => Ok(Value::Bool(false)),
+            r => r.map(Value::Bool),
         }
-        let must_be_dir = p.ends_with('/') || p.ends_with("/.");
-        let real = ev.store.resolve(&canon_path(&p));
-        // The last component is not followed, so a dangling symlink exists.
-        Ok(Value::Bool(if must_be_dir {
-            real.is_dir()
-        } else {
-            real.symlink_metadata().is_ok()
-        }))
     }),
     prim!("placeholder", 1, |ev, a| {
         let o = ev.force_plain_str(&a[0])?;
@@ -735,19 +729,22 @@ pub static PRIMOPS: &[PrimOp] = &[
         if !crate::parser::has_file(path) {
             return err(format!("file '{}' does not exist", reader_name(&p)));
         }
-        let rd =
-            std::fs::read_dir(ev.store.resolve(&canon_path(path))).or_else(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => {
-                    err(format!("file '{}' does not exist", reader_name(&p)))
-                }
-                std::io::ErrorKind::NotADirectory => {
-                    err(format!("file '{}' is not a directory", reader_name(&p)))
-                }
-                _ => err(format!("reading directory '{}': {e}", reader_name(&p))),
-            })?;
+        let dir = ev.real_path(path)?;
+        let rd = std::fs::read_dir(ev.host_path(path, true)?).or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                err(format!("file '{}' does not exist", reader_name(&p)))
+            }
+            std::io::ErrorKind::NotADirectory => {
+                err(format!("file '{}' is not a directory", reader_name(&p)))
+            }
+            _ => err(format!("reading directory '{}': {e}", reader_name(&p))),
+        })?;
         let mut v = Vec::new();
         for e in rd {
             let e = e.or_else(|e| err(e.to_string()))?;
+            if !ev.may_read(&format!("{dir}/{}", e.file_name().to_string_lossy())) {
+                continue;
+            }
             let ft = e.file_type().or_else(|e| err(e.to_string()))?;
             let t = file_type_name(&ft);
             v.push((Sym::new(&e.file_name().to_string_lossy()), Value::str(t)));
@@ -776,9 +773,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             return err(format!("path '{}' does not exist", reader_name(&p)));
         }
         let md =
-            std::fs::symlink_metadata(ev.store.resolve(&canon_path(path))).or_else(|e| match e
-                .kind()
-            {
+            std::fs::symlink_metadata(ev.host_path(path, false)?).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
                     err(format!("path '{}' does not exist", reader_name(&p)))
                 }
@@ -807,7 +802,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("scopedImport", 2, |ev, a| {
         let scope = ev.force_attrs(&a[0])?;
         let p = realised_path(ev, &a[1])?;
-        ev.scoped_import(&p, &scope)
+        match crate::derivation::imported(ev, &p)? {
+            Some(v) => Ok(v),
+            None => ev.scoped_import(&p, &scope),
+        }
     }),
     prim!("seq", 2, |ev, a| {
         ev.force(&a[0])?;
@@ -881,6 +879,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("storePath", 1, |ev, a| {
         let mut ctx = Context::new();
         let p = ev.coerce_to_path_value(&a[0], &mut ctx)?;
+        if ev.opts.pure {
+            return err("'builtins.storePath' is not allowed in pure evaluation mode");
+        }
         if crate::parser::search_path_parts(&p).is_some() {
             return err(format!(
                 "path '{}' is not in the Nix store",
@@ -978,6 +979,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             .store
             .add_text(&name, c.s.as_bytes(), &refs)
             .or_else(err)?;
+        ev.allow(&p);
         let s = ev.store.dir.print(&p);
         Ok(Value::str_ctx(
             s.clone(),
@@ -1019,16 +1021,18 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("trace", 2, |ev, a| {
         let v = ev.force(&a[0])?;
-        match &v {
-            Value::Str(s) => eprintln!("trace: {}", s.s),
-            _ => eprintln!("trace: {}", crate::print::print_value(ev, &v, false)?),
-        }
+        let text = match &v {
+            Value::Str(s) => s.s.to_string(),
+            _ => crate::print::print_value(ev, &v, false)?,
+        };
+        cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
         ev.force(&a[1])
     }),
     prim!("traceVerbose", 2, |ev, a| {
         if ev.opts.trace_verbose {
             let v = ev.force(&a[0])?;
-            eprintln!("trace: {}", crate::print::print_value(ev, &v, false)?);
+            let text = crate::print::print_value(ev, &v, false)?;
+            cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
         }
         ev.force(&a[1])
     }),
@@ -1089,7 +1093,14 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("warn", 2, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;
-        eprintln!("evaluation warning: {s}");
+        let text = format!("evaluation warning: {s}");
+        cranix_fetchers::message(cranix_fetchers::LEVEL_WARN, &text);
+        if ev.abort_on_warn.get() {
+            return err_kind(
+                ErrKind::Abort,
+                "aborting to reveal stack trace of warning, as abort-on-warn is set",
+            );
+        }
         ev.force(&a[1])
     }),
     prim!("zipAttrsWith", 2, |ev, a| {
@@ -1140,6 +1151,24 @@ const DERIVATION_NIX: &str = concat!("\n", include_str!("derivation-internal.nix
 
 const FETCHURL_NIX: &str = "\n{\n  system ? \"\", # obsolete\n  url,\n  hash ? \"\", # an SRI hash\n\n  # Legacy hash specification\n  md5 ? \"\",\n  sha1 ? \"\",\n  sha256 ? \"\",\n  sha512 ? \"\",\n  outputHash ?\n    if hash != \"\" then\n      hash\n    else if sha512 != \"\" then\n      sha512\n    else if sha1 != \"\" then\n      sha1\n    else if md5 != \"\" then\n      md5\n    else\n      sha256,\n  outputHashAlgo ?\n    if hash != \"\" then\n      \"\"\n    else if sha512 != \"\" then\n      \"sha512\"\n    else if sha1 != \"\" then\n      \"sha1\"\n    else if md5 != \"\" then\n      \"md5\"\n    else\n      \"sha256\",\n\n  executable ? false,\n  unpack ? false,\n  name ? baseNameOf (toString url),\n  impure ? false,\n}:\n\nderivation (\n  {\n    builder = \"builtin:fetchurl\";\n\n    # New-style output content requirements.\n    outputHashMode = if unpack || executable then \"recursive\" else \"flat\";\n\n    inherit\n      name\n      url\n      executable\n      unpack\n      ;\n\n    system = \"builtin\";\n\n    # No need to double the amount of network traffic\n    preferLocalBuild = true;\n\n    # This attribute does nothing; it's here to avoid changing evaluation results.\n    impureEnvVars = [\n      \"http_proxy\"\n      \"https_proxy\"\n      \"ftp_proxy\"\n      \"all_proxy\"\n      \"no_proxy\"\n    ];\n\n    # To make \"nix-prefetch-url\" work.\n    urls = [ url ];\n  }\n  // (if impure then { __impure = true; } else { inherit outputHashAlgo outputHash; })\n)\n";
 
+fn path_exists(ev: &Eval, v: &Value) -> R<bool> {
+    let mut ctx = Context::new();
+    let p = ev.coerce_to_path_value(v, &mut ctx)?;
+    let p = realise_context(ev, p.to_string(), &ctx)?;
+    // A trailing `/` or `/.` asks whether the path is a directory.
+    if let Some((_, shown, real)) = crate::parser::search_path_parts(&p) {
+        let must_be_dir = shown.ends_with('/') || shown.ends_with("/.");
+        return Ok(search_path_exists(shown, real, must_be_dir));
+    }
+    let must_be_dir = p.ends_with('/') || p.ends_with("/.");
+    let real = ev.host_path(&p, must_be_dir)?;
+    // The last component is not followed, so a dangling symlink exists.
+    Ok(match must_be_dir {
+        true => real.is_dir(),
+        false => real.symlink_metadata().is_ok(),
+    })
+}
+
 /// Builds the base environment: its names (slot order) and values.
 pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
     let mut builtins: Vec<(Sym, Value)> = Vec::new();
@@ -1189,6 +1218,10 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
         ("derivation", derivation),
     ];
     for (k, v) in consts {
+        // Pure expressions must not see where and when they are evaluated.
+        if opts.pure && matches!(k, "currentSystem" | "currentTime") {
+            continue;
+        }
         builtins.push((Sym::new(k), v.clone()));
         if matches!(k, "true" | "false" | "null" | "derivation") {
             top.push((Sym::new(k), v));
@@ -1279,7 +1312,7 @@ fn read_file(ev: &Eval, p: &str) -> R<Vec<u8>> {
     if !crate::parser::has_file(real) {
         return err(format!("file '{}' does not exist", reader_name(p)));
     }
-    std::fs::read(ev.store.resolve(&canon_path(real))).or_else(|e| match e.kind() {
+    std::fs::read(ev.host_path(real, true)?).or_else(|e| match e.kind() {
         std::io::ErrorKind::NotFound => err(format!("file '{}' does not exist", reader_name(p))),
         _ => err(format!("reading '{}': {e}", reader_name(p))),
     })
@@ -1294,23 +1327,62 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
     }
     let mut ctx = Context::new();
     let p = ev.coerce_to_path(&v, &mut ctx)?;
-    realise_in(ev, &ctx, p)
+    realise_context(ev, p, &ctx)
 }
 
-/// Builds the derivation outputs in `ctx`, and gives `p` with the paths of
-/// those that were unknown until now.
-fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
+/// Builds the derivation outputs in the context `ctx` of the path `p`,
+/// which is about to be read, and returns the path of the built output.
+fn realise_context(ev: &Eval, p: String, ctx: &Context) -> R<String> {
+    let mut first = None;
     let outputs: Vec<_> = ctx
         .iter()
         .filter_map(|c| match c {
             CtxElem::Built { drv, output } => {
+                first.get_or_insert_with(|| format!("{drv}^{output}"));
                 Some((ev.store.dir.parse(drv).ok()?, output.to_string()))
             }
             _ => None,
         })
         .collect();
-    if outputs.is_empty() {
+    let Some(first) = first else {
         return Ok(p);
+    };
+    realise_for_import(ev, &p, &outputs, &first).map_err(|mut e| {
+        e.trace
+            .push(format!("while realising the context of path '{p}'"));
+        e
+    })
+}
+
+/// Builds `outputs`, of which `first` names one, because the path `p` is read,
+/// and returns the path with their outputs filled in.
+fn realise_for_import(
+    ev: &Eval,
+    p: &str,
+    outputs: &[(StorePath, String)],
+    first: &str,
+) -> R<String> {
+    // Without permission to build, what is there already can be read.
+    let present = || {
+        outputs.iter().all(|(d, o)| {
+            ev.store.read_derivation(d).is_ok_and(|drv| {
+                matches!(ev.store.output_path(d, &drv, o), Ok(Some(p)) if ev.store.is_valid(&p))
+            })
+        })
+    };
+    let allowed = ev.allow_ifd.get() || ev.present_ifd.get() && present();
+    if !allowed {
+        return err_kind(
+            ErrKind::Ifd,
+            format!(
+                "cannot build '{first}' during evaluation because the option 'allow-import-from-derivation' is disabled"
+            ),
+        );
+    }
+    if ev.trace_ifd.get() {
+        cranix_fetchers::warn(format!(
+            "built '{first}' during evaluation due to an import from derivation"
+        ));
     }
     let opts = cranix_store::build::BuildOptions {
         system: ev.opts.system.clone(),
@@ -1325,6 +1397,7 @@ fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.
     let mut rewrites = std::collections::BTreeMap::new();
+    ev.allow_closure(built.values().flat_map(|o| o.values().cloned()))?;
     for (drv, outs) in &built {
         for (o, path) in outs {
             rewrites.insert(
@@ -1333,7 +1406,7 @@ fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
             );
         }
     }
-    Ok(cranix_core::derivation::rewrite_strings(&p, &rewrites))
+    Ok(cranix_core::derivation::rewrite_strings(p, &rewrites))
 }
 
 fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
@@ -1346,7 +1419,10 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
         let Some(p) = e.get_str("path") else { continue };
         let entry = match ev.force(&p)? {
             Value::Path(p) => p.to_string(),
-            _ => ev.force_plain_str(&p)?,
+            _ => {
+                let s = ev.force_str(&p)?;
+                realise_context(ev, s.s.clone(), &s.ctx)?
+            }
         };
         let rest = if prefix.is_empty() {
             Some(format!("/{name}"))
@@ -1365,6 +1441,17 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
             // entry: `<nix/../../../etc/passwd>` names `/etc/passwd`
             // inside it, not the host's.
             let full = canon_path(&format!("{base}{}", canon_path(&rest)));
+            let real_base = ev.real_path(&base)?;
+            if !ev.may_read(&real_base) {
+                // An entry that is a link to elsewhere counts as missing.
+                ev.check_access(&canon_path(&base))?;
+                continue;
+            }
+            if !ev.store.resolve(&real_base).exists() {
+                continue;
+            }
+            let full = ev.real_path(&full)?;
+            ev.check_access(&full)?;
             if ev.store.resolve(&full).exists() {
                 return Ok(Value::Path(full.into()));
             }
@@ -1397,6 +1484,14 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
         ));
     }
     // Thrown so that `tryEval <name>` can probe for optional entries.
+    if ev.opts.pure {
+        return err_kind(
+            ErrKind::Throw,
+            format!(
+                "cannot look up '<{name}>' in pure evaluation mode (use '--impure' to override)"
+            ),
+        );
+    }
     err_kind(
         ErrKind::Throw,
         format!(
@@ -1434,7 +1529,7 @@ fn add_value_to_store(
     if !ctx.is_empty() && ev.store.dir.is_in_store(&canon_path(&p)) {
         // A store that cannot build reads the outputs of the host's store.
         if ev.store.can_build() || !ev.store.resolve(&canon_path(&p)).exists() {
-            p = realise_in(ev, ctx, p.into_owned())?.into();
+            p = realise_context(ev, p.into_owned(), ctx)?.into();
         }
         if let Some((root, _)) = ev.store.dir.to_store_path(&canon_path(&p)) {
             refs = ev.store.references_here_or_on_host(&root).or_else(err)?;
@@ -1456,6 +1551,7 @@ fn add_value_to_store(
         }
         _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
     };
+    ev.allow(&sp);
     if expected.is_some_and(|e| e != sp) {
         return err(format!(
             "store path mismatch in (possibly filtered) path added from '{}'",
@@ -1488,7 +1584,7 @@ fn copy_value_to_store(
         let dir = ev.scratch_dir("cranix-corepkgs")?;
         let core = corepkg("fetchurl.nix").unwrap_or_default();
         let r = match std::fs::write(dir.join("fetchurl.nix"), core) {
-            Ok(()) => add_path_source(ev, p, shown, &dir, name, filter, method, refs),
+            Ok(()) => add_path_source(ev, p, shown, None, &dir, name, filter, method, refs),
             Err(e) => err(format!("copying '{}': {e}", reader_name(p))),
         };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1496,21 +1592,33 @@ fn copy_value_to_store(
     }
     if let Some(core) = real.strip_prefix("/__corepkgs__/").and_then(corepkg) {
         let tmp = ev.scratch_file("cranix-corepkg", core.as_bytes())?;
-        let r = add_path_source(ev, p, shown, &tmp, name, filter, method, refs);
+        let r = add_path_source(ev, p, shown, None, &tmp, name, filter, method, refs);
         let _ = std::fs::remove_file(&tmp);
         return r;
     }
     // As Nix, a symbolic link is followed: the tree it names is added, and
     // the filter sees the paths of that tree.
-    let target = resolve_symlinks(ev, &canon_path(real))?;
+    let target = match ev.is_restricted() {
+        true => ev.checked_path(real, true)?,
+        false => resolve_symlinks(ev, &canon_path(real))?,
+    };
     let host = ev.store.resolve(&target);
     let base = if shown == real { &target } else { shown };
-    add_path_source(ev, p, base, &host, name, filter, method, refs)
+    let partial = ev.is_partial(&target).then_some(target.as_str());
+    add_path_source(ev, p, base, partial, &host, name, filter, method, refs)
 }
 
 /// `path` with every symbolic link in it followed, inside the store too.
 /// From an entry that does not exist on, the rest is taken as it is.
-fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
+pub(crate) fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
+    resolve_links(path, |p| {
+        let to = std::fs::read_link(ev.store.resolve(p)).ok()?;
+        Some(to.to_string_lossy().into_owned())
+    })
+}
+
+/// `path` with the links in it, which `link` gives the target of, followed.
+pub(crate) fn resolve_links(path: &str, link: impl Fn(&str) -> Option<String>) -> R<String> {
     let mut todo: Vec<String> = path.rsplit('/').map(str::to_string).collect();
     let mut done = String::new();
     let mut followed = 0;
@@ -1524,31 +1632,32 @@ fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
             _ => {}
         }
         let next = format!("{done}/{part}");
-        let host = ev.store.resolve(&next);
-        match std::fs::read_link(&host) {
-            Ok(to) => {
+        match link(&next) {
+            Some(to) => {
                 followed += 1;
                 if followed > 1024 {
                     return err(format!("infinite symlink recursion in path '{path}'"));
                 }
-                if to.is_absolute() {
+                if to.starts_with('/') {
                     done.clear();
                 }
-                todo.extend(to.to_string_lossy().rsplit('/').map(str::to_string));
+                todo.extend(to.rsplit('/').map(str::to_string));
             }
-            Err(_) => done = next,
+            None => done = next,
         }
     }
     Ok(if done.is_empty() { "/".into() } else { done })
 }
 
 /// Adds `real` to the store for the path value `p`; the filter sees its
-/// entries below `logical_base`.
+/// entries below `logical_base`. `partial` names the directory when only
+/// some of what is in it may be read, and the rest is left out.
 #[allow(clippy::too_many_arguments)]
 fn add_path_source(
     ev: &Eval,
     p: &str,
     logical_base: &str,
+    partial: Option<&str>,
     real: &std::path::Path,
     name: &str,
     filter: Option<Value>,
@@ -1562,15 +1671,19 @@ fn add_path_source(
         None => None,
     };
     let mut cb = |path: &std::path::Path, md: &std::fs::Metadata| -> std::io::Result<bool> {
-        let f = filter.as_ref().unwrap();
-        // As in Nix, the name is that in the NAR.
-        let dir = path.parent().unwrap_or(path);
-        let file = path.file_name().unwrap_or_default().as_bytes();
-        let path = dir.join(std::ffi::OsStr::from_bytes(
-            cranix_core::nar::archived_name(file),
-        ));
         let ps = path.to_string_lossy();
-        let logical = canon_path(&format!("{logical_base}{}", &ps[real_prefix.len()..]));
+        let below = &ps[real_prefix.len()..];
+        if partial.is_some_and(|dir| !ev.may_read(&canon_path(&format!("{dir}/{below}")))) {
+            return Ok(false);
+        }
+        let Some(f) = &filter else {
+            return Ok(true);
+        };
+        // As in Nix, the name is that in the NAR.
+        let (dir, file) = below.rsplit_once('/').unwrap_or(("", below));
+        let file = cranix_core::nar::archived_name(file.as_bytes());
+        let file = String::from_utf8_lossy(file);
+        let logical = canon_path(&format!("{logical_base}{dir}/{file}"));
         let ty = file_type_name(&md.file_type());
         let r = ev
             .call2(f, Value::str(logical), Value::str(ty))
@@ -1587,7 +1700,7 @@ fn add_path_source(
         real,
         name,
         method,
-        if filter.is_some() {
+        if filter.is_some() || partial.is_some() {
             Some(&mut cb as cranix_core::nar::Filter<'_>)
         } else {
             None

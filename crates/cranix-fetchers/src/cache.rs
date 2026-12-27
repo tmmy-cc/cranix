@@ -14,16 +14,8 @@ use serde_json::json;
 use crate::attrs::{self, Attr, Attrs};
 
 fn cache_dir(store: &Store) -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".cache"))
-        });
-    match base {
-        Some(b) => b.join("cranix").join("fetcher-cache-v1"),
+    match cranix_store::dirs::cache() {
+        Some(d) => d.join("fetcher-cache-v1"),
         None => store.state_dir().join("fetcher-cache"),
     }
 }

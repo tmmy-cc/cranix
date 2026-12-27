@@ -8,7 +8,10 @@ license.workspace = true
 [dependencies]
 cranix-core.workspace = true
 libc.workspace = true
-zstd = "0.14"
+zstd = { version = "0.14", features = ["zstdmt"] }
+flate2 = "1"
+brotli = "8"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "frame"] }
 xz2 = "0.1"
 bzip2 = { version = "0.6", features = ["static"] }
 # Builds the bundled liblzma so the binary does not depend on a system one.

@@ -770,6 +770,15 @@ impl Thunk {
         }
     }
 
+    /// The expression and environment of a thunk that was never forced.
+    pub fn pending(&self) -> Option<(&'static Expr, Rc<Env>)> {
+        // SAFETY: as in `peek`.
+        match unsafe { &*self.0.get() } {
+            ThunkState::Pending(e, env) => Some((e, env.clone())),
+            _ => None,
+        }
+    }
+
     pub fn is_blackhole(&self) -> bool {
         // SAFETY: as in `peek`.
         matches!(unsafe { &*self.0.get() }, ThunkState::Blackhole)

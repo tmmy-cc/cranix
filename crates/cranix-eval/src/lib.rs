@@ -1,5 +1,6 @@
 //! The Nix language: parser, scope-resolving compiler and lazy evaluator.
 
+mod access;
 pub mod ast;
 pub mod astcache;
 pub mod builtins;
@@ -13,6 +14,7 @@ pub mod parser;
 pub mod print;
 pub mod profiler;
 pub mod scope;
+mod show;
 pub mod stack;
 pub mod toml;
 pub mod value;

@@ -144,7 +144,7 @@ pub fn open_cache(url: &str, s: &Settings) -> Result<BinaryCache> {
         ));
     }
     let mut refs: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
-    refs.extend(cache.param("secret-key"));
+    refs.extend(cache.secret_keys());
     let signers = crate::binary_cache::read_signers(refs, s)?;
     if signers.is_empty() {
         return Err(format!(
@@ -159,7 +159,7 @@ pub fn open_cache(url: &str, s: &Settings) -> Result<BinaryCache> {
 pub fn http_client(s: &Settings) -> HttpClient {
     HttpClient::new()
         .netrc_file(Some(s.netrc_file.clone().into()))
-        .attempts(s.download_attempts)
+        .retry(s.retry)
 }
 
 /// Parses `trusted-public-keys`, warning about malformed entries.

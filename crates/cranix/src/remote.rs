@@ -124,6 +124,9 @@ impl Session {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
         let c = &mut self.conn;
+        if let Some(l) = &opts.logger {
+            l.show_output(opts.print_logs);
+        }
         c.set_log(LogOptions {
             build_logs: opts.print_logs,
             activities: opts.logger.clone(),
@@ -165,6 +168,10 @@ impl Session {
                 continue;
             };
             if !res.status.success() {
+                if let Some(f) = &opts.failures {
+                    let failed = &mut f.lock().unwrap().failed;
+                    failed.insert(drv, res.error_msg.clone());
+                }
                 errors.push(res.error_msg);
                 continue;
             }
@@ -201,6 +208,21 @@ impl Session {
         Ok(out)
     }
 
+    /// Rebuilds the derivations of `wanted` on the daemon, with the options
+    /// of the last build, and fails with the outputs that differ.
+    pub fn check(&mut self, wanted: &Wanted) -> Result<(), String> {
+        let results = self.conn.check_paths(&targets(wanted))?;
+        let failed: Vec<String> = results
+            .into_iter()
+            .filter(|(_, r)| !r.status.success())
+            .map(|(_, r)| r.error_msg)
+            .collect();
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("\n")),
+        }
+    }
+
     /// The store directory the daemon serves.
     pub fn store_dir(&mut self) -> Result<StoreDir, String> {
         self.conn.remote_store_dir()
@@ -226,7 +248,7 @@ impl Session {
         if !missing.is_empty() {
             let infos = eval.infos_to_send(&missing)?;
             let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
-                cranix_core::nar::dump(&eval.real_path(&info.path), w)
+                cranix_core::nar::dump(&eval.readable_path(&info.path), w)
             };
             c.add_paths(&infos, &nar_of, false)?;
         }

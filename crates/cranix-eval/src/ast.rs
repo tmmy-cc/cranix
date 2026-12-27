@@ -27,19 +27,19 @@ pub enum BinOp {
     Div,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StrPart {
     Lit(String),
     Interp(Box<Ast>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AttrName {
     Static(Sym),
     Dynamic(Box<Ast>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Binding {
     Attr(Vec<AttrName>, Ast, Pos),
     Inherit(Option<Ast>, Vec<(Sym, Pos)>),
@@ -49,40 +49,40 @@ pub enum Binding {
 // that `Ast` stays at 32 bytes: the tree of a big file has a node for every
 // variable and operator, and each pays for the largest variant.
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SelectNode {
     pub expr: Ast,
     pub path: Box<[AttrName]>,
     pub default: Option<Ast>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LambdaNode {
     pub arg: Option<Sym>,
     pub formals: Option<Box<Formals>>,
     pub body: Ast,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AppNode {
     pub fun: Ast,
     pub args: Box<[Ast]>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LetNode {
     pub bindings: Box<[Binding]>,
     pub body: Ast,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IfNode {
     pub cond: Ast,
     pub then: Ast,
     pub otherwise: Ast,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Formals {
     pub entries: Vec<(Sym, Option<Ast>)>,
     pub ellipsis: bool,
@@ -90,7 +90,7 @@ pub struct Formals {
     pub positions: Vec<Pos>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Ast {
     Int(i64),
     Float(f64),

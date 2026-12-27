@@ -28,6 +28,14 @@ pub mod res {
     pub const SET_EXPECTED: u64 = 106;
 }
 
+/// The name of the derivation at the path `drv`, which starts the lines its
+/// build prints.
+pub fn build_name(drv: &str) -> &str {
+    let base = drv.rsplit('/').next().unwrap_or(drv);
+    let name = base.split_once('-').map_or(base, |(_, n)| n);
+    name.strip_suffix(".drv").unwrap_or(name)
+}
+
 /// Verbosity levels, numbered as in Nix.
 pub mod lvl {
     pub const ERROR: u64 = 0;

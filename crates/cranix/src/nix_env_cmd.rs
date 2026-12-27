@@ -202,7 +202,9 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
     let target = std::fs::canonicalize(&manifest)
         .map_err(|e| format!("resolving '{}': {e}", manifest.display()))?;
     let r = (|| -> cranix_eval::R<Vec<Elem>> {
-        let v = ev.import(&target.to_string_lossy())?;
+        let target = target.to_string_lossy();
+        ev.allow_file(&target);
+        let v = ev.import(&target)?;
         let mut out = Vec::new();
         for (i, x) in ev.force_list(&v)?.iter().enumerate() {
             out.push(elem_of(ev, &x.get(), &i.to_string())?);

@@ -93,6 +93,13 @@ fn a_store_path_value_is_the_flake_root_in_pure_evaluation() {
         .unwrap();
     let root = ev.store.dir.print(&sp);
     let flake = format!("(builtins.getFlake (/. + \"{root}/sub\"))");
+    // Only a path that the evaluation was given can be read.
+    let msg = error(&ev, &format!("{flake}.z"));
+    assert!(
+        msg.contains("is forbidden in pure evaluation mode"),
+        "{msg}"
+    );
+    ev.allow(&sp);
     // The path is used where it is: nothing is copied and nothing is
     // fetched, so there are no source attributes beyond the path.
     let v = ev

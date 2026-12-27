@@ -1,7 +1,7 @@
 //! Client side of the worker protocol: talks to `nix-daemon` (or `cranix
 //! daemon`) over a Unix socket or over `ssh … nix-daemon --stdio`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
+use cranix_store::activity::{act, build_name};
 use cranix_store::cancel::Cancel;
 use cranix_store::{Missing, PathInfo, Registered};
 
@@ -227,9 +228,7 @@ pub(crate) fn ssh_command(
     let mut c = Command::new("ssh");
     cranix_store::build::close_inherited(&mut c);
     c.arg("-x").arg("-a");
-    if let Ok(opts) = std::env::var("NIX_SSHOPTS") {
-        c.args(opts.split_whitespace());
-    }
+    c.args(cranix_store::ssh::options()?);
     if let Some(k) = params.get("ssh-key").filter(|k| !k.is_empty() && *k != "-") {
         c.arg("-i").arg(k);
     }
@@ -654,14 +653,22 @@ impl Connection {
         Ok(())
     }
 
-    /// `BuildPathsWithResults`, emulated with `BuildPaths` and output map
-    /// queries on daemons older than protocol 1.34.
     pub fn build_paths_with_results(
         &mut self,
         targets: &[DerivedPath],
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        self.build_paths_in_mode(targets, 0)
+    }
+
+    /// `BuildPathsWithResults`, emulated with `BuildPaths` and output map
+    /// queries on daemons older than protocol 1.34.
+    pub fn build_paths_in_mode(
+        &mut self,
+        targets: &[DerivedPath],
+        mode: u64,
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         if minor(self.version) < 34 {
-            self.build_paths(targets, 0)?;
+            self.build_paths(targets, mode)?;
             let mut out = Vec::new();
             for t in targets {
                 let mut res = BuildResult::new(proto::BuildStatus::Built);
@@ -683,7 +690,7 @@ impl Connection {
         let sd = self.sd.clone();
         let r = self.simple(Op::BuildPathsWithResults, |w, sd| {
             proto::write_derived_paths(w, sd, targets)?;
-            w.write_u64(0)
+            w.write_u64(mode)
         })?;
         let e = ioe("reading reply");
         let n = r.read_u64().map_err(&e)?;
@@ -883,34 +890,46 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
     if let Some(l) = &log.activities {
         return forward_stderr(r, version, l.as_ref());
     }
+    // The names of the builds that run.
+    let mut names: HashMap<u64, String> = HashMap::new();
     loop {
         match r.read_u64().map_err(&e)? {
             proto::STDERR_LAST => return Ok(()),
             proto::STDERR_NEXT => print(&r.read_string().map_err(&e)?),
             proto::STDERR_ERROR => return Err(proto::read_error(r, version).map_err(&e)?),
             proto::STDERR_START_ACTIVITY => {
-                let _id = r.read_u64().map_err(&e)?;
+                let id = r.read_u64().map_err(&e)?;
                 let level = r.read_u64().map_err(&e)?;
-                let _ty = r.read_u64().map_err(&e)?;
+                let ty = r.read_u64().map_err(&e)?;
                 let text = r.read_string().map_err(&e)?;
-                proto::read_fields(r).map_err(&e)?;
+                let fields = proto::read_fields(r).map_err(&e)?;
+                if ty == act::BUILD
+                    && let Some(Field::Str(drv)) = fields.first()
+                {
+                    names.insert(id, build_name(drv).to_string());
+                }
                 let _parent = r.read_u64().map_err(&e)?;
                 if level <= 3 && !text.is_empty() && log.sink.is_none() {
                     print(&text);
                 }
             }
             proto::STDERR_STOP_ACTIVITY => {
-                r.read_u64().map_err(&e)?;
+                names.remove(&r.read_u64().map_err(&e)?);
             }
             proto::STDERR_RESULT => {
-                let _id = r.read_u64().map_err(&e)?;
+                let id = r.read_u64().map_err(&e)?;
                 let ty = r.read_u64().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
                 if ty == proto::RES_BUILD_LOG_LINE
                     && (log.build_logs || log.sink.is_some())
                     && let Some(Field::Str(s)) = fields.first()
                 {
-                    print(s);
+                    // Structured messages of the builder are no output.
+                    match names.get(&id).filter(|_| log.sink.is_none()) {
+                        Some(_) if s.starts_with("@nix ") => {}
+                        Some(n) => print(&format!("{n}> {s}")),
+                        None => print(s),
+                    }
                 }
             }
             proto::STDERR_READ | proto::STDERR_WRITE => {

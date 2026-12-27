@@ -797,9 +797,16 @@ fn draw(g: &mut Shared, now: f64, last: bool) {
 
 impl Sink for Live {
     fn event(&self, e: Event) {
+        super::record(&e);
         let now = self.t0.elapsed().as_secs_f64();
         let msg = matches!(e, Event::Msg { .. });
-        self.shared.0.lock().unwrap().state.apply(e, now);
+        let mut g = self.shared.0.lock().unwrap();
+        match e {
+            // Nothing draws it any more.
+            Event::Msg { text, .. } if g.done => eprintln!("{text}"),
+            e => g.state.apply(e, now),
+        }
+        drop(g);
         if msg {
             self.shared.1.notify_all();
         }

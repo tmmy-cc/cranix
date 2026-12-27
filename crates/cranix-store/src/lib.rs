@@ -15,8 +15,10 @@ mod ca;
 pub mod cancel;
 pub mod cgroup;
 pub mod check;
+pub mod compression;
+pub mod dirs;
 pub mod external_builder;
-mod fsutil;
+pub mod fsutil;
 pub mod gc_roots;
 pub mod http;
 pub mod interrupt;
@@ -30,17 +32,20 @@ mod output_checks;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
+pub mod retry;
 pub mod runtime_roots;
 pub mod s3;
 pub mod sandbox;
 pub mod select;
 pub mod settings;
 pub mod signer;
+pub mod ssh;
 pub mod substitute;
+pub mod transfer;
 pub mod upload;
 pub mod wanted;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -569,6 +574,11 @@ impl Store {
         PathBuf::from(logical)
     }
 
+    /// [`Store::resolve`] of the store path `p`.
+    pub fn readable_path(&self, p: &StorePath) -> PathBuf {
+        self.resolve(&self.dir.print(p))
+    }
+
     /// The state directory of Nix (`…/var/nix`).
     pub fn nix_state_dir(&self) -> Option<PathBuf> {
         Some(self.nix().state().to_path_buf())
@@ -656,6 +666,7 @@ impl Store {
     pub(crate) fn register_checked(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
         self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
+        fsutil::sync_path(&self.real_path(&info.path))?;
         self.nix()
             // As Nix: only a derivation's own outputs are listed, under its
             // own id. Registering an output would otherwise claim it is a
@@ -954,12 +965,24 @@ impl Store {
             }
             return self.add_git(src, name, HashAlgo::Sha256);
         }
+        // What the filter keeps while hashing is what is copied, since a
+        // filter may answer differently when asked again.
+        let mut kept = HashSet::new();
+        let mut record = filter.as_mut().map(|f| {
+            |path: &Path, md: &fs::Metadata| {
+                let keep = f(path, md)?;
+                if keep {
+                    kept.insert(path.to_path_buf());
+                }
+                Ok(keep)
+            }
+        });
         let (p, nar_hash, nar_size, ca) = match method {
             FileIngestion::Recursive => {
                 let (p, h, size) = self.compute_path_with_references(
                     src,
                     name,
-                    filter.as_mut().map(|f| &mut **f as nar::Filter<'_>),
+                    record.as_mut().map(|f| f as nar::Filter<'_>),
                     refs,
                 )?;
                 let ca = format!("fixed:r:sha256:{}", h.to_nix32());
@@ -988,7 +1011,9 @@ impl Store {
             deriver: None,
             ca: Some(ca),
         };
-        self.add_computed(src, info, method, &mut filter)
+        let mut replay = |path: &Path, _: &fs::Metadata| Ok(kept.contains(path));
+        let mut replay = filter.is_some().then_some(&mut replay as nar::Filter<'_>);
+        self.add_computed(src, info, method, &mut replay)
     }
 
     /// Copies `src` into the store as the path an add computed, and registers

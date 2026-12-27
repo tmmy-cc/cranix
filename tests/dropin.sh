@@ -42,7 +42,7 @@ cat > "$tmp/nixpkgs/default.nix" <<'NIX'
   mk = name: derivation {
     inherit name;
     nonce = builtins.getEnv "NONCE";
-    system = builtins.currentSystem;
+    system = builtins.currentSystem or (import ./system.nix);
     builder = "/bin/sh";
     args = [ "-c" "/bin/mkdir -p $out/bin; echo '#!/bin/sh' > $out/bin/activate; /bin/chmod +x $out/bin/activate" ];
   };
@@ -72,6 +72,7 @@ echo "== flake-based nixos-rebuild and home-manager"
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
 mkdir -p "$tmp/flake"
 cp -R "$tmp/nixpkgs" "$tmp/flake/nixpkgs"
+echo "\"$system\"" > "$tmp/flake/nixpkgs/system.nix"
 cat > "$tmp/flake/flake.nix" <<NIX
 {
   outputs = { self }: let

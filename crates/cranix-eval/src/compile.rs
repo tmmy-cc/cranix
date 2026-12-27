@@ -154,9 +154,9 @@ impl CompileError {
     }
 }
 
-type R<T> = Result<T, CompileError>;
+pub(crate) type R<T> = Result<T, CompileError>;
 
-enum Node {
+pub(crate) enum Node {
     Leaf(Ast, Pos),
     Inherit(Sym, Pos),
     InheritFrom(usize, Sym, Pos),
@@ -170,12 +170,12 @@ fn pos_table(mut v: Vec<(Sym, Pos)>) -> crate::value::PosTable {
 }
 
 #[derive(Default)]
-struct Tree {
-    statics: BTreeMap<Sym, Node>,
-    dynamics: Vec<(Ast, Node)>,
-    sources: Vec<Ast>,
+pub(crate) struct Tree {
+    pub(crate) statics: BTreeMap<Sym, Node>,
+    pub(crate) dynamics: Vec<(Ast, Node)>,
+    pub(crate) sources: Vec<Ast>,
     /// A `rec` set that later definitions of the same name merge into.
-    rec: bool,
+    pub(crate) rec: bool,
     /// Built from the rest of a dotted path such as `a.b.c = 1;`.
     from_path: bool,
 }
@@ -214,7 +214,7 @@ impl Node {
 }
 
 impl Tree {
-    fn from_bindings(bindings: Vec<Binding>) -> R<Tree> {
+    pub(crate) fn from_bindings(bindings: Vec<Binding>) -> R<Tree> {
         let mut t = Tree::default();
         for b in bindings {
             t.add(b)?;
@@ -284,26 +284,18 @@ impl Tree {
         };
         let incoming = match node {
             Node::Nested(t, _) => t,
-            Node::Leaf(
-                Ast::Attrs {
-                    rec: false,
-                    bindings,
-                    ..
-                },
-                _,
-            ) => Tree::from_bindings(bindings.into_vec())?,
+            // The `rec` of a later definition does not count.
+            Node::Leaf(Ast::Attrs { bindings, .. }, _) => Tree::from_bindings(bindings.into_vec())?,
             node => {
                 let mut e = dup(&name, pos, None, &node);
                 e.prev = Some(prev_pos);
                 return Err(e);
             }
         };
-        let from_path = incoming.from_path;
         merged.0.merge(incoming).map_err(|mut e| {
-            // A duplicate inside a merged attribute set literal keeps its own
-            // name; one on the path gets this attribute's name in front.
+            // The attribute that was merged comes in front of the name.
             match e.dup_path.as_mut() {
-                Some(path) if from_path => {
+                Some(path) => {
                     path.insert(0, name.to_string());
                     e.msg = format!("attribute '{}' already defined", path.join("."));
                 }

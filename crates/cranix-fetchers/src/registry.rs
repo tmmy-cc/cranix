@@ -147,7 +147,8 @@ pub fn override_registry(from: Input, to: Input, extra: Attrs) {
 }
 
 pub fn user_registry_path() -> String {
-    format!("{}/nix/registry.json", crate::settings::config_dir())
+    let dir = cranix_store::dirs::nix_config();
+    dir.join("registry.json").to_string_lossy().into_owned()
 }
 
 pub fn system_registry_path() -> String {
@@ -198,9 +199,11 @@ pub fn registries(store: &Store) -> Vec<(Kind, Registry)> {
 }
 
 /// Resolves an indirect input to a direct one. Returns the input and
-/// extra attributes (`dir`) of the matching entry.
-pub fn lookup(store: &Store, input: &Input) -> Result<(Input, Attrs)> {
-    let regs = registries(store);
+/// extra attributes (`dir`) of the matching entry. `limited` leaves out the
+/// registries of the user and the system.
+pub fn lookup(store: &Store, input: &Input, limited: bool) -> Result<(Input, Attrs)> {
+    let mut regs = registries(store);
+    regs.retain(|(k, _)| !limited || matches!(k, Kind::Flag | Kind::Global));
     let mut input = input.clone();
     let mut extra = Attrs::new();
     let orig = input.clone();

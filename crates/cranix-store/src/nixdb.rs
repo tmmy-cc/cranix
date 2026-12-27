@@ -288,8 +288,14 @@ impl NixDb {
         // up to an hour.
         conn.busy_timeout(Duration::from_secs(3600))
             .map_err(db_err("configuring the Nix database"))?;
-        conn.execute_batch("pragma foreign_keys = 1; pragma synchronous = normal;")
-            .map_err(db_err("configuring the Nix database"))?;
+        let sync = match crate::fsutil::sync_metadata() {
+            true => "normal",
+            false => "off",
+        };
+        conn.execute_batch(&format!(
+            "pragma foreign_keys = 1; pragma synchronous = {sync};"
+        ))
+        .map_err(db_err("configuring the Nix database"))?;
         if !conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(true) {
             conn.query_row("pragma journal_mode = wal", [], |_| Ok(()))
                 .map_err(db_err("configuring the Nix database"))?;

@@ -74,12 +74,7 @@ impl<'a> FromIterator<&'a (StorePath, String)> for Wanted {
 
 impl Store {
     /// Fails if `d`, at `drv`, lacks an output that is wanted.
-    pub(crate) fn check_wanted(
-        &self,
-        wanted: &Wanted,
-        drv: &StorePath,
-        d: &Derivation,
-    ) -> Result<()> {
+    pub fn check_wanted(&self, wanted: &Wanted, drv: &StorePath, d: &Derivation) -> Result<()> {
         let names = wanted.0.get(drv).and_then(|o| o.as_ref());
         match names
             .into_iter()

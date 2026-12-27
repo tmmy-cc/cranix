@@ -228,7 +228,8 @@ has the parameter `trusted=true`. Cache URLs take Nix's parameters
 (`https://host/cache?priority=10&trusted=true`). `builtins.storePath` substitutes
 missing paths the same way. Caches hold `/nix/store` paths, so substitution
 applies to the default chroot store. HTTP requests are retried on
-connection errors, 408, 429 and 5xx (`download-attempts`), and take
+connection errors, 408, 429 and most 5xx (the `filetransfer-retry-*`
+settings, or `retry-*` parameters of the cache URL), and take
 credentials from `netrc-file` (default `~/.config/cranix/netrc`). Lookups,
 including misses, are remembered per cache under the store's
 `narinfo-cache` directory for `narinfo-cache-positive-ttl` (30 days) and
@@ -345,22 +346,32 @@ and streams NARs as they arrive.
 
 **S3 caches.** `s3://BUCKET[/PREFIX]` keeps a binary cache in an S3 bucket
 or an S3 compatible object store, in the layout Nix uses, so Nix reads and
-writes the same bucket. Requests are signed with AWS signature version 4.
-Credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-`AWS_SESSION_TOKEN`, else from the profile named by `profile` (or
-`AWS_PROFILE`, or `default`) in `~/.aws/credentials` and `~/.aws/config`,
-else from the container credentials endpoint or the instance role of an
-EC2 instance; without any, requests go unsigned and read public buckets.
-The parameters are Nix's:
+writes the same bucket. Requests are signed with AWS signature version 4,
+with the first credentials of `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
+and `AWS_SESSION_TOKEN`, a session of `aws sso login`, `~/.aws/credentials`
+and `~/.aws/config` (keys or a role to assume), a web identity token
+(`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`), the container
+credentials endpoint and the instance role of an EC2 instance. `profile`,
+else `AWS_PROFILE`, else `default` names the profile. Without any
+credentials, requests go unsigned and read public buckets. `fetchurl` and
+`fetchTarball` download `s3://BUCKET/KEY` URLs the same way, with
+`versionId` for one version of the object. The parameters are Nix's:
 
 * `region` (default `us-east-1`), `profile`, `scheme` (`https` or `http`);
 * `endpoint=HOST[:PORT]` (or a URL) for an S3 compatible service, which is
   addressed by path (`ENDPOINT/BUCKET/KEY`); AWS buckets are addressed as
   `BUCKET.s3.REGION.amazonaws.com`, and `addressing-style=path|virtual`
   overrides either;
-* `compression`, `secret-key`, `priority` and `trusted`, as for every cache;
-* `multipart-threshold` (default 64 MiB): larger files go up as multipart
-  uploads in parts of `buffer-size` bytes (default 16 MiB, at least 5 MiB).
+* `storage-class` for the objects that are uploaded;
+* `multipart-upload=true` uploads files larger than `multipart-threshold`
+  (default 100 MiB) in parts of `multipart-chunk-size` (default 5 MiB).
+
+Every cache URL also takes `compression` (`xz`, `zstd`, `bzip2`, `gzip`,
+`br`, `lz4`, `lzma` or `none`), `compression-level`, `parallel-compression`,
+`secret-key`, `secret-keys` (separated by commas), `write-nar-listing`,
+`index-debug-info`, `priority` and `trusted`. HTTP and S3 caches take
+`narinfo-compression`, `ls-compression` and `log-compression`, and HTTP
+caches `tls-certificate` and `tls-private-key`.
 
 ```sh
 cranix copy --to 's3://my-cache?region=eu-central-1&secret-key=/path/to/key' ./result
@@ -467,9 +478,10 @@ Matching by product name has limits. A Nix package name that differs from
 the NVD product (`python3` against `python`, `gtk3` against
 `gtk+`) misses CVEs, and a name shared by unrelated software can match
 CVEs of the other one; a CPE in `meta.identifiers.cpe` with its vendor
-makes the match exact. Versions are compared by their release part, so
-Nix's patch levels and distribution patches are invisible: a package
-patched against a CVE still matches until a VEX statement says `fixed`.
+makes the match exact. Versions are compared by their release part and
+an upstream patch release such as `p2` of `1.9.17p2`, so the patches of a
+distribution are invisible: a package patched against a CVE still matches
+until a VEX statement says `fixed`.
 NVD ranges written for another versioning scheme compare loosely.
 
 **Example.** [`examples/nixos`](examples/nixos) is a small NixOS system on
@@ -478,10 +490,10 @@ NVD ranges written for another versioning scheme compare loosely.
 `cranix sbom` for it in CycloneDX and SPDX form and `cranix vuln-scan`
 against a fresh database, writes the revision and the findings by severity
 in its job summary, uploads the three documents as the artifact
-`example-sbom` and opens a pull request that commits them to
-`examples/sbom` when the revision changed (the first run adds the
-directory). The documents are deterministic: two runs on one revision give
-identical files (about 2.4 MB CycloneDX and 4 MB SPDX for 1500 components).
+`example-sbom` and commits them to [`examples/sbom`](examples/sbom)
+through a pull request when the revision changed. The documents are
+deterministic: two runs on one revision give identical files (about
+0.5 MB CycloneDX and 0.6 MB SPDX for 540 components).
 
 **Hardware and remote signing.** Every place that signs (`store sign`,
 `copy --to`, upload while building, `cache serve --sign`, `provenance`,
@@ -614,8 +626,9 @@ substitution, fetchers, experimental features, remote builders and the
 daemon. It is read in Nix's order, later sources winning:
 `$NIX_CONF_DIR/nix.conf` (`/etc/nix/nix.conf`), the user `nix.conf`
 (`$NIX_USER_CONF_FILES`, else `nix/nix.conf` under `$XDG_CONFIG_DIRS` and
-`$XDG_CONFIG_HOME`), `~/.config/cranix/cranix.conf`, `$CRANIX_CONFIG`,
-`$NIX_CONFIG`, and then the command line. Files may `include` and
+`$XDG_CONFIG_HOME`, or in `$NIX_CONFIG_HOME` itself),
+`~/.config/cranix/cranix.conf`, `$CRANIX_CONFIG`, `$NIX_CONFIG`, and then
+the command line. Files may `include` and
 `!include` others, and list settings take `extra-NAME` to append. Every
 setting also has the flags Nix derives from it: `--option NAME VALUE`,
 `--NAME VALUE`, `--extra-NAME VALUE` for lists and `--NAME`/`--no-NAME` for
@@ -906,7 +919,8 @@ registries, `getFlake`, `parseFlakeRef`).
 
 Fetched inputs get the same store paths and attributes as in Nix, and lock
 files are interchangeable with Nix's. Downloads and ref lookups are recorded
-in `~/.cache/cranix/fetcher-cache-v1` (`$XDG_CACHE_HOME` if set), Git clones
+in `~/.cache/cranix/fetcher-cache-v1` (below `$NIX_CACHE_HOME` or
+`$XDG_CACHE_HOME` if set), Git clones
 are kept in the store's state directory (`gitv3`), and both expire after
 `tarball-ttl` (read from `nix.conf`). Archives are decompressed
 with `gzip`, `xz`, `bzip2` or `zstd` and Git repositories are read with the

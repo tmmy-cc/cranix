@@ -7,12 +7,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use cranix_core::StorePath;
+use cranix_core::derivation::hash_placeholder;
+use cranix_core::{Derivation, StoreDir, StorePath};
 
-use crate::build::{Activity, BuildLog, BuildOptions};
+use crate::build::{Activity, BuildLog, BuildOptions, Unused};
 use crate::nar_import::PathLock;
 use crate::output_checks::OutputChecks;
-use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
+use crate::wanted::Wanted;
+use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs, sandbox};
 
 /// An output whose rebuild differs from the registered one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +28,27 @@ pub struct OutputDiff {
     pub kept: Option<PathBuf>,
 }
 
+impl OutputDiff {
+    pub fn message(&self, dir: &StoreDir, drv: &StorePath) -> String {
+        let mut msg = format!(
+            "output '{}' of '{}' differs from its rebuild:",
+            dir.print(&self.path),
+            dir.print(drv)
+        );
+        for line in &self.differences {
+            msg.push_str("\n  ");
+            msg.push_str(line);
+        }
+        if let Some(k) = &self.kept {
+            msg.push_str(&format!("\nthe rebuild is kept at '{}'", k.display()));
+        }
+        msg
+    }
+}
+
 impl Store {
     /// Rebuilds `drv_path`, whose outputs must all be valid, and compares
-    /// each rebuilt output with the registered one. The registered outputs
-    /// stay in place and are returned to their paths whatever the outcome.
+    /// each rebuilt output with the registered one, which stays as it is.
     /// Returns the outputs that differ.
     pub fn check_derivation(
         &self,
@@ -63,14 +82,20 @@ impl Store {
         if !self.can_build() {
             return Err(format!("cannot check '{drv_s}': this store cannot build"));
         }
+        // Kept from here on: a collection takes neither the outputs nor
+        // what the rebuild reads.
+        for (_, p) in &outputs {
+            self.add_temp_root(p)?;
+        }
+        self.realise_inputs(&drv, opts)?;
+        let _no_gc = self.gc_shared();
         let mut keys: Vec<String> = outputs
             .iter()
             .map(|(_, p)| format!("build:{}", self.real_path(p).display()))
             .collect();
         keys.sort();
         let _locks: Vec<PathLock> = keys.into_iter().map(PathLock::take).collect();
-        // Others, in this process and in others, wait while the registered
-        // outputs are not at their paths.
+        // Another rebuild uses the same paths in place of the outputs.
         let _out_locks = outputs
             .iter()
             .map(|(_, p)| {
@@ -101,67 +126,67 @@ impl Store {
         let mut candidates = inputs.clone();
         candidates.extend(outputs.iter().map(|(_, p)| p.clone()));
 
-        // The registered outputs wait beside their paths during the rebuild.
-        let aside: Vec<(PathBuf, PathBuf)> = outputs
-            .iter()
-            .map(|(_, p)| {
-                let real = self.real_path(p);
-                let orig = suffixed(&real, ".check-orig");
-                (real, orig)
-            })
-            .collect();
-        let _critical = crate::interrupt::Critical::start();
-        for ((real, orig), (_, p)) in aside.iter().zip(&outputs) {
-            // A rebuild that was killed left the registered output there.
-            if orig.symlink_metadata().is_ok() {
-                let want = self.query_info(p)?.map(|i| i.nar_hash);
-                if want == Some(Store::nar_hash(orig)?.0) {
-                    fsutil::remove_all(real)?;
-                    continue;
-                }
-                fsutil::remove_all(orig)?;
+        // The registered outputs stay at their paths, where others use
+        // them. A Linux sandbox has a store of its own, so the builder
+        // writes the same paths there; elsewhere it gets other ones, as in
+        // Nix, which are replaced in what it wrote.
+        let builtin = drv.builder.starts_with("builtin:");
+        let own_store = cfg!(target_os = "linux")
+            && !builtin
+            && opts.external_builder(&drv.platform).is_none()
+            && sandbox::plan(self, drv_path, &drv, &inputs, &opts)?.is_some();
+        let mut places = outputs.clone();
+        let mut rebuilt: Vec<PathBuf> = Vec::new();
+        let mut unused = Unused(Vec::new());
+        let mut redirected: BTreeMap<String, String> = BTreeMap::new();
+        for (_, p) in &mut places {
+            let other = self.fallback_path(drv_path, p)?;
+            let real = self.real_path(&other);
+            self.add_temp_root(&other)?;
+            // A rebuild that was killed left it.
+            fsutil::remove_all(&real)?;
+            unused.0.push(real.clone());
+            rebuilt.push(real);
+            if !own_store {
+                redirected.insert(other.hash_part().into(), p.hash_part().into());
+                *p = other;
             }
-            move_object(real, orig)
-                .map_err(|e| format!("moving '{}' aside: {e}", real.display()))?;
         }
-        let restore = || -> Result<()> {
-            for (real, orig) in &aside {
-                fsutil::remove_all(real)?;
-                move_object(orig, real)
-                    .map_err(|e| format!("restoring '{}': {e}", real.display()))?;
-            }
-            Ok(())
-        };
-
-        let rewrites: BTreeMap<String, String> = outputs
+        let mut rewrites: BTreeMap<String, String> = places
             .iter()
-            .map(|(n, p)| {
-                (
-                    cranix_core::derivation::hash_placeholder(n),
-                    self.dir.print(p),
-                )
-            })
+            .map(|(n, p)| (hash_placeholder(n), self.dir.print(p)))
             .collect();
-        let built = if drv.builder.starts_with("builtin:") {
+        rewrites.extend(
+            redirected
+                .iter()
+                .map(|(new, old)| (old.clone(), new.clone())),
+        );
+        let built = if builtin {
             match drv.builder.as_str() {
-                "builtin:fetchurl" => self.builtin_fetchurl(&drv, &outputs[0].1, &opts, &log),
-                "builtin:buildenv" => crate::buildenv::run(&drv, &self.real_path(&outputs[0].1)),
+                "builtin:fetchurl" => self.builtin_fetchurl(&drv, &places[0].1, &opts, &log),
+                "builtin:buildenv" => crate::buildenv::run(&drv, &rebuilt[0]),
                 b => Err(format!("unsupported builtin builder '{b}'")),
             }
         } else {
-            let outs: Vec<&StorePath> = outputs.iter().map(|(_, p)| p).collect();
-            self.run_builder(drv_path, &drv, &inputs, &outs, &opts, &log, &rewrites)
+            let outs: Vec<&StorePath> = places.iter().map(|(_, p)| p).collect();
+            self.run_builder(
+                drv_path, &drv, &inputs, &outs, &rebuilt, &opts, &log, &rewrites,
+            )
         };
-        let compared = built.and_then(|()| {
+        let diffs = built.and_then(|()| {
             let mut diffs = Vec::new();
             let mut infos = Vec::new();
-            for ((name, p), (real, orig)) in outputs.iter().zip(&aside) {
+            for ((name, p), real) in outputs.iter().zip(&rebuilt) {
                 if real.symlink_metadata().is_err() {
                     return Err(format!(
                         "the rebuild of '{drv_s}' did not produce output '{name}'"
                     ));
                 }
                 canonicalise(real)?;
+                if !redirected.is_empty() {
+                    self.rewrite_path(real, &redirected)?;
+                }
+                let registered = self.real_path(p);
                 let want = self.query_info(p)?.map(|i| i.nar_hash);
                 let (got, nar_size) = Store::nar_hash(real)?;
                 if want.as_ref() == Some(&got) {
@@ -181,12 +206,12 @@ impl Store {
                     continue;
                 }
                 let mut differences = Vec::new();
-                compare_trees(orig, real, Path::new(""), &mut differences)?;
+                compare_trees(&registered, real, Path::new(""), &mut differences)?;
                 if differences.is_empty() {
                     differences.push("the NAR hashes differ".into());
                 }
                 let kept = if opts.keep_failed {
-                    let dest = suffixed(real, ".check");
+                    let dest = suffixed(&registered, ".check");
                     fsutil::remove_all(&dest)?;
                     move_object(real, &dest)
                         .map_err(|e| format!("keeping '{}': {e}", dest.display()))?;
@@ -214,10 +239,7 @@ impl Store {
                 }
             }
             Ok(diffs)
-        });
-        let restored = restore();
-        let diffs = compared?;
-        restored?;
+        })?;
         // Nix runs the hook for a check build too, once nothing differs.
         if diffs.is_empty() {
             let outs = outputs
@@ -227,6 +249,39 @@ impl Store {
             self.run_post_build_hook(drv_path, &outs, &opts)?;
         }
         Ok(diffs)
+    }
+
+    /// Makes what a build of `drv` reads valid, and keeps it from being
+    /// collected.
+    fn realise_inputs(&self, drv: &Derivation, opts: &BuildOptions) -> Result<()> {
+        let mut wanted = Wanted::default();
+        for (d, outs) in &drv.input_drvs {
+            wanted.add(d, Some(outs));
+            let read = self.read_derivation(d)?;
+            for p in outs
+                .iter()
+                .filter_map(|o| read.outputs.get(o)?.path.as_ref())
+            {
+                self.add_temp_root(p)?;
+            }
+        }
+        for p in &drv.input_srcs {
+            self.add_temp_root(p)?;
+            if opts.substitute {
+                self.ensure_path_logged(p, opts.logger.as_ref())?;
+            } else if !self.is_valid(p) {
+                return Err(format!("path '{}' is not valid", self.dir.print(p)));
+            }
+        }
+        if drv.input_drvs.is_empty() {
+            return Ok(());
+        }
+        let opts = BuildOptions {
+            upload: None,
+            ..opts.clone()
+        };
+        self.realise_outputs(&wanted, &opts)?;
+        Ok(())
     }
 }
 

@@ -13,6 +13,7 @@ pub mod git;
 mod github;
 pub mod hg;
 pub mod input;
+mod lfs;
 pub mod registry;
 pub mod settings;
 pub mod storeutil;
@@ -91,8 +92,36 @@ pub fn format_date_signed(secs: i64) -> String {
     )
 }
 
+static MESSAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The verbosity levels of [`message`], numbered as in Nix.
+pub const LEVEL_ERROR: u64 = 0;
+pub const LEVEL_WARN: u64 = 1;
+
+static PRINTER: std::sync::OnceLock<fn(u64, &str)> = std::sync::OnceLock::new();
+
+/// Has [`message`] call `print` with the level and the text.
+pub fn print_messages_with(print: fn(u64, &str)) {
+    let _ = PRINTER.set(print);
+}
+
+/// Prints a warning or a trace for the user. It is counted, so that a result
+/// is not cached without it.
+pub fn message(level: u64, text: &str) {
+    MESSAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match PRINTER.get() {
+        Some(print) => print(level, text),
+        None => eprintln!("{text}"),
+    }
+}
+
+/// How many warnings and traces were printed so far.
+pub fn messages() -> usize {
+    MESSAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn warn(msg: impl AsRef<str>) {
-    eprintln!("warning: {}", msg.as_ref());
+    message(LEVEL_WARN, &format!("warning: {}", msg.as_ref()));
 }
 
 #[cfg(test)]

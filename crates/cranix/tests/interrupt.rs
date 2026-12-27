@@ -86,6 +86,13 @@ impl Env {
         (d, uri)
     }
 
+    /// How many store objects have the name of the output.
+    fn outputs(&self) -> usize {
+        let entries = fs::read_dir(self.root.join("s/store")).unwrap();
+        let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.ends_with("-d")).count()
+    }
+
     /// The process of the builder, once it runs.
     fn builder(&self) -> i32 {
         let file = self.root.join("pid");
@@ -201,8 +208,7 @@ fn a_second_signal_does_not_cut_the_end_short() {
         assert_interrupted(&child.wait_with_output().unwrap());
         wait_for("the end of the builder", || kill(builder, 0) != 0);
         assert_eq!(fs::read_to_string(path.trim()).unwrap(), "1\n");
-        let orig = format!("{}.check-orig", path.trim());
-        assert!(fs::symlink_metadata(orig).is_err());
+        assert_eq!(e.outputs(), 1);
     }
 }
 
@@ -223,6 +229,8 @@ fn a_killed_rebuild_loses_no_output() {
     fs::write(e.root.join("slow"), "").unwrap();
     let mut child = e.build(&["--rebuild"]).spawn().unwrap();
     let builder = e.builder();
+    // Others use the output while it is rebuilt.
+    assert_eq!(fs::read_to_string(path.trim()).unwrap(), "1\n");
     child.kill().unwrap();
     child.wait().unwrap();
     kill(builder, libc::SIGKILL);
@@ -231,6 +239,7 @@ fn a_killed_rebuild_loses_no_output() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
     assert_eq!(fs::read_to_string(path.trim()).unwrap(), "1\n");
+    assert_eq!(e.outputs(), 1);
 }
 
 #[test]

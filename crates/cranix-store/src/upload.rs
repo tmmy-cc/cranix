@@ -53,7 +53,7 @@ impl UploadTarget {
         }
         let opened = crate::substitute::open_cache(&s.upload_to, s).and_then(|cache| {
             let mut files: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
-            files.extend(cache.param("secret-key"));
+            files.extend(cache.secret_keys());
             let keys = read_signers(files, s)?;
             Ok((cache, keys))
         });
@@ -338,7 +338,7 @@ impl<'a> Uploads<'a> {
             copy.progress(0, info.nar_size, 0, 0);
             self.cache.add_path(
                 &store.dir,
-                &store.real_path(p),
+                &store.readable_path(p),
                 &info,
                 &store.query_sigs(p)?,
                 &self.target.keys,

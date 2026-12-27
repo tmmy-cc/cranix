@@ -4,11 +4,14 @@
 
 pub mod tree;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
-use std::sync::{Arc, OnceLock};
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use cranix_store::activity::{Field, act, lvl, res};
+use cranix_store::activity::{Field, act, build_name, lvl, res};
 use cranix_store::build::BuildLogger;
 use serde_json::{Value, json};
 
@@ -77,7 +80,8 @@ fn field_json(f: &Field) -> Value {
 }
 
 impl Event {
-    /// The event as a line of Nix's `internal-json` format.
+    /// The event as a line of Nix's `internal-json` format, without its
+    /// `@nix ` prefix.
     pub fn to_json(&self) -> Option<String> {
         let mut m = BTreeMap::new();
         let mut put = |k: &str, v: Value| {
@@ -119,13 +123,13 @@ impl Event {
             }
             Event::Failed { .. } => return None,
         }
-        Some(format!("@nix {}", serde_json::to_string(&m).ok()?))
+        serde_json::to_string(&m).ok()
     }
 
     /// Parses a line of the `internal-json` format.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_json(line: &str) -> Option<Event> {
-        let v: Value = serde_json::from_str(line.strip_prefix("@nix ")?).ok()?;
+        let v: Value = serde_json::from_str(line.strip_prefix("@nix ").unwrap_or(line)).ok()?;
         let u = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let fields = || -> Vec<Field> {
@@ -167,6 +171,19 @@ impl Event {
 /// Receives the events of a [`EventLogger`].
 pub trait Sink: Send + Sync {
     fn event(&self, e: Event);
+    /// A message about the activity `id`.
+    fn info(&self, id: u64, text: &str) {
+        self.event(output_line(id, text));
+    }
+    fn show_output(&self, _on: bool) {}
+}
+
+fn output_line(id: u64, line: &str) -> Event {
+    Event::Result {
+        id,
+        ty: res::BUILD_LOG_LINE,
+        fields: vec![line.into()],
+    }
 }
 
 /// A [`BuildLogger`] that turns every call into an [`Event`].
@@ -221,6 +238,12 @@ impl<S: Sink> BuildLogger for EventLogger<S> {
             fields: fields.to_vec(),
         });
     }
+    fn info(&self, id: u64, text: &str) {
+        self.0.info(id, text);
+    }
+    fn show_output(&self, on: bool) {
+        self.0.show_output(on);
+    }
     fn build_failed(&self, id: u64, error: &str) {
         self.0.event(Event::Failed {
             id,
@@ -234,19 +257,114 @@ pub struct JsonSink;
 
 impl Sink for JsonSink {
     fn event(&self, e: Event) {
+        record(&e);
         if let Some(l) = e.to_json() {
             let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "{l}");
+            let _ = writeln!(err, "@nix {l}");
         }
+    }
+}
+
+/// Writes what builds write without a logger, while `json-log-path` has
+/// the events.
+#[derive(Default)]
+pub struct RawSink {
+    show_output: AtomicBool,
+    /// The names of the running builds.
+    names: Mutex<HashMap<u64, String>>,
+}
+
+impl Sink for RawSink {
+    fn event(&self, e: Event) {
+        record(&e);
+        match e {
+            Event::Start {
+                id,
+                ty,
+                text,
+                fields,
+                ..
+            } => {
+                if !text.is_empty() {
+                    eprintln!("{text}");
+                }
+                if ty == act::BUILD
+                    && let Some(Field::Str(drv)) = fields.first()
+                {
+                    let name = build_name(drv).to_string();
+                    self.names.lock().unwrap().insert(id, name);
+                }
+            }
+            Event::Result { id, ty, fields } => {
+                if ty == res::BUILD_LOG_LINE
+                    && self.show_output.load(Ordering::Relaxed)
+                    && let Some(Field::Str(line)) = fields.first()
+                    // Structured messages of the builder are no output.
+                    && !line.starts_with("@nix ")
+                {
+                    let names = self.names.lock().unwrap();
+                    match names.get(&id) {
+                        Some(n) => eprintln!("{n}> {line}"),
+                        None => eprintln!("{line}"),
+                    }
+                }
+            }
+            Event::Stop { id } => {
+                self.names.lock().unwrap().remove(&id);
+            }
+            Event::Msg { text, .. } => eprintln!("{text}"),
+            Event::Failed { .. } => {}
+        }
+    }
+    fn info(&self, id: u64, text: &str) {
+        record(&output_line(id, text));
+        eprintln!("{text}");
+    }
+    fn show_output(&self, on: bool) {
+        self.show_output.store(on, Ordering::Relaxed);
+    }
+}
+
+/// The file or socket of `json-log-path`.
+static LOG: OnceLock<Mutex<Box<dyn Write + Send>>> = OnceLock::new();
+
+/// Writes every event of this process to `path` too, one JSON record per
+/// line. As in Nix, a path that cannot be opened is no error.
+pub fn open_log(path: &str) {
+    let socket = std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket());
+    let opened: std::io::Result<Box<dyn Write + Send>> = match socket {
+        true => UnixStream::connect(path).map(|s| Box::new(s) as _),
+        false => std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .map(|f| Box::new(f) as _),
+    };
+    match opened {
+        Ok(w) => {
+            let _ = LOG.set(Mutex::new(w));
+            let _ = ACTIVE.set(Active::Raw(Arc::new(EventLogger(RawSink::default()))));
+        }
+        Err(e) => eprintln!("error (ignored): opening log file \"{path}\": {e}"),
+    }
+}
+
+/// Writes `e` to the file of `json-log-path`.
+pub fn record(e: &Event) {
+    if let Some(w) = LOG.get()
+        && let Some(l) = e.to_json()
+    {
+        let _ = w.lock().unwrap().write_all(format!("{l}\n").as_bytes());
     }
 }
 
 enum Active {
     Json(Arc<EventLogger<JsonSink>>),
     Tree(Arc<EventLogger<tree::Live>>),
+    Raw(Arc<EventLogger<RawSink>>),
 }
 
-static ACTIVE: OnceLock<Option<Active>> = OnceLock::new();
+static ACTIVE: OnceLock<Active> = OnceLock::new();
 
 /// Whether stderr can show the tree: a terminal of a usable size, with
 /// colour allowed.
@@ -271,12 +389,15 @@ pub fn init(fmt: LogFormat) {
         }
         LogFormat::Tree => None,
     };
-    let _ = ACTIVE.set(a);
+    if let Some(a) = a {
+        let _ = ACTIVE.set(a);
+    }
 }
 
 /// The logger builds report to, if not raw.
 pub fn logger() -> Option<Arc<dyn BuildLogger>> {
-    match ACTIVE.get()?.as_ref()? {
+    match ACTIVE.get()? {
+        Active::Raw(l) => Some(l.clone()),
         Active::Json(l) => Some(l.clone()),
         Active::Tree(l) => Some(l.clone()),
     }
@@ -290,29 +411,33 @@ pub fn set_graph(
     inputs: BTreeMap<String, Vec<String>>,
     outputs: BTreeMap<String, Vec<String>>,
 ) {
-    if let Some(Some(Active::Tree(l))) = ACTIVE.get() {
+    if let Some(Active::Tree(l)) = ACTIVE.get() {
         l.0.set_graph(roots, inputs, outputs);
     }
 }
 
 /// Prints an informational line on stderr in the chosen format.
 pub fn info(text: &str) {
-    match ACTIVE.get().and_then(Option::as_ref) {
+    message(lvl::INFO, text);
+}
+
+/// Prints `text`, a message of `level`, on stderr in the chosen format.
+pub fn message(level: u64, text: &str) {
+    let e = Event::Msg {
+        level,
+        text: text.to_string(),
+    };
+    match ACTIVE.get() {
         None => eprintln!("{text}"),
-        Some(Active::Json(l)) => l.0.event(Event::Msg {
-            level: lvl::INFO,
-            text: text.to_string(),
-        }),
-        Some(Active::Tree(l)) => l.0.event(Event::Msg {
-            level: lvl::INFO,
-            text: text.to_string(),
-        }),
+        Some(Active::Raw(l)) => l.0.event(e),
+        Some(Active::Json(l)) => l.0.event(e),
+        Some(Active::Tree(l)) => l.0.event(e),
     }
 }
 
 /// Ends a live display, so that what follows on the terminal stays.
 pub fn close() {
-    if let Some(Some(Active::Tree(l))) = ACTIVE.get() {
+    if let Some(Active::Tree(l)) = ACTIVE.get() {
         l.0.finish();
     }
 }
@@ -320,11 +445,8 @@ pub fn close() {
 /// Reports an interrupt (Ctrl-C) as Nix does. In `internal-json` a stop for
 /// the activity it was in follows, which nix-output-monitor reads.
 pub fn interrupted(waiting: u64) {
-    if let Some(Active::Json(l)) = ACTIVE.get().and_then(Option::as_ref) {
-        l.0.event(Event::Msg {
-            level: lvl::ERROR,
-            text: cranix_store::interrupt::MESSAGE.to_string(),
-        });
+    if let Some(Active::Json(l)) = ACTIVE.get() {
+        message(lvl::ERROR, cranix_store::interrupt::MESSAGE);
         l.0.event(Event::Stop { id: waiting });
     } else {
         finish(Some(&format!(
@@ -336,26 +458,9 @@ pub fn interrupted(waiting: u64) {
 
 /// Ends the display and prints `error`, if any, in the chosen format.
 pub fn finish(error: Option<&str>) {
-    match ACTIVE.get().and_then(Option::as_ref) {
-        None => {
-            if let Some(e) = error {
-                eprintln!("{e}");
-            }
-        }
-        Some(Active::Json(l)) => {
-            if let Some(e) = error {
-                l.0.event(Event::Msg {
-                    level: lvl::ERROR,
-                    text: e.to_string(),
-                });
-            }
-        }
-        Some(Active::Tree(l)) => {
-            l.0.finish();
-            if let Some(e) = error {
-                eprintln!("{e}");
-            }
-        }
+    close();
+    if let Some(e) = error {
+        message(lvl::ERROR, e);
     }
 }
 
@@ -374,7 +479,7 @@ mod tests {
         };
         assert_eq!(
             e.to_json().unwrap(),
-            r#"@nix {"action":"start","fields":["/nix/store/x.drv","",1,1],"id":7,"level":3,"parent":0,"text":"building 'x'","type":105}"#
+            r#"{"action":"start","fields":["/nix/store/x.drv","",1,1],"id":7,"level":3,"parent":0,"text":"building 'x'","type":105}"#
         );
         assert_eq!(Event::from_json(&e.to_json().unwrap()), Some(e));
         let e = Event::Start {
@@ -386,11 +491,11 @@ mod tests {
         };
         assert_eq!(
             e.to_json().unwrap(),
-            r#"@nix {"action":"start","id":1,"level":0,"parent":0,"text":"","type":102}"#
+            r#"{"action":"start","id":1,"level":0,"parent":0,"text":"","type":102}"#
         );
         assert_eq!(
             Event::Stop { id: 3 }.to_json().unwrap(),
-            r#"@nix {"action":"stop","id":3}"#
+            r#"{"action":"stop","id":3}"#
         );
     }
 }
