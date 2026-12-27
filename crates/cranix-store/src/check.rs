@@ -11,7 +11,8 @@ use cranix_core::StorePath;
 
 use crate::build::{Activity, BuildLog, BuildOptions};
 use crate::nar_import::PathLock;
-use crate::{Result, Store, canonicalise, fsutil};
+use crate::output_checks::OutputChecks;
+use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
 
 /// An output whose rebuild differs from the registered one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,10 @@ impl Store {
         drv_path: &StorePath,
         opts: &BuildOptions,
     ) -> Result<Vec<OutputDiff>> {
+        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts))
+    }
+
+    fn check_with(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<Vec<OutputDiff>> {
         let drv = self.read_derivation(drv_path)?;
         let drv_s = self.dir.print(drv_path);
         if drv.has_unknown_outputs() {
@@ -68,14 +73,18 @@ impl Store {
         // outputs are not at their paths.
         let _out_locks = outputs
             .iter()
-            .map(|(_, p)| crate::build::OutputLock::take(&self.real_path(p)))
+            .map(|(_, p)| {
+                let stopped = || opts.check_cancelled();
+                crate::build::OutputLock::take_unless(&self.real_path(p), &stopped)
+            })
             .collect::<Result<Vec<_>>>()?;
 
         let inputs = self.input_closure(&drv, &HashMap::new())?;
         let mut opts = opts.clone();
         opts.upload = None;
         opts.hook = None;
-        if let Some(e) = opts.refusal(&drv_s, &drv) {
+        let malformed = crate::build::malformed_attribute(&drv_s, &drv);
+        if let Some(e) = malformed.or_else(|| opts.refusal(&drv_s, &drv)) {
             return Err(e);
         }
         let log = BuildLog::start(
@@ -85,6 +94,12 @@ impl Store {
             &format!("checking outputs of '{drv_s}'"),
         );
         let _activity = Activity(&log);
+        for w in crate::build::ignored_attributes(&drv) {
+            opts.message(&format!("warning: {w}"));
+        }
+        let checks = OutputChecks::of(&drv_s, &drv)?;
+        let mut candidates = inputs.clone();
+        candidates.extend(outputs.iter().map(|(_, p)| p.clone()));
 
         // The registered outputs wait beside their paths during the rebuild.
         let aside: Vec<(PathBuf, PathBuf)> = outputs
@@ -95,8 +110,17 @@ impl Store {
                 (real, orig)
             })
             .collect();
-        for (real, orig) in &aside {
-            fsutil::remove_all(orig)?;
+        let _critical = crate::interrupt::Critical::start();
+        for ((real, orig), (_, p)) in aside.iter().zip(&outputs) {
+            // A rebuild that was killed left the registered output there.
+            if orig.symlink_metadata().is_ok() {
+                let want = self.query_info(p)?.map(|i| i.nar_hash);
+                if want == Some(Store::nar_hash(orig)?.0) {
+                    fsutil::remove_all(real)?;
+                    continue;
+                }
+                fsutil::remove_all(orig)?;
+            }
             move_object(real, orig)
                 .map_err(|e| format!("moving '{}' aside: {e}", real.display()))?;
         }
@@ -130,6 +154,7 @@ impl Store {
         };
         let compared = built.and_then(|()| {
             let mut diffs = Vec::new();
+            let mut infos = Vec::new();
             for ((name, p), (real, orig)) in outputs.iter().zip(&aside) {
                 if real.symlink_metadata().is_err() {
                     return Err(format!(
@@ -138,8 +163,21 @@ impl Store {
                 }
                 canonicalise(real)?;
                 let want = self.query_info(p)?.map(|i| i.nar_hash);
-                let (got, _) = Store::nar_hash(real)?;
+                let (got, nar_size) = Store::nar_hash(real)?;
                 if want.as_ref() == Some(&got) {
+                    let references = match checks.discards(name) {
+                        true => BTreeSet::new(),
+                        false => refs::scan_path(real, &candidates)
+                            .map_err(|e| format!("scanning references: {e}"))?,
+                    };
+                    infos.push(PathInfo {
+                        path: p.clone(),
+                        nar_hash: got,
+                        nar_size,
+                        references,
+                        deriver: None,
+                        ca: None,
+                    });
                     continue;
                 }
                 let mut differences = Vec::new();
@@ -162,6 +200,18 @@ impl Store {
                     differences,
                     kept,
                 });
+            }
+            // The registered outputs may never have been held to the limits.
+            if diffs.is_empty() {
+                let names = outputs.iter().map(|(name, _)| name.as_str());
+                let infos: BTreeMap<&str, &PathInfo> = names.clone().zip(&infos).collect();
+                let paths = names.clone().zip(outputs.iter().map(|(_, p)| p)).collect();
+                for (name, info) in &infos {
+                    self.check_fixed_references(drv_path, &drv, name, &info.references)?;
+                }
+                for name in names {
+                    self.check_output(drv_path, &drv, &checks, name, &infos, &paths)?;
+                }
             }
             Ok(diffs)
         });

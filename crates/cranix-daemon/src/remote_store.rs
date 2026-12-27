@@ -4,9 +4,12 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::{Missing, PathInfo};
+use cranix_store::cancel::Cancel;
+use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::client::{ClientOptions, Connection, LogOptions, StoreUri, UriKind};
 use crate::proto::{BuildResult, DerivedPath};
@@ -18,14 +21,35 @@ pub type Result<T> = std::result::Result<T, String>;
 pub type NarOf<'a> = dyn Fn(&PathInfo, &mut dyn Write) -> io::Result<()> + Sync + 'a;
 
 pub trait RemoteStore: Send {
+    /// What ends an exchange with the store that another thread waits for.
+    fn link(&self) -> Link;
     fn store_dir(&self) -> &StoreDir;
     fn set_store_dir(&mut self, sd: StoreDir);
     fn set_log(&mut self, log: LogOptions);
     fn set_options(&mut self, opts: &ClientOptions) -> Result<()>;
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>>;
+    /// [`RemoteStore::query_path_info`] with what the store recorded of the
+    /// path, as far as the protocol can say.
+    fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>>;
+    /// Every valid path, where the protocol can say.
+    fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>> {
+        Err("operation 'queryAllValidPaths' is not supported by this store".into())
+    }
+    /// The valid derivations that have `p` as an output, where the protocol
+    /// can say.
+    fn query_valid_derivers(&mut self, _p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Ok(BTreeSet::new())
+    }
     /// Adds paths given in dependency order.
-    fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()>;
+    /// With `check_sigs` they have to be content-addressed or signed by a
+    /// key the store trusts, where the protocol can say so.
+    fn add_paths(
+        &mut self,
+        infos: &[(PathInfo, Registered)],
+        nar_of: &NarOf<'_>,
+        check_sigs: bool,
+    ) -> Result<()>;
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()>;
     fn build_derivation(&mut self, drv_path: &StorePath, drv: &Derivation) -> Result<BuildResult>;
     fn build_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>>;
@@ -65,14 +89,55 @@ pub trait RemoteStore: Send {
     }
 }
 
+/// What a connection to a store goes over.
+pub enum Link {
+    Program(libc::pid_t),
+    Socket(Arc<OwnedFd>),
+    Other,
+}
+
+/// Has `cancel` cut a connection until it is dropped.
+pub struct CutBy<'a>(&'a Cancel, Link);
+
+impl<'a> CutBy<'a> {
+    pub fn new(cancel: &'a Cancel, link: Link) -> CutBy<'a> {
+        match &link {
+            Link::Program(pid) => cancel.add(*pid),
+            Link::Socket(s) => cancel.add_connection(Arc::clone(s)),
+            Link::Other => {}
+        }
+        CutBy(cancel, link)
+    }
+}
+
+impl Drop for CutBy<'_> {
+    fn drop(&mut self) {
+        match &self.1 {
+            Link::Program(pid) => {
+                self.0.remove(*pid);
+            }
+            Link::Socket(s) => self.0.remove_connection(s),
+            Link::Other => {}
+        }
+    }
+}
+
 pub fn open(uri: &StoreUri) -> Result<Box<dyn RemoteStore>> {
+    open_until(uri, None)
+}
+
+/// [`open`], which `cancel` ends.
+pub fn open_until(uri: &StoreUri, cancel: Option<&Cancel>) -> Result<Box<dyn RemoteStore>> {
     Ok(match uri.kind {
-        UriKind::Ssh { .. } => Box::new(ServeConnection::open(uri)?),
-        _ => Box::new(Connection::open(uri)?),
+        UriKind::Ssh { .. } => Box::new(ServeConnection::open_until(uri, cancel)?),
+        _ => Box::new(Connection::open_until(uri, cancel)?),
     })
 }
 
 impl RemoteStore for Connection {
+    fn link(&self) -> Link {
+        Connection::link(self)
+    }
     fn add_temp_root(&mut self, p: &StorePath) -> Result<()> {
         Connection::add_temp_root(self, p)
     }
@@ -94,14 +159,28 @@ impl RemoteStore for Connection {
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         Connection::query_path_info(self, p)
     }
+    fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
+        Connection::query_registered(self, p)
+    }
+    fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>> {
+        Connection::query_all_valid_paths(self)
+    }
+    fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Connection::query_valid_derivers(self, p)
+    }
     fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>> {
         Connection::query_path_from_hash_part(self, hash)
     }
     fn optimise_store(&mut self) -> Result<()> {
         Connection::optimise_store(self)
     }
-    fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()> {
-        self.add_multiple_to_store(infos, nar_of, false)
+    fn add_paths(
+        &mut self,
+        infos: &[(PathInfo, Registered)],
+        nar_of: &NarOf<'_>,
+        check_sigs: bool,
+    ) -> Result<()> {
+        self.add_multiple_to_store(infos, nar_of, check_sigs)
     }
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()> {
         Connection::nar_from_path(self, p, out)
@@ -128,6 +207,9 @@ impl RemoteStore for Connection {
 }
 
 impl RemoteStore for ServeConnection {
+    fn link(&self) -> Link {
+        ServeConnection::link(self)
+    }
     fn store_dir(&self) -> &StoreDir {
         &self.sd
     }
@@ -148,7 +230,15 @@ impl RemoteStore for ServeConnection {
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         ServeConnection::query_path_info(self, p)
     }
-    fn add_paths(&mut self, infos: &[PathInfo], nar_of: &NarOf<'_>) -> Result<()> {
+    fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
+        ServeConnection::query_registered(self, p)
+    }
+    fn add_paths(
+        &mut self,
+        infos: &[(PathInfo, Registered)],
+        nar_of: &NarOf<'_>,
+        _check_sigs: bool,
+    ) -> Result<()> {
         ServeConnection::add_paths(self, infos, nar_of)
     }
     fn nar_from_path(&mut self, p: &StorePath, out: &mut dyn Write) -> Result<()> {

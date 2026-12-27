@@ -260,16 +260,14 @@ Nix's single-process, single-machine shape:
   * `nix repl` completes variables, attribute paths and commands with Tab,
     keeps a history in `$XDG_STATE_HOME/cranix/repl-history` and has
     `:doc` for builtins, with the documentation text of Nix 2.35.6, and
+    for functions and attributes with a doc comment, and
     `:edit`, which opens a path or a package's `meta.position` in
-    `$EDITOR` and then reads every file again, as Nix 2.35.6 does. Nix
-    2.35.6 has these through editline; Lix adds `:doc` for lambdas with
-    doc comments, which cranix does not.
-  * `nix repl` prints a set or list that holds another non-empty set or
-    list over several lines, indented, as Lix does, and elides what lies
-    deeper than three levels (`{ «…» }`) or past the first 50 items of a set
-    or list (`«10 items elided»`); `:p` prints everything. Nix 2.35.6
-    prints every value on one line. `nix eval` and `nix-instantiate
-    --eval` print as Nix 2.35.6 does.
+    `$EDITOR` and then reads every file again, as Nix 2.35.6 does.
+  * `nix repl` prints values with the layout and the colours of Nix
+    2.35.6: nested sets and lists as `{ ... }` and `[ ... ]`, and all of
+    them with `:p`. It takes a file as an argument, for which Nix wants
+    `--file`, and suggests close names after an error. Tables in the text
+    of `:doc` are shown as they are written.
   * `NO_COLOR` turns off the bold labels of `nix flake metadata` and the
     colours of `nix flake show`, which Nix 2.35.6 writes regardless.
   * Errors show the source lines and suggest close names ("Did you mean

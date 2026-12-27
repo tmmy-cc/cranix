@@ -12,14 +12,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
-use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePath, nar};
+use cranix_core::signing::PublicKey;
+use cranix_core::{Derivation, FileIngestion, NarInfo, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
-use cranix_store::cancel::Failures;
+use cranix_store::cancel::{Client, Failures};
 use cranix_store::gc_roots::GcAction;
 use cranix_store::realisation::DrvOutput;
 use cranix_store::settings::Settings;
-use cranix_store::substitute::Substituters;
-use cranix_store::{Missing, PathInfo, Store};
+use cranix_store::substitute::{Substituters, default_keys};
+use cranix_store::wanted::Wanted;
+use cranix_store::{Missing, PathInfo, Registered, Store};
 
 use crate::proto::{self, BuildResult, BuildStatus, DerivedPath, Op, Realisation, minor};
 use crate::wire::{FramedReader, ReadExt, WriteExt, bad};
@@ -63,6 +65,8 @@ impl Default for DaemonConfig {
 pub struct Daemon {
     pub store: Store,
     pub config: DaemonConfig,
+    /// The `trusted-public-keys` of the settings.
+    keys: Vec<PublicKey>,
     /// Temporary GC roots of each open connection.
     temp_roots: Mutex<HashMap<u64, BTreeSet<StorePath>>>,
     /// Held shared by operations that add paths and exclusively by the
@@ -159,6 +163,13 @@ fn matches_users(list: &[String], uid: u32) -> bool {
 
 type R = BufReader<Box<dyn Read + Send>>;
 type W = BufWriter<Box<dyn Write + Send>>;
+
+/// The client at the other end of `connection`.
+pub fn client_of(connection: &impl std::os::fd::AsFd) -> Result<Client> {
+    let fd = connection.as_fd().try_clone_to_owned();
+    let fd = fd.map_err(|e| format!("watching the connection of a client: {e}"))?;
+    Ok(Client(Arc::new(fd)))
+}
 
 struct Conn<'d> {
     d: &'d Daemon,
@@ -327,6 +338,7 @@ impl Daemon {
     pub fn new(store: Store, config: DaemonConfig) -> Daemon {
         Daemon {
             store,
+            keys: default_keys(&config.settings),
             config,
             temp_roots: Mutex::new(HashMap::new()),
             gc: RwLock::new(()),
@@ -360,10 +372,10 @@ impl Daemon {
             });
             let d = Arc::clone(self);
             std::thread::spawn(move || {
-                let r = s
-                    .try_clone()
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| d.serve(Box::new(r), Box::new(s), trusted));
+                let r = s.try_clone().map_err(|e| e.to_string()).and_then(|r| {
+                    let client = client_of(&s)?;
+                    d.serve_client(Box::new(r), Box::new(s), trusted, Some(client))
+                });
                 if let Err(e) = r {
                     eprintln!("connection from user {uid:?} failed: {e}");
                 }
@@ -374,7 +386,9 @@ impl Daemon {
 
     /// Serves one client on stdin/stdout.
     pub fn serve_stdio(&self, trusted: bool) -> Result<()> {
-        self.serve(Box::new(io::stdin()), Box::new(io::stdout()), trusted)
+        let client = client_of(&io::stdin())?;
+        let (r, w) = (Box::new(io::stdin()), Box::new(io::stdout()));
+        self.serve_client(r, w, trusted, Some(client))
     }
 
     pub fn serve(
@@ -382,6 +396,17 @@ impl Daemon {
         r: Box<dyn Read + Send>,
         w: Box<dyn Write + Send>,
         trusted: bool,
+    ) -> Result<()> {
+        self.serve_client(r, w, trusted, None)
+    }
+
+    /// [`Daemon::serve`], ending the builds of `client` once it is gone.
+    fn serve_client(
+        &self,
+        r: Box<dyn Read + Send>,
+        w: Box<dyn Write + Send>,
+        trusted: bool,
+        client: Option<Client>,
     ) -> Result<()> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut c = Conn {
@@ -394,6 +419,7 @@ impl Daemon {
             // Each connection records the CPU time of its own builds.
             opts: BuildOptions {
                 cpu_times: Default::default(),
+                client,
                 ..self.config.build.clone()
             },
             substitute: true,
@@ -440,7 +466,7 @@ impl Daemon {
     }
 }
 
-impl Conn<'_> {
+impl<'d> Conn<'d> {
     fn sd(&self) -> StoreDir {
         self.d.store.dir.clone()
     }
@@ -584,15 +610,15 @@ impl Conn<'_> {
                 let p = self.path()?;
                 self.referrers(&p).and_then(reply_paths)
             }
-            Op::QueryValidDerivers | Op::QueryDeriver => {
+            Op::QueryValidDerivers => {
                 let p = self.path()?;
-                let deriver = self.info(&p).map(|i| i.deriver);
-                match op {
-                    Op::QueryDeriver => deriver.and_then(|d| {
-                        reply(move |w, sd, _| proto::write_opt_path(w, sd, d.as_ref()))
-                    }),
-                    _ => deriver.and_then(|d| reply_paths(d.into_iter().collect())),
-                }
+                self.store().valid_derivers(&p).and_then(reply_paths)
+            }
+            Op::QueryDeriver => {
+                let p = self.path()?;
+                self.info(&p)
+                    .map(|i| i.deriver)
+                    .and_then(|d| reply(move |w, sd, _| proto::write_opt_path(w, sd, d.as_ref())))
             }
             Op::QueryDerivationOutputs
             | Op::QueryDerivationOutputNames
@@ -650,11 +676,13 @@ impl Conn<'_> {
                         Err(format!("path '{}' is not valid", sd.print(&p)))
                     }
                     Ok(None) => reply_u64(0),
-                    Ok(Some(info)) => reply(move |w, sd, v| {
-                        if minor(v) >= 17 {
-                            w.write_u64(1)?;
-                        }
-                        proto::write_path_info_unkeyed(w, sd, &info, v)
+                    Ok(Some(info)) => self.store().query_registered(&p).and_then(|reg| {
+                        reply(move |w, sd, v| {
+                            if minor(v) >= 17 {
+                                w.write_u64(1)?;
+                            }
+                            proto::write_registered(w, sd, &info, &reg, v)
+                        })
                     }),
                 }
             }
@@ -700,7 +728,7 @@ impl Conn<'_> {
                 let text = self.r.read_bytes()?;
                 let refs = self.paths()?;
                 let _g = self.d.gc.read().unwrap();
-                let r = self.store().add_text(&name, &text, &refs);
+                let r = self.add_text(&name, &text, &refs);
                 if let Ok(p) = &r {
                     self.add_temp_root(p);
                 }
@@ -993,7 +1021,9 @@ impl Conn<'_> {
                 if !self.trusted {
                     Err("you are not privileged to add signatures".into())
                 } else {
-                    self.info(&p)
+                    sigs.iter()
+                        .try_for_each(|s| cranix_core::signing::check_form(s))
+                        .and_then(|()| self.info(&p))
                         .and_then(|_| self.store().add_signatures(&p, &sigs))
                         .and_then(|()| reply_u64(1))
                 }
@@ -1069,6 +1099,25 @@ impl Conn<'_> {
         Ok(())
     }
 
+    /// Adds a text a client sent; a derivation has to name the outputs
+    /// that follow from it.
+    fn add_text(&self, name: &str, text: &[u8], refs: &BTreeSet<StorePath>) -> Result<StorePath> {
+        let s = self.store();
+        let p = s.dir.make_text_path(name, &Hash::sha256(text), refs)?;
+        if p.is_derivation() && !s.is_valid(&p) {
+            s.check_output_paths(&p, text)?;
+        }
+        s.add_text(name, text, refs)
+    }
+
+    /// Refuses a repair that an untrusted client asks for.
+    fn check_repair(&self, repair: bool) -> Result<()> {
+        match repair && !self.trusted {
+            true => Err("you are not privileged to repair store paths".into()),
+            false => Ok(()),
+        }
+    }
+
     fn add_to_store(&mut self) -> io::Result<Reply> {
         if minor(self.version) < 25 {
             return Err(bad(
@@ -1078,7 +1127,7 @@ impl Conn<'_> {
         let name = self.r.read_string()?;
         let cam = self.r.read_string()?;
         let refs = self.paths()?;
-        let _repair = self.r.read_bool()?;
+        let repair = self.r.read_bool()?;
         let tmp =
             self.store()
                 .state_dir()
@@ -1089,6 +1138,7 @@ impl Conn<'_> {
             io::copy(&mut FramedReader::new(&mut self.r), &mut f)
                 .map_err(|e| format!("receiving data: {e}"))?;
             drop(f);
+            self.check_repair(repair)?;
             let _g = self.d.gc.read().unwrap();
             let info = self.add_dump(&name, &cam, &refs, &tmp)?;
             self.add_temp_root(&info.path);
@@ -1110,7 +1160,7 @@ impl Conn<'_> {
         let s = self.store();
         let read = || fs::read(data).map_err(|e| format!("reading upload: {e}"));
         if cam == "text:sha256" {
-            let p = s.add_text(name, &read()?, refs)?;
+            let p = self.add_text(name, &read()?, refs)?;
             return self.info(&p);
         }
         let (method, algo) = match cam.strip_prefix("fixed:") {
@@ -1201,31 +1251,38 @@ impl Conn<'_> {
     fn add_to_store_nar(&mut self) -> io::Result<Reply> {
         let sd = self.sd();
         let path = self.path()?;
-        let info =
-            proto::read_path_info_unkeyed(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
-        let _repair = self.r.read_bool()?;
-        let _dont_check_sigs = self.r.read_bool()?;
+        let (info, mut reg) =
+            proto::read_registered(&mut self.r, &sd, path, self.version.max(1 << 8 | 16))?;
+        let allowed = self.r.read_bool().map(|r| self.check_repair(r))?;
+        let check_sigs = !self.r.read_bool()?;
+        reg.ultimate &= self.trusted;
         let _g = self.d.gc.read().unwrap();
+        let ctx = self.import_ctx();
         let mut f = FramedReader::new(&mut self.r);
-        let res = Conn::import_with(self.d, self.trusted, self.id, &info, &mut f);
+        let res = match allowed {
+            Ok(()) => ctx.import(&info, &reg, check_sigs, &mut f),
+            e => io::copy(&mut f, &mut io::sink()).map(|_| e)?,
+        };
         drop(f);
         Ok(res.and_then(|()| reply_none()))
     }
 
     fn add_multiple_to_store(&mut self) -> io::Result<Reply> {
         let sd = self.sd();
-        let _repair = self.r.read_bool()?;
-        let _dont_check_sigs = self.r.read_bool()?;
+        let allowed = self.r.read_bool().map(|r| self.check_repair(r))?;
+        let check_sigs = !self.r.read_bool()?;
         let _g = self.d.gc.read().unwrap();
-        let (d, trusted, id) = (self.d, self.trusted, self.id);
+        let ctx = self.import_ctx();
         let mut f = FramedReader::new(&mut self.r);
         let n = f.read_u64()?;
-        let mut res = Ok(());
+        let mut res = allowed;
         for _ in 0..n {
-            let info = proto::read_path_info(&mut f, &sd, 1 << 8 | 16)?;
+            let path = proto::read_path(&mut f, &sd)?;
+            let (info, mut reg) = proto::read_registered(&mut f, &sd, path, 1 << 8 | 16)?;
+            reg.ultimate = false;
             let mut nar = (&mut f).take(info.nar_size);
             let r = if res.is_ok() {
-                Conn::import_with(d, trusted, id, &info, &mut nar)
+                ctx.import(&info, &reg, check_sigs, &mut nar)
             } else {
                 Ok(())
             };
@@ -1238,15 +1295,12 @@ impl Conn<'_> {
         Ok(res.and_then(|()| reply_none()))
     }
 
-    fn import_with(
-        d: &Daemon,
-        trusted: bool,
-        id: u64,
-        info: &PathInfo,
-        nar: &mut dyn Read,
-    ) -> Result<()> {
-        let c = ImportCtx { d, trusted, id };
-        c.import(info, nar)
+    fn import_ctx(&self) -> ImportCtx<'d> {
+        ImportCtx {
+            d: self.d,
+            trusted: self.trusted,
+            id: self.id,
+        }
     }
 
     fn add_perm_root(&self, p: &StorePath, link: &str) -> Result<()> {
@@ -1466,13 +1520,15 @@ impl Conn<'_> {
 
     /// Derivations (with the outputs asked for) among `targets`; opaque
     /// paths are substituted when they are missing.
-    fn drvs_of(&self, targets: &[DerivedPath]) -> Result<Vec<StorePath>> {
-        let mut drvs = Vec::new();
+    fn drvs_of(&self, targets: &[DerivedPath]) -> Result<Wanted> {
+        let mut wanted = Wanted::default();
         let mut opaque = Vec::new();
         for t in targets {
             match t {
                 DerivedPath::Opaque(p) => opaque.push(p.clone()),
-                DerivedPath::Built { drv, .. } => drvs.push(drv.clone()),
+                DerivedPath::Built { drv, outputs } => {
+                    wanted.add(drv, outputs.as_ref());
+                }
             }
         }
         self.substitute(&opaque)?;
@@ -1482,12 +1538,12 @@ impl Conn<'_> {
             }
             self.add_temp_root(p);
         }
-        Ok(drvs)
+        Ok(wanted)
     }
 
     fn realise(
         &self,
-        drvs: &[StorePath],
+        wanted: &Wanted,
         failures: Option<Arc<Mutex<Failures>>>,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         let _g = self.d.gc.read().unwrap();
@@ -1496,11 +1552,11 @@ impl Conn<'_> {
         if !self.substitute {
             opts.substitute = false;
         }
-        let res = self.store().realise(drvs, &opts)?;
+        let res = self.store().realise_outputs(wanted, &opts)?;
         // The build trace names a derivation by the path of its resolved
         // form, as Nix does; a build keeps that derivation in the store.
         let mut used: Vec<StorePath> = Vec::new();
-        let mut todo: Vec<StorePath> = drvs.to_vec();
+        let mut todo: Vec<StorePath> = wanted.drvs().cloned().collect();
         while let Some(d) = todo.pop() {
             if used.contains(&d) {
                 continue;
@@ -1606,13 +1662,12 @@ impl Conn<'_> {
     ) -> Result<Vec<(DerivedPath, BuildResult)>> {
         let s = self.store();
         let mut before = BTreeMap::new();
-        let mut present_before = BTreeMap::new();
+        let mut present_before: BTreeMap<StorePath, BTreeMap<String, StorePath>> = BTreeMap::new();
         for t in targets {
             match t {
                 DerivedPath::Built { drv, .. } => {
                     let d = s.read_derivation(drv)?;
                     let present = self.present_outputs(drv, &d);
-                    before.insert(drv.clone(), present.len() == d.outputs.len());
                     present_before.insert(drv.clone(), present);
                 }
                 DerivedPath::Opaque(p) => {
@@ -1714,6 +1769,10 @@ impl Conn<'_> {
                         .keys()
                         .filter(|n| outputs.as_ref().is_none_or(|o| o.contains(*n)))
                         .collect();
+                    let unknown = outputs.iter().flatten().any(|n| !d.outputs.contains_key(n));
+                    if let (true, Err(e)) = (unknown, &all) {
+                        return Err(e.clone());
+                    }
                     if let Some(e) = failure(&front_path, &d, &present, &wanted) {
                         BuildResult {
                             status: BuildStatus::PermanentFailure,
@@ -1723,8 +1782,9 @@ impl Conn<'_> {
                         let built_here = wanted
                             .iter()
                             .any(|n| s.is_ultimate(&present[*n]).unwrap_or(false));
-                        let status = match before.get(drv) {
-                            Some(true) => BuildStatus::AlreadyValid,
+                        let had = &present_before[&front_path];
+                        let status = match wanted.iter().all(|n| had.contains_key(*n)) {
+                            true => BuildStatus::AlreadyValid,
                             _ if built_here => BuildStatus::Built,
                             _ => BuildStatus::Substituted,
                         };
@@ -1830,15 +1890,19 @@ impl Conn<'_> {
     /// the paths it would substitute (with their download and unpacked
     /// sizes), and the targets that are neither valid nor obtainable.
     fn query_missing(&self, targets: &[DerivedPath]) -> Result<Missing> {
-        let mut drvs = Vec::new();
+        let mut wanted = Wanted::default();
         let mut opaque = Vec::new();
         for t in targets {
             match t {
                 DerivedPath::Opaque(p) => opaque.push(p.clone()),
-                DerivedPath::Built { drv, .. } => drvs.push(drv.clone()),
+                DerivedPath::Built { drv, outputs } => {
+                    wanted.add(drv, outputs.as_ref());
+                }
             }
         }
-        Ok(self.store().query_missing(&drvs, &opaque, self.substitute))
+        Ok(self
+            .store()
+            .query_missing(&wanted, &opaque, self.substitute))
     }
 }
 
@@ -1964,20 +2028,27 @@ struct ImportCtx<'d> {
 }
 
 impl ImportCtx<'_> {
-    /// Imports one path received with its metadata. Untrusted clients may
-    /// only add content-addressed paths, whose names are checked against
-    /// their contents.
-    fn import(&self, info: &PathInfo, nar: &mut dyn Read) -> Result<()> {
+    /// Imports one path received with its metadata. It has to be
+    /// content-addressed or signed by a trusted key, unless a trusted
+    /// client asks to skip the check or `require-sigs` is off.
+    fn import(
+        &self,
+        info: &PathInfo,
+        reg: &Registered,
+        check_sigs: bool,
+        nar: &mut dyn Read,
+    ) -> Result<()> {
         let s = &self.d.store;
-        if !self.trusted && info.ca.is_none() {
+        let settings = &self.d.config.settings;
+        let check = settings.require_sigs && (check_sigs || !self.trusted);
+        if check && !info.is_trusted(&s.dir, &self.d.keys, &reg.sigs) {
             io::copy(nar, &mut io::sink()).map_err(|e| e.to_string())?;
             return Err(format!(
                 "cannot add path '{}' because it lacks a signature by a trusted key",
                 s.dir.print(&info.path)
             ));
         }
-        let was_valid = s.is_valid(&info.path);
-        s.import_nar(info, nar)?;
+        s.import_from(info, reg, nar)?;
         self.d
             .temp_roots
             .lock()
@@ -1985,18 +2056,6 @@ impl ImportCtx<'_> {
             .entry(self.id)
             .or_default()
             .insert(info.path.clone());
-        if !self.trusted
-            && !was_valid
-            && let Err(e) = s.check_content_address(info)
-        {
-            let _ = s.collect_garbage_with(
-                GcAction::DeleteSpecific,
-                &[info.path.clone()].into(),
-                &BTreeSet::new(),
-                0,
-            );
-            return Err(e);
-        }
         Ok(())
     }
 }
@@ -2063,28 +2122,4 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-/// `hashDerivationModulo` of a derivation in the store, memoised.
-pub fn drv_hash(
-    s: &Store,
-    drv: &StorePath,
-    memo: &mut HashMap<StorePath, DrvHash>,
-) -> Result<DrvHash> {
-    if let Some(h) = memo.get(drv) {
-        return Ok(h.clone());
-    }
-    let d = s.read_derivation(drv)?;
-    let mut inputs = BTreeMap::new();
-    for p in d.input_drvs.keys() {
-        inputs.insert(p.clone(), drv_hash(s, p, memo)?);
-    }
-    let h = d.hash_modulo(&s.dir, false, &mut |p| {
-        inputs
-            .get(p)
-            .cloned()
-            .ok_or_else(|| format!("missing input '{p}'"))
-    })?;
-    memo.insert(drv.clone(), h.clone());
-    Ok(h)
 }

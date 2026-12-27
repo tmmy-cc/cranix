@@ -78,11 +78,8 @@ fn write_drv(store: &Store, name: &str, script: &str) -> StorePath {
     d.env.insert("name".into(), name.into());
     d.env.insert("setsid".into(), which("setsid"));
     d.env.insert("sleep".into(), which("sleep"));
-    let mut hashes = std::collections::HashMap::new();
-    d.fill_output_paths(&sd, &mut |p| {
-        cranix_daemon::server::drv_hash(store, p, &mut hashes)
-    })
-    .unwrap();
+    d.fill_output_paths(&sd, &mut |p| store.drv_hash(p))
+        .unwrap();
     store
         .add_text(
             &format!("{name}.drv"),

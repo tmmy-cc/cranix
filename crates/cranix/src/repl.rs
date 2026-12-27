@@ -2,14 +2,20 @@
 //! with `x = …`, files loaded with `:l` and flakes loaded with `:lf` stay
 //! in scope for later lines.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal};
+use std::io::{BufRead as _, IsTerminal, Write as _};
 use std::rc::Rc;
 
-use cranix_eval::print;
+use cranix_eval::error::{ErrKind, Frame, R};
+use cranix_eval::flake::{self, flakeref};
+use cranix_eval::scope::{self, Doc, Scope};
+use cranix_eval::value::Value;
+use cranix_eval::{Eval, EvalError, print};
+use cranix_store::interrupt::{self, Collect};
 
 use crate::Cli;
+use crate::installable::Source;
 use crate::lineedit::{Editor, Input};
+use crate::markdown;
 
 const HELP: &str = "\
 The following commands are available:
@@ -41,518 +47,494 @@ The following commands are available:
   :?, :help                    Brings up this help menu
 ";
 
-/// What is in scope: variables, and sets whose attributes are.
-#[derive(Default)]
-struct Scope {
-    vars: BTreeMap<String, String>,
-    /// The sets whose attributes are in scope, in the order they were
-    /// added: the latest definition of an attribute wins.
-    sets: Vec<Loaded>,
-    /// The attributes of the most recent `:l`, `:lf` or `:a`.
-    last_loaded: Vec<String>,
+/// What the repl does after an input.
+enum Next {
+    Prompt,
+    Quit,
 }
 
-/// A set whose attributes are in scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Loaded {
-    /// The set an expression named, from `--expr` or `:a`.
-    Expr(String),
-    /// The attributes of the file at this path, which `:r` reads again.
-    File(String),
-    /// The attributes of a flake, by reference.
-    Flake(String),
+/// Why an input was not carried out.
+enum Failure {
+    /// The text ends too early: the next line continues it.
+    More,
+    /// The error to show.
+    Error(String),
 }
 
-impl Loaded {
-    /// The expression that binds the attributes of this set.
-    fn set(&self) -> String {
-        match self {
-            Loaded::Expr(set) => set.clone(),
-            Loaded::File(path) => Scope::file_set(path),
-            Loaded::Flake(r) => Scope::flake_set(r),
-        }
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure::Error(format!("error: {message}"))
     }
 }
 
-impl Scope {
-    /// `expr` with the scope around it, as source text.
-    fn wrap(&self, expr: &str) -> String {
-        let mut s = String::new();
-        for set in &self.sets {
-            s.push_str(&format!("with ({}); ", set.set()));
-        }
-        if !self.vars.is_empty() {
-            s.push_str("let ");
-            for (k, v) in &self.vars {
-                s.push_str(&format!("{k} = ({v}); "));
-            }
-            s.push_str("in ");
-        }
-        s.push_str(&format!("(\n{expr}\n)"));
-        s
-    }
+type Done<T> = Result<T, Failure>;
 
-    /// The expression that binds the attributes of a file to the scope.
-    fn file_set(path: &str) -> String {
-        let p = if path.starts_with('/') || path.starts_with('<') {
-            path.to_string()
-        } else {
-            format!("./{path}")
-        };
-        format!("let x = import {p}; in if builtins.isFunction x then x {{ }} else x")
-    }
-
-    /// The expression that binds the attributes of a flake to the scope.
-    fn flake_set(r: &str) -> String {
-        let r = if r == "." || r.starts_with("./") || r.starts_with('/') {
-            format!(
-                "path:{}",
-                std::path::absolute(r)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| r.into())
-            )
-        } else {
-            r.to_string()
-        };
-        format!(
-            "let f = builtins.getFlake {}; in f // (f.inputs or {{ }})",
-            crate::profiles::nix_string(&r)
-        )
-    }
-
-    /// Adds `loaded` and returns the names of the attributes it binds. What
-    /// it adds replaces an earlier load of the same file or flake, so the
-    /// latest definition of an attribute is the one in scope.
-    fn add_set(&mut self, ev: &cranix_eval::Eval, loaded: Loaded) -> cranix_eval::R<Vec<String>> {
-        let set = loaded.set();
-        let names = self.names(ev, &set)?;
-        self.sets.retain(|s| *s != loaded);
-        self.sets.push(loaded);
-        Ok(names)
-    }
-
-    /// The names of the attributes of `set`, read with the scope around it,
-    /// and with `set` itself at the end of it.
-    fn names(&self, ev: &cranix_eval::Eval, set: &str) -> cranix_eval::R<Vec<String>> {
-        let mut scope = Scope {
-            vars: self.vars.clone(),
-            sets: self.sets.clone(),
-            last_loaded: Vec::new(),
-        };
-        scope.sets.push(Loaded::Expr(set.to_string()));
-        let src = scope.wrap(&format!(
-            "let v = ({set}); in if builtins.isAttrs v then builtins.concatStringsSep \"\\n\" (builtins.attrNames v) else \"\""
-        ));
-        let names = ev.force_plain_str(&ev.eval_string(&src, &crate::cwd())?)?;
-        Ok(names.lines().map(str::to_string).collect())
-    }
-
-    /// Adds the file at `path` and returns the names of the attributes it
-    /// binds. As Nix: a file that fails to read leaves the scope as it was,
-    /// and stays in it for the next reload.
-    fn load_file(&mut self, ev: &cranix_eval::Eval, path: &str) -> cranix_eval::R<Vec<String>> {
-        ev.force(&ev.eval_string(&self.wrap("null"), &crate::cwd())?)?;
-        self.add_set(ev, Loaded::File(path.to_string()))
-    }
-
-    /// Adds the flake at `r` and returns the names of the attributes it
-    /// binds, keeping that flake in the scope for the next reload.
-    fn load_flake(&mut self, ev: &cranix_eval::Eval, r: &str) -> cranix_eval::R<Vec<String>> {
-        self.add_set(ev, Loaded::Flake(r.to_string()))
-    }
-}
-
-/// The expression of a binding: all of the input, or the line that ends it
-/// with the lines after that line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Expr {
-    Open(String),
-    Closed(String, String),
-}
-
-impl Expr {
-    /// The expression as source text.
-    fn text(&self) -> &str {
-        match self {
-            Expr::Open(text) | Expr::Closed(text, _) => text,
-        }
-    }
-}
-
-/// `x = expr` (not `x == …`), as the variable and its expression. The
-/// expression is read up to the end of its line, unless that line ends
-/// before the expression does.
-fn binding(line: &str) -> Option<(String, Expr)> {
-    let (name, rest) = line.split_once('=')?;
-    let name = name.trim();
-    if rest.starts_with('=')
-        || name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_'-".contains(c))
-    {
-        return None;
-    }
-    if name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '\'') {
-        return None;
-    }
-    let (first, more) = rest.split_once('\n').unwrap_or((rest, ""));
-    let first = first.trim();
-    // The expression reads on while it ends inside itself. A first line that
-    // ended early reads the rest as more of the expression.
-    if first.is_empty() || opens_more(first) {
-        return Some((name.to_string(), Expr::Open(rest.trim().to_string())));
-    }
-    if opens_more(rest.trim()) {
-        return Some((name.to_string(), Expr::Open(rest.trim().to_string())));
-    }
-    Some((
-        name.to_string(),
-        Expr::Closed(
-            first.trim_end_matches(';').to_string(),
-            more.trim().to_string(),
-        ),
-    ))
-}
-
-/// The lines of `input` after `expr`, when a complete expression is the
-/// start of it.
-fn expression_rest(input: &str, expr: &str) -> Option<String> {
-    let rest = input[expr.len()..].trim();
-    match rest.is_empty() {
-        true => None,
-        false => Some(rest.to_string()),
-    }
-}
-
-/// Whether `expr` ends inside brackets, a string or a `let`, so that the
-/// next lines belong to it.
-fn opens_more(expr: &str) -> bool {
-    let mut depth: i32 = 0;
-    let mut quote: Option<char> = None;
-    let mut chars = expr.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some('"'), '\\') => {
-                chars.next();
-            }
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"') | (None, '\'') => quote = Some(c),
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') => depth -= 1,
-            (None, _) => {}
-        }
-    }
-    depth > 0 || quote.is_some() || starts_let(expr)
-}
-
-/// Whether `expr` has a `let` keyword that has not reached its `in` yet,
-/// as `let` has none other, which a name could.
-fn starts_let(expr: &str) -> bool {
-    expr.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
-        .any(|word| word == "let")
-        && !expr.contains(" in ")
-}
-
-/// The commands that take an expression which may name a derivation.
-fn is_builder(cmd: &str) -> bool {
-    matches!(cmd, "b" | "bl" | "i" | "log" | "sh" | "u" | "a" | "add")
-}
-
-/// Whether a command reads its argument as an expression.
-fn takes_expression(cmd: &str) -> bool {
-    matches!(cmd, "p" | "print" | "t") || is_builder(cmd)
+struct Repl<'a> {
+    cli: &'a Cli,
+    ev: Rc<Eval>,
+    scope: Scope,
+    /// The attributes that were added last.
+    last_loaded: Option<Vec<String>>,
+    /// The files and flakes that `:r` loads again.
+    files: Vec<String>,
+    flakes: Vec<String>,
+    /// What the command line names: attributes of `--file` or `--expr`, or
+    /// of flakes.
+    source: Source,
+    installables: Vec<String>,
+    show_trace: bool,
 }
 
 pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let mut scope = Scope::default();
-    let mut it = args.iter();
-    let mut files = Vec::new();
-    let mut flakes = Vec::new();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-f" | "--file" => files.push(it.next().ok_or("--file requires an argument")?.clone()),
-            "--expr" => scope.sets.push(Loaded::Expr(
-                it.next().ok_or("--expr requires an argument")?.clone(),
-            )),
-            "--impure" => {}
-            _ if a.starts_with('-') => return Err(format!("nix repl: unknown option '{a}'")),
-            // As Nix: a file or directory is loaded as an expression,
-            // anything else as a flake.
-            _ if std::path::Path::new(a).is_file()
-                || std::path::Path::new(a).join("default.nix").is_file()
-                    && !std::path::Path::new(a).join("flake.nix").is_file() =>
-            {
-                files.push(a.clone())
-            }
-            _ => flakes.push(a.clone()),
-        }
+    let mut args = args.to_vec();
+    let source = crate::installable::take_source(&mut args)?;
+    if let Some(a) = args.iter().find(|a| a.starts_with('-')) {
+        return Err(format!("nix repl: unknown option '{a}'"));
     }
-    let mut ev = crate::new_eval(cli)?;
-    for f in &files {
-        scope.last_loaded = load(&ev, &mut scope, f, true);
+    // A file or a directory with a `default.nix` is loaded like `:l` does.
+    let is_file = |a: &String| {
+        let p = std::path::Path::new(a);
+        source.file.is_none()
+            && source.expr.is_none()
+            && (p.is_file() || p.join("default.nix").is_file() && !p.join("flake.nix").is_file())
+    };
+    let (files, mut installables): (Vec<_>, Vec<_>) = args.into_iter().partition(is_file);
+    if installables.is_empty() && (source.file.is_some() || source.expr.is_some()) {
+        installables.push(".".into());
     }
-    for f in &flakes {
-        scope.last_loaded = load(&ev, &mut scope, f, false);
-    }
-    // `:te` toggles the traces of errors, from where `--show-trace` left.
-    let mut show_trace = cli.show_trace;
-    let interactive = std::io::stdin().is_terminal();
-    if interactive {
-        eprintln!(
-            "cranix repl, compatible with Nix {}\nType :? for help.",
-            cranix_core::version::nix_version_line()
-        );
-    }
-    // Off a terminal, the lines of stdin, read in one go so that a line can
-    // go in front of the others when a complete input ends early.
-    let mut queued: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let mut stdin_read = false;
-    let mut editor = Editor::new(crate::lineedit::history_file());
-    let mut pending = String::new();
-    'outer: loop {
-        let line = if interactive {
-            let prompt = if pending.is_empty() {
-                "nix-repl> "
-            } else {
-                "          "
-            };
-            let mut complete = |before: &str| completions(&ev, &scope, before);
-            match editor.read_line(prompt, &mut complete) {
-                Input::Line(l) => {
-                    editor.add_history(&l);
-                    l
-                }
-                Input::Interrupt => {
-                    pending.clear();
-                    continue;
-                }
-                Input::Eof => break,
-            }
-        } else {
-            if !stdin_read {
-                stdin_read = true;
-                for l in std::io::stdin().lock().lines() {
-                    queued.push_back(l.map_err(|e| e.to_string())?);
-                }
-            }
-            match queued.pop_front() {
-                Some(l) => l,
-                None => break 'outer,
-            }
-        };
-        if pending.is_empty() && line.trim().is_empty() {
-            continue;
-        }
-        pending.push_str(&line);
-        pending.push('\n');
-        // The command is the first word of the input, and its argument the
-        // rest of it; an expression reads on over the lines it needs.
-        let input = pending.trim().to_string();
-        let (cmd, rest) = match input.strip_prefix(':') {
-            Some(c) => {
-                let (c, a) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
-                (c.to_string(), a.trim().to_string())
-            }
-            None => (String::new(), input.clone()),
-        };
-        // What the input is: a binding, which reads its expression; or the
-        // expression or argument itself.
-        let binding = binding(&rest);
-        let body = match &binding {
-            Some((_, expr)) => expr.text().to_string(),
-            None => rest.clone(),
-        };
-        // A binding reads the lines after it while its expression ends
-        // inside itself: in brackets, a string or a `let`.
-        let reads_lines = match &binding {
-            Some((_, expr)) => opens_more(expr.text().trim()),
-            None => false,
-        };
-        // As Nix: a binding whose expression ends before its line does, as
-        // `x = 1 +` and `x =` do, is reported as it stands and binds nothing.
-        if let Some((_, expr)) = &binding
-            && !reads_lines
-            && (expr.text().trim().is_empty()
-                || ev
-                    .parse(expr.text(), "«string»", &crate::cwd())
-                    .is_err_and(|e| incomplete(&e.to_string())))
-            && let Err(e) = ev.parse(&rest, "«string»", &crate::cwd())
-        {
-            eprintln!("{}", render_with_trace(&ev, show_trace, &e));
-            pending.clear();
-            continue;
-        }
-        // Any other input that ends early continues on the next line.
-        if reads_lines
-            || (cmd.is_empty() || takes_expression(&cmd))
-                && ev
-                    .parse(&body, "«string»", &crate::cwd())
-                    .is_err_and(|e| incomplete(&e.to_string()))
-        {
-            continue;
-        }
-        // The lines after a complete expression start the next input.
-        let (binding, body, unread) = match binding {
-            Some(b) => (Some(b), body, String::new()),
-            None => match expression_rest(&rest, &body) {
-                Some(more) => (None, body, more),
-                None => (None, body, String::new()),
-            },
-        };
-        for l in unread.lines().rev() {
-            queued.push_front(l.to_string());
-        }
-        // A command whose argument is on one line reads that line, as Nix
-        // does; the rest of the input is read next.
-        let arg = match cmd.is_empty() || body == rest {
-            true => rest.clone(),
-            false => rest
-                .split_once('\n')
-                .map_or(rest.clone(), |(first, _)| first.trim().to_string()),
-        };
-        pending.clear();
-        let expr = match cmd.as_str() {
-            "q" | "quit" => break,
-            "?" | "help" => {
-                println!("{HELP}");
-                pending.clear();
-                continue;
-            }
-            "doc" => {
-                match doc(&ev, &scope, &arg) {
-                    Ok(s) => println!("{s}"),
-                    Err(e) => eprintln!("error: {e}"),
-                }
-                pending.clear();
-                continue;
-            }
-            "e" | "edit" => {
-                match edit_target(&ev, &scope, &arg).and_then(|(f, l)| edit(&f, l)) {
-                    // As Nix: files read before the edit are read again.
-                    Ok(()) => ev = crate::new_eval(cli)?,
-                    Err(e) => eprintln!("error: {e}"),
-                }
-                pending.clear();
-                continue;
-            }
-            "l" | "load" => {
-                // As Nix: the path defaults to `default.nix` here.
-                let path = match arg.is_empty() {
-                    true => ".".to_string(),
-                    false => arg.clone(),
+    let mut repl = Repl {
+        cli,
+        ev: crate::new_eval(cli)?,
+        scope: Scope::default(),
+        last_loaded: None,
+        files,
+        flakes: Vec::new(),
+        source,
+        installables,
+        show_trace: cli.show_trace,
+    };
+    eprintln!(
+        "cranix repl, compatible with Nix {}\nType :? for help.",
+        cranix_core::version::nix_version_line()
+    );
+    repl.load_files()?;
+    repl.run()
+}
+
+impl Repl<'_> {
+    /// Reads and carries out inputs until `:q` or the end of the input.
+    fn run(&mut self) -> Result<(), String> {
+        let interactive = std::io::stdin().is_terminal();
+        let mut editor = Editor::new(crate::lineedit::history_file());
+        let mut input = String::new();
+        loop {
+            let line = if interactive {
+                let prompt = match input.is_empty() {
+                    true => "nix-repl> ",
+                    false => "        > ",
                 };
-                scope.last_loaded = load(&ev, &mut scope, &path, true);
-                pending.clear();
-                continue;
-            }
-            "lf" | "load-flake" => {
-                if arg.is_empty() {
-                    eprintln!(
-                        "error: cannot use ':load-flake' without a path specified. (Use '.' for the current working directory.)"
-                    );
-                } else {
-                    scope.last_loaded = load(&ev, &mut scope, &arg, false);
+                let mut complete = |before: &str| completions(&self.ev, &self.scope, before);
+                match editor.read_line(prompt, &mut complete) {
+                    Input::Line(l) => {
+                        editor.add_history(&l);
+                        Some(l)
+                    }
+                    Input::Interrupt => {
+                        input.clear();
+                        Some(String::new())
+                    }
+                    Input::Eof => None,
                 }
-                pending.clear();
-                continue;
-            }
-            "ll" | "last-loaded" => {
-                if scope.last_loaded.is_empty() {
-                    eprintln!("error: nothing has been loaded yet");
+            } else {
+                let mut line = Vec::new();
+                let read = std::io::stdin().lock().read_until(b'\n', &mut line);
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim_end_matches(['\n', '\r']).to_string();
+                (read.map_err(|e| e.to_string())? > 0).then_some(line)
+            };
+            let Some(line) = line else {
+                println!();
+                return Ok(());
+            };
+            input.push_str(&line);
+            input.push('\n');
+            let done = {
+                let _interrupts = interactive.then(Collect::start);
+                self.ev.limit(u64::MAX - 1, Some(interrupt::is_pending));
+                let done = self.process(input.trim());
+                self.ev.limit(u64::MAX, None);
+                match done {
+                    // Programs that the interrupt ended fail in other words.
+                    Err(Failure::Error(e))
+                        if interrupt::is_pending()
+                            && !e.to_string().contains(interrupt::MESSAGE) =>
+                    {
+                        Err(interrupt::MESSAGE.to_string().into())
+                    }
+                    done => done,
                 }
-                for name in &scope.last_loaded {
-                    println!("{name}");
-                }
-                pending.clear();
-                continue;
+            };
+            // Without a prompt to return to, the signal ends the program.
+            if !interactive && interrupt::is_pending() {
+                return Err(interrupt::MESSAGE.into());
             }
-            "r" | "reload" => {
-                reload_with(&mut ev, cli, &mut scope, show_trace);
-                pending.clear();
-                continue;
+            match done {
+                Ok(Next::Prompt) => {}
+                Ok(Next::Quit) => return Ok(()),
+                Err(Failure::More) => continue,
+                Err(Failure::Error(e)) => eprintln!("{e}"),
             }
-            "te" | "trace-enable" => {
-                // As Nix: a bare `:te` toggles, `true` and `false` set.
-                let next = match arg.as_str() {
+            input.clear();
+            println!();
+        }
+    }
+
+    /// Carries out a command, a binding or an expression.
+    fn process(&mut self, input: &str) -> Done<Next> {
+        if input.is_empty() {
+            return Ok(Next::Prompt);
+        }
+        if !input.starts_with(':') {
+            self.bind_or_print(input)?;
+            return Ok(Next::Prompt);
+        }
+        let (command, arg) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+        let arg = arg.trim();
+        match command {
+            ":q" | ":quit" => return Ok(Next::Quit),
+            ":?" | ":help" => print!("{HELP}"),
+            ":a" | ":add" => {
+                let v = self.eval(arg)?;
+                self.add_attrs(&v)?;
+            }
+            ":l" | ":load" => {
+                self.ev.reset_file_cache();
+                self.load_file(arg)?;
+            }
+            ":lf" | ":load-flake" => self.load_flake(arg)?,
+            ":ll" | ":last-loaded" => match &self.last_loaded {
+                Some(names) => names.iter().for_each(|n| println!("{n}")),
+                None => return Err("nothing has been loaded yet".to_string().into()),
+            },
+            ":r" | ":reload" => self.reload()?,
+            ":e" | ":edit" => {
+                let v = self.eval(arg)?;
+                let (file, line) = self.edit_target(&v, arg)?;
+                edit(&file, line)?;
+                self.reload()?;
+            }
+            ":t" => println!("{}", describe(&self.eval(arg)?)),
+            ":p" | ":print" => match self.eval(arg)? {
+                Value::Str(s) => println!("{}", s.s),
+                v => self.print(&v, usize::MAX)?,
+            },
+            ":doc" => self.doc(arg)?,
+            ":te" | ":trace-enable" => {
+                self.show_trace = match arg {
                     "true" => true,
                     "false" => false,
-                    "" => !show_trace,
-                    a => {
-                        eprintln!("error: unexpected argument '{a}' to :{cmd}");
-                        pending.clear();
-                        continue;
-                    }
+                    "" => !self.show_trace,
+                    a => return Err(format!("unexpected argument '{a}' to {command}").into()),
                 };
-                show_trace = next;
-                println!("{}showing error traces", if next { "" } else { "not " });
-                pending.clear();
-                continue;
+                let not = if self.show_trace { "" } else { "not " };
+                println!("{not}showing error traces");
             }
-            "a" | "add" => {
-                let r = add_attrs(&ev, &mut scope, &body);
-                match r {
-                    Ok(names) => println!("Added {} variables.", names.len()),
-                    Err(e) => eprintln!("{}", render_with_trace(&ev, show_trace, &e)),
-                }
-                pending.clear();
-                continue;
-            }
-            "" => match binding {
-                Some((k, _)) => {
-                    // Kept only if the scope still parses with it.
-                    let old = scope.vars.insert(k.clone(), body.clone());
-                    if let Err(e) = ev.parse(&scope.wrap("null"), "«string»", &crate::cwd()) {
-                        eprintln!("{}", render_with_trace(&ev, show_trace, &e));
-                        match old {
-                            Some(o) => scope.vars.insert(k, o),
-                            None => scope.vars.remove(&k),
-                        };
+            ":b" | ":bl" => {
+                let drv = self.derivation(arg)?;
+                let roots = command == ":bl";
+                let outputs = build(&self.ev, self.cli, &drv, roots)?;
+                println!("\nThis derivation produced the following outputs:");
+                for (name, path) in outputs {
+                    match roots {
+                        true => println!("  ./repl-result-{name} -> {path}"),
+                        false => println!("  {name} -> {path}"),
                     }
-                    pending.clear();
-                    continue;
-                }
-                None => arg.clone(),
-            },
-            "p" | "print" | "t" => arg.clone(),
-            c if is_builder(c) => arg.clone(),
-            c => {
-                eprintln!("error: unknown command ':{c}'");
-                pending.clear();
-                continue;
-            }
-        };
-        let src = scope.wrap(&expr);
-        let r = ev.eval_string(&src, &crate::cwd());
-        pending.clear();
-        let out = r.and_then(|v| match cmd.as_str() {
-            "t" => Ok(describe(ev.force(&v)?.type_name()).to_string()),
-            "p" | "print" => {
-                ev.deep_force(&v)?;
-                // Strings come without their quotes and escapes.
-                match ev.force(&v)? {
-                    cranix_eval::value::Value::Str(ref s) => Ok(s.s.to_string()),
-                    _ => print::print_pretty(&ev, &v, true, print::Limits::NONE),
                 }
             }
-            "b" | "bl" | "i" | "log" | "sh" | "u" => {
-                Ok(ev.store.dir.print(&derivation_path(&ev, &v)?))
+            ":i" => install(&self.ev, self.cli, &self.derivation(arg)?)?,
+            ":log" => log(&self.ev, &self.derivation(arg)?)?,
+            ":sh" => shell_env(&self.ev, self.cli, &self.derivation(arg)?)?,
+            ":u" => {
+                let v = self.eval(arg)?;
+                let shell = self.eval(SHELL_WITH)?;
+                let shell = self.lift(self.ev.call(&shell, v))?;
+                let drv = self.lift(derivation_path(&self.ev, &shell))?;
+                shell_env(&self.ev, self.cli, &drv)?;
             }
-            _ => {
-                ev.force(&v)?;
-                print::print_pretty(&ev, &v, false, print::Limits::REPL)
-            }
-        });
-        match out {
-            Ok(s) => match act_on(&ev, cli, &cmd, &s) {
-                Ok(()) => {}
-                Err(e) => eprintln!("error: {e}"),
+            c => return Err(format!("unknown command '{c}'").into()),
+        }
+        Ok(Next::Prompt)
+    }
+
+    /// The result, or its error as it is shown.
+    fn lift<T>(&self, r: R<T>) -> Done<T> {
+        r.map_err(|e| Failure::Error(self.render(&e)))
+    }
+
+    /// An error with its traces if they are on, in colour on a terminal.
+    fn render(&self, e: &EvalError) -> String {
+        self.ev.render_error(
+            e,
+            &cranix_eval::RenderOptions {
+                show_trace: self.show_trace,
+                color: std::io::stderr().is_terminal() && !crate::no_color(),
             },
-            Err(e) => eprintln!("{}", render_with_trace(&ev, show_trace, &e)),
+        )
+    }
+
+    /// The result of parsing what was typed.
+    fn parsed<T>(&self, r: R<T>) -> Done<T> {
+        match r {
+            Err(e) if scope::is_incomplete(&e.msg) => Err(Failure::More),
+            r => self.lift(r),
         }
     }
-    Ok(())
+
+    /// The value of an expression.
+    fn eval(&self, expr: &str) -> Done<Value> {
+        let e = self.parsed(self.ev.parse_in(expr, &crate::cwd(), &self.scope))?;
+        self.lift(self.ev.eval_parsed(e, &self.scope))
+    }
+
+    /// The derivation an expression evaluates to.
+    fn derivation(&self, expr: &str) -> Done<cranix_core::StorePath> {
+        let v = self.eval(expr)?;
+        self.lift(derivation_path(&self.ev, &v))
+    }
+
+    fn bind_or_print(&mut self, input: &str) -> Done<()> {
+        let bindings = self.ev.bindings_in(input, &crate::cwd(), &self.scope);
+        match self.parsed(bindings)? {
+            Some(bindings) => {
+                self.scope.add(&self.ev, bindings);
+                Ok(())
+            }
+            None => self.print(&self.eval(input)?, 1),
+        }
+    }
+
+    /// Prints a value, and as much of it as there is if it fails. An
+    /// interrupt ends the output where it is.
+    fn print(&self, v: &Value, max_depth: usize) -> Done<()> {
+        let (text, r) = print::print_repl(&self.ev, v, max_depth, !crate::no_color());
+        if matches!(&r, Err(e) if e.kind == ErrKind::Interrupted) {
+            return self.lift(r);
+        }
+        let mut out = std::io::stdout().lock();
+        for part in text.as_bytes().chunks(1 << 16) {
+            if interrupt::is_pending() {
+                return Err(interrupt::MESSAGE.to_string().into());
+            }
+            out.write_all(part).map_err(|e| e.to_string())?;
+        }
+        if r.is_ok() {
+            writeln!(out).map_err(|e| e.to_string())?;
+        }
+        drop(out);
+        self.lift(r)
+    }
+
+    fn doc(&self, expr: &str) -> Done<()> {
+        self.parsed(self.ev.parse_in(expr, &crate::cwd(), &self.scope))?;
+        let doc = self.lift(self.ev.doc(expr, &crate::cwd(), &self.scope))?;
+        let none = || Failure::from("value does not have documentation".to_string());
+        let builtin = matches!(doc, Some(Doc::Builtin(_)));
+        let text = match doc.ok_or_else(none)? {
+            Doc::Builtin(name) => {
+                let name = name.strip_prefix("__").unwrap_or(name);
+                let (args, text) = builtin_doc(name).ok_or_else(none)?;
+                let args: String = args.split(' ').map(|a| format!(" *{a}*")).collect();
+                format!("**Synopsis:** `builtins.{name}`{args}\n\n{text}")
+            }
+            Doc::Function { name, pos, text } => {
+                let start = match name {
+                    Some(name) => format!("Function `{name}`  \n… "),
+                    None => "Function ".into(),
+                };
+                format!("{start}defined at {pos}\n\n{text}")
+            }
+            Doc::Attribute { name, pos, text } => {
+                let text = text.unwrap_or_else(|| "No documentation found.".into());
+                format!("Attribute `{name}`\n\n… defined at {pos}\n\n{text}")
+            }
+        };
+        let options = markdown::Options::for_stdout(builtin);
+        println!("{}", markdown::render(&text, &options));
+        Ok(())
+    }
+
+    /// Adds the attributes of `v` to the scope.
+    fn add_attrs(&mut self, v: &Value) -> Done<()> {
+        let set = self.ev.force_attrs(v).map_err(|mut e| {
+            e.trace.push(Frame::new(
+                "while evaluating an attribute set to be merged in the global scope",
+                None,
+            ));
+            e
+        });
+        let set = self.lift(set)?;
+        self.scope.extend(&self.ev, &set);
+        let names: Vec<String> = set.iter().map(|(k, _)| k.to_string()).collect();
+        eprintln!("Added {} variables.", names.len());
+        let shown = names.iter().take(MAX_NAMES).map(|n| attribute_name(n));
+        eprintln!("{}", shown.collect::<Vec<_>>().join(", "));
+        if names.len() > MAX_NAMES {
+            eprintln!("... and {} more; view with :ll", names.len() - MAX_NAMES);
+        }
+        self.last_loaded = Some(names);
+        Ok(())
+    }
+
+    /// Adds the attributes of the file at `path`, and keeps it for `:r`.
+    fn load_file(&mut self, path: &str) -> Done<()> {
+        let v = crate::import_file(&self.ev, path)
+            .and_then(|v| crate::auto_call(&self.ev, self.cli, v));
+        let v = self.lift(v)?;
+        self.add_attrs(&v)?;
+        self.files.retain(|f| f != path);
+        self.files.push(path.to_string());
+        Ok(())
+    }
+
+    /// Adds the outputs and the attributes of a flake, and keeps it for `:r`.
+    fn load_flake(&mut self, r: &str) -> Done<()> {
+        if r.is_empty() {
+            return Err("cannot use ':load-flake' without a path specified. (Use '.' for the current working directory.)".to_string().into());
+        }
+        let flake_ref = flakeref::parse(r, Some(&crate::cwd()), true, true)?;
+        let pure = self.ev.opts.pure;
+        if pure && !flake_ref.input.is_locked() {
+            return Err(format!(
+                "cannot use ':load-flake' on unlocked flake reference '{r}' (use --impure to override)"
+            )
+            .into());
+        }
+        let flags = flake::LockFlags {
+            use_registries: pure.then_some(false),
+            allow_unlocked: !pure,
+            ..Default::default()
+        };
+        let v = flake::lock_flake(&self.ev, &flake_ref, &flags)
+            .and_then(|locked| flake::call_flake(&self.ev, &locked));
+        let v = self.lift(v)?;
+        self.add_attrs(&v)?;
+        self.flakes.retain(|f| f != r);
+        self.flakes.push(r.to_string());
+        Ok(())
+    }
+
+    /// Starts over with what the files, the command line and the flakes
+    /// have now.
+    fn reload(&mut self) -> Done<()> {
+        self.ev.reset_file_cache();
+        self.scope = Scope::default();
+        self.load_files()?;
+        for r in std::mem::take(&mut self.flakes) {
+            eprintln!("Loading flake '{r}'...");
+            if let Err(Failure::Error(e)) = self.load_flake(&r) {
+                self.flakes.push(r);
+                eprintln!("{e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Loads the files and what the command line names. A file that fails
+    /// stays for the next `:r`.
+    fn load_files(&mut self) -> Result<(), String> {
+        for path in std::mem::take(&mut self.files) {
+            eprintln!("Loading \"{path}\"...");
+            if let Err(Failure::Error(e)) = self.load_file(&path) {
+                self.files.push(path);
+                eprintln!("{e}");
+            }
+        }
+        let values = self.installables.iter().map(|spec| self.installable(spec));
+        let values: Result<Vec<_>, String> = values
+            .map(|r| r.map_err(|e| crate::render_error(&self.ev, self.cli, &e)))
+            .collect();
+        for (what, v) in values? {
+            eprintln!("Loading installable '{what}'...");
+            if let Err(Failure::Error(e)) = self.add_attrs(&v) {
+                eprintln!("{e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The value an argument names, and how it is called.
+    fn installable(&self, spec: &str) -> R<(String, Value)> {
+        let (ev, cli) = (&self.ev, self.cli);
+        if self.source.file.is_some() || self.source.expr.is_some() {
+            let path = if spec == "." { "" } else { spec };
+            let v = crate::select_attr(ev, cli, self.source.value(ev)?, path)?;
+            let v = match self.source.file {
+                Some(_) => crate::auto_call(ev, cli, v)?,
+                None => v,
+            };
+            return Ok((path.to_string(), v));
+        }
+        use crate::flake_cmd::{Kind, eval_locked, lock_installable};
+        let inst = lock_installable(ev, &self.source.flags, spec)?;
+        let what = format!("{}#{}", inst.flake_ref, inst.frag);
+        let v = eval_locked(ev, cli, &inst, Kind::Repl)?.value;
+        // A flake as a whole stands for its outputs.
+        match inst.frag.is_empty() {
+            true => Ok((what, crate::select_attr(ev, cli, v, "outputs")?)),
+            false => Ok((what, v)),
+        }
+    }
+
+    /// The file to edit and the line to start at: a path, where a function
+    /// is written, or the `meta.position` of a package.
+    fn edit_target(&self, v: &Value, what: &str) -> Done<(String, Option<u32>)> {
+        let ev = &self.ev;
+        let path = |v: &Value| self.lift(ev.coerce_to_path(v, &mut Default::default()));
+        match v {
+            Value::Path(_) | Value::Str(_) => Ok((path(v)?, None)),
+            Value::Lambda(c) => {
+                let (file, line, _) = ev.pos_info(c.def.pos);
+                if !file.starts_with('/') {
+                    let pos = ev.fmt_pos(c.def.pos);
+                    return Err(format!("'{pos}' cannot be shown in an editor").into());
+                }
+                Ok((file, u32::try_from(line).ok()))
+            }
+            _ => {
+                let pos = crate::select_attr(ev, self.cli, v.clone(), "meta.position")
+                    .map_err(|_| format!("package '{what}' has no source location information"))?;
+                let pos = path(&pos)?;
+                let parts = pos.rsplit_once(':');
+                let parts = parts.and_then(|(f, l)| Some((f.to_string(), l.parse().ok()?)));
+                let (file, line) = parts
+                    .ok_or_else(|| format!("cannot parse 'meta.position' attribute '{pos}'"))?;
+                Ok((file, Some(line)))
+            }
+        }
+    }
+}
+
+/// How many of the names that were added are shown.
+const MAX_NAMES: usize = 20;
+
+/// A shell with a package in it, for `:u`.
+const SHELL_WITH: &str =
+    "drv: (import <nixpkgs> {}).runCommand \"shell\" { buildInputs = [ drv ]; } \"\"";
+
+/// An attribute name as it is written in Nix.
+fn attribute_name(name: &str) -> String {
+    match print::is_ident(name) {
+        true => name.to_string(),
+        false => crate::profiles::nix_string(name),
+    }
+}
+
+/// What `:t` says of a value.
+fn describe(v: &Value) -> String {
+    match v {
+        Value::Str(s) if !s.ctx.is_empty() => "a string with context".into(),
+        v => v.describe().into_owned(),
+    }
 }
 
 /// Nix 2.35.6's documentation of the builtins, from `nix __dump-language`:
@@ -579,41 +561,6 @@ fn builtin_doc(name: &str) -> Option<(&'static str, String)> {
         }
         Some((args, text))
     })
-}
-
-/// `:doc expr`: the documentation of the builtin `expr` names or
-/// evaluates to.
-fn doc(ev: &cranix_eval::Eval, scope: &Scope, expr: &str) -> Result<String, String> {
-    let bare = expr.strip_prefix("builtins.").unwrap_or(expr);
-    let bare = bare.strip_prefix("__").unwrap_or(bare);
-    let name = if builtin_doc(bare).is_some() {
-        bare.to_string()
-    } else {
-        let v = ev
-            .eval_string(&scope.wrap(expr), &crate::cwd())
-            .and_then(|v| ev.force(&v))
-            .map_err(|e| e.msg.clone())?;
-        match v {
-            cranix_eval::value::Value::PrimOp(p) => p.op.name.to_string(),
-            _ => return Err("value does not have documentation".into()),
-        }
-    };
-    let (args, text) = builtin_doc(&name).ok_or("value does not have documentation")?;
-    let args: String = args.split(' ').map(|a| format!(" {a}")).collect();
-    let body: String = text
-        .lines()
-        .map(|l| {
-            if l.is_empty() {
-                "\n".into()
-            } else {
-                format!("    {l}\n")
-            }
-        })
-        .collect();
-    Ok(format!(
-        "Synopsis: builtins.{name}{args}\n\n{}",
-        body.trim_end()
-    ))
 }
 
 /// Words of the Nix language and the names the global scope has that the
@@ -669,42 +616,68 @@ const COMMANDS: &[&str] = &[
     ":u",
 ];
 
-/// The names `expr` (an expression of the scope) has as attributes, or
-/// none when it fails or is no set.
-fn attr_names(ev: &cranix_eval::Eval, scope: &Scope, expr: &str) -> Vec<String> {
-    let src = scope.wrap(&format!(
-        "let v = ({expr}); in if builtins.isAttrs v then builtins.concatStringsSep \"\\n\" (builtins.attrNames v) else \"\""
-    ));
-    ev.eval_string(&src, &crate::cwd())
-        .and_then(|v| ev.force_plain_str(&v))
-        .map(|s| s.lines().map(str::to_string).collect())
-        .unwrap_or_default()
+/// Tab completion for the text `before` the cursor: where the word being
+/// completed starts, and its candidates.
+fn completions(ev: &Eval, scope: &Scope, before: &str) -> (usize, Vec<String>) {
+    if !before.contains(char::is_whitespace) && before.starts_with(':') {
+        let words = COMMANDS.iter().filter(|c| c.starts_with(before));
+        return (0, words.map(|c| c.to_string()).collect());
+    }
+    let start = before
+        .rfind(|c: char| !(c.is_alphanumeric() || "_'-./~".contains(c)))
+        .map_or(0, |i| {
+            i + before[i..].chars().next().map_or(1, char::len_utf8)
+        });
+    let word = &before[start..];
+    if let Some((dir, partial)) = word.rsplit_once('/') {
+        let entries = std::fs::read_dir(format!("{dir}/")).into_iter().flatten();
+        let names = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok());
+        let names = names.filter(|n| !n.starts_with('.') && n.starts_with(partial));
+        return (start, names.map(|n| format!("{dir}/{n}")).collect());
+    }
+    let (names, prefix, partial) = match word.rsplit_once('.') {
+        Some((path, partial)) if !path.is_empty() => {
+            let set = ev
+                .eval_in(path, &crate::cwd(), scope)
+                .and_then(|v| ev.force_attrs(&v));
+            let names = set.map(|a| a.iter().map(|(k, _)| k.to_string()).collect());
+            (names.unwrap_or_default(), format!("{path}."), partial)
+        }
+        Some(_) => return (start, Vec::new()),
+        None => {
+            let mut names: Vec<String> = KEYWORDS.iter().map(|s| s.to_string()).collect();
+            names.extend(ev.global_names().map(str::to_string));
+            names.extend(scope.names().map(str::to_string));
+            (names, String::new(), word)
+        }
+    };
+    let words = names
+        .into_iter()
+        .filter(|n| n.starts_with(partial))
+        .map(|n| format!("{prefix}{}", attribute_name(&n)))
+        .collect();
+    (start, words)
 }
 
-/// `:edit expr`: the file to edit and the line to start at, from a path,
-/// or from the `meta.position` of a package, as Nix 2.35.6 finds them.
-fn edit_target(
-    ev: &cranix_eval::Eval,
-    scope: &Scope,
-    expr: &str,
-) -> Result<(String, Option<u32>), String> {
-    let src = scope.wrap(&format!(
-        "let v = ({expr}); in \
-         if builtins.isPath v then toString v \
-         else if builtins.isAttrs v && v ? meta.position then v.meta.position \
-         else \"\""
-    ));
-    let pos = ev
-        .eval_string(&src, &crate::cwd())
-        .and_then(|v| ev.force_str(&v).map(|s| s.s.to_string()))
-        .map_err(|e| e.msg.clone())?;
-    if pos.is_empty() {
-        return Err(format!("cannot find position information for '{expr}'"));
+/// The derivation `v` is, as the commands that build it need it.
+fn derivation_path(ev: &Eval, v: &Value) -> R<cranix_core::StorePath> {
+    use cranix_eval::eval::err;
+    let set = match ev.force(v)? {
+        Value::Attrs(a) if ev.is_derivation(&a)? => a,
+        _ => return err("expression does not evaluate to a derivation, so I can't build it"),
+    };
+    let Some(path) = set.get_str("drvPath") else {
+        return err("expression did not evaluate to a valid derivation (no 'drvPath' attribute)");
+    };
+    let path = ev.force_str(&path)?.s.to_string();
+    match ev.store.dir.parse(&path) {
+        Ok(p) if ev.store.is_valid(&p) => Ok(p),
+        _ => err(format!(
+            "expression evaluated to invalid derivation '{path}'"
+        )),
     }
-    Ok(match pos.rsplit_once(':') {
-        Some((file, line)) if line.parse::<u32>().is_ok() => (file.to_string(), line.parse().ok()),
-        _ => (pos, None),
-    })
 }
 
 /// The command line that opens `file` at `line` in `editor` (`$EDITOR`,
@@ -735,101 +708,6 @@ fn edit(file: &str, line: Option<u32>) -> Result<(), String> {
         return Err(format!("editor '{prog}' failed: {status}"));
     }
     Ok(())
-}
-
-/// Tab completion for the text `before` the cursor: where the word being
-/// completed starts, and its candidates.
-fn completions(ev: &cranix_eval::Eval, scope: &Scope, before: &str) -> (usize, Vec<String>) {
-    if !before.contains(char::is_whitespace) && before.starts_with(':') {
-        let words = COMMANDS.iter().filter(|c| c.starts_with(before));
-        return (0, words.map(|c| c.to_string()).collect());
-    }
-    let start = before
-        .rfind(|c: char| !(c.is_alphanumeric() || "_'-.".contains(c)))
-        .map_or(0, |i| i + 1);
-    let word = &before[start..];
-    let (names, prefix, partial) = match word.rsplit_once('.') {
-        Some((path, partial)) if !path.is_empty() => {
-            (attr_names(ev, scope, path), format!("{path}."), partial)
-        }
-        Some(_) => return (start, Vec::new()),
-        None => {
-            let mut names: Vec<String> = KEYWORDS.iter().map(|s| s.to_string()).collect();
-            names.extend(scope.vars.keys().cloned());
-            for set in &scope.sets {
-                names.extend(attr_names(ev, scope, &format!("({})", set.set())));
-            }
-            (names, String::new(), word)
-        }
-    };
-    let words = names
-        .into_iter()
-        .filter(|n| n.starts_with(partial))
-        .map(|n| {
-            if cranix_eval::print::is_ident(&n) {
-                format!("{prefix}{n}")
-            } else {
-                format!("{prefix}{}", crate::profiles::nix_string(&n))
-            }
-        })
-        .collect();
-    (start, words)
-}
-
-/// Renders an error for stderr, with the traces of `show_trace`, in colour
-/// when stderr is a terminal and `NO_COLOR` is unset.
-fn render_with_trace(
-    ev: &cranix_eval::Eval,
-    show_trace: bool,
-    e: &cranix_eval::EvalError,
-) -> String {
-    ev.render_error(
-        e,
-        &cranix_eval::RenderOptions {
-            show_trace,
-            color: std::io::stderr().is_terminal() && !crate::no_color(),
-        },
-    )
-}
-
-/// The derivation `v` evaluates to, as the commands that build it find it.
-fn derivation_path(
-    ev: &cranix_eval::Eval,
-    v: &cranix_eval::value::Value,
-) -> cranix_eval::R<cranix_core::StorePath> {
-    use cranix_eval::eval::err;
-    let path = match ev.force(v)? {
-        cranix_eval::value::Value::Attrs(a) => match a.get_str("drvPath") {
-            Some(d) => ev.force_str(&d)?.s.to_string(),
-            None => {
-                return err(
-                    "expression did not evaluate to a valid derivation (no 'drvPath' attribute)",
-                );
-            }
-        },
-        // As Nix: a string that names a derivation, with the context Nix's
-        // derivations carry.
-        cranix_eval::value::Value::Str(s) => s.s.to_string(),
-        _ => return err("expression does not evaluate to a derivation, so I can't build it"),
-    };
-    // A `.drv` that the store holds is a valid derivation.
-    if !path.ends_with(".drv") {
-        return err("expression does not evaluate to a derivation, so I can't build it");
-    }
-    let p = match ev.store.dir.parse(&path) {
-        Ok(p) => p,
-        Err(_) => {
-            return err(format!(
-                "expression evaluated to invalid derivation '{path}'"
-            ));
-        }
-    };
-    if !ev.store.is_valid(&p) {
-        return err(format!(
-            "expression evaluated to invalid derivation '{path}'"
-        ));
-    }
-    Ok(p)
 }
 
 /// Builds `drv` and returns its outputs. With `gc_roots`, each output is
@@ -886,18 +764,18 @@ fn install(ev: &cranix_eval::Eval, cli: &Cli, drv: &cranix_core::StorePath) -> R
 
 /// Builds the inputs of `drv` and starts the bash shell of its build
 /// environment, as `nix-shell DRV` does.
-/// Builds the inputs of `drv` and starts the bash shell of its build
-/// environment, as `nix-shell DRV` does.
 fn shell_env(
     ev: &cranix_eval::Eval,
     cli: &Cli,
     drv: &cranix_core::StorePath,
 ) -> Result<(), String> {
     let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv)?;
-    crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None)
+    let start = crate::flake_cmd::run_and_wait;
+    let r = crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None, start);
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
 }
 
-/// `:log drv`: the build log of `drv`, printed as the builder wrote it.
 /// `:log drv`: the build log of `drv`, printed as the builder wrote it.
 fn log(ev: &cranix_eval::Eval, drv: &cranix_core::StorePath) -> Result<(), String> {
     let path = ev.store.log_path(drv);
@@ -915,166 +793,9 @@ fn log(ev: &cranix_eval::Eval, drv: &cranix_core::StorePath) -> Result<(), Strin
         .map_err(|e| e.to_string())
 }
 
-/// What a command does once its expression evaluated to the string `value`.
-fn act_on(ev: &cranix_eval::Eval, cli: &Cli, cmd: &str, value: &str) -> Result<(), String> {
-    match cmd {
-        "b" | "bl" => {
-            let drv = ev.store.dir.parse(value)?;
-            let outs = build(ev, cli, &drv, cmd == "bl")?;
-            println!("This derivation produced the following outputs:");
-            for (name, p) in outs {
-                if cmd == "bl" {
-                    // As Nix: the link `:bl` made is what it names.
-                    println!("  ./repl-result-{name} -> {p}");
-                } else {
-                    println!("  {name} -> {p}");
-                }
-            }
-            Ok(())
-        }
-        "i" => install(ev, cli, &ev.store.dir.parse(value)?),
-        "log" => log(ev, &ev.store.dir.parse(value)?),
-        "sh" => shell_env(ev, cli, &ev.store.dir.parse(value)?),
-        "u" => {
-            let drv = ev.store.dir.parse(value)?;
-            build(ev, cli, &drv, false)?;
-            shell_env(ev, cli, &drv)
-        }
-        _ => {
-            println!("{value}");
-            Ok(())
-        }
-    }
-}
-
-/// How Nix's `:t` names a type.
-fn describe(t: &str) -> &str {
-    match t {
-        "int" => "an integer",
-        "float" => "a float",
-        "bool" => "a Boolean",
-        "string" => "a string",
-        "path" => "a path",
-        "null" => "null",
-        "set" => "a set",
-        "list" => "a list",
-        "lambda" => "a function",
-        t => t,
-    }
-}
-
-/// `:r`: reads the variables and the loaded files and flakes again. A file
-/// that fails to load keeps the attributes it bound and stays in the list
-/// for the next reload, as Nix keeps it.
-fn reload_with(ev: &mut Rc<cranix_eval::Eval>, cli: &Cli, scope: &mut Scope, show_trace: bool) {
-    match crate::new_eval(cli) {
-        Ok(e) => *ev = e,
-        Err(e) => return eprintln!("error: {e}"),
-    }
-    let vars = std::mem::take(&mut scope.vars);
-    for (k, v) in vars {
-        scope.vars.insert(k.clone(), v);
-        if let Err(e) = ev.parse(&scope.wrap("null"), "«string»", &crate::cwd()) {
-            eprintln!("{}", render_with_trace(ev, show_trace, &e));
-            scope.vars.remove(&k);
-        }
-    }
-    // Files and flakes are read again in place, so their order among the
-    // sets stays as it was.
-    let sets = std::mem::take(&mut scope.sets);
-    for set in sets {
-        match set {
-            Loaded::File(path) => scope.last_loaded = load(ev, scope, &path, true),
-            Loaded::Flake(r) => scope.last_loaded = load(ev, scope, &r, false),
-            Loaded::Expr(expr) => scope.sets.push(Loaded::Expr(expr)),
-        }
-    }
-}
-
-/// `:l path` or `:lf ref`: adds what it names to the scope and returns the
-/// attributes it bound. A failed load prints its error and leaves the scope
-/// as it was, as a failure inside Nix's `try` unwinds its environment.
-fn load(ev: &cranix_eval::Eval, scope: &mut Scope, arg: &str, file: bool) -> Vec<String> {
-    let loaded = if file {
-        scope.load_file(ev, arg)
-    } else {
-        scope.load_flake(ev, arg)
-    };
-    match loaded {
-        Ok(names) => names,
-        Err(e) => {
-            eprintln!("{}", render_with_trace(ev, false, &e));
-            scope.last_loaded.clone()
-        }
-    }
-}
-
-/// `:a`: adds the attributes of the set `expr` evaluates to to the scope
-/// and returns their names. The expression itself becomes part of the
-/// scope, so that a lambda, a derivation or a string with context keeps
-/// its value; the names are read from the set it evaluates to.
-fn add_attrs(ev: &cranix_eval::Eval, scope: &mut Scope, expr: &str) -> cranix_eval::R<Vec<String>> {
-    let v = ev.eval_string(&scope.wrap(expr), &crate::cwd())?;
-    ev.force_attrs(&v).map_err(|mut e| {
-        e.trace.push(cranix_eval::error::Frame::new(
-            "while evaluating an attribute set to be merged in the global scope",
-            None,
-        ));
-        e
-    })?;
-    let names = scope.add_set(ev, Loaded::Expr(expr.to_string()))?;
-    scope.last_loaded = names.clone();
-    Ok(names)
-}
-
-/// Whether a parse error is only the input ending early, so that more
-/// lines may complete it.
-fn incomplete(msg: &str) -> bool {
-    msg.contains("unexpected end of file")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn closed(line: &str) -> Option<String> {
-        binding(line).and_then(|(_, e)| match e {
-            Expr::Closed(text, more) if more.is_empty() => Some(text),
-            _ => None,
-        })
-    }
-
-    #[test]
-    fn bindings_and_comparisons() {
-        assert_eq!(closed("x = 1"), Some("1".into()));
-        assert_eq!(
-            closed("pkgs = import <nixpkgs> { };"),
-            Some("import <nixpkgs> { }".into())
-        );
-        assert_eq!(binding("x == 1"), None);
-        assert_eq!(binding("{ a = 1; }"), None);
-        assert_eq!(binding("f { a = 1; }"), None);
-    }
-
-    #[test]
-    fn a_binding_reads_on_only_from_inside_the_expression() {
-        // A line that ends inside an expression reads on; one that ends
-        // outside it is complete, and the lines after it are read next.
-        assert!(matches!(binding("f = {"), Some((_, Expr::Open(_)))));
-        assert!(matches!(
-            binding("f = {\n a = 1;"),
-            Some((_, Expr::Open(_)))
-        ));
-        assert!(matches!(binding("x ="), Some((_, Expr::Open(_)))));
-        assert!(matches!(
-            binding("x = 1 +\n2"),
-            Some((_, Expr::Closed(text, more))) if text == "1 +" && more == "2"
-        ));
-        assert!(matches!(
-            binding("x = 1\ny = 2"),
-            Some((_, Expr::Closed(text, more))) if text == "1" && more == "y = 2"
-        ));
-    }
 
     #[test]
     fn editor_gets_the_line_when_it_takes_one() {
@@ -1092,10 +813,6 @@ mod tests {
         );
     }
 
-    fn test_cli() -> Cli {
-        crate::parse_cli(vec!["cranix".to_string()]).expect("parsing the command line")
-    }
-
     fn test_eval(name: &str) -> std::rc::Rc<cranix_eval::Eval> {
         let root = std::env::temp_dir().join(format!("cranix-repl-{name}-{}", std::process::id()));
         let store = cranix_store::Store::open_at(&root).expect("opening a temporary store");
@@ -1111,32 +828,6 @@ mod tests {
             max_call_depth: cranix_eval::eval::DEFAULT_MAX_CALL_DEPTH,
         };
         cranix_eval::Eval::new(store, opts)
-    }
-
-    #[test]
-    fn edit_finds_paths_and_package_positions() {
-        let ev = test_eval("edit");
-        let scope = Scope::default();
-        assert_eq!(
-            edit_target(&ev, &scope, "/a/b.nix"),
-            Ok(("/a/b.nix".into(), None))
-        );
-        assert_eq!(
-            edit_target(&ev, &scope, "{ meta.position = \"/p/default.nix:7\"; }"),
-            Ok(("/p/default.nix".into(), Some(7)))
-        );
-        assert!(edit_target(&ev, &scope, "1").is_err());
-    }
-
-    #[test]
-    fn scope_wraps_vars_and_sets() {
-        let mut s = Scope::default();
-        s.vars.insert("x".into(), "1".into());
-        s.sets.push(Loaded::Expr("{ y = 2; }".into()));
-        assert_eq!(
-            s.wrap("x + y"),
-            "with ({ y = 2; }); let x = (1); in (\nx + y\n)"
-        );
     }
 
     #[test]
@@ -1188,174 +879,7 @@ mod tests {
         assert!(HELP.contains("  :ll, :last-loaded"));
         assert!(HELP.contains("  :te, :trace-enable [bool]"));
         assert!(HELP.contains("  :r, :reload"));
-    }
-
-    #[test]
-    fn loaded_files_bind_their_attributes() {
-        let ev = test_eval("loaded");
-        let dir = std::env::temp_dir().join(format!("cranix-repl-files-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("a.nix");
-        std::fs::write(&f, "{ one = 1; two = { x = 2; }; }").unwrap();
-        let mut scope = Scope::default();
-        assert_eq!(
-            scope.load_file(&ev, f.to_str().unwrap()).unwrap(),
-            ["one", "two"]
-        );
-        assert_eq!(scope.sets, [Loaded::File(f.to_str().unwrap().to_string())]);
-        let v = ev.eval_string(&scope.wrap("two.x"), "/").unwrap();
-        assert_eq!(ev.force_int(&v).unwrap(), 2);
-        // Reading it again prefers the attributes of the file read again.
-        std::fs::write(&f, "{ one = 2; }").unwrap();
-        let ev = test_eval("loaded-again");
-        assert_eq!(scope.load_file(&ev, f.to_str().unwrap()).unwrap(), ["one"]);
-        let v = ev.eval_string(&scope.wrap("one"), "/").unwrap();
-        assert_eq!(ev.force_int(&v).unwrap(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn reload_reads_the_loaded_files_again() {
-        let ev = test_eval("reload");
-        let dir = std::env::temp_dir().join(format!("cranix-repl-reload-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("a.nix");
-        std::fs::write(&f, "{ one = 1; }").unwrap();
-        let mut scope = Scope::default();
-        let mut ev = Rc::clone(&ev);
-        scope.last_loaded = scope.load_file(&ev, f.to_str().unwrap()).unwrap();
-        scope.vars.insert("x".to_string(), "1".to_string());
-        std::fs::write(&f, "{ one = 5; }").unwrap();
-        // Each reload reads the file again, and keeps it loaded.
-        for _ in 0..2 {
-            reload_with(&mut ev, &test_cli(), &mut scope, false);
-            assert_eq!(scope.vars.get("x"), Some(&"1".to_string()));
-            assert_eq!(scope.last_loaded, ["one"]);
-            assert_eq!(scope.sets, [Loaded::File(f.to_str().unwrap().to_string())]);
-            let v = ev.eval_string(&scope.wrap("one"), "/").unwrap();
-            assert_eq!(ev.force_int(&v).unwrap(), 5);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn attributes_are_added_to_the_scope() {
-        let ev = test_eval("add");
-        let mut scope = Scope::default();
-        assert_eq!(
-            add_attrs(&ev, &mut scope, "{ z = 1; q = \"s\"; }").unwrap(),
-            ["q", "z"]
-        );
-        assert_eq!(scope.last_loaded, ["q", "z"]);
-        assert_eq!(scope.sets, [Loaded::Expr("{ z = 1; q = \"s\"; }".into())]);
-        let v = ev.eval_string(&scope.wrap("z + 1"), "/").unwrap();
-        assert_eq!(ev.force_int(&v).unwrap(), 2);
-        assert!(add_attrs(&ev, &mut scope, "1").is_err());
-        assert_eq!(scope.sets, [Loaded::Expr("{ z = 1; q = \"s\"; }".into())]);
-    }
-
-    #[test]
-    fn added_values_keep_their_expression() {
-        let ev = test_eval("add-values");
-        let mut scope = Scope::default();
-        add_attrs(&ev, &mut scope, "{ f = x: x + 1; s = \"a\"; }").unwrap();
-        add_attrs(&ev, &mut scope, "{ g = y: y * 2; }").unwrap();
-        let v = ev.eval_string(&scope.wrap("f (g 2)"), "/").unwrap();
-        assert_eq!(ev.force_int(&v).unwrap(), 5);
-        let v = ev.eval_string(&scope.wrap("s + \"b\""), "/").unwrap();
-        assert_eq!(ev.force_plain_str(&v).unwrap(), "ab");
-    }
-
-    #[test]
-    fn a_failed_load_keeps_the_scope() {
-        let ev = test_eval("failed-load");
-        let mut scope = Scope::default();
-        assert!(scope.load_file(&ev, "/nonexistent/a.nix").is_err());
-        assert!(scope.sets.is_empty());
-        assert!(scope.last_loaded.is_empty());
-    }
-
-    #[test]
-    fn open_expressions_continue_on_the_next_line() {
-        assert!(opens_more("{"));
-        assert!(opens_more("{ a = 1;"));
-        assert!(opens_more("let a = 1;"));
-        assert!(opens_more("\"open"));
-        assert!(!opens_more("{ a = 1; }"));
-        assert!(!opens_more("let a = 1; in a"));
-        assert!(!opens_more("1 + 2"));
-    }
-
-    fn pretty(ev: &cranix_eval::Eval, src: &str, strict: bool, limits: print::Limits) -> String {
-        let v = ev.eval_string(src, "/").expect("evaluating");
-        if strict {
-            ev.deep_force(&v).expect("forcing");
-        } else {
-            ev.force(&v).expect("forcing");
-        }
-        print::print_pretty(ev, &v, strict, limits).expect("printing")
-    }
-
-    #[test]
-    fn flat_values_stay_on_one_line() {
-        let ev = test_eval("flat");
-        let p = |s| pretty(&ev, s, true, print::Limits::NONE);
-        assert_eq!(
-            p("{ a = 1; b = [ 2 3 ]; }"),
-            "{\n  a = 1;\n  b = [ 2 3 ];\n}"
-        );
-        assert_eq!(p("{ a = 1; b = \"x\"; }"), "{ a = 1; b = \"x\"; }");
-        assert_eq!(p("[ 1 [ ] { } ]"), "[ 1 [ ] { } ]");
-    }
-
-    #[test]
-    fn nested_values_are_indented() {
-        let ev = test_eval("nested");
-        assert_eq!(
-            pretty(
-                &ev,
-                "{ a.b = [ 1 { c = 2; } ]; d = 3; }",
-                true,
-                print::Limits::NONE
-            ),
-            "{\n  a = {\n    b = [\n      1\n      { c = 2; }\n    ];\n  };\n  d = 3;\n}"
-        );
-    }
-
-    #[test]
-    fn repl_limits_elide_deep_and_long_values() {
-        let ev = test_eval("limits");
-        assert_eq!(
-            pretty(&ev, "{ a.b.c.d = 1; }", true, print::Limits::REPL),
-            "{\n  a = {\n    b = {\n      c = { «…» };\n    };\n  };\n}"
-        );
-        assert_eq!(
-            pretty(&ev, "builtins.genList (x: x) 60", true, print::Limits::REPL),
-            format!(
-                "[ {} «10 items elided» ]",
-                (0..50).map(|i| i.to_string()).collect::<Vec<_>>().join(" ")
-            )
-        );
-        assert_eq!(
-            pretty(
-                &ev,
-                "{ a = 1; b = 2; c = 3; }",
-                true,
-                print::Limits {
-                    max_depth: 3,
-                    max_items: 2
-                }
-            ),
-            "{ a = 1; b = 2; «1 attributes elided» }"
-        );
-        assert_eq!(
-            pretty(
-                &ev,
-                "builtins.genList (x: { inherit x; }) 3",
-                false,
-                print::Limits::REPL
-            ),
-            "[ «thunk» «thunk» «thunk» ]"
-        );
+        let (start, words) = completions(&ev, &scope, "1 + builtins.attrN");
+        assert_eq!((start, words), (4, vec!["builtins.attrNames".to_string()]));
     }
 }

@@ -1135,26 +1135,8 @@ const TOP_LEVEL: &[&str] = &[
     "toString",
 ];
 
-const DERIVATION_NIX: &str = r#"
-drvAttrs @ { outputs ? [ "out" ], ... }:
-let
-  strict = derivationStrict drvAttrs;
-  commonAttrs = drvAttrs // (builtins.listToAttrs outputsList) //
-    { all = map (x: x.value) outputsList;
-      inherit drvAttrs;
-    };
-  outputToAttrListElement = outputName:
-    { name = outputName;
-      value = commonAttrs // {
-        outPath = builtins.getAttr outputName strict;
-        drvPath = strict.drvPath;
-        type = "derivation";
-        inherit outputName;
-      };
-    };
-  outputsList = map outputToAttrListElement outputs;
-in (builtins.head outputsList).value
-"#;
+/// Nix's `derivation`, with the comment that `:doc derivation` shows.
+const DERIVATION_NIX: &str = concat!("\n", include_str!("derivation-internal.nix"));
 
 const FETCHURL_NIX: &str = "\n{\n  system ? \"\", # obsolete\n  url,\n  hash ? \"\", # an SRI hash\n\n  # Legacy hash specification\n  md5 ? \"\",\n  sha1 ? \"\",\n  sha256 ? \"\",\n  sha512 ? \"\",\n  outputHash ?\n    if hash != \"\" then\n      hash\n    else if sha512 != \"\" then\n      sha512\n    else if sha1 != \"\" then\n      sha1\n    else if md5 != \"\" then\n      md5\n    else\n      sha256,\n  outputHashAlgo ?\n    if hash != \"\" then\n      \"\"\n    else if sha512 != \"\" then\n      \"sha512\"\n    else if sha1 != \"\" then\n      \"sha1\"\n    else if md5 != \"\" then\n      \"md5\"\n    else\n      \"sha256\",\n\n  executable ? false,\n  unpack ? false,\n  name ? baseNameOf (toString url),\n  impure ? false,\n}:\n\nderivation (\n  {\n    builder = \"builtin:fetchurl\";\n\n    # New-style output content requirements.\n    outputHashMode = if unpack || executable then \"recursive\" else \"flat\";\n\n    inherit\n      name\n      url\n      executable\n      unpack\n      ;\n\n    system = \"builtin\";\n\n    # No need to double the amount of network traffic\n    preferLocalBuild = true;\n\n    # This attribute does nothing; it's here to avoid changing evaluation results.\n    impureEnvVars = [\n      \"http_proxy\"\n      \"https_proxy\"\n      \"ftp_proxy\"\n      \"all_proxy\"\n      \"no_proxy\"\n    ];\n\n    # To make \"nix-prefetch-url\" work.\n    urls = [ url ];\n  }\n  // (if impure then { __impure = true; } else { inherit outputHashAlgo outputHash; })\n)\n";
 
@@ -1174,7 +1156,11 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
         }
     }
     let derivation = Value::native(|ev| {
-        let e = ev.parse(DERIVATION_NIX, "<nix/derivation-internal.nix>", "/")?;
+        let e = ev.parse(
+            DERIVATION_NIX,
+            "«nix-internal»/derivation-internal.nix",
+            "/",
+        )?;
         ev.eval(e, &ev.base_env().clone())
     });
     let nix_path = Value::list(
@@ -1314,14 +1300,16 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
 /// Builds the derivation outputs in `ctx`, and gives `p` with the paths of
 /// those that were unknown until now.
 fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
-    let drvs: Vec<_> = ctx
+    let outputs: Vec<_> = ctx
         .iter()
         .filter_map(|c| match c {
-            CtxElem::Built { drv, .. } => ev.store.dir.parse(drv).ok(),
+            CtxElem::Built { drv, output } => {
+                Some((ev.store.dir.parse(drv).ok()?, output.to_string()))
+            }
             _ => None,
         })
         .collect();
-    if drvs.is_empty() {
+    if outputs.is_empty() {
         return Ok(p);
     }
     let opts = cranix_store::build::BuildOptions {
@@ -1332,7 +1320,7 @@ fn realise_in(ev: &Eval, ctx: &Context, p: String) -> R<String> {
     };
     let built = ev
         .store
-        .realise(&drvs, &opts)
+        .realise_outputs(&outputs.iter().collect(), &opts)
         .or_else(|e| err(format!("building for import from derivation: {e}")))?;
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.

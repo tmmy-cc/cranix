@@ -3,15 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::{Missing, PathInfo};
+use cranix_store::cancel::Cancel;
+use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::proto::{self, BuildResult, DerivedPath, Field, Op, minor};
+use crate::remote_store::{CutBy, Link};
 use crate::wire::{FramedWriter, ReadExt, WriteExt};
 
 /// The protocol features the client asks for.
@@ -172,6 +175,8 @@ pub struct Connection {
     pub sd: StoreDir,
     pub log: LogOptions,
     child: Option<Child>,
+    /// The socket of the connection.
+    socket: Option<Arc<OwnedFd>>,
 }
 
 impl Drop for Connection {
@@ -271,12 +276,18 @@ fn shell_quote(s: &str) -> String {
 
 impl Connection {
     pub fn open(uri: &StoreUri) -> Result<Connection> {
+        Connection::open_until(uri, None)
+    }
+
+    pub(crate) fn open_until(uri: &StoreUri, cancel: Option<&Cancel>) -> Result<Connection> {
         let ctx = format!("connecting to '{uri}'");
+        let mut socket = None;
         let (r, w, child): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) = match &uri.kind {
             UriKind::Unix(p) => {
                 let s = UnixStream::connect(p)
                     .map_err(|e| format!("cannot connect to socket at '{}': {e}", p.display()))?;
                 let s2 = s.try_clone().map_err(ioe(&ctx))?;
+                socket = Some(Arc::new(s.try_clone().map_err(ioe(&ctx))?.into()));
                 (Box::new(s), Box::new(s2), None)
             }
             UriKind::SshNg { host, port } => {
@@ -305,9 +316,19 @@ impl Connection {
             sd: uri.store_dir(),
             log: LogOptions::default(),
             child,
+            socket,
         };
+        let _cut = cancel.map(|cancel| CutBy::new(cancel, c.link()));
         c.handshake().map_err(|e| format!("{ctx}: {e}"))?;
         Ok(c)
+    }
+
+    pub(crate) fn link(&self) -> Link {
+        match (&self.child, &self.socket) {
+            (Some(c), _) => Link::Program(c.id() as libc::pid_t),
+            (_, Some(s)) => Link::Socket(Arc::clone(s)),
+            _ => Link::Other,
+        }
     }
 
     /// Wraps an existing duplex stream (used by tests and in-process peers).
@@ -325,6 +346,7 @@ impl Connection {
             sd,
             log: LogOptions::default(),
             child: None,
+            socket: None,
         };
         c.handshake()?;
         Ok(c)
@@ -472,13 +494,32 @@ impl Connection {
     }
 
     pub fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
+        Ok(self.query_registered(p)?.map(|(info, _)| info))
+    }
+
+    pub fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>> {
+        let sd = self.sd.clone();
+        let r = self.simple(Op::QueryAllValidPaths, |_, _| Ok(()))?;
+        proto::read_paths(r, &sd).map_err(ioe("reading reply"))
+    }
+
+    /// The valid derivations that have `p` as an output.
+    pub fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        let sd = self.sd.clone();
+        let r = self.simple(Op::QueryValidDerivers, |w, sd| proto::write_path(w, sd, p))?;
+        proto::read_paths(r, &sd).map_err(ioe("reading reply"))
+    }
+
+    /// [`Connection::query_path_info`] with what the store recorded of the
+    /// path.
+    pub fn query_registered(&mut self, p: &StorePath) -> Result<Option<(PathInfo, Registered)>> {
         let v = self.version;
         let sd = self.sd.clone();
         let r = self.simple(Op::QueryPathInfo, |w, sd| proto::write_path(w, sd, p))?;
         if !r.read_bool().map_err(ioe("reading reply"))? {
             return Ok(None);
         }
-        proto::read_path_info_unkeyed(r, &sd, p.clone(), v)
+        proto::read_registered(r, &sd, p.clone(), v)
             .map(Some)
             .map_err(ioe("reading reply"))
     }
@@ -722,6 +763,7 @@ impl Connection {
     pub fn add_to_store_nar(
         &mut self,
         info: &PathInfo,
+        reg: &Registered,
         nar: &mut (dyn Read + Send),
         check_sigs: bool,
     ) -> Result<()> {
@@ -730,7 +772,7 @@ impl Connection {
         let w = self.start(Op::AddToStoreNar)?;
         (|| {
             proto::write_path(w, &sd, &info.path)?;
-            proto::write_path_info_unkeyed(w, &sd, info, v.max(1 << 8 | 16))?;
+            proto::write_registered(w, &sd, info, reg, v.max(1 << 8 | 16))?;
             w.write_bool(false)?; // repair
             w.write_bool(!check_sigs)
         })()
@@ -742,15 +784,15 @@ impl Connection {
     /// dependency order. Each NAR is produced by `nar_of`.
     pub fn add_multiple_to_store(
         &mut self,
-        paths: &[PathInfo],
+        paths: &[(PathInfo, Registered)],
         nar_of: &(dyn Fn(&PathInfo, &mut dyn Write) -> io::Result<()> + Sync),
         check_sigs: bool,
     ) -> Result<()> {
         if minor(self.version) < 32 {
-            for info in paths {
+            for (info, reg) in paths {
                 let mut buf = Vec::new();
                 nar_of(info, &mut buf).map_err(ioe("archiving path"))?;
-                self.add_to_store_nar(info, &mut &buf[..], check_sigs)?;
+                self.add_to_store_nar(info, reg, &mut &buf[..], check_sigs)?;
             }
             return Ok(());
         }
@@ -763,8 +805,9 @@ impl Connection {
         .map_err(ioe("sending request"))?;
         self.framed(|f| {
             f.write_u64(paths.len() as u64)?;
-            for info in paths {
-                proto::write_path_info(f, &sd, info, 1 << 8 | 16)?;
+            for (info, reg) in paths {
+                proto::write_path(f, &sd, &info.path)?;
+                proto::write_registered(f, &sd, info, reg, 1 << 8 | 16)?;
                 nar_of(info, f)?;
             }
             Ok(())

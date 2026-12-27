@@ -13,10 +13,12 @@ use cranix_core::{Derivation, StorePath};
 use cranix_store::build::{
     BuildHook, BuildLog, BuildOptions, HookOutcome, prefers_local_build, required_features,
 };
+use cranix_store::cancel::CANCELLED;
 use cranix_store::{PathInfo, Store};
 
 use crate::client::{ClientOptions, LogOptions};
 use crate::machines::Machine;
+use crate::remote_store::CutBy;
 
 #[derive(Debug, Default)]
 struct State {
@@ -176,6 +178,7 @@ impl BuildHook for RemoteBuilders {
             let m = &inner.machines[i];
             match build_on(m, store, drv_path, drv, opts, log) {
                 Ok(outputs) => return Ok(HookOutcome::Built(outputs)),
+                Err(_) if opts.check_cancelled().is_err() => return Err(CANCELLED.into()),
                 Err(Failure::Build(e)) => return Err(e),
                 Err(Failure::Machine(e)) => {
                     log.info(&format!(
@@ -203,7 +206,10 @@ fn build_on(
     let fail = Failure::Machine;
     let uri = m.store_uri().map_err(fail)?;
     log.info(&format!("building '{}' on '{}'", sd.print(drv_path), m.uri));
-    let mut conn = crate::remote_store::open(&uri).map_err(fail)?;
+    let cancel = opts.cancel.as_deref();
+    let mut conn = crate::remote_store::open_until(&uri, cancel).map_err(fail)?;
+    let link = conn.link();
+    let _cut = cancel.map(|c| CutBy::new(c, link));
     conn.set_store_dir(sd.clone());
     // The remote build's output becomes this build's output.
     let sink_log = log.clone();
@@ -240,18 +246,12 @@ fn build_on(
     let present = conn.query_valid_paths(&closure).map_err(fail)?;
     let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
     if !missing.is_empty() {
-        let order = store.topo_sort(&missing).map_err(fail)?;
-        let mut infos = Vec::new();
-        for p in &order {
-            infos.push(store.query_info(p).map_err(fail)?.ok_or_else(|| {
-                Failure::Machine(format!("input '{}' is not valid", sd.print(p)))
-            })?);
-        }
+        let infos = store.infos_to_send(&missing).map_err(fail)?;
         log.info(&format!("copying {} paths to '{}'", infos.len(), m.uri));
         let nar_of = |info: &cranix_store::PathInfo, w: &mut dyn Write| {
             cranix_core::nar::dump(&store.real_path(&info.path), w)
         };
-        conn.add_paths(&infos, &nar_of)
+        conn.add_paths(&infos, &nar_of, false)
             .map_err(|e| Failure::Machine(format!("copying inputs: {e}")))?;
     }
 
@@ -270,6 +270,7 @@ fn build_on(
 
     let mut outputs = BTreeMap::new();
     let mut fetched = Vec::new();
+    let mut signatures = BTreeMap::new();
     for (name, o) in &drv.outputs {
         // The machine tells the paths only the build determines.
         let built = res.built_outputs.get(name).map(|r| &r.out_path);
@@ -284,8 +285,8 @@ fn build_on(
         if store.is_valid(p) {
             continue;
         }
-        let info = conn
-            .query_path_info(p)
+        let (info, reg) = conn
+            .query_registered(p)
             .map_err(Failure::Build)?
             .ok_or_else(|| {
                 Failure::Build(format!(
@@ -294,6 +295,7 @@ fn build_on(
                     sd.print(drv_path)
                 ))
             })?;
+        signatures.insert(p.clone(), reg.sigs);
         fetched.push((p.clone(), info));
     }
     // One output can refer to another (`foo` to `out`), and a path is
@@ -311,7 +313,13 @@ fn build_on(
             conn.nar_from_path(p, &mut f)?;
             f.flush().map_err(|e| e.to_string())?;
             drop(f);
-            store.import_nar(&info, fs::File::open(&tmp).map_err(|e| e.to_string())?)
+            let built = cranix_store::Registered {
+                ultimate: true,
+                sigs: signatures.get(p).cloned().unwrap_or_default(),
+                ..Default::default()
+            };
+            let nar = fs::File::open(&tmp).map_err(|e| e.to_string())?;
+            store.import_from(&info, &built, nar)
         })();
         let _ = fs::remove_file(&tmp);
         r.map_err(|e| {

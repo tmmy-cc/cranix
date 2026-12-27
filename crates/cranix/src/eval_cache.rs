@@ -2,7 +2,7 @@
 //!
 //! Results of `eval`, `build` and `instantiate` on a flake installable are
 //! stored in one JSON file per locked flake under
-//! `$XDG_CACHE_HOME/cranix/eval-cache-v1` (or `~/.cache/cranix/...`), named
+//! `$XDG_CACHE_HOME/cranix/eval-cache-v2` (or `~/.cache/cranix/...`), named
 //! by the flake's fingerprint. Within a file, an entry is keyed by the
 //! command kind, output mode, system, store directory and attribute
 //! fragment. A flake without a fingerprint (a dirty tree or an unlocked
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use cranix_eval::Eval;
 use cranix_eval::flake::LockedFlake;
 
-const FORMAT: &str = "eval-cache-v1";
+const FORMAT: &str = "eval-cache-v2";
 
 pub struct EvalCache {
     path: PathBuf,

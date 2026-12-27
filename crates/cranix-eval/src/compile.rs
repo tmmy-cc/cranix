@@ -528,6 +528,8 @@ impl Compiler {
                     self.attrs(tree)?
                 }
             }
+            // Nothing is left to evaluate, which printing shows.
+            Ast::List(items) if items.is_empty() => leak(Expr::Const(Value::list(Vec::new()))),
             Ast::List(items) => {
                 let items = items
                     .into_iter()
@@ -575,7 +577,9 @@ impl Compiler {
                     }
                     None => None,
                 };
-                let body = self.expr(body, None);
+                // The name of `f = x: y: z` is that of both functions.
+                let inner = name.filter(|_| matches!(body, Ast::Lambda(..)));
+                let body = self.expr(body, inner);
                 self.pop();
                 let def = leak(LambdaDef {
                     name: name.cloned(),

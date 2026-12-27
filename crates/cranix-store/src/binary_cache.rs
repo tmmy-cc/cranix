@@ -644,28 +644,34 @@ impl BinaryCache {
     /// `nix-cache-info`, fetched once. A cache without one is taken to
     /// hold `/nix/store` paths.
     pub fn info(&self) -> Result<CacheInfo> {
-        self.info
-            .get_or_init(|| {
-                let mut info = CacheInfo::default();
-                let data = match self.disk.as_ref().and_then(NarinfoCache::cache_info) {
-                    Some(d) => d,
-                    None => {
-                        let d = self.get_file("nix-cache-info")?;
-                        if let Some(disk) = &self.disk {
-                            disk.put_cache_info(&d);
-                        }
-                        d
-                    }
-                };
-                if let Some(data) = data {
-                    info = CacheInfo::parse(&data);
+        if let Some(known) = self.info.get() {
+            return known.clone();
+        }
+        let info = self.find_info();
+        // An interrupt tells nothing about the cache.
+        crate::interrupt::check()?;
+        self.info.get_or_init(|| info).clone()
+    }
+
+    fn find_info(&self) -> Result<CacheInfo> {
+        let mut info = CacheInfo::default();
+        let data = match self.disk.as_ref().and_then(NarinfoCache::cache_info) {
+            Some(d) => d,
+            None => {
+                let d = self.get_file("nix-cache-info")?;
+                if let Some(disk) = &self.disk {
+                    disk.put_cache_info(&d);
                 }
-                if let Some(p) = self.param("priority").and_then(|p| p.parse().ok()) {
-                    info.priority = p;
-                }
-                Ok(info)
-            })
-            .clone()
+                d
+            }
+        };
+        if let Some(data) = data {
+            info = CacheInfo::parse(&data);
+        }
+        if let Some(p) = self.param("priority").and_then(|p| p.parse().ok()) {
+            info.priority = p;
+        }
+        Ok(info)
     }
 
     /// Creates `nix-cache-info` for a new cache, and checks the store
@@ -711,6 +717,24 @@ impl BinaryCache {
             .map(Some),
             None => Ok(None),
         }
+    }
+
+    /// The paths of a cache in a directory; `None` for others, which cannot
+    /// list what they hold.
+    pub fn all_paths(&self, dir: &StoreDir) -> Result<Option<Vec<cranix_core::StorePath>>> {
+        let Some(root) = self.file_path("") else {
+            return Ok(None);
+        };
+        let fail = |e: io::Error| format!("reading '{}': {e}", root.display());
+        let mut out = Vec::new();
+        for e in fs::read_dir(&root).map_err(fail)? {
+            let name = e.map_err(fail)?.file_name();
+            let Some(hash) = name.to_str().and_then(|n| n.strip_suffix(".narinfo")) else {
+                continue;
+            };
+            out.extend(self.query_narinfo(dir, hash)?.map(|ni| ni.path));
+        }
+        Ok(Some(out))
     }
 
     /// Downloads the NAR of `ni`, unpacks it to `dest` and checks the file
