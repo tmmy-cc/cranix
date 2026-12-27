@@ -932,11 +932,7 @@ impl Conn<'_> {
             {
                 let drv = self.path()?;
                 let output = self.r.read_string()?;
-
-                let s = self.store();
-                let found = s
-                    .read_derivation(&drv)
-                    .and_then(|_| s.query_output_realisation(&drv, &output));
+                let found = self.store().query_output_realisation(&drv, &output);
                 found.and_then(|r| {
                     reply(move |w, sd, _| match r {
                         None => w.write_u64(0),

@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 
-use cranix_core::derivation::Derivation;
+use cranix_core::derivation::{Derivation, downstream_placeholder};
 use cranix_core::store_path::FileIngestion;
-use cranix_core::{NarInfo, StoreDir, StorePath, nar};
+use cranix_core::{Hash, NarInfo, StoreDir, StorePath, nar};
 use cranix_eval::eval::err;
 use cranix_eval::value::CtxElem;
 use cranix_eval::{Eval, R, Value, print};
 use cranix_store::binary_cache::BinaryCache;
+use cranix_store::realisation::DrvOutput;
 use cranix_store::wanted::Wanted;
 use cranix_store::{Missing, PathInfo, Registered, Store};
 
@@ -77,13 +78,16 @@ pub struct Entry {
 /// The store a command reads: a local one, a daemon or a binary cache.
 pub struct View {
     dir: StoreDir,
+    /// The local store. Next to a daemon it is the one of the user, which
+    /// holds what was evaluated and added here.
     local: Option<Store>,
-    /// A daemon, asked for what `local` does not have.
     daemon: Option<remote::Session>,
     cache: Option<(BinaryCache, String)>,
     /// The evaluator, whose store holds the derivations it made.
     ev: Option<Rc<Eval>>,
     known: BTreeMap<StorePath, Option<Rc<Entry>>>,
+    /// The paths of derivation outputs that were looked up.
+    outputs_of: BTreeMap<(StorePath, String), Option<StorePath>>,
 }
 
 impl View {
@@ -95,6 +99,7 @@ impl View {
             cache: None,
             ev: None,
             known: BTreeMap::new(),
+            outputs_of: BTreeMap::new(),
         };
         if let Some(u) = crate::store_url(cli) {
             let cache = crate::open_cache(&u, &cli.settings)?;
@@ -107,8 +112,6 @@ impl View {
         } else {
             let store = crate::open_store(cli)?;
             v.dir = store.dir.clone();
-            // The store of a user who builds through the daemon holds only
-            // what was evaluated and added here.
             if cli.store.is_none()
                 && let Some(u) = crate::auto_daemon()
             {
@@ -134,18 +137,20 @@ impl View {
     }
 
     fn lookup(&mut self, p: &StorePath) -> Result<Option<Entry>, String> {
-        if let Some(s) = &self.local
-            && let Some(info) = s.query_info(p)?
+        if let Some(s) = &mut self.daemon
+            && let Some((info, reg)) = s.query_registered(p)?
         {
-            let reg = s.query_registered(p)?;
             return Ok(Some(Entry {
                 info,
                 reg,
                 cached: None,
             }));
         }
-        if let Some(s) = &mut self.daemon {
-            return Ok(s.query_registered(p)?.map(|(info, reg)| Entry {
+        if let Some(s) = &self.local
+            && let Some(info) = s.query_info(p)?
+        {
+            let reg = s.query_registered(p)?;
+            return Ok(Some(Entry {
                 info,
                 reg,
                 cached: None,
@@ -189,14 +194,30 @@ impl View {
                 )
             });
         }
-        let mut all = BTreeSet::new();
-        if let Some(s) = &self.local {
-            all.extend(s.valid_paths()?);
+        match (&mut self.daemon, &self.local) {
+            (Some(s), _) => s.query_all_valid_paths(),
+            (None, Some(s)) => Ok(s.valid_paths()?.into_iter().collect()),
+            (None, None) => Ok(BTreeSet::new()),
         }
-        if let Some(s) = &mut self.daemon {
-            all.extend(s.query_all_valid_paths()?);
+    }
+
+    /// The closure of `p`, if all of it is valid.
+    pub fn whole_closure(&mut self, p: &StorePath) -> Result<Option<Vec<Rc<Entry>>>, String> {
+        let mut seen = BTreeSet::from([p.clone()]);
+        let mut todo = vec![p.clone()];
+        let mut out = Vec::new();
+        while let Some(p) = todo.pop() {
+            let Some(e) = self.info(&p)? else {
+                return Ok(None);
+            };
+            for r in &e.info.references {
+                if seen.insert(r.clone()) {
+                    todo.push(r.clone());
+                }
+            }
+            out.push(e);
         }
-        Ok(all)
+        Ok(Some(out))
     }
 
     pub fn closure(
@@ -263,17 +284,19 @@ impl View {
             let tmp = crate::private_temp_dir("cranix-drv")?;
             let file = tmp.join("drv");
             let text = self.fetch(&e, &file).and_then(|()| {
-                std::fs::read_to_string(&file).map_err(|e| format!("reading '{shown}': {e}"))
+                let io = |e| format!("reading '{shown}': {e}");
+                // A link would lead out of the directory.
+                if !std::fs::symlink_metadata(&file).map_err(io)?.is_file() {
+                    return Err(format!("path '{shown}' is not a regular file"));
+                }
+                std::fs::read_to_string(&file).map_err(io)
             });
             let _ = std::fs::remove_dir_all(&tmp);
             let name = p.name().strip_suffix(".drv").unwrap_or(p.name());
             return Derivation::parse(&self.dir, name, &text?)
                 .map_err(|e| format!("parsing derivation '{shown}': {e}"));
         }
-        match &self.local {
-            Some(s) => s.read_derivation(p),
-            None => Err(format!("path '{}' is not valid", self.dir.print(p))),
-        }
+        Err(format!("path '{}' is not valid", self.dir.print(p)))
     }
 
     /// Unpacks a path of the daemon or the cache to `dest`.
@@ -289,7 +312,9 @@ impl View {
         Ok(())
     }
 
-    /// The path of an output of a derivation, if it is known.
+    /// The path of an output of a derivation, if it is known. Outputs that
+    /// depend on content-addressed ones are those of the derivation with
+    /// its inputs resolved.
     fn output_path(
         &mut self,
         drv: &StorePath,
@@ -299,16 +324,50 @@ impl View {
         if let Some(p) = d.outputs.get(output).and_then(|o| o.path.clone()) {
             return Ok(Some(p));
         }
-        let stores = [self.local.as_ref(), self.ev.as_ref().map(|e| &e.store)];
-        for s in stores.into_iter().flatten() {
-            if s.dir == self.dir
-                && s.is_valid(drv)
-                && let Some(p) = s.output_path(drv, d, output)?
-            {
-                return Ok(Some(p));
+        if let Some(p) = self.realised(drv, output)? {
+            return Ok(Some(p));
+        }
+        if d.input_drvs.is_empty() {
+            return Ok(None);
+        }
+        let mut inputs = BTreeMap::new();
+        for (i, outs) in &d.input_drvs {
+            let of = self.read_derivation(i)?;
+            for o in outs {
+                let key = (i.clone(), o.clone());
+                let p = match self.outputs_of.get(&key) {
+                    Some(p) => p.clone(),
+                    None => self.output_path(i, &of, o)?,
+                };
+                self.outputs_of.insert(key.clone(), p.clone());
+                let Some(p) = p else { return Ok(None) };
+                inputs.insert(key, p);
             }
         }
-        Ok(None)
+        let resolved = d.resolve(&self.dir, &inputs)?;
+        if let Some(p) = resolved.outputs.get(output).and_then(|o| o.path.clone()) {
+            return Ok(Some(p));
+        }
+        let drv = self.dir.make_text_path(
+            &format!("{}.drv", resolved.name),
+            &Hash::sha256(resolved.to_aterm(&self.dir).as_bytes()),
+            &resolved.references(),
+        )?;
+        self.realised(&drv, output)
+    }
+
+    /// The path that output `output` of `drv` was built to.
+    fn realised(&mut self, drv: &StorePath, output: &str) -> Result<Option<StorePath>, String> {
+        if let Some(s) = &mut self.daemon {
+            return s.query_realisation(drv, output);
+        }
+        let id = DrvOutput::new(drv.clone(), output);
+        let r = match (&self.cache, &self.local) {
+            (Some((cache, _)), _) => cache.query_realisation(&id)?,
+            (None, Some(s)) => s.query_realisation(&id)?,
+            (None, None) => None,
+        };
+        Ok(r.map(|r| r.out_path))
     }
 
     /// The outputs `items` name of each derivation, with their paths.
@@ -419,12 +478,14 @@ impl View {
                 Item::Built(d, _) => d.clone(),
                 Item::Path(p, _) if p.name().ends_with(".drv") => p.clone(),
                 Item::Path(p, what) => {
-                    let mut known = match &self.local {
-                        Some(s) => s.valid_derivers(p)?,
+                    let mut known = match &mut self.daemon {
+                        Some(s) => s.query_valid_derivers(p)?,
                         None => BTreeSet::new(),
                     };
-                    if let Some(s) = &mut self.daemon {
-                        known.extend(s.query_valid_derivers(p)?);
+                    if known.is_empty()
+                        && let Some(s) = &self.local
+                    {
+                        known = s.valid_derivers(p)?;
                     }
                     known
                         .pop_first()
@@ -439,6 +500,7 @@ impl View {
                 .cloned()
                 .collect();
             s.copy_closure(&ev.store, &made)?;
+            self.known.clear();
         }
         Ok(out)
     }
@@ -468,11 +530,24 @@ fn split_outputs(s: &str) -> (&str, Outputs) {
 }
 
 /// The store path an argument names, also through links such as `./result`.
+/// Only the last part of a path is followed, as in Nix.
 fn store_path(dir: &StoreDir, s: &str) -> Option<StorePath> {
-    crate::parse_store_path(dir, s).ok().or_else(|| {
-        let target = std::fs::canonicalize(s).ok().filter(|_| s.contains('/'))?;
-        Some(dir.to_store_path(&target.to_string_lossy())?.0)
-    })
+    if let Ok(p) = crate::parse_store_path(dir, s) {
+        return Some(p);
+    }
+    if !s.contains('/') {
+        return None;
+    }
+    let mut at = std::path::absolute(s).ok()?;
+    for _ in 0..40 {
+        let target = at.parent()?.join(std::fs::read_link(&at).ok()?);
+        let text = target.to_string_lossy();
+        if let Some((p, _)) = dir.to_store_path(&text) {
+            return Some(p);
+        }
+        at = target.clone();
+    }
+    None
 }
 
 /// The items that `specs` name, or the default package of the flake here
@@ -492,12 +567,12 @@ pub fn resolve(
     let mut top = None;
     for spec in &specs {
         let (prefix, outputs) = split_outputs(spec);
+        if outputs.is_none() && spec.contains('^') {
+            return Err(format!("invalid extended outputs specifier '{spec}'"));
+        }
         let base = spec.split('^').next().unwrap_or(spec);
         if !from_value && let Some(p) = store_path(&view.dir, base) {
             items.push(match outputs {
-                None if spec.contains('^') => {
-                    return Err(format!("invalid extended outputs specifier '{spec}'"));
-                }
                 None => {
                     let what = view.dir.print(&p);
                     Item::Path(p, what)
@@ -516,6 +591,13 @@ pub fn resolve(
             Some(ev) => ev.clone(),
             None => {
                 let ev = eval_for(cli, source)?;
+                if ev.store.dir != view.dir {
+                    return Err(format!(
+                        "cannot evaluate for the store directory '{}' with a store whose directory is '{}'",
+                        view.dir.as_str(),
+                        ev.store.dir.as_str()
+                    ));
+                }
                 view.ev = Some(ev.clone());
                 ev
             }
@@ -597,7 +679,17 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
         Value::Str(s) => {
             let ctx: Vec<CtxElem> = s.ctx.iter().cloned().collect();
             match &ctx[..] {
-                [CtxElem::Opaque(p)] => Item::Path(parse(p)?, what.into()),
+                [CtxElem::Opaque(p)] => {
+                    let path = parse(p)?;
+                    let named = ev.store.dir.to_store_path(&s.s).map(|(p, _)| p);
+                    if named.as_ref() != Some(&path) {
+                        return err(format!(
+                            "path string '{}' has context with the different path '{p}'",
+                            s.s
+                        ));
+                    }
+                    Item::Path(path, what.into())
+                }
                 [CtxElem::DrvDeep(_)] => {
                     return err(format!(
                         "string '{}' has a context which refers to a complete source and binary closure. This is not supported at this time",
@@ -605,7 +697,20 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                     ));
                 }
                 [CtxElem::Built { drv, output }] => {
-                    Item::Built(parse(drv)?, Some(BTreeSet::from([output.to_string()])))
+                    let path = parse(drv)?;
+                    let d = ev.store.read_derivation(&path).or_else(err)?;
+                    let made = d.outputs.get(&output.to_string());
+                    let want = match made.and_then(|o| o.path.as_ref()) {
+                        Some(p) => ev.store.dir.print(p),
+                        None => downstream_placeholder(&path, output),
+                    };
+                    if want.as_str() != &*s.s {
+                        return err(format!(
+                            "string '{}' has context with the output '{output}' from derivation '{drv}', but the string is not the right placeholder for this derivation output. It should be '{want}'",
+                            s.s
+                        ));
+                    }
+                    Item::Built(path, Some(BTreeSet::from([output.to_string()])))
                 }
                 ctx => {
                     return err(format!(
@@ -700,13 +805,16 @@ fn attr_items(ev: &Eval, what: &str, v: &Value, outputs: &Outputs, items: &mut V
     let mut add = |a: &cranix_eval::value::Attrs| -> R<()> {
         let outs = match outputs {
             Some(o) => o.clone(),
-            None => match chosen_outputs(ev, a)? {
-                Some(o) => Some(o),
-                None => Some(
-                    names(ev, a.get_str("outputs"))?
-                        .unwrap_or_else(|| BTreeSet::from(["out".to_string()])),
-                ),
-            },
+            None => {
+                let out = || BTreeSet::from(["out".to_string()]);
+                let all = names(ev, a.get_str("outputs"))?.unwrap_or_else(out);
+                let chosen = chosen_outputs(ev, a)?;
+                if chosen.iter().flatten().any(|o| !all.contains(o)) {
+                    return err("this derivation has bad 'meta.outputsToInstall'");
+                }
+                let outs = chosen.unwrap_or(all);
+                Some(if outs.is_empty() { out() } else { outs })
+            }
         };
         items.push(Item::Built(drv_path(ev, a)?, outs));
         Ok(())

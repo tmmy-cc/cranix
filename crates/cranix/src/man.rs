@@ -145,7 +145,7 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     (
         "store path-info",
-        "print information about store paths, locally or in a binary cache",
+        "print information about store paths, in the local store, a daemon or a binary cache",
     ),
     (
         "store sign",

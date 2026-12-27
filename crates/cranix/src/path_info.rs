@@ -305,18 +305,22 @@ fn entry_json(
     m
 }
 
-/// The NAR sizes of the closure of `p`, and its download size in a cache.
-fn closure_sizes(store: &mut View, p: &StorePath) -> Result<(u64, Option<u64>), String> {
-    let mut nar = 0;
+/// The NAR sizes of the closure of `p`, and its download size in a cache;
+/// `None` if a path of the closure is not valid. Sums wrap, as in Nix.
+fn closure_sizes(store: &mut View, p: &StorePath) -> Result<Option<(u64, Option<u64>)>, String> {
+    let Some(closure) = store.whole_closure(p)? else {
+        return Ok(None);
+    };
+    let mut nar = 0u64;
     let mut download = None;
-    for q in store.closure([p.clone()])? {
-        let e = store.valid(&q)?;
-        nar += e.info.nar_size;
+    for e in closure {
+        nar = nar.wrapping_add(e.info.nar_size);
         if let Some(ni) = &e.cached {
-            *download.get_or_insert(0) += ni.file_size.unwrap_or(0);
+            let sum = download.get_or_insert(0u64);
+            *sum = sum.wrapping_add(ni.file_size.unwrap_or(0));
         }
     }
-    Ok((nar, download))
+    Ok(Some((nar, download)))
 }
 
 pub fn cmd_path_info(cli: &Cli, args: &[String], pretty: &JsonPretty) -> Result<(), String> {
@@ -360,7 +364,18 @@ pub fn cmd_path_info(cli: &Cli, args: &[String], pretty: &JsonPretty) -> Result<
         }
         let e = store.valid(p)?;
         let sizes = match a.closure_size {
-            true => Some(closure_sizes(&mut store, p)?),
+            true => match closure_sizes(&mut store, p)? {
+                Some(sizes) => Some(sizes),
+                None if a.json => {
+                    json.insert(dir.print(p), serde_json::Value::Null);
+                    continue;
+                }
+                None => {
+                    // Names the path that is not valid.
+                    store.closure([p.clone()])?;
+                    None
+                }
+            },
             false => None,
         };
         if a.json {
