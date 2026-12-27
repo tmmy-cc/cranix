@@ -479,8 +479,7 @@ NVD ranges written for another versioning scheme compare loosely.
 against a fresh database, writes the revision and the findings by severity
 in its job summary, uploads the three documents as the artifact
 `example-sbom` and opens a pull request that commits them to
-`examples/sbom` when the revision changed (the first run adds the
-directory). The documents are deterministic: two runs on one revision give
+[`examples/sbom`](examples/sbom) when the revision changed. The documents are deterministic: two runs on one revision give
 identical files (about 2.4 MB CycloneDX and 4 MB SPDX for 1500 components).
 
 **Hardware and remote signing.** Every place that signs (`store sign`,
