@@ -545,6 +545,15 @@ impl NixDb {
     }
 
     /// Adds the signatures in `sigs` that `p` lacks.
+    /// Records that `p` was built here.
+    pub fn mark_ultimate(&self, p: &StorePath) -> Result<()> {
+        let path = self.dir.print(p);
+        let conn = self.conn.lock().unwrap();
+        conn.execute("update ValidPaths set ultimate = 1 where path = ?", [&path])
+            .map_err(db_err(format!("updating '{path}' in the Nix database")))?;
+        Ok(())
+    }
+
     pub fn add_signatures(&self, p: &StorePath, sigs: &[String]) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let path = self.dir.print(p);

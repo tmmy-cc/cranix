@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cranix_core::signing::SecretKey;
-use cranix_core::{Derivation, Hash, Output, StoreDir, StorePath, nar};
+use cranix_core::{Derivation, FileIngestion, Hash, Output, StoreDir, StorePath, nar};
 use cranix_daemon::client::{ClientOptions, Connection};
 use cranix_daemon::machines;
 use cranix_daemon::proto::{BuildStatus, DerivedPath};
@@ -239,6 +239,194 @@ fn added_paths_need_signatures() {
             assert!(e.contains("lacks a signature by a trusted key"), "{e}");
         }
     }
+}
+
+/// What an untrusted client adds has to be what its path says: contents
+/// are not read through links, derivations name their own outputs, and
+/// nothing is recorded that Nix could not read back.
+#[test]
+fn untrusted_clients_cannot_forge_paths() {
+    let root = scratch("forge");
+    let daemon = Arc::new(Daemon::new(
+        Store::open_at(&root.join("s")).unwrap(),
+        DaemonConfig::default(),
+    ));
+    let sd = daemon.store.dir.clone();
+    let mut c = connect(&daemon, false);
+    let none = cranix_store::Registered::default;
+    let text = |name: &str, data: &[u8]| {
+        let h = Hash::sha256(data);
+        let mut bytes = Vec::new();
+        nar::dump_bytes(data, false, &mut bytes).unwrap();
+        let info = PathInfo {
+            path: sd.make_text_path(name, &h, &BTreeSet::new()).unwrap(),
+            nar_hash: Hash::sha256(&bytes),
+            nar_size: bytes.len() as u64,
+            references: BTreeSet::new(),
+            deriver: None,
+            ca: Some(format!("text:sha256:{}", h.to_nix32())),
+        };
+        (info, bytes)
+    };
+
+    // A derivation that claims the path of something else.
+    let mut victim = Derivation {
+        name: "victim".into(),
+        platform: "x".into(),
+        builder: "/bin/sh".into(),
+        outputs: [("out".to_string(), Output::default())].into(),
+        ..Derivation::default()
+    };
+    victim
+        .fill_output_paths(&sd, &mut |_| unreachable!())
+        .unwrap();
+    let mut forged = victim.clone();
+    forged.args = vec!["-c".into(), "echo forged > $out".into()];
+    let (info, bytes) = text("victim.drv", forged.to_aterm(&sd).as_bytes());
+    for i in 0..3 {
+        let e = match i {
+            0 => c.add_to_store_nar(&info, &none(), &mut &bytes[..], true),
+            1 => {
+                let nar_of = |_: &PathInfo, w: &mut dyn Write| w.write_all(&bytes);
+                c.add_multiple_to_store(&[(info.clone(), none())], &nar_of, true)
+            }
+            // A trusted client is told as well.
+            _ => connect(&daemon, true).add_to_store_nar(&info, &none(), &mut &bytes[..], false),
+        }
+        .unwrap_err();
+        assert!(e.contains("incorrect output"), "{e}");
+        assert!(!daemon.store.is_valid(&info.path));
+        assert!(!daemon.store.real_path(&info.path).exists());
+    }
+    let (info, bytes) = text("victim.drv", victim.to_aterm(&sd).as_bytes());
+    c.add_to_store_nar(&info, &none(), &mut &bytes[..], true)
+        .unwrap();
+
+    // A link to a file with the right contents.
+    let target = root.join("target");
+    std::fs::write(&target, "good").unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut linked = Vec::new();
+    nar::dump(&link, &mut linked).unwrap();
+    let h = Hash::sha256(b"good");
+    let flat = sd
+        .make_fixed_output_path(FileIngestion::Flat, &h, "linked", &BTreeSet::new(), false)
+        .unwrap();
+    let (as_text, _) = text("linked", b"good");
+    for (path, ca) in [
+        (flat, format!("fixed:sha256:{}", h.to_nix32())),
+        (as_text.path.clone(), as_text.ca.clone().unwrap()),
+    ] {
+        let info = PathInfo {
+            path,
+            nar_hash: Hash::sha256(&linked),
+            nar_size: linked.len() as u64,
+            ca: Some(ca),
+            ..as_text.clone()
+        };
+        let e = c
+            .add_to_store_nar(&info, &none(), &mut &linked[..], true)
+            .unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(!daemon.store.real_path(&info.path).is_symlink());
+    }
+
+    // Signatures, times and content addresses Nix cannot read, and bytes
+    // after the end of the NAR.
+    let (info, bytes) = text("plain", b"plain");
+    let with = |f: &dyn Fn(&mut PathInfo, &mut cranix_store::Registered)| {
+        let (mut i, mut r) = (info.clone(), none());
+        f(&mut i, &mut r);
+        (i, r)
+    };
+    let mut longer = bytes.clone();
+    longer.extend_from_slice(&[0; 8]);
+    let sri = format!("text:{}", Hash::sha256(b"plain").to_sri());
+    for ((i, r), data, want) in [
+        (
+            with(&|_, r| r.sigs = vec!["nonsense".into()]),
+            &bytes,
+            "corrupt",
+        ),
+        (
+            with(&|_, r| r.sigs = vec!["a b:AAAA".into()]),
+            &bytes,
+            "corrupt",
+        ),
+        (with(&|_, r| r.time = 1 << 63), &bytes, "registration time"),
+        (with(&|i, _| i.ca = Some(sri.clone())), &bytes, "path"),
+        (
+            with(&|i, _| {
+                i.nar_hash = Hash::sha256(&longer);
+                i.nar_size = longer.len() as u64;
+            }),
+            &longer,
+            "follow the NAR",
+        ),
+    ] {
+        let e = c
+            .add_to_store_nar(&i, &r, &mut &data[..], true)
+            .unwrap_err();
+        assert!(e.contains(want), "{e}");
+        assert!(!daemon.store.is_valid(&info.path));
+    }
+    c.add_to_store_nar(&info, &none(), &mut &bytes[..], true)
+        .unwrap();
+}
+
+/// A content-addressed path that refers to itself is checked with its own
+/// name left out.
+#[test]
+fn paths_that_refer_to_themselves_can_be_added() {
+    let root = scratch("self-ref");
+    let src = Store::open_at(&root.join("src")).unwrap();
+    // A derivation whose floating output holds its own path.
+    let mut d = Derivation {
+        name: "me".into(),
+        platform: host_system(),
+        builder: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo me $out > $out".into()],
+        outputs: [(
+            "out".to_string(),
+            Output {
+                hash_algo: "r:sha256".into(),
+                ..Output::default()
+            },
+        )]
+        .into(),
+        ..Derivation::default()
+    };
+    d.fill_output_paths(&src.dir, &mut |_| unreachable!())
+        .unwrap();
+    let drv = src
+        .add_text("me.drv", d.to_aterm(&src.dir).as_bytes(), &BTreeSet::new())
+        .unwrap();
+    let built = src
+        .realise(
+            std::slice::from_ref(&drv),
+            &BuildOptions {
+                ca_derivations: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let me = built[&drv]["out"].clone();
+    let info = src.query_info(&me).unwrap().unwrap();
+    assert!(info.references.contains(&me));
+    let mut bytes = Vec::new();
+    nar::dump(&src.real_path(&me), &mut bytes).unwrap();
+    let dst = Store::open(src.dir.clone(), root.join("d/store"), root.join("d/var")).unwrap();
+    let daemon = Arc::new(Daemon::new(dst, DaemonConfig::default()));
+    connect(&daemon, false)
+        .add_to_store_nar(
+            &info,
+            &cranix_store::Registered::default(),
+            &mut &bytes[..],
+            true,
+        )
+        .unwrap();
+    assert!(daemon.store.is_valid(&me));
 }
 
 #[test]

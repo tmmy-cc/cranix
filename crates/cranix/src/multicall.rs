@@ -1402,14 +1402,21 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
-            cranix(&["copy", "--to", "ssh://root@h", "/p"])
+            cranix(&["copy", "--to", "ssh://root@h", "--no-check-sigs", "/p"])
         );
         assert_eq!(
             plan_of(
                 "nix-copy-closure",
                 &["--to", "h", "--include-outputs", "/p.drv"]
             ),
-            cranix(&["copy", "--to", "ssh://h", "--include-outputs", "/p.drv"])
+            cranix(&[
+                "copy",
+                "--to",
+                "ssh://h",
+                "--no-check-sigs",
+                "--include-outputs",
+                "/p.drv"
+            ])
         );
         assert_eq!(
             plan_of("nix-store", &["--check-validity", "/p"]),

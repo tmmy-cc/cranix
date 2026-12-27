@@ -92,7 +92,7 @@ impl Substituters {
         if !s.substitute {
             return Ok(Substituters::new(
                 Vec::new(),
-                trusted_keys(&s.trusted_public_keys),
+                default_keys(s),
                 s.require_sigs,
                 1,
             ));
@@ -106,7 +106,7 @@ impl Substituters {
         }
         Ok(Substituters::new(
             caches,
-            trusted_keys(&s.trusted_public_keys),
+            default_keys(s),
             s.require_sigs,
             s.max_substitution_jobs,
         )
@@ -172,6 +172,19 @@ pub fn trusted_keys(keys: &[String]) -> Vec<PublicKey> {
             }
         })
         .collect()
+}
+
+/// The keys whose signatures count: `trusted-public-keys` and the public
+/// halves of the `secret-key-files` that can be read.
+pub fn default_keys(s: &Settings) -> Vec<PublicKey> {
+    let mut keys = trusted_keys(&s.trusted_public_keys);
+    for f in &s.secret_key_files {
+        let key = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| cranix_core::signing::SecretKey::parse(&t).ok());
+        keys.extend(key.map(|k| k.to_public()));
+    }
+    keys
 }
 
 /// Runs `f` on each item with up to `jobs` threads.

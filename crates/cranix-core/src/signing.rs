@@ -51,6 +51,14 @@ fn split_key(s: &str, what: &str) -> Result<(String, Vec<u8>), String> {
     Ok((name.to_string(), bytes))
 }
 
+/// Fails unless `sig` has the form of a signature, `name:base64`.
+pub fn check_form(sig: &str) -> Result<(), String> {
+    match split_key(sig, "signature") {
+        Ok((name, _)) if !sig.contains(char::is_whitespace) && !name.is_empty() => Ok(()),
+        _ => Err("signature is corrupt".into()),
+    }
+}
+
 #[derive(Clone)]
 pub struct SecretKey {
     pub name: String,
