@@ -620,7 +620,7 @@ impl Settings {
                 let v = value.trim();
                 if !matches!(v, "ignore" | "warn" | "fatal") {
                     return Err(format!(
-                        "invalid value '{v}' for setting '{base}'; expected 'ignore', 'warn' or 'fatal'"
+                        "option '{base}' has invalid value '{v}' (expected 'ignore', 'warn', or 'fatal')"
                     ));
                 }
                 self.literal_lints.insert(base.to_string(), v.to_string());
@@ -640,6 +640,11 @@ impl Settings {
                     self.experimental_features.clear();
                 }
                 self.experimental_features.extend(words(value));
+                if self.experimental_features.remove("no-url-literals") {
+                    eprintln!(
+                        "warning: experimental feature 'no-url-literals' has been stabilized and renamed; use 'lint-url-literals = fatal' setting instead"
+                    );
+                }
                 self.sync_features();
             }
             "access-tokens" => {

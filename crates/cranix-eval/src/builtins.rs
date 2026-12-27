@@ -502,7 +502,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("import", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
-        ev.import(&p)
+        match crate::derivation::imported(ev, &p)? {
+            Some(v) => Ok(v),
+            None => ev.import(&p),
+        }
     }),
     prim!("intersectAttrs", 2, |ev, a| {
         let x = ev.force_attrs(&a[0])?;
@@ -804,7 +807,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("scopedImport", 2, |ev, a| {
         let scope = ev.force_attrs(&a[0])?;
         let p = realised_path(ev, &a[1])?;
-        ev.scoped_import(&p, &scope)
+        match crate::derivation::imported(ev, &p)? {
+            Some(v) => Ok(v),
+            None => ev.scoped_import(&p, &scope),
+        }
     }),
     prim!("seq", 2, |ev, a| {
         ev.force(&a[0])?;

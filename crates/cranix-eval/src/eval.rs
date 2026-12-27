@@ -68,11 +68,16 @@ impl Options {
         if self.experimental_features.contains(name) {
             Ok(())
         } else {
-            err(format!(
-                "experimental Nix feature '{name}' is disabled; add '--extra-experimental-features {name}' to enable it"
-            ))
+            err(disabled_feature(name))
         }
     }
+}
+
+/// Nix's message for the use of the disabled feature `name`.
+pub(crate) fn disabled_feature(name: &str) -> String {
+    format!(
+        "experimental Nix feature '{name}' is disabled; add '--extra-experimental-features {name}' to enable it"
+    )
 }
 
 pub struct Eval {
@@ -305,6 +310,7 @@ impl Eval {
             Some(ast) => ast,
             None => {
                 let mut parser = Parser::new(src, file, base_dir);
+                parser.pipe_operators = self.opts.experimental_features.contains("pipe-operators");
                 let ast = parser.parse_file().map_err(|e| {
                     let mut err = EvalError::new(ErrKind::Other, e.msg);
                     err.pos = Some(Pos {
@@ -334,12 +340,15 @@ impl Eval {
                     };
                     match self.opts.literal_lints.get(l) {
                         None => {}
-                        Some(Lint::Warn) => eprintln!(
-                            "warning: {} ({})\n       at {}",
-                            l.message(lit, false),
-                            l.setting(),
-                            self.fmt_pos(pos)
-                        ),
+                        Some(Lint::Warn) => {
+                            let at = self.show_pos(pos, "       ");
+                            eprintln!(
+                                "warning: {} ({}){}",
+                                l.message(lit, false),
+                                l.setting(),
+                                at.replace("\n     ", "\n       ")
+                            )
+                        }
                         Some(Lint::Error) => {
                             let mut e = EvalError::new(
                                 ErrKind::Other,
@@ -350,7 +359,10 @@ impl Eval {
                         }
                     }
                 }
-                if let Some((c, k)) = cache.zip(key.as_deref()) {
+                // The cache is also read where the feature is off.
+                if let Some((c, k)) = cache.zip(key.as_deref())
+                    && !parser.has_pipes
+                {
                     c.store(k, &ast);
                 }
                 ast
@@ -945,7 +957,7 @@ impl Eval {
                 .checked_neg()
                 .map(Value::Int)
                 .ok_or(())
-                .or_else(|_| err_at(pos, format!("integer overflow in negating {n}"))),
+                .or_else(|_| err_at(pos, format!("integer overflow in subtracting 0 - {n}"))),
             Value::Float(f) => Ok(Value::Float(-f)),
             v => err_at(
                 pos,
@@ -1726,11 +1738,11 @@ impl Eval {
     }
 
     pub fn arith(&self, op: BinOp, a: &Value, b: &Value) -> R<Value> {
-        let doing = match op {
-            BinOp::Add => "adding",
-            BinOp::Sub => "subtracting",
-            BinOp::Mul => "multiplying",
-            _ => "dividing",
+        let (doing, sign) = match op {
+            BinOp::Add => ("adding", '+'),
+            BinOp::Sub => ("subtracting", '-'),
+            BinOp::Mul => ("multiplying", '*'),
+            _ => ("dividing", '/'),
         };
         match (a, b) {
             (Value::Int(x), Value::Int(y)) => {
@@ -1747,7 +1759,7 @@ impl Eval {
                 };
                 r.map(Value::Int)
                     .ok_or(())
-                    .or_else(|_| err(format!("integer overflow in {doing} {x} and {y}")))
+                    .or_else(|_| err(format!("integer overflow in {doing} {x} {sign} {y}")))
             }
             (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
                 let x = num(a);

@@ -14,6 +14,8 @@ enum Tok {
     Path(String),
     /// A path immediately followed by `${`.
     PathStart(String),
+    /// A character that starts no token.
+    Invalid,
     HPath(String),
     SPath(String),
     Uri(String),
@@ -30,8 +32,8 @@ const KEYWORDS: &[&str] = &[
 ];
 
 const PUNCT: &[&str] = &[
-    "...", "->", "||", "&&", "==", "!=", "<=", ">=", "//", "++", "{", "}", "[", "]", "(", ")", ";",
-    ":", ",", ".", "@", "=", "?", "!", "+", "-", "*", "/", "<", ">",
+    "...", "->", "||", "|>", "<|", "&&", "==", "!=", "<=", ">=", "//", "++", "{", "}", "[", "]",
+    "(", ")", ";", ":", ",", ".", "@", "=", "?", "!", "+", "-", "*", "/", "<", ">",
 ];
 
 pub struct ParseError {
@@ -54,6 +56,10 @@ pub struct Parser<'a> {
     home: String,
     /// Nesting of the expressions being parsed, bounded by [`MAX_NESTING`].
     depth: usize,
+    /// Whether the feature `pipe-operators` is on.
+    pub pipe_operators: bool,
+    /// Whether the text has one of them.
+    pub has_pipes: bool,
     /// Deprecated constructs seen, with their offsets, for the warnings
     /// that `deprecation-warnings` and `deprecation-errors` turn on.
     pub deprecated: Vec<(Deprecation, usize)>,
@@ -267,6 +273,8 @@ impl<'a> Parser<'a> {
             base_dir: base_dir.to_string(),
             home: std::env::var("HOME").unwrap_or_default(),
             depth: 0,
+            pipe_operators: false,
+            has_pipes: false,
             deprecated: Vec::new(),
             lints: Vec::new(),
         }
@@ -541,10 +549,13 @@ impl<'a> Parser<'a> {
         }
         for p in PUNCT {
             if s[i..].starts_with(p.as_bytes()) {
+                if matches!(*p, "|>" | "<|") && !self.pipe_operators {
+                    return self.err(i, crate::eval::disabled_feature("pipe-operators"));
+                }
                 return Ok((Tok::Sym(p), i, i + p.len()));
             }
         }
-        self.err(i, format!("unexpected character '{}'", c as char))
+        Ok((Tok::Invalid, i, i + 1))
     }
 
     fn peek(&self) -> R<Tok> {
@@ -576,17 +587,27 @@ impl<'a> Parser<'a> {
     }
 
     fn expect(&mut self, sym: &'static str) -> R<usize> {
+        self.expect_or(sym, &format!("'{sym}'"))
+    }
+
+    /// As [`Parser::expect`], where more than `sym` can stand.
+    fn expect_or(&mut self, sym: &'static str, expecting: &str) -> R<usize> {
         let (t, start) = self.next()?;
         match t {
             Tok::Sym(s) | Tok::Kw(s) if s == sym => Ok(start),
-            t => self.err(
-                start,
-                format!(
-                    "syntax error, unexpected {}, expecting '{sym}'",
-                    describe(&t)
-                ),
-            ),
+            t => self.unexpected(start, &t, expecting),
         }
+    }
+
+    /// Fails on the token `t` at `at`, with what could stand there, if Nix
+    /// names it.
+    fn unexpected<T>(&self, at: usize, t: &Tok, expecting: &str) -> R<T> {
+        let mut msg = format!("syntax error, unexpected {}", describe(t));
+        if !expecting.is_empty() {
+            msg.push_str(", expecting ");
+            msg.push_str(expecting);
+        }
+        self.err(at, msg)
     }
 
     fn is(&self, sym: &str) -> R<bool> {
@@ -614,13 +635,7 @@ impl<'a> Parser<'a> {
         let e = self.expr()?;
         let (t, at) = self.next()?;
         if t != Tok::Eof {
-            return self.err(
-                at,
-                format!(
-                    "syntax error, unexpected {}, expecting end of file",
-                    describe(&t)
-                ),
-            );
+            return self.unexpected(at, &t, "end of file");
         }
         Ok(e)
     }
@@ -686,13 +701,12 @@ impl<'a> Parser<'a> {
                             }
                             arg = Some(sym)
                         }
-                        (t, at) => {
-                            return self
-                                .err(at, format!("syntax error, unexpected {}", describe(&t)));
-                        }
+                        (t, at) => return self.unexpected(at, &t, "identifier"),
                     }
+                    self.expect(":")?;
+                } else {
+                    self.expect_or(":", "':' or '@'")?;
                 }
-                self.expect(":")?;
                 let body = self.expr()?;
                 Ok(Ast::Lambda(
                     Box::new(LambdaNode {
@@ -737,13 +751,13 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 self.next()?;
                 self.deprecated.push((Deprecation::AncientLet, start));
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit' or '}'")?;
                 self.expect("}")?;
                 Ok(Ast::LegacyLet(b.into(), pos))
             }
             (Tok::Kw("let"), _) => {
                 self.next()?;
-                let b = self.bindings("in")?;
+                let b = self.bindings("in", "'in' or 'inherit'")?;
                 self.expect("in")?;
                 let body = self.expr()?;
                 Ok(Ast::Let(
@@ -754,7 +768,7 @@ impl<'a> Parser<'a> {
                     pos,
                 ))
             }
-            _ => self.binop(0),
+            _ => self.pipes(),
         }
     }
 
@@ -806,29 +820,19 @@ impl<'a> Parser<'a> {
                         (Tok::Sym(","), _) => {}
                         (Tok::Sym("}"), _) => break,
                         (t, at) => {
-                            return self.err(
-                                at,
-                                format!(
-                                    "syntax error, unexpected {}, expecting ',' or '}}'",
-                                    describe(&t)
-                                ),
-                            );
+                            return self.unexpected(at, &t, "'}' or ','");
                         }
                     }
                 }
-                (t, at) => return self.err(
-                    at,
-                    format!(
-                        "syntax error, unexpected {}, expecting an argument name, '...' or '}}'",
-                        describe(&t)
-                    ),
-                ),
+                (t, at) => return self.unexpected(at, &t, "identifier or '...' or '}'"),
             }
         }
         Ok(f)
     }
 
-    fn bindings(&mut self, end: &str) -> R<Vec<Binding>> {
+    /// The bindings up to `end`. Nix's errors name `expecting` where one
+    /// could start.
+    fn bindings(&mut self, end: &str, expecting: &str) -> R<Vec<Binding>> {
         let mut out = Vec::new();
         loop {
             if self.is(end)? {
@@ -889,28 +893,18 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         }
-                        t => return self.err(
-                            at,
-                            format!(
-                                "syntax error, unexpected {}, expecting an attribute name or ';'",
-                                describe(&t)
-                            ),
-                        ),
+                        t => return self.unexpected(at, &t, ""),
                     }
                 }
                 out.push(Binding::Inherit(from, names));
                 continue;
             }
-            let path = self.attrpath().map_err(|mut e| {
-                if e.offset == start {
-                    e.msg = e.msg.replace(
-                        "expecting an attribute name",
-                        &format!("expecting an attribute name, 'inherit' or '{end}'"),
-                    );
-                }
-                e
-            })?;
-            self.expect("=")?;
+            let t = self.peek()?;
+            if !matches!(t, Tok::Id(_) | Tok::Kw("or") | Tok::DQuote | Tok::Interp) {
+                return self.unexpected(start, &t, expecting);
+            }
+            let path = self.attrpath()?;
+            self.expect_or("=", "'.' or '='")?;
             let e = self.expr()?;
             self.expect(";")?;
             out.push(Binding::Attr(path, e, self.mkpos(start)));
@@ -959,23 +953,73 @@ impl<'a> Parser<'a> {
                     _ => Ok(AttrName::Dynamic(Box::new(e))),
                 }
             }
-            t => self.err(
-                at,
-                format!(
-                    "syntax error, unexpected {}, expecting an attribute name",
-                    describe(&t)
-                ),
+            t => self.unexpected(at, &t, "identifier or 'or' or '${' or '\"'"),
+        }
+    }
+
+    /// An operation, passed to functions with `|>` or `<|`.
+    fn pipes(&mut self) -> R<Ast> {
+        let mut lhs = self.binop(0)?;
+        if self.is("<|")? {
+            self.has_pipes = true;
+            let (_, at) = self.next()?;
+            // Another `|>` ends the operand, as the two do not mix.
+            let arg = self.nested(|p| p.pipes_from())?;
+            return Ok(self.call(lhs, arg, at));
+        }
+        while self.is("|>")? {
+            self.has_pipes = true;
+            let (_, at) = self.next()?;
+            let fun = self.binop(0)?;
+            lhs = self.call(fun, lhs, at);
+        }
+        Ok(lhs)
+    }
+
+    /// The operand of `<|`, which groups to the right.
+    fn pipes_from(&mut self) -> R<Ast> {
+        let lhs = self.binop(0)?;
+        if !self.is("<|")? {
+            return Ok(lhs);
+        }
+        let (_, at) = self.next()?;
+        let arg = self.nested(|p| p.pipes_from())?;
+        Ok(self.call(lhs, arg, at))
+    }
+
+    /// `fun arg`. A call that is `fun` takes one more argument, as in Nix.
+    fn call(&self, fun: Ast, arg: Ast, at: usize) -> Ast {
+        match fun {
+            Ast::App(node, pos) => {
+                let mut args = node.args.into_vec();
+                args.push(arg);
+                Ast::App(
+                    Box::new(AppNode {
+                        fun: node.fun,
+                        args: args.into(),
+                    }),
+                    pos,
+                )
+            }
+            fun => Ast::App(
+                Box::new(AppNode {
+                    fun,
+                    args: vec![arg].into(),
+                }),
+                self.mkpos(at),
             ),
         }
     }
 
     fn binop(&mut self, min: u8) -> R<Ast> {
         let mut lhs = self.prefix()?;
+        // The level of the comparison `lhs` is, if it is one.
+        let mut compared = None;
         loop {
             let at = self.tok_start()?;
             let t = self.peek()?;
-            let Tok::Sym(s) = t else { break };
-            let (prec, op, assoc) = match s {
+            let Tok::Sym(s) = &t else { break };
+            let (prec, op, assoc) = match *s {
                 "->" => (1, BinOp::Impl, 'r'),
                 "||" => (2, BinOp::Or, 'l'),
                 "&&" => (3, BinOp::And, 'l'),
@@ -997,6 +1041,11 @@ impl<'a> Parser<'a> {
             if prec < min {
                 break;
             }
+            // Comparisons do not chain.
+            if compared == Some(prec) {
+                return self.unexpected(at, &t, "");
+            }
+            compared = (assoc == 'n').then_some(prec);
             self.next()?;
             if assoc == 'q' {
                 let path = self.attrpath()?;
@@ -1200,7 +1249,7 @@ impl<'a> Parser<'a> {
                 Ast::List(items)
             }
             Tok::Sym("{") => {
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit'")?;
                 self.expect("}")?;
                 Ast::Attrs {
                     rec: false,
@@ -1210,7 +1259,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Kw("rec") => {
                 self.expect("{")?;
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit' or '}'")?;
                 self.expect("}")?;
                 Ast::Attrs {
                     rec: true,
@@ -1221,18 +1270,12 @@ impl<'a> Parser<'a> {
             Tok::Kw("let") => {
                 self.deprecated.push((Deprecation::AncientLet, at));
                 self.expect("{")?;
-                let b = self.bindings("}")?;
+                let b = self.bindings("}", "'inherit' or '}'")?;
                 self.expect("}")?;
                 Ast::LegacyLet(b.into(), pos)
             }
             t => {
-                return self.err(
-                    at,
-                    format!(
-                        "syntax error, unexpected {}, expecting an expression",
-                        describe(&t)
-                    ),
-                );
+                return self.unexpected(at, &t, "");
             }
         })
     }
@@ -1322,7 +1365,7 @@ impl<'a> Parser<'a> {
         loop {
             let i = self.pos;
             if i >= s.len() {
-                return self.err(i, "syntax error, unexpected end of file, expecting \"''\"");
+                return self.err(i, "syntax error, unexpected end of file, expecting indented string or '${' or end of an indented string");
             }
             if s[i] == b'\'' && s.get(i + 1) == Some(&b'\'') {
                 match s.get(i + 2) {
@@ -1491,16 +1534,19 @@ fn static_string(parts: &[StrPart]) -> Option<String> {
 
 fn describe(t: &Tok) -> String {
     match t {
-        Tok::Id(n) => format!("identifier '{n}'"),
-        Tok::Int(n) => format!("integer {n}"),
-        Tok::Float(f) => format!("float {f}"),
-        Tok::Path(p) | Tok::PathStart(p) | Tok::HPath(p) => format!("path '{p}'"),
-        Tok::SPath(p) => format!("search path <{p}>"),
-        Tok::Uri(u) => format!("URI '{u}'"),
+        Tok::Id(_) => "identifier".into(),
+        Tok::Int(_) => "integer".into(),
+        Tok::Float(_) => "floating-point literal".into(),
+        Tok::HPath(_) => "'~/…' path".into(),
+        Tok::PathStart(p) if p.starts_with('~') => "'~/…' path".into(),
+        Tok::Path(_) | Tok::PathStart(_) => "path".into(),
+        Tok::SPath(_) => "'<…>' path".into(),
+        Tok::Uri(_) => "URI".into(),
         Tok::DQuote => "'\"'".into(),
-        Tok::IndOpen => "''".into(),
+        Tok::IndOpen => "start of an indented string".into(),
         Tok::Interp => "'${'".into(),
         Tok::Sym(s) | Tok::Kw(s) => format!("'{s}'"),
+        Tok::Invalid => "invalid token".into(),
         Tok::Eof => "end of file".into(),
     }
 }
