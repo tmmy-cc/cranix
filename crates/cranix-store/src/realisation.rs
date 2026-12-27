@@ -6,7 +6,7 @@
 //! As in Nix 2.35, the key of a realisation is the derivation, by its
 //! resolved store path, plus the output name: `/nix/store/abc…-foo.drv^out`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cranix_core::signing::{PublicKey, Signer, SignerRef};
 use cranix_core::{Derivation, DrvHash, StoreDir, StorePath};
@@ -262,21 +262,69 @@ impl Store {
     }
 
     /// `hashDerivationModulo(drv, maskOutputs = false)` of the `.drv` file
-    /// at `p`, the hash by which derivations refer to their inputs.
+    /// at `p`, the hash by which derivations refer to their inputs. The
+    /// inputs are walked without recursion: a client chooses how deep they
+    /// go.
     pub fn drv_hash(&self, p: &StorePath) -> Result<DrvHash> {
+        if let Some(h) = self.cached_drv_hash(p) {
+            return Ok(h);
+        }
+        let mut done: HashMap<StorePath, DrvHash> = HashMap::new();
+        // Derivations whose inputs are being hashed, all of them on the
+        // stack.
+        let mut open: HashMap<StorePath, Derivation> = HashMap::new();
+        let mut stack = vec![p.clone()];
+        while let Some(q) = stack.last().cloned() {
+            if done.contains_key(&q) {
+                stack.pop();
+                continue;
+            }
+            if let Some(h) = self.cached_drv_hash(&q) {
+                done.insert(q, h);
+                continue;
+            }
+            if !open.contains_key(&q) {
+                open.insert(q.clone(), self.read_derivation(&q)?);
+            }
+            let d = &open[&q];
+            // The hash of these does not depend on their inputs.
+            if !d.is_fixed_output() && !d.is_impure() {
+                let before = stack.len();
+                for i in d.input_drvs.keys().filter(|i| !done.contains_key(i)) {
+                    if open.contains_key(i) {
+                        return Err(format!(
+                            "derivation '{}' depends on itself",
+                            self.dir.print(i)
+                        ));
+                    }
+                    stack.push(i.clone());
+                }
+                if stack.len() > before {
+                    continue;
+                }
+            }
+            let h = d.hash_modulo(&self.dir, false, &mut |i| {
+                done.get(i)
+                    .cloned()
+                    .ok_or_else(|| format!("derivation '{}' has no hash", self.dir.print(i)))
+            })?;
+            let mut cache = self.drv_hashes.lock().unwrap();
+            // Bounded: a long-running daemon sees new derivations forever.
+            if cache.len() >= DRV_HASH_CACHE {
+                cache.clear();
+            }
+            cache.insert((self.dir.clone(), q.clone()), h.clone());
+            drop(cache);
+            open.remove(&q);
+            done.insert(q, h);
+        }
+        done.remove(p)
+            .ok_or_else(|| format!("derivation '{}' has no hash", self.dir.print(p)))
+    }
+
+    fn cached_drv_hash(&self, p: &StorePath) -> Option<DrvHash> {
         let key = (self.dir.clone(), p.clone());
-        if let Some(h) = self.drv_hashes.lock().unwrap().get(&key) {
-            return Ok(h.clone());
-        }
-        let d = self.read_derivation(p)?;
-        let h = d.hash_modulo(&self.dir, false, &mut |q| self.drv_hash(q))?;
-        let mut cache = self.drv_hashes.lock().unwrap();
-        // Bounded: a long-running daemon sees new derivations forever.
-        if cache.len() >= DRV_HASH_CACHE {
-            cache.clear();
-        }
-        cache.insert(key, h.clone());
-        Ok(h)
+        self.drv_hashes.lock().unwrap().get(&key).cloned()
     }
 
     /// The hash that named the realisations of `drv`'s outputs before Nix

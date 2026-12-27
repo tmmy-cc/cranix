@@ -86,6 +86,29 @@ impl Output {
         }
     }
 
+    /// Fails for fields that no derivation has: a path that is only known
+    /// after the build, or a hash algorithm that does not exist.
+    pub fn check(&self) -> Result<(), String> {
+        if self.hash_algo.is_empty() {
+            return match self.hash.is_empty() {
+                true => Ok(()),
+                false => Err("derivation output has a hash without an algorithm".into()),
+            };
+        }
+        if self.method_algo().is_none() {
+            return Err(format!("unknown hash algorithm '{}'", self.hash_algo));
+        }
+        match (self.kind(), &self.path) {
+            (OutputKind::Floating, Some(_)) => {
+                Err("content-addressing derivation output should not specify output path".into())
+            }
+            (OutputKind::Impure, Some(_)) => {
+                Err("impure derivation output should not specify output path".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The method and hash algorithm of a content-addressed output, from
     /// its `hashAlgo` field (`r:sha256`, `text:sha256`, `sha1`, ...).
     pub fn method_algo(&self) -> Option<(CaMethod, HashAlgo)> {
@@ -531,14 +554,13 @@ impl Derivation {
             } else {
                 Some(sd.parse(&path)?)
             };
-            d.outputs.insert(
-                name,
-                Output {
-                    path,
-                    hash_algo,
-                    hash,
-                },
-            );
+            let output = Output {
+                path,
+                hash_algo,
+                hash,
+            };
+            output.check()?;
+            d.outputs.insert(name, output);
             Ok(())
         })?;
         p.lit(",")?;

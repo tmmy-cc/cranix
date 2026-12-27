@@ -1413,8 +1413,8 @@ mod tests {
                 "copy",
                 "--to",
                 "ssh://h",
-                "--no-check-sigs",
                 "--include-outputs",
+                "--no-check-sigs",
                 "/p.drv"
             ])
         );

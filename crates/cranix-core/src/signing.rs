@@ -54,7 +54,7 @@ fn split_key(s: &str, what: &str) -> Result<(String, Vec<u8>), String> {
 /// Fails unless `sig` has the form of a signature, `name:base64`.
 pub fn check_form(sig: &str) -> Result<(), String> {
     match split_key(sig, "signature") {
-        Ok((name, _)) if !sig.contains(char::is_whitespace) && !name.is_empty() => Ok(()),
+        Ok((_, data)) if !sig.contains(char::is_whitespace) && !data.is_empty() => Ok(()),
         _ => Err("signature is corrupt".into()),
     }
 }

@@ -257,14 +257,14 @@ fn copy_between_local_stores(
     link_result(cli, &dst, top.as_deref(), profile, out_link)
 }
 
-/// The root directory of a local store named as Nix names it,
-/// `local?root=DIR`. Other stores are `None`.
 /// Whether a `local?...` store is asked to do without signatures.
 fn takes_unsigned(uri: &str) -> bool {
     let params = uri.strip_prefix("local?").unwrap_or_default();
     params.split('&').any(|kv| kv == "require-sigs=false")
 }
 
+/// The root directory of a local store named as Nix names it,
+/// `local?root=DIR`. Other stores are `None`.
 fn local_root(uri: Option<&str>) -> Option<String> {
     let uri = uri?;
     if let Some(rest) = uri.strip_prefix("local?") {

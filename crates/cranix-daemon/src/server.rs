@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::signing::PublicKey;
-use cranix_core::{Derivation, DrvHash, FileIngestion, NarInfo, StoreDir, StorePath, nar};
+use cranix_core::{Derivation, FileIngestion, NarInfo, StoreDir, StorePath, nar};
 use cranix_store::build::BuildOptions;
 use cranix_store::cancel::Failures;
 use cranix_store::gc_roots::GcAction;
@@ -2100,28 +2100,4 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-/// `hashDerivationModulo` of a derivation in the store, memoised.
-pub fn drv_hash(
-    s: &Store,
-    drv: &StorePath,
-    memo: &mut HashMap<StorePath, DrvHash>,
-) -> Result<DrvHash> {
-    if let Some(h) = memo.get(drv) {
-        return Ok(h.clone());
-    }
-    let d = s.read_derivation(drv)?;
-    let mut inputs = BTreeMap::new();
-    for p in d.input_drvs.keys() {
-        inputs.insert(p.clone(), drv_hash(s, p, memo)?);
-    }
-    let h = d.hash_modulo(&s.dir, false, &mut |p| {
-        inputs
-            .get(p)
-            .cloned()
-            .ok_or_else(|| format!("missing input '{p}'"))
-    })?;
-    memo.insert(drv.clone(), h.clone());
-    Ok(h)
 }

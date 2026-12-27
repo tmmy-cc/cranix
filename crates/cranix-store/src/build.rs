@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use cranix_core::derivation::{hash_placeholder, rewrite_strings};
+use cranix_core::derivation::{OutputKind, hash_placeholder, rewrite_strings};
 use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
@@ -466,6 +466,10 @@ pub fn host_system() -> String {
 
 impl Store {
     pub fn read_derivation(&self, drv: &StorePath) -> Result<Derivation> {
+        // A builder can leave a derivation here that was never checked.
+        if !self.is_valid(drv) && self.real_path(drv).symlink_metadata().is_ok() {
+            return Err(format!("path '{}' is not valid", self.dir.print(drv)));
+        }
         let real = self.resolve(&self.dir.print(drv));
         let text =
             fs::read_to_string(&real).map_err(|e| format!("reading derivation '{drv}': {e}"))?;
@@ -721,6 +725,7 @@ impl Store {
         drv: &Derivation,
         opts: &BuildOptions,
     ) -> Result<BTreeMap<String, StorePath>> {
+        self.check_sent_outputs(drv_path, drv)?;
         crate::upload::with_uploads(self, opts, |up| {
             let out = if !self.missing_outputs(drv_path, drv)? {
                 self.output_paths(drv_path, drv)?
@@ -741,6 +746,29 @@ impl Store {
             }
             Ok(out)
         })
+    }
+
+    /// Fails for outputs no derivation has, and unless the path of a fixed
+    /// output is the one that follows from its hash. The derivation comes
+    /// from a client, and nobody has looked at it.
+    fn check_sent_outputs(&self, drv_path: &StorePath, drv: &Derivation) -> Result<()> {
+        for o in drv.outputs.values() {
+            o.check()
+                .map_err(|e| format!("derivation '{}': {e}", self.dir.print(drv_path)))?;
+        }
+        if !drv.outputs.values().any(|o| o.kind() == OutputKind::Fixed) {
+            return Ok(());
+        }
+        let expected = drv.expected_output_paths(&self.dir, &mut |p| self.drv_hash(p))?;
+        for (name, want) in expected {
+            if drv.outputs[&name].path != want {
+                return Err(format!(
+                    "derivation '{}' has an incorrect path for its fixed output '{name}'",
+                    self.dir.print(drv_path)
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn run_scheduler(
@@ -1318,6 +1346,10 @@ impl Store {
             let (nar_hash, nar_size) = Store::nar_hash(&real)?;
             let mut ca = None;
             if let Some((method, want)) = drv.outputs[*name].fixed() {
+                if method.ingestion() == FileIngestion::Flat {
+                    crate::ca::check_flat_output(&real, &self.dir.print(p))
+                        .or_else(|e| fsutil::remove_all(&real).and(Err(e)))?;
+                }
                 let got = match method.ingestion() {
                     FileIngestion::Flat => Hash::digest(
                         want.algo,

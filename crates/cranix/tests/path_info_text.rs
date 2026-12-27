@@ -306,12 +306,10 @@ fn content_addressed_outputs_are_found_in_every_store() {
         assert_eq!(got.as_ref(), Ok(p));
     }
 
-    // A link in the place of a derivation is not followed.
+    // A link in the place of a derivation is not taken for one.
     let link = root.join("evil.drv");
     std::os::unix::fs::symlink(file, &link).unwrap();
-    let evil = run(&here, &["store", "add", link.to_str().unwrap()]).unwrap();
-    run(&here, &["copy", "--to", &cache, &evil]).unwrap();
-    let e = run(&cache, &["derivation", "show", &evil]).unwrap_err();
+    let e = run(&here, &["store", "add", link.to_str().unwrap()]).unwrap_err();
     assert!(e.contains("is not a regular file"), "{e}");
     let _ = std::fs::remove_dir_all(&root);
 }
