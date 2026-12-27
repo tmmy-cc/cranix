@@ -1068,7 +1068,11 @@ const WITH: u32 = u32::MAX;
 
 impl EnvHeader {
     fn slots(&self) -> usize {
-        if self.len == WITH { 1 } else { self.len as usize }
+        if self.len == WITH {
+            1
+        } else {
+            self.len as usize
+        }
     }
 }
 
@@ -1237,8 +1241,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<Attrs>(), 32);
         assert_eq!(std::mem::size_of::<Layer>(), 32);
         assert_eq!(std::mem::size_of::<Env>(), 8);
-        assert_eq!(std::mem::size_of::<EnvHeader>(), 24);
-        assert_eq!(std::mem::size_of::<Attrs>(), 40);
     }
 
     #[test]

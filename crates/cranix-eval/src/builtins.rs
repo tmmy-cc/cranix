@@ -591,7 +591,8 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.force_attrs(&a[1])?;
         let f = Rc::new(a[0].clone());
         Ok(Value::attrs(Attrs::from_sorted(
-            s.iter()
+            s.entries_uncached()
+                .iter()
                 .map(|(k, v)| {
                     (
                         k.clone(),
@@ -792,7 +793,8 @@ pub static PRIMOPS: &[PrimOp] = &[
             return Ok(Value::Attrs(s));
         }
         Ok(Value::attrs(Attrs::from_entries(
-            s.iter()
+            s.entries_uncached()
+                .iter()
                 .filter(|(k, _)| !names.contains(k.as_str()))
                 .cloned()
                 .collect(),
