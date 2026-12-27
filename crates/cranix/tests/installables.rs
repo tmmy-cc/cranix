@@ -99,6 +99,8 @@ fn build_takes_attributes_of_a_file() {
     let build = ["build", "--no-link", "-f", "f.nix"];
     let stdin = e.names(&[&build[..], &["--stdin"]].concat(), "a\nb\n");
     assert_eq!(stdin, ["a", "b"]);
+    // `darwin-rebuild` ends the options before the installable.
+    assert_eq!(e.names(&[&build[..], &["--", "a"]].concat(), ""), ["a"]);
     let expr = [
         "build",
         "--no-link",

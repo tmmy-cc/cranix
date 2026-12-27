@@ -780,6 +780,12 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         return Err(USAGE.to_string());
     };
     let mut args: Vec<String> = cli.rest[1..].to_vec();
+    if !matches!(
+        cmd.as_str(),
+        "run" | "shell" | "develop" | "fmt" | "formatter"
+    ) {
+        drop_end_of_options(&mut args);
+    }
     let json = JsonPretty(take_json_pretty(&mut args, cmd.as_str()));
     let json = &json;
     let serves = matches!(cmd.as_str(), "daemon" | "--serve" | "cache" | "signer")
@@ -839,6 +845,16 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         c => Err(format!("unknown command '{c}'\n{USAGE}")),
+    }
+}
+
+/// Removes the `--` that ends the options, as `darwin-rebuild` passes it to
+/// `nix build`. It stays where an argument after it looks like an option.
+fn drop_end_of_options(args: &mut Vec<String>) {
+    if let Some(i) = args.iter().position(|a| a == "--")
+        && !args[i + 1..].iter().any(|a| a.starts_with('-'))
+    {
+        args.remove(i);
     }
 }
 
