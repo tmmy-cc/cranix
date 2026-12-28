@@ -12,7 +12,7 @@ cranix=$PWD/target/release/cranix
 tmp=$(mktemp -d)
 pids=
 trap 'kill $pids 2>/dev/null || true; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
-export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config HOME=$tmp/home
+export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache HOME=$tmp/home
 nixx() { nix --extra-experimental-features nix-command "$@"; }
 
 # nixpkgs marks MinIO insecure; it only serves this test, on 127.0.0.1.

@@ -12,7 +12,7 @@ cranix=$PWD/target/release/cranix
 tmp=$(cd "$(mktemp -d)" && pwd -P)
 pids=
 trap 'kill $pids 2>/dev/null || true; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
-export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config
+export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 mkdir -p "$tmp/etc"
 printf 'experimental-features = nix-command flakes\n' > "$tmp/etc/nix.conf"
 export NIX_CONF_DIR=$tmp/etc NIX_USER_CONF_FILES=$tmp/etc/nix.conf

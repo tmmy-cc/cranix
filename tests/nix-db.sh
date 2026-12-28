@@ -11,7 +11,7 @@ cargo build --release --quiet --bin cranix
 cranix=$PWD/target/release/cranix
 tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
-export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config
+export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 s=$tmp/s
 
 # Nix keeps state in $s/var/nix and objects in $s/store, the layout cranix
