@@ -2661,7 +2661,9 @@ pub fn platform_compatible(want: &str, have: &str) -> bool {
 /// Nix's `.attrs.sh`: the structured attributes that bash can hold, as
 /// `declare` statements. Strings, numbers, Booleans and null become
 /// variables, lists of them indexed arrays and objects of them associative
-/// arrays; anything else is left out.
+/// arrays; anything else is left out. The text is that of Nix, which a
+/// build can see: numbers are whole and have 32 bits, and `false` is an
+/// empty word, so that a list loses it.
 fn attrs_sh(v: &serde_json::Value) -> String {
     use serde_json::Value;
     fn quote(s: &str) -> String {
@@ -2670,9 +2672,14 @@ fn attrs_sh(v: &serde_json::Value) -> String {
     fn simple(v: &Value) -> Option<String> {
         match v {
             Value::String(s) => Some(quote(s)),
-            Value::Number(n) => Some(n.to_string()),
+            Value::Number(n) => {
+                let whole = n.as_f64().is_none_or(|f| f.fract() == 0.0);
+                let bits = n.as_i64().unwrap_or(n.as_f64()? as i64) as i32;
+                whole.then(|| bits.to_string())
+            }
             Value::Bool(true) => Some("1".into()),
-            Value::Bool(false) | Value::Null => Some("''".into()),
+            Value::Bool(false) => Some(String::new()),
+            Value::Null => Some("''".into()),
             _ => None,
         }
     }
@@ -2690,14 +2697,14 @@ fn attrs_sh(v: &serde_json::Value) -> String {
         let line = match v {
             Value::Array(a) => a
                 .iter()
-                .map(simple)
-                .collect::<Option<Vec<_>>>()
-                .map(|xs| format!("declare -a {k}=({})", xs.join(" "))),
+                .map(|x| Some(simple(x)? + " "))
+                .collect::<Option<String>>()
+                .map(|xs| format!("declare -a {k}=({xs})")),
             Value::Object(m) => m
                 .iter()
-                .map(|(mk, mv)| Some(format!("[{}]={}", quote(mk), simple(mv)?)))
-                .collect::<Option<Vec<_>>>()
-                .map(|xs| format!("declare -A {k}=({})", xs.join(" "))),
+                .map(|(mk, mv)| Some(format!("[{}]={} ", quote(mk), simple(mv)?)))
+                .collect::<Option<String>>()
+                .map(|xs| format!("declare -A {k}=({xs})")),
             _ => simple(v).map(|x| format!("declare {k}={x}")),
         };
         if let Some(l) = line {
@@ -2766,19 +2773,28 @@ mod attrs_sh_tests {
             "yes": true,
             "no": false,
             "q": "it's",
-            "list": ["a", 1],
+            "none": null,
+            "whole": 2.0,
+            "wide": 9999999999u64,
+            "part": 1.5,
+            "list": ["a", 1, false, null],
+            "parts": [1.5],
             "outputs": { "out": "/nix/store/y-out" },
             "nested": [["no"]],
             "bad-name": "x",
         });
         assert_eq!(
             super::attrs_sh(&v),
-            "declare list=('a' 1)\n".replace("declare list", "declare -a list")
+            // As Nix 2.35.6 writes it.
+            "declare -a list=('a' 1  '' )\n".to_string()
                 + "declare n=3\n"
-                + "declare no=''\n"
-                + "declare -A outputs=(['out']='/nix/store/y-out')\n"
+                + "declare no=\n"
+                + "declare none=''\n"
+                + "declare -A outputs=(['out']='/nix/store/y-out' )\n"
                 + "declare q='it'\\''s'\n"
                 + "declare stdenv='/nix/store/x-stdenv'\n"
+                + "declare whole=2\n"
+                + "declare wide=1410065407\n"
                 + "declare yes=1\n"
         );
     }
