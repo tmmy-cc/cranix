@@ -3,7 +3,6 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
@@ -12,6 +11,7 @@ use std::rc::{Rc, Weak};
 use crate::block::Block;
 use crate::compile::{Expr, LambdaDef};
 use crate::eval::{Eval, R};
+use crate::hash::{HashMap, HashSet};
 
 pub use crate::attrs::{Attrs, Names};
 
@@ -59,7 +59,7 @@ impl Borrow<str> for SymKey {
 }
 
 thread_local! {
-    static INTERNER: RefCell<HashSet<SymKey>> = RefCell::new(HashSet::new());
+    static INTERNER: RefCell<HashSet<SymKey>> = RefCell::new(HashSet::default());
     /// The size at which the interner is next pruned of dead symbols.
     static PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
 }
@@ -174,7 +174,7 @@ thread_local! {
     /// The store paths and output names of context elements, so that equal
     /// ones read from different strings share one allocation. Held weakly,
     /// so the set does not keep every path ever seen alive.
-    static CTX_STRS: RefCell<HashSet<CtxStrKey>> = RefCell::new(HashSet::new());
+    static CTX_STRS: RefCell<HashSet<CtxStrKey>> = RefCell::new(HashSet::default());
     static CTX_PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
 }
 

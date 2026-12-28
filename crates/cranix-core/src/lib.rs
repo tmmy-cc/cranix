@@ -8,6 +8,7 @@ pub mod nar;
 pub mod narinfo;
 pub mod signing;
 pub mod store_path;
+pub mod text;
 pub mod units;
 pub mod version;
 pub mod wire;

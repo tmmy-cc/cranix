@@ -227,22 +227,16 @@ pub struct Derivation {
 fn quote(out: &mut String, s: &str) {
     out.reserve(s.len() + 2);
     out.push('"');
-    // Only ASCII characters are escaped, so the text between them is copied.
-    let mut done = 0;
-    for (i, c) in s.bytes().enumerate() {
-        let escaped = match c {
+    let special = |c| matches!(c, b'"' | b'\\' | b'\n' | b'\r' | b'\t');
+    crate::text::push_escaped(out, s, special, |c, out| {
+        out.push_str(match c {
             b'"' => "\\\"",
             b'\\' => "\\\\",
             b'\n' => "\\n",
             b'\r' => "\\r",
-            b'\t' => "\\t",
-            _ => continue,
-        };
-        out.push_str(&s[done..i]);
-        out.push_str(escaped);
-        done = i + 1;
-    }
-    out.push_str(&s[done..]);
+            _ => "\\t",
+        });
+    });
     out.push('"');
 }
 

@@ -112,7 +112,10 @@ pub struct Attrs(Block<Names, Item, Layer>);
 /// What a layered set has below its own entries.
 struct Layer {
     base: Attrs,
-    len: u32,
+    /// The number of entries, counted when it is first asked for, and at
+    /// most how many there are.
+    len: OnceCell<u32>,
+    at_most: u32,
     depth: u8,
     /// The names of all entries, listed when they are first asked for.
     names: OnceCell<Names>,
@@ -421,11 +424,24 @@ impl Attrs {
     }
 
     pub fn len(&self) -> usize {
-        self.0.tail().map_or(self.0.len(), |l| l.len as usize)
+        let Some(l) = self.0.tail() else {
+            return self.0.len();
+        };
+        let count = || {
+            let own = self.0.head().list().iter();
+            let added = own.filter(|k| !l.base.contains(k)).count();
+            (l.base.len() + added) as u32
+        };
+        *l.len.get_or_init(count) as usize
+    }
+
+    /// The number of entries, or a little more.
+    fn at_most(&self) -> usize {
+        self.0.tail().map_or(self.0.len(), |l| l.at_most as usize)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.at_most() == 0
     }
 
     /// The address of the set, which tells it from others.
@@ -477,22 +493,23 @@ impl Attrs {
         if b.is_empty() {
             return a;
         }
-        let (x, y) = (a.len(), b.len());
+        let (x, y) = (a.at_most(), b.at_most());
         if x >= LAYER_MIN && y <= x && a.depth() < LAYER_MAX_DEPTH {
-            let shadowed = b.iter().filter(|(k, _)| a.contains(k)).count();
             let layered = b.0.tail().is_some();
             let (names, mark) = match layered {
                 true => (b.plan_names(), false),
                 false => (b.0.head().clone(), b.0.marked()),
             };
             let layer = Layer {
-                len: (x + y - shadowed) as u32,
+                len: OnceCell::new(),
+                at_most: (x + y) as u32,
                 depth: a.depth() + 1,
                 base: a,
                 names: OnceCell::new(),
             };
             let mut items = Items::of(&mut b);
-            return Attrs(Block::new(names, y, mark, Some(layer), |i| items.item(i)));
+            let len = names.list().len();
+            return Attrs(Block::new(names, len, mark, Some(layer), |i| items.item(i)));
         }
         Attrs::merged(&mut a, &mut b)
     }

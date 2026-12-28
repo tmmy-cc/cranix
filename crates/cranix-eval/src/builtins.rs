@@ -1587,10 +1587,26 @@ fn copy_value_to_store(
 /// `path` with every symbolic link in it followed, inside the store too.
 /// From an entry that does not exist on, the rest is taken as it is.
 pub(crate) fn resolve_symlinks(ev: &Eval, path: &str) -> R<String> {
-    resolve_links(path, |p| {
+    let link = |p: &str| {
         let to = std::fs::read_link(ev.store.resolve(p)).ok()?;
         Some(to.to_string_lossy().into_owned())
-    })
+    };
+    // What is in the store stays as it is, so a directory there that was
+    // reached without links before is not walked to again.
+    let store = ev.store.dir.as_str();
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let in_store = dir.strip_prefix(store).is_some_and(|r| r.starts_with('/'));
+    if in_store && ev.store_dirs.borrow().contains(dir) {
+        return match link(path) {
+            None => Ok(path.to_string()),
+            Some(_) => resolve_links(path, link),
+        };
+    }
+    let real = resolve_links(path, link)?;
+    if in_store && real == path && ev.store.resolve(path).symlink_metadata().is_ok() {
+        ev.store_dirs.borrow_mut().insert(dir.to_string());
+    }
+    Ok(real)
 }
 
 /// `path` with the links in it, which `link` gives the target of, followed.

@@ -7,9 +7,10 @@
 
 use std::alloc::Layout;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
+use crate::hash::HashMap;
 use crate::parser::Deprecation;
 use crate::value::{Attrs, Names, Sym, Value};
 
@@ -694,7 +695,7 @@ impl Compiler {
             Ast::With(a, body, _) => {
                 let attrs = self.expr(*a, None)?;
                 self.scopes.push(Scope {
-                    names: HashMap::new(),
+                    names: HashMap::default(),
                     with: true,
                     rec: false,
                 });

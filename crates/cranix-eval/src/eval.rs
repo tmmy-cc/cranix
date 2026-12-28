@@ -3,7 +3,8 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use cranix_core::{DrvHash, FileIngestion, StorePath};
@@ -12,6 +13,7 @@ use cranix_store::Store;
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
 use crate::derivation::DrvRecord;
+use crate::hash::{HashMap, HashSet};
 pub use crate::parser::Deprecation;
 use crate::parser::{Parser, canon_path};
 use crate::profiler::Func;
@@ -127,6 +129,10 @@ pub struct Eval {
     globals: Vec<Sym>,
     base_env: OnceCell<Env>,
     import_cache: RefCell<HashMap<String, Value>>,
+    /// Directories that files were imported from, without links.
+    import_dirs: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// Directories in the store that are reached without following a link.
+    pub(crate) store_dirs: RefCell<HashSet<String>>,
     ast_cache: Option<crate::astcache::AstCache>,
     vm: bool,
     pub path_cache: RefCell<HashMap<String, StorePath>>,
@@ -195,14 +201,16 @@ impl Eval {
             },
             globals: names,
             base_env: OnceCell::new(),
-            import_cache: RefCell::new(HashMap::new()),
+            import_cache: RefCell::new(HashMap::default()),
+            import_dirs: RefCell::default(),
+            store_dirs: RefCell::default(),
             ast_cache: crate::astcache::AstCache::open(),
             vm: crate::vm::enabled(),
-            path_cache: RefCell::new(HashMap::new()),
-            drvs: RefCell::new(HashMap::new()),
-            drv_hashes: RefCell::new(HashMap::new()),
-            regex_cache: RefCell::new(HashMap::new()),
-            search_resolved: RefCell::new(HashMap::new()),
+            path_cache: RefCell::new(HashMap::default()),
+            drvs: RefCell::new(HashMap::default()),
+            drv_hashes: RefCell::new(HashMap::default()),
+            regex_cache: RefCell::new(HashMap::default()),
+            search_resolved: RefCell::new(HashMap::default()),
             allow_ifd: Cell::new(true),
             present_ifd: Cell::new(false),
             access: Default::default(),
@@ -533,6 +541,7 @@ impl Eval {
     /// again.
     pub fn reset_file_cache(&self) {
         self.import_cache.borrow_mut().clear();
+        self.import_dirs.borrow_mut().clear();
         self.path_cache.borrow_mut().clear();
     }
 
@@ -544,25 +553,48 @@ impl Eval {
             p if p.starts_with("/__corepkgs__/") => p.into(),
             p => self.host_path(p, true)?,
         };
-        let key = std::fs::canonicalize(host)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| path.clone());
+        let (key, meta) = match self.without_links(&host) {
+            Some((real, meta)) => (real.to_string_lossy().into_owned(), Some(meta)),
+            None => (path.clone(), None),
+        };
         if let Some(v) = self.import_cache.borrow().get(&key) {
             return Ok(v.clone());
         }
-        let e = self.compile(self.file_tree(&path, &name, &key)?, &[])?;
+        let e = self.compile(self.file_tree(&path, &name, &key, meta)?, &[])?;
         let v = self.eval(e, &self.base_env().clone())?;
         self.import_cache.borrow_mut().insert(key, v.clone());
         Ok(v)
     }
 
-    /// The syntax tree of the file at `path`, which is `key` without links.
-    fn file_tree(&self, path: &str, name: &str, key: &str) -> R<crate::ast::Ast> {
-        // A pipe gives its text once, and what comes with cranix is no file.
-        let meta = match key.starts_with("/__corepkgs__/") {
-            true => None,
-            false => std::fs::metadata(key).ok().filter(|m| m.is_file()),
+    /// The file at `path` without the links on the way to it.
+    fn without_links(&self, path: &Path) -> Option<(PathBuf, std::fs::Metadata)> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        let (Some(dir), Some(name), false) = (path.parent(), path.file_name(), meta.is_symlink())
+        else {
+            let real = std::fs::canonicalize(path).ok()?;
+            let meta = std::fs::metadata(&real).ok()?;
+            return Some((real, meta));
         };
+        if let Some(real) = self.import_dirs.borrow().get(dir) {
+            return Some((real.join(name), meta));
+        }
+        let real = std::fs::canonicalize(dir).ok()?;
+        let file = real.join(name);
+        self.import_dirs.borrow_mut().insert(dir.into(), real);
+        Some((file, meta))
+    }
+
+    /// The syntax tree of the file at `path`, which `meta` describes and
+    /// which is `key` without links.
+    fn file_tree(
+        &self,
+        path: &str,
+        name: &str,
+        key: &str,
+        meta: Option<std::fs::Metadata>,
+    ) -> R<crate::ast::Ast> {
+        // A pipe gives its text once, and what comes with cranix is no file.
+        let meta = meta.filter(|m| m.is_file() && !key.starts_with("/__corepkgs__/"));
         let file = self.files.borrow().len();
         let dir = source_dir(crate::parser::real_path(path));
         let home = std::env::var("HOME").unwrap_or_default();
@@ -1637,12 +1669,12 @@ impl Eval {
     /// a copy of it, as Nix does by the value's address.
     pub fn deep_force(&self, v: &Value) -> R<Value> {
         let v = self.force(v)?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::default();
         self.deep_force_inner(&v, &mut seen)?;
         Ok(v)
     }
 
-    fn deep_force_inner(&self, v: &Value, seen: &mut std::collections::HashSet<usize>) -> R<()> {
+    fn deep_force_inner(&self, v: &Value, seen: &mut HashSet<usize>) -> R<()> {
         match v {
             Value::Attrs(a) => {
                 if !seen.insert(a.addr()) {

@@ -12,6 +12,7 @@ pub mod error;
 pub mod eval;
 pub mod fetch;
 pub mod flake;
+mod hash;
 pub mod parser;
 pub mod print;
 pub mod profiler;

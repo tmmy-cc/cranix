@@ -1,10 +1,10 @@
 //! Rendering values as Nix syntax and JSON, and parsing JSON.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use crate::error::ErrKind;
 use crate::eval::{CoerceOpts, Eval, R, err};
+use crate::hash::HashSet;
 use crate::value::*;
 
 /// `%g` with six significant digits, as Nix prints floats.
@@ -170,7 +170,7 @@ impl<'a> Printer<'a> {
             items: 0,
             attrs: 0,
             out: String::new(),
-            seen: HashSet::new(),
+            seen: HashSet::default(),
         }
     }
 
@@ -425,20 +425,19 @@ impl<'a> Printer<'a> {
 }
 
 pub fn json_string(s: &str, out: &mut String) {
+    out.reserve(s.len() + 2);
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => write!(out, "\\u{:04x}", c as u32).unwrap(),
-            c => out.push(c),
-        }
-    }
+    let special = |c| c < 0x20 || c == b'"' || c == b'\\';
+    cranix_core::text::push_escaped(out, s, special, |c, out| match c {
+        b'"' => out.push_str("\\\""),
+        b'\\' => out.push_str("\\\\"),
+        b'\n' => out.push_str("\\n"),
+        b'\r' => out.push_str("\\r"),
+        b'\t' => out.push_str("\\t"),
+        0x8 => out.push_str("\\b"),
+        0xc => out.push_str("\\f"),
+        c => write!(out, "\\u{c:04x}").unwrap(),
+    });
     out.push('"');
 }
 

@@ -646,6 +646,9 @@ impl Store {
             .strip_prefix(self.dir.as_str())
             .and_then(|r| r.strip_prefix('/'))
         {
+            if self.real.as_os_str() == self.dir.as_str() {
+                return PathBuf::from(logical);
+            }
             let candidate = self.real.join(rest);
             if candidate.symlink_metadata().is_ok() {
                 return candidate;
