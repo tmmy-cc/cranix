@@ -58,7 +58,14 @@ pub fn environment(ev: &Eval, cli: &Cli, drv_path: &StorePath) -> Result<(String
         drv.to_aterm(&store.dir).as_bytes(),
         &drv.references(),
     )?;
-    for out in build(ev, cli, &path)?.values() {
+    let built = build(ev, cli, &path)?;
+    if let Some(o) = drv.outputs.keys().find(|o| !built.contains_key(*o)) {
+        let shown = store.dir.print(&path);
+        return Err(format!(
+            "the path of output '{o}' of '{shown}' is not known"
+        ));
+    }
+    for out in built.values() {
         let text = read(ev, cli, out)?;
         if !text.is_empty() {
             let shown = store.dir.print(out);

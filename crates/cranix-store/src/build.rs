@@ -2673,7 +2673,7 @@ fn attrs_sh(v: &serde_json::Value) -> String {
         match v {
             Value::String(s) => Some(quote(s)),
             Value::Number(n) => {
-                let whole = n.as_f64().is_none_or(|f| (f as f32).fract() == 0.0);
+                let whole = n.as_f64().is_none_or(|f| (f as f32).ceil() == f as f32);
                 let bits = n.as_i64().unwrap_or(n.as_f64()? as i64) as i32;
                 whole.then(|| bits.to_string())
             }
