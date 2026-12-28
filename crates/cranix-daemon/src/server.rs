@@ -740,9 +740,13 @@ impl<'d> Conn<'d> {
                 let p = self.path()?;
                 let mut log = Vec::new();
                 FramedReader::new(&mut self.r).read_to_end(&mut log)?;
-                fs::write(self.store().log_path(&p), log)
-                    .map_err(|e| format!("writing build log: {e}"))
-                    .and_then(|()| reply_u64(1))
+                if !self.trusted {
+                    Err("you are not privileged to add logs".into())
+                } else {
+                    fs::write(self.store().log_path(&p), log)
+                        .map_err(|e| format!("writing build log: {e}"))
+                        .and_then(|()| reply_u64(1))
+                }
             }
             Op::BuildPaths => {
                 let targets = proto::read_derived_paths(&mut self.r, &sd)?;
