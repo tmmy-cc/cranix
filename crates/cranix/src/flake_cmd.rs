@@ -1887,6 +1887,7 @@ pub fn run_and_wait(
 /// Replaces this process with `prog`.
 pub fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
+    crate::note_coverage();
     let e = program(prog, args, env).exec();
     Err(format!("unable to execute '{prog}': {e}"))
 }

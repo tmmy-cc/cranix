@@ -717,7 +717,7 @@ fn leave() -> ! {
 
 /// Writes down the lines that ran, which an instrumented program does only
 /// when it exits on its own.
-fn note_coverage() {
+pub fn note_coverage() {
     #[cfg(coverage)]
     {
         unsafe extern "C" {
