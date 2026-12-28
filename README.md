@@ -73,7 +73,7 @@ install to it while keeping the store, its database, profiles and GC
 roots, and `uninstall` reverts exactly what either changed. Each takes
 `--dry-run`. With cranix installed, `nix`, `nix-build`, `nix-env`,
 `nix-store`, `nix-shell`, `nix-channel` and the other names run cranix,
-and `nix --version` reports `nix (cranix, compatible with Nix 2.35)
+`cx` is short for `cranix`, and `nix --version` reports `nix (cranix, compatible with Nix 2.35)
 2.35.6`. [docs/install.md](docs/install.md) has the details, and
 [docs/nixos.md](docs/nixos.md) the NixOS and nix-darwin modules.
 
@@ -854,6 +854,8 @@ source <(cranix completion zsh)         # ~/.zshrc, after compinit
 ```bash
 cranix completion fish > ~/.config/fish/completions/cranix.fish
 ```
+
+The packages install these scripts, which also complete `cx` and `nix`.
 
 The scripts call `cranix` with the words of the command line and
 `NIX_GET_COMPLETIONS` set to the index of the word to complete, the

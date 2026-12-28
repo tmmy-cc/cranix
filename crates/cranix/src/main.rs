@@ -1181,6 +1181,9 @@ pub(crate) fn print_missing(sd: &StoreDir, m: &cranix_store::Missing, build_orde
 
 /// Gives the progress display the derivation graph of `drvs`.
 fn show_graph(store: &Store, drvs: &[StorePath]) {
+    if !progress::shows_graph() {
+        return;
+    }
     let mut inputs = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     let mut todo: Vec<StorePath> = drvs.to_vec();

@@ -120,6 +120,7 @@ in
       ''
         export HOME=$TMPDIR CRANIX_STORE=$TMPDIR/store
         nix --version | grep cranix
+        test "$(cx --version)" = "$(cranix --version)"
         nix show-config --no-net --option experimental-features nix-command > /dev/null
         nix-instantiate --parse -E '{ a = 1; }'
         ! nix-instantiate --parse -E '{ a = ; }' 2> /dev/null
@@ -128,6 +129,7 @@ in
         nix-env -p $TMPDIR/p --list-generations
         nix-collect-garbage --dry-run
         nix-collect-garbage -d
+        nix-store --optimise
         test "$(nix --version)" = "nix (cranix, compatible with Nix ${lib.versions.majorMinor cranix.nixVersion}) ${cranix.nixVersion}"
         cat > shell.nix <<'NIX'
         derivation { name = "shell"; system = builtins.currentSystem; builder = "/bin/sh"; GREETING = "hello from shell.nix"; }

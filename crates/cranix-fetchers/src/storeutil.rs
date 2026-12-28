@@ -97,7 +97,8 @@ fn is_readable(p: &Path) -> bool {
 /// without copying them) gets a registration of its own, with the hash of
 /// the tree it names.
 pub fn add_to_store(store: &Store, src: &Path, name: &str) -> Result<(StorePath, Hash)> {
-    let (p, h, size) = store.compute_path(src, name, None)?;
+    let hashed = store.compute_path(src, name, None)?;
+    let (p, h, size) = hashed.clone();
     if is_available(store, &p) {
         return Ok((p, h));
     }
@@ -108,13 +109,20 @@ pub fn add_to_store(store: &Store, src: &Path, name: &str) -> Result<(StorePath,
         .is_ok_and(|m| m.file_type().is_symlink())
         || is_readable(src)
     {
-        return Ok((
-            store.add_path(src, name, FileIngestion::Recursive, None)?,
-            h,
-        ));
+        return Ok((store.add_hashed(src, hashed, None)?, h));
     }
     let p2 = store.register_missing_tree(&p, h.clone(), size)?;
     Ok((p2, h))
+}
+
+/// Like `add_to_store` for a directory that was made for this, which may
+/// be gone afterwards.
+pub fn move_to_store(store: &Store, src: &Path, name: &str) -> Result<StorePath> {
+    let hashed = store.compute_path(src, name, None)?;
+    if is_available(store, &hashed.0) {
+        return Ok(hashed.0);
+    }
+    store.move_hashed(src, hashed)
 }
 
 /// Like `add_to_store`, keeping only entries accepted by `keep`, which
@@ -129,7 +137,8 @@ pub fn add_filtered(
     let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> {
         Ok(keep(&p.to_string_lossy()[prefix..]))
     };
-    let (p, h, size) = store.compute_path(src, name, Some(&mut f))?;
+    let hashed = store.compute_path(src, name, Some(&mut f))?;
+    let (p, h, size) = hashed.clone();
     if is_available(store, &p) {
         return Ok((p, h));
     }
@@ -140,7 +149,7 @@ pub fn add_filtered(
     let mut f = |p: &Path, _: &fs::Metadata| -> std::io::Result<bool> {
         Ok(keep(&p.to_string_lossy()[prefix..]))
     };
-    let p2 = store.add_path(src, name, FileIngestion::Recursive, Some(&mut f))?;
+    let p2 = store.add_hashed(src, hashed, Some(&mut f))?;
     Ok((p2, h))
 }
 

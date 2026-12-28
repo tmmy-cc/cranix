@@ -1847,6 +1847,7 @@ fn daemon_substitutes_signed_paths() {
         unknown,
         download_size: download,
         nar_size: nar,
+        ..
     } = c.query_missing(&[DerivedPath::Opaque(b.clone())]).unwrap();
     assert!(build.is_empty() && unknown.is_empty());
     assert_eq!(subst, [a.clone(), b.clone()].into());

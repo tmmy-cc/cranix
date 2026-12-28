@@ -562,6 +562,7 @@ impl Connection {
             unknown: proto::read_paths(r, &sd).map_err(&e)?,
             download_size: r.read_u64().map_err(&e)?,
             nar_size: r.read_u64().map_err(&e)?,
+            ..Missing::default()
         })
     }
 

@@ -196,7 +196,7 @@ pub fn fetch(store: &Store, orig: &Input) -> Result<(Tree, Input)> {
     let dest = tmp.path().join("archive");
     hg(&["archive", "-R", &d, "-r", &rev, &dest.to_string_lossy()])?;
     let _ = std::fs::remove_file(dest.join(".hg_archival.txt"));
-    let (sp, _) = crate::storeutil::add_to_store(store, &dest, &name)?;
+    let sp = crate::storeutil::move_to_store(store, &dest, &name)?;
     if orig.get_rev()?.is_none() {
         cache::upsert(
             store,

@@ -403,6 +403,11 @@ pub fn logger() -> Option<Arc<dyn BuildLogger>> {
     }
 }
 
+/// Whether [`set_graph`] has any effect.
+pub fn shows_graph() -> bool {
+    matches!(ACTIVE.get(), Some(Active::Tree(_)))
+}
+
 /// Tells the tree which derivations were asked for and what each one's
 /// input derivations and output paths are, so that it can draw builds and
 /// downloads as a tree.

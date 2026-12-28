@@ -2,7 +2,7 @@
 //! which paths it fetches from substituters and which it cannot obtain,
 //! and Nix's summary of that (`printMissing`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cranix_core::{NarInfo, StoreDir, StorePath};
 
@@ -18,6 +18,8 @@ pub struct Missing {
     pub unknown: BTreeSet<StorePath>,
     pub download_size: u64,
     pub nar_size: u64,
+    /// The input derivations of those to build that were read for this.
+    pub inputs: BTreeMap<StorePath, Vec<StorePath>>,
 }
 
 impl Missing {
@@ -109,9 +111,10 @@ impl Store {
                 m.add_plan(plan);
                 continue;
             }
-            if !m.build.insert(p) {
+            if !m.build.insert(p.clone()) {
                 continue;
             }
+            m.inputs.insert(p, d.input_drvs.keys().cloned().collect());
             for (i, outs) in &d.input_drvs {
                 let request = (i.clone(), Some(outs.clone()));
                 if seen.insert(request.clone()) {
@@ -134,30 +137,38 @@ impl Store {
         m
     }
 
-    /// `drvs` ordered so that each comes after the derivations among them
-    /// it depends on.
-    pub fn build_order(&self, drvs: &BTreeSet<StorePath>) -> Vec<StorePath> {
+    /// The derivations `m` builds, each after those among them it depends on.
+    pub fn build_order(&self, m: &Missing) -> Vec<StorePath> {
         fn visit(
             s: &Store,
             p: &StorePath,
-            set: &BTreeSet<StorePath>,
+            m: &Missing,
             done: &mut BTreeSet<StorePath>,
             out: &mut Vec<StorePath>,
         ) {
             if !done.insert(p.clone()) {
                 return;
             }
-            if let Ok(d) = s.read_derivation(p) {
-                for i in d.input_drvs.keys().filter(|i| set.contains(*i)) {
-                    visit(s, i, set, done, out);
+            // The answer of a daemon does not tell the inputs.
+            let read: Vec<StorePath>;
+            let inputs = match m.inputs.get(p) {
+                Some(i) => i,
+                None => {
+                    read = (s.read_derivation(p))
+                        .map(|d| d.input_drvs.into_keys().collect())
+                        .unwrap_or_default();
+                    &read
                 }
+            };
+            for i in inputs.iter().filter(|i| m.build.contains(*i)) {
+                visit(s, i, m, done, out);
             }
             out.push(p.clone());
         }
         let mut done = BTreeSet::new();
         let mut out = Vec::new();
-        for p in drvs {
-            visit(self, p, drvs, &mut done, &mut out);
+        for p in &m.build {
+            visit(self, p, m, &mut done, &mut out);
         }
         out
     }

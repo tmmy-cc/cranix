@@ -149,6 +149,25 @@ fn copy_node(
     Ok(())
 }
 
+/// Gives everything below the directory `p` the form it has in a store.
+/// Returns false when a copy would give a file another name.
+pub(crate) fn seal_below(p: &Path) -> Result<bool> {
+    let err = |e: io::Error| format!("canonicalising '{}': {e}", p.display());
+    let mut names = nar::FileNames::default();
+    for e in nar::sorted_entries(p).map_err(err)? {
+        if names.next(nar::archived_name(e.as_bytes())) != e.as_bytes() {
+            return Ok(false);
+        }
+        let child = p.join(&e);
+        let md = fs::symlink_metadata(&child).map_err(err)?;
+        if md.is_dir() && !seal_below(&child)? {
+            return Ok(false);
+        }
+        canonicalise_one(&child, &md).map_err(err)?;
+    }
+    Ok(true)
+}
+
 /// Puts a freshly created store object into canonical form: read-only,
 /// executable bit preserved for owner/group/other, mtime 1.
 pub fn canonicalise(p: &Path) -> Result<()> {

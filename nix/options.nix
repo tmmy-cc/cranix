@@ -69,20 +69,5 @@ in
     nix.package = cfg.package.nix;
     nix.extraOptions = "!include cranix.conf";
     environment.etc."nix/cranix.conf".source = cfg.configFile;
-
-    assertions = [
-      {
-        assertion =
-          config.nix.gc.automatic
-          -> !lib.any (w: w == "-d" || lib.hasPrefix "--delete-old" w) (
-            lib.splitString " " config.nix.gc.options
-          );
-        message = "services.cranix: nix.gc.options cannot delete old generations; cranix's nix-collect-garbage has no -d or --delete-older-than.";
-      }
-      {
-        assertion = !config.nix.optimise.automatic;
-        message = "services.cranix: nix.optimise.automatic must be off; cranix has no 'nix-store --optimise'.";
-      }
-    ];
   };
 }

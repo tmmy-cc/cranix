@@ -5,7 +5,7 @@
 //! renders a frame for a given terminal size and time; [`Live`] redraws
 //! that frame on stderr.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -65,11 +65,14 @@ pub struct State {
     /// Build activity of each derivation, the latest one.
     builds: BTreeMap<String, u64>,
     /// Copy activity of each store path, the latest one.
-    copies: BTreeMap<String, u64>,
+    copies: HashMap<String, u64>,
     roots: Vec<String>,
-    inputs: BTreeMap<String, Vec<String>>,
+    inputs: HashMap<String, Vec<String>>,
     /// Output paths of each derivation in the graph.
-    outputs: BTreeMap<String, Vec<String>>,
+    outputs: HashMap<String, Vec<String>>,
+    /// The derivations that the roots lead to, and their output paths.
+    reached: HashSet<String>,
+    reached_outputs: HashSet<String>,
     /// Messages not printed yet; they go above the tree for good.
     pending: Vec<String>,
     start: f64,
@@ -171,8 +174,19 @@ impl State {
         outputs: BTreeMap<String, Vec<String>>,
     ) {
         self.roots = roots;
-        self.inputs = inputs;
-        self.outputs = outputs;
+        self.inputs = inputs.into_iter().collect();
+        self.outputs = outputs.into_iter().collect();
+        self.reached.clear();
+        let mut stack: Vec<&String> = self.roots.iter().collect();
+        while let Some(d) = stack.pop() {
+            if self.reached.insert(d.clone()) {
+                stack.extend(self.inputs.get(d).into_iter().flatten());
+            }
+        }
+        self.reached_outputs = (self.outputs.iter())
+            .filter(|(d, _)| self.reached.contains(*d))
+            .flat_map(|(_, o)| o.iter().cloned())
+            .collect();
     }
 
     pub fn apply(&mut self, e: Event, now: f64) {
@@ -278,11 +292,11 @@ impl State {
     }
 
     /// Whether `drv` or one of its inputs has something to show.
-    fn shown(&self, drv: &str, memo: &mut BTreeMap<String, bool>) -> bool {
+    fn shown<'a>(&'a self, drv: &'a str, memo: &mut HashMap<&'a str, bool>) -> bool {
         if let Some(&s) = memo.get(drv) {
             return s;
         }
-        memo.insert(drv.to_string(), false);
+        memo.insert(drv, false);
         let s = self.node(drv).is_some()
             | self
                 .inputs
@@ -290,7 +304,7 @@ impl State {
                 .into_iter()
                 .flatten()
                 .fold(false, |acc, i| self.shown(i, memo) | acc);
-        memo.insert(drv.to_string(), s);
+        memo.insert(drv, s);
         s
     }
 
@@ -302,16 +316,16 @@ impl State {
     /// its inputs, drawn top-down; [`State::render`] turns them upside down
     /// so that, as in nix-output-monitor, inputs stand above what needs them.
     #[allow(clippy::too_many_arguments)]
-    fn build_blocks(
-        &self,
-        drv: &str,
+    fn build_blocks<'a>(
+        &'a self,
+        drv: &'a str,
         prefix: &str,
         last: bool,
         depth: usize,
         now: f64,
         out: &mut Vec<Block>,
-        seen: &mut BTreeSet<String>,
-        memo: &mut BTreeMap<String, bool>,
+        seen: &mut HashSet<&'a str>,
+        memo: &mut HashMap<&'a str, bool>,
     ) {
         let branch = if depth == 0 {
             ""
@@ -328,7 +342,10 @@ impl State {
             "│  "
         };
         let name = name_of(drv);
-        let again = !seen.insert(drv.to_string());
+        // As in nix-output-monitor, a shared input is drawn once.
+        if !seen.insert(drv) {
+            return;
+        }
         let kids: Vec<&String> = self
             .inputs
             .get(drv)
@@ -393,10 +410,6 @@ impl State {
                 (format!("⏸ {name}{waiting}"), "34", None)
             }
         };
-        // As in nix-output-monitor, a shared input is drawn once.
-        if again {
-            return;
-        }
         let inner = format!("{prefix}{cont}");
         // Log lines sit above their node once the tree is turned over.
         let mut block = Vec::new();
@@ -434,11 +447,12 @@ impl State {
 
     /// Running copies that are not a node of the graph: downloads of
     /// paths outside it and uploads.
-    fn transfer_lines(&self, now: f64, graph: &BTreeSet<&str>, out: &mut Vec<Line>) {
+    fn transfer_lines(&self, now: f64, out: &mut Vec<Line>) {
         for a in self
             .acts
             .values()
-            .filter(|a| a.ty == act::COPY_PATH && a.running() && !graph.contains(a.str_field(0)))
+            .filter(|a| a.ty == act::COPY_PATH && a.running())
+            .filter(|a| !self.reached_outputs.contains(a.str_field(0)))
         {
             let down = a.str_field(2) == "local";
             let rate = size((a.done as f64 / (now - a.start).max(0.001)) as u64);
@@ -456,7 +470,7 @@ impl State {
     /// nix-output-monitor's table: per host the running, done, failed and
     /// waiting builds, running and done downloads and uploads, then the
     /// sums and the time taken.
-    fn table(&self, now: f64) -> Vec<Line> {
+    fn table<'a>(&'a self, now: f64, memo: &mut HashMap<&'a str, bool>) -> Vec<Line> {
         #[derive(Default, Clone, Copy)]
         struct Row {
             run: usize,
@@ -505,11 +519,10 @@ impl State {
                 _ => {}
             }
         }
-        let mut memo = BTreeMap::new();
         let waiting = self
             .inputs
             .keys()
-            .filter(|d| self.node(d).is_none() && self.shown(d, &mut memo))
+            .filter(|d| self.node(d).is_none() && self.shown(d, memo))
             .count();
         let mut sum = Row {
             wait: waiting,
@@ -583,25 +596,17 @@ impl State {
     /// as nix-output-monitor draws it, with its table at the bottom.
     pub fn render(&self, width: usize, height: usize, now: f64, color: bool) -> Vec<String> {
         let mut blocks = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut memo = BTreeMap::new();
-        let mut roots: Vec<String> = self
+        let mut seen = HashSet::new();
+        let mut memo = HashMap::new();
+        let mut roots: Vec<&String> = self
             .roots
             .iter()
             .filter(|r| self.shown(r, &mut memo))
-            .cloned()
             .collect();
         // Builds outside the known graph, e.g. on a daemon that resolved
         // derivations differently, are listed at the top level.
-        let mut reach = BTreeSet::new();
-        let mut stack: Vec<&String> = self.roots.iter().collect();
-        while let Some(d) = stack.pop() {
-            if reach.insert(d.clone()) {
-                stack.extend(self.inputs.get(d).into_iter().flatten());
-            }
-        }
-        roots.extend(self.builds.keys().filter(|b| !reach.contains(*b)).cloned());
-        for r in &roots {
+        roots.extend(self.builds.keys().filter(|b| !self.reached.contains(*b)));
+        for r in roots {
             self.build_blocks(r, "", true, 0, now, &mut blocks, &mut seen, &mut memo);
         }
         // The frame top-down, in blocks that are left out as a whole.
@@ -619,13 +624,8 @@ impl State {
                 b
             }));
         }
-        let graph: BTreeSet<&str> = reach
-            .iter()
-            .flat_map(|d| self.outputs.get(d).into_iter().flatten())
-            .map(String::as_str)
-            .collect();
         let mut t = Vec::new();
-        self.transfer_lines(now, &graph, &mut t);
+        self.transfer_lines(now, &mut t);
         if !t.is_empty() {
             t.insert(
                 0,
@@ -644,7 +644,7 @@ impl State {
                 keep: true,
             });
         }
-        let table = self.table(now);
+        let table = self.table(now, &mut memo);
         // The last row stays free: a frame as tall as the terminal pushes
         // its first line into the scrollback on every redraw.
         let room = height.saturating_sub(1).saturating_sub(table.len());

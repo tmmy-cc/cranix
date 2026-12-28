@@ -337,7 +337,7 @@ fn build(
                 let m = ev
                     .store
                     .query_missing(&wanted, &opaque, how.opts.substitute);
-                crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m.build));
+                crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
                 ev.store.realise_outputs(&wanted, &how.opts)?
             }
         };
@@ -522,7 +522,7 @@ fn dry_run(
         }
         None => {
             let m = store.query_missing(&wanted, opaque, opts.substitute);
-            crate::print_missing(&store.dir, &m, &store.build_order(&m.build));
+            crate::print_missing(&store.dir, &m, &store.build_order(&m));
             None
         }
     };

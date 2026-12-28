@@ -212,8 +212,8 @@ Nix's single-process, single-machine shape:
   derivation and `nix repl` work. cranix lacks the debugger, `nix search`,
   `log`, `why-depends`, `edit`, `bundle`, `nar ls`, `nar cat`, `nar pack`,
   `store repair`, `store copy-log`, `registry pin`, `config check` and
-  `help`, several operations of `nix-store` (`--delete`, `--optimise`,
-  `--export`, `--import`, `--add-fixed`, `--print-fixed-path`,
+  `help`, several operations of `nix-store` (`--delete`, `--export`,
+  `--import`, `--add-fixed`, `--print-fixed-path`,
   `--print-env`, `--verify-path` and repairs), generations of
   `nix-channel`, and some rarely used options and old names.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS

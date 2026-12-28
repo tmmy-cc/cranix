@@ -2162,14 +2162,14 @@ _cranix_complete() {
             ;;
     esac
 }
-complete -F _cranix_complete cranix nix
+complete -F _cranix_complete cranix cx nix
 _cranix_installer_complete() {
     COMPREPLY=($(compgen -W "install upgrade uninstall --dry-run --yes --root --platform --package --closure --cranix --build-users --systemd-unit-dir --apfs-container --help --version" -- "${COMP_WORDS[COMP_CWORD]}"))
 }
 complete -F _cranix_installer_complete cranix-installer
 "#;
 
-const ZSH: &str = r#"#compdef cranix nix cranix-installer
+const ZSH: &str = r#"#compdef cranix cx nix cranix-installer
 # cranix completion for zsh: source <(cranix completion zsh)
 _cranix() {
     if [[ $words[1] == cranix-installer ]]; then
@@ -2186,7 +2186,7 @@ _cranix() {
     esac
 }
 if (( $+functions[compdef] )); then
-    compdef _cranix cranix nix cranix-installer
+    compdef _cranix cranix cx nix cranix-installer
 fi
 "#;
 
@@ -2201,6 +2201,7 @@ function __cranix_complete
     printf '%s\n' $out[2..-1]
 end
 complete -c cranix -f -a '(__cranix_complete)'
+complete -c cx -f -a '(__cranix_complete)'
 complete -c nix -f -a '(__cranix_complete)'
 complete -c cranix-installer -f -a 'install upgrade uninstall --dry-run --yes --root --platform --package --closure --cranix --build-users --systemd-unit-dir --apfs-container --help --version'
 "#;

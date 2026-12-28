@@ -100,7 +100,7 @@ impl Session {
     /// building the outputs `wanted` on the daemon would do.
     pub fn show_missing(&mut self, eval: &Store, wanted: &Wanted) -> Result<(), String> {
         let m = self.missing(Some(eval), wanted, &[])?;
-        crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m.build));
+        crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m));
         Ok(())
     }
 
@@ -184,7 +184,7 @@ impl Session {
 
         let targets = targets(wanted);
         let m = c.query_missing(&targets)?;
-        let order = eval.build_order(&m.build);
+        let order = eval.build_order(&m);
         crate::print_missing(c.store_dir(), &m, &order);
         let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();

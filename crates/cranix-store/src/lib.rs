@@ -289,6 +289,25 @@ fn own_state(var: PathBuf) -> PathBuf {
     }
 }
 
+/// How a tree gets into the store.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    Copy(FileIngestion),
+    Move,
+}
+
+/// What is known of the source tree `path`.
+fn source_info(path: StorePath, nar_hash: Hash, nar_size: u64) -> PathInfo {
+    PathInfo {
+        path,
+        ca: Some(format!("fixed:r:sha256:{}", nar_hash.to_nix32())),
+        nar_hash,
+        nar_size,
+        references: BTreeSet::new(),
+        deriver: None,
+    }
+}
+
 impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
@@ -917,15 +936,7 @@ impl Store {
         if self.is_valid(p) {
             return Ok(p.clone());
         }
-        let ca = format!("fixed:r:sha256:{}", nar_hash.to_nix32());
-        self.register(&PathInfo {
-            path: p.clone(),
-            nar_hash,
-            nar_size,
-            references: BTreeSet::new(),
-            deriver: None,
-            ca: Some(ca),
-        })?;
+        self.register(&source_info(p.clone(), nar_hash, nar_size))?;
         Ok(p.clone())
     }
 
@@ -1107,7 +1118,30 @@ impl Store {
         };
         let mut replay = |path: &Path, _: &fs::Metadata| Ok(kept.contains(path));
         let mut replay = filter.is_some().then_some(&mut replay as nar::Filter<'_>);
-        self.add_computed(src, info, method, &mut replay)
+        self.add_computed(src, info, How::Copy(method), &mut replay)
+    }
+
+    /// Copies `src` into the store as the path [`Store::compute_path`]
+    /// computed with the same `filter`.
+    pub fn add_hashed(
+        &self,
+        src: &Path,
+        (path, nar_hash, nar_size): (StorePath, Hash, u64),
+        mut filter: Option<nar::Filter<'_>>,
+    ) -> Result<StorePath> {
+        let info = source_info(path, nar_hash, nar_size);
+        self.add_computed(src, info, How::Copy(FileIngestion::Recursive), &mut filter)
+    }
+
+    /// [`Store::add_hashed`] of a tree that nobody else uses, which moves
+    /// it when it can.
+    pub fn move_hashed(
+        &self,
+        src: &Path,
+        (path, nar_hash, nar_size): (StorePath, Hash, u64),
+    ) -> Result<StorePath> {
+        let info = source_info(path, nar_hash, nar_size);
+        self.add_computed(src, info, How::Move, &mut None)
     }
 
     /// The path [`Store::add_path_with_references`] gives a copy of `src`,
@@ -1138,13 +1172,13 @@ impl Store {
             .make_fixed_output_path(method, &hash, name, refs, false)
     }
 
-    /// Copies `src` into the store as the path an add computed, and registers
+    /// Puts `src` into the store as the path an add computed, and registers
     /// `info`, which describes it.
     fn add_computed(
         &self,
         src: &Path,
         info: PathInfo,
-        method: FileIngestion,
+        how: How,
         filter: &mut Option<nar::Filter<'_>>,
     ) -> Result<StorePath> {
         let p = info.path.clone();
@@ -1162,11 +1196,20 @@ impl Store {
             .real
             .join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
         fsutil::remove_all(&tmp)?;
+        let moved = how == How::Move
+            && src.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && fsutil::seal_below(src)?
+            && fs::rename(src, &tmp).is_ok();
+        let method = match how {
+            How::Copy(m) => m,
+            How::Move => FileIngestion::Recursive,
+        };
         let how = fsutil::CopyAs {
             nar: method == FileIngestion::Recursive,
             sealed: true,
         };
         match method {
+            _ if moved => {}
             FileIngestion::Recursive | FileIngestion::Git => {
                 fsutil::copy_tree(src, &tmp, filter, how)?
             }
@@ -1209,7 +1252,7 @@ impl Store {
             deriver: None,
             ca: Some(ca),
         };
-        self.add_computed(src, info, FileIngestion::Git, &mut None)
+        self.add_computed(src, info, How::Copy(FileIngestion::Git), &mut None)
     }
 
     /// All paths reachable from `roots` through references.

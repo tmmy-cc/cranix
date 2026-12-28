@@ -20,7 +20,9 @@ fn setup(shell: &str) -> PathBuf {
         std::env::temp_dir().join(format!("cranix-completion-{shell}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::os::unix::fs::symlink(CRANIX, dir.join("bin/cranix")).unwrap();
+    for name in ["cranix", "cx"] {
+        std::os::unix::fs::symlink(CRANIX, dir.join("bin").join(name)).unwrap();
+    }
     let out = Command::new(CRANIX)
         .args(["completion", shell])
         .output()
@@ -72,6 +74,7 @@ fn check(complete: impl Fn(&str) -> Vec<String>) {
         got
     };
     assert_eq!(has("cranix fla", &["flake"]), ["flake"]);
+    assert_eq!(has("cx fla", &["flake"]), ["flake"]);
     has("cranix flake ", &["lock", "show", "update"]);
     assert_eq!(has("cranix store path-i", &["path-info"]), ["path-info"]);
     has(
