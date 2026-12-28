@@ -29,6 +29,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .output()
         .map_err(|e| format!("running git: {e}"))?;
     if !out.status.success() {
+        cranix_store::interrupt::after(out.status);
         return Err(format!(
             "program 'git' failed ({}): {}",
             args.join(" "),
@@ -105,6 +106,7 @@ fn read_head(url_or_path: &str) -> Option<String> {
         .output()
         .ok()?;
     if !out.status.success() {
+        cranix_store::interrupt::after(out.status);
         return None;
     }
     let s = String::from_utf8_lossy(&out.stdout);

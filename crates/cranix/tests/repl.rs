@@ -698,7 +698,8 @@ fn a_shell_returns_to_the_repl() {
 
 /// Types `inputs` into a repl on a terminal, each once the prompt is there
 /// again, and returns what it prints. An input of `^C` is typed while the
-/// one before it runs.
+/// one before it runs. With `^C late`, the programs that the repl started get
+/// the signal first.
 fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
     use std::io::Read;
     use std::os::fd::FromRawFd;
@@ -717,6 +718,8 @@ fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
         .env("HOME", repl.root.join("home"))
         .env("NIX_CONF_DIR", repl.root.join("etc"))
         .env("NIX_PATH", "")
+        .env_remove("NIX_CONFIG")
+        .env_remove("CRANIX_CONFIG")
         .stdin(side.try_clone().unwrap())
         .stderr(side)
         .stdout(Stdio::piped())
@@ -736,10 +739,15 @@ fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
     };
     // Each line is typed once the prompt for it is there.
     for line in inputs {
-        if *line == "^C" {
+        if line.starts_with("^C") {
             // The line before is echoed whole when it is carried out.
             read_until(&mut shown, |s| s.contains("\r\r\n"));
             std::thread::sleep(std::time::Duration::from_millis(500));
+            if *line == "^C late" {
+                let repl = process.id().to_string();
+                let _ = Command::new("pkill").args(["-INT", "-P", &repl]).status();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             // SAFETY: the process is a child that has not been waited for. It
             // leads a group, which a terminal interrupts as a whole.
             unsafe { libc::kill(-(process.id() as i32), libc::SIGINT) };
@@ -808,13 +816,14 @@ fn an_interrupt_ends_waiting_for_a_server() {
     let (out, shown) = on_a_terminal(
         &repl,
         &[
-            build, "^C", build, "^C", &fetch, "^C", &git, "^C", "40 + 2", ":q",
+            build, "^C", build, "^C late", &fetch, "^C", &fetch, "^C late", &git, "^C", &git,
+            "^C late", "40 + 2", ":q",
         ],
     );
     assert_eq!(out, ["42"], "{shown}");
     assert_eq!(
         shown.matches("interrupted by the user").count(),
-        4,
+        6,
         "{shown}"
     );
     assert!(!shown.contains("retrying"), "{shown}");
