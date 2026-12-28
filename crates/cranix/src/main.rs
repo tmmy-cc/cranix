@@ -2593,6 +2593,9 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         }
         Some("closure") => {
             let roots: Vec<StorePath> = args[1..].iter().map(parse).collect::<Result<_, _>>()?;
+            if let Some(p) = roots.iter().find(|p| !store.is_valid(p)) {
+                return Err(format!("path '{}' is not valid", store.dir.print(p)));
+            }
             for p in store.closure(roots)? {
                 writeln!(out, "{}", store.dir.print(&p)).ok();
             }

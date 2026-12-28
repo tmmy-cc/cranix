@@ -283,6 +283,12 @@ fn a_roots_daemon_answers_with_paths() {
     let s = Scratch::new("roots");
     let e = s.run(&["store", "roots-daemon"]).unwrap_err();
     assert!(e.contains("'local-overlay-store' is disabled"), "{e}");
+    let missing =
+        s.0.join("store/store/00000000000000000000000000000000-missing")
+            .display()
+            .to_string();
+    let e = s.run(&["store", "closure", &missing]).unwrap_err();
+    assert!(e.contains("is not valid"), "{e}");
     let feature = ["--extra-experimental-features", "local-overlay-store"];
     s.run(&["store", "add", "/dev/null"]).ok();
     let mut daemon = s
