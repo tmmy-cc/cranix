@@ -680,6 +680,7 @@ fn on_interrupt(sig: libc::c_int, noted: u8) {
     let end = move || {
         interrupt::wait_for_builds();
         if SERVES.load(Ordering::Relaxed) {
+            note_coverage();
             // SAFETY: raising the signal with its default action ends the
             // process.
             unsafe {
@@ -708,17 +709,22 @@ fn on_interrupt(sig: libc::c_int, noted: u8) {
 
 /// Ends the program as it is, without waiting for its threads.
 fn leave() -> ! {
+    note_coverage();
+    // SAFETY: _exit has no preconditions.
+    unsafe { libc::_exit(1) }
+}
+
+/// Writes down the lines that ran, which an instrumented program does only
+/// when it exits on its own.
+fn note_coverage() {
     #[cfg(coverage)]
     {
         unsafe extern "C" {
             fn __llvm_profile_write_file() -> libc::c_int;
         }
-        // SAFETY: the runtime of an instrumented program has the function,
-        // which writes down the lines that ran.
+        // SAFETY: the runtime of an instrumented program has the function.
         unsafe { __llvm_profile_write_file() };
     }
-    // SAFETY: _exit has no preconditions.
-    unsafe { libc::_exit(1) }
 }
 
 /// Records the activity a Ctrl-C stops.
