@@ -147,13 +147,13 @@ sed -i.bak "s|@sh@|${SOAK_SH:-/bin/sh}|" "$tmp/build.nix" "$tmp/sub.nix"
 subs=8
 i=0
 while [ $i -lt $subs ]; do
-  out=$(nix-build "$tmp/sub.nix" --argstr i "$i" --no-out-link 2> "$tmp/prep.err" | tail -1)
-  [ -n "$out" ] || {
+  path=$(nix-build "$tmp/sub.nix" --argstr i "$i" --no-out-link 2> "$tmp/prep.err" | tail -1)
+  [ -n "$path" ] || {
     echo "soak: building the cache failed:" >&2
     cat "$tmp/prep.err" >&2
     exit 1
   }
-  direct --option require-sigs false copy --to "file://$cache" "$out" > /dev/null
+  direct --option require-sigs false copy --to "file://$cache" "$path" > /dev/null
   i=$((i + 1))
 done
 direct store gc > /dev/null 2>&1
