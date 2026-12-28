@@ -40,7 +40,7 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
     let sub = args.first().map(String::as_str).unwrap_or("");
     let mut registry = None;
     let mut positional = Vec::new();
-    let mut it = args[1..].iter();
+    let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--registry" => {
@@ -108,6 +108,7 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
             if !t.subdir.is_empty() {
                 extra.insert("dir".into(), cranix_fetchers::Attr::Str(t.subdir.clone()));
             }
+            r.remove(&f.input);
             r.add(f.input, t.input, extra);
             r.write(&path).map_err(|e| e.to_string())
         }
