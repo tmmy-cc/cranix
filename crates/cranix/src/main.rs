@@ -23,6 +23,7 @@ mod cache_serve;
 mod completion;
 mod config_cmd;
 mod copy_cmd;
+mod dev_json;
 mod eval_cache;
 mod eval_cmd;
 mod flake_check;
@@ -76,7 +77,7 @@ commands:
         [--unpack | --configure | --build | --check | --install | --installcheck]   run one phase
   run|shell|develop [-f FILE | --expr E] [-i | --ignore-env] [-k | --keep-env-var VAR]
         [-s | --set-env-var VAR VALUE] [-u | --unset-env-var VAR]   change the environment
-  print-dev-env [INSTALLABLE]                    print that environment as shell code (direnv's `use flake`)
+  print-dev-env [--json] [INSTALLABLE]           print that environment as shell code (direnv's `use flake`) or as JSON
   fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
   repl [FILE | FLAKE]                            read expressions and print their values
@@ -892,7 +893,9 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "fmt" | "formatter" => formatter_cmd::cmd_formatter(&cli, &args, cmd.as_str() == "fmt"),
         "nix-env" | "env" => nix_env_cmd::cmd_nix_env(&cli, &args),
         "profile" => profile_cmd::cmd_profile(&cli, &args, json),
-        "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
+        "run" | "shell" | "develop" | "print-dev-env" => {
+            flake_cmd::cmd_run_like(&cli, &cmd, &args, json)
+        }
         "repl" => repl::cmd_repl(&cli, &args),
         // What the name `nix-store` runs for `--query`.
         "__query" => query_cmd::cmd_query(&cli, &args),
@@ -956,6 +959,7 @@ fn take_json_pretty(args: &mut Vec<String>, cmd: &str) -> bool {
             | "show-config"
             | "man"
             | "copy"
+            | "print-dev-env"
     );
     let mut pretty = std::io::stdout().is_terminal();
     let mut keep = Vec::new();

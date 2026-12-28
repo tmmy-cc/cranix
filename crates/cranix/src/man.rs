@@ -317,6 +317,7 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "print-dev-env",
         &[
+            "With --json, the variables and the functions of the environment are printed as JSON: bashFunctions maps the name of each function to its body, variables maps the name of each variable to its type (exported, var, array or associative) and its value, and structuredAttrs has the files of a derivation with structured attributes. They are those that a build starts with, and come from a build that writes them down, so the builder has to be bash; the shellHook is not run.",
             "With --profile, the shell code is also added to the store and becomes a new generation of the profile, which nix-direnv keeps as a garbage collector root.",
         ],
     ),

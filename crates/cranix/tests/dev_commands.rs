@@ -315,3 +315,75 @@ fn a_roots_daemon_answers_with_paths() {
     read.expect("the daemon listens").unwrap();
     assert!(roots.is_empty() || roots.ends_with(b"\0"));
 }
+
+#[test]
+fn the_environment_of_a_build_is_printed_as_json() {
+    let Some(bash) = bash() else { return };
+    let s = Scratch::new("env-json");
+    let bash = bash.canonicalize().unwrap();
+    s.write(
+        "work/setup/setup",
+        "list=(a 'b c')\ndeclare -A map=([k]='v 1')\nplain=yes\ngreet() { echo \"$1\"; }\n",
+    );
+    let nix = r##"let d = x: derivation ({
+  name = "dev"; system = builtins.currentSystem; builder = "@bash@"; outputs = [ "out" "doc" ];
+  stdenv = "@setup@"; allowedReferences = [ ];
+} // x); in {
+  plain = d { odd = builtins.fromJSON ''"q\" b\\ n\n t\t \u0001"''; line = "mine"; };
+  structured = d { __structuredAttrs = true; n = 3; outputChecks.out.maxSize = 1; };
+  sh = derivation { name = "sh"; system = builtins.currentSystem; builder = "/bin/sh"; };
+}"##;
+    let setup = s.0.join("work/setup");
+    let nix = nix
+        .replace("@bash@", bash.to_str().unwrap())
+        .replace("@setup@", setup.to_str().unwrap());
+    s.write("work/env.nix", &nix);
+    let print = [
+        "--option",
+        "sandbox",
+        "false",
+        "print-dev-env",
+        "--json",
+        "-f",
+        "env.nix",
+    ];
+    let env = |attr: &str| -> Result<serde_json::Value, String> {
+        let out = s.run(&[&print[..], &[attr]].concat())?;
+        Ok(serde_json::from_str(&out).unwrap())
+    };
+    let plain = env("plain").unwrap();
+    let vars = &plain["variables"];
+    let var =
+        |kind: &str, value: serde_json::Value| serde_json::json!({ "type": kind, "value": value });
+    assert_eq!(vars["odd"], var("exported", "q\" b\\ n\n t\t \u{1}".into()));
+    assert_eq!(vars["line"], var("exported", "mine".into()));
+    assert_eq!(vars["name"], var("exported", "dev-env".into()));
+    assert_eq!(vars["plain"], var("var", "yes".into()));
+    assert_eq!(vars["list"], var("array", serde_json::json!(["a", "b c"])));
+    assert_eq!(
+        vars["map"],
+        var("associative", serde_json::json!({ "k": "v 1" }))
+    );
+    assert!(vars.get("allowedReferences").is_none() && vars.get("PWD").is_none());
+    let own = |k: &String| k.starts_with("_dump");
+    assert!(!vars.as_object().unwrap().keys().any(own));
+    let greet = plain["bashFunctions"]["greet"].as_str().unwrap();
+    assert_eq!(greet.trim(), "echo \"$1\"");
+
+    let structured = env("structured").unwrap();
+    assert_eq!(structured["variables"]["n"], var("var", "3".into()));
+    let files = &structured["structuredAttrs"];
+    assert!(
+        files[".attrs.sh"]
+            .as_str()
+            .unwrap()
+            .contains("declare n=3\n")
+    );
+    assert!(!files[".attrs.json"].as_str().unwrap().contains("maxSize"));
+
+    let e = env("sh").unwrap_err();
+    assert!(
+        e.contains("only works on derivations that use 'bash'"),
+        "{e}"
+    );
+}

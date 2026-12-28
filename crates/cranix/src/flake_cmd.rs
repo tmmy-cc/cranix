@@ -1905,6 +1905,8 @@ struct RunArgs {
     legacy: bool,
     /// The shell code of `nix-shell --run`.
     code: Option<String>,
+    /// Whether `print-dev-env` prints JSON.
+    json: bool,
 }
 
 fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
@@ -1924,6 +1926,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         profile: None,
         legacy: false,
         code: None,
+        json: false,
     };
     let develops = matches!(cmd, "develop" | "print-dev-env");
     let mut env = EnvFlags::default();
@@ -1939,6 +1942,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         }
         match a.as_str() {
             "--profile" if develops => r.profile = Some(value()?),
+            "--json" if cmd == "print-dev-env" => r.json = true,
             "--legacy-shell" if cmd == "develop" => r.legacy = true,
             "--legacy-run" if cmd == "develop" => r.code = Some(value()?),
             "--phase" if cmd == "develop" => r.phase = Some(value()?),
@@ -1998,7 +2002,12 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
 }
 
 /// `run`, `shell`, `develop` and `print-dev-env`.
-pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String> {
+pub fn cmd_run_like(
+    cli: &Cli,
+    cmd: &str,
+    args: &[String],
+    pretty: &crate::JsonPretty,
+) -> Result<(), String> {
     let mut a = run_args(cmd, args)?;
     if cmd != "shell" {
         // The outputs that an installable names make no difference to its
@@ -2043,6 +2052,15 @@ pub fn cmd_run_like(cli: &Cli, cmd: &str, args: &[String]) -> Result<(), String>
         }
         "print-dev-env" => {
             let (drv_path, _) = dev_drv(&ev, cli, &a.source, &a.specs[0])?;
+            if a.json {
+                let (path, env) = crate::dev_json::environment(&ev, cli, &drv_path)?;
+                if let Some(p) = &a.profile {
+                    let p = crate::profiles::absolute(Path::new(p))?;
+                    crate::profiles::set_generation(cli, &ev.store, &p, &path)?;
+                }
+                crate::print_json(pretty, &env);
+                return Ok(());
+            }
             let (rc, _, drv) = named_dev_env(&ev, cli, &drv_path)?;
             save_dev_env(&ev, cli, a.profile.as_deref(), &drv, &rc)?;
             print!("{rc}");
