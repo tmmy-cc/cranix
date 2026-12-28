@@ -698,7 +698,7 @@ target/release/cranix eval --expr '(import <nixpkgs> {}).hello.drvPath' -I nixpk
 ```
 
 ```bash
-target/release/cranix --store ~/oxstore build tests/build.nix -j 8 -L
+target/release/cranix --store ~/cranix-store build tests/build.nix -j 8 -L
 ```
 
 ```bash
@@ -728,11 +728,11 @@ target/release/cranix copy --to 'file:///tmp/cache?compression=zstd&secret-key=/
 ```
 
 ```bash
-target/release/cranix --store ~/oxstore daemon --socket /tmp/cranix.sock
+target/release/cranix --store ~/cranix-store daemon --socket /tmp/cranix.sock
 ```
 
 ```bash
-nix-store --store "unix:///tmp/cranix.sock?store=$HOME/oxstore/store" -q --references PATH
+nix-store --store "unix:///tmp/cranix.sock?store=$HOME/cranix-store/store" -q --references PATH
 ```
 
 ```bash
@@ -832,8 +832,8 @@ them. `nix-env -q --json` and `profile diff-closures` print what Nix
 prints.
 
 ```bash
-target/release/cranix --store ~/oxstore nix-env -p /tmp/p/env -f tests/profiles.nix -iA hello
-target/release/cranix --store ~/oxstore profile install --profile /tmp/p/new nixpkgs#hello
+target/release/cranix --store ~/cranix-store nix-env -p /tmp/p/env -f tests/profiles.nix -iA hello
+target/release/cranix --store ~/cranix-store profile install --profile /tmp/p/new nixpkgs#hello
 ```
 
 ### Shell completion
@@ -881,7 +881,7 @@ man -l /tmp/cranix-man/man5/cranix-conf.5
 macOS has no shell in the sandbox unless one is listed:
 
 ```bash
-target/release/cranix --store ~/oxstore build tests/build.nix --option sandbox true --option sandbox-paths "/bin/sh /bin/bash /bin/cat /bin/mkdir"
+target/release/cranix --store ~/cranix-store build tests/build.nix --option sandbox true --option sandbox-paths "/bin/sh /bin/bash /bin/cat /bin/mkdir"
 ```
 
 ## NixOS and nix-darwin
