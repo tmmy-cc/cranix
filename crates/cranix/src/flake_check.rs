@@ -2,7 +2,6 @@
 //! form Nix 2.35 expects of it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 use cranix_core::StorePath;
 use cranix_eval::ast::Pos;
@@ -171,7 +170,7 @@ impl Checker<'_> {
     }
 
     /// Fails unless every attribute but those of `known` is absent.
-    fn only(&self, a: &Rc<Attrs>, known: &[&str], what: &str) -> R<()> {
+    fn only(&self, a: &Attrs, known: &[&str], what: &str) -> R<()> {
         match a.iter().find(|(k, _)| !known.contains(&k.as_str())) {
             Some((k, _)) => err(format!("{what} has unsupported attribute '{}'", k.as_str())),
             None => Ok(()),
@@ -229,18 +228,18 @@ impl Checker<'_> {
     fn overlay(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
         let r = (|| {
             let v = self.ev.force(v)?;
-            let Value::Lambda(f) = &v else {
+            let Value::Lambda(def, _) = &v else {
                 let what = match &v {
-                    Value::PrimOp(p) => format!("the built-in function '{}'", p.op.name),
+                    Value::PrimOp(p) => format!("the built-in function '{}'", p.op().name),
                     v => v.describe().to_string(),
                 };
                 return err(format!("overlay is not a function, but {what} instead"));
             };
-            let named_final = f.def.arg.as_ref().is_some_and(|a| {
+            let named_final = def.get().arg.as_ref().is_some_and(|a| {
                 let a = a.as_str();
                 a == "final" || a == "_" || a == "_final"
             });
-            match f.def.formals.is_none() && named_final {
+            match def.get().formals.is_none() && named_final {
                 true => Ok(()),
                 false => err("overlay does not take an argument named 'final'"),
             }
@@ -292,7 +291,7 @@ impl Checker<'_> {
             return self.auto_call(&f);
         }
         match &v {
-            Value::Lambda(c) if c.def.formals.is_some() => {
+            Value::Lambda(def, _) if def.get().formals.is_some() => {
                 let r = self
                     .ev
                     .call(&v, Value::attrs(Attrs::from_unsorted(Vec::new())))?;
@@ -356,7 +355,7 @@ impl Checker<'_> {
 
     fn bundler(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
         let r = self.ev.force(v).and_then(|v| match v {
-            Value::Lambda(_) => Ok(()),
+            Value::Lambda(..) => Ok(()),
             _ => err("bundler must be a function"),
         });
         // Nix calls it a template as well.

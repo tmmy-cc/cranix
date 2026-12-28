@@ -29,3 +29,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 [features]
 # Heap profiling: writes dhat-heap.json, viewable with dhat's dh_view.html.
 dhat-heap = ["dep:dhat"]
+
+[lints.rust]
+# Set by cargo-llvm-cov.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

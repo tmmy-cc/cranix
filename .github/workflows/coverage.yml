@@ -1,4 +1,4 @@
-# Line coverage of the workspace tests, published to GitHub Pages as an
+# Line coverage of the workspace tests and the test scripts, published to GitHub Pages as an
 # HTML report with a shields.io endpoint for the README badge.
 name: coverage
 
@@ -10,6 +10,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/coverage.yml
+      - scripts/coverage.sh
   workflow_dispatch:
 
 permissions:
@@ -35,12 +36,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
-      - name: cargo llvm-cov
-        run: .github/dev cargo llvm-cov --workspace --locked --no-report
-      - name: HTML report and badge
+      - name: tests and report
+        run: .github/dev scripts/coverage.sh target/coverage
+      - name: badge
         run: |
-          .github/dev cargo llvm-cov report --html --output-dir target/coverage
-          .github/dev cargo llvm-cov report --json --summary-only --output-path target/coverage/summary.json
           mv target/coverage/html public
           percent=$(jq '.data[0].totals.lines.percent' target/coverage/summary.json)
           jq -n --argjson p "$percent" '{

@@ -147,13 +147,13 @@ sed -i.bak "s|@sh@|${SOAK_SH:-/bin/sh}|" "$tmp/build.nix" "$tmp/sub.nix"
 subs=8
 i=0
 while [ $i -lt $subs ]; do
-  out=$(nix-build "$tmp/sub.nix" --argstr i "$i" --no-out-link 2> "$tmp/prep.err" | tail -1)
-  [ -n "$out" ] || {
+  path=$(nix-build "$tmp/sub.nix" --argstr i "$i" --no-out-link 2> "$tmp/prep.err" | tail -1)
+  [ -n "$path" ] || {
     echo "soak: building the cache failed:" >&2
     cat "$tmp/prep.err" >&2
     exit 1
   }
-  direct --option require-sigs false copy --to "file://$cache" "$out" > /dev/null
+  direct --option require-sigs false copy --to "file://$cache" "$path" > /dev/null
   i=$((i + 1))
 done
 direct store gc > /dev/null 2>&1
@@ -265,9 +265,14 @@ client() {
         op gc nix-collect-garbage
         ;;
       5)
-        # A path added and read back through the daemon.
+        # A path added and read back through the daemon. Nothing holds it
+        # between the two: when a collection took it, it is added again.
         echo "w$w $n $(date +%s)" > "$tmp/add.$w"
-        op add sh -c "p=\$(nix-store --add '$tmp/add.$w') && nix-store -q -R \"\$p\" > /dev/null"
+        op add sh -c "for i in 1 2 3 4 5 6 7 8; do
+            p=\$(nix-store --add '$tmp/add.$w') || exit
+            e=\$(nix-store -q -R \"\$p\" 2>&1 > /dev/null) && exit
+            case \$e in *' is not valid') ;; *) break ;; esac
+          done; echo \"\$e\"; exit 1"
         ;;
     esac
   done

@@ -158,8 +158,10 @@ for side in local daemon; do
     crash substitution 1.5 --option require-sigs false copy --from "file://$cache" $cached
 
     rm -rf "$tmp/out-cache"
-    out=$(cx build --no-link "$tmp/chain.nix")
-    crash copy 1.5 copy --to "file://$tmp/out-cache" "$out"
+    # The development shell exports `out`, and a path in the
+    # environment of a process is a root on Linux.
+    built=$(cx build --no-link "$tmp/chain.nix")
+    crash copy 1.5 copy --to "file://$tmp/out-cache" "$built"
 
     # Garbage: everything just built and substituted is unrooted.
     crash gc 1 store gc

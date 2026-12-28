@@ -3,14 +3,17 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
+use crate::block::Block;
 use crate::compile::{Expr, LambdaDef};
 use crate::eval::{Eval, R};
+use crate::hash::{HashMap, HashSet};
+
+pub use crate::attrs::{Attrs, Names};
 
 /// The code of a thunk computed by Rust rather than by Nix code.
 pub type NativeThunk = Rc<dyn Fn(&Eval) -> R<Value>>;
@@ -56,7 +59,7 @@ impl Borrow<str> for SymKey {
 }
 
 thread_local! {
-    static INTERNER: RefCell<HashSet<SymKey>> = RefCell::new(HashSet::new());
+    static INTERNER: RefCell<HashSet<SymKey>> = RefCell::new(HashSet::default());
     /// The size at which the interner is next pruned of dead symbols.
     static PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
 }
@@ -171,7 +174,7 @@ thread_local! {
     /// The store paths and output names of context elements, so that equal
     /// ones read from different strings share one allocation. Held weakly,
     /// so the set does not keep every path ever seen alive.
-    static CTX_STRS: RefCell<HashSet<CtxStrKey>> = RefCell::new(HashSet::new());
+    static CTX_STRS: RefCell<HashSet<CtxStrKey>> = RefCell::new(HashSet::default());
     static CTX_PRUNE_EVERY: Cell<usize> = const { Cell::new(PRUNE_MIN) };
 }
 
@@ -520,8 +523,6 @@ fn share_text(s: &str, ctx: Context) -> StrRef {
     })
 }
 
-pub type Entry = (Sym, Item);
-
 /// A set entry's value or a list item. Forcing an item stores the forced
 /// value back with [`Item::set_forced`], so the set or list no longer
 /// keeps the thunk's allocation alive.
@@ -546,7 +547,7 @@ impl Item {
     }
 
     /// The value, out of an item that is read no more.
-    fn take(&mut self) -> Value {
+    pub(crate) fn take(&mut self) -> Value {
         std::mem::replace(self.0.get_mut(), Value::Null)
     }
 
@@ -572,403 +573,6 @@ impl Clone for Item {
     }
 }
 
-/// Attribute set. Entries iterate sorted by key.
-///
-/// `a // b` with a small `b` and a large `a` is stored as a layer over a
-/// shared `a`, so overlays on the package set share its entries.
-pub struct Attrs {
-    /// The entries of a flat set, or the top layer of a layered one.
-    entries: Box<[Entry]>,
-    layer: Option<Box<Layer>>,
-    /// Where the attributes were defined: tables of the set expressions
-    /// the set came from, the ones of `//`'s right side first.
-    pos: Option<&'static Positions>,
-}
-
-/// Positions of attributes by name, sorted.
-type PosTable = &'static [(Sym, crate::ast::Pos)];
-
-/// Where the attributes of a set were defined: one table for a set
-/// expression, several for the result of `//`. The tables belong to the
-/// compiled code, which lives as long as the process, and sets that `//`
-/// makes of the same expressions share one list.
-pub struct Positions(Box<[PosTable]>);
-
-/// Position tables kept for a set made by `//`.
-const POS_TABLES_MAX: usize = 8;
-
-#[derive(Default)]
-struct MergedPositions {
-    /// By the addresses of the two lists.
-    pairs: HashMap<(usize, usize), &'static Positions>,
-    /// By the addresses of the tables.
-    lists: HashMap<Vec<usize>, &'static Positions>,
-}
-
-thread_local! {
-    static MERGED_POSITIONS: RefCell<MergedPositions> = RefCell::default();
-}
-
-impl Positions {
-    /// The table of one set expression.
-    pub fn new(mut v: Vec<(Sym, crate::ast::Pos)>) -> &'static Positions {
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        Box::leak(Box::new(Positions(Box::new([Box::leak(
-            v.into_boxed_slice(),
-        )]))))
-    }
-
-    fn get(&self, k: &Sym) -> Option<crate::ast::Pos> {
-        self.0
-            .iter()
-            .find_map(|t| t.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| t[i].1))
-    }
-
-    /// The positions of `a // b`.
-    fn merged(a: &'static Positions, b: &'static Positions) -> &'static Positions {
-        let addr = |p: &'static Positions| std::ptr::from_ref(p).addr();
-        if addr(a) == addr(b) {
-            return a;
-        }
-        MERGED_POSITIONS.with_borrow_mut(|m| {
-            *m.pairs.entry((addr(a), addr(b))).or_insert_with(|| {
-                let mut tables: Vec<PosTable> = Vec::new();
-                let mut key = Vec::new();
-                for t in b.0.iter().chain(&a.0) {
-                    let at = t.as_ptr().addr();
-                    if key.len() < POS_TABLES_MAX && !key.contains(&at) {
-                        key.push(at);
-                        tables.push(t);
-                    }
-                }
-                m.lists
-                    .entry(key)
-                    .or_insert_with(|| Box::leak(Box::new(Positions(tables.into()))))
-            })
-        })
-    }
-}
-
-/// What a layered set adds to its top layer of entries.
-struct Layer {
-    base: Rc<Attrs>,
-    len: u32,
-    depth: u8,
-    /// Sorted entries, materialised on first iteration.
-    flat: OnceCell<Box<[Entry]>>,
-}
-
-/// Layering applies when the left side has at least this many entries and
-/// the right side is at most as large. nixpkgs builds most package
-/// attribute sets as a small `//` over a larger one, and sharing the larger
-/// one saves copying its entries for each. These values give the smallest
-/// peak memory on all of release.nix and on haskellPackages.
-const LAYER_MIN: usize = 32;
-/// Deeper chains are flattened so lookups stay cheap.
-const LAYER_MAX_DEPTH: u8 = 16;
-
-impl Default for Attrs {
-    fn default() -> Self {
-        Attrs::from_sorted(Vec::new())
-    }
-}
-
-fn find<'a>(v: &'a [Entry], k: &Sym) -> Option<&'a Item> {
-    // Symbols are interned, so small sets are scanned by pointer identity;
-    // string comparisons are only needed for binary search.
-    if v.len() <= 24 {
-        return v.iter().find(|(s, _)| s == k).map(|(_, x)| x);
-    }
-    v.binary_search_by(|(s, _)| s.cmp(k)).ok().map(|i| &v[i].1)
-}
-
-fn find_str<'a>(v: &'a [Entry], k: &str) -> Option<&'a Item> {
-    v.binary_search_by(|(s, _)| s.as_str().cmp(k))
-        .ok()
-        .map(|i| &v[i].1)
-}
-
-/// `v` in an allocation of its own size when it wastes much of the one it
-/// has. Values live long, and the allocator hands back nothing when a block
-/// shrinks to more than half of its size.
-fn exact<T>(mut v: Vec<T>) -> Vec<T> {
-    if v.capacity() - v.len() <= v.len() / 8 {
-        return v;
-    }
-    let mut out = Vec::with_capacity(v.len());
-    out.append(&mut v);
-    out
-}
-
-/// The entries of a set that `//` reads: those of a set nothing else uses
-/// are taken out of it, so that what waits in them stays unshared.
-enum Entries<'a> {
-    Taken(Box<[Entry]>),
-    Shared(Cow<'a, [Entry]>),
-}
-
-impl<'a> Entries<'a> {
-    fn of(set: &'a mut Rc<Attrs>) -> Entries<'a> {
-        if set.layer.is_none() && Rc::get_mut(set).is_some() {
-            let set = Rc::get_mut(set).expect("a set with one reference");
-            return Entries::Taken(std::mem::take(&mut set.entries));
-        }
-        Entries::Shared(set.entries_uncached())
-    }
-
-    fn list(&self) -> &[Entry] {
-        match self {
-            Entries::Taken(v) => v,
-            Entries::Shared(v) => v,
-        }
-    }
-
-    /// Entry `i`, which is not asked for again.
-    fn entry(&mut self, i: usize) -> Entry {
-        match self {
-            Entries::Taken(v) => (v[i].0.clone(), Item::new(v[i].1.take())),
-            Entries::Shared(v) => v[i].clone(),
-        }
-    }
-
-    fn into_box(self) -> Box<[Entry]> {
-        match self {
-            Entries::Taken(v) => v,
-            Entries::Shared(v) => exact(v.into_owned()).into(),
-        }
-    }
-}
-
-/// Merges two sorted entry lists; `b` wins on equal keys.
-fn merge(mut a: Entries, mut b: Entries) -> Vec<Entry> {
-    let (x, y) = (a.list().len(), b.list().len());
-    let mut out = Vec::with_capacity(x + y);
-    let (mut i, mut j) = (0, 0);
-    while i < x && j < y {
-        let order = a.list()[i].0.cmp(&b.list()[j].0);
-        out.push(if order.is_lt() {
-            a.entry(i)
-        } else {
-            b.entry(j)
-        });
-        i += usize::from(order.is_le());
-        j += usize::from(order.is_ge());
-    }
-    out.extend((i..x).map(|i| a.entry(i)));
-    out.extend((j..y).map(|j| b.entry(j)));
-    out
-}
-
-impl Attrs {
-    /// Wraps entries that are already sorted by key without duplicates.
-    pub fn from_sorted(v: Vec<(Sym, Value)>) -> Attrs {
-        // Collecting into the same layout reuses the allocation.
-        Attrs::from_entries(v.into_iter().map(|(k, v)| (k, Item::new(v))).collect())
-    }
-
-    /// Wraps entries that are already sorted by key without duplicates.
-    pub fn from_entries(v: Vec<Entry>) -> Attrs {
-        Attrs {
-            entries: exact(v).into_boxed_slice(),
-            layer: None,
-            pos: None,
-        }
-    }
-
-    /// The set with the attribute positions of one set expression.
-    pub fn with_positions(mut self, table: &'static Positions) -> Attrs {
-        if table.0.iter().any(|t| !t.is_empty()) {
-            self.pos = Some(table);
-        }
-        self
-    }
-
-    /// The set with the attribute positions of `from`, whose attributes it
-    /// takes.
-    pub fn positions_of(mut self, from: &Attrs) -> Attrs {
-        self.pos = from.pos;
-        self
-    }
-
-    /// Where the attribute `k` was defined, if a set expression made it.
-    pub fn position(&self, k: &Sym) -> Option<crate::ast::Pos> {
-        self.pos?.get(k)
-    }
-
-    fn merged_positions(a: &Attrs, b: &Attrs) -> Option<&'static Positions> {
-        match (a.pos, b.pos) {
-            (Some(a), Some(b)) => Some(Positions::merged(a, b)),
-            (a, b) => b.or(a),
-        }
-    }
-
-    /// The entry for `k`, to read or to store its forced value into.
-    pub fn item(&self, k: &Sym) -> Option<&Item> {
-        let v = find(&self.entries, k);
-        match &self.layer {
-            Some(l) if v.is_none() => l.base.item(k),
-            _ => v,
-        }
-    }
-
-    /// The attribute `k`, out of `set` when nothing else uses that.
-    pub(crate) fn take(set: &mut Rc<Attrs>, k: &Sym) -> Option<Value> {
-        if set.layer.is_none()
-            && let Some(set) = Rc::get_mut(set)
-        {
-            let i = set.entries.iter().position(|(s, _)| s == k)?;
-            return Some(set.entries[i].1.take());
-        }
-        set.get(k)
-    }
-
-    pub fn get(&self, k: &Sym) -> Option<Value> {
-        self.item(k).map(Item::get)
-    }
-
-    pub fn contains(&self, k: &Sym) -> bool {
-        self.item(k).is_some()
-    }
-
-    /// [`Attrs::get`] with an inline cache: `hint` is the index at which a
-    /// lookup from the same place found the key last time. Sets built by
-    /// the same expression share their layout, so the guess usually hits
-    /// and skips the search.
-    #[inline]
-    pub fn get_hinted(&self, k: &Sym, hint: &std::cell::Cell<u32>) -> Option<&Item> {
-        let v = &self.entries;
-        if let Some((s, x)) = v.get(hint.get() as usize)
-            && s == k
-        {
-            return Some(x);
-        }
-        let i = if v.len() <= 24 {
-            v.iter().position(|(s, _)| s == k)
-        } else {
-            v.binary_search_by(|(s, _)| s.cmp(k)).ok()
-        };
-        match (i, &self.layer) {
-            (Some(i), _) => {
-                hint.set(i as u32);
-                Some(&v[i].1)
-            }
-            (None, Some(l)) => l.base.get_hinted(k, hint),
-            (None, None) => None,
-        }
-    }
-
-    pub fn get_str(&self, k: &str) -> Option<Value> {
-        self.item_str(k).map(Item::get)
-    }
-
-    pub fn item_str(&self, k: &str) -> Option<&Item> {
-        let v = find_str(&self.entries, k);
-        match &self.layer {
-            Some(l) if v.is_none() => l.base.item_str(k),
-            _ => v,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        match &self.layer {
-            Some(l) => l.len as usize,
-            None => self.entries.len(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// All entries, sorted by key. A layered set keeps the merged list it
-    /// builds here; its base layers keep only their own entries.
-    pub fn entries(&self) -> &[Entry] {
-        match &self.layer {
-            None => &self.entries,
-            Some(l) => l.flat.get_or_init(|| exact(self.merged(l)).into()),
-        }
-    }
-
-    /// All entries, sorted by key, merging layers into a temporary list when
-    /// no merged list is cached yet.
-    pub fn entries_uncached(&self) -> Cow<'_, [Entry]> {
-        match &self.layer {
-            None => Cow::Borrowed(&self.entries),
-            Some(l) => match l.flat.get() {
-                Some(v) => Cow::Borrowed(v),
-                None => Cow::Owned(self.merged(l)),
-            },
-        }
-    }
-
-    fn merged(&self, l: &Layer) -> Vec<Entry> {
-        merge(
-            Entries::Shared(l.base.entries_uncached()),
-            Entries::Shared(Cow::Borrowed(&self.entries)),
-        )
-    }
-
-    pub fn iter(&self) -> std::slice::Iter<'_, Entry> {
-        self.entries().iter()
-    }
-
-    fn depth(&self) -> u8 {
-        self.layer.as_ref().map_or(0, |l| l.depth)
-    }
-
-    /// `a // b`.
-    pub fn update(mut a: Rc<Attrs>, mut b: Rc<Attrs>) -> Rc<Attrs> {
-        if a.is_empty() {
-            return b;
-        }
-        if b.is_empty() {
-            return a;
-        }
-        let pos = Attrs::merged_positions(&a, &b);
-        if a.len() >= LAYER_MIN && b.len() <= a.len() && a.depth() < LAYER_MAX_DEPTH {
-            let top = Entries::of(&mut b).into_box();
-            let shadowed = top.iter().filter(|(k, _)| a.contains(k)).count();
-            return Rc::new(Attrs {
-                layer: Some(Box::new(Layer {
-                    len: (a.len() + top.len() - shadowed) as u32,
-                    depth: a.depth() + 1,
-                    base: a,
-                    flat: OnceCell::new(),
-                })),
-                entries: top,
-                pos,
-            });
-        }
-        let merged = merge(Entries::of(&mut a), Entries::of(&mut b));
-        let mut out = Attrs::from_entries(merged);
-        out.pos = pos;
-        Rc::new(out)
-    }
-
-    /// Builds a set from unsorted entries; later duplicates win.
-    pub fn from_unsorted(mut v: Vec<(Sym, Value)>) -> Attrs {
-        v.reverse();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v.dedup_by(|a, b| a.0 == b.0);
-        Attrs::from_sorted(v)
-    }
-
-    /// Builds a set from unsorted entries; earlier duplicates win.
-    pub fn from_unsorted_first(mut v: Vec<(Sym, Value)>) -> Attrs {
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v.dedup_by(|a, b| a.0 == b.0);
-        Attrs::from_sorted(v)
-    }
-}
-
-impl<'a> IntoIterator for &'a Attrs {
-    type Item = &'a Entry;
-    type IntoIter = std::slice::Iter<'a, Entry>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
 pub type PrimFn = fn(&Eval, &[Value]) -> R<Value>;
 
 pub struct PrimOp {
@@ -977,14 +581,81 @@ pub struct PrimOp {
     pub f: PrimFn,
 }
 
-pub struct PrimOpApp {
-    pub op: &'static PrimOp,
-    pub args: Vec<Value>,
+impl PrimOp {
+    pub const MAX_ARITY: usize = 3;
 }
 
-pub struct Closure {
-    pub def: &'static LambdaDef,
-    pub env: Env,
+/// A builtin with some of its arguments.
+#[derive(Clone)]
+pub struct PrimOpApp(Block<&'static PrimOp, Value>);
+
+impl PrimOpApp {
+    pub fn new(op: &'static PrimOp, args: Vec<Value>) -> PrimOpApp {
+        PrimOpApp(Block::from_vec(op, false, None, args))
+    }
+
+    /// This call with one more argument.
+    pub fn with(&self, arg: Value) -> PrimOpApp {
+        let (args, mut arg) = (self.args(), Some(arg));
+        let item = |i: usize| match args.get(i) {
+            Some(v) => Value::clone(v),
+            None => arg.take().unwrap_or(Value::Null),
+        };
+        PrimOpApp(Block::new(self.op(), args.len() + 1, false, None, item))
+    }
+
+    pub fn op(&self) -> &'static PrimOp {
+        self.0.head()
+    }
+
+    pub fn args(&self) -> &[Value] {
+        self.0.items()
+    }
+
+    pub fn ptr_eq(&self, other: &PrimOpApp) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+/// A list.
+#[derive(Clone)]
+pub struct List(Block<(), Item>);
+
+impl List {
+    /// The address of the list, which tells it from others.
+    pub fn addr(&self) -> usize {
+        self.0.addr()
+    }
+
+    pub fn ptr_eq(&self, other: &List) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl std::ops::Deref for List {
+    type Target = [Item];
+    fn deref(&self) -> &[Item] {
+        self.0.items()
+    }
+}
+
+/// The definition of a function, in the seven bytes of a [`Code`].
+#[derive(Clone, Copy)]
+pub struct Def([u8; 7]);
+
+impl Def {
+    pub(crate) fn addr(self) -> usize {
+        unpack(self.0)
+    }
+
+    pub fn new(def: &'static LambdaDef) -> Def {
+        Def(pack((&raw const *def).expose_provenance()))
+    }
+
+    pub fn get(self) -> &'static LambdaDef {
+        // SAFETY: `new` got the address from a `&'static LambdaDef`.
+        unsafe { &*std::ptr::with_exposed_provenance(unpack(self.0)) }
+    }
 }
 
 pub enum ThunkState {
@@ -1022,7 +693,7 @@ const DROP_DEPTH: usize = 1000;
 enum Deferred {
     Thunk(ThunkState),
     Env(DeadEnv),
-    Map((Value, Rc<Attrs>)),
+    Map((Value, Attrs)),
 }
 
 thread_local! {
@@ -1182,10 +853,11 @@ pub enum Value {
     Str(StrRef),
     // `Rc<String>` keeps the pointer thin, so `Value` stays 16 bytes.
     Path(Rc<String>),
-    Attrs(Rc<Attrs>),
-    List(Rc<Vec<Item>>),
-    Lambda(Rc<Closure>),
-    PrimOp(Rc<PrimOpApp>),
+    Attrs(Attrs),
+    List(List),
+    /// A function with the scope it was made in.
+    Lambda(Def, Env),
+    PrimOp(PrimOpApp),
     Thunk(ThunkRef),
     /// An expression to evaluate, in the one place that holds it: a set
     /// entry, a list item or a variable, which then takes the result.
@@ -1230,7 +902,7 @@ fn unpack([a, b, c, d, e, f, g]: [u8; 7]) -> usize {
 
 /// The function of a `mapAttrs` and the set it maps, which all attributes of
 /// a call share.
-pub type MapCall = Rc<(Value, Rc<Attrs>)>;
+pub type MapCall = Rc<(Value, Attrs)>;
 
 /// A [`MapCall`] in the seven bytes of a [`Code`].
 pub struct MapRef([u8; 7]);
@@ -1240,7 +912,7 @@ impl MapRef {
         MapRef(pack(Rc::into_raw(call).expose_provenance()))
     }
 
-    fn raw(&self) -> *const (Value, Rc<Attrs>) {
+    fn raw(&self) -> *const (Value, Attrs) {
         std::ptr::with_exposed_provenance(unpack(self.0))
     }
 
@@ -1338,14 +1010,23 @@ impl Value {
         })
     }
     pub fn attrs(a: Attrs) -> Value {
-        Value::Attrs(Rc::new(a))
+        Value::Attrs(a)
     }
     pub fn list(v: Vec<Value>) -> Value {
-        // Collecting into the same layout reuses the allocation.
-        Value::items(exact(v).into_iter().map(Item::new).collect())
+        let len = v.len();
+        let mut v = v.into_iter();
+        Value::list_of(len, |_| v.next().unwrap_or(Value::Null))
     }
     pub fn items(v: Vec<Item>) -> Value {
-        Value::List(Rc::new(v))
+        Value::List(List(Block::from_vec((), false, None, v)))
+    }
+    /// A list of the `len` values that `value` gives in order.
+    pub fn list_of(len: usize, mut value: impl FnMut(usize) -> Value) -> Value {
+        let item = |i| Item::new(value(i));
+        Value::List(List(Block::new((), len, false, None, item)))
+    }
+    pub fn lambda(def: &'static LambdaDef, env: Env) -> Value {
+        Value::Lambda(Def::new(def), env)
     }
     pub fn thunk(e: &'static Expr, env: Env) -> Value {
         Value::Thunk(ThunkRef::new(ThunkState::Pending(e, env)))
@@ -1384,7 +1065,7 @@ impl Value {
             Value::Path(_) => "path",
             Value::Attrs(_) => "set",
             Value::List(_) => "list",
-            Value::Lambda(_) | Value::PrimOp(_) => "lambda",
+            Value::Lambda(..) | Value::PrimOp(_) => "lambda",
             Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => "thunk",
         }
     }
@@ -1400,12 +1081,12 @@ impl Value {
             Value::Path(_) => "a path",
             Value::Attrs(_) => "a set",
             Value::List(_) => "a list",
-            Value::Lambda(_) => "a function",
-            Value::PrimOp(p) if p.args.is_empty() => {
-                return format!("the built-in function '{}'", p.op.name).into();
+            Value::Lambda(..) => "a function",
+            Value::PrimOp(p) if p.args().is_empty() => {
+                return format!("the built-in function '{}'", p.op().name).into();
             }
             Value::PrimOp(p) => {
-                return format!("the partially applied built-in function '{}'", p.op.name).into();
+                return format!("the partially applied built-in function '{}'", p.op().name).into();
             }
             Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => "a thunk",
         };
@@ -1456,6 +1137,10 @@ fn env_layout(len: usize) -> Layout {
 }
 
 impl Env {
+    pub fn ptr_eq(&self, other: &Env) -> bool {
+        self.0 == other.0
+    }
+
     /// A scope with `values`, which has to yield `len` of them.
     fn build(
         parent: Option<Env>,
@@ -1636,13 +1321,10 @@ mod tests {
     fn sizes() {
         assert_eq!(std::mem::size_of::<Value>(), 16);
         assert_eq!(std::mem::size_of::<Item>(), 16);
-        assert_eq!(std::mem::size_of::<Entry>(), 24);
         assert_eq!(std::mem::size_of::<Thunk>(), 24);
         assert_eq!(std::mem::size_of::<ThunkBox>(), 32);
         assert_eq!(std::mem::size_of::<EnvHeader>(), 16);
-        // With the two counts of an `Rc`.
-        assert_eq!(std::mem::size_of::<Attrs>(), 32);
-        assert_eq!(std::mem::size_of::<Layer>(), 32);
+        assert_eq!(std::mem::size_of::<Attrs>(), 8);
         assert_eq!(std::mem::size_of::<Env>(), 8);
     }
 
@@ -1656,54 +1338,5 @@ mod tests {
             (Some(CtxElem::Opaque(x)), Some(CtxElem::Opaque(y))) => assert!(Rc::ptr_eq(x, y)),
             _ => panic!("expected one opaque element in each context"),
         }
-    }
-
-    fn set(keys: impl IntoIterator<Item = (String, i64)>) -> Rc<Attrs> {
-        Rc::new(Attrs::from_unsorted(
-            keys.into_iter()
-                .map(|(k, v)| (Sym::new(&k), Value::Int(v)))
-                .collect(),
-        ))
-    }
-
-    fn dump(a: &Attrs) -> Vec<(String, i64)> {
-        a.iter()
-            .map(|(k, v)| match v.get() {
-                Value::Int(n) => (k.as_str().to_string(), n),
-                _ => unreachable!(),
-            })
-            .collect()
-    }
-
-    /// Layered updates must be indistinguishable from flat merges.
-    #[test]
-    fn layered_update_matches_flat_merge() {
-        let mut layered = set((0..200).map(|i| (format!("k{i:03}"), i)));
-        let mut flat = layered.clone();
-        for round in 0..20i64 {
-            // Overrides two existing keys and adds a new one.
-            let b = set([
-                (format!("k{:03}", round * 7 % 200), 1000 + round),
-                (format!("k{:03}", round * 13 % 200), 2000 + round),
-                (format!("new{round:02}"), 3000 + round),
-            ]);
-            layered = Attrs::update(layered, b.clone());
-            flat = Rc::new(Attrs::from_entries(merge(
-                Entries::Shared(Cow::Borrowed(flat.entries())),
-                Entries::Shared(Cow::Borrowed(b.entries())),
-            )));
-            assert_eq!(layered.len(), flat.len());
-            for (k, _) in flat.iter() {
-                assert!(layered.get(k).is_some());
-                assert!(layered.get_str(k.as_str()).is_some());
-            }
-            assert!(layered.get(&Sym::new("absent")).is_none());
-        }
-        assert!(layered.depth() <= LAYER_MAX_DEPTH);
-        assert_eq!(dump(&layered), dump(&flat));
-        let k = Sym::new("k007");
-        assert!(
-            matches!((layered.get(&k), flat.get(&k)), (Some(Value::Int(a)), Some(Value::Int(b))) if a == b)
-        );
     }
 }

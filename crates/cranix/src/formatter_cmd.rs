@@ -118,15 +118,11 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
 /// The flake options of the formatter commands; `--json`, the out-link
 /// options and the arguments after `--` stay for the command.
 fn take_formatter_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
-    let (mut before, after): (Vec<String>, Vec<String>) = match args.iter().position(|a| a == "--")
-    {
-        Some(i) => (args[..i].to_vec(), args[i..].to_vec()),
-        None => (args.clone(), Vec::new()),
-    };
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let after = args.split_off(end);
     // The flake options only; everything else (targets, --json, the
     // out-link options) is the formatter's or the command's.
-    let all = before.clone();
-    let mut it = all.into_iter().peekable();
+    let mut it = std::mem::take(args).into_iter();
     let mut flake = Vec::new();
     while let Some(a) = it.next() {
         let takes_value = matches!(
@@ -153,10 +149,12 @@ fn take_formatter_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
                 | "--refresh"
         ) {
             flake.push(a);
+        } else {
+            args.push(a);
         }
     }
     let flags = flake_cmd::take_flake_flags(&mut flake)?;
-    *args = [before.split_off(0), after].concat();
+    args.extend(after);
     Ok(flags)
 }
 

@@ -13,7 +13,7 @@ cranix=$PWD/target/release/cranix
 tmp=$(mktemp -d)
 pids=
 trap 'kill $pids 2>/dev/null || true; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
-export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config
+export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 nixx() { nix --extra-experimental-features nix-command "$@"; }
 wait_for() { while [ ! -s "$1" ]; do sleep 0.1; done; }
 

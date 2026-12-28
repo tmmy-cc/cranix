@@ -6,12 +6,13 @@
 //! which lets thunks refer to them with a plain `&'static` pointer.
 
 use std::alloc::Layout;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
+use crate::hash::HashMap;
 use crate::parser::Deprecation;
-use crate::value::{Positions, Sym, Value};
+use crate::value::{Attrs, Names, Sym, Value};
 
 pub enum Key {
     /// A name, and where a set last had it: see [`Attrs::get_hinted`].
@@ -24,8 +25,27 @@ pub enum Key {
 pub struct FormalsDef {
     pub entries: Box<[(Sym, Option<&'static Expr>)]>,
     pub ellipsis: bool,
-    /// Where each argument is named, sorted by name.
-    pub positions: &'static Positions,
+    /// Where each argument is named.
+    pub positions: Box<[Pos]>,
+    /// The result of `functionArgs`, once that is asked for.
+    pub args: OnceCell<Attrs>,
+}
+
+impl FormalsDef {
+    /// Whether each argument has a default, as `functionArgs` returns.
+    pub fn function_args(&self) -> Attrs {
+        let entry = |((k, d), pos): (&(Sym, Option<_>), &Pos)| {
+            (k.clone(), Value::Bool(d.is_some()), Some(*pos))
+        };
+        let mut v: Vec<_> = self
+            .entries
+            .iter()
+            .zip(&self.positions)
+            .map(entry)
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        Attrs::from_defined(v)
+    }
 }
 
 pub struct LambdaDef {
@@ -45,10 +65,11 @@ pub struct AttrsDef {
     pub new_env: bool,
     /// Slot expressions are evaluated in the new environment itself.
     pub rec: bool,
-    pub statics: Box<[(Sym, &'static Expr)]>,
-    pub dynamics: Box<[(&'static Expr, &'static Expr)]>,
-    /// Where each static attribute is defined, sorted by name.
-    pub positions: &'static Positions,
+    /// The names of the static attributes, and what defines each.
+    pub names: Names,
+    pub statics: Box<[&'static Expr]>,
+    /// Names, values and where the names are.
+    pub dynamics: Box<[(&'static Expr, &'static Expr, Pos)]>,
 }
 
 pub enum Expr {
@@ -609,13 +630,6 @@ impl Compiler {
                         ellipsis,
                         positions,
                     }) => {
-                        let positions = Positions::new(
-                            entries
-                                .iter()
-                                .map(|(k, _)| k.clone())
-                                .zip(positions)
-                                .collect(),
-                        );
                         let entries = entries
                             .into_iter()
                             .map(|(s, d)| Ok((s, d.map(|d| self.expr(d, None)).transpose()?)))
@@ -623,7 +637,8 @@ impl Compiler {
                         Some(FormalsDef {
                             entries,
                             ellipsis,
-                            positions,
+                            positions: positions.into(),
+                            args: OnceCell::new(),
                         })
                     }
                     None => None,
@@ -680,7 +695,7 @@ impl Compiler {
             Ast::With(a, body, _) => {
                 let attrs = self.expr(*a, None)?;
                 self.scopes.push(Scope {
-                    names: HashMap::new(),
+                    names: HashMap::default(),
                     with: true,
                     rec: false,
                 });
@@ -753,25 +768,21 @@ impl Compiler {
         }
         let result = (|| {
             let mut statics = Vec::new();
-            let positions = Positions::new(
-                tree.statics
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.pos()))
-                    .collect(),
-            );
+            let names = Names::defined(tree.statics.iter().map(|(k, v)| (k.clone(), v.pos())));
             for (k, v) in tree.statics {
                 let v = match v {
                     // Without a new scope `inherit x` resolves right here.
                     Node::Inherit(n, pos) if !new_env => self.resolve(&n, 0, pos)?,
                     v => self.node(&k, v, Some(0))?,
                 };
-                statics.push((k, v));
+                statics.push(v);
             }
             let mut dynamics = Vec::new();
             for (k, v) in tree.dynamics {
                 let k = self.expr(k, None)?;
+                let pos = v.pos();
                 let v = self.node(&Sym::new("<dynamic>"), v, Some(0))?;
-                dynamics.push((k, v));
+                dynamics.push((k, v, pos));
             }
             Ok(leak(Expr::Attrs(leak(AttrsDef {
                 slots: slots.into_boxed_slice(),
@@ -779,7 +790,7 @@ impl Compiler {
                 rec: false,
                 statics: statics.into_boxed_slice(),
                 dynamics: dynamics.into_boxed_slice(),
-                positions,
+                names,
             }))))
         })();
         if new_env {
@@ -817,8 +828,8 @@ impl Compiler {
             sources,
             ..
         } = tree;
-        let positions = Positions::new(statics.iter().map(|(k, v)| (k.clone(), v.pos())).collect());
-        let (slots, names) = self.rec_scope(
+        let names = Names::defined(statics.iter().map(|(k, v)| (k.clone(), v.pos())));
+        let (slots, _) = self.rec_scope(
             Tree {
                 statics,
                 dynamics: Vec::new(),
@@ -829,24 +840,14 @@ impl Compiler {
             true,
         )?;
         let result = (|| {
-            let statics = names
-                .into_iter()
-                .enumerate()
-                .map(|(i, k)| {
-                    (
-                        k,
-                        leak(Expr::Local {
-                            up: 0,
-                            idx: i as u32,
-                        }),
-                    )
-                })
-                .collect();
+            let local = |idx| shared_or_new(0, idx, true).expect("an expression");
+            let statics = (0..names.list().len() as u32).map(local).collect();
             let mut dynamics = Vec::new();
             for (k, v) in dyn_asts {
                 let k = self.expr(k, None)?;
+                let pos = v.pos();
                 let v = self.node(&Sym::new("<dynamic>"), v, None)?;
-                dynamics.push((k, v));
+                dynamics.push((k, v, pos));
             }
             Ok(leak(Expr::Attrs(leak(AttrsDef {
                 slots,
@@ -854,7 +855,7 @@ impl Compiler {
                 rec: true,
                 statics,
                 dynamics: dynamics.into_boxed_slice(),
-                positions,
+                names,
             }))))
         })();
         self.pop();

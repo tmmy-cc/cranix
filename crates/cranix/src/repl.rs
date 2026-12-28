@@ -492,10 +492,10 @@ impl Repl<'_> {
         let path = |v: &Value| self.lift(ev.coerce_to_path(v, &mut Default::default()));
         match v {
             Value::Path(_) | Value::Str(_) => Ok((path(v)?, None)),
-            Value::Lambda(c) => {
-                let (file, line, _) = ev.pos_info(c.def.pos);
+            Value::Lambda(def, _) => {
+                let (file, line, _) = ev.pos_info(def.get().pos);
                 if !file.starts_with('/') {
-                    let pos = ev.fmt_pos(c.def.pos);
+                    let pos = ev.fmt_pos(def.get().pos);
                     return Err(format!("'{pos}' cannot be shown in an editor").into());
                 }
                 Ok((file, u32::try_from(line).ok()))
@@ -769,7 +769,7 @@ fn shell_env(
     cli: &Cli,
     drv: &cranix_core::StorePath,
 ) -> Result<(), String> {
-    let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv)?;
+    let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv, true)?;
     let start = crate::flake_cmd::run_and_wait;
     let r = crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None, start);
     let _ = std::fs::remove_dir_all(&tmp);

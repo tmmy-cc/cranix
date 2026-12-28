@@ -202,11 +202,11 @@ impl Eval {
 
     fn value_doc(&self, v: &Value) -> R<Option<Doc>> {
         Ok(match v {
-            Value::PrimOp(p) if p.args.is_empty() => Some(Doc::Builtin(p.op.name)),
-            Value::Lambda(c) => Some(Doc::Function {
-                name: c.def.name.as_ref().map(|n| n.to_string()),
-                pos: self.fmt_pos(c.def.pos),
-                text: self.doc_comment(c.def.pos).unwrap_or_default(),
+            Value::PrimOp(p) if p.args().is_empty() => Some(Doc::Builtin(p.op().name)),
+            Value::Lambda(def, _) => Some(Doc::Function {
+                name: def.get().name.as_ref().map(|n| n.to_string()),
+                pos: self.fmt_pos(def.get().pos),
+                text: self.doc_comment(def.get().pos).unwrap_or_default(),
             }),
             Value::Attrs(a) => match a.get(&self.syms.functor) {
                 Some(f) => {

@@ -747,7 +747,8 @@ pub const COMMANDS: &[Cmd] = &[
                         "print the hash in Nix's base32"
                     ),
                     o!(&["--base64"], &[], "print the hash in base64"),
-                    o!(&["--sri"], &[], "print the hash in SRI format")
+                    o!(&["--sri"], &[], "print the hash in SRI format"),
+                    o!(&["--truncate"], &[], "shorten the hash to 160 bits")
                 ],
                 Some(File),
             ),
@@ -766,17 +767,30 @@ pub const COMMANDS: &[Cmd] = &[
                         "print the hash in Nix's base32"
                     ),
                     o!(&["--base64"], &[], "print the hash in base64"),
-                    o!(&["--sri"], &[], "print the hash in SRI format")
+                    o!(&["--sri"], &[], "print the hash in SRI format"),
+                    o!(&["--truncate"], &[], "shorten the hash to 160 bits")
                 ],
                 Some(File),
             ),
             c!(
                 "convert",
-                &[o!(
-                    &["--to"],
-                    &[OneOf(&["base16", "nix32", "base64", "sri"])],
-                    "the encoding to convert to"
-                )],
+                &[
+                    o!(
+                        &["--hash-algo"],
+                        &[OneOf(&["md5", "sha1", "sha256", "sha512"])],
+                        "the algorithm of a hash that does not name it"
+                    ),
+                    o!(
+                        &["--from"],
+                        &[OneOf(&["base16", "nix32", "base64", "sri"])],
+                        "the encoding the hash has to have"
+                    ),
+                    o!(
+                        &["--to"],
+                        &[OneOf(&["base16", "nix32", "base64", "sri"])],
+                        "the encoding to convert to"
+                    )
+                ],
                 Some(Any)
             ),
         ],

@@ -778,7 +778,7 @@ impl Show<'_> {
 
     /// The attributes of the output at `path`, failing as Nix's evaluation
     /// cache cursors do for other values.
-    fn attrs(&self, v: &Value, path: &[String]) -> R<Rc<cranix_eval::value::Attrs>> {
+    fn attrs(&self, v: &Value, path: &[String]) -> R<cranix_eval::value::Attrs> {
         match self.ev.force(v)? {
             Value::Attrs(a) => Ok(a),
             _ => err(format!("'{}' is not an attribute set", path.join("."))),
@@ -1887,6 +1887,7 @@ pub fn run_and_wait(
 /// Replaces this process with `prog`.
 pub fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
+    crate::note_coverage();
     let e = program(prog, args, env).exec();
     Err(format!("unable to execute '{prog}': {e}"))
 }
@@ -1902,6 +1903,8 @@ struct RunArgs {
     profile: Option<String>,
     /// Whether this is `nix-shell`, which leaves `$name` alone.
     legacy: bool,
+    /// The shell code of `nix-shell --run`.
+    code: Option<String>,
 }
 
 fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
@@ -1920,6 +1923,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         phase: None,
         profile: None,
         legacy: false,
+        code: None,
     };
     let develops = matches!(cmd, "develop" | "print-dev-env");
     let mut env = EnvFlags::default();
@@ -1936,6 +1940,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         match a.as_str() {
             "--profile" if develops => r.profile = Some(value()?),
             "--legacy-shell" if cmd == "develop" => r.legacy = true,
+            "--legacy-run" if cmd == "develop" => r.code = Some(value()?),
             "--phase" if cmd == "develop" => r.phase = Some(value()?),
             "--unpack" | "--configure" | "--build" | "--check" | "--install"
                 if cmd == "develop" =>
@@ -2214,7 +2219,7 @@ fn named_dev_env(
     cli: &Cli,
     drv_path: &StorePath,
 ) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
-    let (rc, tmp, drv) = dev_env(ev, cli, drv_path)?;
+    let (rc, tmp, drv) = dev_env(ev, cli, drv_path, false)?;
     let name = drv.env.get("name").cloned().unwrap_or_default();
     let line = |n: &str| format!("export name={}\n", shell_quote(n));
     let rc = rc.replacen(&line(&name), &line(&format!("{name}-env")), 1);
@@ -2229,6 +2234,7 @@ pub fn dev_env(
     ev: &Eval,
     cli: &Cli,
     drv_path: &StorePath,
+    own_shell: bool,
 ) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
     let drv = ev.store.read_derivation(drv_path)?;
     let mut inputs = Vec::new();
@@ -2259,6 +2265,10 @@ pub fn dev_env(
     rc.push_str(
         "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n",
     );
+    // Other code runs in the shell of the user, whose options stay.
+    if own_shell {
+        rc.push_str("set +e\n");
+    }
     rc.push_str("export PATH=\"$PATH${ORIG_PATH:+:$ORIG_PATH}\"\nunset ORIG_PATH\n");
     rc.push_str("eval \"${shellHook:-}\"\n");
     Ok((rc, tmp, drv))
@@ -2293,15 +2303,19 @@ pub fn run_shell(
 fn develop(ev: &Eval, cli: &Cli, args: RunArgs) -> Result<(), String> {
     let (drv_path, inst) = dev_drv(ev, cli, &args.source, &args.specs[0])?;
     let (mut rc, tmp, drv) = match args.legacy {
-        true => dev_env(ev, cli, &drv_path)?,
+        true => dev_env(ev, cli, &drv_path, true)?,
         false => named_dev_env(ev, cli, &drv_path)?,
     };
     save_dev_env(ev, cli, args.profile.as_deref(), &drv, &rc)?;
     let mut command = args.command;
-    let rc = match &args.phase {
-        Some(p) => {
-            // `buildPhase` sets this, and `checkPhase` asks for it.
-            rc.push_str(&format!("foundMakefile=1\nrunHook {p}Phase\n"));
+    // `buildPhase` sets the variable, and `checkPhase` asks for it.
+    let phase = |p| format!("foundMakefile=1\nrunHook {p}Phase\n");
+    let rc = match args.phase.map(phase).or(args.code) {
+        Some(code) => {
+            // It runs in the shell itself, which has the functions and the
+            // variables that are not exported.
+            rc.push_str(&code);
+            rc.push('\n');
             command = Some(Vec::new());
             rc
         }

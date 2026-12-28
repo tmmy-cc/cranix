@@ -151,3 +151,63 @@ fn fish() {
         )
     });
 }
+
+/// The kind and the words that cranix itself offers for the last of `words`.
+fn offered(dir: &Path, words: &[&str]) -> Vec<String> {
+    let out = Command::new(CRANIX)
+        .args(words)
+        .current_dir(dir)
+        .env("NIX_GET_COMPLETIONS", words.len().to_string())
+        .env("HOME", dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("CRANIX_STORE", dir.join("store"))
+        .env("NIX_CONF_DIR", dir)
+        .env("NIX_USER_CONF_FILES", "")
+        .env("NIX_CONFIG", "flake-registry =\nsubstituters =\nbuilders =")
+        .env_remove("CRANIX_CONFIG")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines().map(str::to_string).collect()
+}
+
+#[test]
+fn attributes_of_flakes() {
+    let dir = std::env::temp_dir().join(format!("cranix-completion-attrs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("f")).unwrap();
+    std::fs::write(
+        dir.join("f/flake.nix"),
+        r#"{ outputs = _: let
+  systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
+  each = v: builtins.listToAttrs (map (name: { inherit name; value = v; }) systems);
+in {
+  packages = each { hello = 1; help = 2; "a b" = 3; };
+  apps = each { serve = 1; };
+  devShells = each { work = 1; };
+  lib.version.major = 1;
+}; }"#,
+    )
+    .unwrap();
+    let words = |args: &[&str]| offered(&dir, args)[1..].to_vec();
+    // The second request answers from the cache of the first.
+    for _ in 0..2 {
+        let mut got = words(&["build", "./f#hel"]);
+        got.sort();
+        assert_eq!(got, ["./f#hello", "./f#help"]);
+    }
+    assert_eq!(words(&["run", "./f#se"]), ["./f#serve"]);
+    assert_eq!(words(&["develop", "./f#w"]), ["./f#work"]);
+    assert_eq!(words(&["eval", "./f#lib.v"]), ["./f#lib.version"]);
+    assert_eq!(words(&["build", "./f#a"]), ["./f#\"a b\"", "./f#apps"]);
+    assert!(words(&["eval", "./f#.lib.version.m"]).len() == 1);
+    assert_eq!(
+        words(&["--option", "cores", "1", "build", "./f#help"]).len(),
+        1
+    );
+    assert_eq!(words(&["--cores", "1", "build", "./f#help"]).len(), 1);
+    assert!(words(&["build", "./missing#x"]).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

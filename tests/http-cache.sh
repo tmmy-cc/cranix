@@ -9,7 +9,7 @@ cargo build --release --quiet --bin cranix --example cache-server
 cranix=$PWD/target/release/cranix
 tmp=$(mktemp -d)
 trap 'kill $server 2>/dev/null || true; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
-export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config
+export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 nixx() { nix --extra-experimental-features nix-command "$@"; }
 
 target/release/examples/cache-server "$tmp/served" > "$tmp/url" &

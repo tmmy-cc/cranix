@@ -114,6 +114,8 @@ jobs:
         run: .github/dev python3 tests/profile-defaults.py
       - name: git-hashing
         run: .github/dev python3 tests/git-hashing.py
+      - name: store-query
+        run: .github/dev python3 tests/store-query.py
       - name: binary caches with fake services
         run: |
           for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder; do
@@ -123,6 +125,11 @@ jobs:
           done
       - name: drop-in Nix names
         run: .github/dev tests/dropin.sh
+      - name: killed clients and daemons, collections during builds
+        timeout-minutes: 20
+        run: |
+          .github/dev tests/crash-safety.sh 3
+          .github/dev tests/gc-while-building.sh 3
       - name: soak test (two minutes)
         timeout-minutes: 20
         run: SOAK_OP_TIMEOUT=120 .github/dev tests/soak.sh 120

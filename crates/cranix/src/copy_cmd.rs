@@ -13,6 +13,7 @@ use cranix_core::signing::PublicKey;
 use cranix_daemon::client::StoreUri;
 use cranix_daemon::remote_store;
 use cranix_store::binary_cache::{read_signers, redact_url};
+use cranix_store::pipe::piped;
 use cranix_store::select::{Filter, Reason, Selection, Selector};
 use cranix_store::substitute::{Substituters, default_keys, open_cache};
 use cranix_store::{PathInfo, Registered, Store};
@@ -260,10 +261,8 @@ fn copy_between_local_stores(
         check_signature(&dst, &info, &reg, keys)?;
         let p = info.path.clone();
         let real = src.readable_path(&p);
-        let nar = if real.exists() {
-            let mut nar = Vec::new();
-            nar::dump(&real, &mut nar).map_err(|e| e.to_string())?;
-            nar
+        let files = if real.exists() {
+            real
         } else {
             // A source Nix 2.35 fetched without copying it: the files of
             // the store at the same path, as Nix copies them from there.
@@ -275,9 +274,7 @@ fn copy_between_local_stores(
                     src.dir.as_str()
                 ));
             }
-            let mut nar = Vec::new();
-            nar::dump(&host, &mut nar).map_err(|e| e.to_string())?;
-            nar
+            host
         };
         eprintln!(
             "copying path '{}' to '{}'...",
@@ -288,7 +285,10 @@ fn copy_between_local_stores(
                 format!("{}/", dst.dir.as_str())
             }
         );
-        dst.import_from(&info, &reg, &nar[..])?;
+        piped(
+            |w| nar::dump(&files, w).map_err(|e| e.to_string()),
+            |nar| dst.import_from(&info, &reg, nar),
+        )?;
     }
     let top = tops.first().map(|p| dst.dir.print(p));
     link_result(cli, &dst, top.as_deref(), profile, out_link)
@@ -499,9 +499,10 @@ pub(crate) fn copy_from_ssh(
             }
             check_signature(store, info, reg, keys)?;
             eprintln!("copying path '{}' from '{uri}'...", store.dir.print(p));
-            let mut nar = Vec::new();
-            remote.nar_from_path(p, &mut nar)?;
-            store.import_from(info, reg, &nar[..])?;
+            piped(
+                |w| remote.nar_from_path(p, w),
+                |nar| store.import_from(info, reg, nar),
+            )?;
             done.insert(p.clone());
         }
         if done.len() == before {

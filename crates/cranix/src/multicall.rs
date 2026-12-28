@@ -71,6 +71,12 @@ pub enum Native {
         instantiate: Vec<String>,
         run: Option<String>,
     },
+    /// `nix-store --query --force-realise`: the arguments of the query,
+    /// whose paths are realised before it.
+    RealiseAndQuery {
+        store: Vec<String>,
+        query: Vec<String>,
+    },
     /// `nix-daemon --stdio` of a user who cannot open the store: the
     /// connection is passed through to the daemon listening on `socket`.
     ProxyStdio { socket: PathBuf },
@@ -432,29 +438,33 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             Ok(Plan::Native(Native::PrefetchUrl { store, url }))
         }
         "nix-hash" => {
-            let mut v = s(&["hash", "path"]);
-            let mut flat = false;
+            let mut mode = "path".to_string();
+            let mut v = Vec::new();
+            let mut typed = false;
             let mut it = args.into_iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--flat" => flat = true,
+                    "--flat" => mode = "file".into(),
                     "--type" => {
+                        typed = true;
                         v.push(a);
                         v.push(it.next().ok_or("--type requires an argument")?);
                     }
-                    "--base32" | "--base16" | "--sri" => v.push(a),
-                    "--to-base32" | "--to-base16" | "--to-sri" => {
-                        return Err(unsupported(
-                            &format!("nix-hash {a}"),
-                            "use 'nix hash convert'",
-                        ));
+                    "--to-base32" | "--to-base16" | "--to-base64" | "--to-sri" => {
+                        mode = a[2..].into();
                     }
                     _ => v.push(a),
                 }
             }
-            if flat {
-                v[1] = "file".into();
+            // The defaults that `nix hash` does not have.
+            let mut defaults = s(&["hash", &mode]);
+            if !mode.starts_with("to-") {
+                defaults.push("--base16".into());
+                if !typed {
+                    defaults.extend(s(&["--type", "md5"]));
+                }
             }
+            let v = [defaults, v].concat();
             Ok(cranix(v))
         }
         "nix-shell" => nix_shell(&store, args),
@@ -741,14 +751,30 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                 ssh,
             }))
         }
-        "-qR" => c(&["store", "closure"], rest),
-        "-q" | "--query" => match rest.first().map(String::as_str) {
-            Some("-R" | "--requisites") => c(&["store", "closure"], rest[1..].to_vec()),
-            o => Err(unsupported(
-                &format!("nix-store {op} {}", o.unwrap_or("")),
-                "only '--query --requisites' is",
-            )),
-        },
+        "-q" | "--query" => {
+            let mut force = false;
+            let mut query = Vec::new();
+            for a in rest {
+                match a.as_str() {
+                    "-f" | "--force-realise" | "--force-realize" => force = true,
+                    _ if is_verbosity(&a) => {}
+                    _ => query.push(a),
+                }
+            }
+            Ok(match force {
+                true => Plan::Native(Native::RealiseAndQuery {
+                    store: store.to_vec(),
+                    query,
+                }),
+                false => Plan::Cranix([store.to_vec(), s(&["__query"]), query].concat()),
+            })
+        }
+        // `-qR` is `-q -R`.
+        _ if op.starts_with("-q") && !op.starts_with("--") => {
+            let flags = op[2..].chars().map(|f| format!("-{f}"));
+            let args = std::iter::once("-q".to_string()).chain(flags).chain(rest);
+            nix_store(store, args.collect())
+        }
         o => Err(unsupported(&format!("nix-store {o}"), "")),
     }
 }
@@ -1098,6 +1124,16 @@ pub fn run_native(n: Native) -> Result<(), String> {
         }
         Native::Channel { store, op } => channel(store, op),
         Native::ProxyStdio { socket } => proxy_stdio(&socket),
+        Native::RealiseAndQuery { store, query } => {
+            let paths = query.iter().filter(|a| a.contains('/'));
+            let installables = paths.map(|p| match p.ends_with(".drv") {
+                true => format!("{p}^*"),
+                false => p.clone(),
+            });
+            let build = s(&["build", "--no-link"]);
+            capture_or_end(&[store.clone(), build, installables.collect()].concat())?;
+            run_cranix(&[store, s(&["__query"]), query].concat())
+        }
         Native::ShellFile {
             store,
             instantiate,
@@ -1116,8 +1152,7 @@ pub fn run_native(n: Native) -> Result<(), String> {
             ]
             .concat();
             if let Some(cmd) = run {
-                v.extend(s(&["-c", "sh", "-c"]));
-                v.push(cmd);
+                v.extend(["--legacy-run".to_string(), cmd]);
             }
             run_cranix(&v)
         }
@@ -1537,7 +1572,7 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-store", &["-q", "-R", "/p"]),
-            cranix(&["store", "closure", "/p"])
+            cranix(&["__query", "-R", "/p"])
         );
         assert_eq!(
             plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
@@ -1563,7 +1598,7 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-store", &["-qR", "/p"]),
-            cranix(&["store", "closure", "/p"])
+            cranix(&["__query", "-R", "/p"])
         );
         assert!(matches!(
             plan_of("nix-store", &["-r", "/a.drv"]).unwrap(),
@@ -1609,7 +1644,15 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-hash", &["--type", "sha256", "--flat", "f"]),
-            cranix(&["hash", "file", "--type", "sha256", "f"])
+            cranix(&["hash", "file", "--base16", "--type", "sha256", "f"])
+        );
+        assert_eq!(
+            plan_of("nix-hash", &["d"]),
+            cranix(&["hash", "path", "--base16", "--type", "md5", "d"])
+        );
+        assert_eq!(
+            plan_of("nix-hash", &["--to-sri", "--type", "sha1", "h"]),
+            cranix(&["hash", "to-sri", "--type", "sha1", "h"])
         );
         // Every collection goes through the process that prints Nix's
         // progress, with the profile pruning of `-d` and its date first.

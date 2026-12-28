@@ -11,7 +11,7 @@ use std::sync::{Condvar, Mutex};
 use cranix_core::hash::{Hash, HashAlgo, Hasher};
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
-use crate::{PathInfo, Registered, Result, Store, canonicalise, fsutil};
+use crate::{PathInfo, Registered, Result, Store, fsutil};
 
 /// Keys (paths being imported or built) held by some thread of this
 /// process; a second holder of the same key waits for the first one.
@@ -157,7 +157,7 @@ impl Store {
             info.path.hash_part()
         ));
         fsutil::remove_all(&tmp)?;
-        let unpacked = nar::restore_whole(&mut src, &tmp);
+        let unpacked = nar::restore_sealed(&mut src, &tmp);
         if let Err(e) = unpacked {
             let _ = fsutil::remove_all(&tmp);
             return Err(format!(
@@ -192,7 +192,7 @@ impl Store {
         }
         fsutil::remove_all(&real)?;
         std::fs::rename(&tmp, &real).map_err(|e| format!("moving into store: {e}"))?;
-        canonicalise(&real)?;
+        fsutil::canonicalise_top(&real)?;
         self.register_checked(info, reg)
     }
 
@@ -346,11 +346,9 @@ impl Store {
             if !done.insert(p.clone()) {
                 return Ok(());
             }
-            if let Some(info) = s.query_info(p)? {
-                for r in &info.references {
-                    if r != p && set.contains(r) {
-                        visit(s, r, set, done, out)?;
-                    }
+            for r in &s.references(p)? {
+                if r != p && set.contains(r) {
+                    visit(s, r, set, done, out)?;
                 }
             }
             out.push(p.clone());

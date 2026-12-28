@@ -148,17 +148,17 @@ impl Store {
                         }
                     }
                 }
-                requested.retain(|p| !live.contains(p));
+                requested.retain(|p| !live.contains(p) && self.is_valid(p));
                 // A path stays as long as one that stays refers to it.
                 let mut kept: Vec<StorePath> = Vec::new();
-                for q in valid.iter().filter(|q| !requested.contains(q)) {
-                    kept.push(q.clone());
+                for p in &requested {
+                    if !self.referring_paths(p)?.is_subset(&requested) {
+                        kept.push(p.clone());
+                    }
                 }
-                while let Some(q) = kept.pop() {
-                    for r in self.query_info(&q)?.into_iter().flat_map(|i| i.references) {
-                        if requested.remove(&r) {
-                            kept.push(r);
-                        }
+                while let Some(p) = kept.pop() {
+                    if requested.remove(&p) {
+                        kept.extend(self.references(&p)?);
                     }
                 }
                 valid
@@ -177,13 +177,9 @@ impl Store {
                 }
                 // A path stays alive while a valid path outside the request
                 // still refers to it.
-                for q in &valid {
-                    if specific.contains(q) {
-                        continue;
-                    }
-                    if let Some(info) = self.query_info(q)?
-                        && let Some(p) = info.references.iter().find(|r| specific.contains(*r))
-                    {
+                for p in specific {
+                    let referrers = self.referring_paths(p)?;
+                    if let Some(q) = referrers.iter().find(|q| !specific.contains(q)) {
                         return Err(format!(
                             "cannot delete path '{}' since it is still referenced by '{}'",
                             self.dir.print(p),
@@ -318,16 +314,7 @@ impl Store {
 
     /// The valid paths that refer to `p`.
     pub fn referring_paths(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
-        let mut out = BTreeSet::new();
-        for q in self.valid_paths()? {
-            if self
-                .query_info(&q)?
-                .is_some_and(|i| i.references.contains(p))
-            {
-                out.insert(q);
-            }
-        }
-        Ok(out)
+        self.nix().referrers(p)
     }
 
     /// Orders `paths` so that each comes before the paths it references,
@@ -338,14 +325,8 @@ impl Store {
         let mut referrers: std::collections::BTreeMap<StorePath, usize> =
             paths.iter().map(|p| (p.clone(), 0)).collect();
         for p in &paths {
-            let r: Vec<StorePath> = match self.query_info(p)? {
-                Some(i) => i
-                    .references
-                    .into_iter()
-                    .filter(|r| r != p && set.contains(r))
-                    .collect(),
-                None => Vec::new(),
-            };
+            let r = self.references(p)?.into_iter();
+            let r: Vec<_> = r.filter(|r| r != p && set.contains(r)).collect();
             for q in &r {
                 *referrers.get_mut(q).unwrap() += 1;
             }

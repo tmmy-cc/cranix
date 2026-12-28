@@ -42,6 +42,7 @@ mod profile_cmd;
 mod profiles;
 mod progress;
 mod provenance_cmd;
+mod query_cmd;
 mod registry_cmd;
 mod remote;
 mod repl;
@@ -90,9 +91,9 @@ commands:
   derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add   print derivations as JSON, or add one read as JSON
                                                  from standard input (format 4 only) and print its path
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
-  hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
+  hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--base64|--sri] [--truncate]
   hash path --mode nar|flat|git PATH   hash a tree as a NAR, a flat file or a Git object
-  hash convert HASH [--to base16|nix32|base64|sri]
+  hash convert HASH [--hash-algo ALGO] [--from FORMAT] [--to base16|nix32|base64|sri]
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | gc [--dry-run | --max N | --print-roots | --print-live | --print-dead] | ls
@@ -680,6 +681,7 @@ fn on_interrupt(sig: libc::c_int, noted: u8) {
     let end = move || {
         interrupt::wait_for_builds();
         if SERVES.load(Ordering::Relaxed) {
+            note_coverage();
             // SAFETY: raising the signal with its default action ends the
             // process.
             unsafe {
@@ -693,8 +695,7 @@ fn on_interrupt(sig: libc::c_int, noted: u8) {
     std::thread::spawn(move || {
         end();
         std::thread::sleep(std::time::Duration::from_secs(1));
-        // SAFETY: _exit has no preconditions.
-        unsafe { libc::_exit(1) }
+        leave()
     });
     end();
     if !interrupt::is_reported() {
@@ -704,8 +705,27 @@ fn on_interrupt(sig: libc::c_int, noted: u8) {
         };
         progress::interrupted(waiting);
     }
+    leave()
+}
+
+/// Ends the program as it is, without waiting for its threads.
+fn leave() -> ! {
+    note_coverage();
     // SAFETY: _exit has no preconditions.
     unsafe { libc::_exit(1) }
+}
+
+/// Writes down the lines that ran, which an instrumented program does only
+/// when it exits on its own.
+pub fn note_coverage() {
+    #[cfg(coverage)]
+    {
+        unsafe extern "C" {
+            fn __llvm_profile_write_file() -> libc::c_int;
+        }
+        // SAFETY: the runtime of an instrumented program has the function.
+        unsafe { __llvm_profile_write_file() };
+    }
 }
 
 /// Records the activity a Ctrl-C stops.
@@ -874,6 +894,8 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "profile" => profile_cmd::cmd_profile(&cli, &args, json),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         "repl" => repl::cmd_repl(&cli, &args),
+        // What the name `nix-store` runs for `--query`.
+        "__query" => query_cmd::cmd_query(&cli, &args),
         // Nix's hidden command: the documentation of the language, which
         // the manual is generated from.
         "__dump-language" => {
@@ -1323,8 +1345,10 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
         let f = ev.call(&f, v.clone())?;
         return auto_call(ev, cli, f);
     }
-    let Value::Lambda(c) = &v else { return Ok(v) };
-    let Some(formals) = &c.def.formals else {
+    let Value::Lambda(def, _) = &v else {
+        return Ok(v);
+    };
+    let Some(formals) = &def.get().formals else {
         return Ok(v);
     };
     let mut entries = Vec::new();
@@ -2196,62 +2220,106 @@ fn parse_ingestion(cli: &Cli, m: Option<&String>) -> Result<FileIngestion, Strin
 }
 
 fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let mut algo = HashAlgo::Sha256;
+    let format = |f: Option<&String>| match f.map(String::as_str) {
+        Some("base16") => Ok(Encoding::Base16),
+        Some("nix32" | "base32") => Ok(Encoding::Nix32),
+        Some("base64") => Ok(Encoding::Base64),
+        Some("sri") => Ok(Encoding::Sri),
+        _ => Err("a hash format is base16, nix32, base64 or sri".to_string()),
+    };
+    let mut algo = None;
     let mut ingestion = FileIngestion::Recursive;
     let mut enc = Encoding::Sri;
+    let mut from = None;
+    let mut truncate = false;
     let mut pos = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--type" | "--algo" => {
-                algo = HashAlgo::parse(it.next().ok_or("--type requires an argument")?)
-                    .ok_or("unknown hash type")?
+            "--type" | "--algo" | "--hash-algo" => {
+                let name = it.next().ok_or(format!("{a} requires an argument"))?;
+                algo = Some(HashAlgo::parse(name).ok_or("unknown hash type")?);
             }
             "--mode" => ingestion = parse_ingestion(cli, it.next())?,
             "--base16" => enc = Encoding::Base16,
             "--base32" | "--nix32" => enc = Encoding::Nix32,
             "--base64" => enc = Encoding::Base64,
             "--sri" => enc = Encoding::Sri,
-            "--to" => {
-                enc = match it.next().map(String::as_str) {
-                    Some("base16") => Encoding::Base16,
-                    Some("nix32") | Some("base32") => Encoding::Nix32,
-                    Some("base64") => Encoding::Base64,
-                    Some("sri") => Encoding::Sri,
-                    _ => return Err("--to expects base16, nix32, base64 or sri".into()),
-                }
-            }
+            "--to" | "--format" => enc = format(it.next())?,
+            "--from" => from = Some(format(it.next())?),
+            "--truncate" => truncate = true,
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
             p => pos.push(p.to_string()),
         }
     }
     let (mode, items) = pos.split_first().ok_or("hash: missing mode")?;
+    let mut mode = mode.as_str();
+    // The conversions by the names before `convert`.
+    if let Some(to @ ("base16" | "base32" | "base64" | "sri")) = mode.strip_prefix("to-") {
+        enc = format(Some(&to.to_string()))?;
+        mode = "convert";
+    }
+    let of = algo.unwrap_or(HashAlgo::Sha256);
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
     for it in items {
-        let h = match mode.as_str() {
+        let h = match mode {
             "path" => match ingestion {
                 FileIngestion::Recursive => {
-                    let mut sink = HashSink::new(algo);
+                    let mut sink = HashSink::new(of);
                     nar::dump(Path::new(it), &mut sink).map_err(|e| format!("{it}: {e}"))?;
                     sink.finish().0
                 }
-                FileIngestion::Flat => {
-                    Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?)
-                }
+                FileIngestion::Flat => Hash::digest(of, &read(it)?),
                 FileIngestion::Git => {
-                    if !matches!(algo, HashAlgo::Sha1 | HashAlgo::Sha256) {
+                    if !matches!(of, HashAlgo::Sha1 | HashAlgo::Sha256) {
                         return Err(format!(
-                            "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {algo}"
+                            "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {of}"
                         ));
                     }
-                    cranix_core::git::dump_hash(Path::new(it), algo)
+                    cranix_core::git::dump_hash(Path::new(it), of)
                         .map_err(|e| format!("{it}: {e}"))?
                         .1
                 }
             },
-            "file" => Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?),
-            "convert" => Hash::parse(it, None)?,
+            "file" => Hash::digest(of, &read(it)?),
+            "convert" => {
+                let h = Hash::parse(it, algo)?;
+                if let Some(from) = from {
+                    let given = [
+                        (Encoding::Base16, "base16"),
+                        (Encoding::Nix32, "nix32"),
+                        (Encoding::Base64, "base64"),
+                        (Encoding::Sri, "sri"),
+                    ];
+                    let name = |of| given.iter().find(|(e, _)| *e == of).map_or("", |(_, n)| n);
+                    let bare = it.rsplit(':').next().unwrap_or(it);
+                    let given = given.iter().find(|(e, _)| h.encode(*e, false) == bare);
+                    let given = given.map_or(Encoding::Sri, |(e, _)| *e);
+                    if given != from {
+                        return Err(format!(
+                            "input hash '{it}' has format '{}', but '--from {}' was specified",
+                            name(given),
+                            name(from)
+                        ));
+                    }
+                }
+                h
+            }
             m => return Err(format!("unknown hash mode '{m}'")),
         };
-        println!("{}", h.encode(enc, false));
+        if truncate && h.as_bytes().len() > 20 {
+            let short = cranix_core::hash::compress(h.as_bytes(), 20);
+            let base64 = || cranix_core::hash::base64_encode(&short);
+            let text = match enc {
+                Encoding::Base16 => cranix_core::hash::hex_encode(&short),
+                Encoding::Nix32 => cranix_core::base32::encode(&short),
+                Encoding::Base64 => base64(),
+                Encoding::Sri => format!("{}-{}", h.algo, base64()),
+            };
+            println!("{text}");
+        } else {
+            println!("{}", h.encode(enc, false));
+        }
     }
     Ok(())
 }
@@ -2525,6 +2593,9 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         }
         Some("closure") => {
             let roots: Vec<StorePath> = args[1..].iter().map(parse).collect::<Result<_, _>>()?;
+            if let Some(p) = roots.iter().find(|p| !store.is_valid(p)) {
+                return Err(format!("path '{}' is not valid", store.dir.print(p)));
+            }
             for p in store.closure(roots)? {
                 writeln!(out, "{}", store.dir.print(&p)).ok();
             }
@@ -2921,7 +2992,7 @@ impl Collected {
                 (Collected::Local(s), true) => todo.extend(s.referring_paths(&p)?),
                 (Collected::Daemon(c, _), true) => todo.extend(c.query_referrers(&p)?),
                 (Collected::Local(s), false) => {
-                    todo.extend(s.query_info(&p)?.into_iter().flat_map(|i| i.references));
+                    todo.extend(s.references(&p)?);
                 }
                 (Collected::Daemon(c, _), false) => {
                     todo.extend(
@@ -3536,10 +3607,7 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             None => {
                 let store = open_local_store(cli)?;
-                let found = store
-                    .valid_paths()?
-                    .into_iter()
-                    .find(|p| p.hash_part() == arg.as_str());
+                let found = store.path_from_hash_part(arg)?;
                 (store.dir.clone(), found)
             }
         };
@@ -3569,12 +3637,12 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
                 return sess.nar_from_path(&sp, &mut out);
             }
             // The file is read from the NAR, unpacked on the side.
-            let mut nar = Vec::new();
-            sess.nar_from_path(&sp, &mut nar)?;
             let tmp = private_temp_dir("cranix-cat")?;
             let obj = tmp.join("obj");
-            let r = nar::restore(std::io::Cursor::new(nar), &obj)
-                .map_err(|e| format!("unpacking '{shown}': {e}"))
+            let unpack = |nar: &mut dyn std::io::Read| {
+                nar::restore(nar, &obj).map_err(|e| format!("unpacking '{shown}': {e}"))
+            };
+            let r = cranix_store::pipe::piped(|w| sess.nar_from_path(&sp, w), unpack)
                 .and_then(|_| cat_in_object(&obj, &shown, rest));
             let _ = std::fs::remove_dir_all(&tmp);
             out.write_all(&r?).map_err(|e| e.to_string())

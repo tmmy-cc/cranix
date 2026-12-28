@@ -665,10 +665,7 @@ impl<'d> Conn<'d> {
             }
             Op::QueryPathFromHashPart => {
                 let h = self.r.read_string()?;
-                let found = self
-                    .store()
-                    .valid_paths()
-                    .map(|v| v.into_iter().find(|p| p.hash_part() == h));
+                let found = self.store().path_from_hash_part(&h);
                 found.and_then(|p| reply(move |w, sd, _| proto::write_opt_path(w, sd, p.as_ref())))
             }
             Op::QueryPathInfo => {
@@ -742,10 +739,19 @@ impl<'d> Conn<'d> {
             Op::AddBuildLog => {
                 let p = self.path()?;
                 let mut log = Vec::new();
-                FramedReader::new(&mut self.r).read_to_end(&mut log)?;
-                fs::write(self.store().log_path(&p), log)
-                    .map_err(|e| format!("writing build log: {e}"))
-                    .and_then(|()| reply_u64(1))
+                let mut sent = FramedReader::new(&mut self.r);
+                match self.trusted {
+                    true => sent.read_to_end(&mut log)? as u64,
+                    false => io::copy(&mut sent, &mut io::sink())?,
+                };
+                drop(sent);
+                if !self.trusted {
+                    Err("you are not privileged to add logs".into())
+                } else {
+                    fs::write(self.store().log_path(&p), log)
+                        .map_err(|e| format!("writing build log: {e}"))
+                        .and_then(|()| reply_u64(1))
+                }
             }
             Op::BuildPaths => {
                 let targets = proto::read_derived_paths(&mut self.r, &sd)?;
@@ -1242,21 +1248,15 @@ impl<'d> Conn<'d> {
         };
         let algo = HashAlgo::parse(algo)
             .ok_or_else(|| format!("unsupported content-address method '{cam}'"))?;
-        let (ca_hash, nar_bytes): (Hash, Option<Vec<u8>>) = match method {
-            FileIngestion::Flat => {
-                let bytes = read()?;
-                let mut nar_buf = Vec::new();
-                nar::dump_bytes(&bytes, false, &mut nar_buf).map_err(|e| e.to_string())?;
-                (Hash::digest(algo, &bytes), Some(nar_buf))
-            }
-            FileIngestion::Recursive => {
+        let ca_hash = match method {
+            FileIngestion::Flat | FileIngestion::Recursive => {
                 let mut sink = HashSink::new(algo);
                 io::copy(
                     &mut fs::File::open(data).map_err(|e| e.to_string())?,
                     &mut sink,
                 )
                 .map_err(|e| e.to_string())?;
-                (sink.finish().0, None)
+                sink.finish().0
             }
             // Git-hashed objects arrive as a NAR.
             FileIngestion::Git => {
@@ -1271,7 +1271,7 @@ impl<'d> Conn<'d> {
                     .arg(&tree)
                     .status();
                 let _ = fs::remove_dir_all(&tree).or_else(|_| fs::remove_file(&tree));
-                (h?.1, None)
+                h?.1
             }
         };
         let mut refs = refs.clone();
@@ -1297,22 +1297,19 @@ impl<'d> Conn<'d> {
             deriver: None,
             ca: Some(format!("fixed:{r}{algo}:{}", ca_hash.to_nix32())),
         };
-        match nar_bytes {
-            Some(b) => {
-                info.nar_hash = Hash::sha256(&b);
-                info.nar_size = b.len() as u64;
-                s.import_nar(&info, &b[..])?;
-            }
-            None => {
-                let mut sink = HashSink::new(HashAlgo::Sha256);
-                io::copy(
-                    &mut fs::File::open(data).map_err(|e| e.to_string())?,
-                    &mut sink,
-                )
-                .map_err(|e| e.to_string())?;
-                (info.nar_hash, info.nar_size) = sink.finish();
-                s.import_nar(&info, fs::File::open(data).map_err(|e| e.to_string())?)?;
-            }
+        // What arrived for a flat file is its contents.
+        if method == FileIngestion::Flat {
+            (info.nar_hash, info.nar_size) = Store::nar_hash(data)?;
+            cranix_store::pipe::piped(
+                |w| nar::dump(data, w).map_err(|e| e.to_string()),
+                |nar| s.import_nar(&info, nar),
+            )?;
+        } else {
+            let open = || fs::File::open(data).map_err(|e| format!("reading upload: {e}"));
+            let mut sink = HashSink::new(HashAlgo::Sha256);
+            io::copy(&mut open()?, &mut sink).map_err(|e| e.to_string())?;
+            (info.nar_hash, info.nar_size) = sink.finish();
+            s.import_nar(&info, open()?)?;
         }
         self.info(&info.path)
     }
@@ -1636,7 +1633,7 @@ impl<'d> Conn<'d> {
             }
         }
         for d in &used {
-            let _ = self.store().register_resolved(d);
+            let _ = self.store().register_resolved(d, opts.ca_derivations);
         }
         for outs in res.values() {
             for p in outs.values() {
@@ -1820,7 +1817,8 @@ impl<'d> Conn<'d> {
                     let resolved = if front.input_drvs.is_empty() {
                         drv.clone()
                     } else {
-                        s.register_resolved(drv).unwrap_or_else(|_| drv.clone())
+                        s.register_resolved(drv, self.opts.ca_derivations)
+                            .unwrap_or_else(|_| drv.clone())
                     };
                     let front_path = drv.clone();
                     let drv = &resolved;
@@ -1860,9 +1858,13 @@ impl<'d> Conn<'d> {
                         let mut res = BuildResult::new(status);
                         res.times_built = (status == BuildStatus::Built) as u64;
                         if status == BuildStatus::Built {
-                            res.set_cpu_times(&self.opts, drv);
+                            // A fixed-output derivation is built as it is.
+                            res.set_cpu_times(&self.opts, &front_path);
+                            if drv != &front_path {
+                                res.set_cpu_times(&self.opts, drv);
+                            }
                         }
-                        let key = s.resolved_path(drv).unwrap_or_else(|_| drv.clone());
+                        let key = drv.clone();
                         for n in wanted {
                             let id =
                                 cranix_store::realisation::DrvOutput::new(key.clone(), n.clone());

@@ -3,6 +3,8 @@
 mod access;
 pub mod ast;
 pub mod astcache;
+mod attrs;
+mod block;
 pub mod builtins;
 pub mod compile;
 pub mod derivation;
@@ -10,6 +12,7 @@ pub mod error;
 pub mod eval;
 pub mod fetch;
 pub mod flake;
+mod hash;
 pub mod parser;
 pub mod print;
 pub mod profiler;

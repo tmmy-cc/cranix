@@ -4,12 +4,12 @@
 //! through an [`HttpClient`], which also uploads to caches that accept
 //! `PUT`, `s3://` caches through [`crate::s3`]. A [`NarinfoCache`] can remember lookups between runs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_core::signing::{SecretKey, SignerRef};
@@ -239,6 +239,9 @@ pub struct BinaryCache {
     layout: Layout,
     http: HttpClient,
     disk: Option<NarinfoCache>,
+    /// The narinfos that were asked for together, by hash part, until they
+    /// are looked at.
+    ahead: Mutex<HashMap<String, Option<Vec<u8>>>>,
     info: OnceLock<std::result::Result<CacheInfo, String>>,
 }
 
@@ -419,6 +422,7 @@ impl BinaryCache {
             layout,
             http,
             disk: None,
+            ahead: Mutex::default(),
             info: OnceLock::new(),
         })
     }
@@ -789,7 +793,11 @@ impl BinaryCache {
         let data = match self.disk.as_ref().and_then(|d| d.narinfo(hash_part)) {
             Some(d) => d,
             None => {
-                let d = self.get_file(&rel)?;
+                let ahead = self.ahead.lock().unwrap().remove(hash_part);
+                let d = match ahead {
+                    Some(d) => d,
+                    None => self.get_file(&rel)?,
+                };
                 if let Some(disk) = &self.disk {
                     disk.put_narinfo(hash_part, &d);
                 }
@@ -805,6 +813,56 @@ impl BinaryCache {
             .map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Asks the cache for the narinfos of `hash_parts` together, for
+    /// [`Self::query_narinfo`] to find. Returns those the cache lacks. What
+    /// does not come this way is asked for on its own later.
+    pub(crate) fn ask_ahead<'a>(&self, hash_parts: &[&'a str]) -> Vec<&'a str> {
+        match self.location {
+            Location::Http => {}
+            Location::File(_) => {
+                let lacks = |h: &&str| {
+                    let file = self.file_path(&format!("{h}.narinfo"));
+                    file.is_some_and(|f| !f.exists())
+                };
+                return hash_parts.iter().copied().filter(lacks).collect();
+            }
+            _ => return Vec::new(),
+        }
+        let mut lacks = Vec::new();
+        let mut unknown = Vec::new();
+        for h in hash_parts {
+            match self.disk.as_ref().and_then(|d| d.narinfo(h)) {
+                Some(Some(_)) => {}
+                Some(None) => lacks.push(*h),
+                None => unknown.push(*h),
+            }
+        }
+        if unknown.len() < 2 {
+            return lacks;
+        }
+        let urls: Vec<String> = unknown
+            .iter()
+            .map(|h| self.http_url(&format!("{h}.narinfo")))
+            .collect();
+        let Ok(answers) = self.http_for(&urls[0]).get_together(&urls) else {
+            return lacks;
+        };
+        let mut ahead = self.ahead.lock().unwrap();
+        for (h, answer) in unknown.into_iter().zip(answers) {
+            match answer {
+                Some((200, body)) => {
+                    ahead.insert(h.to_string(), Some(body));
+                }
+                Some((403 | 404 | 410, _)) => {
+                    ahead.insert(h.to_string(), None);
+                    lacks.push(h);
+                }
+                _ => {}
+            }
+        }
+        lacks
     }
 
     /// The paths of a cache in a directory; `None` for others, which cannot
@@ -826,7 +884,8 @@ impl BinaryCache {
     }
 
     /// Downloads the NAR of `ni`, unpacks it to `dest` and checks the file
-    /// and NAR hashes and sizes while streaming. `dest` is removed again
+    /// and NAR hashes and sizes while streaming. The files are read-only as
+    /// in a store, except for a directory `dest`. `dest` is removed again
     /// when anything does not match.
     pub fn fetch_nar(&self, dir: &StoreDir, ni: &NarInfo, dest: &Path) -> Result<()> {
         let r = self.fetch_nar_inner(dir, ni, dest);
@@ -851,8 +910,7 @@ impl BinaryCache {
                 inner: dec,
                 sink: HashSink::new(ni.nar_hash.algo),
             };
-            nar::restore(&mut nar_r, dest).map_err(err)?;
-            io::copy(&mut nar_r, &mut io::sink()).map_err(err)?;
+            nar::restore_sealed(&mut nar_r, dest).map_err(err)?;
             nar_r.sink.finish()
         };
         io::copy(&mut file_r, &mut io::sink()).map_err(err)?;

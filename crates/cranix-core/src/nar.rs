@@ -5,7 +5,7 @@
 //! with zeros to a multiple of 8.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -21,7 +21,7 @@ const CASE_HACK: &[u8] = b"~nix~case~hack~";
 
 /// The name in a NAR of the file `name`.
 pub fn archived_name(name: &[u8]) -> &[u8] {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") || !name.contains(&CASE_HACK[0]) {
         return name;
     }
     let at = name.windows(CASE_HACK.len()).position(|w| w == CASE_HACK);
@@ -69,6 +69,8 @@ struct Writer<W: Write> {
     out: W,
     /// How many bytes were written.
     at: u64,
+    /// Whether to tell the entries of the directories.
+    listed: bool,
 }
 
 impl<W: Write> Writer<W> {
@@ -133,19 +135,19 @@ impl<W: Write> Writer<W> {
         } else if ft.is_dir() {
             self.s("type")?;
             self.s("directory")?;
-            let mut entries: Vec<_> = fs::read_dir(path)?.collect::<io::Result<_>>()?;
-            let name = |e: &fs::DirEntry| archived_name(e.file_name().as_bytes()).to_vec();
-            entries.sort_by_key(name);
-            if let Some(w) = entries.windows(2).find(|w| name(&w[0]) == name(&w[1])) {
+            let entries = sorted_entries(path)?;
+            let same =
+                |w: &&[OsString]| archived_name(w[0].as_bytes()) == archived_name(w[1].as_bytes());
+            if let Some(w) = entries.windows(2).find(same) {
                 return Err(io::Error::other(format!(
                     "file name collision between '{}' and '{}'",
-                    w[0].path().display(),
-                    w[1].path().display()
+                    path.join(&w[0]).display(),
+                    path.join(&w[1]).display()
                 )));
             }
             let mut listed = BTreeMap::new();
             for e in entries {
-                let child = e.path();
+                let child = path.join(&e);
                 if let Some(f) = filter.as_mut()
                     && !f(&child, &fs::symlink_metadata(&child)?)?
                 {
@@ -154,10 +156,13 @@ impl<W: Write> Writer<W> {
                 self.s("entry")?;
                 self.s("(")?;
                 self.s("name")?;
-                self.bytes(&name(&e))?;
+                self.bytes(archived_name(e.as_bytes()))?;
                 self.s("node")?;
-                let name = String::from_utf8_lossy(&name(&e)).into_owned();
-                listed.insert(name, self.node(&child, filter)?);
+                let node = self.node(&child, filter)?;
+                if self.listed {
+                    let name = String::from_utf8_lossy(archived_name(e.as_bytes()));
+                    listed.insert(name.into_owned(), node);
+                }
                 self.s(")")?;
             }
             Listing::Directory(listed)
@@ -172,24 +177,39 @@ impl<W: Write> Writer<W> {
     }
 }
 
+/// The names of the files in the directory `path`, in the order of a NAR.
+pub fn sorted_entries(path: &Path) -> io::Result<Vec<OsString>> {
+    let mut names = fs::read_dir(path)?
+        .map(|e| Ok(e?.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort_by(|a, b| archived_name(a.as_bytes()).cmp(archived_name(b.as_bytes())));
+    Ok(names)
+}
+
 /// Serialises `path` as a NAR into `out`.
 pub fn dump(path: &Path, out: impl Write) -> io::Result<()> {
     dump_filtered(path, out, None)
 }
 
 pub fn dump_filtered(path: &Path, out: impl Write, filter: Option<Filter<'_>>) -> io::Result<()> {
-    dump_node(path, out, filter).map(drop)
+    dump_node(path, out, filter, false).map(drop)
 }
 
 /// [`dump`] that also returns what the NAR holds.
 pub fn dump_listed(path: &Path, out: impl Write) -> io::Result<Listing> {
-    dump_node(path, out, None)
+    dump_node(path, out, None, true)
 }
 
-fn dump_node(path: &Path, out: impl Write, mut filter: Option<Filter<'_>>) -> io::Result<Listing> {
+fn dump_node(
+    path: &Path,
+    out: impl Write,
+    mut filter: Option<Filter<'_>>,
+    listed: bool,
+) -> io::Result<Listing> {
     let mut w = Writer {
         out: BufWriter::with_capacity(1 << 16, out),
         at: 0,
+        listed,
     };
     w.s(MAGIC)?;
     let listing = w.node(path, &mut filter)?;
@@ -199,7 +219,11 @@ fn dump_node(path: &Path, out: impl Write, mut filter: Option<Filter<'_>>) -> io
 
 /// NAR of a single regular file held in memory.
 pub fn dump_bytes(contents: &[u8], executable: bool, out: impl Write) -> io::Result<()> {
-    let mut w = Writer { out, at: 0 };
+    let mut w = Writer {
+        out,
+        at: 0,
+        listed: false,
+    };
     w.s(MAGIC)?;
     w.s("(")?;
     w.s("type")?;
@@ -215,6 +239,10 @@ pub fn dump_bytes(contents: &[u8], executable: bool, out: impl Write) -> io::Res
 
 struct Reader<R: Read> {
     inp: R,
+    /// Whether the files get the form they have in a store.
+    sealed: bool,
+    /// The token read last.
+    token: Vec<u8>,
 }
 
 fn bad(msg: impl Into<String>) -> io::Error {
@@ -240,15 +268,16 @@ impl<R: Read> Reader<R> {
         Ok(())
     }
 
-    fn bytes(&mut self, max: u64) -> io::Result<Vec<u8>> {
+    /// Reads a token of at most `max` bytes.
+    fn bytes(&mut self, max: u64) -> io::Result<&[u8]> {
         let len = self.u64()?;
         if len > max {
             return Err(bad("NAR string too long"));
         }
-        let mut v = vec![0u8; len as usize];
-        self.inp.read_exact(&mut v)?;
+        self.token.resize(len as usize, 0);
+        self.inp.read_exact(&mut self.token)?;
         self.skip_pad(len)?;
-        Ok(v)
+        Ok(&self.token)
     }
 
     fn expect(&mut self, s: &str) -> io::Result<()> {
@@ -256,20 +285,21 @@ impl<R: Read> Reader<R> {
         if got != s.as_bytes() {
             return Err(bad(format!(
                 "expected '{s}' in NAR, got '{}'",
-                String::from_utf8_lossy(&got)
+                String::from_utf8_lossy(got)
             )));
         }
         Ok(())
     }
 
-    fn tag(&mut self) -> io::Result<String> {
-        String::from_utf8(self.bytes(1024)?).map_err(|_| bad("invalid tag in NAR"))
+    fn tag(&mut self) -> io::Result<&str> {
+        std::str::from_utf8(self.bytes(1024)?).map_err(|_| bad("invalid tag in NAR"))
     }
 
-    fn node(&mut self, dest: &Path) -> io::Result<()> {
+    /// Unpacks a node; `top` is the one that nothing encloses.
+    fn node(&mut self, dest: &Path, top: bool) -> io::Result<()> {
         self.expect("(")?;
         self.expect("type")?;
-        match self.tag()?.as_str() {
+        match self.tag()? {
             "regular" => {
                 let mut t = self.tag()?;
                 let mut exec = false;
@@ -292,7 +322,9 @@ impl<R: Read> Reader<R> {
                     ));
                 }
                 self.skip_pad(len)?;
-                if exec {
+                if self.sealed {
+                    crate::seal::file(&f, exec)?;
+                } else if exec {
                     fs::set_permissions(dest, fs::Permissions::from_mode(0o755))?;
                 }
                 self.expect(")")
@@ -300,7 +332,10 @@ impl<R: Read> Reader<R> {
             "symlink" => {
                 self.expect("target")?;
                 let t = self.bytes(4096)?;
-                symlink(OsStr::from_bytes(&t), dest)?;
+                symlink(OsStr::from_bytes(t), dest)?;
+                if self.sealed {
+                    crate::seal::time(dest)?;
+                }
                 self.expect(")")
             }
             "directory" => {
@@ -308,12 +343,18 @@ impl<R: Read> Reader<R> {
                 let mut prev: Option<Vec<u8>> = None;
                 let mut names = FileNames::default();
                 loop {
-                    match self.tag()?.as_str() {
-                        ")" => return Ok(()),
+                    match self.tag()? {
+                        ")" => {
+                            // The top one has to be writable to be moved.
+                            if self.sealed && !top {
+                                crate::seal::dir(dest)?;
+                            }
+                            return Ok(());
+                        }
                         "entry" => {
                             self.expect("(")?;
                             self.expect("name")?;
-                            let name = self.bytes(255)?;
+                            let name = self.bytes(255)?.to_vec();
                             if name.is_empty()
                                 || name == b"."
                                 || name == b".."
@@ -327,7 +368,7 @@ impl<R: Read> Reader<R> {
                             }
                             let file = names.next(&name);
                             self.expect("node")?;
-                            self.node(&dest.join(OsStr::from_bytes(&file)))?;
+                            self.node(&dest.join(OsStr::from_bytes(&file)), false)?;
                             self.expect(")")?;
                             prev = Some(name);
                         }
@@ -340,23 +381,27 @@ impl<R: Read> Reader<R> {
     }
 }
 
-/// Unpacks a NAR read from `inp` to `dest`, which must not exist.
-pub fn restore(inp: impl Read, dest: &Path) -> io::Result<()> {
+fn restore_node<R: Read>(inp: R, dest: &Path, sealed: bool) -> io::Result<io::BufReader<R>> {
     let mut r = Reader {
         inp: io::BufReader::with_capacity(1 << 16, inp),
+        sealed,
+        token: Vec::new(),
     };
     r.expect(MAGIC)?;
-    r.node(dest)
+    r.node(dest, true)?;
+    Ok(r.inp)
 }
 
-/// [`restore`] of an `inp` that ends where the NAR does.
-pub fn restore_whole(inp: impl Read, dest: &Path) -> io::Result<()> {
-    let mut r = Reader {
-        inp: io::BufReader::with_capacity(1 << 16, inp),
-    };
-    r.expect(MAGIC)?;
-    r.node(dest)?;
-    match io::copy(&mut r.inp, &mut io::sink())? {
+/// Unpacks a NAR read from `inp` to `dest`, which must not exist.
+pub fn restore(inp: impl Read, dest: &Path) -> io::Result<()> {
+    restore_node(inp, dest, false).map(drop)
+}
+
+/// [`restore`] in the form of [`crate::seal`], except for the directory
+/// `dest` itself, of an `inp` that ends where the NAR does.
+pub fn restore_sealed(inp: impl Read, dest: &Path) -> io::Result<()> {
+    let mut rest = restore_node(inp, dest, true)?;
+    match io::copy(&mut rest, &mut io::sink())? {
         0 => Ok(()),
         n => Err(bad(format!("{n} bytes follow the NAR"))),
     }
@@ -401,6 +446,7 @@ mod tests {
         let mut w = Writer {
             out: &mut data,
             at: 0,
+            listed: false,
         };
         for t in [MAGIC, "(", "type", "directory"] {
             w.s(t).unwrap();

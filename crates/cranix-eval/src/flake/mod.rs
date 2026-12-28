@@ -320,8 +320,8 @@ fn read_flake(
     }
     match a.get_str("outputs") {
         Some(o) => match ev.force_trivial(&o)? {
-            Value::Lambda(c) => {
-                if let Some(f) = &c.def.formals {
+            Value::Lambda(def, _) => {
+                if let Some(f) = &def.get().formals {
                     for (s, _) in f.entries.iter() {
                         if s.as_str() != "self" && !flake.inputs.contains_key(s.as_str()) {
                             let r = lift(flakeref::parse(s.as_str(), None, false, true))?;

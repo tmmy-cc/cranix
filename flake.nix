@@ -57,6 +57,9 @@
         inherit (pkgs) cranix;
         # For `nix.package`: cranix under the Nix version it speaks.
         default = pkgs.cranix.nix;
+        # cranix made some percent faster with the profile of a few
+        # evaluations, for which it is built twice.
+        cranix-profiled = pkgs.cranix.override { profiled = true; };
         # The closure, its registration and an install script, as a
         # directory and a .tar.xz, for machines without Nix.
         installer-bundle = pkgs.callPackage ./nix/installer-bundle.nix { };

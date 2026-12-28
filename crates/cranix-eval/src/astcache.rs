@@ -9,7 +9,6 @@
 //! its path, inode, size and times, under which its entry has a second name.
 //! Setting `CRANIX_AST_CACHE=0` turns the cache off.
 
-use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -17,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use cranix_core::hash::Hash;
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
+use crate::hash::HashMap;
 use crate::value::Sym;
 
 const FORMAT: u32 = 3;
@@ -478,7 +478,7 @@ pub fn encode(a: &Ast) -> Vec<u8> {
         out: Vec::new(),
         strs: Vec::new(),
         n_strs: 0,
-        ids: HashMap::new(),
+        ids: HashMap::default(),
     };
     e.ast(a);
     let tree = std::mem::take(&mut e.out);

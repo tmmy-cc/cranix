@@ -303,6 +303,14 @@ impl Session {
         self.conn.query_registered(p)
     }
 
+    pub fn query_referrers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_referrers(p)
+    }
+
+    pub fn find_roots(&mut self) -> Result<Vec<(String, StorePath)>, String> {
+        self.conn.find_roots()
+    }
+
     /// The valid derivations that have `p` as an output.
     pub fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
         self.conn.query_valid_derivers(p)

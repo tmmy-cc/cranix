@@ -147,6 +147,29 @@ fn persist_wal(conn: &Connection) {
     }
 }
 
+/// How many statements a connection keeps for the next time they are run.
+const STATEMENTS: usize = 64;
+
+fn cached(conn: Connection) -> Mutex<Connection> {
+    conn.set_prepared_statement_cache_capacity(STATEMENTS);
+    Mutex::new(conn)
+}
+
+/// The row that `sql` finds.
+fn one<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    row: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.prepare_cached(sql)?.query_row(params, row)
+}
+
+/// Runs `sql`, which finds nothing.
+fn run(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {
+    conn.prepare_cached(sql)?.execute(params)
+}
+
 /// Takes the `flock` `op` by trying until it succeeds, or gives up and
 /// returns `false` once `enough` holds. Waiting inside `flock` is not an
 /// option for `big-lock`: macOS wakes only one waiter on release, so a
@@ -305,7 +328,7 @@ impl NixDb {
             store: OnceLock::new(),
             state: db_dir.parent().unwrap_or(db_dir).to_path_buf(),
             dir: dir.clone(),
-            conn: Mutex::new(conn),
+            conn: cached(conn),
             _big_lock: Some(big_lock),
             temp_roots: Mutex::new(None),
         })
@@ -327,7 +350,7 @@ impl NixDb {
             store: OnceLock::new(),
             state: state.to_path_buf(),
             dir: dir.clone(),
-            conn: Mutex::new(conn),
+            conn: cached(conn),
             _big_lock: None,
             temp_roots: Mutex::new(None),
         })
@@ -381,7 +404,7 @@ impl NixDb {
             store: OnceLock::new(),
             state,
             dir,
-            conn: Mutex::new(conn),
+            conn: cached(conn),
             _big_lock: big_lock,
             temp_roots: Mutex::new(None),
         }
@@ -401,7 +424,8 @@ impl NixDb {
 
     pub fn is_valid(&self, p: &StorePath) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row(
+        one(
+            &conn,
             "select 1 from ValidPaths where path = ?",
             [self.dir.print(p)],
             |_| Ok(()),
@@ -414,8 +438,7 @@ impl NixDb {
     pub fn query(&self, p: &StorePath) -> Result<Option<Row>> {
         let conn = self.conn.lock().unwrap();
         let err = || format!("querying '{}' in the Nix database", self.dir.print(p));
-        let row = conn
-            .query_row(
+        let row = one(&conn,
                 "select id, hash, registrationTime, deriver, narSize, ultimate, sigs, ca from ValidPaths where path = ?",
                 [self.dir.print(p)],
                 |r| {
@@ -436,20 +459,11 @@ impl NixDb {
         let Some((id, hash, time, deriver, size, ultimate, sigs, ca)) = row else {
             return Ok(None);
         };
-        let mut stmt = conn
-            .prepare_cached(
-                "select path from Refs join ValidPaths on reference = id where referrer = ?",
-            )
-            .map_err(db_err(err()))?;
-        let refs: Vec<String> = stmt
-            .query_map([id], |r| r.get(0))
-            .map_err(db_err(err()))?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(db_err(err()))?;
-        let mut references = BTreeSet::new();
-        for r in refs {
-            references.insert(self.parse_path(&r)?);
-        }
+        let references = self.paths_of(
+            &conn,
+            "select path from Refs join ValidPaths on reference = id where referrer = ?",
+            id,
+        )?;
         let info = PathInfo {
             path: p.clone(),
             nar_hash: Hash::parse(&hash, None)?,
@@ -471,6 +485,60 @@ impl NixDb {
                 .map(String::from)
                 .collect(),
         }))
+    }
+
+    /// The paths in the rows that `sql` finds for `key`.
+    fn paths_of(
+        &self,
+        conn: &Connection,
+        sql: &str,
+        key: impl rusqlite::ToSql,
+    ) -> Result<BTreeSet<StorePath>> {
+        let fail = |e| db_err("querying the Nix database")(e);
+        let mut stmt = conn.prepare_cached(sql).map_err(fail)?;
+        let mut rows = stmt.query([key]).map_err(fail)?;
+        let mut out = BTreeSet::new();
+        while let Some(row) = rows.next().map_err(fail)? {
+            let path = row.get_ref(0).map_err(fail)?;
+            let path = path.as_str().map_err(|e| fail(e.into()))?;
+            out.insert(self.parse_path(path)?);
+        }
+        Ok(out)
+    }
+
+    /// The paths that the valid path `p` refers to.
+    pub fn references(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        self.paths_of(
+            &self.conn.lock().unwrap(),
+            "select path from Refs join ValidPaths on reference = id \
+             where referrer = (select id from ValidPaths where path = ?)",
+            self.dir.print(p),
+        )
+    }
+
+    /// The valid paths that refer to `p`.
+    pub fn referrers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        self.paths_of(
+            &self.conn.lock().unwrap(),
+            "select path from Refs join ValidPaths on referrer = id \
+             where reference = (select id from ValidPaths where path = ?)",
+            self.dir.print(p),
+        )
+    }
+
+    /// The valid path whose name starts with `hash_part`.
+    pub fn path_from_hash_part(&self, hash_part: &str) -> Result<Option<StorePath>> {
+        let start = format!("{}/{hash_part}", self.dir.as_str());
+        let found = one(
+            &self.conn.lock().unwrap(),
+            "select path from ValidPaths where path >= ? limit 1",
+            [&start],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db_err("querying the Nix database"))?;
+        let p = found.map(|p| self.parse_path(&p)).transpose()?;
+        Ok(p.filter(|p| p.hash_part() == hash_part))
     }
 
     /// Records `info` as valid, as Nix's `registerValidPath`: an existing
@@ -498,15 +566,17 @@ impl NixDb {
         let time = if reg.time == 0 { now } else { reg.time as i64 };
         let ultimate = reg.ultimate.then_some(1);
         let sigs = reg.sigs.join(" ");
-        let existing: Option<i64> = tx
-            .query_row("select id from ValidPaths where path = ?", [&path], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(db_err(err()))?;
+        let existing: Option<i64> = one(
+            &tx,
+            "select id from ValidPaths where path = ?",
+            [&path],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err(err()))?;
         let id = match existing {
             Some(id) => {
-                tx.execute(
+                run(&tx,
                     "update ValidPaths set narSize = ?, hash = ?, ultimate = ?, deriver = coalesce(?, deriver), sigs = ?, ca = ? where id = ?",
                     params![info.nar_size as i64, hash, ultimate, deriver, sigs, info.ca, id],
                 )
@@ -515,7 +585,7 @@ impl NixDb {
             }
             None => {
                 let ca = info.ca.clone();
-                tx.execute(
+                run(&tx,
                     "insert into ValidPaths (path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca) values (?, ?, ?, ?, ?, ?, ?, ?)",
                     params![path, hash, time, deriver, info.nar_size as i64, ultimate, sigs, ca],
                 )
@@ -525,23 +595,27 @@ impl NixDb {
         };
         for r in &info.references {
             let rp = self.dir.print(r);
-            let rid: Option<i64> = tx
-                .query_row("select id from ValidPaths where path = ?", [&rp], |r| {
-                    r.get(0)
-                })
-                .optional()
-                .map_err(db_err(err()))?;
+            let rid: Option<i64> = one(
+                &tx,
+                "select id from ValidPaths where path = ?",
+                [&rp],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err(err()))?;
             let rid = rid.ok_or_else(|| {
                 format!("cannot register '{path}': its reference '{rp}' is not valid")
             })?;
-            tx.execute(
+            run(
+                &tx,
                 "insert or replace into Refs (referrer, reference) values (?, ?)",
                 [id, rid],
             )
             .map_err(db_err(err()))?;
         }
         for (name, out) in outputs {
-            tx.execute(
+            run(
+                &tx,
                 "insert or replace into DerivationOutputs (drv, id, path) values (?, ?, ?)",
                 params![id, name, self.dir.print(out)],
             )
@@ -554,8 +628,12 @@ impl NixDb {
     pub fn mark_ultimate(&self, p: &StorePath) -> Result<()> {
         let path = self.dir.print(p);
         let conn = self.conn.lock().unwrap();
-        conn.execute("update ValidPaths set ultimate = 1 where path = ?", [&path])
-            .map_err(db_err(format!("updating '{path}' in the Nix database")))?;
+        run(
+            &conn,
+            "update ValidPaths set ultimate = 1 where path = ?",
+            [&path],
+        )
+        .map_err(db_err(format!("updating '{path}' in the Nix database")))?;
         Ok(())
     }
 
@@ -566,12 +644,14 @@ impl NixDb {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err(err()))?;
-        let have: Option<Option<String>> = tx
-            .query_row("select sigs from ValidPaths where path = ?", [&path], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(db_err(err()))?;
+        let have: Option<Option<String>> = one(
+            &tx,
+            "select sigs from ValidPaths where path = ?",
+            [&path],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err(err()))?;
         let have = have
             .ok_or_else(|| format!("path '{path}' is not valid"))?
             .unwrap_or_default();
@@ -581,7 +661,8 @@ impl NixDb {
                 all.push(s.clone());
             }
         }
-        tx.execute(
+        run(
+            &tx,
             "update ValidPaths set sigs = ? where path = ?",
             params![all.join(" "), path],
         )
@@ -592,7 +673,7 @@ impl NixDb {
     pub fn valid_paths(&self) -> Result<Vec<StorePath>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("select path from ValidPaths")
+            .prepare_cached("select path from ValidPaths")
             .map_err(db_err("listing the Nix database"))?;
         let rows: Vec<String> = stmt
             .query_map([], |r| r.get(0))
@@ -609,35 +690,34 @@ impl NixDb {
 
     /// The valid derivations that have `p` as an output.
     pub fn valid_derivers(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
-        let fail = |e| db_err("reading the derivers of a path")(e);
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare(
-                "select v.path from DerivationOutputs d join ValidPaths v on d.drv = v.id \
-                 where d.path = ?",
-            )
-            .map_err(fail)?;
-        let rows = stmt
-            .query_map([self.dir.print(p)], |r| r.get::<_, String>(0))
-            .map_err(fail)?;
-        rows.map(|r| self.parse_path(&r.map_err(fail)?)).collect()
+        self.paths_of(
+            &self.conn.lock().unwrap(),
+            "select v.path from DerivationOutputs d join ValidPaths v on d.drv = v.id \
+             where d.path = ?",
+            self.dir.print(p),
+        )
     }
 
     /// Forgets `p`. Its referrers other than itself must be gone already;
     /// its realisations go with it.
     pub fn unregister(&self, p: &StorePath) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("delete from ValidPaths where path = ?", [self.dir.print(p)])
-            .map(|_| ())
-            .map_err(db_err(format!(
-                "unregistering '{}' from the Nix database",
-                self.dir.print(p)
-            )))
+        run(
+            &conn,
+            "delete from ValidPaths where path = ?",
+            [self.dir.print(p)],
+        )
+        .map(|_| ())
+        .map_err(db_err(format!(
+            "unregistering '{}' from the Nix database",
+            self.dir.print(p)
+        )))
     }
 
     /// Whether `conn` holds `table`, Nix's `tableExists`.
     fn has_table(conn: &Connection, table: &str) -> Result<bool> {
-        conn.query_row(
+        one(
+            conn,
             "select 1 from sqlite_master where type = 'table' and name = ?",
             [table],
             |_| Ok(()),
@@ -671,8 +751,7 @@ impl NixDb {
         let conn = self.conn.lock().unwrap();
         let err = || format!("querying realisation '{id}' in the Nix database");
         if Self::has_table(&conn, "BuildTraceV3")? {
-            let found: Option<(String, Option<String>)> = conn
-                .query_row(
+            let found: Option<(String, Option<String>)> = one(&conn,
                     "select outputPath, signatures from BuildTraceV3 where drvPath = ? and outputName = ?",
                     // Nix binds `StorePath::to_string()`, the base name.
                     params![id.drv_path.base_name(), id.output],
@@ -693,7 +772,7 @@ impl NixDb {
             let hash = self.store()?.input_output_hash(&id.drv_path)?;
             let key = format!("{}:{}!{}", hash.algo, hash.to_base16(), id.output);
             let rows: Vec<(String, String, String, Option<String>)> = conn
-                .prepare(
+                .prepare_cached(
                     "select r.drvPath, r.outputName, v.path, r.signatures from Realisations as r \
                      join ValidPaths as v on r.outputPath = v.id order by r.id",
                 )
@@ -734,14 +813,14 @@ impl NixDb {
         // path, so that Nix and cranix read each other's entries.
         let key = r.id.drv_path.base_name().to_string();
         let out = self.dir.print(&r.out_path);
-        let old: Option<(String, Option<String>)> = tx
-            .query_row(
-                "select outputPath, signatures from BuildTraceV3 where drvPath = ? and outputName = ?",
-                params![key, r.id.output],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err(err()))?;
+        let old: Option<(String, Option<String>)> = one(
+            &tx,
+            "select outputPath, signatures from BuildTraceV3 where drvPath = ? and outputName = ?",
+            params![key, r.id.output],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err(err()))?;
         match old {
             Some((path, sigs)) => {
                 if path != out {
@@ -753,7 +832,8 @@ impl NixDb {
                 let mut all = signatures(sigs);
                 all.extend(r.signatures.iter().cloned());
                 let all: Vec<String> = all.into_iter().collect();
-                tx.execute(
+                run(
+                    &tx,
                     "update BuildTraceV3 set signatures = ? where drvPath = ? and outputName = ?",
                     params![all.join(" "), key, r.id.output],
                 )
@@ -761,7 +841,7 @@ impl NixDb {
             }
             None => {
                 let sigs: Vec<&str> = r.signatures.iter().map(String::as_str).collect();
-                tx.execute(
+                run(&tx,
                     "insert into BuildTraceV3 (drvPath, outputName, outputPath, signatures) values (?, ?, ?, ?)",
                     params![key, r.id.output, out, sigs.join(" ")],
                 )
@@ -771,19 +851,20 @@ impl NixDb {
         // Nix records the outputs of a derivation registered again, which
         // is how the build trace entries of Nix before 2.35 find the
         // derivation they name by hash modulo.
-        let drv: Option<i64> = tx
-            .query_row(
-                "select id from ValidPaths where path = ?",
-                [key.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err(err()))?;
+        let drv: Option<i64> = one(
+            &tx,
+            "select id from ValidPaths where path = ?",
+            [key.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err(err()))?;
         if let Some(drv) = drv {
             for (name, path) in
                 crate::Store::output_of_derivation(self.store().ok().as_ref(), &r.id.drv_path)
             {
-                tx.execute(
+                run(
+                    &tx,
                     "insert or replace into DerivationOutputs (drv, id, path) values (?, ?, ?)",
                     params![drv, name, self.dir.print(&path)],
                 )
@@ -854,14 +935,14 @@ impl NixDb {
     /// The derivation `ValidPaths` records for the path `path`, if any.
     fn deriver_of(&self, path: &str) -> Result<Option<StorePath>> {
         let conn = self.conn.lock().unwrap();
-        let deriver: Option<Option<String>> = conn
-            .query_row(
-                "select deriver from ValidPaths where path = ?",
-                [path],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err("querying derivations"))?;
+        let deriver: Option<Option<String>> = one(
+            &conn,
+            "select deriver from ValidPaths where path = ?",
+            [path],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err("querying derivations"))?;
         drop(conn);
         Ok(deriver
             .flatten()

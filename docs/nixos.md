@@ -52,7 +52,7 @@ called by and maps Nix's command line onto its own:
 | `nix-daemon` | `cranix --store /nix daemon` on Nix's socket, or on the socket systemd passes (`nix-daemon.socket`); `NIX_REMOTE=local?...` selects the local store with its settings |
 | `nix-instantiate` | `instantiate`; `--eval [--strict]` is `eval`; `--find-file NAME` prints the search path entry; `--parse` prints the parsed expression |
 | `nix-build` | `build`, with `--no-out-link` as `--no-link`; a file given as `<nixpkgs/nixos>` is looked up in the search path |
-| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `-q -R`, and `--realise` of valid paths and of derivations (`DRV`, `DRV!OUT`, `DRV^OUT`), which builds them, with `--add-root` |
+| `nix-store` | `--load-db`, `--dump-db`, `--add`, `--verify`, `--dump`, `--restore`, `--serve`, `--query` with every question Nix answers, and `--realise` of valid paths and of derivations (`DRV`, `DRV!OUT`, `DRV^OUT`), which builds them, with `--add-root` |
 | `nix-env` | `cranix nix-env`; `-p PROFILE --set PATH`, which `nixos-rebuild`, `darwin-rebuild` and home-manager use to switch a profile, adds a generation |
 | `nix-channel` | `--list`, `--add URL [NAME]`, `--remove NAME` and `--update [NAME...]` with `~/.nix-channels` and the channels profile, as Nix keeps them |
 | `nix-collect-garbage`, `nix-store --gc` | `store gc`, which on the system store also keeps what Nix's roots in `/nix/var/nix/gcroots` keep; `-d` and `--delete-older-than` first delete old generations of the user's profiles, and as root of all profiles |

@@ -210,14 +210,11 @@ impl View {
 
     /// Every valid path.
     pub fn all(&mut self) -> Result<BTreeSet<StorePath>, String> {
-        if let Some((cache, url)) = &self.cache {
+        if let Some((cache, _)) = &self.cache {
             let all = cache.all_paths(&self.dir)?;
-            return all.map(BTreeSet::from_iter).ok_or_else(|| {
-                format!(
-                    "operation 'queryAllValidPaths' is not supported by store '{}'",
-                    cranix_store::binary_cache::redact_url(url)
-                )
-            });
+            return all
+                .map(BTreeSet::from_iter)
+                .ok_or_else(|| self.unsupported("queryAllValidPaths"));
         }
         match (&mut self.daemon, &self.local) {
             (Some(s), _) => s.query_all_valid_paths(),
@@ -331,20 +328,60 @@ impl View {
     /// Unpacks a path of the daemon or the cache to `dest`.
     fn fetch(&mut self, e: &Entry, dest: &Path) -> Result<(), String> {
         if let Some(s) = &mut self.daemon {
-            let mut data = Vec::new();
-            s.nar_from_path(&e.info.path, &mut data)?;
-            nar::restore(std::io::Cursor::new(data), dest)
-                .map_err(|x| format!("unpacking '{}': {x}", self.dir.print(&e.info.path)))?;
+            let shown = self.dir.print(&e.info.path);
+            cranix_store::pipe::piped(
+                |w| s.nar_from_path(&e.info.path, w),
+                |nar| nar::restore(nar, dest).map_err(|x| format!("unpacking '{shown}': {x}")),
+            )?;
         } else if let (Some((cache, _)), Some(ni)) = (&self.cache, &e.cached) {
             cache.fetch_nar(&self.dir, ni, dest)?;
         }
         Ok(())
     }
 
+    /// The valid paths that refer to `p`.
+    pub fn referrers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+        match (&mut self.daemon, &self.local) {
+            (Some(s), _) => s.query_referrers(p),
+            (None, Some(s)) => s.referring_paths(p),
+            (None, None) => Err(self.unsupported("queryReferrers")),
+        }
+    }
+
+    /// The valid derivations with the output `p`.
+    pub fn valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+        match (&mut self.daemon, &self.local) {
+            (Some(s), _) => s.query_valid_derivers(p),
+            (None, Some(s)) => s.valid_derivers(p),
+            (None, None) => Err(self.unsupported("queryValidDerivers")),
+        }
+    }
+
+    /// The roots of the garbage collector, with the path each keeps.
+    pub fn roots(&mut self) -> Result<BTreeSet<(String, StorePath)>, String> {
+        match (&mut self.daemon, &self.local) {
+            (Some(s), _) => Ok(s.find_roots()?.into_iter().collect()),
+            (None, Some(s)) => Ok(s
+                .list_roots()?
+                .into_iter()
+                .map(|(link, p)| (link.to_string_lossy().into_owned(), p))
+                .collect()),
+            (None, None) => Err(self.unsupported("findRoots")),
+        }
+    }
+
+    fn unsupported(&self, what: &str) -> String {
+        let url = self.cache.as_ref().map_or("", |(_, url)| url);
+        format!(
+            "operation '{what}' is not supported by store '{}'",
+            cranix_store::binary_cache::redact_url(url)
+        )
+    }
+
     /// The path of an output of a derivation, if it is known. Outputs that
     /// depend on content-addressed ones are those of the derivation with
     /// its inputs resolved.
-    fn output_path(
+    pub fn output_path(
         &mut self,
         drv: &StorePath,
         d: &Derivation,

@@ -31,8 +31,18 @@ impl Repl {
 
     /// Runs the repl with `args` on `input`, from the root.
     fn run_with(&self, input: impl AsRef<[u8]>, args: &[&str]) -> Output {
-        let mut c = Command::new(CRANIX)
-            .env("XDG_DATA_HOME", self.root.join("data"))
+        finish(&mut self.command(args), input.as_ref())
+    }
+
+    /// Runs the repl on `input` with the program `editor` as `$EDITOR`.
+    fn edit(&self, input: &str, editor: &std::path::Path) -> Output {
+        finish(self.command(&[]).env("EDITOR", editor), input.as_bytes())
+    }
+
+    /// The repl with `args`, started from the root.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(CRANIX);
+        c.env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("NIX_CONF_DIR", self.root.join("etc"))
@@ -45,15 +55,21 @@ impl Repl {
             .arg(self.root.join("store"))
             .arg("repl")
             .args(args)
-            .current_dir(&self.root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        c.stdin.as_mut().unwrap().write_all(input.as_ref()).unwrap();
-        c.wait_with_output().unwrap()
+            .current_dir(&self.root);
+        c
     }
+}
+
+/// The output of `c` for `input`.
+fn finish(c: &mut Command, input: &[u8]) -> Output {
+    let mut c = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.as_mut().unwrap().write_all(input).unwrap();
+    c.wait_with_output().unwrap()
 }
 
 impl Drop for Repl {
@@ -698,7 +714,8 @@ fn a_shell_returns_to_the_repl() {
 
 /// Types `inputs` into a repl on a terminal, each once the prompt is there
 /// again, and returns what it prints. An input of `^C` is typed while the
-/// one before it runs.
+/// one before it runs. With `^C late`, the programs that the repl started get
+/// the signal first.
 fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
     use std::io::Read;
     use std::os::fd::FromRawFd;
@@ -717,6 +734,8 @@ fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
         .env("HOME", repl.root.join("home"))
         .env("NIX_CONF_DIR", repl.root.join("etc"))
         .env("NIX_PATH", "")
+        .env_remove("NIX_CONFIG")
+        .env_remove("CRANIX_CONFIG")
         .stdin(side.try_clone().unwrap())
         .stderr(side)
         .stdout(Stdio::piped())
@@ -736,10 +755,15 @@ fn on_a_terminal(repl: &Repl, inputs: &[&str]) -> (Vec<String>, String) {
     };
     // Each line is typed once the prompt for it is there.
     for line in inputs {
-        if *line == "^C" {
+        if line.starts_with("^C") {
             // The line before is echoed whole when it is carried out.
             read_until(&mut shown, |s| s.contains("\r\r\n"));
             std::thread::sleep(std::time::Duration::from_millis(500));
+            if *line == "^C late" {
+                let repl = process.id().to_string();
+                let _ = Command::new("pkill").args(["-INT", "-P", &repl]).status();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             // SAFETY: the process is a child that has not been waited for. It
             // leads a group, which a terminal interrupts as a whole.
             unsafe { libc::kill(-(process.id() as i32), libc::SIGINT) };
@@ -808,13 +832,14 @@ fn an_interrupt_ends_waiting_for_a_server() {
     let (out, shown) = on_a_terminal(
         &repl,
         &[
-            build, "^C", build, "^C", &fetch, "^C", &git, "^C", "40 + 2", ":q",
+            build, "^C", build, "^C late", &fetch, "^C", &fetch, "^C late", &git, "^C", &git,
+            "^C late", "40 + 2", ":q",
         ],
     );
     assert_eq!(out, ["42"], "{shown}");
     assert_eq!(
         shown.matches("interrupted by the user").count(),
-        4,
+        6,
         "{shown}"
     );
     assert!(!shown.contains("retrying"), "{shown}");
@@ -863,4 +888,125 @@ fn an_interrupted_download_is_made_again() {
         ],
     );
     assert_eq!(out, ["\"old\"", "\"new\""], "{shown}");
+}
+
+#[test]
+fn flakes_and_the_editor() {
+    let r = Repl::new("flake");
+    let flake = r.root.join("f");
+    fs::create_dir_all(&flake).unwrap();
+    fs::write(
+        flake.join("flake.nix"),
+        "{ outputs = _: { answer = 41; }; }",
+    )
+    .unwrap();
+    // An editor that changes the file it is given.
+    let editor = r.root.join("editor");
+    fs::write(
+        &editor,
+        "#!/bin/sh\nfor f; do case $f in /*) file=$f ;; esac; done\n\
+         echo \"edits $(basename \"$file\")\"\nsed 's/41/42/' \"$file\" > \"$file.new\"\n\
+         cat \"$file.new\" > \"$file\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(r.root.join("f.nix"), "{\n  f = x: x + 41;\n}\n").unwrap();
+    let input = format!(
+        "builtins.setEnv or 1\n:lf {0}\nanswer\n:e {0}/flake.nix\nanswer\n:l f.nix\nf 0\n:e f\nf 0\n:e {{ }}\n:lf\n",
+        flake.display()
+    );
+    let o = r.edit(&input, &editor);
+    let out = lines(&o.stdout);
+    let numbers: Vec<&str> = out
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.parse::<u32>().is_ok() || l.starts_with("edits"))
+        .collect();
+    let want = [
+        "1",
+        "41",
+        "edits flake.nix",
+        "42",
+        "41",
+        "edits f.nix",
+        "42",
+    ];
+    assert_eq!(numbers, want, "{o:?}");
+    let err = lines(&o.stderr).join("\n");
+    assert!(err.contains("has no source location information"), "{err}");
+    assert!(err.contains("without a path specified"), "{err}");
+}
+
+/// A terminal: the side a user types on, and the side of the program.
+fn terminal() -> (fs::File, fs::File) {
+    use std::os::fd::FromRawFd;
+    unsafe {
+        let user = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(user >= 0);
+        assert_eq!(libc::grantpt(user), 0);
+        assert_eq!(libc::unlockpt(user), 0);
+        let name = std::ffi::CStr::from_ptr(libc::ptsname(user)).to_owned();
+        let program = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        assert!(program >= 0);
+        (fs::File::from_raw_fd(user), fs::File::from_raw_fd(program))
+    }
+}
+
+#[test]
+fn lines_are_edited_on_a_terminal() {
+    use std::io::Read;
+    let r = Repl::new("terminal");
+    let (mut user, program) = terminal();
+    let mut c = r
+        .command(&[])
+        .env("TERM", "xterm")
+        .stdin(program)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut screen = c.stderr.take().unwrap();
+    // What was typed counts once the prompt is there with an empty line.
+    let mut shown = String::new();
+    let mut prompt = |shown: &mut String| {
+        let mut b = [0u8; 4096];
+        // The line is drawn once since the last one ended: a line that was
+        // cleared again looks the same.
+        let fresh = |shown: &str| {
+            let line = shown.rsplit("\r\n").next().unwrap();
+            line.ends_with("> \x1b[K") && line.matches('\r').count() == 1
+        };
+        while !fresh(shown) {
+            let n = screen.read(&mut b).unwrap();
+            assert!(n > 0, "{shown}");
+            shown.push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+        std::mem::take(shown)
+    };
+    let mut typed = |keys: &str| {
+        prompt(&mut shown);
+        user.write_all(keys.as_bytes()).unwrap();
+    };
+    typed("greeting = \"hi\"\r");
+    // Moves with the arrows and Control, and deletes both ways.
+    typed("1 + 30\x1b[D\x1b[3~\x01\x0540\x7f\r");
+    typed("2x\x02\x04\x06 * 4\x01\x1b[C\x1b[D0\x1b[F\x1b[H\x1b[4~\r");
+    // Words, the start and the end of the line are cut.
+    typed("junk 5 junk junk\x17\x17\x1b[1~\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x15\r");
+    typed("6 junk\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x0b\r");
+    // Completes a name, and lists those that share what was typed.
+    typed("gree\t + \"!\"\r");
+    typed("builtins.to\t\t\x15\"\u{e4}\u{20ac}\"\r");
+    // The history, back to `gree…` and forth again.
+    typed("\x1b[A\x1b[A\x1b[B\x1bOB\x1b[A\r");
+    typed("half a line\x03");
+    typed("7\x0c\r");
+    typed("\x04");
+    let mut out = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    assert!(c.wait().unwrap().success());
+    let out = lines(out.as_bytes());
+    let text = "\"\u{e4}\u{20ac}\"";
+    assert_eq!(out, ["35", "8", "5", "6", "\"hi!\"", text, text, "7"]);
 }

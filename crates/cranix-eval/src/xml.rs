@@ -174,7 +174,7 @@ impl Writer<'_> {
     fn element(&mut self, v: &Value, top: bool) -> R<()> {
         let v = match v {
             Value::Thunk(t) if !self.opts.strict => t.peek(),
-            Value::Lambda(_) if !self.opts.strict && !top => None,
+            Value::Lambda(..) if !self.opts.strict && !top => None,
             v => Some(self.ev.force(v)?),
         };
         let Some(v) = v else {
@@ -232,16 +232,16 @@ impl Writer<'_> {
                 self.attrs(a)?;
                 self.xml.close();
             }
-            Value::Lambda(c) => {
-                let at = self.location(Some(c.def.pos));
+            Value::Lambda(def, _) => {
+                let at = self.location(Some(def.get().pos));
                 self.xml.open("function", &at.attrs(None));
-                match &c.def.formals {
+                match &def.get().formals {
                     Some(f) => {
                         let mut attrs = Vec::new();
                         if f.ellipsis {
                             attrs.push(("ellipsis", "1"));
                         }
-                        if let Some(n) = &c.def.arg {
+                        if let Some(n) = &def.get().arg {
                             attrs.push(("name", n.as_str()));
                         }
                         self.xml.open("attrspat", &attrs);
@@ -254,7 +254,7 @@ impl Writer<'_> {
                         self.xml.close();
                     }
                     None => {
-                        let arg = c.def.arg.as_ref().map_or("", |a| a.as_str());
+                        let arg = def.get().arg.as_ref().map_or("", |a| a.as_str());
                         self.xml.empty("varpat", &[("name", arg)]);
                     }
                 }

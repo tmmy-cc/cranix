@@ -342,7 +342,10 @@ impl Store {
                 .collect()
         };
         if todo.len() > 1 {
-            self.cache_order();
+            let mut parts: Vec<&str> = todo.iter().map(|p| p.hash_part()).collect();
+            for &i in self.cache_order() {
+                parts = self.subst.caches[i].ask_ahead(&parts);
+            }
             parallel(&todo, self.subst.jobs, |p| {
                 self.lookup(p);
             });
@@ -725,7 +728,7 @@ impl Store {
         cache.fetch_nar(&self.dir, ni, &tmp)?;
         fsutil::remove_all(&real)?;
         fs::rename(&tmp, &real).map_err(|e| format!("moving '{}' into the store: {e}", ni.path))?;
-        canonicalise(&real)?;
+        fsutil::canonicalise_top(&real)?;
         Ok(true)
     }
 

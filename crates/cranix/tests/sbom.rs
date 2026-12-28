@@ -221,3 +221,65 @@ fn build_time_needs_no_outputs() {
     assert_eq!(names(&doc["components"]), ["libfoo", "tool"]);
     assert_eq!(doc, env.sbom(&["--build-time", "--no-fetch-deps"]));
 }
+
+#[test]
+fn scans_of_binaries_and_sources() {
+    let env = Env::new("scan");
+    // An executable that names the compiler, and has no list of its crates.
+    let mut elf = b"\x7fELF".to_vec();
+    elf.extend([0; 200]);
+    elf.extend(b"/rustc/0123456789/library/core/src/panicking.rs\0");
+    fs::write(env.root.join("elf"), elf).unwrap();
+    let source = env.root.join("source");
+    fs::create_dir_all(source.join("node_modules/hidden")).unwrap();
+    let lock = |name: &str| {
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        )
+    };
+    fs::write(source.join("Cargo.lock"), lock("found")).unwrap();
+    fs::write(
+        source.join("node_modules/hidden/Cargo.lock"),
+        lock("hidden"),
+    )
+    .unwrap();
+    fs::write(
+        source.join("package-lock.json"),
+        r#"{"name":"app","version":"3.0.0","lockfileVersion":3,"packages":{
+            "":{"name":"app","version":"3.0.0"},
+            "node_modules/left-pad":{"version":"1.3.0"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        env.root.join("app.nix"),
+        r#"
+let
+  elf = builtins.path { path = ./elf; name = "elf"; };
+  tarball = derivation {
+    name = "archive.tar"; system = builtins.currentSystem; builder = "/bin/sh";
+    args = [ "-c" "printf archive > $out" ];
+    url = "https://example.org/archive.tar";
+    outputHashAlgo = "sha256"; outputHashMode = "flat";
+    outputHash = builtins.hashString "sha256" "archive";
+  };
+in derivation {
+  name = "app-3.0.0"; pname = "app"; version = "3.0.0";
+  system = builtins.currentSystem; builder = "/bin/sh";
+  srcs = [ tarball (builtins.path { path = ./source; name = "source"; }) ];
+  args = [ "-c" "/bin/mkdir -p $out/bin; /bin/cat ${elf} > $out/bin/app; /bin/chmod 755 $out/bin/app" ];
+}
+"#,
+    )
+    .unwrap();
+
+    let plain = env.sbom(&[]);
+    let root = &plain["metadata"]["component"];
+    assert!(names(&root["components"]).is_empty(), "{root}");
+    assert!(root.to_string().contains("https://example.org/archive.tar"));
+
+    let doc = env.sbom(&["--scan-binaries", "--scan-sources"]);
+    let root = &doc["metadata"]["component"];
+    assert_eq!(names(&root["components"]), ["found", "left-pad"]);
+    assert!(root.to_string().contains("/bin/app"), "{root}");
+}

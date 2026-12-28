@@ -698,7 +698,7 @@ target/release/cranix eval --expr '(import <nixpkgs> {}).hello.drvPath' -I nixpk
 ```
 
 ```bash
-target/release/cranix --store ~/oxstore build tests/build.nix -j 8 -L
+target/release/cranix --store ~/cranix-store build tests/build.nix -j 8 -L
 ```
 
 ```bash
@@ -728,11 +728,11 @@ target/release/cranix copy --to 'file:///tmp/cache?compression=zstd&secret-key=/
 ```
 
 ```bash
-target/release/cranix --store ~/oxstore daemon --socket /tmp/cranix.sock
+target/release/cranix --store ~/cranix-store daemon --socket /tmp/cranix.sock
 ```
 
 ```bash
-nix-store --store "unix:///tmp/cranix.sock?store=$HOME/oxstore/store" -q --references PATH
+nix-store --store "unix:///tmp/cranix.sock?store=$HOME/cranix-store/store" -q --references PATH
 ```
 
 ```bash
@@ -832,8 +832,8 @@ them. `nix-env -q --json` and `profile diff-closures` print what Nix
 prints.
 
 ```bash
-target/release/cranix --store ~/oxstore nix-env -p /tmp/p/env -f tests/profiles.nix -iA hello
-target/release/cranix --store ~/oxstore profile install --profile /tmp/p/new nixpkgs#hello
+target/release/cranix --store ~/cranix-store nix-env -p /tmp/p/env -f tests/profiles.nix -iA hello
+target/release/cranix --store ~/cranix-store profile install --profile /tmp/p/new nixpkgs#hello
 ```
 
 ### Shell completion
@@ -881,7 +881,7 @@ man -l /tmp/cranix-man/man5/cranix-conf.5
 macOS has no shell in the sandbox unless one is listed:
 
 ```bash
-target/release/cranix --store ~/oxstore build tests/build.nix --option sandbox true --option sandbox-paths "/bin/sh /bin/bash /bin/cat /bin/mkdir"
+target/release/cranix --store ~/cranix-store build tests/build.nix --option sandbox true --option sandbox-paths "/bin/sh /bin/bash /bin/cat /bin/mkdir"
 ```
 
 ## NixOS and nix-darwin
@@ -898,6 +898,9 @@ nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath
 with `services.cranix.enable = true`, and take cranix's own settings in
 `services.cranix.settings`. On the system store, garbage collection also
 keeps what Nix's roots in `/nix/var/nix/gcroots` keep.
+`packages.<system>.cranix-profiled` is the same program, compiled twice: the
+second time with a profile of evaluating packages, which makes evaluation
+some percent faster. No binary cache has it.
 [docs/nixos.md](docs/nixos.md) describes the
 commands, the two-step switch of a system to cranix and the way back.
 
@@ -1006,6 +1009,13 @@ set to a non-empty value.
 * `crates/cranix/tests/flake_build.rs` runs a flake package with `cranix run`
   and `cranix shell` through a `cranix daemon` that builds it, and checks
   the error without any builder.
+* `crates/cranix-daemon/tests/protocol.rs` sends the operations of the worker
+  protocol word by word, as clients of several versions do.
+* `crates/cranix/tests/forge_inputs.rs` and `git_remotes.rs` fetch from a
+  fake GitHub, GitLab and SourceHut and from a Git repository that is read as
+  a remote one.
+* `crates/cranix/tests/repl.rs` types into the REPL, through a pipe and on a
+  terminal, and interrupts it.
 * `crates/cranix-store/tests/realisations.rs` signs the realisation of a
   content-addressed build, uploads it, substitutes it into a store that
   cannot build, and refuses one signed by an untrusted key.
@@ -1020,6 +1030,8 @@ set to a non-empty value.
   `legacyPackages`, nested `hydraJobs`, non-derivation and broken outputs;
   and `nixpkgs#hello.drvPath`. `--network` adds remote Git and GitHub inputs.
   The unit tests round-trip a `flake.lock` written by Nix.
+* `tests/store-query.py` compares the answers of `nix-store --query` with
+  those of Nix, for the outputs, derivations and links of a small closure.
 * `tests/git-hashing.py` compares the `git` hashing mode with Nix:
   `hash path --mode git`, `store add --mode git` and its content
   addresses, the `.drv` files of git-hashed derivations, the errors for a
@@ -1117,6 +1129,11 @@ set to a non-empty value.
   `nix-store --verify --check-contents` passes after cranix builds, either
   collector keeps the other's GC roots and the roots of a build running in
   the other tool, and both add paths concurrently.
+* `tests/crash-safety.sh` kills clients and daemons at random moments of
+  builds, substitutions, copies and collections, and checks that the store
+  is whole and that the operation succeeds when it is run again.
+* `tests/gc-while-building.sh` collects garbage through the daemon while
+  clients build through it.
 * `tests/http-cache.sh` uploads a closure to a local HTTP cache (the
   `cache-server` example of `cranix-store`) and reads it back with
   `nix path-info`, `nix store verify` and `nix copy`. The same server backs
@@ -1241,6 +1258,9 @@ The tests that need private hardware or hosts are run by hand:
 fallback), `tests/registry-live.sh` and the Nitrokey
 ([docs/nitrokey.md](docs/nitrokey.md)).
 
+`scripts/coverage.sh DIR` runs the workspace tests and the scripts of `tests/`
+that CI runs, and writes a report of the lines they reach to `DIR/html`.
+
 ## Profiling
 
 The `cranix` binary uses mimalloc. On macOS its C sources are compiled and
@@ -1274,12 +1294,12 @@ the tools are identical.
 
 | Workload        | cranix            | Nix               | Lix               |
 |-----------------|------------------:|------------------:|------------------:|
-| hello           |   63 MiB, 0.17 s  |  106 MiB, 0.23 s  |  135 MiB, 0.20 s  |
-| python3         |   63 MiB, 0.18 s  |  107 MiB, 0.24 s  |  137 MiB, 0.20 s  |
-| git             |   88 MiB, 0.26 s  |  148 MiB, 0.31 s  |  190 MiB, 0.28 s  |
-| NixOS           |  523 MiB, 1.39 s  |  566 MiB, 1.37 s  |  611 MiB, 1.26 s  |
-| release.nix     |   42 MiB, 0.08 s  |   66 MiB, 0.12 s  |   81 MiB, 0.10 s  |
-| haskellPackages | 2066 MiB, 9.35 s  | 2076 MiB, 10.81 s | 2984 MiB, 10.43 s |
+| hello           |   60 MiB, 0.14 s  |  106 MiB, 0.23 s  |  135 MiB, 0.19 s  |
+| python3         |   61 MiB, 0.15 s  |  107 MiB, 0.24 s  |  137 MiB, 0.20 s  |
+| git             |   84 MiB, 0.22 s  |  147 MiB, 0.31 s  |  190 MiB, 0.27 s  |
+| NixOS           |  439 MiB, 1.20 s  |  566 MiB, 1.35 s  |  611 MiB, 1.24 s  |
+| release.nix     |   43 MiB, 0.06 s  |   66 MiB, 0.12 s  |   81 MiB, 0.10 s  |
+| haskellPackages | 1921 MiB, 8.15 s  | 2075 MiB, 10.21 s | 2984 MiB, 10.09 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
 values with the smallest footprint for haskellPackages. Single release.nix
