@@ -158,7 +158,8 @@ fn lower_lambda(def: &'static LambdaDef) -> &'static LambdaDef {
             .map(|(n, d)| (n.clone(), d.map(lower)))
             .collect(),
         ellipsis: f.ellipsis,
-        positions: f.positions,
+        positions: f.positions.clone(),
+        args: OnceCell::new(),
     });
     leak(LambdaDef {
         name: def.name.clone(),
@@ -237,17 +238,13 @@ impl Builder {
                     slots: lower_all(&def.slots).into(),
                     new_env: def.new_env,
                     rec: def.rec,
-                    statics: def
-                        .statics
-                        .iter()
-                        .map(|(k, e)| (k.clone(), lower(e)))
-                        .collect(),
+                    names: def.names.clone(),
+                    statics: def.statics.iter().map(|e| lower(e)).collect(),
                     dynamics: def
                         .dynamics
                         .iter()
-                        .map(|(k, v)| (lower(k), lower(v)))
+                        .map(|(k, v, pos)| (lower(k), lower(v), *pos))
                         .collect(),
-                    positions: def.positions,
                 };
                 self.ops.push(Op::Attrs(leak(def)));
             }

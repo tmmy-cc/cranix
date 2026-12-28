@@ -1323,8 +1323,10 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
         let f = ev.call(&f, v.clone())?;
         return auto_call(ev, cli, f);
     }
-    let Value::Lambda(c) = &v else { return Ok(v) };
-    let Some(formals) = &c.def.formals else {
+    let Value::Lambda(def, _) = &v else {
+        return Ok(v);
+    };
+    let Some(formals) = &def.get().formals else {
         return Ok(v);
     };
     let mut entries = Vec::new();

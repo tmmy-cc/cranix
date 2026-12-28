@@ -778,7 +778,7 @@ impl Show<'_> {
 
     /// The attributes of the output at `path`, failing as Nix's evaluation
     /// cache cursors do for other values.
-    fn attrs(&self, v: &Value, path: &[String]) -> R<Rc<cranix_eval::value::Attrs>> {
+    fn attrs(&self, v: &Value, path: &[String]) -> R<cranix_eval::value::Attrs> {
         match self.ev.force(v)? {
             Value::Attrs(a) => Ok(a),
             _ => err(format!("'{}' is not an attribute set", path.join("."))),

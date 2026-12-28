@@ -143,7 +143,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         copy: true,
     };
 
-    for (k, v) in attrs.entries_uncached().iter() {
+    for (k, v) in attrs.iter() {
         let key = k.as_str();
         if key == "__ignoreNulls" {
             continue;

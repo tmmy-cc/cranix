@@ -26,6 +26,7 @@ pub struct Syms {
     pub out_path: Sym,
     pub to_string: Sym,
     pub functor: Sym,
+    pub overrides: Sym,
     pub ty: Sym,
     pub drv_path: Sym,
     pub name: Sym,
@@ -183,6 +184,7 @@ impl Eval {
                 out_path: Sym::new("outPath"),
                 to_string: Sym::new("__toString"),
                 functor: Sym::new("__functor"),
+                overrides: Sym::new("__overrides"),
                 ty: Sym::new("type"),
                 drv_path: Sym::new("drvPath"),
                 name: Sym::new("name"),
@@ -303,39 +305,25 @@ impl Eval {
         &self,
         def: &crate::compile::AttrsDef,
         env: &Env,
-        entries: &mut Vec<(Sym, Value)>,
+        entries: &mut Vec<(Sym, Value, Option<Pos>)>,
     ) -> R<()> {
-        let key = Sym::new("__overrides");
-        if def.statics.binary_search_by(|(k, _)| k.cmp(&key)).is_err() {
-            return Ok(());
-        }
-        let Some((_, v)) = entries.iter().find(|(k, _)| *k == key) else {
+        let key = &self.syms.overrides;
+        let Some((_, v, _)) = entries.iter().find(|(k, ..)| k == key) else {
             return Ok(());
         };
         let v = v.clone();
         let ov = self.with_frame(self.force_attrs(&v), || {
             Frame::new("while evaluating the `__overrides` attribute", None)
         })?;
-        let mut added = false;
         for (k, x) in ov.iter() {
-            match def.statics.binary_search_by(|(s, _)| s.cmp(k)) {
-                Ok(j) => {
-                    env.set(j, x.get());
-                    if let Some(e) = entries.iter_mut().find(|(s, _)| s == k) {
-                        e.1 = x.get();
-                    }
-                }
-                Err(_) => match entries.iter_mut().find(|(s, _)| s == k) {
-                    Some(e) => e.1 = x.get(),
-                    None => {
-                        entries.push((k.clone(), x.get()));
-                        added = true;
-                    }
-                },
+            if let Some(slot) = def.names.find(k) {
+                env.set(slot, x.get());
             }
-        }
-        if added {
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let entry = (k.clone(), x.get(), ov.position(k));
+            match entries.binary_search_by(|e| e.0.cmp(k)) {
+                Ok(i) => entries[i] = entry,
+                Err(i) => entries.insert(i, entry),
+            }
         }
         Ok(())
     }
@@ -719,10 +707,7 @@ impl Eval {
     fn lazy(&self, e: &'static Expr, env: &Env, filled: bool) -> Value {
         match e {
             Expr::Const(v) => v.clone(),
-            Expr::Lambda(def) => Value::Lambda(Rc::new(Closure {
-                def,
-                env: env.clone(),
-            })),
+            Expr::Lambda(def) => Value::lambda(def, env.clone()),
             Expr::Local { up, idx } if *up > 0 || filled => lookup(env, *up).alias(*idx as usize),
             _ => Value::lazy(e, env.clone()),
         }
@@ -924,10 +909,7 @@ impl Eval {
             Expr::Attrs(def) => self.make_attrs(def, env),
             Expr::Let { slots, body } => self.eval(body, &self.let_env(slots, env)),
             Expr::List(items) => Ok(self.make_list(items, env)),
-            Expr::Lambda(def) => Ok(Value::Lambda(Rc::new(Closure {
-                def,
-                env: env.clone(),
-            }))),
+            Expr::Lambda(def) => Ok(Value::lambda(def, env.clone())),
             Expr::App { f, args, pos } => {
                 let mut fv = self.eval(f, env)?;
                 for a in args.iter() {
@@ -1095,34 +1077,31 @@ impl Eval {
         } else {
             env.clone()
         };
-        let mut entries: Vec<(Sym, Value)> = def
-            .statics
-            .iter()
-            .map(|(k, e)| (k.clone(), self.lazy(e, &env2, true)))
+        let lazy = |e: &'static Expr| self.lazy(e, &env2, true);
+        if def.dynamics.is_empty() && !(def.rec && def.names.find(&self.syms.overrides).is_some()) {
+            let item = |i: usize| Item::new(lazy(def.statics[i]));
+            return Ok(Value::Attrs(Attrs::build(def.names.clone(), item)));
+        }
+        let names = def.names.list().iter().enumerate();
+        let mut entries: Vec<(Sym, Value, Option<Pos>)> = names
+            .map(|(i, k)| (k.clone(), lazy(def.statics[i]), def.names.position(i)))
             .collect();
-        if !def.dynamics.is_empty() {
-            for (k, v) in def.dynamics.iter() {
-                let kv = self.eval(k, &env2)?;
-                if let Value::Null = kv {
-                    continue;
-                }
-                let ks = Sym::new(&self.force_str(&kv)?.s);
-                entries.push((ks, self.lazy(v, &env2, true)));
+        for (k, v, pos) in def.dynamics.iter() {
+            let kv = self.eval(k, &env2)?;
+            if let Value::Null = kv {
+                continue;
             }
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            if entries.windows(2).any(|w| w[0].0 == w[1].0) {
-                let d = entries.windows(2).find(|w| w[0].0 == w[1].0).unwrap()[0]
-                    .0
-                    .clone();
-                return err(format!("dynamic attribute '{d}' already defined"));
-            }
+            let ks = Sym::new(&self.force_str(&kv)?.s);
+            entries.push((ks, lazy(v), Some(*pos)));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(w) = entries.windows(2).find(|w| w[0].0 == w[1].0) {
+            return err(format!("dynamic attribute '{}' already defined", w[0].0));
         }
         if def.rec {
             self.apply_overrides(def, &env2, &mut entries)?;
         }
-        Ok(Value::attrs(
-            Attrs::from_sorted(entries).with_positions(def.positions),
-        ))
+        Ok(Value::Attrs(Attrs::from_defined(entries)))
     }
 
     pub(crate) fn let_env(&self, slots: &'static [&'static Expr], env: &Env) -> Env {
@@ -1142,10 +1121,7 @@ impl Eval {
     }
 
     pub(crate) fn closure(&self, def: &'static LambdaDef, env: &Env) -> Value {
-        Value::Lambda(Rc::new(Closure {
-            def,
-            env: env.clone(),
-        }))
+        Value::lambda(def, env.clone())
     }
 
     pub(crate) fn lazy_arg(&self, e: &'static Expr, env: &Env) -> Value {
@@ -1350,16 +1326,17 @@ impl Eval {
         // A function of one variable evaluates its argument in its scope,
         // and one with a set pattern right away. Others may use it twice.
         let arg = match f {
-            Value::Lambda(_) => arg,
+            Value::Lambda(..) => arg,
             _ => arg.shared(),
         };
         match f {
-            Value::Lambda(c) => {
-                let r = self.call_lambda(c, arg, site);
+            Value::Lambda(def, scope) => {
+                let def = def.get();
+                let r = self.call_lambda(def, scope, arg, site);
                 r.map_err(|mut e| {
                     e.trace.push(Frame::detail(
-                        format!("while calling {}", Self::fn_name(c.def)),
-                        Some(c.def.pos),
+                        format!("while calling {}", Self::fn_name(def)),
+                        Some(def.pos),
                     ));
                     if site.is_some() {
                         e.trace.push(Frame::detail("from call site", site));
@@ -1368,20 +1345,19 @@ impl Eval {
                 })
             }
             Value::PrimOp(app) => {
-                if app.args.len() + 1 == app.op.arity {
-                    let mut args = Vec::with_capacity(app.op.arity);
-                    args.extend(app.args.iter().cloned());
-                    args.push(arg);
-                    self.profile_enter(Func::Primop(app.op.name, site));
-                    let r = (app.op.f)(self, &args);
+                let (op, given) = (app.op(), app.args());
+                if given.len() + 1 == op.arity {
+                    let mut args = [const { Value::Null }; PrimOp::MAX_ARITY];
+                    args[..given.len()].clone_from_slice(given);
+                    args[given.len()] = arg;
+                    self.profile_enter(Func::Primop(op.name, site));
+                    let r = (op.f)(self, &args[..op.arity]);
                     self.profile_leave();
                     self.with_frame(r, || {
-                        Frame::new(format!("while calling the '{}' builtin", app.op.name), site)
+                        Frame::new(format!("while calling the '{}' builtin", op.name), site)
                     })
                 } else {
-                    let mut args = app.args.clone();
-                    args.push(arg);
-                    Ok(Value::PrimOp(Rc::new(PrimOpApp { op: app.op, args })))
+                    Ok(Value::PrimOp(app.with(arg)))
                 }
             }
             Value::Attrs(a) => match a.get(&self.syms.functor) {
@@ -1419,7 +1395,13 @@ impl Eval {
         }
     }
 
-    fn call_lambda(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
+    fn call_lambda(
+        &self,
+        def: &'static LambdaDef,
+        scope: &Env,
+        arg: Value,
+        site: Option<Pos>,
+    ) -> R<Value> {
         let d = self.depth.get();
         if d >= self.opts.max_call_depth {
             return crate::error::err_kind(
@@ -1430,8 +1412,8 @@ impl Eval {
         self.count_step()?;
         crate::stack::check()?;
         self.depth.set(d + 1);
-        self.profile_enter(Func::Lambda(c.def, site));
-        let r = self.call_lambda_inner(c, arg, site);
+        self.profile_enter(Func::Lambda(def, site));
+        let r = self.call_lambda_inner(def, scope, arg, site);
         self.profile_leave();
         self.depth.set(d);
         r
@@ -1500,10 +1482,15 @@ impl Eval {
         Err(Box::new(e))
     }
 
-    fn call_lambda_inner(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
-        let def = c.def;
+    fn call_lambda_inner(
+        &self,
+        def: &'static LambdaDef,
+        scope: &Env,
+        arg: Value,
+        site: Option<Pos>,
+    ) -> R<Value> {
         let Some(formals) = &def.formals else {
-            let en = Env::one(c.env.clone(), arg);
+            let en = Env::one(scope.clone(), arg);
             return self.eval(def.body, &en);
         };
         let name = match &def.name {
@@ -1535,10 +1522,10 @@ impl Eval {
         };
         drop(arg);
         let (count, whole) = (attrs.len(), def.arg.is_some().then(|| attrs.clone()));
-        let en = Env::empty(c.env.clone(), def.n_slots);
+        let en = Env::empty(scope.clone(), def.n_slots);
         let mut matched = 0;
         for (i, (fname, default)) in formals.entries.iter().enumerate() {
-            match Attrs::take(&mut attrs, fname) {
+            match attrs.take(fname) {
                 Some(v) => {
                     matched += 1;
                     en.set(i, v.unthunked());
@@ -1571,7 +1558,7 @@ impl Eval {
         if !formals.ellipsis && matched != count {
             let extra = attrs
                 .iter()
-                .find(|(k, _)| !formals.entries.iter().any(|(n, _)| n == k))
+                .find(|(k, _)| !formals.entries.iter().any(|(n, _)| n == *k))
                 .unwrap();
             let valid: Vec<&str> = formals.entries.iter().map(|(n, _)| n.as_str()).collect();
             let hint =
@@ -1596,14 +1583,14 @@ impl Eval {
 
     // ---- typed forcing ----
 
-    pub fn force_attrs(&self, v: &(impl Force + ?Sized)) -> R<Rc<Attrs>> {
+    pub fn force_attrs(&self, v: &(impl Force + ?Sized)) -> R<Attrs> {
         match self.force(v)? {
             Value::Attrs(a) => Ok(a),
             v => self.type_error("a set", &v),
         }
     }
 
-    pub fn force_list(&self, v: &(impl Force + ?Sized)) -> R<Rc<Vec<Item>>> {
+    pub fn force_list(&self, v: &(impl Force + ?Sized)) -> R<List> {
         match self.force(v)? {
             Value::List(l) => Ok(l),
             v => self.type_error("a list", &v),
@@ -1639,7 +1626,7 @@ impl Eval {
     pub fn force_fn(&self, v: &(impl Force + ?Sized)) -> R<Value> {
         let v = self.force(v)?;
         match &v {
-            Value::Lambda(_) | Value::PrimOp(_) => Ok(v),
+            Value::Lambda(..) | Value::PrimOp(_) => Ok(v),
             Value::Attrs(a) if a.get(&self.syms.functor).is_some() => Ok(v),
             _ => self.type_error("a function", &v),
         }
@@ -1658,7 +1645,7 @@ impl Eval {
     fn deep_force_inner(&self, v: &Value, seen: &mut std::collections::HashSet<usize>) -> R<()> {
         match v {
             Value::Attrs(a) => {
-                if !seen.insert(Rc::as_ptr(a) as usize) {
+                if !seen.insert(a.addr()) {
                     return Ok(());
                 }
                 for (k, x) in a.iter() {
@@ -1669,7 +1656,7 @@ impl Eval {
                 }
             }
             Value::List(l) => {
-                if !seen.insert(Rc::as_ptr(l) as usize) {
+                if !seen.insert(l.addr()) {
                     return Ok(());
                 }
                 for (i, x) in l.iter().enumerate() {
@@ -2010,14 +1997,14 @@ impl Eval {
         }
     }
 
-    fn operand_attrs(&self, v: &Value, side: &str, pos: Pos) -> R<Rc<Attrs>> {
+    fn operand_attrs(&self, v: &Value, side: &str, pos: Pos) -> R<Attrs> {
         match v {
             Value::Attrs(a) => Ok(a.clone()),
             v => self.expected("a set", v, operand_frame(side, BinOp::Update, pos)),
         }
     }
 
-    fn operand_list(&self, v: &Value, pos: Pos) -> R<Rc<Vec<Item>>> {
+    fn operand_list(&self, v: &Value, pos: Pos) -> R<List> {
         match v {
             Value::List(l) => Ok(l.clone()),
             v => self.expected(
@@ -2193,7 +2180,7 @@ impl Eval {
                 }
                 // Walk one side in key order and probe the other, so layered
                 // sets are compared without caching a merged copy.
-                for (k, v1) in x.entries_uncached().iter() {
+                for (k, v1) in x.iter() {
                     match y.get(k) {
                         Some(v2) if self.eq_member(&v1.get(), &v2)? => {}
                         _ => return Ok(false),
@@ -2283,10 +2270,10 @@ fn same_value(a: &Value, b: &Value) -> bool {
         return false;
     };
     match (&a, &b) {
-        (Value::Lambda(x), Value::Lambda(y)) => Rc::ptr_eq(x, y),
-        (Value::PrimOp(x), Value::PrimOp(y)) => Rc::ptr_eq(x, y),
-        (Value::Attrs(x), Value::Attrs(y)) => Rc::ptr_eq(x, y),
-        (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
+        (Value::Lambda(f, x), Value::Lambda(g, y)) => f.addr() == g.addr() && x.ptr_eq(y),
+        (Value::PrimOp(x), Value::PrimOp(y)) => x.ptr_eq(y),
+        (Value::Attrs(x), Value::Attrs(y)) => x.ptr_eq(y),
+        (Value::List(x), Value::List(y)) => x.ptr_eq(y),
         _ => false,
     }
 }

@@ -383,19 +383,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         crate::toml::from_toml_with(&ev.force_str(&a[0])?.s, timestamps)
     }),
     prim!("functionArgs", 1, |ev, a| match ev.force(&a[0])? {
-        Value::Lambda(c) => match &c.def.formals {
-            Some(f) => Ok(Value::attrs(
-                Attrs::from_unsorted(
-                    f.entries
-                        .iter()
-                        .map(|(k, d)| (k.clone(), Value::Bool(d.is_some())))
-                        .collect()
-                )
-                .with_positions(f.positions),
-            )),
-            None => Ok(Value::attrs(Attrs::default())),
-        },
-        Value::PrimOp(_) => Ok(Value::attrs(Attrs::default())),
+        Value::Lambda(def, _) => Ok(Value::Attrs(match &def.get().formals {
+            Some(f) => f.args.get_or_init(|| f.function_args()).clone(),
+            None => Attrs::default(),
+        })),
+        Value::PrimOp(_) => Ok(Value::Attrs(Attrs::default())),
         v => err(format!("expected a function but found {}", v.describe())),
     }),
     prim!("genList", 2, |ev, a| {
@@ -508,16 +500,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("intersectAttrs", 2, |ev, a| {
         let x = ev.force_attrs(&a[0])?;
         let y = ev.force_attrs(&a[1])?;
-        // `callPackage` intersects a few formals with the whole package set:
-        // walk the smaller side so the large one is only probed.
-        let v = if x.len() < y.len() {
-            x.iter()
-                .filter_map(|(k, _)| Some((k.clone(), y.item(k)?.clone())))
-                .collect()
-        } else {
-            y.iter().filter(|(k, _)| x.contains(k)).cloned().collect()
-        };
-        Ok(Value::attrs(Attrs::from_entries(v).positions_of(&y)))
+        Ok(Value::Attrs(Attrs::intersected(&x, &y)))
     }),
     prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(
         ev.force(&a[0])?,
@@ -533,7 +516,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     )))),
     prim!("isFunction", 1, |ev, a| Ok(Value::Bool(matches!(
         ev.force(&a[0])?,
-        Value::Lambda(_) | Value::PrimOp(_)
+        Value::Lambda(..) | Value::PrimOp(_)
     )))),
     prim!("isInt", 1, |ev, a| Ok(Value::Bool(matches!(
         ev.force(&a[0])?,
@@ -574,9 +557,12 @@ pub static PRIMOPS: &[PrimOp] = &[
                 .get(&ev.syms.value)
                 .ok_or(())
                 .or_else(|_| err("attribute 'value' missing in listToAttrs element"))?;
-            v.push((Sym::new(&ev.force_plain_str(&name)?), value.clone()));
+            let k = Sym::new(&ev.force_plain_str(&name)?);
+            v.push((k, value, e.position(&ev.syms.value)));
         }
-        Ok(Value::attrs(Attrs::from_unsorted_first(v)))
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v.dedup_by(|a, b| a.0 == b.0);
+        Ok(Value::Attrs(Attrs::from_defined(v)))
     }),
     prim!("map", 2, |ev, a| {
         let l = ev.force_list(&a[1])?;
@@ -590,17 +576,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("mapAttrs", 2, |ev, a| {
         let s = ev.force_attrs(&a[1])?;
         let call = Rc::new((a[0].clone(), s.clone()));
-        Ok(Value::attrs(Attrs::from_sorted(
-            s.entries_uncached()
-                .iter()
-                .map(|(k, _)| {
-                    (
-                        k.clone(),
-                        Value::LazyAttr(MapRef::new(call.clone()), k.clone()),
-                    )
-                })
-                .collect(),
-        )))
+        Ok(Value::Attrs(s.map_names(|k| {
+            Value::LazyAttr(MapRef::new(call.clone()), k.clone())
+        })))
     }),
     prim!("match", 2, |ev, a| {
         let re = regex(ev, &ev.force_plain_str(&a[0])?, true)?;
@@ -792,13 +770,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         if names.is_empty() {
             return Ok(Value::Attrs(s));
         }
-        let kept = s
-            .entries_uncached()
-            .iter()
-            .filter(|(k, _)| !names.contains(k.as_str()))
-            .cloned()
-            .collect();
-        Ok(Value::attrs(Attrs::from_entries(kept).positions_of(&s)))
+        Ok(Value::Attrs(Attrs::filtered(&s, |k| {
+            !names.contains(k.as_str())
+        })))
     }),
     prim!("replaceStrings", 3, replace_strings),
     prim!("scopedImport", 2, |ev, a| {
@@ -1171,10 +1145,7 @@ pub fn globals(opts: &Options) -> (Vec<Sym>, Vec<Value>) {
     let mut builtins: Vec<(Sym, Value)> = Vec::new();
     let mut top: Vec<(Sym, Value)> = Vec::new();
     for op in PRIMOPS {
-        let v = Value::PrimOp(Rc::new(PrimOpApp {
-            op,
-            args: Vec::new(),
-        }));
+        let v = Value::PrimOp(PrimOpApp::new(op, Vec::new()));
         builtins.push((Sym::new(op.name), v.clone()));
         top.push((Sym::new(&format!("__{}", op.name)), v.clone()));
         if TOP_LEVEL.contains(&op.name) {
@@ -1874,13 +1845,13 @@ fn truncate_key(v: &Value, depth: usize) -> Value {
                 .collect(),
         ),
         Value::Attrs(a) if depth > 0 => {
-            let v: Vec<(Sym, Item)> = a
+            let v: Vec<(Sym, Value)> = a
                 .iter()
-                .map(|(k, val)| (k.clone(), Item::new(truncate_key(&val.get(), depth - 1))))
+                .map(|(k, val)| (k.clone(), truncate_key(&val.get(), depth - 1)))
                 .collect();
-            Value::attrs(Attrs::from_entries(v))
+            Value::attrs(Attrs::from_sorted(v))
         }
-        Value::Attrs(_) => Value::attrs(Attrs::from_entries(Vec::new())),
+        Value::Attrs(_) => Value::attrs(Attrs::default()),
         other => other.clone(),
     }
 }

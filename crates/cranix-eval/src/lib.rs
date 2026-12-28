@@ -3,6 +3,8 @@
 mod access;
 pub mod ast;
 pub mod astcache;
+mod attrs;
+mod block;
 pub mod builtins;
 pub mod compile;
 pub mod derivation;

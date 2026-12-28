@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::rc::Rc;
 
 use crate::error::ErrKind;
 use crate::eval::{CoerceOpts, Eval, R, err};
@@ -281,7 +280,7 @@ impl<'a> Printer<'a> {
         };
         // A function written in a set or list is evaluated with it here, and
         // on its first use in Nix.
-        if !self.strict && !top && matches!(v, Value::Lambda(_)) {
+        if !self.strict && !top && matches!(v, Value::Lambda(..)) {
             self.out.push_str(thunk);
             return Ok(());
         }
@@ -327,16 +326,17 @@ impl<'a> Printer<'a> {
                     out.push_str(shown.as_deref().unwrap_or(p))
                 });
             }
-            Value::Lambda(_) if style == Style::Ambiguous => self.out.push_str("<LAMBDA>"),
-            Value::Lambda(c) => self.colored(color::BLUE, |out| {
+            Value::Lambda(..) if style == Style::Ambiguous => self.out.push_str("<LAMBDA>"),
+            Value::Lambda(def, _) => self.colored(color::BLUE, |out| {
+                let def = def.get();
                 out.push_str("«lambda");
-                if let Some(n) = &c.def.name {
+                if let Some(n) = &def.name {
                     write!(out, " {n}").unwrap();
                 }
-                write!(out, " @ {}»", ev.fmt_pos(c.def.pos)).unwrap();
+                write!(out, " @ {}»", ev.fmt_pos(def.pos)).unwrap();
             }),
             Value::PrimOp(p) => {
-                let (whole, n) = (p.args.is_empty(), p.op.name);
+                let (whole, n) = (p.args().is_empty(), p.op().name);
                 self.colored(color::BLUE, |out| match (style, whole) {
                     (Style::Ambiguous, true) => out.push_str("<PRIMOP>"),
                     (Style::Ambiguous, false) => out.push_str("<PRIMOP-APP>"),
@@ -348,7 +348,7 @@ impl<'a> Printer<'a> {
                 self.out.push_str(thunk)
             }
             Value::List(l) => {
-                let id = slot.unwrap_or(Rc::as_ptr(l) as usize);
+                let id = slot.unwrap_or(l.addr());
                 // Empty lists print as themselves every time.
                 if !top && !l.is_empty() && !self.seen.insert(id) {
                     self.colored(color::MAGENTA, |out| out.push_str("«repeated»"));
@@ -376,7 +376,7 @@ impl<'a> Printer<'a> {
                 // All empty sets are one for `nix eval`.
                 let id = match a.is_empty() {
                     true => 0,
-                    false => Rc::as_ptr(a) as usize,
+                    false => a.addr(),
                 };
                 let counted = self.style == Style::Value;
                 if (counted || !a.is_empty()) && !self.seen.insert(id) {
@@ -526,7 +526,7 @@ fn to_json_at(
             Some(v) => v,
             None => return err("cannot convert a thunk to JSON"),
         },
-        Value::Lambda(_) if !opts.strict && depth > 1 => {
+        Value::Lambda(..) if !opts.strict && depth > 1 => {
             return err("cannot convert a thunk to JSON");
         }
         v => ev.force(v)?,

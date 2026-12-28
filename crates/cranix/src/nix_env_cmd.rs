@@ -174,7 +174,7 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
     let mut outputs = Vec::new();
     for n in names {
         let p = match a.get(&Sym::new(&n)) {
-            Some(o) => match get_str(ev, &*ev.force_attrs(&o)?, "outPath")? {
+            Some(o) => match get_str(ev, &ev.force_attrs(&o)?, "outPath")? {
                 Some(p) => p,
                 None => continue,
             },
