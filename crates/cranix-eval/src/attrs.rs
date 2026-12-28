@@ -150,7 +150,7 @@ struct Plan {
 
 /// Merges of longer lists are not kept.
 const PLAN_MAX: usize = 256;
-const PLANS: usize = 1024;
+const PLANS: usize = 512;
 
 thread_local! {
     /// The last merges, by the addresses of the two lists. The same `//`
