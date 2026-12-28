@@ -118,16 +118,25 @@ fn optimise_tree(
         Err(e) if skippable(&e) => return Ok(false),
         Err(e) => return Err(err(e)),
     }
-    let lmd = fs::metadata(&link).map_err(err)?;
+    let lmd = match fs::metadata(&link) {
+        Ok(lmd) => lmd,
+        // Another thread is replacing a corrupted link.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(err(e)),
+    };
     if lmd.ino() == md.ino() && lmd.dev() == md.dev() {
         return Ok(false);
     }
     // A link of another size is not what its name says: it is replaced.
     if lmd.len() != md.len() {
         eprintln!("warning: removing corrupted link '{}'", link.display());
-        fs::remove_file(&link).map_err(err)?;
+        match fs::remove_file(&link) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(err(e)),
+            _ => {}
+        }
         return match fs::hard_link(path, &link) {
             Ok(()) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
             Err(e) if skippable(&e) => Ok(false),
             Err(e) => Err(err(e)),
         };

@@ -739,7 +739,12 @@ impl<'d> Conn<'d> {
             Op::AddBuildLog => {
                 let p = self.path()?;
                 let mut log = Vec::new();
-                FramedReader::new(&mut self.r).read_to_end(&mut log)?;
+                let mut sent = FramedReader::new(&mut self.r);
+                match self.trusted {
+                    true => sent.read_to_end(&mut log)? as u64,
+                    false => io::copy(&mut sent, &mut io::sink())?,
+                };
+                drop(sent);
                 if !self.trusted {
                     Err("you are not privileged to add logs".into())
                 } else {
