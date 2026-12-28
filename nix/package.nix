@@ -16,10 +16,17 @@
   xz,
   zstd,
   symlinkJoin,
+  rustc,
+  path,
+  # Whether to optimise for what a first build does with nixpkgs. It takes
+  # three times as long, and no two builds are the same to the last bit.
+  profiled ? false,
 }:
 
 let
   cargoToml = lib.importTOML ../Cargo.toml;
+
+  target = stdenv.hostPlatform.rust.rustcTarget;
 
   # The Nix release whose daemon protocol and settings cranix follows
   # (NIX_VERSION in crates/cranix-core/src/version.rs), which names and
@@ -83,6 +90,28 @@ rustPlatform.buildRustPackage (finalAttrs: {
   env = lib.optionalAttrs stdenv.hostPlatform.isLinux {
     CRANIX_SANDBOX_SHELL = "${busybox-sandbox-shell}/bin/busybox";
   };
+
+  # The profile of a few evaluations tells the compiler which code is hot. It
+  # names the functions, whose names depend on the target and the packages.
+  preBuild = lib.optionalString profiled ''
+    profile=$TMPDIR/profile
+    RUSTFLAGS="''${RUSTFLAGS:-} -Cprofile-generate=$profile" \
+      cargo build --release --offline --package cranix --package cranix-installer \
+      --target ${target} --target-dir "$TMPDIR/profiling"
+    ln -s "$TMPDIR/profiling/${target}/release/cranix" "$TMPDIR/nix-instantiate"
+    evaluate() {
+      HOME=$TMPDIR/profile-home NIX_CONF_DIR=$TMPDIR NIX_REMOTE= CRANIX_STORE=$TMPDIR/profile-store \
+        "$TMPDIR/nix-instantiate" --readonly-mode --option substituters "" ${path} "$@" >/dev/null
+    }
+    mkdir "$TMPDIR/profile-home"
+    # The first run parses the files, and the second finds them parsed.
+    for run in 1 2; do
+      evaluate -A hello -A git -A python3 -A stdenv --argstr system x86_64-linux
+    done
+    evaluate -A hello -A firefox-unwrapped --argstr system aarch64-linux
+    ${rustc.llvm}/bin/llvm-profdata merge -o "$TMPDIR/cranix.profdata" "$profile"
+    export RUSTFLAGS="''${RUSTFLAGS:-} -Cprofile-use=$TMPDIR/cranix.profdata"
+  '';
 
   cargoBuildFlags = [
     "--package"
