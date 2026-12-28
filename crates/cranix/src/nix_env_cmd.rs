@@ -1072,7 +1072,7 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
     let mut elems = Vec::new();
     if !o.remove_all {
         for e in installed(ev, &o.profile)? {
-            if !o.preserve && new_names.contains(&e.drv_name().name) {
+            if !o.preserve && !e.keep() && new_names.contains(&e.drv_name().name) {
                 eprintln!("replacing old '{}'", e.name);
             } else {
                 elems.push(e);

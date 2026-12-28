@@ -216,6 +216,7 @@ fn priorities_and_systems_decide_as_in_nix() {
         g = d "old-1" { };
         h = d "old-2" { };
         "1" = d "one-1" { };
+        "20240101000000" = d "dated-1" { };
         "q.r" = d "qr-1" { };
         other = d "foreign-1" { system = "x-y"; };
       }
@@ -238,6 +239,7 @@ fn priorities_and_systems_decide_as_in_nix() {
     installs(&["-i", "--dry-run", "zz", "zz"], &["zz-1"]);
     installs(&["-iA", "--dry-run", "\"q.r\""], &["qr-1"]);
     installs(&["-iA", "--dry-run", "other"], &["foreign-1"]);
+    installs(&["-iA", "--dry-run", "20240101000000"], &["dated-1"]);
     let (ok, err) = run(&["-iA", "--dry-run", "1"]);
     assert!(
         !ok && err.contains("should be a list but is a set"),
@@ -257,4 +259,6 @@ fn priorities_and_systems_decide_as_in_nix() {
     );
     assert!(run(&["--set-flag", "keep", "true", "old"]).0);
     assert_eq!(run(&["-u", "--dry-run"]), (true, String::new()));
+    let (ok, err) = run(&["-iA", "--dry-run", "h"]);
+    assert!(ok && !err.contains("replacing"), "{err}");
 }

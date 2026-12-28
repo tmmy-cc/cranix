@@ -1448,8 +1448,6 @@ impl<'d> Conn<'d> {
         })
     }
 
-    /// The narinfos the daemon's substituters offer for `paths`, if the
-    /// client allows substitution.
     /// The paths that the caches have, unless the client turned them off.
     fn offered_paths(&self, paths: &[StorePath]) -> BTreeSet<StorePath> {
         match self.substitute {
@@ -1458,6 +1456,8 @@ impl<'d> Conn<'d> {
         }
     }
 
+    /// The narinfos the daemon's substituters offer for `paths`, if the
+    /// client allows substitution.
     fn substitutable_infos(&self, paths: &[StorePath]) -> BTreeMap<StorePath, NarInfo> {
         if !self.substitute {
             return BTreeMap::new();

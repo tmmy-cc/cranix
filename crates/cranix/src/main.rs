@@ -1282,8 +1282,9 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
         return err(format!("missing closing quote in selection path '{path}'"));
     }
     for k in flake_cmd::parse_attr_path(path) {
-        v = match (auto_call(ev, cli, v)?, k.parse::<usize>()) {
-            (Value::List(l), Ok(i)) => match l.get(i) {
+        // Nix reads an index as 32 bits, so a longer number is a name.
+        v = match (auto_call(ev, cli, v)?, k.parse::<u32>()) {
+            (Value::List(l), Ok(i)) => match l.get(i as usize) {
                 Some(x) => ev.force(x)?,
                 None => {
                     return err(format!(
