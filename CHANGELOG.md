@@ -7,18 +7,22 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-28
+
+cranix 0.3.1 targets Nix 2.35.6, as 0.3.0 does.
+
 ### Changed
 
 - `nix-env -qa` evaluates only the names of the packages and the columns it prints: listing all of nixpkgs takes 11 s and 3.8 GB instead of 65 s and 15.8 GB
 - Evaluating a NixOS system takes 7 % less time, and `builtins.genericClosure` no longer slows down with the square of the number of string, path and number keys
-- `copy --to` uploads up to `upload-jobs` paths at a time, and asks the cache for all paths at once
+- `copy --to` uploads up to `upload-jobs` paths at a time, and asks the cache for several paths at a time
 - `nix-store --realise` and `store ensure` fetch several paths together, and the paths of a large closure are registered in one pass
-- A build through the daemon reads each derivation of its graph once instead of three times
+- A build reads each derivation of its graph once instead of twice when it records the resolved derivations
 
 ### Fixed
 
 - `nix-env -qa` and `nix-env -i` find the packages Nix finds: a package that fails with `throw` is left out only when the failing part is shown, one with several names is listed under the first, names such as `with space` are passed over, lists are searched, and `-A` takes the number of a list element
-- `nix-env -i` and `-u` choose among packages of one name as Nix does: one for this system first, then by priority, where none counts as 0. `-u` leaves packages with `keep` and never lowers the priority, and its names select from the expression. `-iA` takes quoted names
+- `nix-env -i` and `-u` choose among packages of one name as Nix does: one for this system first, then by priority, where none counts as 0. Both leave packages with `keep`, `-u` never lowers the priority, and its names select from the expression. `-iA` takes quoted names
 - `nix-env -q --status` and `--prebuilt-only` ask the substituters also for valid paths and through a daemon
 - `-A 1` takes the list element 1, and is an error for a set, as in Nix
 - `builtins.genericClosure` takes `1` and `1.0` as the same key and refuses all lists that cannot be compared, as Nix does
@@ -410,7 +414,8 @@ to 1.37, and it reads and writes Nix's store database.
 - Profile environments built by a Nix daemon now get a `manifest.json`
   (#25).
 
-[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/tmmy-cc/cranix/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/tmmy-cc/cranix/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tmmy-cc/cranix/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tmmy-cc/cranix/releases/tag/v0.1.0
