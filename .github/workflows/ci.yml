@@ -125,6 +125,11 @@ jobs:
           done
       - name: drop-in Nix names
         run: .github/dev tests/dropin.sh
+      - name: killed clients and daemons, collections during builds
+        timeout-minutes: 20
+        run: |
+          .github/dev tests/crash-safety.sh 3
+          .github/dev tests/gc-while-building.sh 3
       - name: soak test (two minutes)
         timeout-minutes: 20
         run: SOAK_OP_TIMEOUT=120 .github/dev tests/soak.sh 120

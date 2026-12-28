@@ -1129,6 +1129,11 @@ set to a non-empty value.
   `nix-store --verify --check-contents` passes after cranix builds, either
   collector keeps the other's GC roots and the roots of a build running in
   the other tool, and both add paths concurrently.
+* `tests/crash-safety.sh` kills clients and daemons at random moments of
+  builds, substitutions, copies and collections, and checks that the store
+  is whole and that the operation succeeds when it is run again.
+* `tests/gc-while-building.sh` collects garbage through the daemon while
+  clients build through it.
 * `tests/http-cache.sh` uploads a closure to a local HTTP cache (the
   `cache-server` example of `cranix-store`) and reads it back with
   `nix path-info`, `nix store verify` and `nix copy`. The same server backs

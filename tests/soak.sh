@@ -265,9 +265,14 @@ client() {
         op gc nix-collect-garbage
         ;;
       5)
-        # A path added and read back through the daemon.
+        # A path added and read back through the daemon. Nothing holds it
+        # between the two: when a collection took it, it is added again.
         echo "w$w $n $(date +%s)" > "$tmp/add.$w"
-        op add sh -c "p=\$(nix-store --add '$tmp/add.$w') && nix-store -q -R \"\$p\" > /dev/null"
+        op add sh -c "for i in 1 2 3 4 5 6 7 8; do
+            p=\$(nix-store --add '$tmp/add.$w') || exit
+            e=\$(nix-store -q -R \"\$p\" 2>&1 > /dev/null) && exit
+            case \$e in *' is not valid') ;; *) break ;; esac
+          done; echo \"\$e\"; exit 1"
         ;;
     esac
   done
