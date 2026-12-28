@@ -2923,7 +2923,7 @@ impl Collected {
                 (Collected::Local(s), true) => todo.extend(s.referring_paths(&p)?),
                 (Collected::Daemon(c, _), true) => todo.extend(c.query_referrers(&p)?),
                 (Collected::Local(s), false) => {
-                    todo.extend(s.query_info(&p)?.into_iter().flat_map(|i| i.references));
+                    todo.extend(s.references(&p)?);
                 }
                 (Collected::Daemon(c, _), false) => {
                     todo.extend(
@@ -3538,10 +3538,7 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             None => {
                 let store = open_local_store(cli)?;
-                let found = store
-                    .valid_paths()?
-                    .into_iter()
-                    .find(|p| p.hash_part() == arg.as_str());
+                let found = store.path_from_hash_part(arg)?;
                 (store.dir.clone(), found)
             }
         };
@@ -3571,12 +3568,12 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
                 return sess.nar_from_path(&sp, &mut out);
             }
             // The file is read from the NAR, unpacked on the side.
-            let mut nar = Vec::new();
-            sess.nar_from_path(&sp, &mut nar)?;
             let tmp = private_temp_dir("cranix-cat")?;
             let obj = tmp.join("obj");
-            let r = nar::restore(std::io::Cursor::new(nar), &obj)
-                .map_err(|e| format!("unpacking '{shown}': {e}"))
+            let unpack = |nar: &mut dyn std::io::Read| {
+                nar::restore(nar, &obj).map_err(|e| format!("unpacking '{shown}': {e}"))
+            };
+            let r = cranix_store::pipe::piped(|w| sess.nar_from_path(&sp, w), unpack)
                 .and_then(|_| cat_in_object(&obj, &shown, rest));
             let _ = std::fs::remove_dir_all(&tmp);
             out.write_all(&r?).map_err(|e| e.to_string())

@@ -29,6 +29,7 @@ pub mod nix_roots;
 mod nixdb;
 pub mod optimise;
 mod output_checks;
+pub mod pipe;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
@@ -687,6 +688,16 @@ impl Store {
         Ok(self.nix().query(p)?.map(|r| r.info))
     }
 
+    /// The paths that `p` refers to, none if it is not valid.
+    pub fn references(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        self.nix().references(p)
+    }
+
+    /// The valid path whose name starts with `hash_part`.
+    pub fn path_from_hash_part(&self, hash_part: &str) -> Result<Option<StorePath>> {
+        self.nix().path_from_hash_part(hash_part)
+    }
+
     /// The references of the valid path `p`, which a chroot store may read
     /// from the host's store.
     pub fn references_here_or_on_host(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
@@ -1151,9 +1162,14 @@ impl Store {
             .real
             .join(format!(".tmp-{}-{}", std::process::id(), p.hash_part()));
         fsutil::remove_all(&tmp)?;
+        let how = fsutil::CopyAs {
+            nar: method == FileIngestion::Recursive,
+            sealed: true,
+        };
         match method {
-            FileIngestion::Recursive => fsutil::copy_tree(src, &tmp, filter, true)?,
-            FileIngestion::Git => fsutil::copy_tree(src, &tmp, filter, false)?,
+            FileIngestion::Recursive | FileIngestion::Git => {
+                fsutil::copy_tree(src, &tmp, filter, how)?
+            }
             FileIngestion::Flat => {
                 fs::copy(src, &tmp).map_err(io_err("copying into store"))?;
                 // Only the contents are hashed: the copy is never
@@ -1166,7 +1182,7 @@ impl Store {
         // Directories are renamed while still writable (macOS requires
         // that to update their `..` entry), then made read-only in place.
         fs::rename(&tmp, &real).map_err(io_err("moving into store"))?;
-        canonicalise(&real)?;
+        fsutil::canonicalise_top(&real)?;
         self.register(&info)?;
         Ok(p)
     }
@@ -1207,9 +1223,8 @@ impl Store {
             if !seen.insert(p.clone()) {
                 continue;
             }
-            if let Some(info) = self.query_info(&p)? {
-                todo.extend(info.references.into_iter().filter(|r| !seen.contains(r)));
-            }
+            let references = self.references(&p)?.into_iter();
+            todo.extend(references.filter(|r| !seen.contains(r)));
         }
         Ok(seen)
     }

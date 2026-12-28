@@ -13,8 +13,9 @@ use cranix_core::store_path::HASH_PART_LEN;
 pub struct Scanner<'a> {
     candidates: HashMap<&'a [u8], &'a StorePath>,
     found: BTreeSet<StorePath>,
-    /// Tail of the previous chunk so hashes split across reads are seen.
-    carry: Vec<u8>,
+    /// The current chunk after the end of the previous one, so that hashes
+    /// split across reads are seen.
+    chunk: Vec<u8>,
 }
 
 impl<'a> Scanner<'a> {
@@ -25,7 +26,7 @@ impl<'a> Scanner<'a> {
                 .map(|p| (p.hash_part().as_bytes(), p))
                 .collect(),
             found: BTreeSet::new(),
-            carry: Vec::new(),
+            chunk: Vec::new(),
         }
     }
 
@@ -54,16 +55,17 @@ impl<'a> Scanner<'a> {
         if self.candidates.is_empty() {
             return;
         }
-        let mut buf = std::mem::take(&mut self.carry);
+        let mut buf = std::mem::take(&mut self.chunk);
         buf.extend_from_slice(chunk);
         self.scan(&buf);
         let keep = buf.len().min(HASH_PART_LEN - 1);
-        self.carry = buf[buf.len() - keep..].to_vec();
+        buf.drain(..buf.len() - keep);
+        self.chunk = buf;
     }
 
     /// Resets the carry between independent files.
     fn boundary(&mut self) {
-        self.carry.clear();
+        self.chunk.clear();
     }
 
     pub fn finish(self) -> BTreeSet<StorePath> {
@@ -77,11 +79,14 @@ pub fn scan_path(
     candidates: &BTreeSet<StorePath>,
 ) -> std::io::Result<BTreeSet<StorePath>> {
     let mut s = Scanner::new(candidates);
-    walk(path, &mut s)?;
+    walk(path, &mut s, &mut vec![0u8; 1 << 16])?;
     Ok(s.finish())
 }
 
-fn walk(path: &Path, s: &mut Scanner<'_>) -> std::io::Result<()> {
+fn walk(path: &Path, s: &mut Scanner<'_>, buf: &mut [u8]) -> std::io::Result<()> {
+    if s.candidates.is_empty() {
+        return Ok(());
+    }
     let md = fs::symlink_metadata(path)?;
     if md.is_symlink() {
         s.boundary();
@@ -91,14 +96,13 @@ fn walk(path: &Path, s: &mut Scanner<'_>) -> std::io::Result<()> {
             let e = e?;
             s.boundary();
             s.feed(e.file_name().as_encoded_bytes());
-            walk(&e.path(), s)?;
+            walk(&e.path(), s, buf)?;
         }
     } else {
         s.boundary();
         let mut f = fs::File::open(path)?;
-        let mut buf = vec![0u8; 1 << 16];
         loop {
-            let n = f.read(&mut buf)?;
+            let n = f.read(buf)?;
             if n == 0 {
                 break;
             }

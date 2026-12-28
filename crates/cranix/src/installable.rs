@@ -331,10 +331,11 @@ impl View {
     /// Unpacks a path of the daemon or the cache to `dest`.
     fn fetch(&mut self, e: &Entry, dest: &Path) -> Result<(), String> {
         if let Some(s) = &mut self.daemon {
-            let mut data = Vec::new();
-            s.nar_from_path(&e.info.path, &mut data)?;
-            nar::restore(std::io::Cursor::new(data), dest)
-                .map_err(|x| format!("unpacking '{}': {x}", self.dir.print(&e.info.path)))?;
+            let shown = self.dir.print(&e.info.path);
+            cranix_store::pipe::piped(
+                |w| s.nar_from_path(&e.info.path, w),
+                |nar| nar::restore(nar, dest).map_err(|x| format!("unpacking '{shown}': {x}")),
+            )?;
         } else if let (Some((cache, _)), Some(ni)) = (&self.cache, &e.cached) {
             cache.fetch_nar(&self.dir, ni, dest)?;
         }

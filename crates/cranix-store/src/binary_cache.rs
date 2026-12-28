@@ -826,7 +826,8 @@ impl BinaryCache {
     }
 
     /// Downloads the NAR of `ni`, unpacks it to `dest` and checks the file
-    /// and NAR hashes and sizes while streaming. `dest` is removed again
+    /// and NAR hashes and sizes while streaming. The files are read-only as
+    /// in a store, except for a directory `dest`. `dest` is removed again
     /// when anything does not match.
     pub fn fetch_nar(&self, dir: &StoreDir, ni: &NarInfo, dest: &Path) -> Result<()> {
         let r = self.fetch_nar_inner(dir, ni, dest);
@@ -851,8 +852,7 @@ impl BinaryCache {
                 inner: dec,
                 sink: HashSink::new(ni.nar_hash.algo),
             };
-            nar::restore(&mut nar_r, dest).map_err(err)?;
-            io::copy(&mut nar_r, &mut io::sink()).map_err(err)?;
+            nar::restore_sealed(&mut nar_r, dest).map_err(err)?;
             nar_r.sink.finish()
         };
         io::copy(&mut file_r, &mut io::sink()).map_err(err)?;

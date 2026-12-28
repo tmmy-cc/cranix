@@ -2,11 +2,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
 
-use cranix_core::nar;
+use cranix_core::{nar, seal};
 
 use crate::Result;
 
@@ -42,55 +41,105 @@ pub fn remove_all(p: &Path) -> Result<()> {
 /// for the same than those that differ in the case of ASCII letters.
 pub fn copy_new(src: &Path, dst: &Path) -> io::Result<()> {
     if dst.symlink_metadata().is_ok() {
-        let msg = format!("creating '{}': File exists", dst.display());
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, msg));
+        return Err(exists(dst));
     }
     fs::copy(src, dst)?;
     Ok(())
 }
 
-/// Copies a tree. With `nar`, the files are named as if they came from a
-/// NAR of it.
+fn exists(dst: &Path) -> io::Error {
+    let msg = format!("creating '{}': File exists", dst.display());
+    io::Error::new(io::ErrorKind::AlreadyExists, msg)
+}
+
+/// Files up to this size are copied by reading and writing them.
+const SMALL: u64 = 128 << 10;
+
+/// How [`copy_tree`] copies.
+#[derive(Clone, Copy)]
+pub struct CopyAs {
+    /// Names the files as if they came from a NAR of the tree.
+    pub nar: bool,
+    /// Gives them the form they have in a store, except for the directory
+    /// at the top, which can only be moved while it is writable.
+    pub sealed: bool,
+}
+
 pub fn copy_tree(
     src: &Path,
     dst: &Path,
     filter: &mut Option<nar::Filter<'_>>,
-    nar: bool,
+    how: CopyAs,
+) -> Result<()> {
+    copy_node(src, dst, filter, how, true)
+}
+
+fn copy_node(
+    src: &Path,
+    dst: &Path,
+    filter: &mut Option<nar::Filter<'_>>,
+    how: CopyAs,
+    top: bool,
 ) -> Result<()> {
     let err = |e: io::Error| format!("copying '{}': {e}", src.display());
     let md = fs::symlink_metadata(src).map_err(err)?;
     let ft = md.file_type();
     if ft.is_symlink() {
         symlink(fs::read_link(src).map_err(err)?, dst).map_err(err)?;
+        if how.sealed {
+            seal::time(dst).map_err(err)?;
+        }
     } else if ft.is_dir() {
         fs::create_dir(dst).map_err(err)?;
-        let entries = fs::read_dir(src).map_err(err)?;
-        let mut entries: Vec<_> = entries.collect::<io::Result<_>>().map_err(err)?;
-        let name = |e: &fs::DirEntry| nar::archived_name(e.file_name().as_bytes()).to_vec();
-        entries.sort_by_key(name);
         let mut names = nar::FileNames::default();
-        for e in entries {
-            let child = e.path();
+        for e in nar::sorted_entries(src).map_err(err)? {
+            let child = src.join(&e);
             if let Some(f) = filter.as_mut() {
                 let cmd = fs::symlink_metadata(&child).map_err(err)?;
                 if !f(&child, &cmd).map_err(err)? {
                     continue;
                 }
             }
-            let file = match nar {
-                true => names.next(&name(&e)),
-                false => e.file_name().into_vec(),
+            let file = match how.nar {
+                true => names.next(nar::archived_name(e.as_bytes())),
+                false => e.into_vec(),
             };
-            copy_tree(&child, &dst.join(OsStr::from_bytes(&file)), filter, nar)?;
+            copy_node(
+                &child,
+                &dst.join(OsStr::from_bytes(&file)),
+                filter,
+                how,
+                false,
+            )?;
+        }
+        if how.sealed && !top {
+            seal::dir(dst).map_err(err)?;
         }
     } else {
-        copy_new(src, dst).map_err(err)?;
         let exec = md.permissions().mode() & 0o100 != 0;
-        fs::set_permissions(
-            dst,
-            fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
-        )
-        .map_err(err)?;
+        let mode = match (how.sealed, exec) {
+            (true, _) => seal::mode(exec),
+            (false, true) => 0o755,
+            (false, false) => 0o644,
+        };
+        if ft.is_file() && md.len() <= SMALL {
+            let data = fs::read(src).map_err(err)?;
+            let mut f = fs::File::create_new(dst).map_err(|e| match e.kind() {
+                io::ErrorKind::AlreadyExists => err(exists(dst)),
+                _ => err(e),
+            })?;
+            f.write_all(&data).map_err(err)?;
+            return match how.sealed {
+                true => seal::file(&f, exec),
+                false => f.set_permissions(fs::Permissions::from_mode(mode)),
+            }
+            .map_err(err);
+        }
+        copy_new(src, dst).map_err(err)?;
+        if how.sealed {
+            seal::time(dst).map_err(err)?;
+        }
+        fs::set_permissions(dst, fs::Permissions::from_mode(mode)).map_err(err)?;
     }
     Ok(())
 }
@@ -100,30 +149,28 @@ pub fn copy_tree(
 pub fn canonicalise(p: &Path) -> Result<()> {
     let err = |e: io::Error| format!("canonicalising '{}': {e}", p.display());
     let md = fs::symlink_metadata(p).map_err(err)?;
-    let ft = md.file_type();
-    if ft.is_symlink() {
-        return Ok(());
-    }
-    if ft.is_dir() {
+    if md.is_dir() {
         for e in fs::read_dir(p).map_err(err)? {
             canonicalise(&e.map_err(err)?.path())?;
         }
     }
-    let mtime = UNIX_EPOCH + Duration::from_secs(1);
-    if ft.is_file() {
-        let f = fs::OpenOptions::new().read(true).open(p).map_err(err)?;
-        f.set_modified(mtime).map_err(err)?;
-        let exec = md.permissions().mode() & 0o100 != 0;
-        fs::set_permissions(
-            p,
-            fs::Permissions::from_mode(if exec { 0o555 } else { 0o444 }),
-        )
-        .map_err(err)?;
-    } else {
-        if let Ok(f) = fs::File::open(p) {
-            let _ = f.set_modified(mtime);
-        }
-        fs::set_permissions(p, fs::Permissions::from_mode(0o555)).map_err(err)?;
+    canonicalise_one(p, &md).map_err(err)
+}
+
+/// [`canonicalise`] of `p` whose entries, if it has any, already are.
+pub(crate) fn canonicalise_top(p: &Path) -> Result<()> {
+    let err = |e: io::Error| format!("canonicalising '{}': {e}", p.display());
+    let md = fs::symlink_metadata(p).map_err(err)?;
+    canonicalise_one(p, &md).map_err(err)
+}
+
+fn canonicalise_one(p: &Path, md: &fs::Metadata) -> io::Result<()> {
+    if (md.mtime(), md.mtime_nsec()) != (seal::MTIME, 0) {
+        seal::time(p)?;
+    }
+    let mode = seal::mode(md.is_dir() || md.permissions().mode() & 0o100 != 0);
+    if !md.is_symlink() && md.permissions().mode() & 0o7777 != mode {
+        fs::set_permissions(p, fs::Permissions::from_mode(mode))?;
     }
     Ok(())
 }

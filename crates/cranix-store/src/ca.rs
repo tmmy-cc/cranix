@@ -348,7 +348,11 @@ impl Store {
                 .with_extension(format!("ca-{}", std::process::id()));
             fsutil::remove_all(&tmp)?;
             let result = (|| -> Result<StorePath> {
-                fsutil::copy_tree(&self.real_path(&old), &tmp, &mut None, true)?;
+                let how = fsutil::CopyAs {
+                    nar: true,
+                    sealed: false,
+                };
+                fsutil::copy_tree(&self.real_path(&old), &tmp, &mut None, how)?;
                 let mine: BTreeMap<String, String> = info
                     .references
                     .iter()

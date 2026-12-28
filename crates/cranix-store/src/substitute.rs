@@ -725,7 +725,7 @@ impl Store {
         cache.fetch_nar(&self.dir, ni, &tmp)?;
         fsutil::remove_all(&real)?;
         fs::rename(&tmp, &real).map_err(|e| format!("moving '{}' into the store: {e}", ni.path))?;
-        canonicalise(&real)?;
+        fsutil::canonicalise_top(&real)?;
         Ok(true)
     }
 

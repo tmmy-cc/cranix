@@ -6,6 +6,7 @@ pub mod git;
 pub mod hash;
 pub mod nar;
 pub mod narinfo;
+pub mod seal;
 pub mod signing;
 pub mod store_path;
 pub mod text;
