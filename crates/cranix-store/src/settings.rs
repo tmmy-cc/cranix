@@ -409,6 +409,8 @@ pub struct Settings {
     /// The names among [`DAEMON_SETTINGS`] set outside the system's
     /// `nix.conf`, which a daemon reads itself.
     pub overridden: BTreeSet<&'static str>,
+    /// Whether the command line has `pure-eval`.
+    pub pure_eval_given: bool,
     pub substituters: Vec<String>,
     /// `trusted-substituters`: caches daemon clients may choose with
     /// `substituters` in addition to the daemon's own.
@@ -505,6 +507,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             overridden: BTreeSet::new(),
+            pure_eval_given: false,
             substituters: vec![DEFAULT_CACHE.into()],
             trusted_substituters: Vec::new(),
             trusted_public_keys: vec![DEFAULT_CACHE_KEY.into()],
@@ -522,7 +525,7 @@ impl Default for Settings {
             max_substitution_jobs: 16,
             narinfo_cache_positive_ttl: crate::narinfo_cache::DEFAULT_POSITIVE_TTL,
             narinfo_cache_negative_ttl: crate::narinfo_cache::DEFAULT_NEGATIVE_TTL,
-            netrc_file: config_dir().join("netrc").to_string_lossy().into_owned(),
+            netrc_file: default_netrc().to_string_lossy().into_owned(),
             retry: Retry::default(),
             experimental_features: BTreeSet::new(),
             deprecation_warnings: Vec::new(),
@@ -671,6 +674,7 @@ impl Settings {
             };
             DAEMON_SETTINGS.iter().find(|s| **s == n)
         };
+        self.pure_eval_given |= name == "pure-eval";
         if let Some(n) = find(name).or_else(|| find(name.strip_prefix("extra-")?)) {
             self.overridden.insert(n);
         }
@@ -960,11 +964,22 @@ impl Settings {
         NIX_SETTINGS.iter().map(|(n, _)| *n)
     }
 
-    /// The names [`Settings::get`] knows, sorted.
+    /// The names of the settings that this system has, sorted.
     pub fn names() -> impl Iterator<Item = &'static str> {
         let s = Settings::default();
         let mut names: Vec<&str> = NIX_SETTINGS.iter().map(|(n, _)| *n).collect();
         names.retain(|n| s.get(n).is_some());
+        #[cfg(not(target_os = "linux"))]
+        names.retain(|n| {
+            !matches!(
+                *n,
+                "allow-new-privileges"
+                    | "filter-syscalls"
+                    | "sandbox-build-dir"
+                    | "sandbox-dev-shm-size"
+                    | "use-cgroups"
+            )
+        });
         names.sort_unstable();
         names.dedup();
         names.into_iter()
@@ -1018,6 +1033,7 @@ impl Settings {
         for t in texts {
             s.apply_text(t, Path::new("/"))?;
         }
+        s.pure_eval_given = false;
         Ok(s)
     }
 
@@ -1096,6 +1112,16 @@ pub fn pkcs11_in_nix_config(files: &[PathBuf], nix_config: Option<&str>) -> Vec<
         }
     }
     out
+}
+
+/// The default of `netrc-file`: the user's own file, or Nix's when there is
+/// none.
+fn default_netrc() -> PathBuf {
+    let own = config_dir().join("netrc");
+    match own.exists() {
+        true => own,
+        false => nix_conf_dir().join("netrc"),
+    }
 }
 
 /// `$NIX_CONF_DIR`, by default `/etc/nix`.

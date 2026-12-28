@@ -79,7 +79,7 @@ def rmtree(d):
 def main():
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="cranix-catest-"))
     nix_env = dict(os.environ, NIX_CONFIG=f"extra-experimental-features = {features}")
-    ox_env = dict(os.environ, XDG_DATA_HOME=os.path.join(tmp, "xdg"))
+    ox_env = dict(os.environ, NIX_REMOTE="", XDG_DATA_HOME=os.path.join(tmp, "xdg"))
     ox = [cranix, "--extra-experimental-features", features]
     log = os.path.join(tmp, "b-builds")
     args = ["--argstr", "system", system, "--argstr", "log", log]

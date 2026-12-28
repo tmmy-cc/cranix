@@ -206,7 +206,7 @@ impl<'a> Printer<'a> {
                 .force_str(&p)
                 .and_then(|p| match self.ev.store.dir.to_store_path(&p.s) {
                     Some((sp, _)) => Ok(Some(Some(self.ev.store.dir.print(&sp)))),
-                    None => err(format!("path '{}' is not in the Nix store", p.s)),
+                    None => err(format!("path '{}' is not in the Nix store", &p.s)),
                 });
         path.map_err(|mut e| {
             e.trace.push(crate::error::Frame::new(
@@ -344,7 +344,9 @@ impl<'a> Printer<'a> {
                     (Style::Value, false) => write!(out, "«partially applied primop {n}»").unwrap(),
                 });
             }
-            Value::Thunk(_) => self.out.push_str(thunk),
+            Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) | Value::Busy => {
+                self.out.push_str(thunk)
+            }
             Value::List(l) => {
                 let id = slot.unwrap_or(Rc::as_ptr(l) as usize);
                 // Empty lists print as themselves every time.

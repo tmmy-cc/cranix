@@ -177,16 +177,17 @@ fn select_formatter(
     let locked = cranix_eval::flake::lock_flake(ev, &r, &lock).map_err(|e| e.to_string())?;
     let outputs = cranix_eval::flake::call_flake(ev, &locked).map_err(|e| e.to_string())?;
     let a = ev.force_attrs(&outputs).map_err(|e| e.to_string())?;
+    let resolved = &locked.flake.resolved_ref;
     let Some(formatter) = a.get(&Sym::new("formatter")) else {
         return Err(format!(
-            "flake '{flake}' does not provide attribute 'formatter.{}'",
+            "flake '{resolved}' does not provide attribute 'formatter.{}'",
             cli.system()
         ));
     };
     let formatter = ev.force_attrs(&formatter).map_err(|e| e.to_string())?;
     let Some(m) = formatter.get(&Sym::new(cli.system())) else {
         return Err(format!(
-            "flake '{flake}' does not provide attribute 'formatter.{}'",
+            "flake '{resolved}' does not provide attribute 'formatter.{}'",
             cli.system()
         ));
     };
@@ -197,7 +198,7 @@ fn select_formatter(
 /// `bin/PNAME` (`bin/NAME` without a pname) of the derivation's output.
 fn program(ev: &Eval, v: &Value, out: Option<&String>) -> Result<String, String> {
     match ev.force(v).map_err(|e| e.to_string())? {
-        Value::Str(s) => Ok(s.s.clone()),
+        Value::Str(s) => Ok(s.s.to_string()),
         Value::Path(_) => {
             let mut ctx = Default::default();
             ev.coerce_to_string(

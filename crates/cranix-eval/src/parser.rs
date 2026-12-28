@@ -1141,6 +1141,7 @@ impl<'a> Parser<'a> {
     }
 
     fn binop(&mut self, min: u8) -> R<Ast> {
+        let start = self.tok_start()?;
         let mut lhs = self.prefix()?;
         // The level of the comparison `lhs` is, if it is one.
         let mut compared = None;
@@ -1181,8 +1182,19 @@ impl<'a> Parser<'a> {
                 lhs = Ast::HasAttr(Box::new(lhs), path.into());
                 continue;
             }
+            // `+` is where its right operand is, as in Nix.
+            let (at, left) = match op {
+                BinOp::Add => (self.tok_start()?, start),
+                _ => (at, at),
+            };
             let rhs = self.nested(|p| p.binop(if assoc == 'r' { prec } else { prec + 1 }))?;
-            lhs = Ast::BinOp(op, Box::new(lhs), Box::new(rhs), self.mkpos(at));
+            lhs = Ast::BinOp(
+                op,
+                Box::new(lhs),
+                Box::new(rhs),
+                self.mkpos(at),
+                left as u32,
+            );
         }
         Ok(lhs)
     }
@@ -1684,6 +1696,10 @@ fn split_path(part: StrPart) -> Vec<StrPart> {
 
 /// Source text of the condition of the `assert` keyword at `offset`.
 pub fn assert_condition(src: &str, offset: usize) -> Option<String> {
+    // The file may have changed since it was parsed.
+    if !src.is_char_boundary(offset) {
+        return None;
+    }
     let mut p = Parser::new(src, 0, "/");
     p.pos = offset;
     if p.next().ok()?.0 != Tok::Kw("assert") {

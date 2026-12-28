@@ -56,6 +56,16 @@ fn eval_prints_functions_and_failures_in_place() {
         ("[ (throw \"no\") 1 ]", "[ «error: no» 1 ]"),
         ("let a = { b = a; }; in a", "{ b = «repeated»; }"),
         ("-0.0", "0"),
+        // All places of a variable are one list, a value made from it is
+        // another.
+        (
+            "rec { a = [ e ]; b = if true then e else 0; e = [ 1 ]; }",
+            "{ a = [ [ 1 ] ]; b = [ 1 ]; e = «repeated»; }",
+        ),
+        (
+            "let l = [ 1 ]; in { a = l; b = [ l ]; }",
+            "{ a = [ 1 ]; b = [ «repeated» ]; }",
+        ),
     ] {
         let got = d.run("cranix", &["eval", "--expr", e]).unwrap();
         assert_eq!(got.trim_end(), want, "{e}");
@@ -166,4 +176,32 @@ fn instantiate_finds_files_and_takes_build_flags() {
         run(&["--eval", "a.nix", "-A", "\"a"]).unwrap_err(),
         "error: missing closing quote in selection path '\"a'"
     );
+}
+
+/// The cache of parsed files knows a file by its times and size, and an edit
+/// that keeps the size and the modification time all the same.
+#[test]
+fn an_edited_file_is_parsed_again() {
+    let d = Dir::new("edited");
+    let file = d.0.join("f.nix");
+    let write = |n: u8| std::fs::write(&file, format!("{n} # {}", "-".repeat(600))).unwrap();
+    let expr = format!("import {}", file.display());
+    let eval = || d.run("nix-instantiate", &["--eval", "-E", &expr]).unwrap();
+    write(1);
+    let times = std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH);
+    let set_times = || {
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_times(times).unwrap();
+    };
+    set_times();
+    assert_eq!(eval(), "1\n");
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    for _ in 0..2 {
+        assert_eq!(eval(), "1\n");
+    }
+    for n in 2..5 {
+        write(n);
+        set_times();
+        assert_eq!(eval(), format!("{n}\n"));
+    }
 }

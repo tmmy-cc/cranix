@@ -10,13 +10,42 @@ use cranix_core::{Derivation, DrvHash, Hash, HashAlgo, Output, StorePath};
 use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
+/// The names of the outputs of a derivation and the paths its file refers to.
+#[derive(Clone)]
+pub(crate) struct DrvRecord {
+    outputs: Rc<[Sym]>,
+    references: Rc<[Rc<StorePath>]>,
+}
+
 impl Eval {
-    /// The derivation at `p`, from this evaluation or the store.
-    pub fn derivation(&self, p: &StorePath) -> R<Rc<Derivation>> {
+    /// Notes what closures need of `drv`, the derivation at `p`.
+    fn record_derivation(&self, p: &StorePath, drv: &Derivation) -> DrvRecord {
+        let mut drvs = self.drvs.borrow_mut();
+        let shared = |q: &StorePath| match drvs.get_key_value(q) {
+            Some((k, _)) => k.clone(),
+            None => Rc::new(q.clone()),
+        };
+        let paths = drv.input_srcs.iter().chain(drv.input_drvs.keys());
+        let record = DrvRecord {
+            references: paths.map(shared).collect(),
+            outputs: drv.outputs.keys().map(|o| Sym::new(o)).collect(),
+        };
+        drvs.insert(Rc::new(p.clone()), record.clone());
+        record
+    }
+
+    /// The record of the derivation at `p`, from this evaluation or the
+    /// store.
+    fn drv_record(&self, p: &StorePath) -> R<DrvRecord> {
         if let Some(d) = self.drvs.borrow().get(p) {
             return Ok(d.clone());
         }
-        let d = Rc::new(self.store.read_derivation(p).or_else(|e| {
+        Ok(self.record_derivation(p, &self.read_derivation(p)?))
+    }
+
+    /// The derivation in the file `p`.
+    fn read_derivation(&self, p: &StorePath) -> R<Derivation> {
+        self.store.read_derivation(p).or_else(|e| {
             let path = self.store.dir.print(p);
             let empty =
                 std::fs::metadata(self.store.resolve(&path)).is_ok_and(|m| m.len() == 0);
@@ -27,9 +56,7 @@ impl Eval {
                 (_, true) => format!("error parsing derivation '{path}': {e}"),
                 _ => e,
             })
-        })?);
-        self.drvs.borrow_mut().insert(p.clone(), d.clone());
-        Ok(d)
+        })
     }
 
     /// `hashDerivationModulo(drv, maskOutputs = false)` of a `.drv` file.
@@ -37,7 +64,7 @@ impl Eval {
         if let Some(h) = self.drv_hashes.borrow().get(p) {
             return Ok(h.clone());
         }
-        let d = self.derivation(p)?;
+        let d = self.read_derivation(p)?;
         let mut failure = None;
         let h = d.hash_modulo(&self.store.dir, false, &mut |q| match self.drv_hash(q) {
             Ok(h) => Ok(h),
@@ -116,7 +143,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         copy: true,
     };
 
-    for (k, v) in attrs.iter() {
+    for (k, v) in attrs.entries_uncached().iter() {
         let key = k.as_str();
         if key == "__ignoreNulls" {
             continue;
@@ -164,7 +191,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             json.push(':');
             crate::print::to_json(ev, &v.get(), &mut json, &mut ctx).map_err(ctxmsg)?;
             match key {
-                "builder" => drv.builder = ev.force_str(v)?.s.clone(),
+                "builder" => drv.builder = ev.force_str(v)?.s.to_string(),
                 "system" => drv.platform = ev.force_plain_str(v)?,
                 "outputHash" => output_hash = Some(ev.force_plain_str(v)?),
                 "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(v)?),
@@ -229,9 +256,11 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             }
             CtxElem::DrvDeep(d) => {
                 let p = sd.parse(d).or_else(err)?;
+                ev.check_written(&p)?;
                 for q in drv_closure(ev, &p)? {
                     if q.is_derivation() {
-                        let outs = ev.derivation(&q)?.outputs.keys().cloned().collect();
+                        let record = ev.drv_record(&q)?;
+                        let outs = record.outputs.iter().map(|o| o.to_string()).collect();
                         drv.input_drvs.insert(q.clone(), outs);
                     }
                     drv.input_srcs.insert(q);
@@ -345,8 +374,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
 
     let text = drv.to_aterm(sd);
     let drv_path = ev
-        .store
-        .add_text(&format!("{name}.drv"), text.as_bytes(), &drv.references())
+        .store_text(&format!("{name}.drv"), text.as_bytes(), &drv.references())
         .or_else(err)?;
     let drv_s = sd.print(&drv_path);
     let drv_rc: std::rc::Rc<str> = drv_s.as_str().into();
@@ -356,8 +384,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         Value::str_ctx(drv_s.clone(), [CtxElem::DrvDeep(drv_rc.clone())].into()),
     )];
     out.extend(output_values(ev, &drv_path, &drv));
-    let drv = Rc::new(drv);
-    ev.drvs.borrow_mut().insert(drv_path.clone(), drv.clone());
+    ev.record_derivation(&drv_path, &drv);
     let h = drv
         .hash_modulo(sd, false, &mut |p| {
             ev.drv_hash(p).map_err(|e| e.msg.clone())
@@ -440,7 +467,7 @@ pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
     else {
         return Ok(None);
     };
-    let drv = ev.derivation(&p)?;
+    let drv = ev.read_derivation(&p)?;
     let mut attrs = output_values(ev, &p, &drv);
     let names = drv
         .outputs
@@ -451,7 +478,7 @@ pub fn imported(ev: &Eval, path: &str) -> R<Option<Value>> {
     attrs.retain(|(k, _)| !matches!(k.as_str(), "drvPath" | "name" | "outputs"));
     attrs.push((
         Sym::new("drvPath"),
-        Value::str_ctx(path.to_string(), [CtxElem::DrvDeep(path.into())].into()),
+        Value::str_ctx(path, [CtxElem::DrvDeep(path.into())].into()),
     ));
     attrs.push((
         Sym::new("name"),
@@ -473,8 +500,8 @@ fn drv_closure(ev: &Eval, p: &StorePath) -> R<BTreeSet<StorePath>> {
             continue;
         }
         if q.is_derivation() {
-            let d = ev.derivation(&q)?;
-            todo.extend(d.references());
+            let record = ev.drv_record(&q)?;
+            todo.extend(record.references.iter().map(|r| (**r).clone()));
         } else if let Some(info) = ev.store.query_info(&q).or_else(err)? {
             todo.extend(info.references);
         }

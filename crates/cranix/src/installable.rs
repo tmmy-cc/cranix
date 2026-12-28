@@ -101,6 +101,9 @@ pub struct View {
     /// holds what was evaluated and added here.
     local: Option<Store>,
     daemon: Option<remote::Session>,
+    /// Where evaluation keeps the derivations for `daemon` when a setting
+    /// names it.
+    evaluated: Option<Store>,
     cache: Option<(BinaryCache, String)>,
     /// The evaluator, whose store holds the derivations it made.
     ev: Option<Rc<Eval>>,
@@ -115,6 +118,7 @@ impl View {
             dir: StoreDir::default(),
             local: None,
             daemon: None,
+            evaluated: None,
             cache: None,
             ev: None,
             known: BTreeMap::new(),
@@ -128,6 +132,8 @@ impl View {
             let mut s = remote::Session::open(u)?;
             v.dir = s.store_dir()?;
             v.daemon = Some(s);
+            // A home directory that cannot be written to has none.
+            v.evaluated = remote::eval_store(u).ok();
         } else {
             let store = crate::open_store(cli)?;
             v.dir = store.dir.clone();
@@ -291,7 +297,11 @@ impl View {
     }
 
     pub fn read_derivation(&mut self, p: &StorePath) -> Result<Derivation, String> {
-        let stores = [self.ev.as_ref().map(|e| &e.store), self.local.as_ref()];
+        let stores = [
+            self.ev.as_ref().map(|e| &e.store),
+            self.local.as_ref(),
+            self.evaluated.as_ref(),
+        ];
         for s in stores.into_iter().flatten() {
             if s.dir == self.dir && s.is_valid(p) {
                 return s.read_derivation(p);
@@ -790,7 +800,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                     if named.as_ref() != Some(&path) {
                         return err(format!(
                             "path string '{}' has context with the different path '{p}'",
-                            s.s
+                            &s.s
                         ));
                     }
                     Item::Path(path, what.into())
@@ -798,7 +808,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                 [CtxElem::DrvDeep(_)] => {
                     return err(format!(
                         "string '{}' has a context which refers to a complete source and binary closure. This is not supported at this time",
-                        s.s
+                        &s.s
                     ));
                 }
                 [CtxElem::Built { drv, output }] => {
@@ -809,10 +819,10 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                         Some(p) => ev.store.dir.print(p),
                         None => downstream_placeholder(&path, output),
                     };
-                    if want.as_str() != &*s.s {
+                    if want.as_str() != &s.s {
                         return err(format!(
                             "string '{}' has context with the output '{output}' from derivation '{drv}', but the string is not the right placeholder for this derivation output. It should be '{want}'",
-                            s.s
+                            &s.s
                         ));
                     }
                     Item::Built(path, Some(BTreeSet::from([output.to_string()])))
@@ -820,7 +830,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
                 ctx => {
                     return err(format!(
                         "string '{}' has {} entries in its context. It should only have exactly one entry",
-                        s.s,
+                        &s.s,
                         ctx.len()
                     ));
                 }

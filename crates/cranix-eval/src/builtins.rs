@@ -60,7 +60,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("addErrorContext", 2, |ev, a| {
         ev.force(&a[1]).map_err(|mut e| {
             if let Ok(s) = ev.force_str(&a[0]) {
-                e.trace.push(s.s.clone());
+                e.trace.push(s.s.to_string());
             }
             e
         })
@@ -71,7 +71,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let [elem] = elems.as_slice() else {
             return err(format!(
                 "context of string '{}' must have exactly one element, but has {}",
-                s.s,
+                &s.s,
                 elems.len()
             ));
         };
@@ -85,7 +85,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 ));
             }
         };
-        Ok(Value::str_ctx(s.s.clone(), [deep].into_iter().collect()))
+        Ok(Value::str_ctx(&s.s, [deep].into_iter().collect()))
     }),
     prim!("all", 2, |ev, a| {
         let f = ev.force_fn(&a[0])?;
@@ -130,7 +130,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 }
             }
         }
-        Ok(Value::str_ctx(s.s.clone(), ctx))
+        Ok(Value::str_ctx(&s.s, ctx))
     }),
     prim!("attrNames", 1, |ev, a| {
         let s = ev.force_attrs(&a[0])?;
@@ -517,7 +517,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         } else {
             y.iter().filter(|(k, _)| x.contains(k)).cloned().collect()
         };
-        Ok(Value::attrs(Attrs::from_entries(v)))
+        Ok(Value::attrs(Attrs::from_entries(v).positions_of(&y)))
     }),
     prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(
         ev.force(&a[0])?,
@@ -589,13 +589,14 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("mapAttrs", 2, |ev, a| {
         let s = ev.force_attrs(&a[1])?;
-        let f = Rc::new(a[0].clone());
+        let call = Rc::new((a[0].clone(), s.clone()));
         Ok(Value::attrs(Attrs::from_sorted(
-            s.iter()
-                .map(|(k, v)| {
+            s.entries_uncached()
+                .iter()
+                .map(|(k, _)| {
                     (
                         k.clone(),
-                        Value::attr_app_thunk(f.clone(), k.clone(), v.get()),
+                        Value::LazyAttr(MapRef::new(call.clone()), k.clone()),
                     )
                 })
                 .collect(),
@@ -754,7 +755,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("readFile", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
         let data = read_file(ev, &p)?;
-        Ok(Value::str(String::from_utf8_lossy(&data).into_owned()))
+        Ok(Value::str(String::from_utf8_lossy(&data)))
     }),
     prim!("readFileType", 1, |ev, a| {
         let p = realised_path(ev, &a[0])?;
@@ -791,12 +792,13 @@ pub static PRIMOPS: &[PrimOp] = &[
         if names.is_empty() {
             return Ok(Value::Attrs(s));
         }
-        Ok(Value::attrs(Attrs::from_entries(
-            s.iter()
-                .filter(|(k, _)| !names.contains(k.as_str()))
-                .cloned()
-                .collect(),
-        )))
+        let kept = s
+            .entries_uncached()
+            .iter()
+            .filter(|(k, _)| !names.contains(k.as_str()))
+            .cloned()
+            .collect();
+        Ok(Value::attrs(Attrs::from_entries(kept).positions_of(&s)))
     }),
     prim!("replaceStrings", 3, replace_strings),
     prim!("scopedImport", 2, |ev, a| {
@@ -834,7 +836,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         // Matches are found as std::regex_iterator finds them: the search
         // goes on at the end of a match, where an empty match counts too,
         // and moves one character past an empty match.
-        let text = s.s.as_str();
+        let text = &s.s;
         let mut out = Vec::new();
         let mut last = 0;
         let mut pos = 0;
@@ -897,7 +899,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.store.dir.print(&sp);
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
-        if !ev.store.is_valid(&sp) && !ev.store.resolve(&s).exists() {
+        if !ev.read_only.get() && !ev.store.is_valid(&sp) && !ev.store.resolve(&s).exists() {
             ev.store.ensure_path(&sp).or_else(err)?;
         }
         ctx.insert(CtxElem::Opaque(s.as_str().into()));
@@ -936,10 +938,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         } else {
             start.saturating_add(len as usize).min(b.len())
         };
-        Ok(Value::str_ctx(
-            String::from_utf8_lossy(&b[start..end]).into_owned(),
-            ctx,
-        ))
+        Ok(Value::str_ctx(String::from_utf8_lossy(&b[start..end]), ctx))
     }),
     prim!("tail", 1, |ev, a| {
         let l = ev.force_list(&a[0])?;
@@ -975,10 +974,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 }
             }
         }
-        let p = ev
-            .store
-            .add_text(&name, c.s.as_bytes(), &refs)
-            .or_else(err)?;
+        let p = ev.store_text(&name, c.s.as_bytes(), &refs).or_else(err)?;
         ev.allow(&p);
         let s = ev.store.dir.print(&p);
         Ok(Value::str_ctx(
@@ -1086,10 +1082,11 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("unsafeGetAttrPos", 2, |ev, a| {
         let name = Sym::new(&ev.force_plain_str(&a[0])?);
-        let Some(pos) = ev.force_attrs(&a[1])?.position(&name) else {
-            return Ok(Value::Null);
-        };
-        Ok(ev.pos_value(pos))
+        let set = ev.force_attrs(&a[1])?;
+        Ok(match set.position(&name).filter(|_| set.contains(&name)) {
+            Some(pos) => ev.pos_value(pos),
+            None => Value::Null,
+        })
     }),
     prim!("warn", 2, |ev, a| {
         let s = ev.force_plain_str(&a[0])?;
@@ -1333,6 +1330,12 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
 /// Builds the derivation outputs in the context `ctx` of the path `p`,
 /// which is about to be read, and returns the path of the built output.
 fn realise_context(ev: &Eval, p: String, ctx: &Context) -> R<String> {
+    for c in ctx {
+        let (CtxElem::Opaque(p) | CtxElem::DrvDeep(p) | CtxElem::Built { drv: p, .. }) = c;
+        if let Ok(p) = ev.store.dir.parse(p) {
+            ev.check_written(&p)?;
+        }
+    }
     let mut first = None;
     let outputs: Vec<_> = ctx
         .iter()
@@ -1421,7 +1424,7 @@ fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
             Value::Path(p) => p.to_string(),
             _ => {
                 let s = ev.force_str(&p)?;
-                realise_context(ev, s.s.clone(), &s.ctx)?
+                realise_context(ev, s.s.to_string(), &s.ctx)?
             }
         };
         let rest = if prefix.is_empty() {
@@ -1546,7 +1549,9 @@ fn add_value_to_store(
     };
     let sp = match &expected {
         Some(e) if ev.store.is_valid(e) => {
-            ev.store.add_temp_root(e).or_else(err)?;
+            if !ev.read_only.get() {
+                ev.store.add_temp_root(e).or_else(err)?;
+            }
             e.clone()
         }
         _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
@@ -1696,7 +1701,7 @@ fn add_path_source(
             }
         }
     };
-    let r = ev.store.add_path_with_references(
+    let r = ev.store_copy(
         real,
         name,
         method,
@@ -1741,7 +1746,7 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
 pub const REGEX_CACHE_SIZE: usize = 512;
 
 fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
-    let from: Vec<Rc<NixStr>> = ev
+    let from: Vec<StrRef> = ev
         .force_list(&a[0])?
         .iter()
         .map(|x| ev.force_str(x))
@@ -1752,7 +1757,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
             "'from' and 'to' arguments passed to builtins.replaceStrings have different lengths",
         );
     }
-    let mut to: Vec<Option<Rc<NixStr>>> = vec![None; to_l.len()];
+    let mut to: Vec<Option<StrRef>> = vec![None; to_l.len()];
     let s = ev.force_str(&a[2])?;
     let b = s.s.as_bytes();
     let mut ctx = s.ctx.clone();
@@ -1788,10 +1793,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
             p += 1;
         }
     }
-    Ok(Value::str_ctx(
-        String::from_utf8_lossy(&out).into_owned(),
-        ctx,
-    ))
+    Ok(Value::str_ctx(String::from_utf8_lossy(&out), ctx))
 }
 
 fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
@@ -1829,7 +1831,7 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
         }
         let fast = match &k {
             Value::Int(n) => Some(format!("i{n}")),
-            Value::Str(s) => Some(format!("s{}", s.s)),
+            Value::Str(s) => Some(format!("s{}", &s.s)),
             Value::Path(p) => Some(format!("p{p}")),
             _ => None,
         };

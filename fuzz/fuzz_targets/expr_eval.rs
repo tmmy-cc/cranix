@@ -77,7 +77,7 @@ struct Env {
     ev: Rc<Eval>,
     /// The variables in front of the globals and the scope holding them.
     names: Vec<Sym>,
-    scope: Rc<Scope>,
+    scope: Scope,
 }
 
 fn env() -> Env {

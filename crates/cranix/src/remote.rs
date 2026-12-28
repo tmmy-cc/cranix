@@ -41,6 +41,32 @@ pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
     Store::open(sd, root.join("store"), root.join("var"))
 }
 
+/// Copies the derivations whose paths `text`, the output of an evaluation,
+/// has from the store of the evaluation to the daemon that `cli` names.
+pub fn send_derivations(cli: &crate::Cli, text: &str) -> Result<(), String> {
+    let Some(uri) = &cli.remote else {
+        return Ok(());
+    };
+    let prefix = format!("{}/", uri.store_dir().as_str());
+    let mut found: Vec<StorePath> = text
+        .split(&prefix)
+        .skip(1)
+        .filter_map(|rest| {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "+-._?=".contains(c)))
+                .unwrap_or(rest.len());
+            StorePath::from_base_name(&rest[..end]).ok()
+        })
+        .filter(|p| p.name().ends_with(".drv"))
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    let eval = eval_store(uri)?;
+    found.retain(|p| eval.is_valid(p));
+    Session::open(uri)?.copy_closure(&eval, &found)
+}
+
 fn drvs(wanted: &Wanted) -> Vec<StorePath> {
     wanted.drvs().cloned().collect()
 }

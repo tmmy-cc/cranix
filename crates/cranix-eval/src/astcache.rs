@@ -5,22 +5,29 @@
 //! the SHA-256 of the cranix version, the format version, the base directory
 //! and home directory that path literals resolve against, and the source
 //! text. Positions are stored without a file index and get the index of the
-//! file being loaded. Setting `CRANIX_AST_CACHE=0` turns the cache off.
+//! file being loaded. An imported file that was not changed since is found by
+//! its path, inode, size and times, under which its entry has a second name.
+//! Setting `CRANIX_AST_CACHE=0` turns the cache off.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use cranix_core::hash::Hash;
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Formals, Pos, StrPart};
 use crate::value::Sym;
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const MAGIC: &[u8; 8] = b"cranixA\0";
 
 /// Sources below this size are parsed directly; their entries would cost
 /// more to read than to parse.
 const MIN_SIZE: usize = 512;
+
+/// The age from which the times of a file tell its versions apart.
+const SETTLED: Duration = Duration::from_secs(2);
 
 pub struct AstCache {
     dir: PathBuf,
@@ -40,6 +47,35 @@ impl AstCache {
 
     pub fn wants(&self, src: &str) -> bool {
         src.len() >= MIN_SIZE
+    }
+
+    /// The key of the unchanged file `path` that `m` describes. A file
+    /// changed a moment ago has none, since another change may leave it with
+    /// the same times.
+    pub fn file_key(
+        path: &str,
+        m: &std::fs::Metadata,
+        base_dir: &str,
+        home: &str,
+    ) -> Option<String> {
+        let changed = Duration::new(m.ctime().try_into().ok()?, m.ctime_nsec().try_into().ok()?);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?;
+        if !m.is_file() || m.len() < MIN_SIZE as u64 || changed + SETTLED > now {
+            return None;
+        }
+        let file = format!(
+            "{path}\0{} {} {} {}.{} {}.{}",
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec()
+        );
+        Some(AstCache::key(&file, &format!("file\0{base_dir}"), home))
     }
 
     pub fn key(src: &str, base_dir: &str, home: &str) -> String {
@@ -67,21 +103,35 @@ impl AstCache {
     /// Queues an entry for the writer thread; failures leave the cache
     /// without it.
     pub fn store(&self, key: &str, ast: &Ast) {
-        let job = (self.path(key), encode(ast));
+        self.queue(self.path(key), Entry::New(encode(ast)));
+    }
+
+    /// Queues the name `file_key` for the entry `key`.
+    pub fn link(&self, key: &str, file_key: &str) {
+        self.queue(self.path(file_key), Entry::Same(self.path(key)));
+    }
+
+    fn queue(&self, path: PathBuf, entry: Entry) {
         let mut w = WRITER.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, _) = w.get_or_insert_with(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
+            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, Entry)>();
             (
                 tx,
                 std::thread::spawn(move || rx.into_iter().for_each(|(p, d)| write_entry(&p, &d))),
             )
         });
-        let _ = tx.send(job);
+        let _ = tx.send((path, entry));
     }
 }
 
+enum Entry {
+    New(Vec<u8>),
+    /// The one at this path.
+    Same(PathBuf),
+}
+
 type Writer = (
-    std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>,
+    std::sync::mpsc::Sender<(PathBuf, Entry)>,
     std::thread::JoinHandle<()>,
 );
 
@@ -96,7 +146,7 @@ pub fn flush() {
     }
 }
 
-fn write_entry(path: &std::path::Path, data: &[u8]) {
+fn write_entry(path: &std::path::Path, entry: &Entry) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return;
     };
@@ -108,9 +158,15 @@ fn write_entry(path: &std::path::Path, data: &[u8]) {
         name.to_string_lossy(),
         std::process::id()
     ));
-    if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let written = match entry {
+        Entry::New(data) => std::fs::write(&tmp, data),
+        Entry::Same(other) => std::fs::hard_link(other, &tmp),
+    };
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, path);
     }
+    // Renaming a file to another name of itself leaves both.
+    let _ = std::fs::remove_file(&tmp);
 }
 
 // ---- encoding ----
@@ -370,12 +426,15 @@ impl Enc {
                 self.ast(b);
                 self.pos(*pos);
             }
-            Ast::BinOp(op, l, r, pos) => {
+            Ast::BinOp(op, l, r, pos, left) => {
                 self.b(19);
                 self.b(binop_code(*op));
                 self.ast(l);
                 self.ast(r);
                 self.pos(*pos);
+                if *op == BinOp::Add {
+                    self.u((pos.offset - left).into());
+                }
             }
             Ast::Not(e, pos) => {
                 self.b(20);
@@ -716,7 +775,12 @@ impl Dec<'_> {
                 let op = *BINOPS.get(self.b()? as usize)?;
                 let l = self.boxed()?;
                 let r = self.boxed()?;
-                Ast::BinOp(op, l, r, self.pos()?)
+                let pos = self.pos()?;
+                let left = match op {
+                    BinOp::Add => pos.offset.checked_sub(self.u()?.try_into().ok()?)?,
+                    _ => pos.offset,
+                };
+                Ast::BinOp(op, l, r, pos, left)
             }
             20 => {
                 let e = self.boxed()?;

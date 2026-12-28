@@ -287,7 +287,7 @@ fn expr(ast: Ast, out: &mut String) -> R<()> {
             out.push_str("; ");
             expr(*body, out)?;
         }
-        Ast::BinOp(op, l, r, _) => {
+        Ast::BinOp(op, l, r, ..) => {
             let (l, r) = (*l, *r);
             let infix = match op {
                 BinOp::Eq => " == ",

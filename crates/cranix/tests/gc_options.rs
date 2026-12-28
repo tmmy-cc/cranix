@@ -33,7 +33,12 @@ impl Env {
     }
 
     fn run(&self, name: &str, args: &[&str]) -> Output {
-        let store = format!("local?root={}", self.root.join("s").display());
+        self.run_with("", name, args)
+    }
+
+    /// [`Env::run`] with more parameters of the store.
+    fn run_with(&self, params: &str, name: &str, args: &[&str]) -> Output {
+        let store = format!("local?root={}{params}", self.root.join("s").display());
         Command::new(env!("CARGO_BIN_EXE_cranix"))
             .arg0(name)
             .env("HOME", self.root.join("home"))
@@ -424,4 +429,75 @@ fn a_user_sees_the_garbage_of_the_daemon() {
     assert_eq!(names(&live), ["kept"], "{}", err(&live));
     let roots = String::from_utf8(roots.stdout).unwrap();
     assert!(roots.trim_end().ends_with("-kept"), "{roots}");
+}
+
+#[test]
+fn paths_are_deleted_by_name() {
+    let e = Env::new("name");
+    let path = |name: &str| {
+        let real = std::fs::read_dir(e.root.join("s/nix/store")).unwrap();
+        let mut bases = real.map(|e| e.unwrap().file_name().into_string().unwrap());
+        let base = bases.find(|n| n.ends_with(&format!("-{name}"))).unwrap();
+        format!("/nix/store/{base}")
+    };
+    let delete = |args: &[&str]| e.run("nix", &[&["store", "delete"], args].concat());
+    let o = delete(&[&path("kept")]);
+    assert!(err(&o).contains("since it is still alive"), "{}", err(&o));
+    let o = delete(&["--also-referrers", &path("a")]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(e.left(), ["b", "c", "kept"]);
+    let o = delete(&["--skip-alive", &path("b"), &path("kept")]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(e.left(), ["c", "kept"]);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_path_that_cannot_be_deleted_is_left() {
+    let e = Env::new("immutable");
+    let dir = std::fs::read_dir(e.root.join("s/nix/store")).unwrap();
+    let mut paths = dir.map(|e| e.unwrap().path());
+    let a = paths.find(|p| p.to_str().unwrap().ends_with("-a")).unwrap();
+    let flags = |f: &str| {
+        let s = Command::new("/usr/bin/chflags").arg(f).arg(&a).status();
+        assert!(s.unwrap().success());
+    };
+    flags("uchg");
+    let fails = e.run("nix-store", &["--gc"]);
+    let ignored = e.run_with("&ignore-gc-delete-failure=true", "nix-store", &["--gc"]);
+    let left = e.left();
+    flags("nouchg");
+    assert!(!fails.status.success());
+    assert!(ignored.status.success(), "{}", err(&ignored));
+    assert_eq!(left, ["a", "kept"]);
+}
+
+/// Not deleting what a path that stays refers to, alone and in a closure.
+#[test]
+fn a_referenced_path_is_left() {
+    let e = Env::new("referenced");
+    let expr = r#"
+        let d = name: x: derivation { inherit name x; system = "s"; builder = "b"; };
+            low = d "low" 1; mid = d "mid" low; in [ (d "top" mid) (d "other" low) ]"#;
+    let o = e.run("nix-instantiate", &["-E", expr]);
+    assert!(o.status.success(), "{}", err(&o));
+    let top = String::from_utf8(o.stdout).unwrap();
+    let top = top.lines().next().unwrap();
+    let low = format!(
+        "/nix/store/{}",
+        std::fs::read_dir(e.root.join("s/nix/store"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .find(|n| n.ends_with("-low.drv"))
+            .unwrap()
+    );
+    let delete = ["store", "delete", "--skip-alive"];
+    let o = e.run("nix", &[&delete[..], &[&low]].concat());
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(e.left().iter().filter(|n| n.ends_with(".drv")).count(), 4);
+    let o = e.run("nix", &[&delete[..], &["--recursive", top]].concat());
+    assert!(o.status.success(), "{}", err(&o));
+    let left = e.left();
+    let left: Vec<&String> = left.iter().filter(|n| n.ends_with(".drv")).collect();
+    assert_eq!(left, ["low.drv", "other.drv"]);
 }

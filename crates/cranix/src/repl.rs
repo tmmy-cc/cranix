@@ -225,7 +225,7 @@ impl Repl<'_> {
             }
             ":t" => println!("{}", describe(&self.eval(arg)?)),
             ":p" | ":print" => match self.eval(arg)? {
-                Value::Str(s) => println!("{}", s.s),
+                Value::Str(s) => println!("{}", &s.s),
                 v => self.print(&v, usize::MAX)?,
             },
             ":doc" => self.doc(arg)?,

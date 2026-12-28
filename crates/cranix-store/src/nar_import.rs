@@ -281,6 +281,12 @@ impl Store {
     /// anything in the place of any path.
     pub fn check_output_paths(&self, path: &StorePath, text: &[u8]) -> Result<()> {
         let what = |e: String| format!("while checking derivation '{}': {e}", self.dir.print(path));
+        if text.is_empty() {
+            return Err(format!(
+                "error parsing derivation '{}': file is empty (possible filesystem corruption)",
+                self.dir.print(path)
+            ));
+        }
         let name = path.name().strip_suffix(".drv").unwrap_or(path.name());
         let text = std::str::from_utf8(text).map_err(|e| what(e.to_string()))?;
         let d = Derivation::parse(&self.dir, name, text).map_err(&what)?;

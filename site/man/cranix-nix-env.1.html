@@ -75,6 +75,23 @@
           <dd>Show the attribute path of each package.</dd>
           <dt id="out"><a class="permalink" href="#out"><b>--out-path</b></a></dt>
           <dd>Show the output path of each package.</dd>
+          <dt id="drv"><a class="permalink" href="#drv"><b>--drv-path</b></a></dt>
+          <dd>Show the store derivation of each package.</dd>
+          <dt id="description"><a class="permalink" href="#description"><b>--description</b></a></dt>
+          <dd>Show the description of each package.</dd>
+          <dt id="no"><a class="permalink" href="#no"><b>--no-name</b></a></dt>
+          <dd>Leave out the names of the packages.</dd>
+          <dt id="c"><a class="permalink" href="#c"><b>-c</b>,
+            <b>--compare-versions</b></a></dt>
+          <dd>Compare the versions with those installed or available.</dd>
+          <dt id="b"><a class="permalink" href="#b"><b>-b</b>,
+            <b>--prebuilt-only</b></a></dt>
+          <dd>Query only packages that are built or in a substituter.</dd>
+          <dt id="system"><a class="permalink" href="#system"><b>--system-filter</b>
+            <i>VALUE</i></a></dt>
+          <dd>Take only packages of this system from the expression.</dd>
+          <dt id="xml"><a class="permalink" href="#xml"><b>--xml</b></a></dt>
+          <dd>Print the query as XML.</dd>
           <dt id="r"><a class="permalink" href="#r"><b>-r</b>,
             <b>--remove-all</b></a></dt>
           <dd>Remove all other packages from the profile.</dd>
@@ -98,7 +115,7 @@
           <dt id="json"><a class="permalink" href="#json"><b>--json</b></a></dt>
           <dd>Print the query as JSON.</dd>
           <dt id="meta"><a class="permalink" href="#meta"><b>--meta</b></a></dt>
-          <dd>Include the meta attributes in the JSON output.</dd>
+          <dd>Include the meta attributes in the JSON or XML output.</dd>
           <dt id="s"><a class="permalink" href="#s"><b>-s</b>, <b>--status</b></a></dt>
           <dd>Show whether each package is installed, available or present.</dd>
           <dt id="rollback"><a class="permalink" href="#rollback"><b>--rollback</b></a></dt>
@@ -139,7 +156,7 @@
             <i>VALUE</i></a></dt>
           <dd>Pass the text of standard input as argument NAME to auto-called
             functions.</dd>
-          <dt id="system"><a class="permalink" href="#system"><b>--system</b>
+          <dt id="system~2"><a class="permalink" href="#system~2"><b>--system</b>
             <i>x86_64-linux|aarch64-linux|x86_64-darwin|aarch64-darwin</i></a></dt>
           <dd>The value of builtins.currentSystem.</dd>
           <dt id="pure"><a class="permalink" href="#pure"><b>--pure</b></a></dt>
@@ -156,12 +173,12 @@
           <dt id="relaxed"><a class="permalink" href="#relaxed"><b>--relaxed-sandbox</b></a></dt>
           <dd>Set sandbox to relaxed.</dd>
           <dt id="quiet"><a class="permalink" href="#quiet"><b>--quiet</b></a></dt>
-          <dd>Accepted for Nix; cranix has one log level.</dd>
-          <dt id="verbose"><a class="permalink" href="#verbose"><b>--verbose</b></a></dt>
+          <dd>Leave out what is no warning or error.</dd>
+          <dt id="v"><a class="permalink" href="#v"><b>-v</b>, <b>--verbose</b></a></dt>
           <dd>Accepted for Nix; cranix has one log level.</dd>
           <dt id="pretty"><a class="permalink" href="#pretty"><b>--pretty</b></a></dt>
           <dd>Print multi-line, indented JSON, as on a terminal by default.</dd>
-          <dt id="no"><a class="permalink" href="#no"><b>--no-pretty</b></a></dt>
+          <dt id="no~2"><a class="permalink" href="#no~2"><b>--no-pretty</b></a></dt>
           <dd>Print JSON on a single line, even on a terminal.</dd>
           <dt id="h"><a class="permalink" href="#h"><b>-h</b>, <b>--help</b></a></dt>
           <dd>Print the usage.</dd>

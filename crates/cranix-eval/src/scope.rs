@@ -2,7 +2,6 @@
 //! names in front of the globals that later ones replace.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 use crate::ast::{Ast, AttrName, Pos};
 use crate::compile::Expr;
@@ -25,7 +24,7 @@ pub struct Scope {
 struct Layer {
     names: Vec<Sym>,
     /// The values, in the order of `names`, in front of the layers before.
-    env: Rc<Env>,
+    env: Env,
 }
 
 /// What [`Eval::doc`] found.
@@ -79,7 +78,7 @@ impl Scope {
         self.layers.iter().map(|l| l.names.as_slice()).collect()
     }
 
-    fn env(&self, ev: &Eval) -> Rc<Env> {
+    fn env(&self, ev: &Eval) -> Env {
         match self.layers.last() {
             Some(l) => l.env.clone(),
             None => ev.base_env().clone(),
@@ -121,7 +120,7 @@ impl Eval {
         let parse = |text: &str| {
             let file = {
                 let mut files = self.files.borrow_mut();
-                files.push((TYPED.to_string(), src.into()));
+                files.push((TYPED.to_string(), crate::eval::Source::Text(src.into())));
                 (files.len() - 1) as u32
             };
             Parser::new(text, file, base_dir)
@@ -232,6 +231,7 @@ impl Eval {
     /// `pos`.
     fn doc_comment(&self, pos: Pos) -> Option<String> {
         let (name, src) = self.files.borrow().get(pos.file as usize)?.clone();
+        let src = src.text();
         let docs = match name == TYPED {
             true => Docs::read_typed(&src, "/"),
             false => Docs::read(&src, "/"),

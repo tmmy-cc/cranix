@@ -299,6 +299,28 @@ fn copy_from_a_daemon() {
     assert_eq!(e.narinfos("all"), 3);
 }
 
+/// A derivation of `instantiate` is one of the daemon for later commands.
+#[test]
+fn a_daemon_gets_evaluated_derivations() {
+    let e = Env::new("deval");
+    let (_daemon, store) = e.daemon();
+    let run = |args: &[&str]| e.run(&[&["--store", &store], args].concat(), "");
+    for command in [&["show-derivation"][..], &["store", "path-info"]] {
+        let expr = format!(
+            "derivation {{ name = \"{}\"; system = \"x\"; builder = ./f.nix; }}",
+            command[command.len() - 1]
+        );
+        let drv = run(&["instantiate", "-E", &expr]).unwrap();
+        run(&[command, &[drv.trim()]].concat()).unwrap();
+    }
+    let expr = r#"(derivation { name = "e"; system = "x"; builder = ./f.nix; }).drvPath"#;
+    let drv = run(&["eval", "--impure", "--raw", "--expr", expr]).unwrap();
+    run(&["store", "path-info", &drv]).unwrap();
+    // The daemon does not get it again from a query.
+    run(&["store", "delete", &drv]).unwrap();
+    run(&["store", "path-info", &drv]).unwrap_err();
+}
+
 /// The derivation names one that names another, whose outputs the
 /// evaluation wrote no files for.
 #[test]

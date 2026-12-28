@@ -16,13 +16,12 @@
 //! nodes, so they need no thunk.
 
 use std::cell::{Cell, OnceCell};
-use std::rc::Rc;
 
 use smallvec::SmallVec;
 
 use crate::ast::{BinOp, Pos};
-use crate::compile::{AttrsDef, Expr, FormalsDef, Key, LambdaDef};
-use crate::eval::{Eval, R};
+use crate::compile::{AttrsDef, Expr, FormalsDef, Key, LambdaDef, leak};
+use crate::eval::{Eval, R, builtin_frame, builtin_of};
 use crate::value::{Context, Env, Value};
 
 pub enum Op {
@@ -33,10 +32,8 @@ pub enum Op {
     },
     /// Evaluates the expression with the tree walker.
     Tree(&'static Expr),
-    /// Selects `path`; `hints` are the inline caches of its elements.
     Select {
         path: &'static [Key],
-        hints: Box<[Cell<u32>]>,
         default: Option<&'static Expr>,
         pos: Pos,
     },
@@ -71,7 +68,8 @@ pub enum Op {
         result: bool,
         target: u32,
     },
-    BinOp(BinOp),
+    /// The operator, the offset of its left operand and its position.
+    BinOp(BinOp, u32, Pos),
     Not(Pos),
     Neg(Pos),
     StrStart,
@@ -87,6 +85,8 @@ enum RegionKind {
     Locate(Pos),
     Cond(Pos),
     Assert(Pos),
+    /// An operator that is the builtin of the name in Nix.
+    Builtin(&'static str, Pos),
 }
 
 struct Region {
@@ -130,10 +130,6 @@ pub struct Chunk {
     regions: Box<[Region]>,
 }
 
-fn leak<T>(t: T) -> &'static T {
-    Box::leak(Box::new(t))
-}
-
 fn leak_slice<T>(v: Vec<T>) -> &'static [T] {
     Box::leak(v.into_boxed_slice())
 }
@@ -143,10 +139,10 @@ pub fn lower(e: &'static Expr) -> &'static Expr {
     match e {
         Expr::Const(_) | Expr::Local { .. } | Expr::Code(_) => e,
         Expr::Lambda(def) => leak(Expr::Lambda(lower_lambda(def))),
-        _ => leak(Expr::Code(leak(Code {
+        _ => leak(Expr::Code(Code {
             src: e,
             chunk: OnceCell::new(),
-        }))),
+        })),
     }
 }
 
@@ -178,7 +174,7 @@ fn lower_keys(path: &[Key]) -> &'static [Key] {
     leak_slice(
         path.iter()
             .map(|k| match k {
-                Key::Static(s) => Key::Static(s.clone()),
+                Key::Static(s, _) => Key::Static(s.clone(), Cell::new(0)),
                 Key::Dynamic(e) => Key::Dynamic(lower(e)),
             })
             .collect(),
@@ -228,7 +224,6 @@ impl Builder {
                 self.r#gen(e);
                 self.ops.push(Op::Select {
                     path: lower_keys(path),
-                    hints: path.iter().map(|_| Cell::new(0)).collect(),
                     default: default.map(lower),
                     pos: *pos,
                 });
@@ -300,7 +295,13 @@ impl Builder {
                 self.ops.push(Op::Assert(*pos));
                 self.r#gen(body);
             }
-            Expr::BinOp { op, l, r, pos } => {
+            Expr::BinOp {
+                op,
+                l,
+                r,
+                pos,
+                left,
+            } => {
                 let start = self.here();
                 match op {
                     BinOp::And | BinOp::Or | BinOp::Impl => {
@@ -332,8 +333,11 @@ impl Builder {
                     _ => {
                         self.r#gen(l);
                         self.r#gen(r);
-                        self.ops.push(Op::BinOp(*op));
+                        self.ops.push(Op::BinOp(*op, *left, *pos));
                     }
+                }
+                if let Some(name) = builtin_of(*op) {
+                    self.region(start, RegionKind::Builtin(name, *pos));
                 }
                 self.region(start, RegionKind::Locate(*pos));
             }
@@ -369,17 +373,17 @@ impl Builder {
 
 type Stack = SmallVec<[Value; 6]>;
 
-fn lookup(env: &Rc<Env>, up: u32) -> &Rc<Env> {
+fn lookup(env: &Env, up: u32) -> &Env {
     let mut e = env;
     for _ in 0..up {
-        e = e.parent.as_ref().expect("environment depth");
+        e = e.parent().expect("environment depth");
     }
     e
 }
 
 impl Eval {
     /// Runs `chunk` in `env` and returns the value it computes.
-    pub(crate) fn run(&self, code: &'static Code, env: &Rc<Env>) -> R<Value> {
+    pub(crate) fn run(&self, code: &'static Code, env: &Env) -> R<Value> {
         let chunk = code.chunk();
         let mut stack: Stack = SmallVec::new();
         let mut strs: Vec<(String, Context)> = Vec::new();
@@ -408,6 +412,7 @@ impl Eval {
             r = match reg.kind {
                 RegionKind::Locate(pos) => self.locate_at(r, pos),
                 RegionKind::Cond(pos) => self.add_frame(r, || Eval::cond_frame(pos)),
+                RegionKind::Builtin(name, pos) => self.add_frame(r, || builtin_frame(name, pos)),
                 RegionKind::Assert(pos) => self.add_frame(r, || self.assert_frame(pos)),
             };
         }
@@ -423,7 +428,7 @@ impl Eval {
         op: &'static Op,
         stack: &mut Stack,
         strs: &mut Vec<(String, Context)>,
-        env: &mut Rc<Env>,
+        env: &mut Env,
         pc: &mut usize,
     ) -> R<()> {
         *pc += 1;
@@ -433,14 +438,9 @@ impl Eval {
                 stack.push(self.force_slot(lookup(env, *up), *idx as usize)?);
             }
             Op::Tree(e) => stack.push(self.eval(e, env)?),
-            Op::Select {
-                path,
-                hints,
-                default,
-                pos,
-            } => {
+            Op::Select { path, default, pos } => {
                 let v = stack.pop().unwrap();
-                stack.push(self.select_hinted(v, path, Some(hints), *default, env, *pos)?);
+                stack.push(self.select(v, path, *default, env, *pos)?);
             }
             Op::HasAttr(path) => {
                 let v = stack.pop().unwrap();
@@ -457,7 +457,7 @@ impl Eval {
             Op::PushLet(slots) => *env = self.let_env(slots, env),
             Op::PushWith(attrs) => *env = self.with_env(attrs, env),
             Op::PopEnv => {
-                let parent = env.parent.clone().expect("environment parent");
+                let parent = env.parent().cloned().expect("environment parent");
                 *env = parent;
             }
             Op::Jump(t) => *pc = *t as usize,
@@ -489,10 +489,10 @@ impl Eval {
                     *pc = *target as usize;
                 }
             }
-            Op::BinOp(op) => {
+            Op::BinOp(op, left, pos) => {
                 let b = stack.pop().unwrap();
                 let a = stack.pop().unwrap();
-                stack.push(self.binop_values(*op, a, b)?);
+                stack.push(self.binop_values(*op, a, b, *left, *pos)?);
             }
             Op::Not(pos) => {
                 let v = stack.pop().unwrap();
@@ -513,7 +513,7 @@ impl Eval {
                 stack.push(Value::str_ctx(s, ctx));
             }
             Op::PathStart => match stack.pop() {
-                Some(Value::Str(s)) => strs.push((s.s.clone(), Context::new())),
+                Some(Value::Str(s)) => strs.push((s.s.to_string(), Context::new())),
                 _ => unreachable!(),
             },
             Op::PathPart(pos) => {

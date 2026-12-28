@@ -278,14 +278,14 @@ impl Walker<'_> {
 
     fn str_of(&self, v: &Value) -> Option<String> {
         match self.ev.force(v).ok()? {
-            Value::Str(s) => Some(s.s.clone()),
+            Value::Str(s) => Some(s.s.to_string()),
             _ => None,
         }
     }
 
     fn license(&self, v: &Value) -> Option<License> {
         match self.ev.force(v).ok()? {
-            Value::Str(s) => Some(License::Name(s.s.clone())),
+            Value::Str(s) => Some(License::Name(s.s.to_string())),
             Value::Attrs(a) => match a.get_str("spdxId").and_then(|x| self.str_of(&x)) {
                 Some(id) => Some(License::Id(id)),
                 None => a

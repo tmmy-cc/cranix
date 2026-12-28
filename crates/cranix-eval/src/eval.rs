@@ -6,11 +6,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use cranix_core::{Derivation, DrvHash, FileIngestion, StorePath};
+use cranix_core::{DrvHash, FileIngestion, StorePath};
 use cranix_store::Store;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
+use crate::derivation::DrvRecord;
 pub use crate::parser::Deprecation;
 use crate::parser::{Parser, canon_path};
 use crate::profiler::Func;
@@ -80,19 +81,57 @@ pub(crate) fn disabled_feature(name: &str) -> String {
     )
 }
 
+/// The text positions refer to.
+#[derive(Clone)]
+pub enum Source {
+    Text(Rc<str>),
+    /// An imported file. Only messages and `unsafeGetAttrPos` need its text
+    /// again, so it is read again for those, as Nix does.
+    File(Rc<str>),
+}
+
+impl Source {
+    /// The text, which is empty when the file is gone.
+    pub fn text(&self) -> Rc<str> {
+        match self {
+            Source::Text(t) => t.clone(),
+            Source::File(p) => std::fs::read_to_string(&**p).unwrap_or_default().into(),
+        }
+    }
+}
+
+/// Where the lines of a text start, and how long it is.
+struct LineStarts {
+    starts: Vec<u32>,
+    len: u32,
+}
+
+/// The directory of the file `path`.
+fn source_dir(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) => "/",
+        Some(i) => &path[..i],
+        None => ".",
+    }
+}
+
 pub struct Eval {
     pub store: Store,
     pub opts: Options,
-    pub files: RefCell<Vec<(String, Rc<str>)>>,
+    pub files: RefCell<Vec<(String, Source)>>,
+    /// Where the lines of a file start, by its number, once a position in it
+    /// was asked for.
+    line_starts: RefCell<HashMap<u32, LineStarts>>,
     pub syms: Syms,
     globals: Vec<Sym>,
-    base_env: OnceCell<Rc<Env>>,
+    base_env: OnceCell<Env>,
     import_cache: RefCell<HashMap<String, Value>>,
     ast_cache: Option<crate::astcache::AstCache>,
     vm: bool,
     pub path_cache: RefCell<HashMap<String, StorePath>>,
-    /// Derivations instantiated (or read) during this evaluation.
-    pub drvs: RefCell<HashMap<StorePath, Rc<Derivation>>>,
+    /// What closures need of the derivations instantiated (or read) during
+    /// this evaluation, whose files a read-only evaluation does not write.
+    pub(crate) drvs: RefCell<HashMap<Rc<StorePath>, DrvRecord>>,
     /// `hashDerivationModulo` results, keyed by `.drv` path.
     pub drv_hashes: RefCell<HashMap<StorePath, DrvHash>>,
     pub regex_cache: RefCell<HashMap<String, Rc<regex::Regex>>>,
@@ -109,6 +148,9 @@ pub struct Eval {
     pub trace_ifd: Cell<bool>,
     /// `abort-on-warn`: whether `builtins.warn` ends the evaluation.
     pub abort_on_warn: Cell<bool>,
+    /// Computes the paths of derivations, texts and copied sources without
+    /// writing them to the store, as Nix's read-only mode.
+    pub read_only: Cell<bool>,
     depth: Cell<usize>,
     /// The evaluation profiler, when `eval-profiler` turns it on, and the
     /// file its profile goes to.
@@ -136,6 +178,7 @@ impl Eval {
             store,
             opts,
             files: RefCell::new(Vec::new()),
+            line_starts: RefCell::default(),
             syms: Syms {
                 out_path: Sym::new("outPath"),
                 to_string: Sym::new("__toString"),
@@ -163,6 +206,7 @@ impl Eval {
             access: Default::default(),
             trace_ifd: Cell::new(false),
             abort_on_warn: Cell::new(false),
+            read_only: Cell::new(false),
             depth: Cell::new(0),
             profiler: RefCell::new(None),
             profiling: Cell::new(false),
@@ -208,7 +252,7 @@ impl Eval {
         r
     }
 
-    pub fn base_env(&self) -> &Rc<Env> {
+    pub fn base_env(&self) -> &Env {
         self.base_env.get().unwrap()
     }
 
@@ -234,10 +278,22 @@ impl Eval {
         let Some((name, src)) = files.get(pos.file as usize) else {
             return ("«unknown»".into(), 0, 0);
         };
-        let upto = &src.as_bytes()[..(pos.offset as usize).min(src.len())];
-        let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
-        let col = upto.len() - upto.iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
-        (name.clone(), line, col)
+        let mut cache = self.line_starts.borrow_mut();
+        let lines = cache.entry(pos.file).or_insert_with(|| {
+            let src = src.text();
+            let breaks = src.bytes().enumerate().filter(|(_, c)| *c == b'\n');
+            LineStarts {
+                starts: std::iter::once(0)
+                    .chain(breaks.map(|(i, _)| i as u32 + 1))
+                    .collect(),
+                len: src.len() as u32,
+            }
+        });
+        // A file that was changed meanwhile may be shorter.
+        let offset = pos.offset.min(lines.len);
+        let line = lines.starts.partition_point(|s| *s <= offset);
+        let col = offset - lines.starts[line - 1] + 1;
+        (name.clone(), line, col as usize)
     }
 
     /// Applies the `__overrides` attribute of a recursive set: each of its
@@ -246,7 +302,7 @@ impl Eval {
     fn apply_overrides(
         &self,
         def: &crate::compile::AttrsDef,
-        env: &Rc<Env>,
+        env: &Env,
         entries: &mut Vec<(Sym, Value)>,
     ) -> R<()> {
         let key = Sym::new("__overrides");
@@ -336,6 +392,13 @@ impl Eval {
         self.show_parsed(&src, &path, &dir)
     }
 
+    /// The cache of syntax trees. A cached tree does not know which
+    /// deprecated constructs it has.
+    fn tree_cache(&self) -> Option<&crate::astcache::AstCache> {
+        let lints = !self.opts.deprecations.is_empty() || !self.opts.literal_lints.is_empty();
+        self.ast_cache.as_ref().filter(|_| !lints)
+    }
+
     /// The syntax tree of `src`, with strings as written if `split` is set.
     pub(crate) fn syntax_tree(
         &self,
@@ -346,16 +409,10 @@ impl Eval {
     ) -> R<crate::ast::Ast> {
         let file = {
             let mut files = self.files.borrow_mut();
-            files.push((file_name.to_string(), src.into()));
+            files.push((file_name.to_string(), Source::Text(src.into())));
             (files.len() - 1) as u32
         };
-        // A cached tree does not know which deprecated constructs it has.
-        let cache = self.ast_cache.as_ref().filter(|c| {
-            !split
-                && self.opts.deprecations.is_empty()
-                && self.opts.literal_lints.is_empty()
-                && c.wants(src)
-        });
+        let cache = self.tree_cache().filter(|c| !split && c.wants(src));
         let key = cache.map(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
             crate::astcache::AstCache::key(src, base_dir, &home)
@@ -505,11 +562,45 @@ impl Eval {
         if let Some(v) = self.import_cache.borrow().get(&key) {
             return Ok(v.clone());
         }
-        let (src, dir) = self.import_source(&path)?;
-        let e = self.parse(&src, &name, &dir)?;
+        let e = self.compile(self.file_tree(&path, &name, &key)?, &[])?;
         let v = self.eval(e, &self.base_env().clone())?;
         self.import_cache.borrow_mut().insert(key, v.clone());
         Ok(v)
+    }
+
+    /// The syntax tree of the file at `path`, which is `key` without links.
+    fn file_tree(&self, path: &str, name: &str, key: &str) -> R<crate::ast::Ast> {
+        // A pipe gives its text once, and what comes with cranix is no file.
+        let meta = match key.starts_with("/__corepkgs__/") {
+            true => None,
+            false => std::fs::metadata(key).ok().filter(|m| m.is_file()),
+        };
+        let file = self.files.borrow().len();
+        let dir = source_dir(crate::parser::real_path(path));
+        let home = std::env::var("HOME").unwrap_or_default();
+        let known = self
+            .tree_cache()
+            .zip(meta.as_ref())
+            .and_then(|(c, m)| Some((c, crate::astcache::AstCache::file_key(key, m, dir, &home)?)));
+        if let Some((c, k)) = &known
+            && let Some(ast) = c.load(k, file as u32)
+        {
+            let src = Source::File(key.into());
+            self.files.borrow_mut().push((name.to_string(), src));
+            return Ok(ast);
+        }
+        let (src, dir) = self.import_source(path)?;
+        let ast = self.syntax_tree(&src, name, &dir, false)?;
+        if let Some((c, k)) = known {
+            c.link(&crate::astcache::AstCache::key(&src, &dir, &home), &k);
+        }
+        drop(src);
+        if meta.is_some()
+            && let Some((_, src)) = self.files.borrow_mut().get_mut(file)
+        {
+            *src = Source::File(key.into());
+        }
+        Ok(ast)
     }
 
     /// Evaluates the file at `path` with the attributes of `scope` as
@@ -618,54 +709,96 @@ impl Eval {
                 })?
             }
         };
-        let dir = match path.rfind('/') {
-            Some(0) => "/".to_string(),
-            Some(i) => path[..i].to_string(),
-            None => ".".to_string(),
-        };
-        Ok((src, dir))
+        Ok((src, source_dir(path).to_string()))
     }
 
     // ---- core evaluation ----
 
     /// Creates a lazy value for `e` in `env`. `filled` says whether slots
     /// of `env` itself may be read already.
-    fn lazy(&self, e: &'static Expr, env: &Rc<Env>, filled: bool) -> Value {
+    fn lazy(&self, e: &'static Expr, env: &Env, filled: bool) -> Value {
         match e {
             Expr::Const(v) => v.clone(),
             Expr::Lambda(def) => Value::Lambda(Rc::new(Closure {
                 def,
                 env: env.clone(),
             })),
-            Expr::Local { up, idx } if *up > 0 || filled => {
-                lookup(env, *up).slot(*idx as usize).unthunked()
-            }
-            _ => Value::thunk(e, env.clone()),
+            Expr::Local { up, idx } if *up > 0 || filled => lookup(env, *up).alias(*idx as usize),
+            _ => Value::lazy(e, env.clone()),
         }
     }
 
     /// Forces slot `i` of `en` and stores the result in the slot, so the
     /// slot no longer keeps the thunk's allocation alive.
     pub(crate) fn force_slot(&self, en: &Env, i: usize) -> R<Value> {
-        let v = en.slot(i);
-        if let Value::Thunk(_) = v {
-            let r = self.force(&v)?;
-            en.set(i, r.clone());
-            return Ok(r);
-        }
-        Ok(v)
+        // SAFETY: `en` keeps the slot.
+        unsafe { self.force_place(en.place(i)) }
     }
 
     /// Forces a set entry or list item and stores the result in it, so it
     /// no longer keeps the thunk's allocation alive.
     pub(crate) fn force_item(&self, it: &Item) -> R<Value> {
-        let v = it.get();
-        if let Value::Thunk(_) = v {
-            let r = self.force_value(&v)?;
-            it.set_forced(r.clone());
-            return Ok(r);
+        // SAFETY: whoever lends `it` keeps the set or list it is in.
+        unsafe { self.force_place(it.place()) }
+    }
+
+    /// Forces the value at `at` and stores the result there.
+    ///
+    /// # Safety
+    /// `at` is an item or a slot, and stays one during the call.
+    unsafe fn force_place(&self, at: *mut Value) -> R<Value> {
+        // SAFETY: no reference to the value at `at` is held while evaluator
+        // code runs, which may read and write it.
+        unsafe {
+            let v = match &*at {
+                Value::Lazy(..) | Value::LazyAttr(..) => {
+                    self.count_step()?;
+                    crate::stack::check()?;
+                    let waiting = std::ptr::replace(at, Value::Busy);
+                    let r = match &waiting {
+                        Value::Lazy(code, env) => self.eval(code.expr(), env),
+                        Value::LazyAttr(map, name) => self.map_attr(&map.call(), name),
+                        _ => unreachable!(),
+                    };
+                    // A reader in the meantime left a thunk to complete.
+                    let shared = match &*at {
+                        Value::Thunk(t) if t.is_blackhole() => Some(t.clone()),
+                        _ => None,
+                    };
+                    let now = match (&r, shared) {
+                        (Ok(v), Some(t)) => {
+                            t.put(ThunkState::Done(v.clone()));
+                            match v {
+                                Value::List(_) => Value::Thunk(t),
+                                v => v.clone(),
+                            }
+                        }
+                        (Ok(v @ Value::List(_)), None) => {
+                            waiting.variable().unwrap_or_else(|| v.clone())
+                        }
+                        (Ok(v), None) => v.clone(),
+                        (Err(_), Some(t)) => {
+                            t.put(waiting.state());
+                            Value::Thunk(t)
+                        }
+                        (Err(_), None) => waiting,
+                    };
+                    drop(std::ptr::replace(at, now));
+                    return r;
+                }
+                Value::Busy => return err("infinite recursion encountered"),
+                Value::Thunk(t) => t.clone(),
+                v => return Ok(v.clone()),
+            };
+            let r = self.force_thunk(&v)?;
+            // The thunk tells printing that its places are one list. `v` and
+            // the place refer to it in any case.
+            if matches!(r, Value::List(_)) && v.refs() > 2 {
+                return Ok(r);
+            }
+            drop(std::ptr::replace(at, r.clone()));
+            Ok(r)
         }
-        Ok(v)
     }
 
     /// Forces a value, or a set entry or list item, which then keeps the
@@ -678,6 +811,16 @@ impl Eval {
     fn force_value(&self, v: &Value) -> R<Value> {
         match v {
             Value::Thunk(t) => self.force_thunk(t),
+            Value::Lazy(code, env) => {
+                self.count_step()?;
+                crate::stack::check()?;
+                self.eval(code.expr(), env)
+            }
+            Value::LazyAttr(map, name) => {
+                self.count_step()?;
+                crate::stack::check()?;
+                self.map_attr(&map.call(), name)
+            }
             v => Ok(v.clone()),
         }
     }
@@ -706,6 +849,14 @@ impl Eval {
         Ok(())
     }
 
+    /// Applies the function of a `mapAttrs` to the attribute `name`.
+    fn map_attr(&self, call: &MapCall, name: &Sym) -> R<Value> {
+        let (f, set) = &**call;
+        let x = set.get(name).expect("an attribute of the mapped set");
+        let f = self.force(f)?;
+        self.call2(&f, name.as_value(), x)
+    }
+
     fn force_thunk(&self, t: &ThunkRef) -> R<Value> {
         if let Some(v) = t.peek() {
             return Ok(v);
@@ -721,6 +872,7 @@ impl Eval {
                 self.force(&**f)
                     .and_then(|f| self.call2(&f, name.as_value(), x.clone()))
             }
+            ThunkState::MapAttr(call, name) => self.map_attr(call, name),
             ThunkState::Native(f) => f(self).and_then(|v| self.force(&v)),
             ThunkState::Blackhole => {
                 return err("infinite recursion encountered");
@@ -739,20 +891,20 @@ impl Eval {
         }
     }
 
-    pub fn eval(&self, e: &'static Expr, env: &Rc<Env>) -> R<Value> {
+    pub fn eval(&self, e: &'static Expr, env: &Env) -> R<Value> {
         match e {
             Expr::Const(v) => Ok(v.clone()),
             Expr::Local { up, idx } => self.force_slot(lookup(env, *up), *idx as usize),
-            Expr::WithVar { name, pos } => {
+            Expr::WithVar { name, at, pos } => {
                 let mut cur = Some(env);
                 while let Some(en) = cur {
                     if let Some(attrs) = en.with_attrs() {
                         let a = self.force_attrs(&attrs)?;
-                        if let Some(v) = a.item(name) {
+                        if let Some(v) = a.get_hinted(name, at) {
                             return self.force_item(v);
                         }
                     }
-                    cur = en.parent.as_ref();
+                    cur = en.parent();
                 }
                 self.undefined_with_var(name, *pos, env)
             }
@@ -798,7 +950,15 @@ impl Eval {
                 self.assert_check(cv, *pos)?;
                 self.eval(body, env)
             }
-            Expr::BinOp { op, l, r, pos } => self.locate(self.binop(*op, l, r, env, *pos), *pos),
+            Expr::BinOp {
+                op,
+                l,
+                r,
+                pos,
+                left,
+            } => self
+                .binop(*op, l, r, env, *left, *pos)
+                .map_err(|e| binop_error(e, *op, *pos)),
             Expr::Not(e, pos) => {
                 let v = self.eval(e, env)?;
                 self.not(v, *pos)
@@ -810,7 +970,7 @@ impl Eval {
             Expr::Concat { parts, path, pos } => {
                 if *path {
                     let mut s = match self.eval(parts[0], env)? {
-                        Value::Str(s) => s.s.clone(),
+                        Value::Str(s) => s.s.to_string(),
                         _ => unreachable!(),
                     };
                     for p in &parts[1..] {
@@ -836,35 +996,24 @@ impl Eval {
 
     pub(crate) fn select(
         &self,
-        v: Value,
-        path: &[Key],
-        default: Option<&'static Expr>,
-        env: &Rc<Env>,
-        pos: Pos,
-    ) -> R<Value> {
-        self.select_hinted(v, path, None, default, env, pos)
-    }
-
-    /// [`Eval::select`] with one inline cache per path element.
-    pub(crate) fn select_hinted(
-        &self,
         mut v: Value,
         path: &[Key],
-        hints: Option<&[std::cell::Cell<u32>]>,
         default: Option<&'static Expr>,
-        env: &Rc<Env>,
+        env: &Env,
         pos: Pos,
     ) -> R<Value> {
-        for (i, k) in path.iter().enumerate() {
-            let k = self.key(k, env)?;
-            match &v {
+        for k in path {
+            let made;
+            let (k, at) = match k {
+                Key::Static(name, at) => (name, at),
+                Key::Dynamic(e) => {
+                    made = (self.dynamic_key(e, env)?, Cell::new(0));
+                    (&made.0, &made.1)
+                }
+            };
+            match v {
                 Value::Attrs(a) => {
-                    let a = a.clone();
-                    let found = match hints {
-                        Some(h) => a.get_hinted(&k, &h[i]),
-                        None => a.item(&k),
-                    };
-                    match found {
+                    match a.get_hinted(k, at) {
                         Some(x) => {
                             // A black hole reached here means the attribute
                             // depends on itself, so point at the selection.
@@ -888,7 +1037,7 @@ impl Eval {
                         }
                     }
                 }
-                _ => {
+                v => {
                     if let Some(d) = default {
                         return self.eval(d, env);
                     }
@@ -906,29 +1055,34 @@ impl Eval {
         Ok(v)
     }
 
-    pub(crate) fn has_attr(&self, mut v: Value, path: &[Key], env: &Rc<Env>) -> R<Value> {
+    pub(crate) fn has_attr(&self, mut v: Value, path: &[Key], env: &Env) -> R<Value> {
         // Each path element is forced only when the next one is looked up
         // in it, so the value at the end of the path stays lazy.
         for (i, k) in path.iter().enumerate() {
-            if i > 0 {
-                v = self.force(&v)?;
-            }
-            let k = self.key(k, env)?;
-            match &v {
-                Value::Attrs(a) => match a.get(&k) {
-                    Some(x) => v = x.clone(),
-                    None => return Ok(Value::Bool(false)),
-                },
-                _ => return Ok(Value::Bool(false)),
-            }
+            let made;
+            let (k, at) = match k {
+                Key::Static(name, at) => (name, at),
+                Key::Dynamic(e) => {
+                    made = (self.dynamic_key(e, env)?, Cell::new(0));
+                    (&made.0, &made.1)
+                }
+            };
+            let Value::Attrs(a) = v else {
+                return Ok(Value::Bool(false));
+            };
+            v = match a.get_hinted(k, at) {
+                Some(_) if i + 1 == path.len() => return Ok(Value::Bool(true)),
+                Some(x) => self.force_item(x)?,
+                None => return Ok(Value::Bool(false)),
+            };
         }
         Ok(Value::Bool(true))
     }
 
-    pub(crate) fn make_attrs(&self, def: &'static AttrsDef, env: &Rc<Env>) -> R<Value> {
+    pub(crate) fn make_attrs(&self, def: &'static AttrsDef, env: &Env) -> R<Value> {
         let env2 = if def.new_env {
             let n = def.slots.len();
-            let en = Env::new(Some(env.clone()), vec![Value::Null; n]);
+            let en = Env::empty(env.clone(), n);
             for (i, s) in def.slots.iter().enumerate() {
                 let v = if def.rec {
                     self.lazy(s, &en, false)
@@ -971,30 +1125,30 @@ impl Eval {
         ))
     }
 
-    pub(crate) fn let_env(&self, slots: &'static [&'static Expr], env: &Rc<Env>) -> Rc<Env> {
-        let en = Env::new(Some(env.clone()), vec![Value::Null; slots.len()]);
+    pub(crate) fn let_env(&self, slots: &'static [&'static Expr], env: &Env) -> Env {
+        let en = Env::empty(env.clone(), slots.len());
         for (i, s) in slots.iter().enumerate() {
             en.set(i, self.lazy(s, &en, false));
         }
         en
     }
 
-    pub(crate) fn with_env(&self, attrs: &'static Expr, env: &Rc<Env>) -> Rc<Env> {
+    pub(crate) fn with_env(&self, attrs: &'static Expr, env: &Env) -> Env {
         Env::with(env.clone(), self.lazy(attrs, env, true))
     }
 
-    pub(crate) fn make_list(&self, items: &'static [&'static Expr], env: &Rc<Env>) -> Value {
+    pub(crate) fn make_list(&self, items: &'static [&'static Expr], env: &Env) -> Value {
         Value::list(items.iter().map(|i| self.lazy(i, env, true)).collect())
     }
 
-    pub(crate) fn closure(&self, def: &'static LambdaDef, env: &Rc<Env>) -> Value {
+    pub(crate) fn closure(&self, def: &'static LambdaDef, env: &Env) -> Value {
         Value::Lambda(Rc::new(Closure {
             def,
             env: env.clone(),
         }))
     }
 
-    pub(crate) fn lazy_arg(&self, e: &'static Expr, env: &Rc<Env>) -> Value {
+    pub(crate) fn lazy_arg(&self, e: &'static Expr, env: &Env) -> Value {
         self.lazy(e, env, true)
     }
 
@@ -1012,6 +1166,17 @@ impl Eval {
         )
     }
 
+    /// The error for `v` in a place that takes `what`, which `frame` names.
+    fn expected<T>(&self, what: &str, v: &Value, frame: Frame) -> R<T> {
+        let found = v.describe();
+        let mut e = EvalError::new(
+            ErrKind::Other,
+            format!("expected {what} but found {found}: {}", self.preview(v)),
+        );
+        e.trace.push(frame);
+        Err(Box::new(e))
+    }
+
     pub(crate) fn add_frame<T>(&self, r: R<T>, frame: impl FnOnce() -> Frame) -> R<T> {
         self.with_frame(r, frame)
     }
@@ -1023,13 +1188,10 @@ impl Eval {
     pub(crate) fn if_cond(&self, v: Value, pos: Pos) -> R<bool> {
         match v {
             Value::Bool(b) => Ok(b),
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the condition of 'if': {}",
-                    v.describe(),
-                    self.preview(&v)
-                ),
+            v => self.expected(
+                "a Boolean",
+                &v,
+                Frame::new("while evaluating a branch condition", Some(pos)),
             ),
         }
     }
@@ -1045,14 +1207,13 @@ impl Eval {
                 e.pos = Some(pos);
                 Err(Box::new(e))
             }
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the condition of the assertion '{}': {}",
-                    v.describe(),
-                    self.assert_text(pos),
-                    self.preview(&v)
-                ),
+            v => self.expected(
+                "a Boolean",
+                &v,
+                Frame {
+                    detail: false,
+                    ..self.assert_frame(pos)
+                },
             ),
         }
     }
@@ -1060,13 +1221,10 @@ impl Eval {
     pub(crate) fn not(&self, v: Value, pos: Pos) -> R<Value> {
         match v {
             Value::Bool(b) => Ok(Value::Bool(!b)),
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the operand of '!': {}",
-                    v.describe(),
-                    self.preview(&v)
-                ),
+            v => self.expected(
+                "a Boolean",
+                &v,
+                Frame::new("in the argument of the not operator", Some(pos)),
             ),
         }
     }
@@ -1123,15 +1281,7 @@ impl Eval {
     pub(crate) fn bool_operand(&self, v: Value, side: &str, op: BinOp, pos: Pos) -> R<bool> {
         match v {
             Value::Bool(b) => Ok(b),
-            v => err_at(
-                pos,
-                format!(
-                    "expected a Boolean but found {} in the {side} operand of {}: {}",
-                    v.describe(),
-                    op_name(op),
-                    self.preview(&v)
-                ),
-            ),
+            v => self.expected("a Boolean", &v, operand_frame(side, op, pos)),
         }
     }
 
@@ -1151,25 +1301,13 @@ impl Eval {
         ]))
     }
 
-    fn key(&self, k: &Key, env: &Rc<Env>) -> R<Sym> {
-        match k {
-            Key::Static(s) => Ok(s.clone()),
-            Key::Dynamic(e) => {
-                let v = self.eval(e, env)?;
-                Ok(Sym::new(&self.force_str(&v)?.s))
-            }
-        }
+    fn dynamic_key(&self, e: &'static Expr, env: &Env) -> R<Sym> {
+        let v = self.eval(e, env)?;
+        Ok(Sym::new(&self.force_str(&v)?.s))
     }
 
     /// Evaluates an operand of `&&`, `||` or `->`.
-    fn eval_bool(
-        &self,
-        e: &'static Expr,
-        env: &Rc<Env>,
-        side: &str,
-        op: BinOp,
-        pos: Pos,
-    ) -> R<bool> {
+    fn eval_bool(&self, e: &'static Expr, env: &Env, side: &str, op: BinOp, pos: Pos) -> R<bool> {
         let v = self.eval(e, env)?;
         self.bool_operand(v, side, op, pos)
     }
@@ -1180,12 +1318,12 @@ impl Eval {
         let Some((_, src)) = files.get(pos.file as usize) else {
             return String::new();
         };
-        crate::parser::assert_condition(src, pos.offset as usize).unwrap_or_default()
+        crate::parser::assert_condition(&src.text(), pos.offset as usize).unwrap_or_default()
     }
 
     /// Error for a variable that neither the static scope nor any `with`
     /// in `env` binds, suggesting names from those `with` sets.
-    fn undefined_with_var(&self, name: &Sym, pos: Pos, env: &Rc<Env>) -> R<Value> {
+    fn undefined_with_var(&self, name: &Sym, pos: Pos, env: &Env) -> R<Value> {
         let mut names: Vec<Sym> = Vec::new();
         let mut cur = Some(env);
         while let Some(en) = cur {
@@ -1194,7 +1332,7 @@ impl Eval {
             {
                 names.extend(a.iter().map(|(k, _)| k.clone()));
             }
-            cur = en.parent.as_ref();
+            cur = en.parent();
         }
         let hint = crate::error::did_you_mean(name.as_str(), names.iter().map(|s| s.as_str()));
         err_hint(Some(pos), format!("undefined variable '{name}'"), hint)
@@ -1209,6 +1347,12 @@ impl Eval {
     /// Applies `f` to `arg`; `site` is the position of the application in
     /// the source, if there is one.
     pub fn call_at(&self, f: &Value, arg: Value, site: Option<Pos>) -> R<Value> {
+        // A function of one variable evaluates its argument in its scope,
+        // and one with a set pattern right away. Others may use it twice.
+        let arg = match f {
+            Value::Lambda(_) => arg,
+            _ => arg.shared(),
+        };
         match f {
             Value::Lambda(c) => {
                 let r = self.call_lambda(c, arg, site);
@@ -1251,7 +1395,7 @@ impl Eval {
                     self.preview(f)
                 )),
             },
-            Value::Thunk(_) => {
+            Value::Thunk(_) | Value::Lazy(..) | Value::LazyAttr(..) => {
                 let f = self.force(f)?;
                 self.call_at(&f, arg, site)
             }
@@ -1359,14 +1503,14 @@ impl Eval {
     fn call_lambda_inner(&self, c: &Rc<Closure>, arg: Value, site: Option<Pos>) -> R<Value> {
         let def = c.def;
         let Some(formals) = &def.formals else {
-            let en = Env::new(Some(c.env.clone()), vec![arg]);
+            let en = Env::one(c.env.clone(), arg);
             return self.eval(def.body, &en);
         };
         let name = match &def.name {
             Some(n) => format!("function '{n}'"),
             None => "function 'anonymous lambda'".to_string(),
         };
-        let attrs = match self.force(&arg) {
+        let mut attrs = match self.force(&arg) {
             Ok(Value::Attrs(a)) => a,
             r => {
                 let r = match r {
@@ -1389,13 +1533,15 @@ impl Eval {
                 });
             }
         };
-        let en = Env::new(Some(c.env.clone()), vec![Value::Null; def.n_slots]);
+        drop(arg);
+        let (count, whole) = (attrs.len(), def.arg.is_some().then(|| attrs.clone()));
+        let en = Env::empty(c.env.clone(), def.n_slots);
         let mut matched = 0;
         for (i, (fname, default)) in formals.entries.iter().enumerate() {
-            match attrs.get(fname) {
+            match Attrs::take(&mut attrs, fname) {
                 Some(v) => {
                     matched += 1;
-                    en.set(i, v.clone().unthunked());
+                    en.set(i, v.unthunked());
                 }
                 None => match default {
                     Some(d) => en.set(i, self.lazy(d, &en, false)),
@@ -1422,7 +1568,7 @@ impl Eval {
                 },
             }
         }
-        if !formals.ellipsis && matched != attrs.len() {
+        if !formals.ellipsis && matched != count {
             let extra = attrs
                 .iter()
                 .find(|(k, _)| !formals.entries.iter().any(|(n, _)| n == k))
@@ -1442,8 +1588,8 @@ impl Eval {
                 hint,
             );
         }
-        if def.arg.is_some() {
-            en.set(def.n_slots - 1, arg);
+        if let Some(whole) = whole {
+            en.set(def.n_slots - 1, Value::Attrs(whole));
         }
         self.eval(def.body, &en)
     }
@@ -1478,7 +1624,7 @@ impl Eval {
         }
     }
 
-    pub fn force_str(&self, v: &(impl Force + ?Sized)) -> R<Rc<NixStr>> {
+    pub fn force_str(&self, v: &(impl Force + ?Sized)) -> R<StrRef> {
         match self.force(v)? {
             Value::Str(s) => Ok(s),
             v => self.type_error("a string", &v),
@@ -1487,7 +1633,7 @@ impl Eval {
 
     /// A string without context (attribute names, regexes, …).
     pub fn force_plain_str(&self, v: &(impl Force + ?Sized)) -> R<String> {
-        Ok(self.force_str(v)?.s.clone())
+        Ok(self.force_str(v)?.s.to_string())
     }
 
     pub fn force_fn(&self, v: &(impl Force + ?Sized)) -> R<Value> {
@@ -1541,7 +1687,7 @@ impl Eval {
     pub fn is_derivation(&self, a: &Attrs) -> R<bool> {
         match a.item(&self.syms.ty) {
             Some(t) => match self.force(t)? {
-                Value::Str(s) => Ok(s.s == "derivation"),
+                Value::Str(s) => Ok(s.s == *"derivation"),
                 _ => Ok(false),
             },
             None => Ok(false),
@@ -1560,7 +1706,7 @@ impl Eval {
         match &v {
             Value::Str(s) => {
                 ctx.union(&s.ctx);
-                Ok(s.s.clone())
+                Ok(s.s.to_string())
             }
             Value::Path(p) => {
                 if o.copy {
@@ -1651,10 +1797,50 @@ impl Eval {
         crate::parser::shown_form(p).unwrap_or_else(|| crate::parser::displayed_path(p).to_string())
     }
 
+    /// Adds a file of `contents` to the store, or only names it in
+    /// read-only mode.
+    pub(crate) fn store_text(
+        &self,
+        name: &str,
+        contents: &[u8],
+        refs: &std::collections::BTreeSet<StorePath>,
+    ) -> Result<StorePath, String> {
+        if self.read_only.get() {
+            let hash = cranix_core::hash::Hash::sha256(contents);
+            return self.store.dir.make_text_path(name, &hash, refs);
+        }
+        self.store.add_text(name, contents, refs)
+    }
+
+    /// Copies `src` to the store, or only names the copy in read-only mode.
+    pub(crate) fn store_copy(
+        &self,
+        src: &std::path::Path,
+        name: &str,
+        method: FileIngestion,
+        filter: Option<cranix_core::nar::Filter<'_>>,
+        refs: &std::collections::BTreeSet<StorePath>,
+    ) -> Result<StorePath, String> {
+        if self.read_only.get() {
+            return self.store.path_of_copy(src, name, method, filter, refs);
+        }
+        self.store
+            .add_path_with_references(src, name, method, filter, refs)
+    }
+
+    /// Fails when `p` is a path that read-only mode has only named.
+    pub(crate) fn check_written(&self, p: &StorePath) -> R<()> {
+        if self.read_only.get() && !self.store.is_valid(p) {
+            return err(format!("path '{}' is not valid", self.store.dir.print(p)));
+        }
+        Ok(())
+    }
+
     pub fn copy_path_to_store(&self, p: &str) -> R<StorePath> {
         if let Some(sp) = self.path_cache.borrow().get(p) {
             return Ok(sp.clone());
         }
+        let refs = std::collections::BTreeSet::new();
         let shown = crate::parser::displayed_path(p);
         let display = self.path_display(p);
         let name = shown.rsplit('/').next().unwrap_or("source");
@@ -1669,8 +1855,7 @@ impl Eval {
             let sp = std::fs::write(dir.join("fetchurl.nix"), core)
                 .map_err(|e| format!("copying '{display}' to the store: {e}"))
                 .and_then(|()| {
-                    self.store
-                        .add_path(&dir, name, FileIngestion::Recursive, None)
+                    self.store_copy(&dir, name, FileIngestion::Recursive, None, &refs)
                         .map_err(|e| format!("copying '{display}' to the store: {e}"))
                 });
             let _ = std::fs::remove_dir_all(&dir);
@@ -1682,9 +1867,7 @@ impl Eval {
             // A corepkg is a memory file: copy it like any other file, from
             // a scratch file, since the store copies from the file system.
             let tmp = self.scratch_file("cranix-corepkg", core.as_bytes())?;
-            let r = self
-                .store
-                .add_path(&tmp, name, FileIngestion::Recursive, None);
+            let r = self.store_copy(&tmp, name, FileIngestion::Recursive, None, &refs);
             let _ = std::fs::remove_file(&tmp);
             r.or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         } else {
@@ -1702,8 +1885,7 @@ impl Eval {
             let filter = self
                 .is_partial(&real)
                 .then_some(&mut readable as cranix_core::nar::Filter<'_>);
-            self.store
-                .add_path(&host, name, FileIngestion::Recursive, filter)
+            self.store_copy(&host, name, FileIngestion::Recursive, filter, &refs)
                 .or_else(|e| err(format!("copying '{display}' to the store: {e}")))?
         };
         self.allow(&sp);
@@ -1767,7 +1949,8 @@ impl Eval {
         op: BinOp,
         l: &'static Expr,
         r: &'static Expr,
-        env: &Rc<Env>,
+        env: &Env,
+        left: u32,
         pos: Pos,
     ) -> R<Value> {
         let lhs = |s: &Self| s.eval_bool(l, env, "left", op, pos);
@@ -1780,10 +1963,19 @@ impl Eval {
         }
         let a = self.eval(l, env)?;
         let b = self.eval(r, env)?;
-        self.binop_values(op, a, b)
+        self.binop_values(op, a, b, left, pos)
     }
 
-    pub(crate) fn binop_values(&self, op: BinOp, a: Value, b: Value) -> R<Value> {
+    /// `a op b`, for an operand `a` at the offset `left` of the file and an
+    /// operator at `pos`.
+    pub(crate) fn binop_values(
+        &self,
+        op: BinOp,
+        a: Value,
+        b: Value,
+        left: u32,
+        pos: Pos,
+    ) -> R<Value> {
         match op {
             BinOp::Eq => Ok(Value::Bool(self.eq(&a, &b)?)),
             BinOp::Neq => Ok(Value::Bool(!self.eq(&a, &b)?)),
@@ -1792,13 +1984,15 @@ impl Eval {
             BinOp::Le => Ok(Value::Bool(self.compare(&b, &a)? != Ordering::Less)),
             BinOp::Ge => Ok(Value::Bool(self.compare(&a, &b)? != Ordering::Less)),
             BinOp::Update => {
-                let x = self.operand_attrs(&a, "left")?;
-                let y = self.operand_attrs(&b, "right")?;
-                Ok(Value::Attrs(Attrs::update(&x, &y)))
+                let x = self.operand_attrs(&a, "left", pos)?;
+                let y = self.operand_attrs(&b, "right", pos)?;
+                // The sets of the operands may have no other use.
+                drop((a, b));
+                Ok(Value::Attrs(Attrs::update(x, y)))
             }
             BinOp::Concat => {
-                let x = self.operand_list(&a, "left")?;
-                let y = self.operand_list(&b, "right")?;
+                let x = self.operand_list(&a, pos)?;
+                let y = self.operand_list(&b, pos)?;
                 if x.is_empty() {
                     return Ok(Value::List(y));
                 }
@@ -1810,49 +2004,62 @@ impl Eval {
                 v.extend(y.iter().cloned());
                 Ok(Value::items(v))
             }
-            BinOp::Add => self.add(&a, &b),
+            BinOp::Add => self.add(&a, &b, left, pos),
             BinOp::Sub | BinOp::Mul | BinOp::Div => self.arith(op, &a, &b),
             _ => unreachable!(),
         }
     }
 
-    fn operand_attrs(&self, v: &Value, side: &str) -> R<Rc<Attrs>> {
+    fn operand_attrs(&self, v: &Value, side: &str, pos: Pos) -> R<Rc<Attrs>> {
         match v {
             Value::Attrs(a) => Ok(a.clone()),
-            v => err(format!(
-                "expected a set but found {} in the {side} operand of {}: {}",
-                v.describe(),
-                op_name(BinOp::Update),
-                self.preview(v)
-            )),
+            v => self.expected("a set", v, operand_frame(side, BinOp::Update, pos)),
         }
     }
 
-    fn operand_list(&self, v: &Value, side: &str) -> R<Rc<Vec<Item>>> {
+    fn operand_list(&self, v: &Value, pos: Pos) -> R<Rc<Vec<Item>>> {
         match v {
             Value::List(l) => Ok(l.clone()),
-            v => err(format!(
-                "expected a list but found {} in the {side} operand of {}: {}",
-                v.describe(),
-                op_name(BinOp::Concat),
-                self.preview(v)
-            )),
+            v => self.expected(
+                "a list",
+                v,
+                Frame::new(
+                    "while evaluating one of the elements to concatenate",
+                    Some(pos),
+                ),
+            ),
         }
     }
 
-    pub fn add(&self, a: &Value, b: &Value) -> R<Value> {
+    /// `a + b`, for operands at the offset `left` and at `right`.
+    fn add(&self, a: &Value, b: &Value, left: u32, right: Pos) -> R<Value> {
+        let left = Pos {
+            offset: left,
+            ..right
+        };
+        let segment = |r: R<String>, pos| {
+            r.map_err(|mut e| {
+                if e.trace.is_empty() && e.msg.starts_with("cannot coerce") {
+                    e.trace
+                        .push(Frame::new("while evaluating a path segment", Some(pos)));
+                }
+                e
+            })
+        };
         match (a, b) {
-            (Value::Int(_) | Value::Float(_), _) => self.arith(BinOp::Add, a, b),
+            (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
+                self.arith(BinOp::Add, a, b)
+            }
+            (Value::Int(_) | Value::Float(_), _) => {
+                err(format!("cannot add {} to {}", b.describe(), a.describe()))
+            }
             (Value::Path(p), _) => {
                 let mut ctx = Context::new();
-                let s = self.coerce_to_string(
-                    b,
-                    &CoerceOpts {
-                        more: false,
-                        copy: false,
-                    },
-                    &mut ctx,
-                )?;
+                let o = CoerceOpts {
+                    more: false,
+                    copy: false,
+                };
+                let s = segment(self.coerce_to_string(b, &o, &mut ctx), right)?;
                 if !ctx.is_empty() {
                     return err(
                         "a string that refers to a store path cannot be appended to a path",
@@ -1870,19 +2077,20 @@ impl Eval {
                     more: false,
                     copy: true,
                 };
-                let mut s = self.coerce_to_string(a, &o, &mut ctx)?;
-                s.push_str(&self.coerce_to_string(b, &o, &mut ctx)?);
+                let mut s = segment(self.coerce_to_string(a, &o, &mut ctx), left)?;
+                s.push_str(&segment(self.coerce_to_string(b, &o, &mut ctx), right)?);
                 Ok(Value::str_ctx(s, ctx))
             }
         }
     }
 
+    /// The operation of the builtins `add`, `sub`, `mul` and `div`.
     pub fn arith(&self, op: BinOp, a: &Value, b: &Value) -> R<Value> {
-        let (doing, sign) = match op {
-            BinOp::Add => ("adding", '+'),
-            BinOp::Sub => ("subtracting", '-'),
-            BinOp::Mul => ("multiplying", '*'),
-            _ => ("dividing", '/'),
+        let (doing, sign, noun) = match op {
+            BinOp::Add => ("adding", '+', "argument of the addition"),
+            BinOp::Sub => ("subtracting", '-', "argument of the subtraction"),
+            BinOp::Mul => ("multiplying", '*', "argument of the multiplication"),
+            _ => ("dividing", '/', "operand of the division"),
         };
         match (a, b) {
             (Value::Int(x), Value::Int(y)) => {
@@ -1916,20 +2124,22 @@ impl Eval {
                     }
                 }))
             }
-            (Value::Int(_) | Value::Float(_), _) => {
-                let what = match op {
-                    BinOp::Add => format!("add {} to {}", b.describe(), a.describe()),
-                    BinOp::Sub => format!("subtract {} from {}", b.describe(), a.describe()),
-                    BinOp::Mul => format!("multiply {} by {}", a.describe(), b.describe()),
-                    _ => format!("divide {} by {}", a.describe(), b.describe()),
+            _ => {
+                let number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
+                let float = |v: &Value| matches!(v, Value::Float(_));
+                // Nix looks at the divisor first, as a float.
+                let divisor = op == BinOp::Div && !number(b);
+                let (v, which) = match divisor || number(a) {
+                    true => (b, "second"),
+                    false => (a, "first"),
                 };
-                err(format!("cannot {what}: {}", self.preview(b)))
+                let what = match divisor || float(a) || float(b) {
+                    true => "a float",
+                    false => "an integer",
+                };
+                let frame = format!("while evaluating the {which} {noun}");
+                self.expected(what, v, frame.into())
             }
-            _ => err(format!(
-                "expected an integer or a float but found {}: {}",
-                a.describe(),
-                self.preview(a)
-            )),
         }
     }
 
@@ -2012,15 +2222,21 @@ impl Eval {
                     if self.eq_member(&p.get(), &q.get())? {
                         continue;
                     }
-                    return self.compare(&p.get(), &q.get());
+                    let r = self.compare(&p.get(), &q.get());
+                    return self.with_frame(r, || Frame::from("while comparing two list elements"));
                 }
                 Ok(x.len().cmp(&y.len()))
             }
-            _ => err(format!(
-                "cannot compare {} with {}",
-                a.describe(),
-                b.describe()
-            )),
+            _ => {
+                let (x, y) = (a.describe(), b.describe());
+                let values = format!("{} and {}", self.preview(&a), self.preview(&b));
+                err(match x == y {
+                    true => format!(
+                        "cannot compare {x} with {y}; values of that type are incomparable (values are {values})"
+                    ),
+                    false => format!("cannot compare {x} with {y}; values are {values}"),
+                })
+            }
         }
     }
 }
@@ -2083,24 +2299,53 @@ fn num(v: &Value) -> f64 {
     }
 }
 
-fn lookup(env: &Rc<Env>, up: u32) -> &Rc<Env> {
+fn lookup(env: &Env, up: u32) -> &Env {
     let mut e = env;
     for _ in 0..up {
-        e = e.parent.as_ref().expect("environment depth mismatch");
+        e = e.parent().expect("environment depth mismatch");
     }
     e
 }
 
 /// How errors refer to an operator.
-fn op_name(op: BinOp) -> &'static str {
+/// The frame for a wrong operand of `op` at `pos`.
+fn operand_frame(side: &str, op: BinOp, pos: Pos) -> Frame {
+    let op = match op {
+        BinOp::And => "AND (&&)",
+        BinOp::Or => "OR (||)",
+        BinOp::Impl => "IMPL (->)",
+        _ => "update (//)",
+    };
+    Frame::new(
+        format!("in the {side} operand of the {op} operator"),
+        Some(pos),
+    )
+}
+
+/// The builtin that Nix has for the operator.
+pub(crate) fn builtin_of(op: BinOp) -> Option<&'static str> {
     match op {
-        BinOp::And => "the AND (&&) operator",
-        BinOp::Or => "the OR (||) operator",
-        BinOp::Impl => "the implication (->) operator",
-        BinOp::Update => "the update (//) operator",
-        BinOp::Concat => "the list concatenation (++) operator",
-        _ => "an operator",
+        BinOp::Sub => Some("sub"),
+        BinOp::Mul => Some("mul"),
+        BinOp::Div => Some("div"),
+        BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => Some("lessThan"),
+        _ => None,
     }
+}
+
+/// An error from an operator at `pos` or from its operands.
+#[cold]
+fn binop_error(mut e: Box<EvalError>, op: BinOp, pos: Pos) -> Box<EvalError> {
+    match builtin_of(op) {
+        Some(name) => e.trace.push(builtin_frame(name, pos)),
+        None if e.pos.is_none() && e.trace.is_empty() => e.pos = Some(pos),
+        None => {}
+    }
+    e
+}
+
+pub(crate) fn builtin_frame(name: &str, pos: Pos) -> Frame {
+    Frame::new(format!("while calling the '{name}' builtin"), Some(pos))
 }
 
 impl Drop for Eval {

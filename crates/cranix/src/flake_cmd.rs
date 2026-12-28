@@ -17,6 +17,7 @@ use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, EvalError, Options, R, Value};
 use cranix_fetchers::Attr;
+use cranix_store::activity::lvl;
 use cranix_store::build::BuildOptions;
 use cranix_store::cancel::Failures;
 use cranix_store::wanted::Wanted;
@@ -143,7 +144,7 @@ pub fn is_installable(s: &str) -> bool {
 }
 
 pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
-    let store = crate::open_store(cli)?;
+    let store = crate::open_eval_store(cli)?;
     let pure = cli.pure || !impure;
     let search_path = if pure { Vec::new() } else { cli.search.clone() };
     let ev = Eval::new(
@@ -1148,6 +1149,7 @@ fn check_flake(
 ) -> R<()> {
     use crate::flake_check::{Checked, Checker};
     let given = |name: &str| crate::given_bool(cli, name).or_else(err);
+    ev.read_only.set(!o.build || crate::is_dummy(cli));
     let keep_going = o.keep_going || cli.settings.build_options().keep_going;
     let default_ifd = match given("allow-import-from-derivation")? {
         Some(_) => None,
@@ -1164,7 +1166,7 @@ fn check_flake(
     let cache = crate::eval_cache::EvalCache::open(cli, ev, flags.impure, &lf, &kind, "v3");
     let cached = cache.as_ref().and_then(|c| c.get()).and_then(|v| {
         let found: Checked = Checked::from_json(ev, &v)?;
-        let valid = found.checks.keys().all(|d| ev.store.is_valid(d));
+        let valid = !o.build || found.checks.keys().all(|d| ev.store.is_valid(d));
         valid.then_some(found)
     });
     let report = |e: &cranix_eval::EvalError| eprintln!("{}", crate::render_error(ev, cli, e));
@@ -1261,6 +1263,9 @@ fn check_flake(
     }
     if failed {
         return err("some errors were encountered during the evaluation");
+    }
+    if !cli.quiet {
+        crate::progress::message(lvl::NOTICE, "all checks passed!");
     }
     if !found.omitted.is_empty() {
         let omitted: Vec<&str> = found.omitted.iter().map(String::as_str).collect();
@@ -1708,6 +1713,7 @@ pub fn eval_installable_text(
     output: &crate::eval_cmd::Output,
 ) -> Result<String, String> {
     let ev = new_eval(cli, flags.impure)?;
+    ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let r = (|| -> R<String> {
         let inst = lock_installable(&ev, flags, spec)?;
         let cache = output.cache_name().and_then(|name| {
@@ -1731,7 +1737,8 @@ pub fn eval_installable_text(
         // What the evaluation itself printed has to appear every time, and
         // an error that was printed in place of a value may not last.
         let silent = cranix_fetchers::messages() == before && !s.contains("«error: ");
-        if let Some(c) = cache.as_ref().filter(|_| silent) {
+        // A read-only evaluation leaves out store paths that `s` may name.
+        if let Some(c) = cache.as_ref().filter(|_| silent && !output.read_only) {
             c.put(serde_json::Value::String(s.clone()));
         }
         Ok(s)
@@ -2063,7 +2070,7 @@ fn save_dev_env(
 fn program_of(ev: &Eval, cli: &Cli, v: &Value) -> Result<String, String> {
     let show = |e: Box<cranix_eval::eval::EvalError>| crate::render_error(ev, cli, &e);
     let a = ev.force_attrs(v).map_err(show)?;
-    let is_app = matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == "app");
+    let is_app = matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == *"app");
     if !is_app {
         if a.get_str("type").is_none() {
             return Err("attribute 'type' does not exist".into());

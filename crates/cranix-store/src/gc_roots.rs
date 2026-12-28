@@ -148,16 +148,29 @@ impl Store {
                         }
                     }
                 }
+                requested.retain(|p| !live.contains(p));
+                // A path stays as long as one that stays refers to it.
+                let mut kept: Vec<StorePath> = Vec::new();
+                for q in valid.iter().filter(|q| !requested.contains(q)) {
+                    kept.push(q.clone());
+                }
+                while let Some(q) = kept.pop() {
+                    for r in self.query_info(&q)?.into_iter().flat_map(|i| i.references) {
+                        if requested.remove(&r) {
+                            kept.push(r);
+                        }
+                    }
+                }
                 valid
                     .into_iter()
-                    .filter(|p| requested.contains(p) && !live.contains(p))
+                    .filter(|p| requested.contains(p))
                     .collect()
             }
             GcAction::DeleteSpecific => {
                 for p in specific {
                     if live.contains(p) {
                         return Err(format!(
-                            "cannot delete path '{}' since it is still alive",
+                            "Cannot delete path '{}' since it is still alive. To find out why, use: nix-store --query --roots and nix-store --query --referrers",
                             self.dir.print(p)
                         ));
                     }
@@ -199,9 +212,7 @@ impl Store {
                     continue;
                 }
             }
-            if let Some(info) = self.query_info(&p)? {
-                freed += info.nar_size;
-            }
+            let size = self.query_info(&p)?.map_or(0, |i| i.nar_size);
             if action != GcAction::ReturnDead {
                 if !self.is_valid(&p) {
                     continue;
@@ -216,13 +227,25 @@ impl Store {
                 {
                     continue;
                 }
-                let removed =
-                    fsutil::remove_all(&self.real_path(&p)).and_then(|()| self.unregister(&p));
+                let deleted = fsutil::remove_all(&self.real_path(&p));
+                let ignored = self.ignore_delete_failure && deleted.is_err();
+                let removed = match &deleted {
+                    // What is left of the path is no longer valid.
+                    Err(e) if ignored => {
+                        eprintln!("warning: ignoring: {e}");
+                        self.unregister(&p)
+                    }
+                    _ => deleted.and_then(|()| self.unregister(&p)),
+                };
                 if let Some(s) = &session {
                     s.end_removal();
                 }
                 removed?;
+                if ignored {
+                    continue;
+                }
             }
+            freed += size;
             out.push(p);
         }
         // A full collection also removes what the store directory holds

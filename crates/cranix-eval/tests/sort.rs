@@ -30,7 +30,7 @@ fn sorted(ev: &Eval, compare: &str, list: &str) -> String {
     let src = format!("builtins.toJSON (builtins.sort ({compare}) {list})");
     let v = ev.eval_string(&src, "/").unwrap();
     let v = ev.deep_force(&v).unwrap();
-    ev.force_str(&v).unwrap().s.clone()
+    ev.force_str(&v).unwrap().s.to_string()
 }
 
 #[test]

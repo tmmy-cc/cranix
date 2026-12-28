@@ -603,10 +603,6 @@ impl Input {
     }
 
     fn trace(&self, e: String) -> String {
-        // Nix refuses a relative tarball before it starts to fetch.
-        if e.starts_with("tarball '") && e.contains("must use an absolute path") {
-            return e;
-        }
         format!("{e}\n       … while fetching the input '{}'", self)
     }
 

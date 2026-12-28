@@ -46,6 +46,7 @@ pub mod upload;
 pub mod wanted;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -141,6 +142,9 @@ pub struct Store {
     /// roots-daemon`, when the `local-overlay-store` feature (the value)
     /// is enabled.
     use_roots_daemon: Option<bool>,
+    /// `ignore-gc-delete-failure`: a collection leaves the paths that it
+    /// cannot delete.
+    ignore_delete_failure: bool,
     /// Derivations by the path of their resolved form, for the keys of
     /// realisations.
     pub(crate) resolved: Arc<Mutex<HashMap<StorePath, (Derivation, StorePath)>>>,
@@ -256,6 +260,34 @@ pub fn nix_state_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The store directory that `NIX_STORE_DIR` names.
+fn nix_store_dir() -> Option<PathBuf> {
+    std::env::var_os("NIX_STORE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Whether this user may write to `dir`, or create it.
+fn writable(dir: &Path) -> bool {
+    let existing = dir.ancestors().find(|d| d.exists());
+    existing.is_some_and(|d| {
+        CString::new(d.as_os_str().as_encoded_bytes()).is_ok_and(|d| {
+            // SAFETY: `d` is a C string.
+            unsafe { libc::access(d.as_ptr(), libc::W_OK) == 0 }
+        })
+    })
+}
+
+/// Where cranix keeps its own files of a store: `var`, or a directory in the
+/// state directory that `NIX_STATE_DIR` names if this user cannot write to
+/// `var`.
+fn own_state(var: PathBuf) -> PathBuf {
+    match nix_state_dir() {
+        Some(state) if !writable(&var) => state.join("cranix"),
+        _ => var,
+    }
+}
+
 impl Store {
     /// Opens (creating if needed) a store whose objects live in `real` and
     /// whose metadata lives in `state`.
@@ -343,6 +375,7 @@ impl Store {
             nix_gcroots,
             nix: NixRef::Owned(Arc::clone(&nix)),
             use_roots_daemon: None,
+            ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
         };
@@ -391,6 +424,7 @@ impl Store {
             nix_gcroots: self.nix_gcroots.clone(),
             nix: NixRef::Owned(self.nix()),
             use_roots_daemon: self.use_roots_daemon,
+            ignore_delete_failure: self.ignore_delete_failure,
             resolved: Arc::clone(&self.resolved),
             unrestrained_gc: self.unrestrained_gc,
         }
@@ -430,11 +464,16 @@ impl Store {
             nix_gcroots: Some(db.state().join("gcroots")),
             nix: NixRef::Owned(Arc::clone(&db)),
             use_roots_daemon: None,
+            ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
         };
         db.attach(&store);
         store
+    }
+
+    pub fn set_ignore_delete_failure(&mut self, on: bool) {
+        self.ignore_delete_failure = on;
     }
 
     /// A handle whose garbage collections ignore this process's temporary
@@ -450,6 +489,9 @@ impl Store {
     /// A store where the logical and physical directories coincide; this is
     /// the layout in which derivations can be built.
     pub fn open_at(root: &Path) -> Result<Store> {
+        if let Some(real) = nix_store_dir().filter(|_| root == Path::new("/nix")) {
+            return Store::open_named(&real);
+        }
         let real = root.join("store");
         fs::create_dir_all(&real).map_err(io_err(format!("creating '{}'", real.display())))?;
         let real = real
@@ -459,35 +501,73 @@ impl Store {
         // Nix's state of the system store can be elsewhere.
         match nix_state_dir() {
             Some(s) if dir == StoreDir::default() => {
-                Store::open_with_nix_state(dir, real, root.join("var"), &s)
+                Store::open_with_nix_state(dir, real, own_state(root.join("var")), &s)
             }
             _ => Store::open(dir, real, root.join("var")),
         }
+    }
+
+    /// The store of this machine: `/nix/store`, or the directory that
+    /// `NIX_STORE_DIR` names.
+    pub fn open_system() -> Result<Store> {
+        Store::open_at(Path::new("/nix"))
+    }
+
+    /// The store in `real`, which `NIX_STORE_DIR` names.
+    fn open_named(real: &Path) -> Result<Store> {
+        fs::create_dir_all(real).map_err(io_err(format!("creating '{}'", real.display())))?;
+        let real = real
+            .canonicalize()
+            .map_err(io_err("resolving store directory"))?;
+        let dir = StoreDir::new(real.to_string_lossy().into_owned());
+        let var = real.parent().unwrap_or(&real).join("var");
+        let state = nix_state_dir().unwrap_or_else(|| PathBuf::from("/nix/var/nix"));
+        Store::open_with_nix_state(dir, real, own_state(var), &state)
     }
 
     /// The store of Nix's URL `local?root=…&real=…&state=…`: `/nix/store`,
     /// kept in `real` or below `root`, with Nix's state in `state`.
     pub fn open_local(
         root: Option<&Path>,
+        dir: Option<&Path>,
         real: Option<&Path>,
         state: Option<&Path>,
     ) -> Result<Store> {
-        if (real, state) == (None, None) {
+        if (dir, real, state) == (None, None, None) {
             return match root {
                 Some(root) => Store::open_chroot(root),
-                None => Store::open_at(Path::new("/nix")),
+                None => Store::open_system(),
             };
         }
+        let dir = dir.unwrap_or(Path::new("/nix/store"));
+        if !dir.is_absolute() {
+            return Err(format!(
+                "the store directory '{}' is not an absolute path",
+                dir.display()
+            ));
+        }
         let top = root.unwrap_or(Path::new("/")).join("nix");
-        let real = real.map_or_else(|| top.join("store"), Path::to_path_buf);
-        let var = match root {
-            Some(_) => top.join("var/cranix"),
-            None => top.join("var"),
+        let real = match (real, root) {
+            (Some(real), _) => real.to_path_buf(),
+            // A chroot store has its objects there for every `store`.
+            (None, Some(_)) => top.join("store"),
+            (None, None) => dir.to_path_buf(),
         };
-        let given = state.map(Path::to_path_buf);
         let env = || nix_state_dir().filter(|_| root.is_none());
-        let state = given.or_else(env).unwrap_or_else(|| top.join("var/nix"));
-        Store::open_with_nix_state(StoreDir::default(), real, var, &state)
+        let given = state.map(Path::to_path_buf).or_else(env);
+        let state = given.unwrap_or_else(|| top.join("var/nix"));
+        // URLs without a root have the files of cranix in one place for each
+        // state directory. A store that is opened by its directory has them
+        // elsewhere; the lock and the temporary roots of Nix, which both
+        // take, hold off a collection there.
+        let var = match (root, state.strip_prefix("/nix/var/nix")) {
+            (Some(_), _) => top.join("var/cranix"),
+            (None, Ok(rest)) if rest.as_os_str().is_empty() => top.join("var"),
+            (None, _) if state.ends_with("nix/var/nix") => state.with_file_name("cranix"),
+            (None, _) => state.join("cranix"),
+        };
+        let dir = StoreDir::new(dir.to_string_lossy().into_owned());
+        Store::open_with_nix_state(dir, real, var, &state)
     }
 
     /// Keeps `/nix/store` as the logical directory and stores objects below
@@ -1014,6 +1094,34 @@ impl Store {
         let mut replay = |path: &Path, _: &fs::Metadata| Ok(kept.contains(path));
         let mut replay = filter.is_some().then_some(&mut replay as nar::Filter<'_>);
         self.add_computed(src, info, method, &mut replay)
+    }
+
+    /// The path [`Store::add_path_with_references`] gives a copy of `src`,
+    /// without copying anything.
+    pub fn path_of_copy(
+        &self,
+        src: &Path,
+        name: &str,
+        method: FileIngestion,
+        filter: Option<nar::Filter<'_>>,
+        refs: &BTreeSet<StorePath>,
+    ) -> Result<StorePath> {
+        let hash = match method {
+            FileIngestion::Recursive => {
+                let (p, ..) = self.compute_path_with_references(src, name, filter, refs)?;
+                return Ok(p);
+            }
+            FileIngestion::Flat => Hash::sha256(
+                &fs::read(src).map_err(io_err(format!("reading '{}'", src.display())))?,
+            ),
+            FileIngestion::Git => {
+                cranix_core::git::dump_hash(src, HashAlgo::Sha256)
+                    .map_err(io_err(format!("hashing '{}'", src.display())))?
+                    .1
+            }
+        };
+        self.dir
+            .make_fixed_output_path(method, &hash, name, refs, false)
     }
 
     /// Copies `src` into the store as the path an add computed, and registers

@@ -7,6 +7,7 @@ use cranix_eval::print::{self, JsonOptions};
 use cranix_eval::value::{Context, Value};
 use cranix_eval::{Eval, R, xml};
 
+use crate::remote;
 use crate::{Cli, JsonPretty, flake_cmd, installable, render_error};
 
 /// What to do with the value of `cranix eval`.
@@ -18,6 +19,8 @@ pub struct Output {
     pub pretty: bool,
     /// Prints without evaluating nested values.
     pub lazy: bool,
+    /// Evaluates without writing derivations and files to the store.
+    pub read_only: bool,
     /// A function to apply to the value first.
     pub apply: Option<String>,
     /// Writes strings and sets of strings to this path.
@@ -39,6 +42,7 @@ impl Output {
                 "--json" => o.json = true,
                 "--raw" => o.raw = true,
                 "--lazy" => o.lazy = true,
+                "--read-only" => o.read_only = true,
                 "--apply" => o.apply = Some(value()?),
                 "--write-to" => o.write_to = Some(value()?),
                 // The values of the options that name what is evaluated.
@@ -164,13 +168,14 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
     let t = crate::parse_target(&args, &[])?;
     let installable = t.file.as_deref().filter(|f| flake_cmd::is_installable(f));
     if let (Some(spec), None) = (installable, &t.expr) {
-        print!(
-            "{}",
-            flake_cmd::eval_installable_text(cli, spec, &flags, &output)?
-        );
+        let text = flake_cmd::eval_installable_text(cli, spec, &flags, &output)?;
+        remote::send_derivations(cli, &text)?;
+        crate::progress::close();
+        print!("{text}");
         return Ok(());
     }
     let ev = crate::new_eval(cli)?;
+    ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
         let mut v = crate::eval_value(&ev, cli, &t)?;
         if !cli.args.is_empty() {
@@ -178,7 +183,10 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         }
         output.text(&ev, &v)
     })();
-    print!("{}", text.map_err(|e| render_error(&ev, cli, &e))?);
+    let text = text.map_err(|e| render_error(&ev, cli, &e))?;
+    remote::send_derivations(cli, &text)?;
+    crate::progress::close();
+    print!("{text}");
     Ok(())
 }
 
@@ -195,12 +203,16 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
     };
     let path = if path == "." { "" } else { path };
     let ev = crate::new_eval(cli)?;
+    ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
         let v = source.value(&ev)?;
         let v = crate::select_attr(&ev, cli, v, path)?;
         output.text(&ev, &v)
     })();
-    print!("{}", text.map_err(|e| render_error(&ev, cli, &e))?);
+    let text = text.map_err(|e| render_error(&ev, cli, &e))?;
+    remote::send_derivations(cli, &text)?;
+    crate::progress::close();
+    print!("{text}");
     Ok(())
 }
 
@@ -216,6 +228,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut form = Form::Plain;
     let (mut exprs, mut strict, mut location) = (false, false, true);
     let mut find = false;
+    let mut read_only = true;
     let (mut attrs, mut files) = (Vec::new(), Vec::new());
     // `-kQ` stands for `-k -Q`.
     let args: Vec<String> = (args.iter())
@@ -241,10 +254,12 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--no-location" => location = false,
             "--strict" => strict = true,
             "--find-file" => find = true,
+            "--read-write-mode" => read_only = false,
+            "--readonly-mode" => read_only = true,
             // These concern builds and output that an evaluation lacks.
-            "--read-write-mode" | "--readonly-mode" | "--dry-run" | "--indirect" | "--debug"
-            | "-v" | "--eval" | "--eval-only" | "--repair" | "--fallback" | "-k"
-            | "--keep-going" | "-K" | "--keep-failed" | "-Q" | "--no-build-output" => {}
+            "--dry-run" | "--indirect" | "--debug" | "-v" | "--eval" | "--eval-only"
+            | "--repair" | "--fallback" | "-k" | "--keep-going" | "-K" | "--keep-failed" | "-Q"
+            | "--no-build-output" => {}
             "--add-root" | "-j" | "--eval-store" => {
                 it.next()
                     .ok_or_else(|| format!("'{a}' requires an argument"))?;
@@ -267,6 +282,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
         files.push("./default.nix");
     }
     let ev = crate::new_eval(cli)?;
+    ev.read_only.set(read_only || crate::is_dummy(cli));
     let run = |file: &str| -> R<()> {
         if find {
             let v = ev.eval_string(&format!("toString <{file}>"), &crate::cwd())?;
@@ -297,11 +313,14 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                         copy: true,
                     };
                     let s = ev.coerce_to_string(&v, &opts, &mut Context::new());
-                    print!("{}", s.map_err(raw_frame)?);
+                    let s = s.map_err(raw_frame)?;
+                    crate::progress::close();
+                    print!("{s}");
                 }
                 Form::Xml => {
                     let opts = xml::XmlOptions { strict, location };
                     let (text, r) = xml::write_xml(&ev, &v, opts);
+                    crate::progress::close();
                     print!("{text}");
                     r?;
                 }
@@ -309,13 +328,16 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
                     let mut s = String::new();
                     let opts = JsonOptions { strict, copy: true };
                     print::to_json_with(&ev, &v, &mut s, &mut Context::new(), opts)?;
+                    crate::progress::close();
                     println!("{s}");
                 }
                 Form::Plain => {
                     if strict {
                         ev.deep_force(&v)?;
                     }
-                    println!("{}", print::print_ambiguous(&ev, &v, strict)?);
+                    let s = print::print_ambiguous(&ev, &v, strict)?;
+                    crate::progress::close();
+                    println!("{s}");
                 }
             }
         }
