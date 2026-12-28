@@ -2673,7 +2673,7 @@ fn attrs_sh(v: &serde_json::Value) -> String {
         match v {
             Value::String(s) => Some(quote(s)),
             Value::Number(n) => {
-                let whole = n.as_f64().is_none_or(|f| f.fract() == 0.0);
+                let whole = n.as_f64().is_none_or(|f| (f as f32).fract() == 0.0);
                 let bits = n.as_i64().unwrap_or(n.as_f64()? as i64) as i32;
                 whole.then(|| bits.to_string())
             }
@@ -2777,6 +2777,7 @@ mod attrs_sh_tests {
             "whole": 2.0,
             "wide": 9999999999u64,
             "part": 1.5,
+            "single": 123456789.5,
             "list": ["a", 1, false, null],
             "parts": [1.5],
             "outputs": { "out": "/nix/store/y-out" },
@@ -2792,6 +2793,7 @@ mod attrs_sh_tests {
                 + "declare none=''\n"
                 + "declare -A outputs=(['out']='/nix/store/y-out' )\n"
                 + "declare q='it'\\''s'\n"
+                + "declare single=123456789\n"
                 + "declare stdenv='/nix/store/x-stdenv'\n"
                 + "declare whole=2\n"
                 + "declare wide=1410065407\n"

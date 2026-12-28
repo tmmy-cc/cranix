@@ -323,7 +323,7 @@ fn the_environment_of_a_build_is_printed_as_json() {
     let bash = bash.canonicalize().unwrap();
     s.write(
         "work/setup/setup",
-        "list=(a 'b c')\ndeclare -A map=([k]='v 1')\nplain=yes\ngreet() { echo \"$1\"; }\n",
+        "set -C\nlist=(a 'b c')\ndeclare -A map=([k]='v 1')\nplain=yes\ngreet() { echo \"$1\"; }\n",
     );
     let nix = r##"let d = x: derivation ({
   name = "dev"; system = builtins.currentSystem; builder = "@bash@"; outputs = [ "out" "doc" ];
@@ -331,6 +331,7 @@ fn the_environment_of_a_build_is_printed_as_json() {
 } // x); in {
   plain = d { odd = builtins.fromJSON ''"q\" b\\ n\n t\t \u0001"''; line = "mine"; };
   structured = d { __structuredAttrs = true; n = 3; outputChecks.out.maxSize = 1; };
+  floating = d { __contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256"; };
   sh = derivation { name = "sh"; system = builtins.currentSystem; builder = "/bin/sh"; };
 }"##;
     let setup = s.0.join("work/setup");
@@ -380,6 +381,21 @@ fn the_environment_of_a_build_is_printed_as_json() {
             .contains("declare n=3\n")
     );
     assert!(!files[".attrs.json"].as_str().unwrap().contains("maxSize"));
+
+    let ca = ["--extra-experimental-features", "ca-derivations"];
+    let out = s.run(&[&ca[..], &print, &["floating"]].concat()).unwrap();
+    assert!(out.contains("dev-env"), "{out}");
+
+    // An output that a killed build left behind is built again.
+    let built = vars["out"]["value"].as_str().unwrap();
+    let store = s.0.join("store/store");
+    let left = store.join(built.rsplit('/').next().unwrap());
+    fs::set_permissions(&left, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    fs::write(&left, "").unwrap();
+    s.run(&["store", "delete", built]).unwrap();
+    fs::write(&left, "").unwrap();
+    let again = env("plain").unwrap();
+    assert_eq!(again["variables"]["list"], vars["list"]);
 
     let e = env("sh").unwrap_err();
     assert!(

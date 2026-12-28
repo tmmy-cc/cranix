@@ -117,5 +117,5 @@ if [ -e "$NIX_ATTRS_SH_FILE" ]; then
 else
     for _dumpName in ${outputs:-out}; do _dumpPaths+=("${!_dumpName}"); done
 fi
-for _dumpPath in "${_dumpPaths[@]}"; do : > "$_dumpPath"; done
+for _dumpPath in "${_dumpPaths[@]:1}"; do : > "$_dumpPath"; done
 _dumpAll > "${_dumpPaths[0]}"

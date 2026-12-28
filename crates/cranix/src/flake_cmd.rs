@@ -408,6 +408,16 @@ enum BuildError {
     Failed(String),
 }
 
+/// Builds the derivation `drv` unless its outputs are valid, and returns
+/// their paths.
+pub fn build(ev: &Eval, cli: &Cli, drv: &StorePath) -> Result<BTreeMap<String, StorePath>, String> {
+    let wanted = Wanted::all(std::slice::from_ref(drv));
+    match build_with(ev, cli, &wanted, crate::build_options(cli)) {
+        Ok(mut built) => Ok(built.remove(drv).unwrap_or_default()),
+        Err(BuildError::Impossible(e) | BuildError::Failed(e)) => Err(e),
+    }
+}
+
 /// Builds `missing`: through the store `--store` names when it is a
 /// daemon, else in this store, which substitutes what it can and hands
 /// builds to the configured remote builders.
