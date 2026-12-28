@@ -180,6 +180,20 @@ fn is_building() -> bool {
     BUILDING.load(Ordering::SeqCst) > 0
 }
 
+/// Waits for the interrupt of this program where one ended a child of it,
+/// which exited with `status`: a terminal sends the signal to both, and the
+/// child may be gone before it comes here.
+pub fn after(status: ExitStatus) {
+    use std::os::unix::process::ExitStatusExt;
+    if status.signal() != Some(libc::SIGINT) || !is_handled() {
+        return;
+    }
+    let start = Instant::now();
+    while !is_pending() && start.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Whether an interrupt was noted since [`Collect::start`].
 pub fn is_pending() -> bool {
     PENDING.load(Ordering::Relaxed)

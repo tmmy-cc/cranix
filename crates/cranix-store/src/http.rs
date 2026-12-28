@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::Result;
 use crate::binary_cache::redact_url;
 use crate::compression::Compression;
-use crate::fsutil::TempFile;
+use crate::fsutil::{TempDir, TempFile};
 use crate::retry::{Failure, Retry};
 
 #[derive(Clone, Debug, Default)]
@@ -35,6 +35,9 @@ pub struct HttpClient {
     /// Whether redirects are answers for the caller.
     keeps_redirects: bool,
 }
+
+/// The status and body of a request made with others.
+type Answer = (u16, Vec<u8>);
 
 /// The status, headers and body of a finished request.
 #[derive(Debug)]
@@ -90,6 +93,7 @@ pub const REPORT: [&str; 2] = [
 /// What went wrong in a run of curl with [`REPORT`] and `--fail`, which
 /// ended with `status` and printed `stderr`.
 pub fn failure(status: std::process::ExitStatus, stderr: &[u8]) -> Failure {
+    crate::interrupt::after(status);
     let mut parts = stderr.rsplitn(3, |&b| b == SEP);
     let code = parts.next().unwrap_or_default();
     let headers = parts.next().unwrap_or_default();
@@ -265,13 +269,8 @@ impl HttpClient {
         c
     }
 
-    fn spawn(&self, mut cmd: Command) -> Result<Child> {
-        let mut child = cmd.spawn().map_err(|e| format!("running curl: {e}"))?;
-        let mut stdin = child.stdin.take().unwrap();
-        stdin
-            .write_all(self.config().as_bytes())
-            .map_err(|e| format!("running curl: {e}"))?;
-        Ok(child)
+    fn spawn(&self, cmd: Command) -> Result<Child> {
+        spawn(cmd, &self.config())
     }
 
     /// Runs one request; the body comes back on curl's standard output,
@@ -286,6 +285,7 @@ impl HttpClient {
             .spawn(cmd)?
             .wait_with_output()
             .map_err(|e| format!("running curl: {e}"))?;
+        crate::interrupt::after(out.status);
         let mut body = out.stdout;
         let status_at = body.iter().rposition(|&b| b == SEP).unwrap_or(0);
         let status = String::from_utf8_lossy(&body[status_at..])
@@ -326,6 +326,48 @@ impl HttpClient {
 
     pub fn get(&self, url: &str) -> Result<Response> {
         self.run("download", &[], url)
+    }
+
+    /// Asks for all `urls` with one curl, which shares the connections
+    /// between them. The answers are the statuses and bodies in the order of
+    /// `urls`: `None` for a request that has to be made on its own, since it
+    /// failed or its body is compressed.
+    pub fn get_together(&self, urls: &[String]) -> Result<Vec<Option<Answer>>> {
+        const TOGETHER: &str = "50";
+        const STATUS: &str = "%{urlnum} %{http_code} %{exitcode} %header{content-encoding};\n";
+        let dir = TempDir::new("requests")?;
+        let file = |i: usize| dir.path().join(i.to_string());
+        let mut config = self.config();
+        for (i, url) in urls.iter().enumerate() {
+            let to = quote(&file(i).to_string_lossy());
+            config.push_str(&format!("url = {}\noutput = {to}\n", quote(url)));
+        }
+        let mut cmd = self.command();
+        cmd.args([
+            "--parallel",
+            "--parallel-max",
+            TOGETHER,
+            "--write-out",
+            STATUS,
+        ]);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        let out = spawn(cmd, &config)?
+            .wait_with_output()
+            .map_err(|e| format!("running curl: {e}"))?;
+        crate::interrupt::after(out.status);
+        let mut answers: Vec<_> = urls.iter().map(|_| None).collect();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut fields = line.splitn(4, ' ');
+            let mut number = || fields.next()?.parse::<usize>().ok();
+            let (Some(i), Some(status), Some(0)) = (number(), number(), number()) else {
+                continue;
+            };
+            if i < urls.len() && fields.next() == Some(";") {
+                let body = std::fs::read(file(i)).ok();
+                answers[i] = body.map(|b| (status as u16, b));
+            }
+        }
+        Ok(answers)
     }
 
     /// The status a `HEAD` request for `url` gets.
@@ -450,6 +492,16 @@ impl HttpClient {
             )
         })
     }
+}
+
+/// Starts curl with `config` on its standard input.
+fn spawn(mut cmd: Command, config: &str) -> Result<Child> {
+    let mut child = cmd.spawn().map_err(|e| format!("running curl: {e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(config.as_bytes())
+        .map_err(|e| format!("running curl: {e}"))?;
+    Ok(child)
 }
 
 /// Parses curl's `%{header_json}`: an object of lower-case names to lists

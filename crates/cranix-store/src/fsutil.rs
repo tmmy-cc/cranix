@@ -180,19 +180,50 @@ fn canonicalise_one(p: &Path, md: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
+/// A temporary directory that only its owner reads, removed when dropped.
+pub(crate) struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    pub fn new(what: &str) -> Result<TempDir> {
+        use std::os::unix::fs::DirBuilderExt;
+        loop {
+            let path = temp_path(what);
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(TempDir(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("creating '{}': {e}", path.display())),
+            }
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A name for a temporary file, another one each time.
+fn temp_path(what: &str) -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!(".tmp-{what}-{}-{n}", std::process::id()))
+}
+
 /// A temporary file that only its owner reads, removed when dropped.
 pub(crate) struct TempFile(std::path::PathBuf);
 
 impl TempFile {
     pub fn new(what: &str, data: &[u8]) -> Result<TempFile> {
         use std::os::unix::fs::OpenOptionsExt;
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
         let (mut file, temp) = loop {
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let name = format!(".tmp-{what}-{}-{n}", std::process::id());
-            let path = std::env::temp_dir().join(name);
+            let path = temp_path(what);
             match options.open(&path) {
                 Ok(file) => break (file, TempFile(path)),
                 // An earlier process of this number was ended with it there.

@@ -342,7 +342,10 @@ impl Store {
                 .collect()
         };
         if todo.len() > 1 {
-            self.cache_order();
+            let mut parts: Vec<&str> = todo.iter().map(|p| p.hash_part()).collect();
+            for &i in self.cache_order() {
+                parts = self.subst.caches[i].ask_ahead(&parts);
+            }
             parallel(&todo, self.subst.jobs, |p| {
                 self.lookup(p);
             });
