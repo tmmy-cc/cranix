@@ -1858,9 +1858,13 @@ impl<'d> Conn<'d> {
                         let mut res = BuildResult::new(status);
                         res.times_built = (status == BuildStatus::Built) as u64;
                         if status == BuildStatus::Built {
-                            res.set_cpu_times(&self.opts, drv);
+                            // A fixed-output derivation is built as it is.
+                            res.set_cpu_times(&self.opts, &front_path);
+                            if drv != &front_path {
+                                res.set_cpu_times(&self.opts, drv);
+                            }
                         }
-                        let key = s.resolved_path(drv).unwrap_or_else(|_| drv.clone());
+                        let key = drv.clone();
                         for n in wanted {
                             let id =
                                 cranix_store::realisation::DrvOutput::new(key.clone(), n.clone());

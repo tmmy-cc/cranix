@@ -1146,7 +1146,7 @@ impl Store {
             if opts.ca_derivations && !drv.is_impure() {
                 // Nix builds the resolved form of a fixed-output derivation.
                 let key = match drv.is_fixed_output() {
-                    true => self.resolved_path(drv_path),
+                    true => self.register_resolved(drv_path, true),
                     false => Ok(drv_path.clone()),
                 };
                 let key = key.unwrap_or_else(|_| drv_path.clone());
