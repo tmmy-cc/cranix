@@ -1282,8 +1282,9 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
         return err(format!("missing closing quote in selection path '{path}'"));
     }
     for k in flake_cmd::parse_attr_path(path) {
-        v = match (auto_call(ev, cli, v)?, k.parse::<usize>()) {
-            (Value::List(l), Ok(i)) => match l.get(i) {
+        // Nix reads an index as 32 bits, so a longer number is a name.
+        v = match (auto_call(ev, cli, v)?, k.parse::<u32>()) {
+            (Value::List(l), Ok(i)) => match l.get(i as usize) {
                 Some(x) => ev.force(x)?,
                 None => {
                     return err(format!(
@@ -1292,7 +1293,10 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
                 }
             },
             (v, n) => {
-                let Value::Attrs(a) = &v else {
+                let Some(a) = (match &v {
+                    Value::Attrs(a) if n.is_err() => Some(a),
+                    _ => None,
+                }) else {
                     let want = if n.is_ok() { "list" } else { "set" };
                     return err(format!(
                         "the expression selected by the selection path '{path}' should be a {want} but is {}",
@@ -2429,11 +2433,11 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         && let Some(u) = &cli.remote
     {
         // On the daemon's store: the local one is only for evaluation.
-        let mut sess = remote::Session::open(u)?;
-        for a in &args[1..] {
-            sess.ensure(&parse_store_path(&u.store_dir(), a)?)?;
-        }
-        return Ok(());
+        let paths = args[1..]
+            .iter()
+            .map(|a| parse_store_path(&u.store_dir(), a));
+        let paths = paths.collect::<Result<Vec<_>, _>>()?;
+        return remote::Session::open(u)?.ensure(&paths);
     }
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
@@ -2484,10 +2488,8 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         Some("ensure") => {
             // Substitutes the paths that are not valid yet, as
             // `nix-store --realise` does for paths that are no derivations.
-            for a in &args[1..] {
-                store.ensure_path(&parse(a)?)?;
-            }
-            return Ok(());
+            let paths = args[1..].iter().map(parse);
+            return store.ensure_paths(&paths.collect::<Result<Vec<_>, _>>()?);
         }
         Some("read-log") => {
             // The log of the derivation, or of the path's deriver.

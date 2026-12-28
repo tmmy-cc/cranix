@@ -4,7 +4,7 @@
 //! Signatures a path arrived with are kept as `Sig:` lines in its metadata
 //! file, so that copying it on to another cache preserves them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -210,6 +210,29 @@ pub(crate) fn parallel<T: Sync>(items: &[T], jobs: usize, f: impl Fn(&T) + Sync)
     });
 }
 
+/// `paths`, each after those of them that it refers to.
+fn references_first<'a>(
+    paths: &'a HashSet<StorePath>,
+    references: impl Fn(&StorePath) -> &'a BTreeSet<StorePath>,
+) -> Vec<&'a StorePath> {
+    let mut out = Vec::with_capacity(paths.len());
+    let mut seen: HashSet<&StorePath> = HashSet::with_capacity(paths.len());
+    let mut stack: Vec<(&StorePath, bool)> = Vec::new();
+    for root in paths {
+        stack.push((root, false));
+        while let Some((p, expanded)) = stack.pop() {
+            if expanded {
+                out.push(p);
+            } else if seen.insert(p) {
+                stack.push((p, true));
+                let inputs = references(p).iter().filter_map(|r| paths.get(r));
+                stack.extend(inputs.map(|r| (r, false)));
+            }
+        }
+    }
+    out
+}
+
 impl Store {
     /// Substitutes from `s`, remembering its answers in the store's
     /// narinfo cache.
@@ -365,6 +388,16 @@ impl Store {
             .collect();
         self.prefetch(&missing);
         missing.iter().all(|p| self.lookup(p).is_some())
+    }
+
+    /// The paths among `paths` that the caches offer, valid ones included.
+    pub fn offered_paths(&self, paths: &[StorePath]) -> BTreeSet<StorePath> {
+        if self.subst.is_empty() {
+            return BTreeSet::new();
+        }
+        self.prefetch(paths);
+        let offered = paths.iter().filter(|p| self.lookup(p).is_some());
+        offered.cloned().collect()
     }
 
     /// The narinfos the caches offer for the invalid paths among `paths`.
@@ -653,39 +686,25 @@ impl Store {
 
         // Register in dependency order so every valid path has a valid
         // closure.
-        let mut pending: BTreeSet<StorePath> = fetched.into_inner().unwrap().into_iter().collect();
-        loop {
-            let ready: Vec<StorePath> = pending
-                .iter()
-                .filter(|p| {
-                    plan[*p]
-                        .1
-                        .references
-                        .iter()
-                        .all(|r| r == *p || self.is_valid(r))
-                })
-                .cloned()
-                .collect();
-            if ready.is_empty() {
-                break;
+        let fetched: HashSet<StorePath> = fetched.into_inner().unwrap().into_iter().collect();
+        for p in references_first(&fetched, |p| &plan[p].1.references) {
+            let ni = &plan[p].1;
+            if !ni.references.iter().all(|r| r == p || self.is_valid(r)) {
+                continue;
             }
-            for p in ready {
-                let ni = &plan[&p].1;
-                let info = PathInfo {
-                    path: p.clone(),
-                    nar_hash: ni.nar_hash.clone(),
-                    nar_size: ni.nar_size,
-                    references: ni.references.clone(),
-                    deriver: ni.deriver.clone(),
-                    ca: ni.ca.clone(),
-                };
-                let reg = crate::Registered {
-                    sigs: ni.sigs.clone(),
-                    ..Default::default()
-                };
-                self.register_as(&info, &reg)?;
-                pending.remove(&p);
-            }
+            let info = PathInfo {
+                path: p.clone(),
+                nar_hash: ni.nar_hash.clone(),
+                nar_size: ni.nar_size,
+                references: ni.references.clone(),
+                deriver: ni.deriver.clone(),
+                ca: ni.ca.clone(),
+            };
+            let reg = crate::Registered {
+                sigs: ni.sigs.clone(),
+                ..Default::default()
+            };
+            self.register_as(&info, &reg)?;
         }
         // Downloaded objects whose closure is incomplete stay unregistered:
         // another process may be about to register the same files, and
@@ -737,6 +756,20 @@ impl Store {
         self.ensure_path_logged(p, None)
     }
 
+    /// [`Store::ensure_path`] for several paths, fetched together.
+    pub fn ensure_paths(&self, paths: &[StorePath]) -> Result<()> {
+        let missing = self.substitute_paths(paths)?;
+        match paths.iter().find(|p| missing.contains(p)) {
+            Some(p) => Err(self.cannot_create(p)),
+            None => Ok(()),
+        }
+    }
+
+    fn cannot_create(&self, p: &StorePath) -> String {
+        let p = self.dir.print(p);
+        format!("path '{p}' does not exist and cannot be created")
+    }
+
     /// [`Store::ensure_path`], reporting progress to `logger`.
     pub fn ensure_path_logged(
         &self,
@@ -750,10 +783,7 @@ impl Store {
         {
             Ok(())
         } else {
-            Err(format!(
-                "path '{}' does not exist and cannot be created",
-                self.dir.print(p)
-            ))
+            Err(self.cannot_create(p))
         }
     }
 

@@ -2,10 +2,11 @@
 //! the filters of `cranix_store::select`, and substitutes closures from a
 //! cache.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 
 use cranix_core::StorePath;
 use cranix_core::nar;
@@ -559,37 +560,129 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     let mut key_files: Vec<&str> = s.secret_key_files.iter().map(String::as_str).collect();
     key_files.extend(cache.secret_keys());
     let keys = read_signers(key_files, s)?;
-    let mut copied = 0;
-    let mut taken = BTreeSet::new();
-    // References come before the paths that refer to them.
-    for (p, _) in &sel.take {
-        taken.insert(p.clone());
-        if cache.file_exists(&format!("{}.narinfo", p.hash_part()))? {
-            continue;
-        }
+    let paths: Vec<&StorePath> = sel.take.iter().map(|(p, _)| p).collect();
+    let known = in_order(
+        &vec![Vec::new(); paths.len()],
+        s.max_substitution_jobs,
+        |i| cache.file_exists(&format!("{}.narinfo", paths[i].hash_part())),
+    )?;
+    let mut infos = Vec::new();
+    let mut numbers = HashMap::new();
+    // The numbers of the paths that each one refers to, which come first.
+    let mut references = Vec::new();
+    for (p, _) in paths.iter().zip(known).filter(|(_, known)| !known) {
+        let info = store
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
+        let refs = info.references.iter().filter_map(|r| numbers.get(r));
+        references.push(refs.copied().collect::<Vec<usize>>());
+        numbers.insert((*p).clone(), infos.len());
+        infos.push(info);
+    }
+    in_order(&references, s.upload_jobs, |i| {
+        let (p, info) = (&infos[i].path, &infos[i]);
         eprintln!(
             "copying path '{}' to '{}'...",
             store.dir.print(p),
             cache.shown()
         );
-        let info = store
-            .query_info(p)?
-            .ok_or_else(|| format!("path '{}' is not valid", store.dir.print(p)))?;
-        cache.add_path(
-            &store.dir,
-            &store.readable_path(p),
-            &info,
-            &store.query_sigs(p)?,
-            &keys,
-        )?;
-        copied += 1;
-    }
+        let sigs = store.query_sigs(p)?;
+        cache.add_path(&store.dir, &store.readable_path(p), info, &sigs, &keys)
+    })?;
     // Realisations of the copied outputs follow their paths.
+    let taken = paths.into_iter().cloned().collect();
     for r in store.realisations_of(&taken)? {
         cache.add_realisation(&r, &keys)?;
     }
-    eprintln!("copied {copied} paths");
+    eprintln!("copied {} paths", infos.len());
     Ok(())
+}
+
+/// Calls `f` with each number below `after.len()` on up to `jobs` threads,
+/// with a number `n` once the calls with those in `after[n]` have returned.
+/// These are lower than `n`. After a failure no more calls begin.
+fn in_order<T: Send>(
+    after: &[Vec<usize>],
+    jobs: usize,
+    f: impl Fn(usize) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    struct State<T> {
+        ready: VecDeque<usize>,
+        /// How many calls each number still waits for.
+        waits: Vec<usize>,
+        running: usize,
+        done: Vec<Option<T>>,
+        failed: Option<String>,
+    }
+    let mut then: Vec<Vec<usize>> = vec![Vec::new(); after.len()];
+    for (n, before) in after.iter().enumerate() {
+        for b in before {
+            then[*b].push(n);
+        }
+    }
+    let waits: Vec<usize> = after.iter().map(Vec::len).collect();
+    let state = Mutex::new(State {
+        ready: (0..after.len()).filter(|n| waits[*n] == 0).collect(),
+        waits,
+        running: 0,
+        done: after.iter().map(|_| None).collect(),
+        failed: None,
+    });
+    let changed = Condvar::new();
+    let work = || {
+        let mut s = state.lock().unwrap();
+        loop {
+            if s.failed.is_some() {
+                return;
+            }
+            let Some(n) = s.ready.pop_front() else {
+                if s.running == 0 {
+                    return;
+                }
+                s = changed.wait(s).unwrap();
+                continue;
+            };
+            s.running += 1;
+            drop(s);
+            let call = || cranix_store::interrupt::check().and_then(|()| f(n));
+            // The other threads wait for this call, also if it panics.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+            s = state.lock().unwrap();
+            s.running -= 1;
+            let r = match r {
+                Ok(r) => r,
+                Err(panic) => {
+                    s.failed = Some("a thread panicked".into());
+                    changed.notify_all();
+                    drop(s);
+                    std::panic::resume_unwind(panic);
+                }
+            };
+            match r {
+                Ok(v) => {
+                    s.done[n] = Some(v);
+                    for t in &then[n] {
+                        s.waits[*t] -= 1;
+                        if s.waits[*t] == 0 {
+                            s.ready.push_back(*t);
+                        }
+                    }
+                }
+                Err(e) => s.failed = s.failed.take().or(Some(e)),
+            }
+            changed.notify_all();
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1).min(after.len()) {
+            scope.spawn(work);
+        }
+    });
+    let s = state.into_inner().unwrap();
+    match s.failed {
+        Some(e) => Err(e),
+        None => Ok(s.done.into_iter().flatten().collect()),
+    }
 }
 
 /// Writes each selected path as `DIR/<name>.nar`, with `DIR/index.json`
@@ -624,4 +717,43 @@ fn export_nars(store: &Store, sel: &Selection, dir: &std::path::Path) -> Result<
         .map_err(|e| format!("writing '{}': {e}", idx.display()))?;
     eprintln!("exported {} paths to '{}'", index.len(), dir.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_wait_for_those_before_them() {
+        // 3 needs 1 and 2, which need 0; 4 needs nothing.
+        let after = [vec![], vec![0], vec![0], vec![1, 2], vec![]];
+        let ended = Mutex::new(Vec::new());
+        let out = in_order(&after, 3, |n| {
+            let before = ended.lock().unwrap().clone();
+            assert!(
+                after[n].iter().all(|b| before.contains(b)),
+                "{n}: {before:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ended.lock().unwrap().push(n);
+            Ok(n * 10)
+        });
+        assert_eq!(out, Ok(vec![0, 10, 20, 30, 40]));
+    }
+
+    #[test]
+    fn a_failure_ends_the_calls() {
+        let after = [vec![], vec![0], vec![1]];
+        let calls = Mutex::new(Vec::new());
+        let out: Result<Vec<()>, String> = in_order(&after, 4, |n| {
+            calls.lock().unwrap().push(n);
+            match n {
+                1 => Err("no".into()),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(out, Err("no".to_string()));
+        assert_eq!(calls.into_inner().unwrap(), [0, 1]);
+        assert_eq!(in_order(&[], 4, |_| Ok(())), Ok(vec![]));
+    }
 }

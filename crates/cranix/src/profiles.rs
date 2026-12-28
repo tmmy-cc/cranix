@@ -437,32 +437,59 @@ pub struct DrvName {
 
 impl DrvName {
     pub fn parse(s: &str) -> DrvName {
-        let b = s.as_bytes();
-        for i in 0..b.len() {
-            if b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()) {
-                return DrvName {
-                    name: s[..i].to_string(),
-                    version: s[i + 1..].to_string(),
-                };
-            }
-        }
+        let (name, version) = split_name(s);
         DrvName {
-            name: s.to_string(),
-            version: String::new(),
+            name: name.to_string(),
+            version: version.to_string(),
         }
     }
+}
 
-    /// Whether `self`, a selector, matches `other`: the name as a regular
-    /// expression (or `*`) and the version, when the selector has one.
-    pub fn matches(&self, other: &DrvName) -> bool {
-        if self.name != "*" {
-            let ok = regex::Regex::new(&format!("^(?:{})$", self.name))
-                .map_or(self.name == other.name, |r| r.is_match(&other.name));
-            if !ok {
-                return false;
-            }
-        }
-        self.version.is_empty() || self.version == other.version
+/// The name and the version in a derivation name.
+pub fn split_name(s: &str) -> (&str, &str) {
+    let b = s.as_bytes();
+    let dash = (0..b.len())
+        .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()));
+    dash.map_or((s, ""), |i| (&s[..i], &s[i + 1..]))
+}
+
+/// What an argument such as `hello`, `hello-2.12` or `python.*` selects.
+pub struct Selector {
+    name: Pattern,
+    version: String,
+}
+
+enum Pattern {
+    Any,
+    Name(String),
+    Regex(regex::Regex),
+}
+
+impl Selector {
+    pub fn parse(s: &str) -> Selector {
+        let DrvName { name, version } = DrvName::parse(s);
+        let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+        let name = match name.as_str() {
+            "*" => Pattern::Any,
+            n if n.bytes().all(plain) => Pattern::Name(name),
+            // A name that is no regular expression selects itself.
+            n => regex::Regex::new(&format!("^(?:{n})$"))
+                .map_or_else(|_| Pattern::Name(n.to_string()), Pattern::Regex),
+        };
+        Selector { name, version }
+    }
+
+    /// Whether the package named `full` is selected: the name of the
+    /// selector matches all of its name, and the version is the same if
+    /// the selector has one.
+    pub fn matches(&self, full: &str) -> bool {
+        let (name, version) = split_name(full);
+        let named = match &self.name {
+            Pattern::Any => true,
+            Pattern::Name(n) => n == name,
+            Pattern::Regex(r) => r.is_match(name),
+        };
+        named && (self.version.is_empty() || self.version == version)
     }
 }
 
@@ -778,9 +805,12 @@ mod tests {
                 version: String::new()
             }
         );
-        assert!(DrvName::parse("hello").matches(&DrvName::parse("hello-1.0")));
-        assert!(DrvName::parse("hel.*").matches(&DrvName::parse("hello-1.0")));
-        assert!(!DrvName::parse("hello-2.0").matches(&DrvName::parse("hello-1.0")));
+        assert!(Selector::parse("hello").matches("hello-1.0"));
+        assert!(!Selector::parse("hello").matches("hello-wayland-1.0"));
+        assert!(Selector::parse("*").matches("hello-1.0"));
+        assert!(Selector::parse("c[").matches("c["));
+        assert!(Selector::parse("hel.*").matches("hello-1.0"));
+        assert!(!Selector::parse("hello-2.0").matches("hello-1.0"));
     }
 
     #[test]

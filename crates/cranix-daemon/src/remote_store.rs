@@ -28,6 +28,13 @@ pub trait RemoteStore: Send {
     fn set_log(&mut self, log: LogOptions);
     fn set_options(&mut self, opts: &ClientOptions) -> Result<()>;
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
+    /// The paths its substituters have, where the protocol can say.
+    fn query_substitutable_paths(
+        &mut self,
+        _: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>> {
+        Ok(BTreeSet::new())
+    }
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>>;
     /// [`RemoteStore::query_path_info`] with what the store recorded of the
     /// path, as far as the protocol can say.
@@ -167,6 +174,12 @@ impl RemoteStore for Connection {
     }
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         Connection::query_valid_paths(self, ps)
+    }
+    fn query_substitutable_paths(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>> {
+        Connection::query_substitutable_paths(self, ps)
     }
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         Connection::query_path_info(self, p)

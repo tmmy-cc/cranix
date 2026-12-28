@@ -288,6 +288,13 @@ impl Session {
         self.conn.query_valid_paths(ps)
     }
 
+    pub fn query_substitutable_paths(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_substitutable_paths(ps)
+    }
+
     pub fn query_path_info(
         &mut self,
         p: &StorePath,
@@ -354,15 +361,16 @@ impl Session {
 
     /// Makes `p` valid on the daemon, substituting it where it is not
     /// valid yet, as Nix's `ensurePath`.
-    pub fn ensure(&mut self, p: &StorePath) -> Result<(), String> {
-        if self
+    pub fn ensure(&mut self, paths: &[StorePath]) -> Result<(), String> {
+        let valid = self
             .conn
-            .query_valid_paths(&BTreeSet::from([p.clone()]))?
-            .contains(p)
-        {
+            .query_valid_paths(&paths.iter().cloned().collect())?;
+        let missing = paths.iter().filter(|p| !valid.contains(p));
+        let targets: Vec<DerivedPath> = missing.cloned().map(DerivedPath::Opaque).collect();
+        if targets.is_empty() {
             return Ok(());
         }
-        for (_, res) in self.conn.build_paths(&[DerivedPath::Opaque(p.clone())])? {
+        for (_, res) in self.conn.build_paths(&targets)? {
             if !res.status.success() {
                 return Err(res.error_msg);
             }

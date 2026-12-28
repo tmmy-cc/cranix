@@ -1196,10 +1196,16 @@ pub fn run_native(n: Native) -> Result<(), String> {
                 serde_json::from_str::<Vec<serde_json::Value>>(&json)
                     .map_err(|e| format!("reading the built outputs: {e}"))?
             };
+            let plain: Vec<String> = paths.iter().filter(|p| !is_drv(p)).cloned().collect();
+            if ssh.is_empty() && !plain.is_empty() {
+                capture_or_end(&[store.clone(), s(&["store", "ensure"]), plain].concat())?;
+            }
             let mut out = Vec::new();
             for p in &paths {
                 if is_drv(p) {
                     out.extend(built_outputs(&built, &spec(p))?);
+                } else if ssh.is_empty() {
+                    out.push(p.clone());
                 } else {
                     let ensure = [store.clone(), s(&["store", "ensure"]), vec![p.clone()]].concat();
                     // Its failure is one only if no other store has the path.
@@ -1227,7 +1233,7 @@ pub fn run_native(n: Native) -> Result<(), String> {
                             .is_ok()
                         })
                     };
-                    if ssh.is_empty() || !(ensured()? || copied()) {
+                    if !(ensured()? || copied()) {
                         capture_or_end(&ensure)?;
                     }
                     out.push(p.clone());

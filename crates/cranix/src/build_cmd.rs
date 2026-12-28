@@ -342,20 +342,19 @@ fn build(
             }
         };
     }
-    for p in &opaque {
-        if ev.store.is_valid(p) {
-            continue;
-        }
+    let missing = opaque.iter().filter(|p| !ev.store.is_valid(p));
+    let missing: Vec<StorePath> = missing.cloned().collect();
+    if !missing.is_empty() {
         match &cli.remote {
             Some(u) => {
                 let mut s = match session.take() {
                     Some(s) => s,
                     None => remote::Session::open(u)?,
                 };
-                s.ensure(p)?;
+                s.ensure(&missing)?;
                 session = Some(s);
             }
-            None => ev.store.ensure_path(p)?,
+            None => ev.store.ensure_paths(&missing)?,
         }
     }
     if how.check {
@@ -365,7 +364,11 @@ fn build(
         }
     }
     progress::close();
-    register_resolved(&ev.store, &paths, how.opts.ca_derivations);
+    // Nix's build registers the resolved form of each derivation it builds
+    // along with its realisations; this is what `nix store build-trace`
+    // reads, so keep those of the derivations the build used.
+    ev.store
+        .register_resolved_graph(paths, how.opts.ca_derivations);
     let mut all = Vec::new();
     for t in things {
         let mut outs: Vec<(&str, String)> = Vec::new();
@@ -442,25 +445,6 @@ fn no_output(cli: &Cli, store: &Store, d: &StorePath, out: &str) -> String {
             store.dir.print(d)
         ),
         _ => format!("derivation has no output '{out}'"),
-    }
-}
-
-/// Nix's build registers the resolved form of each derivation it builds
-/// along with its realisations; this is what `nix store build-trace`
-/// reads, so keep those of the derivations the build used.
-fn register_resolved(store: &Store, drvs: &[StorePath], fixed: bool) {
-    let mut used = BTreeSet::new();
-    let mut todo = drvs.to_vec();
-    while let Some(d) = todo.pop() {
-        if !used.insert(d.clone()) {
-            continue;
-        }
-        if let Ok(drv) = store.read_derivation(&d) {
-            todo.extend(drv.input_drvs.keys().cloned());
-        }
-    }
-    for d in &used {
-        let _ = store.register_resolved(d, fixed);
     }
 }
 
