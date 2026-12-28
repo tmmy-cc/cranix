@@ -2094,38 +2094,6 @@
       "version": "5.36"
     },
     {
-      "bom-ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
-      "cpe": "cpe:2.3:o:linux:linux_kernel:6.18.70:*:*:*:*:*:*:*",
-      "description": "The Linux kernel (with patches: bridge-stp-helper, request-key-helper)",
-      "externalReferences": [
-        {
-          "type": "website",
-          "url": "https://www.kernel.org/"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "GPL-2.0-only"
-          }
-        }
-      ],
-      "name": "linux",
-      "properties": [
-        {
-          "name": "nix:store_path",
-          "value": "/nix/store/6bkych1662q58dz1phvpk015v9a0f5dm-linux-6.18.70"
-        },
-        {
-          "name": "nix:store_path",
-          "value": "/nix/store/9nid3nm8f1n58lq1p1rcw524ki6frczp-linux-6.18.70-modules"
-        }
-      ],
-      "purl": "pkg:nix/linux@6.18.70",
-      "type": "library",
-      "version": "6.18.70"
-    },
-    {
       "bom-ref": "/nix/store/6z805wz3zqp9m39ny80aym8dc2i7ilyc-expat-2.11.0.drv",
       "cpe": "cpe:2.3:a:*:expat:2.11.0:*:*:*:*:*:*:*",
       "description": "Stream-oriented XML parser library written in C",
@@ -2317,20 +2285,6 @@
       "purl": "pkg:nix/readline@8.3p3",
       "type": "library",
       "version": "8.3p3"
-    },
-    {
-      "bom-ref": "/nix/store/7rj5i3yc11fwclx6qrhp7s8bzbzbab31-initrd-linux-6.18.70.drv",
-      "cpe": "cpe:2.3:a:*:initrd-linux:6.18.70:*:*:*:*:*:*:*",
-      "name": "initrd-linux",
-      "properties": [
-        {
-          "name": "nix:store_path",
-          "value": "/nix/store/b4w0mq472ns0hnd194a5hr1n2i0nx8a5-initrd-linux-6.18.70"
-        }
-      ],
-      "purl": "pkg:nix/initrd-linux@6.18.70",
-      "type": "library",
-      "version": "6.18.70"
     },
     {
       "bom-ref": "/nix/store/7yjss2h50rsa21qmnnwcdwic52ynz5c0-libcbor-0.14.1.drv",
@@ -5574,6 +5528,20 @@
       "version": "1.0.0"
     },
     {
+      "bom-ref": "/nix/store/awqxzqk477ixddi09gnkdhb50gwxlcgi-initrd-linux-6.18.71.drv",
+      "cpe": "cpe:2.3:a:*:initrd-linux:6.18.71:*:*:*:*:*:*:*",
+      "name": "initrd-linux",
+      "properties": [
+        {
+          "name": "nix:store_path",
+          "value": "/nix/store/nir9n1lwpa77fcf7qmjdqgpkmsmzy7mv-initrd-linux-6.18.71"
+        }
+      ],
+      "purl": "pkg:nix/initrd-linux@6.18.71",
+      "type": "library",
+      "version": "6.18.71"
+    },
+    {
       "bom-ref": "/nix/store/aywl2fpzcx23yskxwyb31slsas4y700n-etc-systemd-system-preset-00-nixos.preset.drv",
       "cpe": "cpe:2.3:a:*:etc-systemd-system-preset:00-nixos.preset:*:*:*:*:*:*:*",
       "name": "etc-systemd-system-preset",
@@ -5940,6 +5908,20 @@
       "purl": "pkg:nix/glibc@2.44-79",
       "type": "library",
       "version": "2.44-79"
+    },
+    {
+      "bom-ref": "/nix/store/cfvxx7j55hdknwdywms7y29a0bvmwy5i-linux-6.18.71-modules-shrunk.drv",
+      "cpe": "cpe:2.3:a:*:linux:6.18.71-modules-shrunk:*:*:*:*:*:*:*",
+      "name": "linux",
+      "properties": [
+        {
+          "name": "nix:store_path",
+          "value": "/nix/store/z85k8bb35ab4qgvzidiz25qnlwjmpz6c-linux-6.18.71-modules-shrunk"
+        }
+      ],
+      "purl": "pkg:nix/linux@6.18.71-modules-shrunk",
+      "type": "library",
+      "version": "6.18.71-modules-shrunk"
     },
     {
       "bom-ref": "/nix/store/ck7gv3dcbg1k8qnb5pvkxv8rrifalana-perl5.42.3-libwww-perl-6.83.drv",
@@ -6315,20 +6297,6 @@
       "purl": "pkg:nix/less@710",
       "type": "library",
       "version": "710"
-    },
-    {
-      "bom-ref": "/nix/store/drmgc5yjf5p9pivq581828zcj4krllk7-linux-6.18.70-modules.drv",
-      "cpe": "cpe:2.3:a:*:linux:6.18.70-modules:*:*:*:*:*:*:*",
-      "name": "linux",
-      "properties": [
-        {
-          "name": "nix:store_path",
-          "value": "/nix/store/5a9fd6ysmbkjz67dhinkpygxpykn3sp6-linux-6.18.70-modules"
-        }
-      ],
-      "purl": "pkg:nix/linux@6.18.70-modules",
-      "type": "library",
-      "version": "6.18.70-modules"
     },
     {
       "bom-ref": "/nix/store/dw1qv24mvk5nfkqxdagmrvna6s7vfhch-editline-1.17.1-unstable-2025-05-24.drv",
@@ -6805,6 +6773,20 @@
       "purl": "pkg:nix/systemd-minimal-libs@262.2",
       "type": "library",
       "version": "262.2"
+    },
+    {
+      "bom-ref": "/nix/store/h2p37fhisjhn56gn3j51238b0x9gwdi3-linux-6.18.71-modules.drv",
+      "cpe": "cpe:2.3:a:*:linux:6.18.71-modules:*:*:*:*:*:*:*",
+      "name": "linux",
+      "properties": [
+        {
+          "name": "nix:store_path",
+          "value": "/nix/store/m87g2zcqa9jsqwcamx60xgjs0hmxr7bl-linux-6.18.71-modules"
+        }
+      ],
+      "purl": "pkg:nix/linux@6.18.71-modules",
+      "type": "library",
+      "version": "6.18.71-modules"
     },
     {
       "bom-ref": "/nix/store/h3xh0g93ghs4cl6pd9zsrrw5b8bgxhc0-bind-9.20.31.drv",
@@ -7530,6 +7512,38 @@
       "version": "0.9.6"
     },
     {
+      "bom-ref": "/nix/store/kfka9sxpcbr5bw8rsdair7cjr7mq22sx-linux-6.18.71.drv",
+      "cpe": "cpe:2.3:o:linux:linux_kernel:6.18.71:*:*:*:*:*:*:*",
+      "description": "The Linux kernel (with patches: bridge-stp-helper, request-key-helper)",
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://www.kernel.org/"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ],
+      "name": "linux",
+      "properties": [
+        {
+          "name": "nix:store_path",
+          "value": "/nix/store/5c4nb5bdcqkmzqa0ff1x8vsls0n278k0-linux-6.18.71-modules"
+        },
+        {
+          "name": "nix:store_path",
+          "value": "/nix/store/6n5avvayi9nkqhngzpvwskf1lbx1kwr0-linux-6.18.71"
+        }
+      ],
+      "purl": "pkg:nix/linux@6.18.71",
+      "type": "library",
+      "version": "6.18.71"
+    },
+    {
       "bom-ref": "/nix/store/kksyy3g6f6ps2dn0gjj0dydnmdslxb34-boehm-gc-8.2.12.drv",
       "cpe": "cpe:2.3:a:boehm-demers-weiser:garbage_collector:8.2.12:*:*:*:*:*:*:*",
       "description": "Boehm-Demers-Weiser conservative garbage collector for C and C++",
@@ -7588,20 +7602,6 @@
       "purl": "pkg:nix/gnused@4.10",
       "type": "library",
       "version": "4.10"
-    },
-    {
-      "bom-ref": "/nix/store/kmv9ffq197v341kf0vx9whflgdgl536x-linux-6.18.70-modules-shrunk.drv",
-      "cpe": "cpe:2.3:a:*:linux:6.18.70-modules-shrunk:*:*:*:*:*:*:*",
-      "name": "linux",
-      "properties": [
-        {
-          "name": "nix:store_path",
-          "value": "/nix/store/jfnml97ih474vsk89ip2k2ssq6wp5sj5-linux-6.18.70-modules-shrunk"
-        }
-      ],
-      "purl": "pkg:nix/linux@6.18.70-modules-shrunk",
-      "type": "library",
-      "version": "6.18.70-modules-shrunk"
     },
     {
       "bom-ref": "/nix/store/kn04i8zkqls252xhn4k4ivfspzd0lp5a-hostname-debian-3.25.drv",
@@ -7747,20 +7747,6 @@
       "purl": "pkg:nix/libressl@4.4.1",
       "type": "library",
       "version": "4.4.1"
-    },
-    {
-      "bom-ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
-      "cpe": "cpe:2.3:a:*:dbus:1:*:*:*:*:*:*:*",
-      "name": "dbus",
-      "properties": [
-        {
-          "name": "nix:store_path",
-          "value": "/nix/store/9zzfg0j6kncc8qwcvbmsgfyc0fgkgmk1-dbus-1"
-        }
-      ],
-      "purl": "pkg:nix/dbus@1",
-      "type": "library",
-      "version": "1"
     },
     {
       "bom-ref": "/nix/store/lfia90vzwfdyq6jl75i13dhacyg1dza5-perl5.42.3-HTTP-Negotiate-6.01.drv",
@@ -7995,6 +7981,20 @@
       "purl": "pkg:nix/libbsd@0.12.2",
       "type": "library",
       "version": "0.12.2"
+    },
+    {
+      "bom-ref": "/nix/store/m5gcz4xdn360ivw7c5f2819knpy5cxm7-dbus-1.drv",
+      "cpe": "cpe:2.3:a:*:dbus:1:*:*:*:*:*:*:*",
+      "name": "dbus",
+      "properties": [
+        {
+          "name": "nix:store_path",
+          "value": "/nix/store/dhc3s0f3s5g75xvrj076w43jyxl02mgk-dbus-1"
+        }
+      ],
+      "purl": "pkg:nix/dbus@1",
+      "type": "library",
+      "version": "1"
     },
     {
       "bom-ref": "/nix/store/msbksvc7iqhgn3c3b0647a86fvmwmf0c-patch-2.8.1.drv",
@@ -13245,124 +13245,6 @@
     },
     {
       "dependsOn": [
-        "/nix/store/04z9sl08kbig18zz4fkk1cisqbc69iva-shared-mime-info-2.5.1.drv",
-        "/nix/store/05mykq5sbcq7rbssgv2q5dcyx8rhbzkc-texinfo-interactive-7.3.drv",
-        "/nix/store/0j70yaqp4jycgsakz0cjw0m44ji5qf4p-pcre2-10.49.drv",
-        "/nix/store/19fwmqjxp5q4rb3lw6x2szkhdr3vf0bz-audit-4.2.1.drv",
-        "/nix/store/1an4f4kld739pdxncc68z471c50sb5z5-bzip2-1.0.8.drv",
-        "/nix/store/1irpvdw7xk8rd8w3z21hmadcy1fyr7r7-findutils-4.11.0.drv",
-        "/nix/store/1jfsw8w1f2xf7vfzn7m2xzwx0k4rly7b-jq-1.8.2.drv",
-        "/nix/store/1lybcfskhv7w387byfalavg4hbiak1md-nix-2.35.6.drv",
-        "/nix/store/1yx2x317m10fqgm2g0w8d11pr72vrnx0-util-linux-minimal-2.42.4.drv",
-        "/nix/store/24s979wjmyii2skr5wm36fj75dvviv57-fc-52-nixos-default-fonts.conf.drv",
-        "/nix/store/29a8kwz0j07i7wrgykz5qgjfqndn00g0-bash-interactive-5.3p20.drv",
-        "/nix/store/2a52w56mmgk91zpvrgiw16hkq3km28m7-make-initrd-ng-0.1.0.drv",
-        "/nix/store/2l2y75shhx9qibxs6s7klxgw1bsvnwyh-libbpf-1.8.0.drv",
-        "/nix/store/2shvqw24z73534g1b4s2jgkjn4a67dsm-cryptsetup-2.8.8.drv",
-        "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
-        "/nix/store/3n8pdfamwiabpg6j6fj6qzizfn6pc9l8-fc-53-nixos-reject-type1.conf.drv",
-        "/nix/store/3sziss00m99cf5h8a150h8j23gcl5i2z-fontconfig-2.18.4.drv",
-        "/nix/store/3wq86m878f0q1qivac6zh3c0ppplhb7f-procps-4.0.7.drv",
-        "/nix/store/4cdwh5pgs64js6mb5l9qc1z0rq2p1d1g-fc-53-no-bitmaps.conf.drv",
-        "/nix/store/4hgipjqf2dbkq5q6qlk36jyqyns3g74i-perl-5.42.3-env.drv",
-        "/nix/store/4hi18f6pp40ygz62ccxgb4bd3m09cba4-glibc-locales-2.44-79.drv",
-        "/nix/store/4m46fz31s0h546iwv3913wbzsf6v24r3-dbus-broker-37.drv",
-        "/nix/store/5j6386v52r76zc2pmp0iwgwsrzaaafqd-strace-7.3.drv",
-        "/nix/store/5khlm8hc8ppgji3svwm23mib735rhs34-hostname-hostname-debian-3.25.drv",
-        "/nix/store/670f875g2xbnc9b9c6z2rm0dbs14qvzp-attr-2.6.0.drv",
-        "/nix/store/6qk4s5lqamsfqyq81mdr8c8vl1dvxk1m-kmod-blacklist-31+20240202-2ubuntu8.drv",
-        "/nix/store/6sbqa89hvxk0ahvpiah03z93awa9c3hm-nix-bash-completions-0.6.8.drv",
-        "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv",
-        "/nix/store/7li87g0yv4zjyfx26r08h8bhf2s0r394-coreutils-full-9.12.drv",
-        "/nix/store/7rj5i3yc11fwclx6qrhp7s8bzbzbab31-initrd-linux-6.18.70.drv",
-        "/nix/store/9dcamxnhlj06c4bqrm2fzwv1n034r8n7-bash-completion-2.18.0.drv",
-        "/nix/store/9gr330pzx2s5vl12ksmvsmma88bfb0a6-getent-glibc-2.44-79.drv",
-        "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv",
-        "/nix/store/a052k80wshrcshr9q4p55v5wnlx5w7cy-kmod-debian-aliases.conf-30+20230601-2.drv",
-        "/nix/store/a5a0485gjgr99xag3y9ni7y7ln00rbqg-nss-cacert-3.131.1.drv",
-        "/nix/store/aa51x8qdl3j31gpdggywwsz936icdaw3-etc-sysctl.d-60-nixos.conf.drv",
-        "/nix/store/anwdy0nrc87basglwkgwp8265pq4lwsn-curl-8.23.0.drv",
-        "/nix/store/av0ryz3h1mr7xlhj7z15l9wnxz8fwy15-zstd-1.6.0.drv",
-        "/nix/store/aywl2fpzcx23yskxwyb31slsas4y700n-etc-systemd-system-preset-00-nixos.preset.drv",
-        "/nix/store/c0xlz5aqzlfqra4m8z7x4r5r7lvnc9md-gawk-5.4.1.drv",
-        "/nix/store/c613q0al49nf76dlgks8l3ml8kdkjhrj-nixos-rebuild-ng-26.11.drv",
-        "/nix/store/cc2349jf6xcb2ygcs3xwxm13zjwc2kck-bcachefs-tools-1.40.2.drv",
-        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
-        "/nix/store/cqxgcvsgw2qmrbfrpm6361bj19l4w6i4-dbus-1.16.4.drv",
-        "/nix/store/dfji81l71rmrx5fj4g5nc8j5q54pwm7m-util-linux-2.42.4.drv",
-        "/nix/store/dgp8iavc4krms9d8zklw2p2qcfk2l603-bcache-tools-1.1.drv",
-        "/nix/store/dqpkh9b0k9ciykmmj6h7cgi7zp3n4wqn-less-710.drv",
-        "/nix/store/drmgc5yjf5p9pivq581828zcj4krllk7-linux-6.18.70-modules.drv",
-        "/nix/store/fqzvnf54j1ll9x27awdalrwbjlp2i0cj-libseccomp-2.6.2.drv",
-        "/nix/store/gfl3lh0aj9lmybsig9597cx9cjf3x2h2-gnutar-1.35.drv",
-        "/nix/store/gjrnchl7ak2bc4zxgaynwn2h77kzgxkr-nixos-init-0.1.0.drv",
-        "/nix/store/gpj92zj72yhp3gw3940dxrvc7r021py7-nix-2.35.6.drv",
-        "/nix/store/gq7sj5339rcwaaqcaqhpfsygipyv4jbn-coreutils-9.12.drv",
-        "/nix/store/gr80gjc8y30jwsyywvac2hdb2ql64ffk-man-db-2.13.1.drv",
-        "/nix/store/h3xh0g93ghs4cl6pd9zsrrw5b8bgxhc0-bind-9.20.31.drv",
-        "/nix/store/hbss9napnji4sss4bzmdcd3nsnf10ds9-etc-environment.d-50-systemd-path.conf.drv",
-        "/nix/store/hfzd7cb5san8mrg5p49jmklly3ipq3nd-e2fsprogs-1.47.4.drv",
-        "/nix/store/hhxkw4wwf69mr1anx80rl979cdr62a9l-btrfs-progs-7.3.drv",
-        "/nix/store/ibk20i0ycpzi8v2jhh8ccwmmdbgscmdg-logrotate-3.22.0.drv",
-        "/nix/store/izmmq26ff5n3n3wgj3vk2msrq3y24zm4-xauth-1.1.5.drv",
-        "/nix/store/j0kn6l6bhfqs4spxlf4999cy683bgbm5-nixos-option-26.11.drv",
-        "/nix/store/j0xdp3349r2vkqs86fn3834hlvvjlc1n-hicolor-icon-theme-0.18.drv",
-        "/nix/store/j6phvpj6fqqpb3yin1qj24d2526fcmig-fc-10-nixos-rendering.conf.drv",
-        "/nix/store/jhrzjjj77iys0dk34qds20w8zqp02vnv-bash-5.3p20.drv",
-        "/nix/store/jkivaygp36228nj7qabfhpjjbcg3i1x7-fc-00-nixos-cache.conf.drv",
-        "/nix/store/jsqxpzjfgql4gyq1myj854qdkrcmkcs4-gnugrep-3.12.drv",
-        "/nix/store/kl3k6kkjdwmv20s74a9w7qsg3y5w9acy-gnused-4.10.drv",
-        "/nix/store/l2ksixk5zgv7nrd5b51mr8ppnihib0w3-cpio-2.15.drv",
-        "/nix/store/l5aqnad46wbirpk8lj1cg0rbm4xwcjgx-libressl-4.4.1.drv",
-        "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv",
-        "/nix/store/ls4wqkg6hwa90qw0267jr0b1drld359s-sound-theme-freedesktop-0.8.drv",
-        "/nix/store/msbksvc7iqhgn3c3b0647a86fvmwmf0c-patch-2.8.1.drv",
-        "/nix/store/n6db0xwqzzxwzgq7p607v0zdvfp01x2i-fc-53-user-aliases.conf.drv",
-        "/nix/store/n6s3pb82ngnl7p4yx3pvd45c9998wsb8-etc-systemd-user-preset-00-nixos.preset.drv",
-        "/nix/store/nf640ivdsf765ppkfc5nznfhbsnpksb6-rsync-3.5.2.drv",
-        "/nix/store/pkfinzz631y2rzfnp6w5xdp6gig0626f-tzdata-2026f.drv",
-        "/nix/store/q3bkxb6in03mjz8p1ys8hfwzpfr00vrr-libcap-2.78.drv",
-        "/nix/store/qrszi7s0q52k3nzscad2nlgf58wb6s5d-mkpasswd-5.6.6.drv",
-        "/nix/store/r14iq6z5dvjcxp5ml81rf35jynmq18d7-git-2.56.1.drv",
-        "/nix/store/r44zdlpnj40ixi6sn87ycc5b5w17i62x-ncurses-6.6.drv",
-        "/nix/store/s4sy6vziccxxl3wyngnp6s4186kgrrpv-systemd-262.2.drv",
-        "/nix/store/s54y0fnjhwg9jsryd37r4yxhiasz1gs8-gzip-1.15.drv",
-        "/nix/store/scggksgzrv4z2gbp092b7lvlynr7k71s-perl-5.42.3-env.drv",
-        "/nix/store/sd756dp95kljrm0hnmbslppss4wps11q-openresolv-3.17.4.drv",
-        "/nix/store/sdwcc9v8qlrj8ahp4kcqc1lffvfagw07-iputils-20250605.drv",
-        "/nix/store/sgi3b8s25fa4h0iqry6j1b0id11sy3av-diffutils-3.12.drv",
-        "/nix/store/sn2qi8a0qa46xkbww1kyzk2kzv4m42w9-time-1.10.drv",
-        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
-        "/nix/store/v138wgzwqvdj652gymlr01qpif175a9h-gnupg-2.4.9.drv",
-        "/nix/store/v1l4lzbjg4cwzla0chssva7yyrphzzid-iproute2-7.3.0.drv",
-        "/nix/store/vj0mkyfq89sskxm737yfpvs4xrksz8k0-dosfstools-4.2.drv",
-        "/nix/store/vk6dgc4mw4ik30qcikavslzh2jizjmmq-which-2.25.drv",
-        "/nix/store/vllwpa9bg1xd9xx3p7931af8r4g9fg8n-kmod-31.drv",
-        "/nix/store/vv95a0sfbnqndpc19hcx1xz0ix6k9afh-iptables-1.8.13.drv",
-        "/nix/store/w7fzpajxmsk851dwj18z3k0bniwqb8dd-nixos-firewall-tool-26.11.drv",
-        "/nix/store/w8hmmpksdy1wjhkv75m3q7gw6y4viii0-switch-to-configuration-0.1.0.drv",
-        "/nix/store/wixpkx3m4jczdc22n2jai8s8kwh1rsk5-w3m-0.5.6.drv",
-        "/nix/store/wq4m1vwrfc8pwdjrv0nj09bacfbr268z-nano-9.3.drv",
-        "/nix/store/x2k1rrf5n7ggary8h6zg6sf9b3fs54m5-shadow-4.20.4.drv",
-        "/nix/store/x64i2m7l10kbcfcf1zbigs7rga1lblwc-iana-etc-20251215.drv",
-        "/nix/store/xd6kj6bir7cbbw77ya16s4n1h1ywcsp5-tpm2-tss-4.2.2.drv",
-        "/nix/store/xk5xx9n567valvqpm44skmscc3za168v-dhcpcd-10.5.3.drv",
-        "/nix/store/xsvdpigrmbkfnnhm2icjjmpkrig16s5h-lvm2-2.03.41.drv",
-        "/nix/store/xymln62a0cgrbg60npyv97dhsk602kc4-acl-2.4.0.drv",
-        "/nix/store/ydza0y8phhd78qb64y1bpbhaz1mallkq-openssh-10.6p2.drv",
-        "/nix/store/yivvbni5nzlagch0cxjwfijz0wvx0lg5-perl-5.42.3-env.drv",
-        "/nix/store/ypbx48c2vfzwp661wx9d8mjv9ybch8f8-libapparmor-5.0.2.drv",
-        "/nix/store/ypjb1hz0ql6g8s7m1k85zdvd3rac1880-kexec-tools-2.0.32.drv",
-        "/nix/store/yyykg3mx62dx9am7kqk5li6hxy08xafg-linux-headers-static-7.3.drv",
-        "/nix/store/z0f2xdgrwky6zdp3xcrxs8lnw2288f8x-kbd-2.9.0.drv",
-        "/nix/store/z22ych5mmw7w3dmyag0sc10xpd848a72-xz-5.8.4.drv",
-        "/nix/store/zgfbdgklacmlymayj2x79c883ir4y1l7-perl-5.42.3.drv",
-        "/nix/store/zhdj6lk6k6xrsgm3f0n8vll19gy9vxxd-linux-pam-1.7.3.drv"
-      ],
-      "ref": "/nix/store/69s942lhqyglf4d127nnhhn9gyhrkkb3-nixos-system-example-26.11.20261223.a70507a.drv"
-    },
-    {
-      "dependsOn": [
         "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
         "/nix/store/gff160l93qrfqlw7qa9sgzyibkijdgda-gcc-16.2.0.drv"
       ],
@@ -13411,10 +13293,6 @@
         "/nix/store/326wsrlp210qsnd4zhk70yai20a6sg9w-perl5.42.3-MIME-Base32-1.303.drv"
       ],
       "ref": "/nix/store/6xcjgry2xwjhmpczgcci8b01v1sdknvl-perl5.42.3-URI-5.36.drv"
-    },
-    {
-      "dependsOn": [],
-      "ref": "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv"
     },
     {
       "dependsOn": [
@@ -13468,24 +13346,6 @@
         "/nix/store/r44zdlpnj40ixi6sn87ycc5b5w17i62x-ncurses-6.6.drv"
       ],
       "ref": "/nix/store/7r70jpn3dsqzsngx9x714v520scmldb7-readline-8.3p3.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/367jpschp26w8mjp0jankkqf70pc8xrl-libfido2-1.17.0.drv",
-        "/nix/store/7flx577xsrv0hlr0pkyav64813g7m0ks-libaio-0.3.113.drv",
-        "/nix/store/7r70jpn3dsqzsngx9x714v520scmldb7-readline-8.3p3.drv",
-        "/nix/store/9i1570jq9wyml8x76nq9d1lrzygc9x7m-lz4-1.10.0.drv",
-        "/nix/store/anwdy0nrc87basglwkgwp8265pq4lwsn-curl-8.23.0.drv",
-        "/nix/store/gq7sj5339rcwaaqcaqhpfsygipyv4jbn-coreutils-9.12.drv",
-        "/nix/store/k5dq2pgvv2k5xz5rzmy9x1r9apyh1lhp-libcap-ng-0.9.6.drv",
-        "/nix/store/kmv9ffq197v341kf0vx9whflgdgl536x-linux-6.18.70-modules-shrunk.drv",
-        "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv",
-        "/nix/store/r44zdlpnj40ixi6sn87ycc5b5w17i62x-ncurses-6.6.drv",
-        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
-        "/nix/store/vllwpa9bg1xd9xx3p7931af8r4g9fg8n-kmod-31.drv",
-        "/nix/store/xrfsyapbsmd8vvr1l8d6grmqaaf2wizk-json-c-0.19.drv"
-      ],
-      "ref": "/nix/store/7rj5i3yc11fwclx6qrhp7s8bzbzbab31-initrd-linux-6.18.70.drv"
     },
     {
       "dependsOn": [
@@ -13676,6 +13536,22 @@
       "ref": "/nix/store/avscsmlrzqgmlrzpvj8cafdsz4j6hs3v-aws-c-sdkutils-1.0.0.drv"
     },
     {
+      "dependsOn": [
+        "/nix/store/2shvqw24z73534g1b4s2jgkjn4a67dsm-cryptsetup-2.8.8.drv",
+        "/nix/store/367jpschp26w8mjp0jankkqf70pc8xrl-libfido2-1.17.0.drv",
+        "/nix/store/670f875g2xbnc9b9c6z2rm0dbs14qvzp-attr-2.6.0.drv",
+        "/nix/store/7flx577xsrv0hlr0pkyav64813g7m0ks-libaio-0.3.113.drv",
+        "/nix/store/a18cm4nc4dpn8jm1xbaj4z0wabffyxra-libunistring-1.4.2.drv",
+        "/nix/store/anwdy0nrc87basglwkgwp8265pq4lwsn-curl-8.23.0.drv",
+        "/nix/store/bf4708ncxi60ypfyv19gx4qgw96knq2v-libidn2-2.3.8.drv",
+        "/nix/store/cfvxx7j55hdknwdywms7y29a0bvmwy5i-linux-6.18.71-modules-shrunk.drv",
+        "/nix/store/gq7sj5339rcwaaqcaqhpfsygipyv4jbn-coreutils-9.12.drv",
+        "/nix/store/k5dq2pgvv2k5xz5rzmy9x1r9apyh1lhp-libcap-ng-0.9.6.drv",
+        "/nix/store/nz05cr3a2p5dp3l9ww8kxfi1xq3cp7y5-libssh2-1.11.1.drv"
+      ],
+      "ref": "/nix/store/awqxzqk477ixddi09gnkdhb50gwxlcgi-initrd-linux-6.18.71.drv"
+    },
+    {
       "dependsOn": [],
       "ref": "/nix/store/aywl2fpzcx23yskxwyb31slsas4y700n-etc-systemd-system-preset-00-nixos.preset.drv"
     },
@@ -13764,6 +13640,10 @@
         "/nix/store/ghq9l4wvp71r2mc4pm5lg4xywxsklvz8-xgcc-16.2.0.drv"
       ],
       "ref": "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
+    },
+    {
+      "dependsOn": [],
+      "ref": "/nix/store/cfvxx7j55hdknwdywms7y29a0bvmwy5i-linux-6.18.71-modules-shrunk.drv"
     },
     {
       "dependsOn": [
@@ -13882,12 +13762,6 @@
     },
     {
       "dependsOn": [
-        "/nix/store/6y6yjj3926ji3h1z66ad55y9qxhpz8f0-linux-6.18.70.drv"
-      ],
-      "ref": "/nix/store/drmgc5yjf5p9pivq581828zcj4krllk7-linux-6.18.70-modules.drv"
-    },
-    {
-      "dependsOn": [
         "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
       ],
       "ref": "/nix/store/dw1qv24mvk5nfkqxdagmrvna6s7vfhch-editline-1.17.1-unstable-2025-05-24.drv"
@@ -13930,6 +13804,124 @@
         "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv"
       ],
       "ref": "/nix/store/fxmc7wrwr5y241br8y40qlqisdydaykf-s2n-tls-1.7.14.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/04z9sl08kbig18zz4fkk1cisqbc69iva-shared-mime-info-2.5.1.drv",
+        "/nix/store/05mykq5sbcq7rbssgv2q5dcyx8rhbzkc-texinfo-interactive-7.3.drv",
+        "/nix/store/0j70yaqp4jycgsakz0cjw0m44ji5qf4p-pcre2-10.49.drv",
+        "/nix/store/19fwmqjxp5q4rb3lw6x2szkhdr3vf0bz-audit-4.2.1.drv",
+        "/nix/store/1an4f4kld739pdxncc68z471c50sb5z5-bzip2-1.0.8.drv",
+        "/nix/store/1irpvdw7xk8rd8w3z21hmadcy1fyr7r7-findutils-4.11.0.drv",
+        "/nix/store/1jfsw8w1f2xf7vfzn7m2xzwx0k4rly7b-jq-1.8.2.drv",
+        "/nix/store/1lybcfskhv7w387byfalavg4hbiak1md-nix-2.35.6.drv",
+        "/nix/store/1yx2x317m10fqgm2g0w8d11pr72vrnx0-util-linux-minimal-2.42.4.drv",
+        "/nix/store/24s979wjmyii2skr5wm36fj75dvviv57-fc-52-nixos-default-fonts.conf.drv",
+        "/nix/store/29a8kwz0j07i7wrgykz5qgjfqndn00g0-bash-interactive-5.3p20.drv",
+        "/nix/store/2a52w56mmgk91zpvrgiw16hkq3km28m7-make-initrd-ng-0.1.0.drv",
+        "/nix/store/2l2y75shhx9qibxs6s7klxgw1bsvnwyh-libbpf-1.8.0.drv",
+        "/nix/store/2shvqw24z73534g1b4s2jgkjn4a67dsm-cryptsetup-2.8.8.drv",
+        "/nix/store/3cdl547v31jzdwavi42ki69lhpdsb702-sudo-1.9.17p2.drv",
+        "/nix/store/3n8pdfamwiabpg6j6fj6qzizfn6pc9l8-fc-53-nixos-reject-type1.conf.drv",
+        "/nix/store/3sziss00m99cf5h8a150h8j23gcl5i2z-fontconfig-2.18.4.drv",
+        "/nix/store/3wq86m878f0q1qivac6zh3c0ppplhb7f-procps-4.0.7.drv",
+        "/nix/store/4cdwh5pgs64js6mb5l9qc1z0rq2p1d1g-fc-53-no-bitmaps.conf.drv",
+        "/nix/store/4hgipjqf2dbkq5q6qlk36jyqyns3g74i-perl-5.42.3-env.drv",
+        "/nix/store/4hi18f6pp40ygz62ccxgb4bd3m09cba4-glibc-locales-2.44-79.drv",
+        "/nix/store/4m46fz31s0h546iwv3913wbzsf6v24r3-dbus-broker-37.drv",
+        "/nix/store/5j6386v52r76zc2pmp0iwgwsrzaaafqd-strace-7.3.drv",
+        "/nix/store/5khlm8hc8ppgji3svwm23mib735rhs34-hostname-hostname-debian-3.25.drv",
+        "/nix/store/670f875g2xbnc9b9c6z2rm0dbs14qvzp-attr-2.6.0.drv",
+        "/nix/store/6qk4s5lqamsfqyq81mdr8c8vl1dvxk1m-kmod-blacklist-31+20240202-2ubuntu8.drv",
+        "/nix/store/6sbqa89hvxk0ahvpiah03z93awa9c3hm-nix-bash-completions-0.6.8.drv",
+        "/nix/store/7li87g0yv4zjyfx26r08h8bhf2s0r394-coreutils-full-9.12.drv",
+        "/nix/store/9dcamxnhlj06c4bqrm2fzwv1n034r8n7-bash-completion-2.18.0.drv",
+        "/nix/store/9gr330pzx2s5vl12ksmvsmma88bfb0a6-getent-glibc-2.44-79.drv",
+        "/nix/store/9sdxy3v7icc2670wzaabk9fkccaygwgl-nsncd-1.5.3.drv",
+        "/nix/store/a052k80wshrcshr9q4p55v5wnlx5w7cy-kmod-debian-aliases.conf-30+20230601-2.drv",
+        "/nix/store/a5a0485gjgr99xag3y9ni7y7ln00rbqg-nss-cacert-3.131.1.drv",
+        "/nix/store/aa51x8qdl3j31gpdggywwsz936icdaw3-etc-sysctl.d-60-nixos.conf.drv",
+        "/nix/store/anwdy0nrc87basglwkgwp8265pq4lwsn-curl-8.23.0.drv",
+        "/nix/store/av0ryz3h1mr7xlhj7z15l9wnxz8fwy15-zstd-1.6.0.drv",
+        "/nix/store/awqxzqk477ixddi09gnkdhb50gwxlcgi-initrd-linux-6.18.71.drv",
+        "/nix/store/aywl2fpzcx23yskxwyb31slsas4y700n-etc-systemd-system-preset-00-nixos.preset.drv",
+        "/nix/store/c0xlz5aqzlfqra4m8z7x4r5r7lvnc9md-gawk-5.4.1.drv",
+        "/nix/store/c613q0al49nf76dlgks8l3ml8kdkjhrj-nixos-rebuild-ng-26.11.drv",
+        "/nix/store/cc2349jf6xcb2ygcs3xwxm13zjwc2kck-bcachefs-tools-1.40.2.drv",
+        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
+        "/nix/store/cqxgcvsgw2qmrbfrpm6361bj19l4w6i4-dbus-1.16.4.drv",
+        "/nix/store/dfji81l71rmrx5fj4g5nc8j5q54pwm7m-util-linux-2.42.4.drv",
+        "/nix/store/dgp8iavc4krms9d8zklw2p2qcfk2l603-bcache-tools-1.1.drv",
+        "/nix/store/dqpkh9b0k9ciykmmj6h7cgi7zp3n4wqn-less-710.drv",
+        "/nix/store/fqzvnf54j1ll9x27awdalrwbjlp2i0cj-libseccomp-2.6.2.drv",
+        "/nix/store/gfl3lh0aj9lmybsig9597cx9cjf3x2h2-gnutar-1.35.drv",
+        "/nix/store/gjrnchl7ak2bc4zxgaynwn2h77kzgxkr-nixos-init-0.1.0.drv",
+        "/nix/store/gpj92zj72yhp3gw3940dxrvc7r021py7-nix-2.35.6.drv",
+        "/nix/store/gq7sj5339rcwaaqcaqhpfsygipyv4jbn-coreutils-9.12.drv",
+        "/nix/store/gr80gjc8y30jwsyywvac2hdb2ql64ffk-man-db-2.13.1.drv",
+        "/nix/store/h2p37fhisjhn56gn3j51238b0x9gwdi3-linux-6.18.71-modules.drv",
+        "/nix/store/h3xh0g93ghs4cl6pd9zsrrw5b8bgxhc0-bind-9.20.31.drv",
+        "/nix/store/hbss9napnji4sss4bzmdcd3nsnf10ds9-etc-environment.d-50-systemd-path.conf.drv",
+        "/nix/store/hfzd7cb5san8mrg5p49jmklly3ipq3nd-e2fsprogs-1.47.4.drv",
+        "/nix/store/hhxkw4wwf69mr1anx80rl979cdr62a9l-btrfs-progs-7.3.drv",
+        "/nix/store/ibk20i0ycpzi8v2jhh8ccwmmdbgscmdg-logrotate-3.22.0.drv",
+        "/nix/store/izmmq26ff5n3n3wgj3vk2msrq3y24zm4-xauth-1.1.5.drv",
+        "/nix/store/j0kn6l6bhfqs4spxlf4999cy683bgbm5-nixos-option-26.11.drv",
+        "/nix/store/j0xdp3349r2vkqs86fn3834hlvvjlc1n-hicolor-icon-theme-0.18.drv",
+        "/nix/store/j6phvpj6fqqpb3yin1qj24d2526fcmig-fc-10-nixos-rendering.conf.drv",
+        "/nix/store/jhrzjjj77iys0dk34qds20w8zqp02vnv-bash-5.3p20.drv",
+        "/nix/store/jkivaygp36228nj7qabfhpjjbcg3i1x7-fc-00-nixos-cache.conf.drv",
+        "/nix/store/jsqxpzjfgql4gyq1myj854qdkrcmkcs4-gnugrep-3.12.drv",
+        "/nix/store/kfka9sxpcbr5bw8rsdair7cjr7mq22sx-linux-6.18.71.drv",
+        "/nix/store/kl3k6kkjdwmv20s74a9w7qsg3y5w9acy-gnused-4.10.drv",
+        "/nix/store/l2ksixk5zgv7nrd5b51mr8ppnihib0w3-cpio-2.15.drv",
+        "/nix/store/l5aqnad46wbirpk8lj1cg0rbm4xwcjgx-libressl-4.4.1.drv",
+        "/nix/store/ls4wqkg6hwa90qw0267jr0b1drld359s-sound-theme-freedesktop-0.8.drv",
+        "/nix/store/m5gcz4xdn360ivw7c5f2819knpy5cxm7-dbus-1.drv",
+        "/nix/store/msbksvc7iqhgn3c3b0647a86fvmwmf0c-patch-2.8.1.drv",
+        "/nix/store/n6db0xwqzzxwzgq7p607v0zdvfp01x2i-fc-53-user-aliases.conf.drv",
+        "/nix/store/n6s3pb82ngnl7p4yx3pvd45c9998wsb8-etc-systemd-user-preset-00-nixos.preset.drv",
+        "/nix/store/nf640ivdsf765ppkfc5nznfhbsnpksb6-rsync-3.5.2.drv",
+        "/nix/store/pkfinzz631y2rzfnp6w5xdp6gig0626f-tzdata-2026f.drv",
+        "/nix/store/q3bkxb6in03mjz8p1ys8hfwzpfr00vrr-libcap-2.78.drv",
+        "/nix/store/qrszi7s0q52k3nzscad2nlgf58wb6s5d-mkpasswd-5.6.6.drv",
+        "/nix/store/r14iq6z5dvjcxp5ml81rf35jynmq18d7-git-2.56.1.drv",
+        "/nix/store/r44zdlpnj40ixi6sn87ycc5b5w17i62x-ncurses-6.6.drv",
+        "/nix/store/s4sy6vziccxxl3wyngnp6s4186kgrrpv-systemd-262.2.drv",
+        "/nix/store/s54y0fnjhwg9jsryd37r4yxhiasz1gs8-gzip-1.15.drv",
+        "/nix/store/scggksgzrv4z2gbp092b7lvlynr7k71s-perl-5.42.3-env.drv",
+        "/nix/store/sd756dp95kljrm0hnmbslppss4wps11q-openresolv-3.17.4.drv",
+        "/nix/store/sdwcc9v8qlrj8ahp4kcqc1lffvfagw07-iputils-20250605.drv",
+        "/nix/store/sgi3b8s25fa4h0iqry6j1b0id11sy3av-diffutils-3.12.drv",
+        "/nix/store/sn2qi8a0qa46xkbww1kyzk2kzv4m42w9-time-1.10.drv",
+        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
+        "/nix/store/v138wgzwqvdj652gymlr01qpif175a9h-gnupg-2.4.9.drv",
+        "/nix/store/v1l4lzbjg4cwzla0chssva7yyrphzzid-iproute2-7.3.0.drv",
+        "/nix/store/vj0mkyfq89sskxm737yfpvs4xrksz8k0-dosfstools-4.2.drv",
+        "/nix/store/vk6dgc4mw4ik30qcikavslzh2jizjmmq-which-2.25.drv",
+        "/nix/store/vllwpa9bg1xd9xx3p7931af8r4g9fg8n-kmod-31.drv",
+        "/nix/store/vv95a0sfbnqndpc19hcx1xz0ix6k9afh-iptables-1.8.13.drv",
+        "/nix/store/w7fzpajxmsk851dwj18z3k0bniwqb8dd-nixos-firewall-tool-26.11.drv",
+        "/nix/store/w8hmmpksdy1wjhkv75m3q7gw6y4viii0-switch-to-configuration-0.1.0.drv",
+        "/nix/store/wixpkx3m4jczdc22n2jai8s8kwh1rsk5-w3m-0.5.6.drv",
+        "/nix/store/wq4m1vwrfc8pwdjrv0nj09bacfbr268z-nano-9.3.drv",
+        "/nix/store/x2k1rrf5n7ggary8h6zg6sf9b3fs54m5-shadow-4.20.4.drv",
+        "/nix/store/x64i2m7l10kbcfcf1zbigs7rga1lblwc-iana-etc-20251215.drv",
+        "/nix/store/xd6kj6bir7cbbw77ya16s4n1h1ywcsp5-tpm2-tss-4.2.2.drv",
+        "/nix/store/xk5xx9n567valvqpm44skmscc3za168v-dhcpcd-10.5.3.drv",
+        "/nix/store/xsvdpigrmbkfnnhm2icjjmpkrig16s5h-lvm2-2.03.41.drv",
+        "/nix/store/xymln62a0cgrbg60npyv97dhsk602kc4-acl-2.4.0.drv",
+        "/nix/store/ydza0y8phhd78qb64y1bpbhaz1mallkq-openssh-10.6p2.drv",
+        "/nix/store/yivvbni5nzlagch0cxjwfijz0wvx0lg5-perl-5.42.3-env.drv",
+        "/nix/store/ypbx48c2vfzwp661wx9d8mjv9ybch8f8-libapparmor-5.0.2.drv",
+        "/nix/store/ypjb1hz0ql6g8s7m1k85zdvd3rac1880-kexec-tools-2.0.32.drv",
+        "/nix/store/yyykg3mx62dx9am7kqk5li6hxy08xafg-linux-headers-static-7.3.drv",
+        "/nix/store/z0f2xdgrwky6zdp3xcrxs8lnw2288f8x-kbd-2.9.0.drv",
+        "/nix/store/z22ych5mmw7w3dmyag0sc10xpd848a72-xz-5.8.4.drv",
+        "/nix/store/zgfbdgklacmlymayj2x79c883ir4y1l7-perl-5.42.3.drv",
+        "/nix/store/zhdj6lk6k6xrsgm3f0n8vll19gy9vxxd-linux-pam-1.7.3.drv"
+      ],
+      "ref": "/nix/store/g4s4z790nqysivr7p4ba203nqpscbhwi-nixos-system-example-26.11.20261227.6aa7b2c.drv"
     },
     {
       "dependsOn": [
@@ -14006,6 +13998,12 @@
         "/nix/store/z22ych5mmw7w3dmyag0sc10xpd848a72-xz-5.8.4.drv"
       ],
       "ref": "/nix/store/h05z60asjwwhfd2b4lfl6bjj4k5vyv1d-systemd-minimal-libs-262.2.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/kfka9sxpcbr5bw8rsdair7cjr7mq22sx-linux-6.18.71.drv"
+      ],
+      "ref": "/nix/store/h2p37fhisjhn56gn3j51238b0x9gwdi3-linux-6.18.71-modules.drv"
     },
     {
       "dependsOn": [
@@ -14238,6 +14236,10 @@
       "ref": "/nix/store/k5dq2pgvv2k5xz5rzmy9x1r9apyh1lhp-libcap-ng-0.9.6.drv"
     },
     {
+      "dependsOn": [],
+      "ref": "/nix/store/kfka9sxpcbr5bw8rsdair7cjr7mq22sx-linux-6.18.71.drv"
+    },
+    {
       "dependsOn": [
         "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
         "/nix/store/gff160l93qrfqlw7qa9sgzyibkijdgda-gcc-16.2.0.drv"
@@ -14249,10 +14251,6 @@
         "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
       ],
       "ref": "/nix/store/kl3k6kkjdwmv20s74a9w7qsg3y5w9acy-gnused-4.10.drv"
-    },
-    {
-      "dependsOn": [],
-      "ref": "/nix/store/kmv9ffq197v341kf0vx9whflgdgl536x-linux-6.18.70-modules-shrunk.drv"
     },
     {
       "dependsOn": [
@@ -14275,6 +14273,64 @@
         "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
       ],
       "ref": "/nix/store/l5aqnad46wbirpk8lj1cg0rbm4xwcjgx-libressl-4.4.1.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/zyvvjcbym7hbzl14lvc40l4j5ghvwsg3-perl5.42.3-HTTP-Message-7.02.drv"
+      ],
+      "ref": "/nix/store/lfia90vzwfdyq6jl75i13dhacyg1dza5-perl5.42.3-HTTP-Negotiate-6.01.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
+      ],
+      "ref": "/nix/store/lir3b1r4af521kd3sqiyg2gclkyrf4ri-libxdmcp-1.1.5.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/5yx0sfl0ljmixi7frph592pw58x6xs3j-c-utf8-1.1.0.drv",
+        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
+      ],
+      "ref": "/nix/store/llqz470ik5kw2f63wp8ibf1wl4w627ip-c-dvar-1.2.0.drv"
+    },
+    {
+      "dependsOn": [],
+      "ref": "/nix/store/ls4wqkg6hwa90qw0267jr0b1drld359s-sound-theme-freedesktop-0.8.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/3rpv06h1whxkqs7l1dc0gv9yw37c2ffa-aws-c-compression-1.0.0.drv",
+        "/nix/store/avscsmlrzqgmlrzpvj8cafdsz4j6hs3v-aws-c-sdkutils-1.0.0.drv",
+        "/nix/store/cc70k5l4ralaigswy0lx4nxcjs346ir0-aws-checksums-1.0.0.drv",
+        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
+        "/nix/store/f5768g42sjh6rh14znfw70gdnqr7543c-aws-c-s3-1.1.2.drv",
+        "/nix/store/fxmc7wrwr5y241br8y40qlqisdydaykf-s2n-tls-1.7.14.drv",
+        "/nix/store/gff160l93qrfqlw7qa9sgzyibkijdgda-gcc-16.2.0.drv",
+        "/nix/store/hkfyqmqsjjf0c8abrkxjg1q06kqy78i7-aws-c-mqtt-1.0.0.drv",
+        "/nix/store/ik15gb9ah6s7vlg58a2q47wfvgnilrj6-aws-c-http-1.0.0.drv",
+        "/nix/store/j312r67rsh7wj1k1c4k61svfaw790yq5-aws-c-io-1.0.0.drv",
+        "/nix/store/lxnz5ikkz8xb41hnp4w67m6hc453asiq-aws-c-cal-1.0.0.drv",
+        "/nix/store/n28dm6fp2x5aisi72zi0zjrpdycn07nz-aws-c-event-stream-1.0.0.drv",
+        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
+        "/nix/store/v953xhk4wj3fyarx6w2lwi5w7x6s3l6n-aws-c-common-1.0.0.drv",
+        "/nix/store/yix7mb3vca8ji8mpgylqzr17zrrr1fmq-aws-c-auth-1.0.0.drv"
+      ],
+      "ref": "/nix/store/ls5lakywr6qns5sa9bdcs6mkba4b5nkr-aws-crt-cpp-0.43.6.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
+        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
+        "/nix/store/v953xhk4wj3fyarx6w2lwi5w7x6s3l6n-aws-c-common-1.0.0.drv"
+      ],
+      "ref": "/nix/store/lxnz5ikkz8xb41hnp4w67m6hc453asiq-aws-c-cal-1.0.0.drv"
+    },
+    {
+      "dependsOn": [
+        "/nix/store/bxfwl6cv07rqy1mlw7jbrrmsjgx03bls-libmd-1.3.0.drv",
+        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
+      ],
+      "ref": "/nix/store/lxybv2z5b8wbfr54sd3ndby5fsrvrryn-libbsd-0.12.2.drv"
     },
     {
       "dependsOn": [
@@ -14353,65 +14409,7 @@
         "/nix/store/zgfbdgklacmlymayj2x79c883ir4y1l7-perl-5.42.3.drv",
         "/nix/store/zhdj6lk6k6xrsgm3f0n8vll19gy9vxxd-linux-pam-1.7.3.drv"
       ],
-      "ref": "/nix/store/lfdj7qwbvdsz1dlms0ysax43hm9sxzhi-dbus-1.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/zyvvjcbym7hbzl14lvc40l4j5ghvwsg3-perl5.42.3-HTTP-Message-7.02.drv"
-      ],
-      "ref": "/nix/store/lfia90vzwfdyq6jl75i13dhacyg1dza5-perl5.42.3-HTTP-Negotiate-6.01.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
-      ],
-      "ref": "/nix/store/lir3b1r4af521kd3sqiyg2gclkyrf4ri-libxdmcp-1.1.5.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/5yx0sfl0ljmixi7frph592pw58x6xs3j-c-utf8-1.1.0.drv",
-        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
-      ],
-      "ref": "/nix/store/llqz470ik5kw2f63wp8ibf1wl4w627ip-c-dvar-1.2.0.drv"
-    },
-    {
-      "dependsOn": [],
-      "ref": "/nix/store/ls4wqkg6hwa90qw0267jr0b1drld359s-sound-theme-freedesktop-0.8.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/3rpv06h1whxkqs7l1dc0gv9yw37c2ffa-aws-c-compression-1.0.0.drv",
-        "/nix/store/avscsmlrzqgmlrzpvj8cafdsz4j6hs3v-aws-c-sdkutils-1.0.0.drv",
-        "/nix/store/cc70k5l4ralaigswy0lx4nxcjs346ir0-aws-checksums-1.0.0.drv",
-        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
-        "/nix/store/f5768g42sjh6rh14znfw70gdnqr7543c-aws-c-s3-1.1.2.drv",
-        "/nix/store/fxmc7wrwr5y241br8y40qlqisdydaykf-s2n-tls-1.7.14.drv",
-        "/nix/store/gff160l93qrfqlw7qa9sgzyibkijdgda-gcc-16.2.0.drv",
-        "/nix/store/hkfyqmqsjjf0c8abrkxjg1q06kqy78i7-aws-c-mqtt-1.0.0.drv",
-        "/nix/store/ik15gb9ah6s7vlg58a2q47wfvgnilrj6-aws-c-http-1.0.0.drv",
-        "/nix/store/j312r67rsh7wj1k1c4k61svfaw790yq5-aws-c-io-1.0.0.drv",
-        "/nix/store/lxnz5ikkz8xb41hnp4w67m6hc453asiq-aws-c-cal-1.0.0.drv",
-        "/nix/store/n28dm6fp2x5aisi72zi0zjrpdycn07nz-aws-c-event-stream-1.0.0.drv",
-        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
-        "/nix/store/v953xhk4wj3fyarx6w2lwi5w7x6s3l6n-aws-c-common-1.0.0.drv",
-        "/nix/store/yix7mb3vca8ji8mpgylqzr17zrrr1fmq-aws-c-auth-1.0.0.drv"
-      ],
-      "ref": "/nix/store/ls5lakywr6qns5sa9bdcs6mkba4b5nkr-aws-crt-cpp-0.43.6.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv",
-        "/nix/store/sxivk7yq48d8w90kbis81gigvsc5z23n-openssl-3.5.9.drv",
-        "/nix/store/v953xhk4wj3fyarx6w2lwi5w7x6s3l6n-aws-c-common-1.0.0.drv"
-      ],
-      "ref": "/nix/store/lxnz5ikkz8xb41hnp4w67m6hc453asiq-aws-c-cal-1.0.0.drv"
-    },
-    {
-      "dependsOn": [
-        "/nix/store/bxfwl6cv07rqy1mlw7jbrrmsjgx03bls-libmd-1.3.0.drv",
-        "/nix/store/cdmb7ba2vi4w76rf0icdikw9mkcd66ih-glibc-2.44-79.drv"
-      ],
-      "ref": "/nix/store/lxybv2z5b8wbfr54sd3ndby5fsrvrryn-libbsd-0.12.2.drv"
+      "ref": "/nix/store/m5gcz4xdn360ivw7c5f2819knpy5cxm7-dbus-1.drv"
     },
     {
       "dependsOn": [
@@ -15309,30 +15307,30 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "/nix/store/69s942lhqyglf4d127nnhhn9gyhrkkb3-nixos-system-example-26.11.20261223.a70507a.drv",
-      "cpe": "cpe:2.3:a:*:nixos-system-example:26.11.20261223.a70507a:*:*:*:*:*:*:*",
+      "bom-ref": "/nix/store/g4s4z790nqysivr7p4ba203nqpscbhwi-nixos-system-example-26.11.20261227.6aa7b2c.drv",
+      "cpe": "cpe:2.3:a:*:nixos-system-example:26.11.20261227.6aa7b2c:*:*:*:*:*:*:*",
       "name": "nixos-system-example",
       "properties": [
         {
           "name": "nix:store_path",
-          "value": "/nix/store/yz2xnpxgc786nd2pgal1f9az0x3m38p1-nixos-system-example-26.11.20261223.a70507a"
+          "value": "/nix/store/2h59dj3mcq7z7p6nas7d77sn0ds4ay4v-nixos-system-example-26.11.20261227.6aa7b2c"
         }
       ],
-      "purl": "pkg:nix/nixos-system-example@26.11.20261223.a70507a",
+      "purl": "pkg:nix/nixos-system-example@26.11.20261227.6aa7b2c",
       "type": "application",
-      "version": "26.11.20261223.a70507a"
+      "version": "26.11.20261227.6aa7b2c"
     },
     "tools": {
       "components": [
         {
           "name": "cranix",
           "type": "application",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       ]
     }
   },
-  "serialNumber": "urn:uuid:e30113ea-a8a8-52f9-a84b-c10e35ef19d3",
+  "serialNumber": "urn:uuid:6667a1f4-ca95-5727-8f57-6bd117b3be2c",
   "specVersion": "1.6",
   "version": 1
 }
