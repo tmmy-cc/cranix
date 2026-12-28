@@ -769,7 +769,7 @@ fn shell_env(
     cli: &Cli,
     drv: &cranix_core::StorePath,
 ) -> Result<(), String> {
-    let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv)?;
+    let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv, true)?;
     let start = crate::flake_cmd::run_and_wait;
     let r = crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None, start);
     let _ = std::fs::remove_dir_all(&tmp);

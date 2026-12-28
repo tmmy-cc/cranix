@@ -151,6 +151,7 @@ fn optimise_tree(
     ));
     match fs::hard_link(&link, &tmp) {
         Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) if skippable(&e) => return Ok(false),
         Err(e) => return Err(err(e)),
     }

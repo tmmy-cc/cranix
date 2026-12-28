@@ -2219,7 +2219,7 @@ fn named_dev_env(
     cli: &Cli,
     drv_path: &StorePath,
 ) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
-    let (rc, tmp, drv) = dev_env(ev, cli, drv_path)?;
+    let (rc, tmp, drv) = dev_env(ev, cli, drv_path, false)?;
     let name = drv.env.get("name").cloned().unwrap_or_default();
     let line = |n: &str| format!("export name={}\n", shell_quote(n));
     let rc = rc.replacen(&line(&name), &line(&format!("{name}-env")), 1);
@@ -2234,6 +2234,7 @@ pub fn dev_env(
     ev: &Eval,
     cli: &Cli,
     drv_path: &StorePath,
+    own_shell: bool,
 ) -> Result<(String, std::path::PathBuf, cranix_core::Derivation), String> {
     let drv = ev.store.read_derivation(drv_path)?;
     let mut inputs = Vec::new();
@@ -2262,8 +2263,12 @@ pub fn dev_env(
         "export NIX_BUILD_TOP=\"$(mktemp -d -t nix-shell.XXXXXX)\"\nexport TMPDIR=\"$NIX_BUILD_TOP\" TEMPDIR=\"$NIX_BUILD_TOP\" TMP=\"$NIX_BUILD_TOP\" TEMP=\"$NIX_BUILD_TOP\"\nexport IN_NIX_SHELL=impure\nunset NIX_ENFORCE_PURITY\n",
     );
     rc.push_str(
-        "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\nset +e\n",
+        "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n",
     );
+    // Other code runs in the shell of the user, whose options stay.
+    if own_shell {
+        rc.push_str("set +e\n");
+    }
     rc.push_str("export PATH=\"$PATH${ORIG_PATH:+:$ORIG_PATH}\"\nunset ORIG_PATH\n");
     rc.push_str("eval \"${shellHook:-}\"\n");
     Ok((rc, tmp, drv))
@@ -2298,7 +2303,7 @@ pub fn run_shell(
 fn develop(ev: &Eval, cli: &Cli, args: RunArgs) -> Result<(), String> {
     let (drv_path, inst) = dev_drv(ev, cli, &args.source, &args.specs[0])?;
     let (mut rc, tmp, drv) = match args.legacy {
-        true => dev_env(ev, cli, &drv_path)?,
+        true => dev_env(ev, cli, &drv_path, true)?,
         false => named_dev_env(ev, cli, &drv_path)?,
     };
     save_dev_env(ev, cli, args.profile.as_deref(), &drv, &rc)?;
