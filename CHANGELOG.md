@@ -139,6 +139,8 @@ reads them.
   `--references`, `--referrers`, `--deriver`, `--outputs`, `--tree` and
   `--roots`, and lists requisites in the order of Nix; it knew `--requisites`
   alone
+- With `ca-derivations`, the build trace names a fixed-output derivation by its resolved form, as in Nix
+- `store closure` refuses a path that is not valid; it printed the path
 - `nix-hash` prints MD5 in base 16 unless told otherwise, as Nix does, where it printed SHA-256 as SRI, and takes `--to-base16`, `--to-base32`, `--to-base64`, `--to-sri`, `--base64` and `--truncate`; `hash convert` takes `--hash-algo` and `--from`, and `hash` rejects unknown options
 - `nix-shell --run` and `--command` run in the shell itself, so that they can use its functions, such as `genericBuild`, and variables that are not exported
 - `registry add` replaces the entry of the same name instead of adding a second one, `registry` without a command no longer panics, and `fmt` takes the options of flakes

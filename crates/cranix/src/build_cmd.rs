@@ -365,7 +365,7 @@ fn build(
         }
     }
     progress::close();
-    register_resolved(&ev.store, &paths);
+    register_resolved(&ev.store, &paths, how.opts.ca_derivations);
     let mut all = Vec::new();
     for t in things {
         let mut outs: Vec<(&str, String)> = Vec::new();
@@ -448,7 +448,7 @@ fn no_output(cli: &Cli, store: &Store, d: &StorePath, out: &str) -> String {
 /// Nix's build registers the resolved form of each derivation it builds
 /// along with its realisations; this is what `nix store build-trace`
 /// reads, so keep those of the derivations the build used.
-fn register_resolved(store: &Store, drvs: &[StorePath]) {
+fn register_resolved(store: &Store, drvs: &[StorePath], fixed: bool) {
     let mut used = BTreeSet::new();
     let mut todo = drvs.to_vec();
     while let Some(d) = todo.pop() {
@@ -460,7 +460,7 @@ fn register_resolved(store: &Store, drvs: &[StorePath]) {
         }
     }
     for d in &used {
-        let _ = store.register_resolved(d);
+        let _ = store.register_resolved(d, fixed);
     }
 }
 

@@ -44,6 +44,8 @@ in {
   fixed = d ({ name = "fixed"; args = [ "-c" "echo ${mid} > $out" ]; } // flat "${mid}\n");
   fixedDiscarded = attrs ({ name = "fixedDiscarded"; unsafeDiscardReferences.out = true; } // flat "${mid}\n");
   sharedReferences = d ({ name = "fixedDiscarded"; args = [ "-c" "echo ${mid} > $out" ]; } // flat "${mid}\n");
+  fixedA = d ({ name = "fixedA"; args = [ "-c" ": ${mid}; echo a > $out" ]; } // flat "a\n");
+  fixedB = d ({ name = "fixedB"; args = [ "-c" ": ${mid}; echo b > $out" ]; } // flat "b\n");
   shared = d ({ name = "shared"; } // flat "hi\n");
   sharedPlain = d ({ name = "shared"; allowedReferences = [ "zz" ]; } // flat "hi\n");
   sharedSize = d ({ name = "shared"; __structuredAttrs = true; maxSize = 1; outputChecks.out.maxSize = 1; args = [ "-c" ''
@@ -228,4 +230,28 @@ fn a_rebuild_applies_the_limits() {
     assert!(err.contains(error), "{err}");
     let (path, _) = e.build("allowed").unwrap();
     assert_eq!(e.build_with("allowed", &["--check"]).unwrap().0, path);
+}
+
+#[test]
+fn resolved_derivations_are_kept_where_nix_keeps_them() {
+    let e = Env::new("resolved");
+    let derivations = || {
+        let dir = fs::read_dir(e.root.join("store/store")).unwrap();
+        let names = dir.map(|f| f.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<String> = names
+            .filter(|n| n.ends_with(".drv"))
+            .map(|n| n[33..].to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    // An input-addressed derivation is built as it is.
+    e.build("allowed").unwrap();
+    assert_eq!(derivations(), ["allowed.drv", "low.drv", "mid.drv"]);
+    let count = |name| derivations().iter().filter(|n| *n == name).count();
+    let plain = ["--option", "experimental-features", ""];
+    e.build_with("fixedA", &plain).unwrap();
+    assert_eq!(count("fixedA.drv"), 1);
+    e.build("fixedB").unwrap();
+    assert_eq!(count("fixedB.drv"), 2);
 }

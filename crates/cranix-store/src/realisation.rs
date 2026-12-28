@@ -436,8 +436,15 @@ impl Store {
 
     /// Records the resolved form of derivation `drv_path` in the store, as
     /// Nix does while it builds: the build trace entries name that path.
-    /// Returns its path; a derivation that cannot be resolved stays itself.
-    pub fn register_resolved(&self, drv_path: &StorePath) -> Result<StorePath> {
+    /// Returns its path; a derivation that cannot be resolved stays itself,
+    /// and so does one whose output paths follow from its inputs: the
+    /// resolved form would have other ones than it says. `fixed` is whether
+    /// fixed-output derivations are resolved, with `ca-derivations`.
+    pub fn register_resolved(&self, drv_path: &StorePath, fixed: bool) -> Result<StorePath> {
+        let drv = self.read_derivation(drv_path)?;
+        if !(drv.has_unknown_outputs() || fixed && drv.is_fixed_output()) {
+            return Ok(drv_path.clone());
+        }
         let (resolved, p) = match self.resolved_derivation(drv_path) {
             Ok(r) => r,
             Err(_) => return Ok(drv_path.clone()),

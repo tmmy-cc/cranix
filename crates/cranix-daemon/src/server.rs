@@ -1633,7 +1633,7 @@ impl<'d> Conn<'d> {
             }
         }
         for d in &used {
-            let _ = self.store().register_resolved(d);
+            let _ = self.store().register_resolved(d, opts.ca_derivations);
         }
         for outs in res.values() {
             for p in outs.values() {
@@ -1817,7 +1817,8 @@ impl<'d> Conn<'d> {
                     let resolved = if front.input_drvs.is_empty() {
                         drv.clone()
                     } else {
-                        s.register_resolved(drv).unwrap_or_else(|_| drv.clone())
+                        s.register_resolved(drv, self.opts.ca_derivations)
+                            .unwrap_or_else(|_| drv.clone())
                     };
                     let front_path = drv.clone();
                     let drv = &resolved;
