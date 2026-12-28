@@ -1289,12 +1289,12 @@ the tools are identical.
 
 | Workload        | cranix            | Nix               | Lix               |
 |-----------------|------------------:|------------------:|------------------:|
-| hello           |   63 MiB, 0.17 s  |  106 MiB, 0.23 s  |  135 MiB, 0.20 s  |
-| python3         |   63 MiB, 0.18 s  |  107 MiB, 0.24 s  |  137 MiB, 0.20 s  |
-| git             |   88 MiB, 0.26 s  |  148 MiB, 0.31 s  |  190 MiB, 0.28 s  |
-| NixOS           |  523 MiB, 1.39 s  |  566 MiB, 1.37 s  |  611 MiB, 1.26 s  |
-| release.nix     |   42 MiB, 0.08 s  |   66 MiB, 0.12 s  |   81 MiB, 0.10 s  |
-| haskellPackages | 2066 MiB, 9.35 s  | 2076 MiB, 10.81 s | 2984 MiB, 10.43 s |
+| hello           |   60 MiB, 0.14 s  |  106 MiB, 0.23 s  |  135 MiB, 0.19 s  |
+| python3         |   61 MiB, 0.15 s  |  107 MiB, 0.24 s  |  137 MiB, 0.20 s  |
+| git             |   84 MiB, 0.22 s  |  147 MiB, 0.31 s  |  190 MiB, 0.27 s  |
+| NixOS           |  439 MiB, 1.20 s  |  566 MiB, 1.35 s  |  611 MiB, 1.24 s  |
+| release.nix     |   43 MiB, 0.06 s  |   66 MiB, 0.12 s  |   81 MiB, 0.10 s  |
+| haskellPackages | 1921 MiB, 8.15 s  | 2075 MiB, 10.21 s | 2984 MiB, 10.09 s |
 
 The `//` layering thresholds in `crates/cranix-eval/src/value.rs` are the
 values with the smallest footprint for haskellPackages. Single release.nix

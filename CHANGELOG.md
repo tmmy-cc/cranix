@@ -118,12 +118,11 @@ reads them.
   memory, where they took several gigabytes. The database is now one SQLite
   file, `db.sqlite`; one built by an earlier version has to be updated.
 - Evaluation needs less memory and time: every `drvPath` of
-  `haskellPackages` takes 9 s and 2.0 GiB in place of 20 s and 3.4 GiB, and
-  the top level of a small NixOS system 0.5 GiB in place of 0.85 GiB (#220).
-- Evaluation needs less again: attribute sets of the same shape share the
-  list of their names, sets, lists and partial calls take one allocation each,
-  and files and names are looked up with less work. The top level of a small
-  NixOS system takes 12% less time and 16% less memory than before.
+  `haskellPackages` takes 8 s and 1.9 GiB in place of 20 s and 3.4 GiB, and
+  the top level of a small NixOS system 0.43 GiB in place of 0.85 GiB (#220).
+  Attribute sets of the same shape share the list of their names, sets, lists
+  and partial calls take one allocation each, and files and names are looked
+  up with less work.
 - The store needs less time and memory: adding a nixpkgs tree takes 9 s and
   14 MiB in place of 17 s and 62 MiB, `store optimise` works on all cores, NARs
   go from store to store without being held in memory, and collections, `store
