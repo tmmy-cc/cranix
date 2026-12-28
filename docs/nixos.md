@@ -17,7 +17,7 @@ nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath
 nix shell github:tmmy-cc/cranix
 ```
 
-`nix shell` puts `cranix` and the `nix`, `nix-build`, `nix-instantiate`,
+`nix shell` puts `cranix`, its short name `cx` and the `nix`, `nix-build`, `nix-instantiate`,
 … names on `PATH` in front of the installed Nix. Run as a user, they
 evaluate and build in a store in `~/.local/share/cranix` whose paths are
 real `/nix/store` paths, or, when a daemon is listening on
@@ -100,9 +100,8 @@ daemon, `nix.settings` and the rest of the Nix module with it.
 `services.cranix.settings` holds the settings only cranix knows; they go to
 `/etc/nix/cranix.conf`, which `nix.conf` includes with `!include`, so Nix
 never reads them after switching back. `services.cranix.package` chooses the
-package. On NixOS the module turns channels off. It refuses
-`nix.gc.options` with `-d` or `--delete-older-than`, and
-`nix.optimise.automatic`.
+package. On NixOS the module turns channels off. `nix.gc.automatic`, also with
+`--delete-older-than`, and `nix.optimise.automatic` run cranix.
 
 For nix-darwin, `cranix.darwinModules.default` takes the same options.
 

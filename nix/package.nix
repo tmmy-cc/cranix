@@ -137,12 +137,18 @@ rustPlatform.buildRustPackage (finalAttrs: {
           --bash <($out/bin/cranix completion bash) \
           --zsh <($out/bin/cranix completion zsh) \
           --fish <($out/bin/cranix completion fish)
+        # bash and fish look for a file named after the command.
+        for name in cx nix; do
+          ln -s cranix.bash $out/share/bash-completion/completions/$name.bash
+          ln -s cranix.fish $out/share/fish/vendor_completions.d/$name.fish
+        done
       fi
     ''
     + ''
       # The wrapper keeps the name it is called by (`exec -a "$0"`).
       wrapProgram $out/bin/cranix --prefix PATH : ${lib.makeBinPath runtimeTools}
-      for name in ${lib.concatStringsSep " " compatNames}; do
+      # cx is short for cranix.
+      for name in cx ${lib.concatStringsSep " " compatNames}; do
         ln -s cranix $out/bin/$name
       done
       # The hooks a Nix install's /etc/bashrc, /etc/zshrc or

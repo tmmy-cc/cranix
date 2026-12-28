@@ -565,7 +565,7 @@ fn main_page() -> String {
     s.push_str(
         ".SH SYNOPSIS\n\\fBcranix\\fR [\\fIglobal options\\fR] \\fIcommand\\fR [\\fIargs\\fR]\n",
     );
-    s.push_str(".SH DESCRIPTION\n\\fBcranix\\fR evaluates Nix expressions and flakes, builds derivations, and manages stores and binary caches. Installables are flake references with an optional attribute path, such as \\fB.#hello\\fR or \\fBnixpkgs#hello\\fR.\n");
+    s.push_str(".SH DESCRIPTION\n\\fBcranix\\fR evaluates Nix expressions and flakes, builds derivations, and manages stores and binary caches. Installables are flake references with an optional attribute path, such as \\fB.#hello\\fR or \\fBnixpkgs#hello\\fR. The packages install \\fBcx\\fR as a short name for \\fBcranix\\fR.\n");
     s.push_str(".SH COMMANDS\n");
     for c in COMMANDS {
         s.push_str(&format!(

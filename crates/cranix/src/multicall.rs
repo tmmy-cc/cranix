@@ -687,6 +687,17 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
             }
             c(&["store", "verify"], Vec::new())
         }
+        "--optimise" => {
+            if let Some(a) = rest.iter().find(|a| !is_verbosity(a)) {
+                return Err(match a.starts_with('-') {
+                    true => {
+                        format!("unknown flag '{a}'\nTry 'nix-store --help' for more information.")
+                    }
+                    false => no_arguments(),
+                });
+            }
+            c(&["store", "optimise"], Vec::new())
+        }
         "--gc" => {
             let mut gc = Vec::new();
             let mut global = store.to_vec();
@@ -1566,6 +1577,11 @@ mod tests {
                 "--no-link"
             ])
         );
+        assert_eq!(
+            plan_of("nix-store", &["--optimise", "-v"]),
+            cranix(&["store", "optimise"])
+        );
+        assert!(plan_of("nix-store", &["--optimise", "/p"]).is_err());
         assert_eq!(
             plan_of("nix-store", &["--load-db"]),
             cranix(&["store", "load-db"])
