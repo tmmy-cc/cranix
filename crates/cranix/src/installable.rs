@@ -507,7 +507,7 @@ impl View {
             },
         };
         let order = match store {
-            Some(s) => s.build_order(&m.build),
+            Some(s) => s.build_order(&m),
             None => m.build.iter().cloned().collect(),
         };
         crate::print_missing(&self.dir, &m, &order);

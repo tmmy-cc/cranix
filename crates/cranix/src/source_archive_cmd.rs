@@ -209,7 +209,7 @@ fn fetch_sources(
     }
     let mut todo = release::missing_fetches(&ev.store, graph);
     while let Some(d) = todo.pop() {
-        if failed.contains_key(&d) || !release::missing_fetches(&ev.store, graph).contains(&d) {
+        if failed.contains_key(&d) || !release::is_missing(&ev.store, &graph[&d]) {
             continue;
         }
         let why = match release::blocker(&ev.store, graph, &d) {

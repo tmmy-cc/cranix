@@ -79,18 +79,20 @@ pub fn graph(store: &Store, drvs: &[StorePath]) -> Result<BTreeMap<StorePath, De
     Ok(loaded)
 }
 
+/// Whether the output of the fixed-output derivation `drv` is not valid.
+pub fn is_missing(store: &Store, drv: &Derivation) -> bool {
+    drv.outputs["out"]
+        .path
+        .as_ref()
+        .is_none_or(|p| !store.is_valid(p))
+}
+
 /// The fixed-output derivations of `graph` whose output is not in the
 /// store.
 pub fn missing_fetches(store: &Store, graph: &BTreeMap<StorePath, Derivation>) -> Vec<StorePath> {
     graph
         .iter()
-        .filter(|(_, drv)| drv.is_fixed_output())
-        .filter(|(_, drv)| {
-            drv.outputs["out"]
-                .path
-                .as_ref()
-                .is_none_or(|p| !store.is_valid(p))
-        })
+        .filter(|(_, drv)| drv.is_fixed_output() && is_missing(store, drv))
         .map(|(d, _)| d.clone())
         .collect()
 }

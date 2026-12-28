@@ -1004,7 +1004,7 @@ pub fn download_tarball(
             std::fs::create_dir(&dest).map_err(|e| e.to_string())?;
             let last_modified = crate::tar::unpack(&file, &dest)?;
             let root = crate::tar::singleton_root(&dest);
-            let (sp, _) = storeutil::add_to_store(store, &root, "source")?;
+            let sp = storeutil::move_to_store(store, &root, "source")?;
             let mut info: Attrs = [
                 ("etag".to_string(), Attr::Str(res.etag.clone())),
                 ("lastModified".to_string(), Attr::Int(last_modified)),

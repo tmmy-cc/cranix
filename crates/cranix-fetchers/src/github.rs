@@ -275,7 +275,7 @@ pub fn fetch(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     std::fs::create_dir(&dest).map_err(|e| e.to_string())?;
     let lm = crate::tar::unpack(&file, &dest)?;
     let root = crate::tar::singleton_root(&dest);
-    let (sp, _) = storeutil::add_to_store(store, &root, "source")?;
+    let sp = storeutil::move_to_store(store, &root, "source")?;
     cache::upsert_path(
         store,
         "gitRevToSource",

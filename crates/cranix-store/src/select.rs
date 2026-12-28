@@ -600,8 +600,15 @@ impl<'a> Selector<'a> {
     pub fn select(&self, roots: &[StorePath]) -> Result<Selection> {
         let mut sel = Selection::default();
         let mut done: BTreeSet<StorePath> = BTreeSet::new();
-        for (c, ty) in self.candidates(roots)? {
-            self.visit(&c, ty, &mut done, &mut sel)?;
+        let candidates = self.candidates(roots)?;
+        for (c, _) in &candidates {
+            self.visit(c, &mut done, &mut sel)?;
+        }
+        let types: BTreeMap<StorePath, PathType> = (candidates.into_iter())
+            .filter_map(|(p, ty)| Some((p, ty?)))
+            .collect();
+        for (p, ty) in &mut sel.take {
+            *ty = types.get(p).copied();
         }
         Ok(sel)
     }
@@ -611,49 +618,41 @@ impl<'a> Selector<'a> {
     fn visit(
         &self,
         root: &StorePath,
-        ty: Option<PathType>,
         done: &mut BTreeSet<StorePath>,
         sel: &mut Selection,
     ) -> Result<()> {
-        if done.contains(root) {
-            if let Some(e) = sel.take.iter_mut().find(|(p, _)| p == root) {
-                e.1 = e.1.or(ty);
-            }
-            return Ok(());
-        }
-        let mut stack: Vec<(StorePath, bool)> = vec![(root.clone(), false)];
-        while let Some((p, expanded)) = stack.pop() {
+        // A path with its references once these are on the stack.
+        type Visit = (StorePath, Option<Vec<StorePath>>);
+        let mut stack: Vec<Visit> = vec![(root.clone(), None)];
+        while let Some((p, refs)) = stack.pop() {
             if done.contains(&p) {
                 continue;
             }
-            if let Some(r) = self.reason(&p)? {
-                done.insert(p.clone());
-                sel.left_out.insert(p, r);
+            let Some(refs) = refs else {
+                if let Some(r) = self.reason(&p)? {
+                    done.insert(p.clone());
+                    sel.left_out.insert(p, r);
+                    continue;
+                }
+                let info = self
+                    .store
+                    .query_info(&p)?
+                    .ok_or_else(|| format!("path '{}' is not valid", self.store.dir.print(&p)))?;
+                let refs: Vec<StorePath> =
+                    info.references.into_iter().filter(|r| *r != p).collect();
+                let todo: Vec<StorePath> =
+                    refs.iter().filter(|r| !done.contains(r)).cloned().collect();
+                stack.push((p, Some(refs)));
+                stack.extend(todo.into_iter().map(|r| (r, None)));
                 continue;
-            }
-            let info = self
-                .store
-                .query_info(&p)?
-                .ok_or_else(|| format!("path '{}' is not valid", self.store.dir.print(&p)))?;
-            let refs: Vec<StorePath> = info.references.into_iter().filter(|r| *r != p).collect();
-            if !expanded {
-                stack.push((p, true));
-                stack.extend(
-                    refs.into_iter()
-                        .filter(|r| !done.contains(r))
-                        .map(|r| (r, false)),
-                );
-                continue;
-            }
+            };
             done.insert(p.clone());
             match refs.iter().find(|r| sel.left_out.contains_key(*r)) {
                 Some(r) => {
                     let path = self.store.dir.print(r);
                     sel.left_out.insert(p, Reason::Refers { path });
                 }
-                None => sel
-                    .take
-                    .push((p.clone(), if p == *root { ty } else { None })),
+                None => sel.take.push((p, None)),
             }
         }
         Ok(())
