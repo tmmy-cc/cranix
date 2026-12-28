@@ -538,7 +538,12 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     fc!(
         "print-dev-env",
-        &[PROFILE, SOURCE_FILE, SOURCE_EXPR],
+        &[
+            PROFILE,
+            SOURCE_FILE,
+            SOURCE_EXPR,
+            o!(&["--json"], &[], "print the environment as JSON")
+        ],
         Some(Installable)
     ),
     fc!(

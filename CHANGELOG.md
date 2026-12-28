@@ -140,6 +140,8 @@ reads them.
   `--roots`, and lists requisites in the order of Nix; it knew `--requisites`
   alone
 - With `ca-derivations`, the build trace names a fixed-output derivation by its resolved form, as in Nix
+- `print-dev-env --json` prints the variables and functions of the environment as Nix does
+- The `.attrs.sh` of a build with structured attributes is that of Nix: a list loses its `false` elements, `2.0` is `2`, and numbers with a fraction are left out
 - `store closure` refuses a path that is not valid; it printed the path
 - `nix-hash` prints MD5 in base 16 unless told otherwise, as Nix does, where it printed SHA-256 as SRI, and takes `--to-base16`, `--to-base32`, `--to-base64`, `--to-sri`, `--base64` and `--truncate`; `hash convert` takes `--hash-algo` and `--from`, and `hash` rejects unknown options
 - `nix-shell --run` and `--command` run in the shell itself, so that they can use its functions, such as `genericBuild`, and variables that are not exported
