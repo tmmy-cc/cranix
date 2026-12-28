@@ -73,7 +73,7 @@ target release and are updated together when it changes.
 | Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |
 | Drop-in for `nix`      | —                           | yes                          | no (toolkit)                           | yes for the commands it has: one binary under the `nix`, `nix-*` names |
 | Installer              | multi-user, Linux and macOS | multi-user, Linux and macOS  | no                                     | multi-user, Linux and macOS; upgrades Nix or Lix in place; uninstall from a receipt |
-| nixpkgs `drvPath` parity | reference                 | yes                          | yes for large parts of nixpkgs         | yes for tested attributes (`hello`, `python3`, `git`) |
+| nixpkgs `drvPath` parity | reference                 | yes                          | yes for large parts of nixpkgs         | yes: all of `release.nix` on four systems, compared every night |
 
 ## Nix
 
@@ -209,7 +209,13 @@ Nix's single-process, single-machine shape:
   with Nix 2.35) 2.35.6`, as Lix names itself, so version checks see the
   Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d`,
   `nix-shell` with packages or a file, `nix-store --realise` of a
-  derivation and `nix repl` work; the repl has no debugger.
+  derivation and `nix repl` work. cranix lacks the debugger, `nix search`,
+  `log`, `why-depends`, `edit`, `bundle`, `nar ls`, `nar cat`, `nar pack`,
+  `store repair`, `store copy-log`, `registry pin`, `config check` and
+  `help`, several operations of `nix-store` (`--delete`, `--optimise`,
+  `--export`, `--import`, `--add-fixed`, `--print-fixed-path`,
+  `--print-env`, `--verify-path` and repairs), generations of
+  `nix-channel`, and some rarely used options and old names.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or
   launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in
@@ -390,12 +396,10 @@ Completion of attribute paths keeps the attribute names in the same cache.
 * Running NixOS or a production fleet: cranix is built for this. It is a
   drop-in `nix.package` with a NixOS module and daemon, it is compatible with
   Nix's store, profiles, lock files and binary caches, and its differential
-  test suites pin its behaviour to the output of Nix 2.35.6. Production
-  readiness
-  is tracked in [#37](https://github.com/tmmy-cc/cranix/issues/37): CI with
-  NixOS VM tests, nixpkgs-wide `drvPath` parity, a hardened daemon and
-  sandbox, and soak tests. Until that lands, keep Nix or Lix available as a
-  fallback; switching back is one `nix.package` change.
+  test suites pin its behaviour to the output of Nix 2.35.6. NixOS VM
+  tests, nixpkgs-wide `drvPath` parity, fuzzing of the daemon and the
+  parsers, and soak tests back it. It is still young, so keep Nix or Lix
+  available as a fallback; switching back is one `nix.package` change.
 * Building infrastructure out of Nix concepts (remote evaluation, alternative
   store backends, a deduplicating content-addressed store, serving caches):
   Snix.
