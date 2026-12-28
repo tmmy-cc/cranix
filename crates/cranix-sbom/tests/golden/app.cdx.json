@@ -134,12 +134,12 @@
         {
           "name": "cranix",
           "type": "application",
-          "version": "0.3.0"
+          "version": "0.3.1"
         }
       ]
     }
   },
-  "serialNumber": "urn:uuid:0a4340c5-e45b-50ce-ac84-385c076bf35a",
+  "serialNumber": "urn:uuid:50dc4047-2aa4-59e4-b25e-c64099fb916a",
   "specVersion": "1.6",
   "version": 1
 }

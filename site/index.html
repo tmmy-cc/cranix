@@ -671,6 +671,24 @@
                 </div>
                 <div class="prose release-notes reveal">
                     <!-- begin releases -->
+                    <h3 id="release-0.3.1">cranix 0.3.1 <span class="release-date"><time datetime="2026-12-28">2026-12-28</time></span></h3>
+                    <p>cranix 0.3.1 targets Nix 2.35.6, as 0.3.0 does.</p>
+                    <h4>Changed</h4>
+                    <ul>
+                        <li><code>nix-env -qa</code> evaluates only the names of the packages and the columns it prints: listing all of nixpkgs takes 11 s and 3.8 GB instead of 65 s and 15.8 GB</li>
+                        <li>Evaluating a NixOS system takes 7 % less time, and <code>builtins.genericClosure</code> no longer slows down with the square of the number of string, path and number keys</li>
+                        <li><code>copy --to</code> uploads up to <code>upload-jobs</code> paths at a time, and asks the cache for several paths at a time</li>
+                        <li><code>nix-store --realise</code> and <code>store ensure</code> fetch several paths together, and the paths of a large closure are registered in one pass</li>
+                        <li>A build reads each derivation of its graph once instead of twice when it records the resolved derivations</li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li><code>nix-env -qa</code> and <code>nix-env -i</code> find the packages Nix finds: a package that fails with <code>throw</code> is left out only when the failing part is shown, one with several names is listed under the first, names such as <code>with space</code> are passed over, lists are searched, and <code>-A</code> takes the number of a list element</li>
+                        <li><code>nix-env -i</code> and <code>-u</code> choose among packages of one name as Nix does: one for this system first, then by priority, where none counts as 0. Both leave packages with <code>keep</code>, <code>-u</code> never lowers the priority, and its names select from the expression. <code>-iA</code> takes quoted names</li>
+                        <li><code>nix-env -q --status</code> and <code>--prebuilt-only</code> ask the substituters also for valid paths and through a daemon</li>
+                        <li><code>-A 1</code> takes the list element 1, and is an error for a set, as in Nix</li>
+                        <li><code>builtins.genericClosure</code> takes <code>1</code> and <code>1.0</code> as the same key and refuses all lists that cannot be compared, as Nix does</li>
+                    </ul>
                     <h3 id="release-0.3.0">cranix 0.3.0 <span class="release-date"><time datetime="2026-12-28">2026-12-28</time></span></h3>
                     <p>cranix 0.3.0 targets Nix 2.35.6. It writes the formats of that release alone: the content-addressed store and realisation layout and the worker protocol it negotiates, 1.38 with the protocol features of 2.35.6. A Nix 2.24 install, its store and its binary caches are read where Nix 2.35.6 reads them.</p>
                     <h4>Changed</h4>
