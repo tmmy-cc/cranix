@@ -3,11 +3,11 @@
   "creationInfo": {
     "created": "1970-01-01T00:00:00Z",
     "creators": [
-      "Tool: cranix-0.2.0"
+      "Tool: cranix-0.3.0"
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://cranix.cc/spdx/27eb4e13-1bbb-5e68-8732-ea8dea817047",
+  "documentNamespace": "https://cranix.cc/spdx/49029937-7feb-5dd0-a76c-626c7e0cbb32",
   "hasExtractedLicensingInfos": [
     {
       "extractedText": "Custom Licence",

@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "cranix"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cranix-core",
  "cranix-daemon",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ed25519-dalek",
  "libc",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-daemon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cranix-core",
  "cranix-store",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-eval"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cranix-core",
  "cranix-fetchers",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-fetchers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cranix-core",
  "cranix-store",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-installer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-sbom"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cranix-core",
  "cranix-store",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "brotli",
  "bzip2",

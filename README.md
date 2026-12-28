@@ -83,7 +83,7 @@ cranix is compatible with **Nix 2.35.6**: the language, store paths and
 derivations, the worker protocol with the features of that release, the
 store database, `nix.conf` and the command line. `nix --version` reports
 that Nix release, and `cranix --version` cranix's own, for example
-`cranix 0.2.0 (compatible with Nix 2.35.6)`. Newer Nix features are
+`cranix 0.3.0 (compatible with Nix 2.35.6)`. Newer Nix features are
 taken over only when cranix moves to a newer Nix release, which is a
 minor release of cranix and is named in [CHANGELOG.md](CHANGELOG.md).
 

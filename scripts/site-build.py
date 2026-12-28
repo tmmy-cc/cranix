@@ -129,6 +129,7 @@ def manual_list(pages):
 
 
 ISSUES = "https://github.com/tmmy-cc/cranix/issues/"
+FILES = "https://github.com/tmmy-cc/cranix/blob/main/"
 
 
 def inline(text):
@@ -140,6 +141,8 @@ def inline(text):
             continue
         part = html.escape(part, quote=False)
         part = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", part)
+        # A relative link names a file of the repository.
+        part = re.sub(r"(?<=\]\()(?![a-z]+:|#)", FILES, part)
         part = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', part)
         part = re.sub(r"(?<![\w&/])#(\d+)\b", rf'<a href="{ISSUES}\1">#\1</a>', part)
         out.append(part)

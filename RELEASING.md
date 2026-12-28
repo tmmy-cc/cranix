@@ -45,6 +45,8 @@ are the version's section of [CHANGELOG.md](CHANGELOG.md).
    - regenerate the site's manual pages and release notes:
      `nix develop -c cargo build --release --bin cranix`, then
      `nix develop -c python3 scripts/site-build.py target/release/cranix`;
+   - update the reference SBOMs, which name the version:
+     `UPDATE_GOLDEN=1 nix develop -c cargo test -p cranix-sbom --test golden`;
    - check: `scripts/check-version.sh vX.Y.Z` prints the version.
 3. Commit as `chore(release): X.Y.Z`, open a pull request and merge it
    when CI is green.

@@ -7,7 +7,9 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
-cranix targets Nix 2.35.6. It writes the formats of that release alone:
+## [0.3.0] - 2026-12-28
+
+cranix 0.3.0 targets Nix 2.35.6. It writes the formats of that release alone:
 the content-addressed store and realisation layout and the worker
 protocol it negotiates, 1.38 with the protocol features of 2.35.6. A Nix
 2.24 install, its store and its binary caches are read where Nix 2.35.6
@@ -27,7 +29,7 @@ reads them.
 - `store copy-sigs` of Nix 2.35.6: `-s URL` (repeatable), `-r` and `--all`, printing `imported N signatures`, for the local store only (a daemon store is refused)
 - Builds between cranix and Nix 2.35 over `ssh://` work again, in both directions, as do `nix build` of Nix 2.34 and older through the cranix daemon and cranix builds through their daemons: the build results were sent and read in the layout of another version. A cranix of an earlier commit and this one do not understand each other's build results over `ssh://`
 - `store diff-closures BEFORE AFTER` of Nix 2.35.6, for store paths (not flake installables), also on a daemon store
-- `nix-store --realise` with several derivations, and `build` with several derivation paths, build them together, so that they run in parallel and spread over remote builders; `build` took only the last path before. The `result` links are numbered by derivation, as `nix-build` does
+- `nix-store --realise` with several derivations, and `build` with several derivation paths, build them together, so that they run in parallel and spread over remote builders; `build` took only the last path before.
 - The references and the size of build outputs are checked as Nix does: `allowedReferences`, `allowedRequisites`, `disallowedReferences`, `disallowedRequisites` and, with structured attributes, `outputChecks`. They had no effect. `unsafeDiscardReferences` drops the references of an output, and a fixed-output derivation whose output refers to store paths fails (#317)
 - `store prefetch-file` of Nix 2.35.6, with `--json`, `--name`, `--executable` and `--expected-hash` (SHA-256 only; `--unpack` is not supported)
 - `builtins.path` and `builtins.filterSource` apply their filter to a path that is itself in the store; the filter was never called there and the whole path was taken, which gave NixOS systems with a manual, installer images and `nixos-install-tools` other store paths than Nix. Both also follow a symbolic link given as the path, as Nix does, where they added the link itself
@@ -104,7 +106,7 @@ reads them.
   the daemon handshake, the REPL banner and the downloader's user agent as
   well.
 - The documented and measured comparison with Nix in
-  [docs/comparison.md](docs/comparison.md) and on the site is re-taken
+  [docs/comparison.md](https://github.com/tmmy-cc/cranix/blob/main/docs/comparison.md) and on the site is re-taken
   against Nix 2.35.6.
 - The package brings `zstd`, `bzip2` and `brotli`, which cranix runs to unpack archives; without them on the machine, fetching `nixpkgs` failed with `running zstd: No such file or directory`
 - Syntax-tree nodes are 32 bytes instead of 48 (selections, calls, lets, ifs and lambdas keep their parts in a node of their own, lists of parts are boxed slices), which lowers the peak memory of evaluating a big nixpkgs set by about 5% when the syntax tree is parsed and 1.5% when it comes from the cache
@@ -155,7 +157,7 @@ reads them.
 - Every error starts with `error:`, as in Nix, and `nix-store -r` reports a path that nothing has once, after it asked the `ssh` stores too, and ends with the exit status of the failed build
 - `NIX_STORE_DIR` names the store directory, and with `NIX_STATE_DIR` cranix keeps its own files there if it cannot write to `/nix/var`
 - Errors of operators name the operand and the operator as Nix does: `… while calling the 'div' builtin` for `1 / 0`, `… in the left operand of the AND (&&) operator`, and the values that cannot be compared
-- `store delete` works on every local store, leaves a path that another one refers to with `--skip-alive`, takes `--also-referrers` without `--skip-alive`, and runs in the process itself
+- `store delete` works on every local store, leaves a path that another one refers to with `--skip-alive`, and takes `--also-referrers` without `--skip-alive`
 - `local?store=DIR&state=DIR` names a store with its own store and state directories, `--store dummy://` evaluates without writing derivations, and `store info` prints the URL with its parameters
 - `netrc-file` is `/etc/nix/netrc` by default, as in Nix, unless `~/.config/cranix/netrc` exists
 - The store parameter `ignore-gc-delete-failure` keeps a collection going after a path that it cannot delete
@@ -389,6 +391,7 @@ to 1.37, and it reads and writes Nix's store database.
 - Profile environments built by a Nix daemon now get a `manifest.json`
   (#25).
 
-[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tmmy-cc/cranix/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tmmy-cc/cranix/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tmmy-cc/cranix/releases/tag/v0.1.0
