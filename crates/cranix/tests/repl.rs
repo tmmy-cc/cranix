@@ -971,7 +971,13 @@ fn lines_are_edited_on_a_terminal() {
     let mut shown = String::new();
     let mut prompt = |shown: &mut String| {
         let mut b = [0u8; 4096];
-        while !shown.ends_with("> \x1b[K") {
+        // The line is drawn once since the last one ended: a line that was
+        // cleared again looks the same.
+        let fresh = |shown: &str| {
+            let line = shown.rsplit("\r\n").next().unwrap();
+            line.ends_with("> \x1b[K") && line.matches('\r').count() == 1
+        };
+        while !fresh(shown) {
             let n = screen.read(&mut b).unwrap();
             assert!(n > 0, "{shown}");
             shown.push_str(&String::from_utf8_lossy(&b[..n]));

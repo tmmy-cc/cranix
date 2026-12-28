@@ -2246,7 +2246,7 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--base64" => enc = Encoding::Base64,
             "--sri" => enc = Encoding::Sri,
             "--to" | "--format" => enc = format(it.next())?,
-            "--from" => from = Some(it.next().ok_or("--from requires an argument")?),
+            "--from" => from = Some(format(it.next())?),
             "--truncate" => truncate = true,
             f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
             p => pos.push(p.to_string()),
@@ -2289,13 +2289,17 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
                         (Encoding::Base16, "base16"),
                         (Encoding::Nix32, "nix32"),
                         (Encoding::Base64, "base64"),
+                        (Encoding::Sri, "sri"),
                     ];
+                    let name = |of| given.iter().find(|(e, _)| *e == of).map_or("", |(_, n)| n);
                     let bare = it.rsplit(':').next().unwrap_or(it);
                     let given = given.iter().find(|(e, _)| h.encode(*e, false) == bare);
-                    let given = given.map_or("sri", |(_, n)| n);
+                    let given = given.map_or(Encoding::Sri, |(e, _)| *e);
                     if given != from {
                         return Err(format!(
-                            "input hash '{it}' has format '{given}', but '--from {from}' was specified"
+                            "input hash '{it}' has format '{}', but '--from {}' was specified",
+                            name(given),
+                            name(from)
                         ));
                     }
                 }

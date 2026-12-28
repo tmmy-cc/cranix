@@ -2262,7 +2262,7 @@ pub fn dev_env(
         "export NIX_BUILD_TOP=\"$(mktemp -d -t nix-shell.XXXXXX)\"\nexport TMPDIR=\"$NIX_BUILD_TOP\" TEMPDIR=\"$NIX_BUILD_TOP\" TMP=\"$NIX_BUILD_TOP\" TEMP=\"$NIX_BUILD_TOP\"\nexport IN_NIX_SHELL=impure\nunset NIX_ENFORCE_PURITY\n",
     );
     rc.push_str(
-        "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\n",
+        "if [ -n \"$stdenv\" ] && [ -e \"$stdenv/setup\" ]; then source \"$stdenv/setup\"; fi\nset +e\n",
     );
     rc.push_str("export PATH=\"$PATH${ORIG_PATH:+:$ORIG_PATH}\"\nunset ORIG_PATH\n");
     rc.push_str("eval \"${shellHook:-}\"\n");

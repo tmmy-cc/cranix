@@ -10,7 +10,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let base = std::env::temp_dir().canonicalize().unwrap();
+        // Short enough for the path of a socket.
+        let base = fs::canonicalize("/tmp").unwrap();
         let s = Scratch(base.join(format!("cranix-dev-{name}-{}", std::process::id())));
         let _ = fs::remove_dir_all(&s.0);
         for dir in ["bin", "work", "home"] {
@@ -234,6 +235,9 @@ fn hashes_of_files_and_trees() {
     assert_eq!(hash(&["--to-sri", "--type", "sha256", sha256]), sri);
     assert_eq!(hash(&["--to-base16", &sri]), sha256);
     assert_eq!(hash(&["--to-base32", &sri]), base32);
+    let from = ["hash", "convert", "--from", "base32", "--to", "sri"];
+    let typed = format!("sha256:{base32}");
+    assert_eq!(s.run(&[&from[..], &[&typed]].concat()).unwrap().trim(), sri);
     let convert = ["hash", "convert", "--hash-algo", "sha256", "--from"];
     let from = |format: &str| s.run(&[&convert[..], &[format, sha256]].concat());
     assert_eq!(from("base16").unwrap().trim(), sri);
