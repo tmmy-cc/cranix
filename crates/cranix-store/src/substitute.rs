@@ -390,6 +390,16 @@ impl Store {
         missing.iter().all(|p| self.lookup(p).is_some())
     }
 
+    /// The paths among `paths` that the caches offer, valid ones included.
+    pub fn offered_paths(&self, paths: &[StorePath]) -> BTreeSet<StorePath> {
+        if self.subst.is_empty() {
+            return BTreeSet::new();
+        }
+        self.prefetch(paths);
+        let offered = paths.iter().filter(|p| self.lookup(p).is_some());
+        offered.cloned().collect()
+    }
+
     /// The narinfos the caches offer for the invalid paths among `paths`.
     pub fn substitutable_infos(&self, paths: &[StorePath]) -> BTreeMap<StorePath, NarInfo> {
         if self.subst.is_empty() {

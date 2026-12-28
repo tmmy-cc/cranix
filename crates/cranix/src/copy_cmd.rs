@@ -644,9 +644,20 @@ fn in_order<T: Send>(
             };
             s.running += 1;
             drop(s);
-            let r = cranix_store::interrupt::check().and_then(|()| f(n));
+            let call = || cranix_store::interrupt::check().and_then(|()| f(n));
+            // The other threads wait for this call, also if it panics.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
             s = state.lock().unwrap();
             s.running -= 1;
+            let r = match r {
+                Ok(r) => r,
+                Err(panic) => {
+                    s.failed = Some("a thread panicked".into());
+                    changed.notify_all();
+                    drop(s);
+                    std::panic::resume_unwind(panic);
+                }
+            };
             match r {
                 Ok(v) => {
                     s.done[n] = Some(v);

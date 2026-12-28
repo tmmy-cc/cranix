@@ -479,6 +479,18 @@ impl Connection {
         proto::read_paths(r, &sd).map_err(ioe("reading reply"))
     }
 
+    /// The paths among `ps` that the substituters of the daemon have.
+    pub fn query_substitutable_paths(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>> {
+        let sd = self.sd.clone();
+        let r = self.simple(Op::QuerySubstitutablePaths, |w, sd| {
+            proto::write_paths(w, sd, ps)
+        })?;
+        proto::read_paths(r, &sd).map_err(ioe("reading reply"))
+    }
+
     /// Asks the daemon to hard-link identical files of its store.
     pub fn optimise_store(&mut self) -> Result<()> {
         let r = self.simple(Op::OptimiseStore, |_, _| Ok(()))?;

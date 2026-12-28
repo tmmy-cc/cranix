@@ -594,11 +594,11 @@ impl<'d> Conn<'d> {
             }
             Op::QuerySubstitutablePaths => {
                 let ps: Vec<StorePath> = self.paths()?.into_iter().collect();
-                reply_paths(self.substitutable_infos(&ps).into_keys().collect())
+                reply_paths(self.offered_paths(&ps))
             }
             Op::HasSubstitutes => {
                 let p = self.path()?;
-                reply_u64(!self.substitutable_infos(&[p]).is_empty() as u64)
+                reply_u64(!self.offered_paths(&[p]).is_empty() as u64)
             }
             Op::QueryPathHash => {
                 let p = self.path()?;
@@ -1450,6 +1450,14 @@ impl<'d> Conn<'d> {
 
     /// The narinfos the daemon's substituters offer for `paths`, if the
     /// client allows substitution.
+    /// The paths that the caches have, unless the client turned them off.
+    fn offered_paths(&self, paths: &[StorePath]) -> BTreeSet<StorePath> {
+        match self.substitute {
+            true => self.store().offered_paths(paths),
+            false => BTreeSet::new(),
+        }
+    }
+
     fn substitutable_infos(&self, paths: &[StorePath]) -> BTreeMap<StorePath, NarInfo> {
         if !self.substitute {
             return BTreeMap::new();

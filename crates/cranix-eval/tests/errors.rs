@@ -702,6 +702,7 @@ fn generic_closure_takes_equal_keys_once() {
         r#"[ 1 "a" ]"#,
         r#"[ "a" "b" /a ]"#,
         r#"[ "a" [ 1 ] ]"#,
+        r#"[ [ 1 1 "a" ] [ 1 1 2 ] ]"#,
         "[ [ 1 ] 1 ]",
         "[ null null ]",
     ] {

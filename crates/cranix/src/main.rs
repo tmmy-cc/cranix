@@ -1292,7 +1292,10 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
                 }
             },
             (v, n) => {
-                let Value::Attrs(a) = &v else {
+                let Some(a) = (match &v {
+                    Value::Attrs(a) if n.is_err() => Some(a),
+                    _ => None,
+                }) else {
                     let want = if n.is_ok() { "list" } else { "set" };
                     return err(format!(
                         "the expression selected by the selection path '{path}' should be a {want} but is {}",
@@ -2484,7 +2487,7 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         Some("ensure") => {
             // Substitutes the paths that are not valid yet, as
             // `nix-store --realise` does for paths that are no derivations.
-            let paths = args[1..].iter().map(|a| parse(a));
+            let paths = args[1..].iter().map(parse);
             return store.ensure_paths(&paths.collect::<Result<Vec<_>, _>>()?);
         }
         Some("read-log") => {

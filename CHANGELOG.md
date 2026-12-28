@@ -18,7 +18,10 @@ names the Nix release it is compatible with.
 ### Fixed
 
 - `nix-env -qa` and `nix-env -i` find the packages Nix finds: a package that fails with `throw` is left out only when the failing part is shown, one with several names is listed under the first, names such as `with space` are passed over, lists are searched, and `-A` takes the number of a list element
-- `builtins.genericClosure` takes `1` and `1.0` as the same key, as Nix does
+- `nix-env -i` and `-u` choose among packages of one name as Nix does: one for this system first, then by priority, where none counts as 0. `-u` leaves packages with `keep` and never lowers the priority, and its names select from the expression. `-iA` takes quoted names
+- `nix-env -q --status` and `--prebuilt-only` ask the substituters also for valid paths and through a daemon
+- `-A 1` takes the list element 1, and is an error for a set, as in Nix
+- `builtins.genericClosure` takes `1` and `1.0` as the same key and refuses all lists that cannot be compared, as Nix does
 
 ## [0.3.0] - 2026-12-28
 

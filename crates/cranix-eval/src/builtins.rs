@@ -1797,12 +1797,11 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     )?;
     let mut todo: std::collections::VecDeque<Value> =
         ev.force_list(&start)?.iter().map(Item::get).collect();
-    // The keys that are no plain values, compared one by one.
-    let mut seen_keys: Vec<Value> = Vec::new();
     // Nix keeps the keys in an ordered set, so a key that cannot be
-    // compared with one already seen is an error (Nix 2.35). These stand for
-    // the keys seen so far: one of each plain type, whose values all
-    // compare with each other, and every other key cut to its shape.
+    // compared with one already seen is an error (Nix 2.35). Plain values
+    // of one type all compare with each other, so one of each type stands
+    // for the others; keys that are no plain values are compared one by one.
+    let mut seen_keys: Vec<Value> = Vec::new();
     let mut shapes: Vec<Value> = Vec::new();
     let mut plain_shapes: HashSet<std::mem::Discriminant<PlainKey>> = HashSet::new();
     let mut seen_plain: HashSet<PlainKey> = HashSet::new();
@@ -1817,8 +1816,11 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
         )?;
         let plain = PlainKey::of(&k);
         let known = plain.as_ref().map(std::mem::discriminant);
-        if shapes.len() != 1 || known.is_none_or(|d| !plain_shapes.contains(&d)) {
-            for prev in &shapes {
+        if shapes.len() != 1
+            || !seen_keys.is_empty()
+            || known.is_none_or(|d| !plain_shapes.contains(&d))
+        {
+            for prev in shapes.iter().chain(&seen_keys) {
                 ev.compare(&k, prev)?;
             }
         }
@@ -1838,7 +1840,6 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
                     }
                 }
                 if !dup {
-                    shapes.push(truncate_key(&k, 2));
                     seen_keys.push(k);
                 }
                 !dup
@@ -1872,30 +1873,6 @@ impl PlainKey {
             Value::Path(p) => PlainKey::Path(p.clone()),
             _ => return None,
         })
-    }
-}
-
-/// A key cut down to the depth the comparability check needs: lists and sets
-/// keep a few entries with their values truncated the same way, so that a
-/// set of distinct shapes stays small while still exposing every
-/// incomparable pair Nix would reject.
-fn truncate_key(v: &Value, depth: usize) -> Value {
-    match v {
-        Value::List(l) => Value::list(
-            l.iter()
-                .take(2)
-                .map(|i| truncate_key(&i.get(), depth.saturating_sub(1)))
-                .collect(),
-        ),
-        Value::Attrs(a) if depth > 0 => {
-            let v: Vec<(Sym, Value)> = a
-                .iter()
-                .map(|(k, val)| (k.clone(), truncate_key(&val.get(), depth - 1)))
-                .collect();
-            Value::attrs(Attrs::from_sorted(v))
-        }
-        Value::Attrs(_) => Value::attrs(Attrs::default()),
-        other => other.clone(),
     }
 }
 

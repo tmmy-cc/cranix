@@ -187,3 +187,74 @@ fn installing_and_upgrading_choose_the_best_version() {
     let out = env.output("tool.nix", &["-qc"]);
     assert_eq!(lines(&out), ["tool-1.0 < 1.10"]);
 }
+
+#[test]
+fn failing_packages_hide_no_others() {
+    // The sets of these calls are gone after each of them, so later ones
+    // can have the same address.
+    let env = Env::new("addresses");
+    let calls = r#"
+      let g = bad: n: { a ? 1 }: { type = "derivation"; name = if bad then throw "x" else "good-${toString n}"; system = builtins.currentSystem; };
+      in builtins.genList (i: g (i / 2 * 2 == i) i) 400
+    "#;
+    fs::write(env.root.join("calls.nix"), calls).unwrap();
+    assert_eq!(lines(&env.output("calls.nix", &["-qa"])).len(), 200);
+}
+
+#[test]
+fn priorities_and_systems_decide_as_in_nix() {
+    let env = Env::new("choice");
+    let set = r#"
+      let d = n: m: derivation { name = n; system = m.system or builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; } // { meta = removeAttrs m [ "system" ]; };
+      in {
+        a = d "p-1" { priority = 1; };
+        b = d "p-2" { };
+        c = d "zz-1" { };
+        d = d "zz-2" { system = "x-y"; };
+        e = d "low-1" { };
+        f = d "low-2" { priority = 3; };
+        g = d "old-1" { };
+        h = d "old-2" { };
+        "1" = d "one-1" { };
+        "q.r" = d "qr-1" { };
+        other = d "foreign-1" { system = "x-y"; };
+      }
+    "#;
+    fs::write(env.root.join("set.nix"), set).unwrap();
+    let run = |args: &[&str]| {
+        let out = env.output("set.nix", args);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), err)
+    };
+    let installs = |args: &[&str], names: &[&str]| {
+        let (ok, err) = run(args);
+        assert!(ok, "{err}");
+        let shown = err.lines().filter_map(|l| l.strip_prefix("installing "));
+        let wanted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+        assert_eq!(shown.collect::<Vec<_>>(), wanted);
+    };
+    // No priority counts as 0, the best of these.
+    installs(&["-i", "--dry-run", "p"], &["p-2"]);
+    installs(&["-i", "--dry-run", "zz", "zz"], &["zz-1"]);
+    installs(&["-iA", "--dry-run", "\"q.r\""], &["qr-1"]);
+    installs(&["-iA", "--dry-run", "other"], &["foreign-1"]);
+    let (ok, err) = run(&["-iA", "--dry-run", "1"]);
+    assert!(
+        !ok && err.contains("should be a list but is a set"),
+        "{err}"
+    );
+
+    installs(&["-iA", "e", "g"], &["low-1", "old-1"]);
+    // `low-2` has a lower priority than what is installed.
+    let (ok, err) = run(&["-u", "--dry-run"]);
+    assert!(ok && err.trim() == "upgrading 'old-1' to 'old-2'", "{err}");
+    let (ok, err) = run(&["-u", "--dry-run", "old-2"]);
+    assert!(ok && err.contains("upgrading 'old-1'"), "{err}");
+    let (ok, err) = run(&["-u", "nosuch"]);
+    assert!(
+        !ok && err.contains("selector 'nosuch' matches no derivations"),
+        "{err}"
+    );
+    assert!(run(&["--set-flag", "keep", "true", "old"]).0);
+    assert_eq!(run(&["-u", "--dry-run"]), (true, String::new()));
+}

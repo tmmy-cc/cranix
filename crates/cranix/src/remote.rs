@@ -288,6 +288,13 @@ impl Session {
         self.conn.query_valid_paths(ps)
     }
 
+    pub fn query_substitutable_paths(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+    ) -> Result<BTreeSet<StorePath>, String> {
+        self.conn.query_substitutable_paths(ps)
+    }
+
     pub fn query_path_info(
         &mut self,
         p: &StorePath,
