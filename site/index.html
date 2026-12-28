@@ -216,7 +216,7 @@
                     <p><strong>Nix</strong> is the reference: every feature the ecosystem relies on exists there first. <strong>Lix</strong> keeps Nix’s architecture and compatibility and focuses on code quality, error messages and governance. <strong>Snix</strong> splits Nix into independent services, a good fit for building infrastructure out of Nix concepts. <strong>cranix</strong> keeps Nix’s single-machine shape and its compatibility promise, in Rust, with supply-chain features built in.</p>
                     <h3>Choosing</h3>
                     <ul>
-                        <li><strong>Running NixOS or a fleet:</strong> cranix is built for this, with a NixOS module and daemon. Production readiness is tracked in <a href="https://github.com/tmmy-cc/cranix/issues/37">issue #37</a>; until it lands, keep Nix or Lix available as a fallback.</li>
+                        <li><strong>Running NixOS or a fleet:</strong> cranix is built for this, with a NixOS module and daemon. NixOS VM tests, nixpkgs-wide <code>drvPath</code> parity, fuzzing and soak tests back it. It is still young, so keep Nix or Lix available as a fallback.</li>
                         <li><strong>Building infrastructure from Nix concepts</strong> such as remote evaluation or alternative store backends: Snix.</li>
                         <li><strong>Embedding Nix evaluation in a Rust program:</strong> cranix’s crates.</li>
                     </ul>
@@ -382,6 +382,7 @@
                 <div class="prose reveal">
                     <h3>What works</h3>
                     <ul>
+                        <li>nixpkgs: all 257,954 <code>drvPath</code>s of <code>release.nix</code> for Linux and macOS on x86_64 and aarch64 are those of Nix 2.35.6 (revision <code>2ced669</code>, compared every night with the revision cranix pins).</li>
                         <li>The Nix language, string contexts, derivations with structured attributes, multiple outputs, fixed-output derivations and import from derivation.</li>
                         <li>Content-addressed and impure derivations behind the <code>ca-derivations</code> and <code>impure-derivations</code> experimental features, and the <code>git-hashing</code> feature.</li>
                         <li>Flakes: <code>flake.nix</code>, <code>flake.lock</code> version 7, registries; lock files are interchangeable with Nix’s.</li>
@@ -396,11 +397,11 @@
                     <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
                     <h3>What doesn’t, yet</h3>
                     <ul>
-                        <li><code>nix repl</code> has no debugger, and lacks some commands Nix has (<code>:te</code>, <code>:log</code>, <code>:reload</code>, <code>:sh</code> and their peers).</li>
-                        <li><code>auto-allocate-uids</code> and derivations requiring <code>uid-range</code> are not supported on macOS; use <code>build-users-group</code>.</li>
-                        <li>System call filtering covers the Linux architectures the filter is built for; other ones run builds without it.</li>
-                        <li><code>drvPath</code> parity is tested for selected nixpkgs attributes; nixpkgs-wide parity is part of <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a>.</li>
-                        <li>Commands not listed in the <a href="https://github.com/tmmy-cc/cranix#usage">README</a> are not implemented.</li>
+                        <li>The debugger: <code>--debugger</code> and the REPL commands that go with it.</li>
+                        <li><code>nix search</code>, <code>nix log</code>, <code>nix why-depends</code>, <code>nix edit</code> and <code>nix bundle</code>.</li>
+                        <li>These operations of <code>nix-store</code>: <code>--delete</code>, <code>--optimise</code>, <code>--export</code>, <code>--import</code>, <code>--add-fixed</code>, <code>--print-fixed-path</code>, <code>--print-env</code>, <code>--verify-path</code>, <code>--repair-path</code> and <code>--verify --repair</code>. <code>cranix store delete</code> and <code>store optimise</code> do the work of the first two.</li>
+                        <li><code>nix nar ls</code>, <code>nar cat</code> and <code>nar pack</code> (<code>nar dump</code> here), <code>nix store repair</code> and <code>store copy-log</code>, <code>nix registry pin</code>, <code>nix config check</code> and <code>nix help</code>.</li>
+                        <li>Generations of <code>nix-channel</code>, <code>nix-env --switch-profile</code>, and some rarely used options and old names of commands. A missing command ends with an error.</li>
                     </ul>
                     <p>Found a difference from Nix 2.35.6? That’s a bug: please <a href="https://github.com/tmmy-cc/cranix/issues">open an issue</a>.</p>
                 </div>
@@ -910,7 +911,7 @@
                     <h3>Report a bug</h3>
                     <p><a href="https://github.com/tmmy-cc/cranix/issues">Open an issue</a> with the command you ran, what Nix 2.35.6 does, and what cranix does instead. For security issues, please follow the <a href="#security">security policy</a> instead.</p>
                     <h3>Find something to work on</h3>
-                    <p>The <a href="https://github.com/tmmy-cc/cranix/issues/13">roadmap</a> and <a href="https://github.com/tmmy-cc/cranix/issues/37">production readiness</a> issues track what is planned. Comment on an issue before starting larger work, so we can agree on the approach.</p>
+                    <p>The <a href="https://github.com/tmmy-cc/cranix/issues">open issues</a> and <a href="#compatibility">what cranix lacks</a> show what there is to do. Comment on an issue before starting larger work, so we can agree on the approach.</p>
                     <h3>Make a change</h3>
                     <p>In a <a href="#build">checkout of the repository</a>, run the tests with the pinned toolchain:</p>
                     <div class="code-block">

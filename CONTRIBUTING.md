@@ -11,9 +11,9 @@ Open an issue with the command, what Nix 2.35.6 does and what cranix does.
 
 ## Finding work
 
-The roadmap ([#13](https://github.com/tmmy-cc/cranix/issues/13)) and
-production readiness ([#37](https://github.com/tmmy-cc/cranix/issues/37))
-issues track what is planned. Comment on an issue before larger work.
+The [open issues](https://github.com/tmmy-cc/cranix/issues) and the
+[list of what cranix lacks](https://cranix.cc/#compatibility) show what
+there is to do. Comment on an issue before larger work.
 
 ## Making a change
 
