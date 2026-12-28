@@ -1,16 +1,18 @@
 //! `cranix nix-env`: installs, upgrades, removes and queries packages in a
 //! profile whose generations hold `manifest.nix`, as `nix-env` does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use cranix_core::StorePath;
+use cranix_eval::error::{ErrKind, Frame};
 use cranix_eval::print::fmt_float;
 use cranix_eval::value::Sym;
 use cranix_eval::xml::XmlText;
 use cranix_eval::{Eval, Value};
 use serde_json::{Map, Value as J, json};
 
-use crate::profiles::{self, DrvName, compare_versions};
+use crate::profiles::{self, DrvName, Selector, compare_versions, split_name};
 use crate::{Cli, auto_call, cwd, render_error};
 
 const USAGE: &str = "\
@@ -25,6 +27,129 @@ operations:
   --set-flag NAME VALUE NAME...
   --rollback | --switch-generation N | -G N
   --list-generations | --delete-generations old|Nd|+N|N...";
+
+fn priority_of(v: Option<&J>) -> i64 {
+    match v {
+        Some(J::Number(n)) => n.as_i64().unwrap_or(5),
+        Some(J::String(s)) => s.parse().unwrap_or(5),
+        _ => 5,
+    }
+}
+
+/// A derivation of the `-f` expression of which only the name has been
+/// evaluated. Nixpkgs has a hundred thousand, and evaluating the paths and
+/// the metadata of all takes many times the time and memory of the names.
+struct Package {
+    value: Value,
+    name: String,
+    attr_path: String,
+}
+
+impl Package {
+    fn version(&self) -> &str {
+        split_name(&self.name).1
+    }
+
+    fn priority(&self, ev: &Eval) -> cranix_eval::R<i64> {
+        let Some(meta) = ev.force_attrs(&self.value)?.get_str("meta") else {
+            return Ok(5);
+        };
+        let p = match ev.force_attrs(&meta)?.get_str("priority") {
+            Some(p) => meta_json(ev, &p, 0)?,
+            None => None,
+        };
+        Ok(priority_of(p.as_ref()))
+    }
+
+    /// Whether this package is the better choice than `other` of the same
+    /// name: by its priority, then by its version.
+    fn beats(&self, ev: &Eval, other: &Package) -> cranix_eval::R<bool> {
+        let (own, others) = (self.priority(ev)?, other.priority(ev)?);
+        let newer = || compare_versions(self.version(), other.version()).is_gt();
+        Ok(own < others || own == others && newer())
+    }
+
+    fn elem(&self, ev: &Eval) -> cranix_eval::R<Elem> {
+        elem_of(ev, &self.value, &self.attr_path)
+    }
+}
+
+/// What a query lists by name.
+trait Named {
+    fn name(&self) -> &str;
+    fn attr_path(&self) -> &str;
+}
+
+impl Named for Package {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn attr_path(&self) -> &str {
+        &self.attr_path
+    }
+}
+
+impl Named for Elem {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn attr_path(&self) -> &str {
+        &self.attr_path
+    }
+}
+
+/// The parts of an element to evaluate; the others stay empty.
+#[derive(Clone, Copy)]
+struct Parts {
+    out_path: bool,
+    drv_path: bool,
+    system: bool,
+    /// The outputs, and whether with their paths.
+    outputs: Option<bool>,
+    /// Leaves out the outputs that `meta.outputsToInstall` does not name.
+    to_install: bool,
+    output_name: bool,
+    meta: Metadata,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Metadata {
+    Nothing,
+    Description,
+    All,
+}
+
+impl Parts {
+    const ALL: Parts = Parts {
+        out_path: true,
+        drv_path: true,
+        system: true,
+        outputs: Some(true),
+        to_install: true,
+        output_name: true,
+        meta: Metadata::All,
+    };
+
+    /// What `--query` prints with the options `o`.
+    fn shown(o: &Opts) -> Parts {
+        let structured = o.json || o.xml;
+        Parts {
+            out_path: o.status || o.prebuilt,
+            drv_path: o.drv_path_col,
+            system: o.system_col || structured,
+            outputs: (o.out_path_col || structured).then_some(o.out_path_col),
+            to_install: false,
+            output_name: structured,
+            meta: match (o.meta && structured, o.description_col) {
+                (true, _) => Metadata::All,
+                (_, true) => Metadata::Description,
+                _ => Metadata::Nothing,
+            },
+        }
+    }
+}
 
 /// An element of a user environment, as `manifest.nix` stores it.
 #[derive(Clone, Debug)]
@@ -54,11 +179,7 @@ impl Elem {
     }
 
     fn priority(&self) -> i64 {
-        match self.meta.get("priority") {
-            Some(J::Number(n)) => n.as_i64().unwrap_or(5),
-            Some(J::String(s)) => s.parse().unwrap_or(5),
-            _ => 5,
-        }
+        priority_of(self.meta.get("priority"))
     }
 
     fn active(&self) -> bool {
@@ -144,11 +265,28 @@ fn get_str(ev: &Eval, a: &cranix_eval::value::Attrs, k: &str) -> cranix_eval::R<
 
 /// Reads an element from a derivation or a `manifest.nix` entry.
 pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
+    read_elem(ev, v, attr_path, Parts::ALL)
+}
+
+fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval::R<Elem> {
     let a = ev.force_attrs(v)?;
-    let name = get_str(ev, &a, "name")?.unwrap_or_default();
-    let out_path = get_str(ev, &a, "outPath")?.unwrap_or_default();
+    let text = |wanted: bool, k: &str| match wanted {
+        true => get_str(ev, &a, k),
+        false => Ok(None),
+    };
+    let name = text(true, "name")?.unwrap_or_default();
+    let out_path = text(parts.out_path || parts.outputs == Some(true), "outPath")?;
+    let out_path = out_path.unwrap_or_default();
     let mut meta = Map::new();
-    if let Some(m) = a.get_str("meta")
+    if parts.meta == Metadata::Description
+        && let Some(m) = a.get_str("meta")
+        && let Some(d) = ev.force_attrs(&m)?.get_str("description")
+        && let Some(j) = meta_json(ev, &d, 0)?
+    {
+        meta.insert("description".into(), j);
+    }
+    if parts.meta == Metadata::All
+        && let Some(m) = a.get_str("meta")
         && let Ok(m) = ev.force_attrs(&m)
     {
         for (k, x) in m.iter() {
@@ -159,42 +297,45 @@ pub fn elem_of(ev: &Eval, v: &Value, attr_path: &str) -> cranix_eval::R<Elem> {
             }
         }
     }
-    let mut names: Vec<String> = match a.get_str("outputs") {
-        Some(o) => ev
-            .force_list(&o)?
-            .iter()
-            .map(|x| ev.force_plain_str(x))
-            .collect::<Result<_, _>>()?,
-        None => vec!["out".into()],
-    };
-    if let Some(J::Array(want)) = meta.get("outputsToInstall") {
-        let want: BTreeSet<&str> = want.iter().filter_map(J::as_str).collect();
-        names.retain(|n| want.contains(n.as_str()));
-    }
     let mut outputs = Vec::new();
-    for n in names {
-        let p = match a.get(&Sym::new(&n)) {
-            Some(o) => match get_str(ev, &ev.force_attrs(&o)?, "outPath")? {
-                Some(p) => p,
-                None => continue,
-            },
-            None if n == "out" => out_path.clone(),
-            None => continue,
+    if let Some(with_paths) = parts.outputs {
+        let mut names: Vec<String> = match a.get_str("outputs") {
+            Some(o) => ev
+                .force_list(&o)?
+                .iter()
+                .map(|x| ev.force_plain_str(x))
+                .collect::<Result<_, _>>()?,
+            None => vec!["out".into()],
         };
-        outputs.push((n, p));
-    }
-    // Nix lists outputs by name.
-    outputs.sort();
-    if outputs.is_empty() {
-        outputs.push(("out".into(), out_path.clone()));
+        if let Some(J::Array(want)) = meta.get("outputsToInstall").filter(|_| parts.to_install) {
+            let want: BTreeSet<&str> = want.iter().filter_map(J::as_str).collect();
+            names.retain(|n| want.contains(n.as_str()));
+        }
+        for n in names {
+            let p = match a.get(&Sym::new(&n)) {
+                _ if !with_paths => String::new(),
+                Some(o) => match get_str(ev, &ev.force_attrs(&o)?, "outPath")? {
+                    Some(p) => p,
+                    None => continue,
+                },
+                None if n == "out" => out_path.clone(),
+                None => continue,
+            };
+            outputs.push((n, p));
+        }
+        // Nix lists outputs by name.
+        outputs.sort();
+        if outputs.is_empty() {
+            outputs.push(("out".into(), out_path.clone()));
+        }
     }
     Ok(Elem {
         name,
-        system: get_str(ev, &a, "system")?.filter(|s| !s.is_empty()),
+        system: text(parts.system, "system")?.filter(|s| !s.is_empty()),
         out_path,
-        drv_path: get_str(ev, &a, "drvPath")?,
+        drv_path: text(parts.drv_path, "drvPath")?,
         outputs,
-        output_name: get_str(ev, &a, "outputName")?.unwrap_or_default(),
+        output_name: text(parts.output_name, "outputName")?.unwrap_or_default(),
         meta,
         attr_path: attr_path.to_string(),
     })
@@ -230,11 +371,7 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
 /// `nix-env -i DRV`, for the repl's `:i`: adds the derivation's package to
 /// the default profile, after building it. An environment of `nix profile`
 /// there fails as `nix-env` does, and leaves it as it was.
-pub fn install_derivation(
-    cli: &Cli,
-    ev: &Eval,
-    drv: &cranix_core::StorePath,
-) -> Result<(), String> {
+pub fn install_derivation(cli: &Cli, ev: &Eval, drv: &StorePath) -> Result<(), String> {
     let elem = elem_of_path(ev, &ev.store.dir.print(drv))?;
     let profile = match std::env::var_os("NIX_PROFILE").map(PathBuf::from) {
         Some(p) => profiles::absolute(&p)?,
@@ -358,8 +495,12 @@ struct Opts {
 }
 
 impl Opts {
-    fn shows_system(&self, e: &Elem) -> bool {
-        self.system_filter == "*" || e.system.as_ref() == Some(&self.system_filter)
+    fn shows_system(&self, ev: &Eval, p: &Package) -> cranix_eval::R<bool> {
+        if self.system_filter == "*" {
+            return Ok(true);
+        }
+        let system = get_str(ev, &ev.force_attrs(&p.value)?, "system")?;
+        Ok(system.as_ref() == Some(&self.system_filter))
     }
 }
 
@@ -486,11 +627,11 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "uninstall" => {
-            let sel: Vec<DrvName> = rest.iter().map(|s| DrvName::parse(s)).collect();
+            let sel: Vec<Selector> = rest.iter().map(|s| Selector::parse(s)).collect();
             let mut kept = Vec::new();
             for e in installed(&ev, &profile)? {
                 let by_path = rest.iter().any(|r| r == &e.out_path);
-                if by_path || sel.iter().any(|s| s.matches(&e.drv_name())) {
+                if by_path || sel.iter().any(|s| s.matches(&e.name)) {
                     eprintln!("uninstalling '{}'", e.name);
                 } else {
                     kept.push(e);
@@ -515,11 +656,11 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             let [flag, value, names @ ..] = rest.as_slice() else {
                 return Err("--set-flag requires a flag name, a value and package names".into());
             };
-            let sel: Vec<DrvName> = names.iter().map(|s| DrvName::parse(s)).collect();
+            let sel: Vec<Selector> = names.iter().map(|s| Selector::parse(s)).collect();
             let mut elems = installed(&ev, &profile)?;
             for e in elems
                 .iter_mut()
-                .filter(|e| sel.iter().any(|s| s.matches(&e.drv_name())))
+                .filter(|e| sel.iter().any(|s| s.matches(&e.name)))
             {
                 // Nix stores every flag as a string.
                 e.meta.insert(flag.clone(), J::String(value.clone()));
@@ -661,109 +802,156 @@ fn channel_exprs(dir: &Path, seen: &mut BTreeSet<String>, text: &mut String) {
     }
 }
 
-/// The derivations in `v`: `v` itself, the elements of a list, or the
-/// attributes of a set, descending into sets with `recurseForDerivations`.
-fn derivations(
-    ev: &Eval,
-    v: &Value,
-    prefix: &str,
-    top: bool,
-    out: &mut Vec<Elem>,
-) -> cranix_eval::R<()> {
-    let v = ev.force(v)?;
-    let join = |k: &str| {
-        if prefix.is_empty() {
-            k.to_string()
-        } else {
-            format!("{prefix}.{k}")
-        }
-    };
-    match &v {
-        Value::Attrs(a) if ev.is_derivation(a)? => out.push(elem_of(ev, &v, prefix)?),
-        Value::Attrs(a) => {
-            let recurse = top
-                || matches!(
-                    a.get_str("recurseForDerivations").map(|r| ev.force(&r)),
-                    Some(Ok(Value::Bool(true)))
-                );
-            if !recurse {
-                return Ok(());
-            }
-            let mut entries: Vec<_> = a
-                .iter()
-                .map(|(k, x)| (k.as_str().to_string(), x.get()))
-                .collect();
-            entries.sort_by(|x, y| x.0.cmp(&y.0));
-            for (k, x) in entries {
-                // Attributes that fail to evaluate are not derivations.
-                let Ok(x) = ev.force(&x) else { continue };
-                if let Value::Attrs(b) = &x {
-                    if ev.is_derivation(b)? {
-                        if let Ok(e) = elem_of(ev, &x, &join(&k)) {
-                            out.push(e);
-                        }
-                    } else {
-                        derivations(ev, &x, &join(&k), false, out)?;
-                    }
-                }
-            }
-        }
-        Value::List(l) if top => {
-            for (i, x) in l.iter().enumerate() {
-                derivations(ev, &x.get(), &join(&i.to_string()), false, out)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+/// Collects the derivations of an expression.
+struct Search<'a> {
+    ev: &'a Eval,
+    cli: &'a Cli,
+    /// The derivations seen so far, by the address of their sets: one with
+    /// several names is listed under the first.
+    seen: HashSet<usize>,
+    found: Vec<Package>,
 }
 
-fn available(cli: &Cli, ev: &Eval, o: &Opts) -> Result<Vec<Elem>, String> {
-    let r = top_value(cli, ev, o).and_then(|v| {
-        let mut out = Vec::new();
-        let combine = match ev.force(&v)? {
-            Value::Attrs(a) if a.get_str("_combineChannels").is_some() => Some(a),
-            _ => None,
-        };
-        match combine {
-            // Each expression of a `~/.nix-defexpr` directory is searched
-            // as if it were the top-level one.
-            Some(a) => {
-                let mut entries: Vec<_> = a
-                    .iter()
-                    .filter(|(k, _)| k.as_str() != "_combineChannels")
-                    .map(|(k, x)| (k.as_str().to_string(), x.clone()))
-                    .collect();
-                entries.sort_by(|x, y| x.0.cmp(&y.0));
-                for (k, x) in entries {
-                    derivations(ev, &auto_call(ev, cli, x.get())?, &k, true, &mut out)?;
-                }
+/// Whether Nix looks into an attribute of this name.
+fn is_attr_name(s: &str) -> bool {
+    let rest = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+');
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.bytes().all(rest)
+}
+
+impl Search<'_> {
+    /// Takes the value at `path` if it is a derivation or fails with an
+    /// assertion or `throw`, as unsupported packages do. `false` leaves it
+    /// to the caller.
+    fn takes(&mut self, v: &Value, path: &str) -> cranix_eval::R<bool> {
+        let r = self.ev.force(v).and_then(|v| {
+            let Value::Attrs(a) = &v else {
+                return Ok(false);
+            };
+            if !self.ev.is_derivation(a)? {
+                return Ok(false);
             }
-            None => derivations(ev, &v, "", true, &mut out)?,
+            if self.seen.insert(a.addr()) {
+                let Some(name) = get_str(self.ev, a, "name")? else {
+                    return cranix_eval::eval::err("derivation name missing");
+                };
+                self.found.push(Package {
+                    name,
+                    attr_path: path.to_string(),
+                    value: v,
+                });
+            }
+            Ok(true)
+        });
+        match r {
+            Err(e) if matches!(e.kind, ErrKind::Throw | ErrKind::Assert) => Ok(true),
+            r => r,
         }
-        out.retain(|e| o.shows_system(e));
-        Ok(out)
-    });
+    }
+
+    /// Takes the derivations in `v`: `v` itself, the elements of a list, or
+    /// the attributes of a set and of its sets with `recurseForDerivations`.
+    fn walk(&mut self, v: &Value, path: &str) -> cranix_eval::R<()> {
+        let v = auto_call(self.ev, self.cli, v.clone())?;
+        if self.takes(&v, path)? {
+            return Ok(());
+        }
+        let join = |k: &str| match path {
+            "" => k.to_string(),
+            _ => format!("{path}.{k}"),
+        };
+        match &v {
+            Value::Attrs(a) => {
+                // Each expression of a `~/.nix-defexpr` directory is
+                // searched as if it were the top-level one.
+                let combined = a.get_str("_combineChannels").is_some();
+                let mut entries: Vec<_> = a.iter().map(|(k, x)| (k.clone(), x.get())).collect();
+                entries.sort_by(|x, y| x.0.as_str().cmp(y.0.as_str()));
+                for (k, x) in entries {
+                    if !is_attr_name(k.as_str()) {
+                        continue;
+                    }
+                    let path = join(k.as_str());
+                    if combined {
+                        self.walk(&x, &path)?;
+                    } else if !self.takes(&x, &path)?
+                        && let Value::Attrs(b) = self.ev.force(&x)?
+                        && let Some(r) = b.get_str("recurseForDerivations")
+                        && self.ev.force_bool(&r)?
+                    {
+                        self.walk(&x, &path)?;
+                    }
+                }
+                Ok(())
+            }
+            Value::List(l) => {
+                for (i, x) in l.iter().enumerate() {
+                    let path = join(&i.to_string());
+                    if !self.takes(&x.get(), &path)? {
+                        self.walk(&x.get(), &path)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => cranix_eval::eval::err(
+                "expression does not evaluate to a derivation (or a set or list of those)",
+            ),
+        }
+    }
+}
+
+/// The derivations in `v`, which is at `path`, for the system asked for.
+fn derivations(
+    cli: &Cli,
+    ev: &Eval,
+    o: &Opts,
+    v: &Value,
+    path: &str,
+) -> cranix_eval::R<Vec<Package>> {
+    let mut search = Search {
+        ev,
+        cli,
+        seen: HashSet::new(),
+        found: Vec::new(),
+    };
+    search.walk(v, path)?;
+    let mut out = Vec::new();
+    for p in search.found {
+        if o.shows_system(ev, &p)? {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+fn available(cli: &Cli, ev: &Eval, o: &Opts) -> Result<Vec<Package>, String> {
+    let r = top_value(cli, ev, o).and_then(|v| derivations(cli, ev, o, &v, ""));
     r.map_err(|e| render_error(ev, cli, &e))
 }
 
 /// The derivations at attribute path `path` of the `-f` expression.
-fn by_attr(cli: &Cli, ev: &Eval, o: &Opts, path: &str) -> Result<Vec<Elem>, String> {
+fn by_attr(cli: &Cli, ev: &Eval, o: &Opts, path: &str) -> Result<Vec<Package>, String> {
     let r = top_value(cli, ev, o).and_then(|mut v| {
         for k in path.split('.').filter(|k| !k.is_empty()) {
-            v = match ev.force_attrs(&v)?.get(&Sym::new(k)) {
-                Some(x) => auto_call(ev, cli, x.clone())?,
-                None => {
-                    return cranix_eval::eval::err(format!(
-                        "attribute '{k}' in selection path '{path}' not found"
-                    ));
-                }
+            let set = ev.force(&v)?;
+            let found = match (&set, k.parse::<usize>()) {
+                (Value::List(l), Ok(i)) => match l.iter().nth(i) {
+                    Some(x) => Some(x.get()),
+                    None => {
+                        return cranix_eval::eval::err(format!(
+                            "list index {i} in selection path '{path}' is out of range"
+                        ));
+                    }
+                },
+                _ => ev.force_attrs(&set)?.get(&Sym::new(k)),
             };
+            let Some(x) = found else {
+                return cranix_eval::eval::err(format!(
+                    "attribute '{k}' in selection path '{path}' not found"
+                ));
+            };
+            v = auto_call(ev, cli, x)?;
         }
-        let mut out = Vec::new();
-        derivations(ev, &v, path, true, &mut out)?;
-        out.retain(|e| o.shows_system(e));
-        Ok(out)
+        derivations(cli, ev, o, &v, path)
     });
     r.map_err(|e| render_error(ev, cli, &e))
 }
@@ -814,25 +1002,23 @@ fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
 
 /// Of the derivations matching each selector, the best one per name: the
 /// highest priority, then the newest version.
-fn select(avail: &[Elem], selectors: &[String]) -> Result<Vec<Elem>, String> {
-    let mut out: Vec<Elem> = Vec::new();
-    for s in selectors {
-        let sel = DrvName::parse(s);
-        let mut best: Vec<Elem> = Vec::new();
-        for e in avail.iter().filter(|e| sel.matches(&e.drv_name())) {
-            let n = e.drv_name();
-            match best.iter_mut().find(|b| b.drv_name().name == n.name) {
-                Some(b) => {
-                    let better = e.priority() < b.priority()
-                        || (e.priority() == b.priority()
-                            && compare_versions(&n.version, &b.drv_name().version).is_gt());
-                    if better {
-                        *b = e.clone();
-                    }
+fn select(cli: &Cli, ev: &Eval, avail: &[Package], args: &[String]) -> Result<Vec<Elem>, String> {
+    let mut out = Vec::new();
+    for s in args {
+        let sel = Selector::parse(s);
+        let r = (|| -> cranix_eval::R<Vec<Elem>> {
+            let mut best: Vec<&Package> = Vec::new();
+            for p in avail.iter().filter(|p| sel.matches(&p.name)) {
+                let name = split_name(&p.name).0;
+                match best.iter_mut().find(|b| split_name(&b.name).0 == name) {
+                    Some(b) if p.beats(ev, b)? => *b = p,
+                    Some(_) => {}
+                    None => best.push(p),
                 }
-                None => best.push(e.clone()),
             }
-        }
+            best.into_iter().map(|p| p.elem(ev)).collect()
+        })();
+        let best: Vec<Elem> = r.map_err(|e| render_error(ev, cli, &e))?;
         if best.is_empty() {
             return Err(format!("selector '{s}' matches no derivations"));
         }
@@ -849,13 +1035,15 @@ fn resolve(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<Vec<Elem>,
         if a.starts_with('/') && !o.attr {
             new.push(elem_of_path(ev, a)?);
         } else if o.attr {
-            new.extend(by_attr(cli, ev, o, a)?);
+            for p in by_attr(cli, ev, o, a)? {
+                new.push(p.elem(ev).map_err(|e| render_error(ev, cli, &e))?);
+            }
         } else {
             names.push(a.clone());
         }
     }
     if !names.is_empty() {
-        new.extend(select(&available(cli, ev, o)?, &names)?);
+        new.extend(select(cli, ev, &available(cli, ev, o)?, &names)?);
     }
     Ok(new)
 }
@@ -885,37 +1073,35 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
 }
 
 fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String> {
-    let sel: Vec<DrvName> = args.iter().map(|s| DrvName::parse(s)).collect();
+    let sel: Vec<Selector> = args.iter().map(|s| Selector::parse(s)).collect();
     let avail = available(cli, ev, o)?;
+    let mut by_name: HashMap<&str, Vec<&Package>> = HashMap::new();
+    for p in &avail {
+        by_name.entry(split_name(&p.name).0).or_default().push(p);
+    }
+    let best_for = |e: &Elem| -> cranix_eval::R<Option<Elem>> {
+        let (name, version) = split_name(&e.name);
+        let mut best: Option<&Package> = None;
+        for p in by_name.get(name).into_iter().flatten() {
+            if compare_versions(p.version(), version).is_gt()
+                && best.map_or(Ok(true), |b| p.beats(ev, b))?
+            {
+                best = Some(p);
+            }
+        }
+        best.map(|b| b.elem(ev)).transpose()
+    };
     let mut elems = installed(ev, &o.profile)?;
     let mut changed = Vec::new();
     for e in elems.iter_mut() {
-        let n = e.drv_name();
-        if !sel.is_empty() && !sel.iter().any(|s| s.matches(&n)) {
+        if !sel.is_empty() && !sel.iter().any(|s| s.matches(&e.name)) {
             continue;
         }
-        let mut best: Option<&Elem> = None;
-        for c in avail.iter().filter(|c| c.drv_name().name == n.name) {
-            let cv = c.drv_name().version;
-            if !compare_versions(&cv, &n.version).is_gt() {
-                continue;
-            }
-            let better = match best {
-                None => true,
-                Some(b) => {
-                    c.priority() < b.priority()
-                        || (c.priority() == b.priority()
-                            && compare_versions(&cv, &b.drv_name().version).is_gt())
-                }
-            };
-            if better {
-                best = Some(c);
-            }
-        }
+        let best = best_for(e).map_err(|e| render_error(ev, cli, &e))?;
         if let Some(b) = best.filter(|b| b.out_path != e.out_path) {
             eprintln!("upgrading '{}' to '{}'", e.name, b.name);
             *e = b.clone();
-            changed.push(b.clone());
+            changed.push(b);
         }
     }
     if o.dry_run || changed.is_empty() {
@@ -925,30 +1111,126 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
     create_user_env(cli, ev, &o.profile, &elems)
 }
 
-/// How the newest version of `e` among `others` compares with its own: the
-/// character Nix shows for it, and that version.
-fn compare_with(e: &Elem, others: &[Elem]) -> (char, String) {
-    let own = e.drv_name();
-    let (mut sign, mut version) = ('-', "?".to_string());
-    for other in others.iter().map(Elem::drv_name) {
-        if other.name != own.name {
-            continue;
+/// The versions there are of each package, in the order they were found.
+#[derive(Default)]
+struct Versions(HashMap<String, Vec<String>>);
+
+impl Versions {
+    fn of<T: Named>(all: &[T]) -> Versions {
+        let mut out = Versions::default();
+        for n in all.iter().map(|x| DrvName::parse(x.name())) {
+            out.0.entry(n.name).or_default().push(n.version);
         }
-        let order = compare_versions(&own.version, &other.version);
-        if order.is_lt() {
-            // Each newer version replaces the one before.
-            (sign, version) = ('<', other.version);
-        } else if order.is_eq() && sign != '<' {
-            (sign, version) = ('=', other.version);
-        } else if order.is_gt() && !matches!(sign, '<' | '=') {
-            let newer = sign == '-' || compare_versions(&version, &other.version).is_lt();
-            sign = '>';
-            if newer {
-                version = other.version;
+        out
+    }
+
+    /// How the newest version of the package compares with that of `e`: the
+    /// character Nix shows for it, and that version.
+    fn compare(&self, e: &Elem) -> (char, String) {
+        let (name, own) = split_name(&e.name);
+        let (mut sign, mut version) = ('-', "?");
+        for other in self.0.get(name).into_iter().flatten() {
+            let order = compare_versions(own, other);
+            if order.is_lt() {
+                // Each newer version replaces the one before.
+                (sign, version) = ('<', other);
+            } else if order.is_eq() && sign != '<' {
+                (sign, version) = ('=', other);
+            } else if order.is_gt() && !matches!(sign, '<' | '=') {
+                let newer = sign == '-' || compare_versions(version, other).is_lt();
+                sign = '>';
+                if newer {
+                    version = other;
+                }
+            }
+        }
+        (sign, version.to_string())
+    }
+}
+
+/// Sorts what a query found by name, after leaving out what no argument
+/// selects.
+fn selected<T: Named>(mut all: Vec<T>, args: &[String]) -> Result<Vec<T>, String> {
+    if !args.is_empty() {
+        let sel: Vec<Selector> = args.iter().map(|s| Selector::parse(s)).collect();
+        let mut hit = vec![false; sel.len()];
+        all.retain(|x| {
+            let mut found = false;
+            for (s, hit) in sel.iter().zip(&mut hit) {
+                let matches = s.matches(x.name());
+                *hit |= matches;
+                found |= matches;
+            }
+            found
+        });
+        let miss = hit.iter().zip(args).find(|(hit, s)| !**hit && *s != "*");
+        if let Some((_, s)) = miss {
+            return Err(format!("selector '{s}' matches no derivations"));
+        }
+    }
+    all.sort_by_cached_key(|x| (x.name().to_ascii_lowercase(), x.attr_path().to_string()));
+    Ok(all)
+}
+
+/// The elements for the packages a query lists, with the parts it prints.
+/// Those that fail with an assertion or `throw` are left out.
+fn shown(ev: &Eval, o: &Opts, packages: &[Package]) -> cranix_eval::R<Vec<Elem>> {
+    let parts = Parts::shown(o);
+    let mut out = Vec::new();
+    for p in packages {
+        match read_elem(ev, &p.value, &p.attr_path, parts) {
+            Ok(e) => out.push(e),
+            Err(e) if matches!(e.kind, ErrKind::Throw | ErrKind::Assert) => {}
+            Err(mut e) => {
+                let what = format!("while querying the derivation named '{}'", p.name);
+                e.trace.push(Frame::new(what, None));
+                return Err(e);
             }
         }
     }
-    (sign, version)
+    Ok(out)
+}
+
+/// Which of the paths a query lists are in the store, and which of the
+/// others a substituter has.
+struct Presence {
+    valid: BTreeSet<StorePath>,
+    substitutable: BTreeSet<StorePath>,
+}
+
+impl Presence {
+    fn of(cli: &Cli, ev: &Eval, elems: &[Elem]) -> Result<Presence, String> {
+        let paths: BTreeSet<StorePath> = elems
+            .iter()
+            .filter_map(|e| ev.store.dir.to_store_path(&e.out_path))
+            .map(|(p, _)| p)
+            .collect();
+        // The daemon that `--store` names knows what is valid.
+        if let Some(u) = &cli.remote {
+            return Ok(Presence {
+                valid: crate::remote::Session::open(u)?.query_valid_paths(&paths)?,
+                substitutable: BTreeSet::new(),
+            });
+        }
+        let (valid, missing): (BTreeSet<_>, BTreeSet<_>) =
+            paths.into_iter().partition(|p| ev.store.is_valid(p));
+        let substitutable = ev
+            .store
+            .substitutable_infos(&Vec::from_iter(missing))
+            .into_keys()
+            .collect();
+        Ok(Presence {
+            valid,
+            substitutable,
+        })
+    }
+
+    fn get(&self, ev: &Eval, e: &Elem) -> (bool, bool) {
+        let p = ev.store.dir.to_store_path(&e.out_path).map(|(p, _)| p);
+        p.map_or((false, false), |p| {
+            (self.valid.contains(&p), self.substitutable.contains(&p))
+        })
+    }
 }
 
 fn query(
@@ -965,75 +1247,35 @@ fn query(
         Some(path) => by_attr(cli, ev, o, path),
         None => available(cli, ev, o),
     };
-    let (mut elems, others) = match (o.available, o.compare) {
-        (true, true) => (in_expression()?, installed(ev, &o.profile)?),
-        (true, false) => (in_expression()?, Vec::new()),
-        (false, true) => (installed(ev, &o.profile)?, in_expression()?),
-        (false, false) => (installed(ev, &o.profile)?, Vec::new()),
-    };
-    if !args.is_empty() {
-        let sel: Vec<DrvName> = args.iter().map(|s| DrvName::parse(s)).collect();
-        let mut hit = vec![false; sel.len()];
-        elems.retain(|e| {
-            let name = e.drv_name();
-            let mut found = false;
-            for (s, hit) in sel.iter().zip(&mut hit) {
-                let matches = s.matches(&name);
-                *hit |= matches;
-                found |= matches;
-            }
-            found
-        });
-        let miss = hit.iter().zip(args).find(|(hit, s)| !**hit && *s != "*");
-        if let Some((_, s)) = miss {
-            return Err(format!("selector '{s}' matches no derivations"));
-        }
-    }
-    elems.sort_by(|a, b| {
-        let lower = |e: &Elem| e.name.to_ascii_lowercase();
-        lower(a)
-            .cmp(&lower(b))
-            .then_with(|| a.attr_path.cmp(&b.attr_path))
-    });
-    let installed_paths: BTreeSet<String> = if o.status {
-        if o.available {
-            installed(ev, &o.profile)?
-                .into_iter()
-                .map(|e| e.out_path)
-                .collect()
-        } else {
-            elems.iter().map(|e| e.out_path.clone()).collect()
-        }
+    let (mut elems, others) = if o.available {
+        let packages = selected(in_expression()?, args)?;
+        let elems = shown(ev, o, &packages).map_err(|e| render_error(ev, cli, &e))?;
+        let others = match o.compare {
+            true => Versions::of(&installed(ev, &o.profile)?),
+            false => Versions::default(),
+        };
+        (elems, others)
     } else {
-        BTreeSet::new()
+        let others = match o.compare {
+            true => Versions::of(&in_expression()?),
+            false => Versions::default(),
+        };
+        (selected(installed(ev, &o.profile)?, args)?, others)
     };
-    // Validity and substitutes come from the daemon when `--store` names one.
-    let valid_paths: BTreeSet<cranix_core::StorePath> = match (&cli.remote, o.status || o.prebuilt)
-    {
-        (Some(u), true) => {
-            let paths = elems
-                .iter()
-                .filter_map(|e| ev.store.dir.to_store_path(&e.out_path))
-                .map(|(p, _)| p)
-                .collect();
-            crate::remote::Session::open(u)?.query_valid_paths(&paths)?
+    let installed_paths: BTreeSet<String> = match (o.status, o.available) {
+        (true, true) => {
+            let elems = installed(ev, &o.profile)?.into_iter();
+            elems.map(|e| e.out_path).collect()
         }
-        _ => BTreeSet::new(),
+        (true, false) => elems.iter().map(|e| e.out_path.clone()).collect(),
+        (false, _) => BTreeSet::new(),
+    };
+    let known = match o.status || o.prebuilt {
+        true => Some(Presence::of(cli, ev, &elems)?),
+        false => None,
     };
     // Whether an element is valid, and whether a substituter has it.
-    let presence = |e: &Elem| -> (bool, bool) {
-        let sp = ev.store.dir.to_store_path(&e.out_path).map(|(p, _)| p);
-        let valid = sp.as_ref().is_some_and(|p| match cli.remote {
-            Some(_) => valid_paths.contains(p),
-            None => ev.store.is_valid(p),
-        });
-        let subst = !valid
-            && cli.remote.is_none()
-            && sp
-                .as_ref()
-                .is_some_and(|p| ev.store.substitutable(std::slice::from_ref(p)));
-        (valid, subst)
-    };
+    let presence = |e: &Elem| known.as_ref().map_or((false, false), |k| k.get(ev, e));
     if o.prebuilt {
         elems.retain(|e| matches!(presence(e), (true, _) | (_, true)));
     }
@@ -1080,7 +1322,7 @@ fn query(
                 row.push(e.name.clone());
             }
             if o.compare {
-                let (sign, version) = compare_with(e, &others);
+                let (sign, version) = others.compare(e);
                 row.push(format!("{sign} {version}"));
             }
             if o.system_col {
@@ -1121,7 +1363,7 @@ fn query(
 
 /// An element as `nix-env -q --xml` prints it. `status` is whether it is
 /// installed, substitutable and valid.
-fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, others: &[Elem]) {
+fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, others: &Versions) {
     let name = e.drv_name();
     let mut attrs: BTreeMap<&str, String> = BTreeMap::new();
     if let Some(flags) = status {
@@ -1137,7 +1379,7 @@ fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, oth
     attrs.insert("pname", name.name);
     attrs.insert("version", name.version);
     if o.compare
-        && let (sign, version) = compare_with(e, others)
+        && let (sign, version) = others.compare(e)
         && sign != '-'
     {
         attrs.insert("versionDiff", sign.to_string());
