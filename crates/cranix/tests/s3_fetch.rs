@@ -46,6 +46,8 @@ fn cranix(dir: &Dir, vars: &[(&str, &str)], args: &[&str]) -> Output {
         )
         .env("AWS_EC2_METADATA_DISABLED", "true")
         .envs(vars.iter().copied())
+        // Where a measurement of the coverage keeps its counters.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
         .args(args)
         .stdin(Stdio::null())
         .output()

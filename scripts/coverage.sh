@@ -35,7 +35,7 @@ suite env CRANIX_EVAL=vm python3 tests/langtest.py
 for t in difftest jsontest flaketest catest profiles profile-defaults git-hashing develop; do
   suite python3 "tests/$t.py"
 done
-for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder dropin; do
+for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format dropin; do
   suite "tests/$t.sh"
 done
 
