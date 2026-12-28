@@ -898,6 +898,9 @@ nix run github:tmmy-cc/cranix -- eval nixpkgs#hello.drvPath
 with `services.cranix.enable = true`, and take cranix's own settings in
 `services.cranix.settings`. On the system store, garbage collection also
 keeps what Nix's roots in `/nix/var/nix/gcroots` keep.
+`packages.<system>.cranix-profiled` is the same program, compiled twice: the
+second time with a profile of evaluating packages, which makes evaluation
+some percent faster. No binary cache has it.
 [docs/nixos.md](docs/nixos.md) describes the
 commands, the two-step switch of a system to cranix and the way back.
 
@@ -1006,6 +1009,13 @@ set to a non-empty value.
 * `crates/cranix/tests/flake_build.rs` runs a flake package with `cranix run`
   and `cranix shell` through a `cranix daemon` that builds it, and checks
   the error without any builder.
+* `crates/cranix-daemon/tests/protocol.rs` sends the operations of the worker
+  protocol word by word, as clients of several versions do.
+* `crates/cranix/tests/forge_inputs.rs` and `git_remotes.rs` fetch from a
+  fake GitHub, GitLab and SourceHut and from a Git repository that is read as
+  a remote one.
+* `crates/cranix/tests/repl.rs` types into the REPL, through a pipe and on a
+  terminal, and interrupts it.
 * `crates/cranix-store/tests/realisations.rs` signs the realisation of a
   content-addressed build, uploads it, substitutes it into a store that
   cannot build, and refuses one signed by an untrusted key.
@@ -1242,6 +1252,9 @@ The tests that need private hardware or hosts are run by hand:
 `tests/remote-builder.sh` with `CRANIX_TEST_BUILDER` (CI runs only its
 fallback), `tests/registry-live.sh` and the Nitrokey
 ([docs/nitrokey.md](docs/nitrokey.md)).
+
+`scripts/coverage.sh DIR` runs the workspace tests and the scripts of `tests/`
+that CI runs, and writes a report of the lines they reach to `DIR/html`.
 
 ## Profiling
 

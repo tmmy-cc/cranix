@@ -120,8 +120,31 @@ reads them.
 - Evaluation needs less memory and time: every `drvPath` of
   `haskellPackages` takes 9 s and 2.0 GiB in place of 20 s and 3.4 GiB, and
   the top level of a small NixOS system 0.5 GiB in place of 0.85 GiB (#220).
+- Evaluation needs less again: attribute sets of the same shape share the
+  list of their names, sets, lists and partial calls take one allocation each,
+  and files and names are looked up with less work. The top level of a small
+  NixOS system takes 12% less time and 16% less memory than before.
+- The store needs less time and memory: adding a nixpkgs tree takes 9 s and
+  14 MiB in place of 17 s and 62 MiB, `store optimise` works on all cores, NARs
+  go from store to store without being held in memory, and collections, `store
+  path-info` and `store closure` find references with an index.
+- A binary cache is asked for the narinfos of a closure over up to 50 shared
+  connections, where each path took a connection of its own: 2000 of them from
+  a server 20 ms away take 2.5 s in place of 6.1 s.
+- `packages.<system>.cranix-profiled` is cranix compiled with a profile of
+  evaluating packages, which makes evaluation about 4% faster.
 - `builtins.unsafeGetAttrPos` knows the attributes that `removeAttrs` and
-  `intersectAttrs` keep.
+  `intersectAttrs` keep, and gives the positions of dynamic attributes, of
+  `listToAttrs` and of `__overrides` as Nix does.
+- `nix-store --query` answers every query of Nix 2.35.6, among them
+  `--references`, `--referrers`, `--deriver`, `--outputs`, `--tree` and
+  `--roots`, and lists requisites in the order of Nix; it knew `--requisites`
+  alone
+- `nix-hash` prints MD5 in base 16 unless told otherwise, as Nix does, where it printed SHA-256 as SRI, and takes `--to-base16`, `--to-base32`, `--to-base64`, `--to-sri`, `--base64` and `--truncate`; `hash convert` takes `--hash-algo` and `--from`, and `hash` rejects unknown options
+- `nix-shell --run` and `--command` run in the shell itself, so that they can use its functions, such as `genericBuild`, and variables that are not exported
+- `registry add` replaces the entry of the same name instead of adding a second one, `registry` without a command no longer panics, and `fmt` takes the options of flakes
+- Interrupting the REPL during a download returns to its prompt; it could be reported as a failed download, or end the REPL
+- Files added to the store have the time of their symbolic links set to 1, as in Nix
 - `eval --log-format tree` leaves its result on the terminal.
 - `nix-instantiate --eval`, `nix-env -q`, `flake check --no-build` and `eval --read-only` evaluate without writing derivations and files to the store, as in Nix; `nix-instantiate --eval --read-write-mode` writes them
 - `nix-env -q` takes `--drv-path`, `--system`, `--description`, `--no-name`, `--compare-versions`, `--prebuilt-only`, `--system-filter`, `--xml` and `-A ATTR`, and reports unknown options and names that match nothing; it took options it did not know for names of packages and printed nothing
@@ -135,6 +158,10 @@ reads them.
 - The store parameter `ignore-gc-delete-failure` keeps a collection going after a path that it cannot delete
 - An `external-builders` setting that cannot be read is a warning, as in Nix, and `config show` leaves out the settings that only Linux has on other systems
 - A derivation evaluated for a daemon, with `--store` or `NIX_REMOTE`, is in the store of the daemon afterwards
+
+### Security
+
+- The daemon takes build logs from trusted users alone, as Nix does; any user it serves could replace the log of a build
 
 ### Added
 
