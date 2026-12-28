@@ -1902,6 +1902,8 @@ struct RunArgs {
     profile: Option<String>,
     /// Whether this is `nix-shell`, which leaves `$name` alone.
     legacy: bool,
+    /// The shell code of `nix-shell --run`.
+    code: Option<String>,
 }
 
 fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
@@ -1920,6 +1922,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         phase: None,
         profile: None,
         legacy: false,
+        code: None,
     };
     let develops = matches!(cmd, "develop" | "print-dev-env");
     let mut env = EnvFlags::default();
@@ -1936,6 +1939,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         match a.as_str() {
             "--profile" if develops => r.profile = Some(value()?),
             "--legacy-shell" if cmd == "develop" => r.legacy = true,
+            "--legacy-run" if cmd == "develop" => r.code = Some(value()?),
             "--phase" if cmd == "develop" => r.phase = Some(value()?),
             "--unpack" | "--configure" | "--build" | "--check" | "--install"
                 if cmd == "develop" =>
@@ -2298,10 +2302,14 @@ fn develop(ev: &Eval, cli: &Cli, args: RunArgs) -> Result<(), String> {
     };
     save_dev_env(ev, cli, args.profile.as_deref(), &drv, &rc)?;
     let mut command = args.command;
-    let rc = match &args.phase {
-        Some(p) => {
-            // `buildPhase` sets this, and `checkPhase` asks for it.
-            rc.push_str(&format!("foundMakefile=1\nrunHook {p}Phase\n"));
+    // `buildPhase` sets the variable, and `checkPhase` asks for it.
+    let phase = |p| format!("foundMakefile=1\nrunHook {p}Phase\n");
+    let rc = match args.phase.map(phase).or(args.code) {
+        Some(code) => {
+            // It runs in the shell itself, which has the functions and the
+            // variables that are not exported.
+            rc.push_str(&code);
+            rc.push('\n');
             command = Some(Vec::new());
             rc
         }

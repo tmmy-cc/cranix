@@ -886,6 +886,7 @@ mod tests {
             "--branch",
             // Set by the `nix-build` wrapper: its paths are files.
             "--legacy-file",
+            "--legacy-run",
             "--legacy-shell",
             // Set by the `nix` wrapper: the arguments of `build` are no files.
             "--installables",

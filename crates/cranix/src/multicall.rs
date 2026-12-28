@@ -432,29 +432,33 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             Ok(Plan::Native(Native::PrefetchUrl { store, url }))
         }
         "nix-hash" => {
-            let mut v = s(&["hash", "path"]);
-            let mut flat = false;
+            let mut mode = "path".to_string();
+            let mut v = Vec::new();
+            let mut typed = false;
             let mut it = args.into_iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--flat" => flat = true,
+                    "--flat" => mode = "file".into(),
                     "--type" => {
+                        typed = true;
                         v.push(a);
                         v.push(it.next().ok_or("--type requires an argument")?);
                     }
-                    "--base32" | "--base16" | "--sri" => v.push(a),
-                    "--to-base32" | "--to-base16" | "--to-sri" => {
-                        return Err(unsupported(
-                            &format!("nix-hash {a}"),
-                            "use 'nix hash convert'",
-                        ));
+                    "--to-base32" | "--to-base16" | "--to-base64" | "--to-sri" => {
+                        mode = a[2..].into();
                     }
                     _ => v.push(a),
                 }
             }
-            if flat {
-                v[1] = "file".into();
+            // The defaults that `nix hash` does not have.
+            let mut defaults = s(&["hash", &mode]);
+            if !mode.starts_with("to-") {
+                defaults.push("--base16".into());
+                if !typed {
+                    defaults.extend(s(&["--type", "md5"]));
+                }
             }
+            let v = [defaults, v].concat();
             Ok(cranix(v))
         }
         "nix-shell" => nix_shell(&store, args),
@@ -1116,8 +1120,7 @@ pub fn run_native(n: Native) -> Result<(), String> {
             ]
             .concat();
             if let Some(cmd) = run {
-                v.extend(s(&["-c", "sh", "-c"]));
-                v.push(cmd);
+                v.extend(["--legacy-run".to_string(), cmd]);
             }
             run_cranix(&v)
         }
@@ -1609,7 +1612,15 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-hash", &["--type", "sha256", "--flat", "f"]),
-            cranix(&["hash", "file", "--type", "sha256", "f"])
+            cranix(&["hash", "file", "--base16", "--type", "sha256", "f"])
+        );
+        assert_eq!(
+            plan_of("nix-hash", &["d"]),
+            cranix(&["hash", "path", "--base16", "--type", "md5", "d"])
+        );
+        assert_eq!(
+            plan_of("nix-hash", &["--to-sri", "--type", "sha1", "h"]),
+            cranix(&["hash", "to-sri", "--type", "sha1", "h"])
         );
         // Every collection goes through the process that prints Nix's
         // progress, with the profile pruning of `-d` and its date first.

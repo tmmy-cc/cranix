@@ -90,9 +90,9 @@ commands:
   derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add   print derivations as JSON, or add one read as JSON
                                                  from standard input (format 4 only) and print its path
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
-  hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--sri]
+  hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--base64|--sri] [--truncate]
   hash path --mode nar|flat|git PATH   hash a tree as a NAR, a flat file or a Git object
-  hash convert HASH [--to base16|nix32|base64|sri]
+  hash convert HASH [--hash-algo ALGO] [--from FORMAT] [--to base16|nix32|base64|sri]
   nar dump PATH > out.nar | nar restore DEST < in.nar
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | gc [--dry-run | --max N | --print-roots | --print-live | --print-dead] | ls
@@ -2217,62 +2217,102 @@ fn parse_ingestion(cli: &Cli, m: Option<&String>) -> Result<FileIngestion, Strin
 }
 
 fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let mut algo = HashAlgo::Sha256;
+    let format = |f: Option<&String>| match f.map(String::as_str) {
+        Some("base16") => Ok(Encoding::Base16),
+        Some("nix32" | "base32") => Ok(Encoding::Nix32),
+        Some("base64") => Ok(Encoding::Base64),
+        Some("sri") => Ok(Encoding::Sri),
+        _ => Err("a hash format is base16, nix32, base64 or sri".to_string()),
+    };
+    let mut algo = None;
     let mut ingestion = FileIngestion::Recursive;
     let mut enc = Encoding::Sri;
+    let mut from = None;
+    let mut truncate = false;
     let mut pos = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--type" | "--algo" => {
-                algo = HashAlgo::parse(it.next().ok_or("--type requires an argument")?)
-                    .ok_or("unknown hash type")?
+            "--type" | "--algo" | "--hash-algo" => {
+                let name = it.next().ok_or(format!("{a} requires an argument"))?;
+                algo = Some(HashAlgo::parse(name).ok_or("unknown hash type")?);
             }
             "--mode" => ingestion = parse_ingestion(cli, it.next())?,
             "--base16" => enc = Encoding::Base16,
             "--base32" | "--nix32" => enc = Encoding::Nix32,
             "--base64" => enc = Encoding::Base64,
             "--sri" => enc = Encoding::Sri,
-            "--to" => {
-                enc = match it.next().map(String::as_str) {
-                    Some("base16") => Encoding::Base16,
-                    Some("nix32") | Some("base32") => Encoding::Nix32,
-                    Some("base64") => Encoding::Base64,
-                    Some("sri") => Encoding::Sri,
-                    _ => return Err("--to expects base16, nix32, base64 or sri".into()),
-                }
-            }
+            "--to" | "--format" => enc = format(it.next())?,
+            "--from" => from = Some(it.next().ok_or("--from requires an argument")?),
+            "--truncate" => truncate = true,
+            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
             p => pos.push(p.to_string()),
         }
     }
     let (mode, items) = pos.split_first().ok_or("hash: missing mode")?;
+    let mut mode = mode.as_str();
+    // The conversions by the names before `convert`.
+    if let Some(to @ ("base16" | "base32" | "base64" | "sri")) = mode.strip_prefix("to-") {
+        enc = format(Some(&to.to_string()))?;
+        mode = "convert";
+    }
+    let of = algo.unwrap_or(HashAlgo::Sha256);
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
     for it in items {
-        let h = match mode.as_str() {
+        let h = match mode {
             "path" => match ingestion {
                 FileIngestion::Recursive => {
-                    let mut sink = HashSink::new(algo);
+                    let mut sink = HashSink::new(of);
                     nar::dump(Path::new(it), &mut sink).map_err(|e| format!("{it}: {e}"))?;
                     sink.finish().0
                 }
-                FileIngestion::Flat => {
-                    Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?)
-                }
+                FileIngestion::Flat => Hash::digest(of, &read(it)?),
                 FileIngestion::Git => {
-                    if !matches!(algo, HashAlgo::Sha1 | HashAlgo::Sha256) {
+                    if !matches!(of, HashAlgo::Sha1 | HashAlgo::Sha256) {
                         return Err(format!(
-                            "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {algo}"
+                            "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {of}"
                         ));
                     }
-                    cranix_core::git::dump_hash(Path::new(it), algo)
+                    cranix_core::git::dump_hash(Path::new(it), of)
                         .map_err(|e| format!("{it}: {e}"))?
                         .1
                 }
             },
-            "file" => Hash::digest(algo, &std::fs::read(it).map_err(|e| format!("{it}: {e}"))?),
-            "convert" => Hash::parse(it, None)?,
+            "file" => Hash::digest(of, &read(it)?),
+            "convert" => {
+                let h = Hash::parse(it, algo)?;
+                if let Some(from) = from {
+                    let given = [
+                        (Encoding::Base16, "base16"),
+                        (Encoding::Nix32, "nix32"),
+                        (Encoding::Base64, "base64"),
+                    ];
+                    let bare = it.rsplit(':').next().unwrap_or(it);
+                    let given = given.iter().find(|(e, _)| h.encode(*e, false) == bare);
+                    let given = given.map_or("sri", |(_, n)| n);
+                    if given != from {
+                        return Err(format!(
+                            "input hash '{it}' has format '{given}', but '--from {from}' was specified"
+                        ));
+                    }
+                }
+                h
+            }
             m => return Err(format!("unknown hash mode '{m}'")),
         };
-        println!("{}", h.encode(enc, false));
+        if truncate && h.as_bytes().len() > 20 {
+            let short = cranix_core::hash::compress(h.as_bytes(), 20);
+            let base64 = || cranix_core::hash::base64_encode(&short);
+            let text = match enc {
+                Encoding::Base16 => cranix_core::hash::hex_encode(&short),
+                Encoding::Nix32 => cranix_core::base32::encode(&short),
+                Encoding::Base64 => base64(),
+                Encoding::Sri => format!("{}-{}", h.algo, base64()),
+            };
+            println!("{text}");
+        } else {
+            println!("{}", h.encode(enc, false));
+        }
     }
     Ok(())
 }
