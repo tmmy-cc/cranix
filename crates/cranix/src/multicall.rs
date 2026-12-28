@@ -71,6 +71,12 @@ pub enum Native {
         instantiate: Vec<String>,
         run: Option<String>,
     },
+    /// `nix-store --query --force-realise`: the arguments of the query,
+    /// whose paths are realised before it.
+    RealiseAndQuery {
+        store: Vec<String>,
+        query: Vec<String>,
+    },
     /// `nix-daemon --stdio` of a user who cannot open the store: the
     /// connection is passed through to the daemon listening on `socket`.
     ProxyStdio { socket: PathBuf },
@@ -745,14 +751,30 @@ fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
                 ssh,
             }))
         }
-        "-qR" => c(&["store", "closure"], rest),
-        "-q" | "--query" => match rest.first().map(String::as_str) {
-            Some("-R" | "--requisites") => c(&["store", "closure"], rest[1..].to_vec()),
-            o => Err(unsupported(
-                &format!("nix-store {op} {}", o.unwrap_or("")),
-                "only '--query --requisites' is",
-            )),
-        },
+        "-q" | "--query" => {
+            let mut force = false;
+            let mut query = Vec::new();
+            for a in rest {
+                match a.as_str() {
+                    "-f" | "--force-realise" | "--force-realize" => force = true,
+                    _ if is_verbosity(&a) => {}
+                    _ => query.push(a),
+                }
+            }
+            Ok(match force {
+                true => Plan::Native(Native::RealiseAndQuery {
+                    store: store.to_vec(),
+                    query,
+                }),
+                false => Plan::Cranix([store.to_vec(), s(&["__query"]), query].concat()),
+            })
+        }
+        // `-qR` is `-q -R`.
+        _ if op.starts_with("-q") && !op.starts_with("--") => {
+            let flags = op[2..].chars().map(|f| format!("-{f}"));
+            let args = std::iter::once("-q".to_string()).chain(flags).chain(rest);
+            nix_store(store, args.collect())
+        }
         o => Err(unsupported(&format!("nix-store {o}"), "")),
     }
 }
@@ -1102,6 +1124,16 @@ pub fn run_native(n: Native) -> Result<(), String> {
         }
         Native::Channel { store, op } => channel(store, op),
         Native::ProxyStdio { socket } => proxy_stdio(&socket),
+        Native::RealiseAndQuery { store, query } => {
+            let paths = query.iter().filter(|a| a.contains('/'));
+            let installables = paths.map(|p| match p.ends_with(".drv") {
+                true => format!("{p}^*"),
+                false => p.clone(),
+            });
+            let build = s(&["build", "--no-link"]);
+            capture_or_end(&[store.clone(), build, installables.collect()].concat())?;
+            run_cranix(&[store, s(&["__query"]), query].concat())
+        }
         Native::ShellFile {
             store,
             instantiate,
@@ -1540,7 +1572,7 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-store", &["-q", "-R", "/p"]),
-            cranix(&["store", "closure", "/p"])
+            cranix(&["__query", "-R", "/p"])
         );
         assert_eq!(
             plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
@@ -1566,7 +1598,7 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-store", &["-qR", "/p"]),
-            cranix(&["store", "closure", "/p"])
+            cranix(&["__query", "-R", "/p"])
         );
         assert!(matches!(
             plan_of("nix-store", &["-r", "/a.drv"]).unwrap(),

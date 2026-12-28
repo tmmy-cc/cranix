@@ -42,6 +42,7 @@ mod profile_cmd;
 mod profiles;
 mod progress;
 mod provenance_cmd;
+mod query_cmd;
 mod registry_cmd;
 mod remote;
 mod repl;
@@ -893,6 +894,8 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "profile" => profile_cmd::cmd_profile(&cli, &args, json),
         "run" | "shell" | "develop" | "print-dev-env" => flake_cmd::cmd_run_like(&cli, &cmd, &args),
         "repl" => repl::cmd_repl(&cli, &args),
+        // What the name `nix-store` runs for `--query`.
+        "__query" => query_cmd::cmd_query(&cli, &args),
         // Nix's hidden command: the documentation of the language, which
         // the manual is generated from.
         "__dump-language" => {

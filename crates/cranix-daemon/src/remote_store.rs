@@ -41,6 +41,14 @@ pub trait RemoteStore: Send {
     fn query_valid_derivers(&mut self, _p: &StorePath) -> Result<BTreeSet<StorePath>> {
         Ok(BTreeSet::new())
     }
+    /// The valid paths that refer to `p`, where the protocol can say.
+    fn query_referrers(&mut self, _p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Err("operation 'queryReferrers' is not supported by this store".into())
+    }
+    /// The roots of the garbage collector, where the protocol can say.
+    fn find_roots(&mut self) -> Result<Vec<(String, StorePath)>> {
+        Err("operation 'findRoots' is not supported by this store".into())
+    }
     /// Adds paths given in dependency order.
     /// With `check_sigs` they have to be content-addressed or signed by a
     /// key the store trusts, where the protocol can say so.
@@ -171,6 +179,12 @@ impl RemoteStore for Connection {
     }
     fn query_valid_derivers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
         Connection::query_valid_derivers(self, p)
+    }
+    fn query_referrers(&mut self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Connection::query_referrers(self, p)
+    }
+    fn find_roots(&mut self) -> Result<Vec<(String, StorePath)>> {
+        Connection::find_roots(self)
     }
     fn query_path_from_hash_part(&mut self, hash: &str) -> Result<Option<StorePath>> {
         Connection::query_path_from_hash_part(self, hash)

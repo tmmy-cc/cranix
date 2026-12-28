@@ -1020,6 +1020,8 @@ set to a non-empty value.
   `legacyPackages`, nested `hydraJobs`, non-derivation and broken outputs;
   and `nixpkgs#hello.drvPath`. `--network` adds remote Git and GitHub inputs.
   The unit tests round-trip a `flake.lock` written by Nix.
+* `tests/store-query.py` compares the answers of `nix-store --query` with
+  those of Nix, for the outputs, derivations and links of a small closure.
 * `tests/git-hashing.py` compares the `git` hashing mode with Nix:
   `hash path --mode git`, `store add --mode git` and its content
   addresses, the `.drv` files of git-hashed derivations, the errors for a
