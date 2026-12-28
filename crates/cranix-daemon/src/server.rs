@@ -1621,20 +1621,8 @@ impl<'d> Conn<'d> {
         let res = self.store().realise_outputs(wanted, &opts)?;
         // The build trace names a derivation by the path of its resolved
         // form, as Nix does; a build keeps that derivation in the store.
-        let mut used: Vec<StorePath> = Vec::new();
-        let mut todo: Vec<StorePath> = wanted.drvs().cloned().collect();
-        while let Some(d) = todo.pop() {
-            if used.contains(&d) {
-                continue;
-            }
-            used.push(d.clone());
-            if let Ok(drv) = self.store().read_derivation(&d) {
-                todo.extend(drv.input_drvs.keys().cloned());
-            }
-        }
-        for d in &used {
-            let _ = self.store().register_resolved(d, opts.ca_derivations);
-        }
+        self.store()
+            .register_resolved_graph(wanted.drvs().cloned(), opts.ca_derivations);
         for outs in res.values() {
             for p in outs.values() {
                 self.add_temp_root(p);

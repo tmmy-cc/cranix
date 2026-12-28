@@ -684,6 +684,35 @@ fn generic_closure_rejects_keys_incomparable_with_any_earlier_key() {
 }
 
 #[test]
+fn generic_closure_takes_equal_keys_once() {
+    let ev = eval();
+    let count = |keys: &str| {
+        let src = format!(
+            "builtins.length (builtins.genericClosure {{ startSet = map (key: {{ inherit key; }}) {keys}; operator = x: [ ]; }})"
+        );
+        let v = ev.eval_string(&src, "/").and_then(|v| ev.force_int(&v));
+        v.map_err(|e| e.msg.clone())
+    };
+    assert_eq!(count("[ 1 1.0 2 2.5 2.5 ]"), Ok(3));
+    assert_eq!(count(r#"[ "a" "b" "a" ]"#), Ok(2));
+    assert_eq!(count("[ /a /b /a ]"), Ok(2));
+    assert_eq!(count("[ [ 1 ] [ 1.0 ] [ 2 ] ]"), Ok(2));
+    assert_eq!(count("[ null ]"), Ok(1));
+    for keys in [
+        r#"[ 1 "a" ]"#,
+        r#"[ "a" "b" /a ]"#,
+        r#"[ "a" [ 1 ] ]"#,
+        "[ [ 1 ] 1 ]",
+        "[ null null ]",
+    ] {
+        assert!(
+            count(keys).unwrap_err().contains("cannot compare"),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
 fn syntax_errors_name_what_nix_does() {
     for (src, want) in [
         ("1 ++ ++ 2", "unexpected '++'\n"),

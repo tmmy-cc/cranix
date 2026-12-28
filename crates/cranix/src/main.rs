@@ -2429,11 +2429,11 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         && let Some(u) = &cli.remote
     {
         // On the daemon's store: the local one is only for evaluation.
-        let mut sess = remote::Session::open(u)?;
-        for a in &args[1..] {
-            sess.ensure(&parse_store_path(&u.store_dir(), a)?)?;
-        }
-        return Ok(());
+        let paths = args[1..]
+            .iter()
+            .map(|a| parse_store_path(&u.store_dir(), a));
+        let paths = paths.collect::<Result<Vec<_>, _>>()?;
+        return remote::Session::open(u)?.ensure(&paths);
     }
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
@@ -2484,10 +2484,8 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         Some("ensure") => {
             // Substitutes the paths that are not valid yet, as
             // `nix-store --realise` does for paths that are no derivations.
-            for a in &args[1..] {
-                store.ensure_path(&parse(a)?)?;
-            }
-            return Ok(());
+            let paths = args[1..].iter().map(|a| parse(a));
+            return store.ensure_paths(&paths.collect::<Result<Vec<_>, _>>()?);
         }
         Some("read-log") => {
             // The log of the derivation, or of the path's deriver.

@@ -141,7 +141,7 @@ pub struct Eval {
     pub(crate) drvs: RefCell<HashMap<Rc<StorePath>, DrvRecord>>,
     /// `hashDerivationModulo` results, keyed by `.drv` path.
     pub drv_hashes: RefCell<HashMap<StorePath, DrvHash>>,
-    pub regex_cache: RefCell<HashMap<String, Rc<regex::Regex>>>,
+    pub regex_cache: RefCell<[HashMap<String, Rc<regex::Regex>>; 2]>,
     /// Resolved search path entries; `None` when resolving failed.
     search_resolved: RefCell<HashMap<String, Option<String>>>,
     /// Whether a derivation may be built because its output is read
@@ -209,7 +209,7 @@ impl Eval {
             path_cache: RefCell::new(HashMap::default()),
             drvs: RefCell::new(HashMap::default()),
             drv_hashes: RefCell::new(HashMap::default()),
-            regex_cache: RefCell::new(HashMap::default()),
+            regex_cache: RefCell::default(),
             search_resolved: RefCell::new(HashMap::default()),
             allow_ifd: Cell::new(true),
             present_ifd: Cell::new(false),
@@ -1263,7 +1263,7 @@ impl Eval {
             more: false,
             copy: false,
         };
-        s.push_str(&self.locate(self.coerce_to_string(v, &o, &mut ctx), pos)?);
+        self.locate(self.append_string(s, v, &o, &mut ctx), pos)?;
         if !ctx.is_empty() {
             return err_at(
                 pos,
@@ -1274,19 +1274,11 @@ impl Eval {
     }
 
     pub(crate) fn str_part(&self, s: &mut String, ctx: &mut Context, v: &Value, pos: Pos) -> R<()> {
-        let part = self.locate(
-            self.coerce_to_string(
-                v,
-                &CoerceOpts {
-                    more: false,
-                    copy: true,
-                },
-                ctx,
-            ),
-            pos,
-        )?;
-        s.push_str(&part);
-        Ok(())
+        let o = CoerceOpts {
+            more: false,
+            copy: true,
+        };
+        self.locate(self.append_string(s, v, &o, ctx), pos)
     }
 
     /// Checks an operand of `&&`, `||` or `->`.
@@ -1529,7 +1521,7 @@ impl Eval {
             let en = Env::one(scope.clone(), arg);
             return self.eval(def.body, &en);
         };
-        let name = match &def.name {
+        let name = || match &def.name {
             Some(n) => format!("function '{n}'"),
             None => "function 'anonymous lambda'".to_string(),
         };
@@ -1538,7 +1530,8 @@ impl Eval {
             r => {
                 let r = match r {
                     Ok(v) => err(format!(
-                        "{name} called with {} but expects a set: {}",
+                        "{} called with {} but expects a set: {}",
+                        name(),
                         v.describe(),
                         self.preview(&v)
                     )),
@@ -1584,7 +1577,7 @@ impl Eval {
                         return self.arg_error(
                             def,
                             site,
-                            format!("{name} called without required argument '{fname}'"),
+                            format!("{} called without required argument '{fname}'", name()),
                             hint,
                         );
                     }
@@ -1607,7 +1600,7 @@ impl Eval {
             return self.arg_error(
                 def,
                 site,
-                format!("{name} called with unexpected argument '{}'", extra.0),
+                format!("{} called with unexpected argument '{}'", name(), extra.0),
                 hint,
             );
         }
@@ -1725,44 +1718,56 @@ impl Eval {
         o: &CoerceOpts,
         ctx: &mut Context,
     ) -> R<String> {
+        let mut out = String::new();
+        self.append_string(&mut out, v, o, ctx)?;
+        Ok(out)
+    }
+
+    /// [`Eval::coerce_to_string`], adding the text to `out`.
+    pub fn append_string(
+        &self,
+        out: &mut String,
+        v: &(impl Force + ?Sized),
+        o: &CoerceOpts,
+        ctx: &mut Context,
+    ) -> R<()> {
         let v = self.force(v)?;
         match &v {
             Value::Str(s) => {
                 ctx.union(&s.ctx);
-                Ok(s.s.to_string())
+                out.push_str(&s.s);
             }
             Value::Path(p) => {
                 if o.copy {
                     let sp = self.copy_path_to_store(p)?;
                     let s = self.store.dir.print(&sp);
+                    out.push_str(&s);
                     ctx.insert(CtxElem::Opaque(s.as_str().into()));
-                    Ok(s)
                 } else {
-                    Ok(crate::parser::displayed_path(p).to_string())
+                    out.push_str(crate::parser::displayed_path(p));
                 }
             }
             Value::Attrs(a) => {
                 if let Some(f) = a.get(&self.syms.to_string) {
                     let f = self.force(&f)?;
                     let r = self.call(&f, v.clone())?;
-                    return self.coerce_to_string(&r, o, ctx);
+                    return self.append_string(out, &r, o, ctx);
                 }
                 if let Some(p) = a.item(&self.syms.out_path) {
-                    return self.coerce_to_string(p, o, ctx);
+                    return self.append_string(out, p, o, ctx);
                 }
-                err(format!(
+                return err(format!(
                     "cannot coerce a set to a string: {}",
                     self.preview(&v)
-                ))
+                ));
             }
-            Value::Null if o.more => Ok(String::new()),
-            Value::Bool(b) if o.more => Ok(if *b { "1".into() } else { String::new() }),
-            Value::Int(n) if o.more => Ok(n.to_string()),
-            Value::Float(f) if o.more => Ok(format!("{f:.6}")),
+            Value::Null | Value::Bool(false) if o.more => {}
+            Value::Bool(true) if o.more => out.push('1'),
+            Value::Int(n) if o.more => out.push_str(&n.to_string()),
+            Value::Float(f) if o.more => out.push_str(&format!("{f:.6}")),
             Value::List(l) if o.more => {
-                let mut out = String::new();
                 for (i, x) in l.iter().enumerate() {
-                    out.push_str(&self.coerce_to_string(x, o, ctx)?);
+                    self.append_string(out, x, o, ctx)?;
                     if i + 1 < l.len() {
                         let x = self.force(x)?;
                         if !matches!(&x, Value::List(l2) if l2.is_empty()) {
@@ -1770,14 +1775,16 @@ impl Eval {
                         }
                     }
                 }
-                Ok(out)
             }
-            v => err(format!(
-                "cannot coerce {} to a string: {}",
-                v.describe(),
-                self.preview(v)
-            )),
+            v => {
+                return err(format!(
+                    "cannot coerce {} to a string: {}",
+                    v.describe(),
+                    self.preview(v)
+                ));
+            }
         }
+        Ok(())
     }
 
     /// Coerces to a path string, requiring an absolute path. A search path
@@ -2060,7 +2067,7 @@ impl Eval {
             offset: left,
             ..right
         };
-        let segment = |r: R<String>, pos| {
+        let segment = |r: R<()>, pos| {
             r.map_err(|mut e| {
                 if e.trace.is_empty() && e.msg.starts_with("cannot coerce") {
                     e.trace
@@ -2082,17 +2089,17 @@ impl Eval {
                     more: false,
                     copy: false,
                 };
-                let s = segment(self.coerce_to_string(b, &o, &mut ctx), right)?;
+                // Nix concatenates the path as its accessor shows it and
+                // drops the accessor, so `<nix/fetchurl.nix> + "x"` is a
+                // plain `/fetchurl.nixx`, not a search path value.
+                let mut s = crate::parser::displayed_path(p).to_string();
+                segment(self.append_string(&mut s, b, &o, &mut ctx), right)?;
                 if !ctx.is_empty() {
                     return err(
                         "a string that refers to a store path cannot be appended to a path",
                     );
                 }
-                // Nix concatenates the path as its accessor shows it and
-                // drops the accessor, so `<nix/fetchurl.nix> + "x"` is a
-                // plain `/fetchurl.nixx`, not a search path value.
-                let base = crate::parser::displayed_path(p);
-                Ok(Value::Path(canon_path(&format!("{base}{s}")).into()))
+                Ok(Value::Path(canon_path(&s).into()))
             }
             _ => {
                 let mut ctx = Context::new();
@@ -2100,8 +2107,9 @@ impl Eval {
                     more: false,
                     copy: true,
                 };
-                let mut s = segment(self.coerce_to_string(a, &o, &mut ctx), left)?;
-                s.push_str(&segment(self.coerce_to_string(b, &o, &mut ctx), right)?);
+                let mut s = String::new();
+                segment(self.append_string(&mut s, a, &o, &mut ctx), left)?;
+                segment(self.append_string(&mut s, b, &o, &mut ctx), right)?;
                 Ok(Value::str_ctx(s, ctx))
             }
         }

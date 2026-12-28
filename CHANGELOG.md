@@ -7,6 +7,19 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Changed
+
+- `nix-env -qa` evaluates only the names of the packages and the columns it prints: listing all of nixpkgs takes 11 s and 3.8 GB instead of 65 s and 15.8 GB
+- Evaluating a NixOS system takes 7 % less time, and `builtins.genericClosure` no longer slows down with the square of the number of string, path and number keys
+- `copy --to` uploads up to `upload-jobs` paths at a time, and asks the cache for all paths at once
+- `nix-store --realise` and `store ensure` fetch several paths together, and the paths of a large closure are registered in one pass
+- A build through the daemon reads each derivation of its graph once instead of three times
+
+### Fixed
+
+- `nix-env -qa` and `nix-env -i` find the packages Nix finds: a package that fails with `throw` is left out only when the failing part is shown, one with several names is listed under the first, names such as `with space` are passed over, lists are searched, and `-A` takes the number of a list element
+- `builtins.genericClosure` takes `1` and `1.0` as the same key, as Nix does
+
 ## [0.3.0] - 2026-12-28
 
 cranix 0.3.0 targets Nix 2.35.6. It writes the formats of that release alone:

@@ -6,7 +6,7 @@
 //! As in Nix 2.35, the key of a realisation is the derivation, by its
 //! resolved store path, plus the output name: `/nix/store/abc…-foo.drv^out`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use cranix_core::signing::{PublicKey, Signer, SignerRef};
 use cranix_core::{Derivation, DrvHash, StoreDir, StorePath};
@@ -442,6 +442,35 @@ impl Store {
     /// fixed-output derivations are resolved, with `ca-derivations`.
     pub fn register_resolved(&self, drv_path: &StorePath, fixed: bool) -> Result<StorePath> {
         let drv = self.read_derivation(drv_path)?;
+        self.register_resolved_of(drv_path, &drv, fixed)
+    }
+
+    /// [`Store::register_resolved`] for `drvs` and all derivations they are
+    /// built from, as far as these are in the store. What cannot be resolved
+    /// is left out.
+    pub fn register_resolved_graph(&self, drvs: impl IntoIterator<Item = StorePath>, fixed: bool) {
+        let mut todo: Vec<StorePath> = drvs.into_iter().collect();
+        let mut seen: HashSet<StorePath> = todo.iter().cloned().collect();
+        while let Some(p) = todo.pop() {
+            let Ok(drv) = self.read_derivation(&p) else {
+                continue;
+            };
+            let _ = self.register_resolved_of(&p, &drv, fixed);
+            for i in drv.input_drvs.keys() {
+                if !seen.contains(i) {
+                    seen.insert(i.clone());
+                    todo.push(i.clone());
+                }
+            }
+        }
+    }
+
+    fn register_resolved_of(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        fixed: bool,
+    ) -> Result<StorePath> {
         if !(drv.has_unknown_outputs() || fixed && drv.is_fixed_output()) {
             return Ok(drv_path.clone());
         }

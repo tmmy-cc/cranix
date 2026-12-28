@@ -2175,15 +2175,13 @@ pub fn realise_installables(
     let mut drvs = Vec::new();
     // A path, or the number of an output among `drvs`.
     let mut order: Vec<Result<String, usize>> = Vec::new();
+    let mut missing = Vec::new();
     for i in items.into_iter().flatten() {
         match i {
             Item::Path(p, _) => {
                 let s = ev.store.dir.print(&p);
                 if !ev.store.is_valid(&p) && !ev.store.resolve(&s).exists() {
-                    match &cli.remote {
-                        Some(u) => crate::remote::Session::open(u)?.ensure(&p)?,
-                        None => ev.store.ensure_path(&p)?,
-                    }
+                    missing.push(p);
                 }
                 order.push(Ok(s));
             }
@@ -2200,6 +2198,12 @@ pub fn realise_installables(
                     drvs.push((d.clone(), o));
                 }
             }
+        }
+    }
+    if !missing.is_empty() {
+        match &cli.remote {
+            Some(u) => crate::remote::Session::open(u)?.ensure(&missing)?,
+            None => ev.store.ensure_paths(&missing)?,
         }
     }
     let built = realise(ev, cli, &drvs)?;

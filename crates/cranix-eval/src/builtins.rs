@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
@@ -168,7 +168,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     ))),
     prim!("break", 1, |ev, a| ev.force(&a[0])),
     prim!("catAttrs", 2, |ev, a| {
-        let name = Sym::new(&ev.force_plain_str(&a[0])?);
+        let name = Sym::new(&ev.force_str(&a[0])?.s);
         let mut out = Vec::new();
         for x in ev.force_list(&a[1])?.iter() {
             if let Some(v) = ev.force_attrs(x)?.get(&name) {
@@ -188,9 +188,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         v => err(format!("expected a float but found {}", v.describe())),
     }),
     prim!("compareVersions", 2, |ev, a| {
-        let x = ev.force_plain_str(&a[0])?;
-        let y = ev.force_plain_str(&a[1])?;
-        Ok(Value::Int(match compare_versions(&x, &y) {
+        let x = ev.force_str(&a[0])?;
+        let y = ev.force_str(&a[1])?;
+        Ok(Value::Int(match compare_versions(&x.s, &y.s) {
             Ordering::Less => -1,
             Ordering::Equal => 0,
             Ordering::Greater => 1,
@@ -228,7 +228,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             if i > 0 {
                 out.push_str(&sep.s);
             }
-            out.push_str(&ev.coerce_to_string(x, &o, &mut ctx)?);
+            ev.append_string(&mut out, x, &o, &mut ctx)?;
         }
         Ok(Value::str_ctx(out, ctx))
     }),
@@ -405,10 +405,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("genericClosure", 1, generic_closure),
     prim!("getFlake", 1, crate::flake::prim_get_flake),
     prim!("getAttr", 2, |ev, a| {
-        let k = ev.force_plain_str(&a[0])?;
-        match ev.force_attrs(&a[1])?.item_str(&k) {
+        let k = ev.force_str(&a[0])?;
+        match ev.force_attrs(&a[1])?.item_str(&k.s) {
             Some(v) => ev.force(v),
-            None => err(format!("attribute '{k}' missing")),
+            None => err(format!("attribute '{}' missing", &k.s)),
         }
     }),
     prim!("getContext", 1, |ev, a| {
@@ -467,14 +467,14 @@ pub static PRIMOPS: &[PrimOp] = &[
         )))
     }),
     prim!("hasAttr", 2, |ev, a| {
-        let k = ev.force_plain_str(&a[0])?;
-        Ok(Value::Bool(ev.force_attrs(&a[1])?.get_str(&k).is_some()))
+        let k = ev.force_str(&a[0])?;
+        Ok(Value::Bool(ev.force_attrs(&a[1])?.get_str(&k.s).is_some()))
     }),
     prim!("hasContext", 1, |ev, a| Ok(Value::Bool(
         !ev.force_str(&a[0])?.ctx.is_empty()
     ))),
     prim!("hashFile", 2, |ev, a| {
-        let algo = parse_algo(&ev.force_plain_str(&a[0])?)?;
+        let algo = parse_algo(&ev.force_str(&a[0])?.s)?;
         let mut ctx = Context::new();
         let p = ev.coerce_to_path_value(&a[1], &mut ctx)?;
         let p = realise_context(ev, p.to_string(), &ctx)?;
@@ -482,7 +482,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str(Hash::digest(algo, &data).to_base16()))
     }),
     prim!("hashString", 2, |ev, a| {
-        let algo = parse_algo(&ev.force_plain_str(&a[0])?)?;
+        let algo = parse_algo(&ev.force_str(&a[0])?.s)?;
         let s = ev.force_str(&a[1])?;
         Ok(Value::str(Hash::digest(algo, s.s.as_bytes()).to_base16()))
     }),
@@ -557,7 +557,7 @@ pub static PRIMOPS: &[PrimOp] = &[
                 .get(&ev.syms.value)
                 .ok_or(())
                 .or_else(|_| err("attribute 'value' missing in listToAttrs element"))?;
-            let k = Sym::new(&ev.force_plain_str(&name)?);
+            let k = Sym::new(&ev.force_str(&name)?.s);
             v.push((k, value, e.position(&ev.syms.value)));
         }
         v.sort_by(|a, b| a.0.cmp(&b.0));
@@ -581,7 +581,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         })))
     }),
     prim!("match", 2, |ev, a| {
-        let re = regex(ev, &ev.force_plain_str(&a[0])?, true)?;
+        let re = regex(ev, &ev.force_str(&a[0])?.s, true)?;
         let s = ev.force_str(&a[1])?;
         match re.captures(&s.s) {
             None => Ok(Value::Null),
@@ -594,13 +594,14 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("parseFlakeRef", 1, crate::flake::prim_parse_flake_ref),
     prim!("parseDrvName", 1, |ev, a| {
-        let s = ev.force_plain_str(&a[0])?;
+        let s = ev.force_str(&a[0])?;
+        let s = &s.s;
         let b = s.as_bytes();
         let split = (0..b.len())
             .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()));
         let (n, v) = match split {
             Some(i) => (&s[..i], &s[i + 1..]),
-            None => (s.as_str(), ""),
+            None => (s, ""),
         };
         Ok(Value::attrs(Attrs::from_unsorted(vec![
             (Sym::new("name"), Value::str(n)),
@@ -805,7 +806,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::list(v))
     }),
     prim!("split", 2, |ev, a| {
-        let re = regex(ev, &ev.force_plain_str(&a[0])?, false)?;
+        let re = regex(ev, &ev.force_str(&a[0])?.s, false)?;
         let s = ev.force_str(&a[1])?;
         // Matches are found as std::regex_iterator finds them: the search
         // goes on at the end of a match, where an empty match counts too,
@@ -839,8 +840,8 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::list(out))
     }),
     prim!("splitVersion", 1, |ev, a| {
-        let s = ev.force_plain_str(&a[0])?;
-        let mut rest = s.as_str();
+        let s = ev.force_str(&a[0])?;
+        let mut rest = &s.s;
         let mut out = Vec::new();
         loop {
             let (c, r) = next_component(rest);
@@ -1055,7 +1056,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str(s))
     }),
     prim!("unsafeGetAttrPos", 2, |ev, a| {
-        let name = Sym::new(&ev.force_plain_str(&a[0])?);
+        let name = Sym::new(&ev.force_str(&a[0])?.s);
         let set = ev.force_attrs(&a[1])?;
         Ok(match set.position(&name).filter(|_| set.contains(&name)) {
             Some(pos) => ev.pos_value(pos),
@@ -1706,8 +1707,7 @@ fn add_path_source(
 }
 
 fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
-    let key = format!("{}{pat}", if anchored { "^" } else { "~" });
-    if let Some(r) = ev.regex_cache.borrow().get(&key) {
+    if let Some(r) = ev.regex_cache.borrow()[usize::from(anchored)].get(pat) {
         return Ok(r.clone());
     }
     let src = if anchored {
@@ -1718,18 +1718,18 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
     let re = regex::Regex::new(&src)
         .or_else(|e| err(format!("invalid regular expression '{pat}': {e}")))?;
     let re = Rc::new(re);
-    let mut cache = ev.regex_cache.borrow_mut();
+    let cache = &mut ev.regex_cache.borrow_mut()[usize::from(anchored)];
     // A compiled pattern can take a hundred kilobytes or more, and an
     // evaluation that builds patterns from data never repeats most of them,
     // so the cache starts over once it is full.
     if cache.len() >= REGEX_CACHE_SIZE {
         cache.clear();
     }
-    cache.insert(key, re.clone());
+    cache.insert(pat.to_string(), re.clone());
     Ok(re)
 }
 
-/// The most compiled patterns [`regex`] keeps.
+/// The most compiled patterns [`regex`] keeps of each kind.
 pub const REGEX_CACHE_SIZE: usize = 512;
 
 fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
@@ -1797,11 +1797,15 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     )?;
     let mut todo: std::collections::VecDeque<Value> =
         ev.force_list(&start)?.iter().map(Item::get).collect();
+    // The keys that are no plain values, compared one by one.
     let mut seen_keys: Vec<Value> = Vec::new();
-    // One distinct key per comparable shape, the set Nix's ordered key set
-    // checks a new key against.
-    let mut approx_keys: Vec<Value> = Vec::new();
-    let mut seen_fast: BTreeSet<String> = BTreeSet::new();
+    // Nix keeps the keys in an ordered set, so a key that cannot be
+    // compared with one already seen is an error (Nix 2.35). These stand for
+    // the keys seen so far: one of each plain type, whose values all
+    // compare with each other, and every other key cut to its shape.
+    let mut shapes: Vec<Value> = Vec::new();
+    let mut plain_shapes: HashSet<std::mem::Discriminant<PlainKey>> = HashSet::new();
+    let mut seen_plain: HashSet<PlainKey> = HashSet::new();
     let mut out = Vec::new();
     let key_sym = Sym::new("key");
     while let Some(x) = todo.pop_front() {
@@ -1811,19 +1815,20 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
                 .ok_or(())
                 .or_else(|_| err("attribute 'key' required in genericClosure element"))?),
         )?;
-        // Nix keeps the keys in an ordered set: a key that cannot be
-        // compared with any key already seen is an error (Nix 2.35).
-        for prev in &approx_keys {
-            ev.compare(&k, prev)?;
+        let plain = PlainKey::of(&k);
+        let known = plain.as_ref().map(std::mem::discriminant);
+        if shapes.len() != 1 || known.is_none_or(|d| !plain_shapes.contains(&d)) {
+            for prev in &shapes {
+                ev.compare(&k, prev)?;
+            }
         }
-        let fast = match &k {
-            Value::Int(n) => Some(format!("i{n}")),
-            Value::Str(s) => Some(format!("s{}", &s.s)),
-            Value::Path(p) => Some(format!("p{p}")),
-            _ => None,
-        };
-        let new = match fast {
-            Some(f) => seen_fast.insert(f),
+        let new = match plain {
+            Some(p) => {
+                if plain_shapes.insert(std::mem::discriminant(&p)) {
+                    shapes.push(k);
+                }
+                seen_plain.insert(p)
+            }
             None => {
                 let mut dup = false;
                 for s in &seen_keys {
@@ -1833,7 +1838,8 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
                     }
                 }
                 if !dup {
-                    seen_keys.push(k.clone());
+                    shapes.push(truncate_key(&k, 2));
+                    seen_keys.push(k);
                 }
                 !dup
             }
@@ -1841,11 +1847,32 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
         if !new {
             continue;
         }
-        approx_keys.push(truncate_key(&k, 2));
         out.push(x.clone());
         todo.extend(ev.force_list(&ev.call(&op, x)?)?.iter().map(Item::get));
     }
     Ok(Value::list(out))
+}
+
+/// A key of `genericClosure` that is a number, a string or a path.
+#[derive(PartialEq, Eq, Hash)]
+enum PlainKey {
+    /// The bits of the number as a float when it is no integer.
+    Number(Result<i64, u64>),
+    Str(String),
+    Path(Rc<String>),
+}
+
+impl PlainKey {
+    fn of(k: &Value) -> Option<PlainKey> {
+        Some(match k {
+            Value::Int(n) => PlainKey::Number(Ok(*n)),
+            Value::Float(f) if *f == (*f as i64) as f64 => PlainKey::Number(Ok(*f as i64)),
+            Value::Float(f) => PlainKey::Number(Err(f.to_bits())),
+            Value::Str(s) => PlainKey::Str(s.s.to_string()),
+            Value::Path(p) => PlainKey::Path(p.clone()),
+            _ => return None,
+        })
+    }
 }
 
 /// A key cut down to the depth the comparability check needs: lists and sets

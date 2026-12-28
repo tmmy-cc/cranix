@@ -147,3 +147,49 @@ fn links_are_numbered_by_derivation() {
     assert!(target("result-dev").ends_with("-two-dev"));
     assert!(target("result-1").ends_with("-one"));
 }
+
+#[test]
+fn plain_paths_are_fetched_together() {
+    let env = Env::new("plain");
+    let cache = format!("file://{}", env.root.join("cache").display());
+    let store = env.root.join("store");
+    let built: Vec<String> = ["a", "b", "c"]
+        .map(|n| {
+            let out = env.run("nix-store", &["--realise", &env.drv(n, "")]);
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        })
+        .into();
+    let paths: Vec<&str> = built.iter().map(String::as_str).collect();
+    env.run("cranix", &[&["copy", "--to", &cache], &paths[..]].concat());
+    let from_cache = |more: &[&str]| {
+        let options = [
+            "--option",
+            "substituters",
+            &cache,
+            "--option",
+            "require-sigs",
+            "false",
+            "--realise",
+        ];
+        env.output("nix-store", &[&options[..], more].concat())
+    };
+    remove(&store);
+    let out = from_cache(&paths);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(printed.lines().collect::<Vec<_>>(), paths);
+    assert!(paths.iter().all(|p| Path::new(p).exists()));
+
+    // One that no cache has is named, and the others are there.
+    remove(&store);
+    let missing = format!("{}/{}-none", store.join("store").display(), "0".repeat(32));
+    let out = from_cache(&[paths[0], &missing]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains(&format!("path '{missing}' does not exist")),
+        "{err}"
+    );
+    assert!(Path::new(paths[0]).exists());
+}
