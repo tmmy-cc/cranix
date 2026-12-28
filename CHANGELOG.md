@@ -106,7 +106,7 @@ reads them.
   the daemon handshake, the REPL banner and the downloader's user agent as
   well.
 - The documented and measured comparison with Nix in
-  [docs/comparison.md](docs/comparison.md) and on the site is re-taken
+  [docs/comparison.md](https://github.com/tmmy-cc/cranix/blob/main/docs/comparison.md) and on the site is re-taken
   against Nix 2.35.6.
 - The package brings `zstd`, `bzip2` and `brotli`, which cranix runs to unpack archives; without them on the machine, fetching `nixpkgs` failed with `running zstd: No such file or directory`
 - Syntax-tree nodes are 32 bytes instead of 48 (selections, calls, lets, ifs and lambdas keep their parts in a node of their own, lists of parts are boxed slices), which lowers the peak memory of evaluating a big nixpkgs set by about 5% when the syntax tree is parsed and 1.5% when it comes from the cache
