@@ -309,7 +309,7 @@ impl Attrs {
         if kept.len() == set.len() {
             return set.clone();
         }
-        Attrs::taken(set, set.0.head(), kept)
+        Attrs::taken(set, None, kept)
     }
 
     /// The entries of `set` that `of` has a name for, with their positions.
@@ -320,11 +320,12 @@ impl Attrs {
             return Attrs::filtered(set, |k| of.contains(k));
         }
         let found = of.iter().filter_map(|(k, _)| Some((k, set.item(k)?)));
-        Attrs::taken(set, of.0.head(), found.collect())
+        Attrs::taken(set, Some(of.0.head()), found.collect())
     }
 
-    /// Copies `entries` of `set`, whose names may be all of `names`.
-    fn taken(set: &Attrs, names: &Names, entries: Vec<(&Sym, &Item)>) -> Attrs {
+    /// Copies `entries` of `set`. Where the names are known to include all
+    /// of `names`, as many entries have exactly these.
+    fn taken(set: &Attrs, names: Option<&Names>, entries: Vec<(&Sym, &Item)>) -> Attrs {
         if entries.is_empty() {
             return Attrs::default();
         }
@@ -334,10 +335,13 @@ impl Attrs {
             lists.push(s.0.head());
             at = s.0.tail().map(|l| &l.base);
         }
-        let same = lists.first().is_some_and(|l| l.0.ptr_eq(&names.0));
-        let names = match same && names.list().len() == entries.len() {
-            true => names.clone(),
-            false => {
+        let same = names.filter(|names| {
+            names.list().len() == entries.len()
+                && lists.first().is_some_and(|l| l.0.ptr_eq(&names.0))
+        });
+        let names = match same {
+            Some(names) => names.clone(),
+            None => {
                 let list = entries.iter().map(|(k, _)| (*k).clone()).collect();
                 Names::new(list, Names::origin_of(&lists))
             }

@@ -316,6 +316,10 @@ impl Eval {
         entries: &mut Vec<(Sym, Value, Option<Pos>)>,
     ) -> R<()> {
         let key = &self.syms.overrides;
+        // A dynamic attribute of this name is like any other.
+        if def.names.find(key).is_none() {
+            return Ok(());
+        }
         let Some((_, v, _)) = entries.iter().find(|(k, ..)| k == key) else {
             return Ok(());
         };

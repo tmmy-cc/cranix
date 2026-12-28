@@ -289,3 +289,16 @@ builtins.fromTOML "a = 07:32:00.5\nb = 07:32:00.1234\nc = 1979-05-27T07:32:00.12
 #---
 # features: parse-toml-timestamps
 builtins.fromTOML "a = 1979-05-27T07:32:00+00:00\nb = 1979-05-27 07:32:00.5-00:00\nc = 1979-05-27T07:32:00+01:00"
+#---
+# Sets of two layers, of which as many attributes are left as the upper one has.
+let
+  names = from: n: builtins.genList (i: "k${toString (100 + from + i)}") n;
+  set = from: n: builtins.listToAttrs (map (name: { inherit name; value = from; }) (names from n));
+  all = set 0 40;
+in map (top: map (left: let s = all // set top top; in [
+  (removeAttrs s (names 0 (builtins.length (builtins.attrNames s) - left)))
+  (builtins.intersectAttrs (set 40 60 // set (40 - left) left) s)
+  (builtins.intersectAttrs s (set 0 90 // set 3 top))
+]) [ 1 2 3 5 ]) [ 1 2 3 5 ]
+#---
+[ (rec { a = 1; ${"__over" + "rides"} = { a = 2; }; }).a (rec { a = 1; ${"b"} = 3; __overrides = { a = 2; }; }).a ]
