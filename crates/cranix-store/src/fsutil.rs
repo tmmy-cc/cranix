@@ -26,15 +26,20 @@ pub fn remove_all(p: &Path) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("removing '{}': {e}", p.display())),
     };
-    if md.is_dir() {
-        let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
-        for e in fs::read_dir(p).map_err(|e| format!("reading '{}': {e}", p.display()))? {
-            remove_all(&e.map_err(|e| e.to_string())?.path())?;
-        }
-        fs::remove_dir(p).map_err(|e| format!("removing '{}': {e}", p.display()))
-    } else {
-        fs::remove_file(p).map_err(|e| format!("removing '{}': {e}", p.display()))
+    remove_node(p, md.is_dir())
+}
+
+fn remove_node(p: &Path, dir: bool) -> Result<()> {
+    let err = |what: &'static str| move |e: io::Error| format!("{what} '{}': {e}", p.display());
+    if !dir {
+        return fs::remove_file(p).map_err(err("removing"));
     }
+    let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+    for e in fs::read_dir(p).map_err(err("reading"))? {
+        let e = e.map_err(err("reading"))?;
+        remove_node(&e.path(), e.file_type().map_err(err("reading"))?.is_dir())?;
+    }
+    fs::remove_dir(p).map_err(err("removing"))
 }
 
 /// Copies a file to a name that nothing has. File systems take more names

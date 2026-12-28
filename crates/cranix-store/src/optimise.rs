@@ -7,8 +7,10 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use cranix_core::StorePath;
 use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_core::nar;
 
@@ -29,24 +31,42 @@ impl Store {
     pub fn optimise_store(&self) -> Result<Optimised> {
         let links = self.real_dir().join(".links");
         fs::create_dir_all(&links).map_err(|e| format!("creating '{}': {e}", links.display()))?;
-        let mut total = Optimised::default();
         // Files that are links of `.links` already are not read again.
         let known: HashSet<u64> = fs::read_dir(&links)
             .map_err(|e| format!("reading '{}': {e}", links.display()))?
             .filter_map(|e| e.ok()?.metadata().ok().map(|m| m.ino()))
             .collect();
-        for p in self.valid_paths()? {
+        let optimise = |p: &StorePath| {
+            let mut total = Optimised::default();
             let real = self.real_dir().join(p.to_string());
             if fs::symlink_metadata(&real).is_err() {
-                continue;
+                return Ok(total);
             }
             // A path that is being written is left alone until it is done.
             let _lock = crate::lock_for_writing(&real)?;
             if optimise_tree(&real, &links, &known, &mut total)? {
                 crate::canonicalise(&real)?;
             }
-        }
-        Ok(total)
+            Ok(total)
+        };
+        let done = Mutex::new(Ok(Optimised::default()));
+        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
+        crate::substitute::parallel(&self.valid_paths()?, jobs, |p| {
+            if done.lock().unwrap().is_err() {
+                return;
+            }
+            let one = optimise(p);
+            let mut done = done.lock().unwrap();
+            match (&mut *done, one) {
+                (Ok(all), Ok(one)) => {
+                    all.freed += one.freed;
+                    all.files += one.files;
+                }
+                (Ok(_), Err(e)) => *done = Err(e),
+                (Err(_), _) => {}
+            }
+        });
+        done.into_inner().unwrap()
     }
 }
 
