@@ -123,7 +123,7 @@ commands:
   store repair INSTALLABLE...   fetch or build changed paths again
   store copy-log [--from URL] [--to URL] INSTALLABLE...   copy build logs between stores
   store make-content-addressed [--json] [--from URL] [--to URL] [-r] [--all | --stdin] [INSTALLABLE...]   rewrite the closure to content-addressed form
-  store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [INSTALLABLE...]   check that paths are unchanged and signed by trusted keys
+  store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [INSTALLABLE...]   check that paths are unchanged and signed by trusted keys; without paths, that the whole store is unchanged
   store optimise   hard-link identical files of the store
   store copy-sigs (-s | --substituter) URL [-r] [--all] [INSTALLABLE...]   add the signatures other stores have
   store diff-closures BEFORE AFTER   the packages and versions that differ between two closures

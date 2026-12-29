@@ -104,6 +104,11 @@ impl Operands {
         Ok((view, sorted))
     }
 
+    /// Whether nothing says which paths are meant.
+    pub fn is_empty(&self) -> bool {
+        !self.all && !self.stdin && !self.source.is_value() && self.specs.is_empty()
+    }
+
     /// Whether every operand is a path of the store.
     pub fn is_plain(&self, dir: &StoreDir) -> bool {
         !self.source.is_value() && self.specs.iter().all(|s| parse_store_path(dir, s).is_ok())
@@ -151,6 +156,11 @@ pub fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
             "-s" | "--substituter" => others.push(value(a, &mut it)?),
             _ => of.accept(a)?,
         }
+    }
+    // cranix's own form: whether the whole store is unchanged.
+    if of.is_empty() && crate::multicall::program().is_none() {
+        of.all = true;
+        trust &= needed > 0;
     }
     let (mut view, paths) = of.paths(cli)?;
     let mut others: Vec<View> = others

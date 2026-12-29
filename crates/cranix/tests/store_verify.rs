@@ -42,6 +42,10 @@ fn paths_are_checked_and_a_modified_one_fails() {
     let o = run(&["verify", "--all"]);
     assert!(o.status.success());
     assert_eq!(err(&o).lines().count(), 2);
+    // Without paths, the whole store.
+    let o = run(&["verify", "--check-contents"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(err(&o).lines().count(), 2);
 
     // A file changed behind the store's back.
     let real = root.join("s/nix/store").join(a.rsplit('/').next().unwrap());
