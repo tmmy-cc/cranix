@@ -313,9 +313,13 @@ fn attr(drv: &Derivation, name: &str) -> Option<String> {
     }
 }
 
+/// `allowSubstitutes`, which is true unless it is given.
+pub(crate) fn allows_substitutes(drv: &Derivation) -> bool {
+    attr(drv, "allowSubstitutes").is_none_or(|v| v == "1")
+}
+
 fn is_local(drv: &Derivation) -> bool {
-    attr(drv, "preferLocalBuild").as_deref() == Some("1")
-        || attr(drv, "allowSubstitutes").as_deref() == Some("")
+    attr(drv, "preferLocalBuild").as_deref() == Some("1") || !allows_substitutes(drv)
 }
 
 #[derive(Clone, Default)]

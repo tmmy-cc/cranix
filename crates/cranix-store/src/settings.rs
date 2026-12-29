@@ -129,7 +129,10 @@ pub fn accepted_default(name: &str) -> Option<&'static str> {
         "upgrade-nix-store-path-url" => {
             "https://github.com/NixOS/nixpkgs/raw/master/nixos/modules/installer/tools/nix-fallback-paths.nix"
         }
-        "use-case-hack" => "true",
+        "use-case-hack" => match cfg!(target_os = "macos") {
+            true => "true",
+            false => "false",
+        },
         "use-sqlite-wal" => "true",
         "user-agent-suffix" => "",
         "warn-large-path-threshold" => "0",
@@ -710,6 +713,20 @@ impl Settings {
             "allowed-users" => set_list(&mut self.allowed_users, extra, value),
             "deprecation-warnings" => set_list(&mut self.deprecation_warnings, extra, value),
             "deprecation-errors" => set_list(&mut self.deprecation_errors, extra, value),
+            // The old name of one of the lints.
+            "warn-short-path-literals" => {
+                eprintln!(
+                    "warning: 'warn-short-path-literals' is deprecated, use 'lint-short-path-literals = warn' instead"
+                );
+                let v = if parse_bool(name, value)? {
+                    "warn"
+                } else {
+                    "ignore"
+                };
+                self.literal_lints
+                    .insert("lint-short-path-literals".to_string(), v.to_string());
+                return self.build.set(name, value);
+            }
             "lint-url-literals" | "lint-short-path-literals" | "lint-absolute-path-literals" => {
                 let v = value.trim();
                 if !matches!(v, "ignore" | "warn" | "fatal") {
@@ -810,11 +827,15 @@ impl Settings {
 
     /// Copies the experimental features the builder acts on into it.
     fn sync_features(&mut self) {
+        cranix_core::hash::enable_blake3(self.experimental_features.contains("blake3-hashes"));
         self.build.ca_derivations = self.experimental_features.contains("ca-derivations");
         self.build.impure_derivations = self.experimental_features.contains("impure-derivations");
         self.build.external_builders_enabled =
             self.experimental_features.contains("external-builders");
         self.build.cgroups_feature = self.experimental_features.contains("cgroups");
+        self.build.impure_env_feature = self
+            .experimental_features
+            .contains("configurable-impure-env");
         self.build.auto_allocate_uids_feature =
             self.experimental_features.contains("auto-allocate-uids");
     }

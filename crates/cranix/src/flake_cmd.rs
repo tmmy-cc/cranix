@@ -74,7 +74,10 @@ impl FlakeFlags {
 /// Removes the flake-related options from `args`.
 pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
     let mut f = FlakeFlags {
-        lock: LockFlags::cli(),
+        lock: LockFlags {
+            use_config: Some(crate::flake_config::use_config),
+            ..LockFlags::cli()
+        },
         impure: false,
         inputs_from: RefCell::default(),
     };
@@ -165,7 +168,7 @@ pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
         store,
         Options {
             search_path,
-            system: cli.system().to_string(),
+            system: crate::eval_system(cli),
             pure,
             trace_verbose: false,
             experimental_features: cli.settings.experimental_features.clone(),
@@ -476,7 +479,7 @@ pub fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<()
         None => {
             let m = ev
                 .store
-                .query_missing(&wanted, &[], cli.settings.substitute);
+                .query_missing(&wanted, &[], cli.settings.build.substitution());
             crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
             Ok(())
         }
@@ -1427,7 +1430,7 @@ fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Vec<StorePath> {
     let missing = ev.store.query_missing(
         &Wanted::all(drvs),
         &[],
-        crate::build_options(cli).substitute,
+        crate::build_options(cli).substitution(),
     );
     let of = |d: &&StorePath| missing.build.contains(d);
     drvs.iter().filter(of).cloned().collect()
@@ -1509,7 +1512,7 @@ pub fn cmd_flake(
     if let Some(f) = args.iter().find(|a| refused.contains(&a.as_str())) {
         return Err(format!("unrecognised flag '{f}'"));
     }
-    let flags = take_flake_flags(&mut args)?;
+    let mut flags = take_flake_flags(&mut args)?;
     let sub = if args.is_empty() {
         String::new()
     } else {
@@ -1521,6 +1524,9 @@ pub fn cmd_flake(
         .filter(|a| !a.starts_with('-'))
         .cloned()
         .collect();
+    if !["update", "lock", "check"].contains(&sub.as_str()) {
+        flags.lock.use_config = None;
+    }
     let ev = new_eval(cli, flags.impure)?;
     let r: R<()> = (|| {
         match sub.as_str() {

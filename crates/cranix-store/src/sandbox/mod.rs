@@ -216,6 +216,14 @@ pub(crate) fn plan(
         ));
     }
 
+    // SAFETY: geteuid has no preconditions.
+    if cfg!(target_os = "linux")
+        && opts.on("require-drop-supplementary-groups")
+        && unsafe { libc::geteuid() } != 0
+    {
+        return Err("setgroups failed. Set the require-drop-supplementary-groups option to false to skip this step.".into());
+    }
+
     let mut paths = parse_sandbox_paths(&opts.sandbox_paths);
 
     // Store paths among the sandbox paths bring their closure along.

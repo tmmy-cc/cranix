@@ -55,7 +55,7 @@ fn repo_info(input: &Input) -> Result<RepoInfo> {
     let force_http = std::env::var("_NIX_FORCE_HTTP").as_deref() == Ok("1");
     let is_bare = u.scheme == "file" && !Path::new(&u.path).join(".git").exists();
     let is_local = u.scheme == "file" && !force_http && !is_bare;
-    if u.scheme == "file" && !Path::new(&u.path).exists() {
+    if u.scheme == "file" && !force_http && !Path::new(&u.path).exists() {
         return Err(format!("Git repository '{}' does not exist.", u.path));
     }
     Ok(RepoInfo {

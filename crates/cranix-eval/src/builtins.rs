@@ -309,11 +309,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             .ok_or(())
             .or_else(|_| err("convertHash: missing 'hash'"))?;
         let algo = match get("hashAlgo")? {
-            Some(a) => Some(
-                HashAlgo::parse(&a)
-                    .ok_or(())
-                    .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
-            ),
+            Some(a) => Some(HashAlgo::parse(&a).or_else(err)?),
             None => None,
         };
         let fmt = get("toHashFormat")?
@@ -1141,20 +1137,13 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("trace", 2, |ev, a| {
-        let v = ev.force(&a[0])?;
-        let text = match &v {
-            Value::Str(s) => s.s.to_string(),
-            _ => crate::print::print_value(ev, &v, false)?,
-        };
-        cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
+        print_trace(ev, &a[0])?;
         ev.stop_at_message(false)?;
         ev.force(&a[1])
     }),
     prim!("traceVerbose", 2, |ev, a| {
         if ev.opts.trace_verbose {
-            let v = ev.force(&a[0])?;
-            let text = crate::print::print_value(ev, &v, false)?;
-            cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
+            print_trace(ev, &a[0])?;
         }
         ev.force(&a[1])
     }),
@@ -1394,11 +1383,7 @@ pub fn corepkg(name: &str) -> Option<&'static str> {
 }
 
 fn parse_algo(s: &str) -> R<HashAlgo> {
-    HashAlgo::parse(s).ok_or(()).or_else(|_| {
-        crate::error::err_kind(ErrKind::Usage, format!(
-            "unknown hash algorithm '{s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-        ))
-    })
+    HashAlgo::parse(s).or_else(|e| crate::error::err_kind(ErrKind::Usage, e))
 }
 
 fn encode_hash(h: &Hash, fmt: &str) -> R<String> {
@@ -2374,4 +2359,14 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
         x = r1;
         y = r2;
     }
+}
+/// Prints a value for `trace` and `traceVerbose`.
+fn print_trace(ev: &Eval, v: &Value) -> R<()> {
+    let v = ev.force(v)?;
+    let text = match &v {
+        Value::Str(s) => s.s.to_string(),
+        _ => crate::print::print_value(ev, &v, false)?,
+    };
+    cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
+    Ok(())
 }

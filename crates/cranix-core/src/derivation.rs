@@ -95,6 +95,8 @@ impl Output {
                 false => Err("derivation output has a hash without an algorithm".into()),
             };
         }
+        let algo = self.hash_algo.rsplit(':').next().unwrap_or_default();
+        HashAlgo::parse(algo)?;
         if self.method_algo().is_none() {
             return Err(format!("unknown hash algorithm '{}'", self.hash_algo));
         }
@@ -121,7 +123,7 @@ impl Output {
         } else {
             (CaMethod::Flat, self.hash_algo.as_str())
         };
-        Some((method, HashAlgo::parse(algo)?))
+        Some((method, HashAlgo::parse(algo).ok()?))
     }
 
     /// The expected content hash of a fixed-output derivation.

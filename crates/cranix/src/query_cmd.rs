@@ -209,6 +209,11 @@ pub fn cmd_query(cli: &Cli, args: &[String]) -> Result<(), String> {
                     Some(name) => ("derivation", name),
                     None => ("output-path", p.name()),
                 };
+                // To Nix the name goes up to its first dash.
+                let name = match crate::multicall::program() {
+                    Some(_) => &p.name()[..p.name().find('-').map_or(0, |i| i + 1)],
+                    None => name,
+                };
                 print(format!(
                     "  <node id=\"{p}\">\n    <data key=\"narSize\">{size}</data>\n    \
                      <data key=\"name\">{name}</data>\n    <data key=\"type\">{kind}</data>\n  </node>"

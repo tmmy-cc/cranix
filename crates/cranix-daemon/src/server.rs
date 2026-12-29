@@ -1312,8 +1312,7 @@ impl<'d> Conn<'d> {
             },
             None => return Err(format!("unsupported content-address method '{cam}'")),
         };
-        let algo = HashAlgo::parse(algo)
-            .ok_or_else(|| format!("unsupported content-address method '{cam}'"))?;
+        let algo = HashAlgo::parse(algo)?;
         let ca_hash = match method {
             FileIngestion::Flat | FileIngestion::Recursive => {
                 let mut sink = HashSink::new(algo);
@@ -1607,11 +1606,9 @@ impl<'d> Conn<'d> {
     }
 
     /// Applies one setting a client sends with `SetOptions`, for its
-    /// connection. The build limits apply to every client; trusted clients
-    /// may also enable the experimental features the builder uses. The
-    /// daemon's own settings decide everything else, such as the sandbox
-    /// and the build users. Returns `false` for a setting ignored because
-    /// the client is untrusted, which Nix would apply for a trusted one.
+    /// connection. The build limits apply to every client. Those of a trusted
+    /// client hold whatever they are, such as `sandbox` and `extra-platforms`.
+    /// Returns `false` for a setting ignored because the client is untrusted.
     fn client_setting(&mut self, name: &str, value: &str) -> bool {
         let num = || value.parse::<u64>().ok();
         match name {
@@ -1634,7 +1631,11 @@ impl<'d> Conn<'d> {
             }
             // Nix lets untrusted clients turn off remote builders.
             "builders" if value.is_empty() => self.opts.hook = None,
-            _ => return self.trusted,
+            // A value that is not valid is as good as none, as for Nix.
+            _ if self.trusted => {
+                let _ = self.opts.set(name, value);
+            }
+            _ => return false,
         }
         true
     }
@@ -1989,9 +1990,10 @@ impl<'d> Conn<'d> {
                 }
             }
         }
-        Ok(self
-            .store()
-            .query_missing(&wanted, &opaque, self.substitute))
+        let mut opts = self.opts.clone();
+        opts.substitute = self.substitute;
+        let substitution = opts.substitution();
+        Ok(self.store().query_missing(&wanted, &opaque, substitution))
     }
 }
 

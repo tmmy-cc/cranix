@@ -29,6 +29,19 @@ pub struct OutputDiff {
 }
 
 impl OutputDiff {
+    /// What Nix says of the difference.
+    pub fn short_message(&self, dir: &StoreDir, drv: &StorePath) -> String {
+        let mut msg = format!(
+            "derivation '{}' may not be deterministic: output \"{}\" differs",
+            dir.print(drv),
+            dir.print(&self.path)
+        );
+        if self.kept.is_some() {
+            msg.push_str(&format!(" from \"{}.check\"", dir.print(&self.path)));
+        }
+        msg
+    }
+
     pub fn message(&self, dir: &StoreDir, drv: &StorePath) -> String {
         let mut msg = format!(
             "output '{}' of '{}' differs from its rebuild:",
@@ -242,11 +255,15 @@ impl Store {
                 if differences.is_empty() {
                     differences.push("the NAR hashes differ".into());
                 }
-                let kept = if opts.keep_failed {
+                let diff = opts.on("run-diff-hook") && !opts.text("diff-hook").is_empty();
+                let kept = if opts.keep_failed || diff {
                     let dest = suffixed(&registered, ".check");
                     fsutil::remove_all(&dest)?;
                     move_object(real, &dest)
                         .map_err(|e| format!("keeping '{}': {e}", dest.display()))?;
+                    if diff {
+                        self.run_diff_hook(&registered, &dest, drv_path, &opts);
+                    }
                     Some(dest)
                 } else {
                     None

@@ -75,6 +75,21 @@ impl Store {
         });
         done.into_inner().unwrap()
     }
+
+    /// [`Store::optimise_store`] for the files of `p`, which the caller has
+    /// locked for writing.
+    pub(crate) fn optimise_path(&self, p: &StorePath) -> Result<()> {
+        let links = self.real_dir().join(".links");
+        fs::create_dir_all(&links).map_err(|e| format!("creating '{}': {e}", links.display()))?;
+        let real = self.real_path(p);
+        let mut total = Optimised::default();
+        if fs::symlink_metadata(&real).is_ok()
+            && optimise_tree(&real, &links, &HashSet::new(), &mut total)?
+        {
+            crate::canonicalise(&real)?;
+        }
+        Ok(())
+    }
 }
 
 static TEMP: AtomicU64 = AtomicU64::new(0);

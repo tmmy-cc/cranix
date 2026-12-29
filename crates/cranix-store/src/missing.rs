@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cranix_core::{NarInfo, StoreDir, StorePath};
 
 use crate::Store;
+use crate::build::Substitution;
 use crate::substitute::Closures;
 use crate::wanted::Wanted;
 
@@ -74,7 +75,7 @@ impl Store {
         &self,
         wanted: &Wanted,
         opaque: &[StorePath],
-        substitute: bool,
+        substitute: Substitution,
     ) -> Missing {
         let mut m = Missing::default();
         let mut closures = Closures::default();
@@ -105,7 +106,7 @@ impl Store {
                 .of(&p, &d)
                 .map(|n| d.outputs[n].path.clone())
                 .collect();
-            if let Some(outs) = static_outs.filter(|_| substitute)
+            if let Some(outs) = static_outs.filter(|_| substitute.of(&d))
                 && let Some(plan) = self.extend_plan(&mut closures, &outs)
             {
                 m.add_plan(plan);
@@ -124,7 +125,7 @@ impl Store {
             want_subst.extend(d.input_srcs.iter().filter(|q| !self.is_valid(q)).cloned());
         }
         for p in want_subst {
-            let plan = substitute
+            let plan = (substitute != Substitution::Never)
                 .then(|| self.extend_plan(&mut closures, std::slice::from_ref(&p)))
                 .flatten();
             match plan {

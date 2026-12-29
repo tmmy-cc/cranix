@@ -225,9 +225,20 @@ fn quote(s: &str) -> String {
 
 /// Makes a directory relative to the file or directory `file` that Nix
 /// expressions have: its `shell.nix` or `default.nix`.
-fn shell_file(file: &Path) -> Result<PathBuf, String> {
+fn shell_file(file: &Path, look: bool) -> Result<PathBuf, String> {
     if !file.is_dir() {
         return Ok(file.to_path_buf());
+    }
+    let (shell, default) = (file.join("shell.nix"), file.join("default.nix"));
+    if !look && shell.exists() {
+        let name = "nix-shell-always-looks-for-shell-nix";
+        eprintln!(
+            "warning: Skipping '{}', because the setting '{name}' is disabled. This is a deprecated behavior. Consider enabling '{name}'.",
+            shell.display()
+        );
+        if default.exists() {
+            return Ok(default);
+        }
     }
     ["shell.nix", "default.nix"]
         .iter()
@@ -250,6 +261,7 @@ pub fn cmd_nix_shell(cli: &Cli, args: &[String]) -> Result<(), String> {
     };
     let setting = |name: &str| cli.settings.get(name).as_deref() != Some("false");
     let at_script = setting("nix-shell-shebang-arguments-relative-to-script");
+    let look = setting("nix-shell-always-looks-for-shell-nix");
     let expr_base = if at_script { &base } else { &cwd };
     // Paths in `--arg` are relative to the script too.
     let mut cli = cli.clone();
@@ -276,7 +288,8 @@ pub fn cmd_nix_shell(cli: &Cli, args: &[String]) -> Result<(), String> {
                     .into(),
             );
         }
-        a.rest.push(".".into());
+        let shell = !look && cwd.join("shell.nix").exists();
+        a.rest.push(if shell { "shell.nix" } else { "." }.into());
     }
     let mut drvs = Vec::new();
     if a.stdin {
@@ -309,7 +322,7 @@ pub fn cmd_nix_shell(cli: &Cli, args: &[String]) -> Result<(), String> {
             drvs.push(p);
             continue;
         }
-        let v = ev.import_main(&shell_file(&file)?.to_string_lossy());
+        let v = ev.import_main(&shell_file(&file, look)?.to_string_lossy());
         add_derivations(&cli, &ev, &a.attrs, v, &mut drvs)?;
     }
     let [drv_path] = drvs.as_slice() else {
@@ -417,7 +430,9 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
             all.add(d, Some(&[o.clone()].into()));
         }
         let srcs: Vec<StorePath> = drv.input_srcs.iter().cloned().collect();
-        let m = ev.store.query_missing(&all, &srcs, cli.settings.substitute);
+        let m = ev
+            .store
+            .query_missing(&all, &srcs, cli.settings.build.substitution());
         crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
         return Ok(());
     }

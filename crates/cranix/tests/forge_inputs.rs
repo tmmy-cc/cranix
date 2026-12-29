@@ -92,9 +92,9 @@ impl Forge {
             .map(|d| d.join("curl"))
             .find(|p| p.exists())
             .expect("curl is on PATH");
+        // The URL comes on its standard input.
         let script = format!(
-            "#!/bin/sh\nn=$#\nfor a; do\n  case $a in https://*) a=http://{address}/${{a#https://}} ;; esac\n  \
-             set -- \"$@\" \"$a\"\ndone\nshift $n\nexec {} \"$@\"\n",
+            "#!/bin/sh\nsed 's|^url = \"https://|url = \"http://{address}/|' | {} \"$@\"\n",
             curl.display()
         );
         fs::write(root.join("bin/curl"), script).unwrap();

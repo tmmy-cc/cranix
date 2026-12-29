@@ -123,6 +123,16 @@ impl StoreUri {
         Some(StoreUri { kind, params })
     }
 
+    /// The URL with its parameters.
+    pub fn with_params(&self) -> String {
+        let params = self.params.iter().map(|(k, v)| format!("{k}={v}"));
+        let params: Vec<String> = params.collect();
+        match params.is_empty() {
+            true => self.to_string(),
+            false => format!("{self}?{}", params.join("&")),
+        }
+    }
+
     /// The directory of the `store` parameter, or else of this machine.
     pub fn store_dir(&self) -> StoreDir {
         match self.params.get("store") {

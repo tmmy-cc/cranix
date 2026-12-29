@@ -319,16 +319,17 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let algo = match output_hash_algo.as_deref() {
             Some("") | None => None,
-            Some(a) => Some(
-                HashAlgo::parse(a)
-                    .ok_or(())
-                    .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
-            ),
+            // One that does not exist counts as none.
+            Some("blake3") => Some(HashAlgo::parse("blake3").or_else(err)?),
+            Some(a) => HashAlgo::parse(a).ok(),
         };
         let hash = if h.is_empty() {
-            empty_hash(algo.unwrap_or(HashAlgo::Sha256))
+            match algo {
+                Some(algo) => empty_hash(algo),
+                None => return err("empty hash requires explicit hash algorithm"),
+            }
         } else {
-            Hash::parse(&h, algo).or_else(|e| err(format!("invalid outputHash: {e}")))?
+            Hash::parse(&h, algo).or_else(err)?
         };
         let prefix = hash_mode.unwrap_or("");
         drv.outputs.insert(
@@ -345,9 +346,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let algo = match output_hash_algo.as_deref() {
             Some("") | None => HashAlgo::Sha256,
-            Some(a) => HashAlgo::parse(a)
-                .ok_or(())
-                .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
+            Some(a) => HashAlgo::parse(a).or_else(err)?,
         };
         let prefix = hash_mode.unwrap_or("r:");
         let hash = if impure { "impure" } else { "" };

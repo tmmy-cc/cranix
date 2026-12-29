@@ -72,6 +72,12 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         ));
     }
     of.complete()?;
+    for p in of.specs.iter().filter(|p| p.starts_with('/')) {
+        if !of.source.is_value() && !p.contains(['^', '#', '?']) && !p.contains("/store/") {
+            std::fs::symlink_metadata(p)
+                .map_err(|_| format!("getting status of '{p}': No such file or directory"))?;
+        }
+    }
     let dir = open_local_store(cli)?.dir.clone();
     let plain = |p: &String| {
         parse_store_path(&dir, p).is_ok()
@@ -213,10 +219,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             None => cli.store.as_ref().and_then(|d| d.to_str()),
         };
         // As in Nix, which leaves out the root.
-        let name = match dest.is_some_and(crate::local_url::is_local) {
-            true => "local://",
-            false => "local",
-        };
+        let name = dest.map_or("local", crate::local_url::name);
         return copy_between_local_stores(
             cli,
             open(f)?,
@@ -263,6 +266,19 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             let s = &cli.settings;
             let cache = open_cache(&from, s)?;
             let keys = default_keys(s);
+            // Also what this store has must be in the other one.
+            for p in roots.iter().filter(|p| store.is_valid(p)) {
+                if cache.query_narinfo(&store.dir, p.hash_part())?.is_none() {
+                    eprintln!(
+                        "don't know how to build these paths:\n  {}",
+                        store.dir.print(p)
+                    );
+                    return Err(format!(
+                        "path '{}' is required, but there is no substituter that can build it",
+                        store.dir.print(p)
+                    ));
+                }
+            }
             store.set_substituters(
                 Substituters::new(vec![cache], keys, check_sigs, s.max_substitution_jobs)
                     .narinfo_ttls(s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl),
@@ -351,11 +367,11 @@ pub fn between(
         (Dest::Cache(Box::new(cache), signers), name)
     } else {
         let store = open_local_store(dest)?;
-        let is_url = dest.store.as_ref().and_then(|d| d.to_str());
-        let is_url = is_url.is_some_and(crate::local_url::is_local);
-        let name = match is_url || store.dir.as_str() == "/nix/store" {
-            true => "local://".to_string(),
-            false => format!("{}/", store.dir.as_str()),
+        let url = dest.store.as_ref().and_then(|d| d.to_str());
+        let name = match url {
+            Some(u) if crate::local_url::is_local(u) => crate::local_url::name(u).to_string(),
+            _ if store.dir.as_str() == "/nix/store" => "local".to_string(),
+            _ => format!("{}/", store.dir.as_str()),
         };
         (Dest::Local(Box::new(store)), name)
     };
@@ -430,7 +446,12 @@ pub fn between(
             return Err(unsigned(&dir, p));
         }
         if !source.quiet {
-            eprintln!("copying path '{}'{from} to '{name}'...", dir.print(p));
+            match name.as_str() {
+                "local" if !from.is_empty() => {
+                    eprintln!("copying path '{}'{from}...", dir.print(p));
+                }
+                _ => eprintln!("copying path '{}'{from} to '{name}'...", dir.print(p)),
+            }
         }
         let object = objects.object(p)?;
         match &mut to {

@@ -119,6 +119,8 @@ pub struct BuildOptions {
     pub hook: Option<Arc<dyn BuildHook>>,
     /// Receives build progress and output in place of stderr.
     pub logger: Option<Arc<dyn BuildLogger>>,
+    /// The `configurable-impure-env` experimental feature.
+    pub impure_env_feature: bool,
     /// The `ca-derivations` experimental feature: build content-addressed
     /// derivations and record realisations of every output.
     pub ca_derivations: bool,
@@ -128,12 +130,32 @@ pub struct BuildOptions {
     pub substitute: bool,
     /// The cache each output is uploaded to as soon as it is built.
     pub upload: Option<Arc<crate::upload::UploadTarget>>,
-    /// Settings Nix has but cranix only parses, with the value they hold.
-    /// `config show` reports them and they change nothing yet.
+    /// The settings without a field here, by name, that were given a value.
     pub accepted: std::collections::BTreeMap<String, String>,
     /// The settings of the user for a daemon that builds in place of this
     /// process, by name.
     pub overrides: Vec<(String, String)>,
+}
+
+/// Which derivations may have their outputs fetched from caches instead of
+/// being built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Substitution {
+    Never,
+    /// Those that allow it: `allowSubstitutes` is not false.
+    Allowed,
+    /// All of them, for `always-allow-substitutes`.
+    Always,
+}
+
+impl Substitution {
+    pub fn of(self, drv: &Derivation) -> bool {
+        match self {
+            Substitution::Never => false,
+            Substitution::Allowed => crate::select::allows_substitutes(drv),
+            Substitution::Always => true,
+        }
+    }
 }
 
 /// Receives the activity of builds: one `start`, the builder's output
@@ -334,6 +356,7 @@ impl Default for BuildOptions {
             allow_new_privileges: false,
             use_cgroups: false,
             cgroups_feature: false,
+            impure_env_feature: false,
             cpu_times: Arc::default(),
             timeout: 0,
             max_silent_time: 0,
@@ -354,6 +377,42 @@ use crate::settings::{Kind, Settings, parse_bool, parse_int};
 
 impl BuildOptions {
     /// A message about realisation, sent where build output goes.
+    /// The value of a setting that has no field of its own.
+    pub fn text(&self, name: &str) -> &str {
+        match self.accepted.get(name) {
+            Some(v) => v,
+            None => crate::settings::accepted_default(name).unwrap_or(""),
+        }
+    }
+
+    /// `impure-env`: the values of `impureEnvVars` that are not those of the
+    /// environment.
+    fn impure_env(&self) -> Vec<(&str, &str)> {
+        match self.impure_env_feature {
+            true => self.text("impure-env").split_whitespace(),
+            false => "".split_whitespace(),
+        }
+        .filter_map(|v| v.split_once('='))
+        .collect()
+    }
+
+    pub fn on(&self, name: &str) -> bool {
+        self.text(name) == "true"
+    }
+
+    pub fn number(&self, name: &str) -> u64 {
+        self.text(name).parse().unwrap_or(0)
+    }
+
+    /// Which derivations may have their outputs fetched from caches.
+    pub fn substitution(&self) -> Substitution {
+        match self.substitute {
+            true if self.on("always-allow-substitutes") => Substitution::Always,
+            true => Substitution::Allowed,
+            false => Substitution::Never,
+        }
+    }
+
     pub fn message(&self, text: &str) {
         log_message(self.logger.as_ref(), text)
     }
@@ -589,6 +648,7 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         use crate::activity::{Act, act};
+        self.auto_gc();
         // Shared with the collector: a path registered here is not removed by
         // a garbage collection of this process while the build runs.
         let _no_gc = self.gc_shared();
@@ -624,6 +684,7 @@ impl Store {
         let mut loaded: HashMap<StorePath, Derivation> = HashMap::new();
         let built = Mutex::new(HashMap::new());
         let mut no_subst: BTreeSet<StorePath> = BTreeSet::new();
+        let substitution = opts.substitution();
         let needed = loop {
             let mut needed: BTreeSet<StorePath> = BTreeSet::new();
             let mut fetch: BTreeMap<StorePath, Vec<StorePath>> = BTreeMap::new();
@@ -637,7 +698,7 @@ impl Store {
                         loaded.insert(p.clone(), self.read_derivation(p)?);
                     }
                     self.check_wanted(&wanted, p, &loaded[p])?;
-                    if !no_subst.contains(p) {
+                    if !no_subst.contains(p) && substitution.of(&loaded[p]) {
                         missing.extend(
                             self.missing_output_paths(p, &loaded[p], &wanted)
                                 .into_iter()
@@ -653,11 +714,12 @@ impl Store {
                 let mut next = Vec::new();
                 for p in frontier {
                     let d = &loaded[&p];
+                    let substitute = substitution.of(d);
                     // The wanted outputs a cache has.
                     let cached = |p: &StorePath| -> Vec<StorePath> {
                         let mut v = self
                             .missing_output_paths(p, d, &wanted)
-                            .filter(|_| opts.substitute && !no_subst.contains(p))
+                            .filter(|_| substitute && !no_subst.contains(p))
                             .unwrap_or_default();
                         v.retain(|o| self.substitutable(std::slice::from_ref(o)));
                         v
@@ -673,7 +735,7 @@ impl Store {
                     }
                     let floating = opts.ca_derivations && d.has_unknown_outputs() && !d.is_impure();
                     if floating
-                        && opts.substitute
+                        && substitute
                         && !no_subst.contains(&p)
                         && self.substitute_realisations(&p, d, &wanted, opts.logger.as_ref())?
                     {
@@ -681,7 +743,7 @@ impl Store {
                     }
                     match self.missing_output_paths(&p, d, &wanted) {
                         Some(outs)
-                            if opts.substitute
+                            if substitute
                                 && !no_subst.contains(&p)
                                 && self.substitutable(&outs) =>
                         {
@@ -1096,6 +1158,7 @@ impl Store {
         built: &Built,
         up: Option<&Uploads>,
     ) -> Result<()> {
+        self.auto_gc();
         let outputs = if needs_resolution(drv) {
             self.build_resolved(drv_path, drv, all, opts, built, progress)
         } else {
@@ -1728,6 +1791,13 @@ impl Store {
             Some(_) => None,
             None => sandbox::plan(self, drv_path, drv, inputs, opts)?,
         };
+        let spec = match spec {
+            Some(mut spec) => {
+                self.run_pre_build_hook(drv_path, &mut spec, opts)?;
+                Some(spec)
+            }
+            None => None,
+        };
         if spec.is_none() && external.is_none() {
             check_home_dir(Path::new(HOME_DIR))?;
         }
@@ -1975,8 +2045,12 @@ impl Store {
             env.insert("NIX_OUTPUT_CHECKED".into(), "1".into());
         }
         if drv.is_fixed_output() || drv.is_impure() {
+            let given = opts.impure_env();
             for v in list_attr(drv, "impureEnvVars") {
-                let val = std::env::var(&v).unwrap_or_default();
+                let val = match given.iter().rev().find(|(n, _)| *n == v) {
+                    Some((_, val)) => val.to_string(),
+                    None => std::env::var(&v).unwrap_or_default(),
+                };
                 env.insert(v, val);
             }
         }
@@ -2288,7 +2362,27 @@ impl Store {
         } else {
             real.clone()
         };
+        let mut mirrors = Vec::new();
+        for o in drv.outputs.values() {
+            if let Some((cranix_core::derivation::CaMethod::Flat, hash)) = o.fixed() {
+                mirrors.extend(opts.text("hashed-mirrors").split_whitespace().map(|m| {
+                    let m = m.trim_end_matches('/');
+                    format!("{m}/{}/{}", hash.algo.name(), hash.to_base16())
+                }));
+            }
+        }
+        for m in mirrors {
+            if self.download(&m, &dest, opts).is_ok() {
+                return self.place_download(drv, &m, unpack.then_some(&dest), &real);
+            }
+            opts.check_cancelled()?;
+        }
         log.info(&format!("downloading '{url}'"));
+        self.download(url, &dest, opts)?;
+        self.place_download(drv, url, unpack.then_some(&dest), &real)
+    }
+
+    fn download(&self, url: &str, dest: &Path, opts: &BuildOptions) -> Result<()> {
         let cancelled = || opts.check_cancelled();
         crate::retry::Retry::configured().run_unless(cancelled, "download", url, || {
             let mut cmd = Command::new("curl");
@@ -2296,8 +2390,8 @@ impl Store {
                 .args(crate::transfer::args())
                 .args(crate::http::REPORT)
                 .arg("--output")
-                .arg(&dest);
-            crate::http::download_with(&mut cmd, url)?;
+                .arg(dest);
+            crate::http::download_with(&mut cmd, url, [])?;
             let out = match &opts.cancel {
                 Some(c) => c.output(&mut cmd),
                 None => {
@@ -2311,15 +2405,26 @@ impl Store {
                 true => Ok(()),
                 false => Err(crate::http::failure(out.status, &out.stderr)),
             })
-        })?;
-        if unpack {
-            let r = unpack_nar(url, &dest, &real);
-            let _ = fs::remove_file(&dest);
+        })
+    }
+
+    /// Makes what was downloaded from `url` the output `real`: the archive
+    /// `packed` is unpacked there.
+    fn place_download(
+        &self,
+        drv: &Derivation,
+        url: &str,
+        packed: Option<&PathBuf>,
+        real: &Path,
+    ) -> Result<()> {
+        if let Some(packed) = packed {
+            let r = unpack_nar(url, packed, real);
+            let _ = fs::remove_file(packed);
             return r;
         }
         if drv.env.get("executable").is_some_and(|v| v == "1") {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&real, fs::Permissions::from_mode(0o755))
+            fs::set_permissions(real, fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -2889,7 +2994,7 @@ fn tail_lines(p: &Path, n: usize) -> Vec<String> {
 }
 
 /// What Nix says of a program that failed.
-fn how_it_ended(status: std::process::ExitStatus) -> String {
+pub(crate) fn how_it_ended(status: std::process::ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
         (Some(c), _) => format!("failed with exit code {c}"),

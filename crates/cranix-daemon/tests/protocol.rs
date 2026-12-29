@@ -303,9 +303,13 @@ fn data_is_added_with_each_method() {
             5000
         );
     }
-    for method in ["fixed:crc", "whole:sha256"] {
+    let wrong = [
+        ("fixed:crc", "unknown hash algorithm 'crc'"),
+        ("whole:sha256", "unsupported content-address method"),
+    ];
+    for (method, says) in wrong {
         let e = c.add("bad", method, b"").unwrap_err();
-        assert!(e.contains("unsupported content-address method"), "{e}");
+        assert!(e.contains(says), "{e}");
     }
     c.call(Op::AddTextToStore, |w| {
         w.write_str("text").unwrap();

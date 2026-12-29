@@ -333,9 +333,9 @@ impl DaemonProcess {
         let child = Command::new(CRANIX)
             .arg("--store")
             .arg(&store.0)
-            .args(settings)
             .args(["daemon", "--socket"])
             .arg(&socket)
+            .args(settings)
             .env_remove("NIX_CONFIG")
             .env_remove("CRANIX_CONFIG")
             .env("NIX_CONF_DIR", store.0.join("no-conf"))
@@ -405,8 +405,9 @@ fn daemon_builds_use_its_sandbox_setting() {
 
     let mut settings = SANDBOX.to_vec();
     settings.extend(paths);
+    settings.push("--force-untrusted");
     let daemon = DaemonProcess::start(&store, &settings);
-    // The client asks for no sandbox; the daemon's setting decides.
+    // A user who is not trusted asks for no sandbox.
     let mut args = probe_args(&secret, &port, "-daemon", "probe");
     args.extend(["--option", "sandbox", "false"]);
     let o = daemon.build(&store, &args);
@@ -416,6 +417,16 @@ fn daemon_builds_use_its_sandbox_setting() {
     let report = std::fs::read_to_string(&outputs(&o)[0]).unwrap();
     assert!(report.contains("read: denied\n"), "{report}");
     assert!(report.contains("network: denied\n"), "{report}");
+    drop(daemon);
+
+    // The settings of a trusted one hold for its builds.
+    settings.truncate(SANDBOX.len() + paths.len());
+    let daemon = DaemonProcess::start(&store, &settings);
+    let mut args = probe_args(&secret, &port, "-daemon-trusted", "probe");
+    args.extend(["--option", "sandbox", "false"]);
+    let o = daemon.build(&store, &args);
+    let report = std::fs::read_to_string(&outputs(&o)[0]).unwrap();
+    assert!(report.contains("read: allowed\n"), "{report}");
     drop(daemon);
 
     let mut settings = vec!["--no-sandbox"];

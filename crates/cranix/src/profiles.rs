@@ -754,7 +754,9 @@ pub fn build_user_env(
         drv.to_aterm(&store.dir).as_bytes(),
         &drv.references(),
     )?;
-    let opts = build_options(cli);
+    let mut opts = build_options(cli);
+    // The commands of Nix show what the builder warns about.
+    opts.print_logs |= crate::multicall::program().is_some();
     let (built, session) = match &cli.remote {
         Some(u) => {
             let mut s = remote::Session::open(u)?;

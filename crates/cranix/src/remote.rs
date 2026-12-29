@@ -20,6 +20,14 @@ use cranix_store::wanted::Wanted;
 
 /// Installs remote builders from `spec` into `opts`.
 pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), String> {
+    match opts.accepted.get("build-hook").map(String::as_str) {
+        // Without a hook Nix builds everything here.
+        Some("") => return Ok(()),
+        Some(hook) if !hook.contains("__build-remote") => cranix_fetchers::warn(
+            "Ignoring setting 'build-hook': cranix itself builds on the machines of 'builders'",
+        ),
+        _ => {}
+    }
     let machines = cranix_daemon::machines::parse(spec, &opts.system)?;
     if machines.is_empty() {
         return Ok(());

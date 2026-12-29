@@ -243,7 +243,11 @@ fn build_on(
         inputs.extend(outs.iter().filter_map(|o| dd.outputs.get(o)?.path.clone()));
     }
     let closure = store.closure(inputs).map_err(fail)?;
-    let present = conn.query_valid_paths(&closure).map_err(fail)?;
+    let present = match opts.on("builders-use-substitutes") {
+        true => conn.valid_or_substituted(&closure),
+        false => conn.query_valid_paths(&closure),
+    };
+    let present = present.map_err(fail)?;
     let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
     if !missing.is_empty() {
         let infos = store.infos_to_send(&missing).map_err(fail)?;

@@ -23,6 +23,9 @@ names the Nix release it is compatible with.
 - `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
 - `nix profile add` takes outputs (`pkg^dev`, `pkg^*`), `profile upgrade` and `remove` take `--regex` and `--all`, and `nix-env -u` takes `--lt`, `--leq`, `--eq` and `--always`
 - `log-lines` sets how much of the log the message of a failed build has
+- The settings of Nix that cranix read without acting on them: `keep-derivations`, `keep-outputs`, `min-free`, `max-free`, `auto-optimise-store`, `gc-reserved-space`, `pre-build-hook`, `diff-hook`, `hashed-mirrors`, `impure-env`, `always-allow-substitutes`, `builders-use-substitutes`, `eval-system`, `trace-verbose`, `print-missing`, `warn-large-path-threshold`, `warn-short-path-literals`, `use-case-hack`, `sync-before-registering` and `require-drop-supplementary-groups`
+- The settings in the `nixConfig` of a flake apply when they are accepted, and cranix names those that are not
+- BLAKE3 hashes, with the experimental feature `blake3-hashes`, and `store add --mode text`
 
 ### Changed
 
@@ -39,6 +42,12 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- URLs and headers that hold passwords or tokens are no longer among the arguments of `curl`, which every user of the machine can read
+- A collection keeps the derivations of live paths, as `keep-derivations` is on by default in Nix
+- Derivations with `allowSubstitutes = false` are built here even if a cache has their outputs
+- The daemon applies all settings that a trusted client sends, such as `sandbox`
+- `ssh-ng://` stores with `remote-store` find their paths, and `copy --from` fails for a path that the other store lacks
+- `nix-collect-garbage -d` also prunes the profiles in the state directory of Nix that the user can change
 - `nix-build`, `nix-instantiate` and `build -f` refuse options they do not know
 - Changes to a profile that are made at the same time all count
 - A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends

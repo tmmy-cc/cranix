@@ -28,6 +28,9 @@ pub trait RemoteStore: Send {
     fn set_log(&mut self, log: LogOptions);
     fn set_options(&mut self, opts: &ClientOptions) -> Result<()>;
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
+    /// [`RemoteStore::query_valid_paths`] once the store has fetched what
+    /// its caches have of `ps`.
+    fn valid_or_substituted(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
     /// The valid paths among `ps` once the store has substituted what it can
     /// of them.
     fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
@@ -198,6 +201,9 @@ impl RemoteStore for Connection {
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         Connection::query_valid_paths(self, ps)
     }
+    fn valid_or_substituted(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        Connection::valid_or_substituted(self, ps, true)
+    }
     fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<()> {
         Connection::add_signatures(self, p, sigs)
     }
@@ -298,6 +304,9 @@ impl RemoteStore for ServeConnection {
     }
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         ServeConnection::query_valid_paths(self, ps)
+    }
+    fn valid_or_substituted(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        ServeConnection::valid_or_substituted(self, ps, true)
     }
     fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         self.valid_or_substituted(ps, true)

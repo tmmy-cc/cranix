@@ -50,10 +50,7 @@ pub fn take_source(args: &mut Vec<String>) -> Result<Source, String> {
                 continue;
             }
         };
-        *to = Some(
-            it.next()
-                .ok_or_else(|| format!("'{a}' requires an argument"))?,
-        );
+        *to = Some(it.next().ok_or_else(|| no_value(&a))?);
     }
     if s.file.is_some() && s.expr.is_some() {
         return Err("'--file' and '--expr' are exclusive".into());
@@ -577,7 +574,7 @@ impl View {
         }
         let store = self.local.as_ref().or(ev);
         let m = match &self.local {
-            Some(s) => s.query_missing(&wanted, &opaque, crate::build_options(cli).substitute),
+            Some(s) => s.query_missing(&wanted, &opaque, crate::build_options(cli).substitution()),
             None => Missing {
                 build: wanted.drvs().cloned().collect(),
                 unknown: opaque.into_iter().collect(),
@@ -1069,7 +1066,10 @@ fn attr_items(
 ) -> R<()> {
     let v = ev.force(&at.0)?;
     let single = single_item(ev, what, &v).map_err(|mut e| {
-        let frame = format!("while evaluating the attribute '{what}'");
+        let frame = format!(
+            "while evaluating the attribute '{}'",
+            if what == "." { "" } else { what }
+        );
         e.trace.push(Frame::new(frame, at.1));
         e
     });

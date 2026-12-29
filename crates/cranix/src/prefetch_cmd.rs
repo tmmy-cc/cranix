@@ -135,14 +135,6 @@ fn file_name(url: &str) -> Result<String, String> {
     }
 }
 
-fn algo_of(name: &str) -> Result<HashAlgo, String> {
-    HashAlgo::parse(name).ok_or_else(|| {
-        format!(
-            "unknown hash algorithm '{name}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-        )
-    })
-}
-
 /// `store prefetch-file URL`: downloads a file into the store as a fixed
 /// output and prints where it is and what it hashes to.
 pub fn cmd_prefetch_file(
@@ -167,7 +159,7 @@ pub fn cmd_prefetch_file(
             "--unpack" => p.unpack = true,
             "--name" => p.name = Some(value()?),
             "--expected-hash" => expected = Some(value()?),
-            "--hash-type" => p.algo = Some(algo_of(&value()?)?),
+            "--hash-type" => p.algo = Some(HashAlgo::parse(&value()?)?),
             f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
             u if url.is_none() => url = Some(u.to_string()),
             u => return Err(format!("unexpected argument '{u}'")),
@@ -208,7 +200,7 @@ pub fn cmd_nix_prefetch_url(cli: &Cli, args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| format!("'{a}' requires an argument"))
         };
         match a.as_str() {
-            "--type" => p.algo = Some(algo_of(&value()?)?),
+            "--type" => p.algo = Some(HashAlgo::parse(&value()?)?),
             "--print-path" => print_path = true,
             "-A" | "--attr" => attr = Some(value()?),
             "--unpack" => p.unpack = true,

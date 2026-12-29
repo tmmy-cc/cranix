@@ -2,9 +2,9 @@
 //!
 //! A [`HttpClient`] carries what every request to one cache shares: extra
 //! headers (for example `Authorization`), a netrc file and how a request
-//! that failed in a transient way is retried. Headers are passed
-//! to curl on its standard input, so tokens never show up in the process
-//! list.
+//! that failed in a transient way is retried. Headers and
+//! URLs are passed to curl on its standard input, so tokens never show up in
+//! the process list.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -128,19 +128,35 @@ fn quote(s: &str) -> String {
     out
 }
 
-/// Has `cmd`, a run of curl, download `url`. An `s3://` URL stands for a
-/// request that is signed where there are credentials; the signature is for
-/// now, so each attempt needs a command of its own.
-pub fn download_with(cmd: &mut Command, url: &str) -> Result<()> {
-    if !url.starts_with("s3://") {
-        cmd.args(["--", url]);
-        return Ok(());
+/// Has `cmd`, a run of curl, download `url` with `headers`. An `s3://` URL
+/// stands for a request that is signed where there are credentials; the
+/// signature is for now, so each attempt needs a command of its own.
+///
+/// The URL and the headers can hold secrets. curl reads them from its
+/// standard input, as any user can see the arguments of a program.
+pub fn download_with<'a>(
+    cmd: &mut Command,
+    url: &str,
+    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let (url, mut config) = match url.starts_with("s3://") {
+        true => crate::s3::resolve(url)?,
+        false => (url.to_string(), String::new()),
+    };
+    for (name, value) in headers {
+        config.push_str(&format!(
+            "header = {}\n",
+            quote(&format!("{name}: {value}"))
+        ));
     }
-    // The options hold secrets.
-    let (url, config) = crate::s3::resolve(url)?;
+    config.push_str(&url_option(&url));
     let config = TempFile::new("curl", config.as_bytes())?.into_reader()?;
-    cmd.args(["--config", "-", "--", &url]).stdin(config);
+    cmd.args(["--config", "-"]).stdin(config);
     Ok(())
+}
+
+fn url_option(url: &str) -> String {
+    format!("url = {}\n", quote(url))
 }
 
 /// Makes the headers that sign a request, for each attempt anew.
@@ -269,8 +285,8 @@ impl HttpClient {
         c
     }
 
-    fn spawn(&self, cmd: Command) -> Result<Child> {
-        spawn(cmd, &self.config())
+    fn spawn(&self, cmd: Command, url: &str) -> Result<Child> {
+        spawn(cmd, &(self.config() + &url_option(url)))
     }
 
     /// Runs one request; the body comes back on curl's standard output,
@@ -278,11 +294,10 @@ impl HttpClient {
     fn run_once(&self, args: &[&str], url: &str) -> Result<std::result::Result<Response, Failure>> {
         let mut cmd = self.command();
         cmd.args(args)
-            .args(["--write-out", "\u{1f}%{header_json}\u{1f}%{http_code}"])
-            .arg(url);
+            .args(["--write-out", "\u{1f}%{header_json}\u{1f}%{http_code}"]);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let out = self
-            .spawn(cmd)?
+            .spawn(cmd, url)?
             .wait_with_output()
             .map_err(|e| format!("running curl: {e}"))?;
         crate::interrupt::after(out.status);
@@ -456,9 +471,9 @@ impl HttpClient {
     pub fn open(&self, url: &str) -> Result<Download> {
         self.retry.run("download", url, || {
             let mut cmd = self.command();
-            cmd.arg("--fail").args(REPORT).arg(url);
+            cmd.arg("--fail").args(REPORT);
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            let mut child = self.spawn(cmd)?;
+            let mut child = self.spawn(cmd, url)?;
             let stdout = child.stdout.take().unwrap();
             // The headers in the report may exceed what the pipe holds, and
             // curl keeps the body open until it has written them.
@@ -579,6 +594,15 @@ impl Drop for Download {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_no_arguments() {
+        let mut cmd = Command::new("curl");
+        let url = "https://user:secret@example.org/x";
+        download_with(&mut cmd, url, [("Authorization", "token secret")]).unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--config", "-"]);
+    }
 
     #[test]
     fn config_quotes_headers() {

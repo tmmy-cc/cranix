@@ -122,6 +122,9 @@ impl Store {
             GcAction::DeleteDead => max_freed > 0,
             _ => true,
         };
+        if deleting {
+            self.free_reserve();
+        }
         let session = if self.unrestrained_gc {
             None
         } else {
@@ -134,7 +137,18 @@ impl Store {
         };
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
-        let live = self.closure(roots)?;
+        // The settings that keep derivations and outputs are for collections
+        // of the whole store.
+        let whole = specific.is_empty()
+            && matches!(
+                action,
+                GcAction::ReturnLive | GcAction::ReturnDead | GcAction::DeleteDead
+            );
+        let closure = |roots| match whole {
+            true => self.live_closure(roots),
+            false => self.closure(roots),
+        };
+        let live = closure(roots)?;
         let valid = self.valid_paths()?;
         if action == GcAction::ReturnLive {
             return Ok((valid.into_iter().filter(|p| live.contains(p)).collect(), 0));
@@ -212,7 +226,7 @@ impl Store {
             if let Some(s) = &session {
                 let r = s.roots();
                 if r.len() != late.0 {
-                    late = (r.len(), self.closure(r)?);
+                    late = (r.len(), closure(r)?);
                 }
                 if late.1.contains(&p) {
                     continue;

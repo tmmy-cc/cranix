@@ -354,7 +354,7 @@ fn build(
                 remote::configure_builders(&mut how.opts, &cli.settings.builders)?;
                 let m = ev
                     .store
-                    .query_missing(&wanted, &opaque, how.opts.substitute);
+                    .query_missing(&wanted, &opaque, how.opts.substitution());
                 crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
                 ev.store.realise_outputs(&wanted, &how.opts)?
             }
@@ -531,7 +531,7 @@ fn dry_run(
             Some(s)
         }
         None => {
-            let m = store.query_missing(&wanted, opaque, opts.substitute);
+            let m = store.query_missing(&wanted, opaque, opts.substitution());
             crate::print_missing(&store.dir, &m, &store.build_order(&m));
             None
         }

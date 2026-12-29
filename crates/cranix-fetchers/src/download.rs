@@ -52,13 +52,10 @@ pub fn download(
             "%{{http_code}} %{{url_effective}}{}",
             http::REPORT[1]
         ));
-        for (k, v) in headers {
-            cmd.arg("--header").arg(format!("{k}: {v}"));
-        }
-        if let Some(e) = expected_etag.filter(|e| !e.is_empty()) {
-            cmd.arg("--header").arg(format!("If-None-Match: {e}"));
-        }
-        http::download_with(&mut cmd, url)?;
+        let etag = expected_etag.filter(|e| !e.is_empty());
+        let etag = etag.map(|e| ("If-None-Match", e));
+        let given = headers.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        http::download_with(&mut cmd, url, given.chain(etag))?;
         let out = cmd.output().map_err(|e| format!("running curl: {e}"))?;
         Ok(match out.status.success() {
             true => Ok(out),
