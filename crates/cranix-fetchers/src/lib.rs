@@ -97,6 +97,7 @@ static MESSAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// The verbosity levels of [`message`], numbered as in Nix.
 pub const LEVEL_ERROR: u64 = 0;
 pub const LEVEL_WARN: u64 = 1;
+pub(crate) const LEVEL_TALKATIVE: u64 = 4;
 
 static PRINTER: std::sync::OnceLock<fn(u64, &str)> = std::sync::OnceLock::new();
 
@@ -109,6 +110,11 @@ pub fn print_messages_with(print: fn(u64, &str)) {
 /// is not cached without it.
 pub fn message(level: u64, text: &str) {
     MESSAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    say(level, text);
+}
+
+/// Prints what is going on, which is not counted.
+pub(crate) fn say(level: u64, text: &str) {
     match PRINTER.get() {
         Some(print) => print(level, text),
         None => eprintln!("{text}"),

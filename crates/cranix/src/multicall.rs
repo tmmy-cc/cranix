@@ -1029,6 +1029,10 @@ fn output_path(
         .ok_or_else(|| format!("derivation '{drv}' has no output '{name}'"))
 }
 
+/// The first argument of a cranix that a program of a Nix name starts; the
+/// name follows.
+pub const CALLED_AS: &str = "--called-as";
+
 /// A command running this binary as `cranix`: the executable may be found
 /// by the Nix name it was called by, which would dispatch again.
 fn self_cmd() -> Result<std::process::Command, String> {
@@ -1036,6 +1040,10 @@ fn self_cmd() -> Result<std::process::Command, String> {
     let exe = std::env::current_exe().map_err(|e| format!("locating cranix: {e}"))?;
     let mut c = std::process::Command::new(exe);
     c.arg0("cranix");
+    if let Some(name) = program() {
+        c.args([CALLED_AS, name]);
+        c.args(crate::progress::verbosity_args());
+    }
     Ok(c)
 }
 
@@ -1148,6 +1156,12 @@ fn proxy_stdio(socket: &Path) -> Result<(), String> {
         out.write_all(&buf[..n]).map_err(err)?;
         out.flush().map_err(err)?;
     }
+}
+
+pub fn warn_without_root() {
+    eprintln!(
+        "warning: you did not specify '--add-root'; the result might be removed by the garbage collector"
+    );
 }
 
 /// Carries out a [`Native`] plan.
@@ -1331,9 +1345,7 @@ pub fn run_native(n: Native) -> Result<(), String> {
                 }
             }
             if root.is_none() && !ignore_unknown {
-                eprintln!(
-                    "warning: you did not specify '--add-root'; the result might be removed by the garbage collector"
-                );
+                warn_without_root();
             }
             let mut links = Vec::new();
             for (i, p) in out.iter().enumerate() {

@@ -369,14 +369,15 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
                 args.push("--depth=1");
             }
             args.extend(["--", info.url.as_str(), refspec.as_str()]);
-            eprintln!("fetching Git repository '{}'", info.url);
+            let text = format!("fetching Git repository '{}'", info.url);
+            crate::say(crate::LEVEL_TALKATIVE, &text);
             let fetched = git(&repo_dir, &args);
             cranix_store::interrupt::check()?;
             if let Err(e) = fetched {
                 if !local_ref.exists() {
                     return Err(e);
                 }
-                eprintln!("error: {e}");
+                crate::say(crate::LEVEL_ERROR, &format!("error: {e}"));
                 crate::warn(format!(
                     "could not update local clone of Git repository '{}'; continuing with the most recent version",
                     info.url

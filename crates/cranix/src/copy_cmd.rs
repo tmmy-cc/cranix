@@ -4,16 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use cranix_core::nar;
 use cranix_core::signing::{PublicKey, SignerRef};
 use cranix_core::{StoreDir, StorePath};
 use cranix_daemon::client::StoreUri;
 use cranix_daemon::remote_store::{self, RemoteStore};
-use cranix_store::activity::Field;
+use cranix_store::activity::{Act, Field, act, lvl};
 use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
 use cranix_store::build::BuildLogger;
 use cranix_store::pipe::piped;
@@ -330,7 +332,125 @@ impl BuildLogger for OnlyErrors {
     fn message(&self, text: &str) {
         eprintln!("{text}");
     }
-    fn start_activity(&self, _: u64, _: u64, _: &str, _: &[Field], _: u64) {}
+    fn start_activity(&self, _: u64, _: u64, _: u64, _: &str, _: &[Field], _: u64) {}
+}
+
+/// Shows that paths are copied.
+struct Copying {
+    /// `None` shows nothing.
+    all: Option<Act>,
+    count: u64,
+    done: AtomicU64,
+    /// Where the paths come from, if it is worth a word, and go to.
+    from: String,
+    to: String,
+}
+
+impl Copying {
+    fn start(count: usize, from: &str, to: &str, quiet: bool) -> Copying {
+        let text = format!("copying {count} paths");
+        let all = (!quiet).then(|| Act::at(lvl::INFO, None, act::COPY_PATHS, &text, &[], 0));
+        let copying = Copying {
+            all,
+            count: count as u64,
+            done: AtomicU64::new(0),
+            from: from.to_string(),
+            to: to.to_string(),
+        };
+        copying.progress();
+        copying
+    }
+
+    fn progress(&self) {
+        if let Some(all) = &self.all {
+            all.progress(self.done.load(Ordering::Relaxed), self.count, 0, 0);
+        }
+    }
+
+    /// The copy of `info`, until the result is dropped.
+    fn path<'a>(&'a self, dir: &StoreDir, info: &PathInfo) -> CopyingPath<'a> {
+        let act = self.all.as_ref().map(|all| {
+            let path = dir.print(&info.path);
+            let place = |word: &str, place: &str| match place {
+                "" => String::new(),
+                p => format!(" {word} '{p}'"),
+            };
+            // As in Nix, which leaves out the store of this machine.
+            let to = match self.to.as_str() {
+                "local" if !self.from.is_empty() => "",
+                to => to,
+            };
+            let (from, to) = (place("from", &self.from), place("to", to));
+            let here = |p: &str| if p.is_empty() { "local" } else { p }.to_string();
+            let fields = [
+                path.as_str().into(),
+                here(&self.from).as_str().into(),
+                here(&self.to).as_str().into(),
+            ];
+            let text = format!("copying path '{path}'{from}{to}");
+            Act::start(None, act::COPY_PATH, &text, &fields, all.id)
+        });
+        let path = CopyingPath {
+            copying: self,
+            act,
+            size: info.nar_size,
+            done: 0,
+            shown: None,
+        };
+        path.progress();
+        path
+    }
+}
+
+struct CopyingPath<'a> {
+    copying: &'a Copying,
+    act: Option<Act>,
+    size: u64,
+    done: u64,
+    /// When the progress was last shown.
+    shown: Option<Instant>,
+}
+
+impl<'a> CopyingPath<'a> {
+    fn progress(&self) {
+        if let Some(a) = &self.act {
+            a.progress(self.done, self.size, 0, 0);
+        }
+    }
+
+    /// Writes to `w` what is copied, and counts it.
+    fn counted<'b>(&'b mut self, w: &'b mut dyn Write) -> Counted<'b, 'a> {
+        Counted { path: self, w }
+    }
+
+    /// Says that the path was copied.
+    fn finish(mut self) {
+        self.done = self.size;
+        self.progress();
+        self.copying.done.fetch_add(1, Ordering::Relaxed);
+        self.copying.progress();
+    }
+}
+
+struct Counted<'b, 'a> {
+    path: &'b mut CopyingPath<'a>,
+    w: &'b mut dyn Write,
+}
+
+impl Write for Counted<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.w.write(buf)?;
+        self.path.done += n as u64;
+        let due = |t: Instant| t.elapsed() > Duration::from_millis(50);
+        if self.path.shown.is_none_or(due) {
+            self.path.shown = Some(Instant::now());
+            self.path.progress();
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.w.flush()
+    }
 }
 
 /// A store that paths are copied to.
@@ -414,17 +534,15 @@ pub fn between(
     };
     let missing = wanted.difference(&present).cloned().collect();
     let missing = view.sorted(&missing)?;
-    if !source.quiet {
-        eprintln!("copying {} paths...", missing.len());
-    }
     let from = match (&source.remote, crate::store_url(source)) {
         // The daemon of this machine stands for its store.
         (Some(uri), _) if !matches!(uri.kind, cranix_daemon::client::UriKind::Unix(_)) => {
-            format!(" from '{uri}'")
+            uri.to_string()
         }
-        (None, Some(url)) => format!(" from '{}'", redact_url(&url)),
+        (None, Some(url)) => redact_url(&url).to_string(),
         _ => String::new(),
     };
+    let copying = Copying::start(missing.len(), &from, &name, source.quiet);
     // A cache serves many paths at a time. They come with their closures.
     let at_once = match (&mut to, crate::store_url(source)) {
         (Dest::Local(s), Some(url)) if recursive => Some((s, open_cache(&url, &source.settings)?)),
@@ -450,7 +568,10 @@ pub fn between(
         };
         let failed = store.substitute_paths_logged(&missing, logger.as_ref())?;
         return match failed.first() {
-            Some(p) => Err(format!("path '{}' could not be copied{from}", dir.print(p))),
+            Some(p) => Err(format!(
+                "path '{}' could not be copied from '{from}'",
+                dir.print(p)
+            )),
             None => Ok(()),
         };
     }
@@ -470,12 +591,11 @@ pub fn between(
         let objects = Mutex::new(&mut objects);
         in_order(&after, dest.settings.http_connections()?, |i| {
             let (info, sigs) = &entries[i];
-            if !source.quiet {
-                let shown = dir.print(&info.path);
-                eprintln!("copying path '{shown}'{from} to '{name}'...");
-            }
+            let path = copying.path(&dir, info);
             let object = objects.lock().unwrap().object(&info.path)?;
-            c.add_path(&dir, &object.files, info, sigs, signers)
+            c.add_path(&dir, &object.files, info, sigs, signers)?;
+            path.finish();
+            Ok(())
         })?;
     }
     for p in &missing {
@@ -493,18 +613,11 @@ pub fn between(
         if matches!(to, Dest::Local(_)) && keys.is_some_and(|k| !trusted(k)) {
             return Err(unsigned(&dir, p));
         }
-        if !source.quiet {
-            match name.as_str() {
-                "local" if !from.is_empty() => {
-                    eprintln!("copying path '{}'{from}...", dir.print(p));
-                }
-                _ => eprintln!("copying path '{}'{from} to '{name}'...", dir.print(p)),
-            }
-        }
+        let mut path = copying.path(&dir, info);
         let object = objects.object(p)?;
         match &mut to {
             Dest::Local(s) => piped(
-                |w| nar::dump(&object.files, w).map_err(|e| e.to_string()),
+                |w| nar::dump(&object.files, &mut path.counted(w)).map_err(|e| e.to_string()),
                 |nar| s.import_from(info, &reg, nar),
             )?,
             Dest::Remote(r) => r.add_paths(
@@ -514,6 +627,7 @@ pub fn between(
             )?,
             Dest::Cache(..) => {}
         }
+        path.finish();
     }
     // What the builds of these paths made follows them.
     for r in view.realisations(&wanted)? {
@@ -577,7 +691,7 @@ fn copy_between_local_stores(
     dst.add_temp_roots(&closure)?;
     let missing = closure.iter().filter(|p| !dst.is_valid(p)).cloned();
     let missing: Vec<StorePath> = missing.collect();
-    eprintln!("copying {} paths...", missing.len());
+    let copying = Copying::start(missing.len(), "", name, false);
     // References come before the paths that refer to them.
     for (info, reg) in src.infos_to_send(&missing.iter().cloned().collect())? {
         check_signature(&dst, &info, &reg, keys)?;
@@ -598,11 +712,12 @@ fn copy_between_local_stores(
             }
             host
         };
-        eprintln!("copying path '{}' to '{name}'...", src.dir.print(&p),);
+        let mut path = copying.path(&src.dir, &info);
         piped(
-            |w| nar::dump(&files, w).map_err(|e| e.to_string()),
+            |w| nar::dump(&files, &mut path.counted(w)).map_err(|e| e.to_string()),
             |nar| dst.import_from(&info, &reg, nar),
         )?;
+        path.finish();
     }
     for r in src.realisations_of(&closure)? {
         register(&r, realised, keys, |r| dst.register_realisation(r))?;
@@ -767,11 +882,13 @@ fn copy_to_ssh(
     let present = remote.query_valid_paths(&closure)?;
     let missing: BTreeSet<StorePath> = closure.difference(&present).cloned().collect();
     let infos = store.infos_to_send(&missing)?;
-    for (i, _) in &infos {
-        eprintln!("copying path '{}' to '{uri}'...", store.dir.print(&i.path));
-    }
-    let nar_of =
-        |info: &PathInfo, w: &mut dyn Write| nar::dump(&store.readable_path(&info.path), w);
+    let copying = Copying::start(infos.len(), "", &uri.to_string(), false);
+    let nar_of = |info: &PathInfo, w: &mut dyn Write| {
+        let mut path = copying.path(&store.dir, info);
+        nar::dump(&store.readable_path(&info.path), &mut path.counted(w))?;
+        path.finish();
+        Ok(())
+    };
     remote.add_paths(&infos, &nar_of, check_sigs)
 }
 
@@ -825,6 +942,7 @@ pub(crate) fn copy_from_ssh(
         };
         infos.insert(p, (info, reg));
     }
+    let copying = Copying::start(infos.len(), &uri.to_string(), "", false);
     // References before the paths that refer to them.
     let mut done = BTreeSet::new();
     while done.len() < infos.len() {
@@ -839,11 +957,12 @@ pub(crate) fn copy_from_ssh(
                 continue;
             }
             check_signature(store, info, reg, keys)?;
-            eprintln!("copying path '{}' from '{uri}'...", store.dir.print(p));
+            let mut path = copying.path(&store.dir, info);
             piped(
-                |w| remote.nar_from_path(p, w),
+                |w| remote.nar_from_path(p, &mut path.counted(w)),
                 |nar| store.import_from(info, reg, nar),
             )?;
+            path.finish();
             done.insert(p.clone());
         }
         if done.len() == before {
@@ -918,16 +1037,14 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
         numbers.insert((*p).clone(), infos.len());
         infos.push(info);
     }
-    eprintln!("copying {} paths...", infos.len());
+    let copying = Copying::start(infos.len(), "", &cache.shown(), false);
     in_order(&references, connections, |i| {
         let (p, info) = (&infos[i].path, &infos[i]);
-        eprintln!(
-            "copying path '{}' to '{}'...",
-            store.dir.print(p),
-            cache.shown()
-        );
+        let path = copying.path(&store.dir, info);
         let sigs = store.query_sigs(p)?;
-        cache.add_path(&store.dir, &store.readable_path(p), info, &sigs, &keys)
+        cache.add_path(&store.dir, &store.readable_path(p), info, &sigs, &keys)?;
+        path.finish();
+        Ok(())
     })?;
     // Realisations of the copied outputs follow their paths.
     let taken = paths.into_iter().cloned().collect();

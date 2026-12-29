@@ -409,7 +409,7 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
             })?
         }
     };
-    eprintln!(
+    notice!(
         "switching profile from version {} to {}",
         cur.unwrap_or(0),
         dst.number
@@ -421,7 +421,7 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
 }
 
 fn delete_generation(g: &Generation, dry_run: bool) -> Result<(), String> {
-    eprintln!(
+    notice!(
         "{} profile version {}",
         if dry_run { "would remove" } else { "removing" },
         g.number
@@ -516,10 +516,10 @@ pub fn parse_older_than(s: &str) -> Result<i64, String> {
         .and_then(|d| d.parse().ok())
         .filter(|d| *d > 0)
         .ok_or_else(|| match s.ends_with('d') {
-            true => format!("invalid number of days specifier '{s}'"),
-            false => {
-                format!("invalid number of days specifier '{s}', expected something like '14d'")
-            }
+            true => crate::wrong_usage(format!("invalid number of days specifier '{s}'")),
+            false => crate::wrong_usage(format!(
+                "invalid number of days specifier '{s}', expected something like '14d'"
+            )),
         })?;
     Ok(now() - i64::from(days) * 24 * 3600)
 }

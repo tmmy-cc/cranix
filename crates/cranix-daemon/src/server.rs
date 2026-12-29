@@ -2065,6 +2065,7 @@ impl cranix_store::build::BuildLogger for ClientLogger {
         // Fields of actBuild: derivation, machine, round, total rounds.
         self.start_activity(
             id,
+            LVL_INFO,
             ACT_BUILD,
             text,
             &[drv_path.into(), "".into(), 1.into(), 1.into()],
@@ -2072,17 +2073,25 @@ impl cranix_store::build::BuildLogger for ClientLogger {
         );
     }
 
-    fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[proto::Field], parent: u64) {
+    fn start_activity(
+        &self,
+        id: u64,
+        level: u64,
+        ty: u64,
+        text: &str,
+        fields: &[proto::Field],
+        parent: u64,
+    ) {
         if !self.activities() {
             if !text.is_empty() {
-                self.message(text);
+                self.message(&format!("{text}..."));
             }
             return;
         }
         self.send(|w| {
             w.write_u64(proto::STDERR_START_ACTIVITY)?;
             w.write_u64(id)?;
-            w.write_u64(LVL_INFO)?;
+            w.write_u64(level)?;
             w.write_u64(ty)?;
             w.write_str(text)?;
             proto::write_fields(w, fields)?;

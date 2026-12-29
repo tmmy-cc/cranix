@@ -295,7 +295,7 @@ pub fn acquire(
             }
             if !warned {
                 warned = true;
-                eprintln!("waiting for a free range of uids to build with");
+                crate::note!("waiting for a free range of uids to build with");
             }
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -318,7 +318,7 @@ pub fn acquire(
         }
         if !warned {
             warned = true;
-            eprintln!("waiting for a free build user in group '{group}'");
+            crate::note!("waiting for a free build user in group '{group}'");
         }
         std::thread::sleep(Duration::from_millis(500));
     }

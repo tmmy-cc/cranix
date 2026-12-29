@@ -13,7 +13,7 @@ use cranix_core::signing::SecretKey;
 use cranix_core::signing::{PublicKey, SignerRef};
 use cranix_core::{Derivation, NarInfo, StorePath};
 
-use crate::activity::{Act, act};
+use crate::activity::{Act, act, lvl, res};
 use crate::binary_cache::BinaryCache;
 use crate::build::{BuildLogger, log_message};
 use crate::http::HttpClient;
@@ -102,7 +102,7 @@ impl Substituters {
         for u in &s.substituters {
             match open_cache(u, s) {
                 Ok(c) => caches.push(c),
-                Err(e) => eprintln!("warning: ignoring substituter: {e}"),
+                Err(e) => crate::note!("warning: ignoring substituter: {e}"),
             }
         }
         Ok(Substituters::new(
@@ -168,7 +168,7 @@ pub fn trusted_keys(keys: &[String]) -> Vec<PublicKey> {
         .filter_map(|k| match PublicKey::parse(k) {
             Ok(k) => Some(k),
             Err(e) => {
-                eprintln!("warning: ignoring trusted public key: {e}");
+                crate::note!("warning: ignoring trusted public key: {e}");
                 None
             }
         })
@@ -290,13 +290,13 @@ impl Store {
             match c.info() {
                 _ if interrupt::is_pending() => break,
                 Ok(info) if info.store_dir == self.dir.as_str() => v.push((info.priority, i)),
-                Ok(info) => eprintln!(
+                Ok(info) => crate::note!(
                     "warning: ignoring substituter '{}': it holds paths of '{}', not '{}'",
                     c.shown(),
                     info.store_dir,
                     self.dir.as_str()
                 ),
-                Err(e) => eprintln!("warning: ignoring substituter '{}': {e}", c.shown()),
+                Err(e) => crate::note!("warning: ignoring substituter '{}': {e}", c.shown()),
             }
         }
         v.sort();
@@ -314,7 +314,7 @@ impl Store {
             match c.query_narinfo(&self.dir, p.hash_part()) {
                 _ if interrupt::is_pending() => return None,
                 Ok(Some(ni)) if ni.path != *p => {
-                    eprintln!(
+                    crate::note!(
                         "warning: substituter '{}' returned the narinfo of '{}' for '{p}'",
                         c.shown(),
                         ni.path
@@ -325,7 +325,7 @@ impl Store {
                         && !c.is_trusted()
                         && !ni.is_trusted(&self.dir, &self.subst.keys) =>
                 {
-                    eprintln!(
+                    crate::note!(
                         "warning: ignoring substitute for '{}' from '{}', as it's not signed by any of the keys in 'trusted-public-keys'",
                         self.dir.print(p),
                         c.shown()
@@ -336,7 +336,7 @@ impl Store {
                     break;
                 }
                 Ok(None) => {}
-                Err(e) => eprintln!("warning: {e}"),
+                Err(e) => crate::note!("warning: {e}"),
             }
         }
         // The caches were not all asked then.
@@ -668,29 +668,63 @@ impl Store {
 
         let items: Vec<(&StorePath, &(usize, NarInfo))> = plan.iter().collect();
         let fetched = Mutex::new(Vec::new());
+        // What the copies come to, for the progress.
+        let copies = Act::start(logger, act::COPY_PATHS, "", &[], 0);
+        let nars: u64 = items.iter().map(|(_, (_, ni))| ni.nar_size).sum();
+        let sizes = items.iter().filter_map(|(_, (_, ni))| ni.file_size);
+        copies.result(res::SET_EXPECTED, &[act::COPY_PATH.into(), nars.into()]);
+        let files: u64 = sizes.sum();
+        let expected = [act::FILE_TRANSFER.into(), files.into()];
+        copies.result(res::SET_EXPECTED, &expected);
+        let counts = Mutex::new([0u64; 3]);
+        let count = |change: [i64; 3]| {
+            let mut c = counts.lock().unwrap();
+            for (n, by) in c.iter_mut().zip(change) {
+                *n = n.saturating_add_signed(by);
+            }
+            copies.progress(c[0], items.len() as u64, c[1], c[2]);
+        };
+        count([0, 0, 0]);
         parallel(&items, self.subst.jobs, |(p, (i, ni))| {
             let cache = &self.subst.caches[*i];
             let (path, from) = (self.dir.print(p), cache.shown());
-            let _subst = logger.map(|_| {
-                Act::start(
-                    logger,
-                    act::SUBSTITUTE,
-                    "",
-                    &[path.as_str().into(), from.as_str().into()],
-                    0,
-                )
-            });
+            count([0, 1, 0]);
+            let subst = Act::start(
+                logger,
+                act::SUBSTITUTE,
+                "",
+                &[path.as_str().into(), from.as_str().into()],
+                0,
+            );
             let copy = Act::start(
                 logger,
                 act::COPY_PATH,
-                &format!("copying path '{path}' from '{from}'..."),
+                &format!("copying path '{path}' from '{from}'"),
                 &[path.as_str().into(), from.as_str().into(), "local".into()],
-                _subst.as_ref().map_or(0, |a| a.id),
+                subst.id,
             );
             copy.progress(0, ni.nar_size, 0, 0);
-            match self.fetch_one(cache, ni) {
+            let url = format!("{from}/{}", ni.url);
+            let transfer = Act::at(
+                lvl::CHATTY,
+                logger,
+                act::FILE_TRANSFER,
+                &format!("downloading '{url}'"),
+                &[url.as_str().into()],
+                copy.id,
+            );
+            let size = ni.file_size.unwrap_or(0);
+            let of_file = |n| transfer.progress(n, size.max(n), 0, 0);
+            let of_nar = |n| copy.progress(n, ni.nar_size, 0, 0);
+            let done = self.fetch_one(cache, ni, [&of_file, &of_nar]);
+            count(match &done {
+                Ok(_) => [1, -1, 0],
+                Err(_) => [0, -1, 1],
+            });
+            match done {
                 Ok(true) => {
-                    copy.progress(ni.nar_size, ni.nar_size, 0, 0);
+                    of_file(size);
+                    of_nar(ni.nar_size);
                     fetched.lock().unwrap().push((*p).clone())
                 }
                 // Someone else made it valid meanwhile.
@@ -734,7 +768,12 @@ impl Store {
     }
 
     /// Downloads one path; false when it was valid already once locked.
-    fn fetch_one(&self, cache: &BinaryCache, ni: &NarInfo) -> Result<bool> {
+    fn fetch_one(
+        &self,
+        cache: &BinaryCache,
+        ni: &NarInfo,
+        watch: [&(dyn Fn(u64) + Sync); 2],
+    ) -> Result<bool> {
         self.add_temp_root(&ni.path)?;
         let real = self.real_path(&ni.path);
         // Another process may be adding or collecting this path.
@@ -759,7 +798,7 @@ impl Store {
             ni.path.hash_part()
         ));
         fsutil::remove_all(&tmp)?;
-        cache.fetch_nar(&self.dir, ni, &tmp)?;
+        cache.fetch_nar_watched(&self.dir, ni, &tmp, watch)?;
         fsutil::remove_all(&real)?;
         fs::rename(&tmp, &real).map_err(|e| format!("moving '{}' into the store: {e}", ni.path))?;
         fsutil::canonicalise_top(&real)?;

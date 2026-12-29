@@ -408,6 +408,37 @@ fn replace_file(dest: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -
     fs::rename(&tmp, dest).map_err(|e| format!("writing '{}': {e}", dest.display()))
 }
 
+/// A reader that tells how much was read, a few times a second.
+struct Watched<'a, R> {
+    inner: R,
+    read: u64,
+    told: std::time::Instant,
+    tell: &'a (dyn Fn(u64) + Sync),
+}
+
+impl<'a, R> Watched<'a, R> {
+    fn new(inner: R, tell: &'a (dyn Fn(u64) + Sync)) -> Self {
+        Watched {
+            inner,
+            read: 0,
+            told: std::time::Instant::now(),
+            tell,
+        }
+    }
+}
+
+impl<R: Read> Read for Watched<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.told.elapsed() >= std::time::Duration::from_millis(50) {
+            self.told = std::time::Instant::now();
+            (self.tell)(self.read);
+        }
+        Ok(n)
+    }
+}
+
 impl BinaryCache {
     /// Opens `file:///dir`, `http(s)://host/path`, `s3://bucket`, `gitlab://host/group/project`
     /// or `github://owner/repo`, with optional
@@ -920,26 +951,44 @@ impl BinaryCache {
     /// in a store, except for a directory `dest`. `dest` is removed again
     /// when anything does not match.
     pub fn fetch_nar(&self, dir: &StoreDir, ni: &NarInfo, dest: &Path) -> Result<()> {
-        let r = self.fetch_nar_inner(dir, ni, dest);
+        self.fetch_nar_watched(dir, ni, dest, [&|_| {}, &|_| {}])
+    }
+
+    /// [`BinaryCache::fetch_nar`], telling `watch` how many bytes of the file
+    /// and of the NAR in it were read so far.
+    pub fn fetch_nar_watched(
+        &self,
+        dir: &StoreDir,
+        ni: &NarInfo,
+        dest: &Path,
+        watch: [&(dyn Fn(u64) + Sync); 2],
+    ) -> Result<()> {
+        let r = self.fetch_nar_inner(dir, ni, dest, watch);
         if r.is_err() {
             let _ = fsutil::remove_all(dest);
         }
         r
     }
 
-    fn fetch_nar_inner(&self, dir: &StoreDir, ni: &NarInfo, dest: &Path) -> Result<()> {
+    fn fetch_nar_inner(
+        &self,
+        dir: &StoreDir,
+        ni: &NarInfo,
+        dest: &Path,
+        [of_file, of_nar]: [&(dyn Fn(u64) + Sync); 2],
+    ) -> Result<()> {
         let what = dir.print(&ni.path);
         let compression = Compression::parse(&ni.compression)?;
         let file_algo = ni.file_hash.as_ref().map_or(HashAlgo::Sha256, |h| h.algo);
         let mut file_r = HashingReader {
-            inner: self.open_file(&ni.url)?,
+            inner: Watched::new(self.open_file(&ni.url)?, of_file),
             sink: HashSink::new(file_algo),
         };
         let err = |e: io::Error| format!("unpacking '{what}' from '{}': {e}", self.shown());
         let (nar_hash, nar_size) = {
             let dec = compression.decoder(&mut file_r).map_err(err)?;
             let mut nar_r = HashingReader {
-                inner: dec,
+                inner: Watched::new(dec, of_nar),
                 sink: HashSink::new(ni.nar_hash.algo),
             };
             nar::restore_sealed(&mut nar_r, dest).map_err(err)?;

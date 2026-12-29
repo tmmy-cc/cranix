@@ -973,7 +973,7 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
         let s = s.strip_suffix('\n').unwrap_or(s);
         match &log.sink {
             Some(f) => f(s),
-            None => eprintln!("{}{s}", log.prefix),
+            None => cranix_store::note!("{}{s}", log.prefix),
         }
     };
     if let Some(l) = &log.activities {
@@ -998,9 +998,8 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                     names.insert(id, build_name(drv).to_string());
                 }
                 let _parent = r.read_u64().map_err(&e)?;
-                let shown = cranix_store::activity::shows(ty);
-                if level <= 3 && shown && !text.is_empty() && log.sink.is_none() {
-                    print(&text);
+                if level <= 3 && !text.is_empty() && log.sink.is_none() {
+                    print(&format!("{text}..."));
                 }
             }
             proto::STDERR_STOP_ACTIVITY => {
@@ -1058,7 +1057,7 @@ fn forward_stderr(
                 if level > cranix_store::activity::lvl::INFO || hidden.contains(&parent) {
                     hidden.insert(id);
                 } else {
-                    l.start_activity(id, ty, &text, &fields, parent);
+                    l.start_activity(id, level, ty, &text, &fields, parent);
                 }
             }
             proto::STDERR_STOP_ACTIVITY => {

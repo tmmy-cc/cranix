@@ -267,7 +267,7 @@ pub fn fetch(store: &Store, input: &Input) -> Result<(Tree, Input)> {
         return Ok((Tree::Store(sp), i));
     }
     let (u, headers) = archive_url(&i, &rev)?;
-    eprintln!("downloading '{u}'");
+    crate::say(crate::LEVEL_TALKATIVE, &format!("downloading '{u}'"));
     let tmp = TempDir::new_in(&store.state_dir().join("tmp"), "forge")?;
     let file = tmp.path().join("archive");
     crate::download::download(&u, &headers, None, &file)?;

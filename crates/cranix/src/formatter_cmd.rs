@@ -50,7 +50,7 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
             // The formatter's output goes to standard output either way.
             "--json" => {}
             f if f.starts_with('-') => {
-                return Err(format!("unrecognised flag '{f}'{}", crate::try_help()));
+                return Err(format!("unrecognised flag '{f}'"));
             }
             a => targets.push(a.to_string()),
         }
@@ -63,7 +63,7 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
             Some(p) => p,
             None => {
                 let dir = crate::cwd();
-                eprintln!("path \"{dir}\" does not contain a 'flake.nix', searching up");
+                notice!("path \"{dir}\" does not contain a 'flake.nix', searching up");
                 return Err("could not find a flake.nix file".into());
             }
         },

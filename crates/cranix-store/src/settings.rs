@@ -640,7 +640,7 @@ fn dedup_urls(urls: &mut Vec<String>) {
 fn warn_unknown(name: &str) {
     static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     if WARNED.lock().unwrap().insert(name.to_string()) {
-        eprintln!("warning: unknown setting '{name}'");
+        crate::note!("warning: unknown setting '{name}'");
     }
 }
 
@@ -760,7 +760,7 @@ impl Settings {
                 }
                 self.experimental_features.extend(words(value));
                 if self.experimental_features.remove("no-url-literals") {
-                    eprintln!(
+                    crate::note!(
                         "warning: experimental feature 'no-url-literals' has been stabilized and renamed; use 'lint-url-literals = fatal' setting instead"
                     );
                 }
@@ -1100,7 +1100,7 @@ impl Settings {
             for place in
                 pkcs11_in_nix_config(&nix_files, std::env::var("NIX_CONFIG").ok().as_deref())
             {
-                eprintln!(
+                crate::note!(
                     "warning: {place} sets a PKCS#11 URI in secret-key-files, which Nix reads as a file name; \
                      move it to {} or CRANIX_CONFIG",
                     config_file().display()

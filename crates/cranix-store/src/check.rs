@@ -166,8 +166,8 @@ impl Store {
             &drv_s,
             &drv.name,
             &match repair {
-                true => format!("repairing outputs of '{drv_s}'..."),
-                false => format!("checking outputs of '{drv_s}'..."),
+                true => format!("repairing outputs of '{drv_s}'"),
+                false => format!("checking outputs of '{drv_s}'"),
             },
         );
         let _activity = Activity(&log);

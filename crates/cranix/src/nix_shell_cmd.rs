@@ -415,7 +415,7 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
                 e.trim_start_matches("error:")
                     .trim_start_matches(char::is_whitespace)
             );
-            eprintln!("uses bash from your environment");
+            notice!("uses bash from your environment");
         }
     }
     for (d, outputs) in &drv.input_drvs {
@@ -433,7 +433,7 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
         let m = ev
             .store
             .query_missing(&all, &srcs, cli.settings.build.substitution())?;
-        crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
+        crate::print_plan(&ev.store.dir, &m, &ev.store.build_order(&m));
         return Ok(());
     }
     let missing: Vec<StorePath> = drv

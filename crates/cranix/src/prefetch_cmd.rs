@@ -176,7 +176,7 @@ pub fn cmd_prefetch_file(
         let j = serde_json::json!({ "hash": hash, "storePath": shown });
         print_json(json_pretty, &j);
     } else {
-        eprintln!("Downloaded '{}' to '{shown}' (hash '{hash}').", p.url);
+        notice!("Downloaded '{}' to '{shown}' (hash '{hash}').", p.url);
     }
     Ok(())
 }

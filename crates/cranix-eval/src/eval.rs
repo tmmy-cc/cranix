@@ -272,7 +272,7 @@ impl Eval {
                     Some(p)
                 }
                 Err(e) => {
-                    eprintln!("warning: cannot resolve search path entry '{entry}': {e}");
+                    cranix_store::note!("warning: cannot resolve search path entry '{entry}': {e}");
                     None
                 }
             },
@@ -488,7 +488,7 @@ impl Eval {
                         None => {}
                         Some(Lint::Warn) => {
                             let at = self.show_pos(pos, "       ");
-                            eprintln!(
+                            cranix_store::note!(
                                 "warning: {} ({}){}",
                                 l.message(lit, false),
                                 l.setting(),
@@ -582,7 +582,7 @@ impl Eval {
         for &(d, pos) in found {
             match self.opts.deprecations.get(&d) {
                 None => {}
-                Some(Lint::Warn) => eprintln!(
+                Some(Lint::Warn) => cranix_store::note!(
                     "warning: {} [{}]\n       at {}",
                     d.message(),
                     d.name(),
@@ -2859,7 +2859,7 @@ impl Drop for Eval {
         if let Some((p, mut file)) = self.profiler.get_mut().take()
             && let Err(e) = std::io::Write::write_all(&mut file, p.folded().as_bytes())
         {
-            eprintln!("error: writing the evaluation profile: {e}");
+            cranix_store::note!("error: writing the evaluation profile: {e}");
         }
     }
 }

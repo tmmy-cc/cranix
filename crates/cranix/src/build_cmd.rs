@@ -527,7 +527,7 @@ fn dry_run(
         }
         None => {
             let m = store.query_missing(&wanted, opaque, opts.substitution())?;
-            crate::print_missing(&store.dir, &m, &store.build_order(&m));
+            crate::print_plan(&store.dir, &m, &store.build_order(&m));
             None
         }
     };

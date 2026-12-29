@@ -124,7 +124,7 @@ fn optimise_tree(
         return Ok(false);
     }
     if !symlink && md.mode() & 0o222 != 0 {
-        eprintln!(
+        crate::note!(
             "warning: skipping suspicious writable file '{}'",
             path.display()
         );
@@ -154,7 +154,7 @@ fn optimise_tree(
     }
     // A link of another size is not what its name says: it is replaced.
     if lmd.len() != md.len() {
-        eprintln!("warning: removing corrupted link '{}'", link.display());
+        crate::note!("warning: removing corrupted link '{}'", link.display());
         match fs::remove_file(&link) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(err(e)),
             _ => {}

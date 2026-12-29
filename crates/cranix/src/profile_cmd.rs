@@ -486,7 +486,7 @@ impl Common {
 /// The names of the packages that `matchers` select.
 fn matching(m: &Manifest, matchers: &[Matcher]) -> Result<BTreeSet<String>, String> {
     if matchers.is_empty() {
-        return Err("No packages specified.".into());
+        return Err(crate::wrong_usage("No packages specified."));
     }
     if matchers.len() > 1 && matchers.iter().any(|m| matches!(m, Matcher::All)) {
         return Err("--all cannot be used with package names or regular expressions.".into());
@@ -528,7 +528,7 @@ fn remove(cli: &Cli, ev: &Eval, c: &mut Common, names: &[String]) -> Result<(), 
     }
     for name in &names {
         if let Some(e) = m.elements.remove(name) {
-            eprintln!("removing '{}'", e.identifier());
+            notice!("removing '{}'", e.identifier());
         }
     }
     eprintln!(

@@ -675,7 +675,7 @@ impl S3 {
         if multipart && threshold < part_size {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
-                eprintln!(
+                crate::note!(
                     "warning: multipart-threshold ({}) is less than {chunk} ({}), which may result in single-part multipart uploads",
                     show_size(threshold),
                     show_size(part_size)
@@ -714,7 +714,7 @@ impl S3 {
         let creds = find_credentials(self.profile.as_deref(), &self.region);
         if creds.is_none() {
             // As Nix, which goes on without a signature too.
-            eprintln!(
+            crate::note!(
                 "warning: AWS authentication failed for S3 request {}: no credentials were found",
                 self.url(&self.path(""), &[])
             );
@@ -932,7 +932,7 @@ impl S3 {
                 show_size(MAX_PART)
             ));
         }
-        eprintln!(
+        crate::note!(
             "warning: adjusting S3 multipart chunk size from {} to {} to stay within {MAX_PARTS} part limit for {} file",
             show_size(self.part_size),
             show_size(least),

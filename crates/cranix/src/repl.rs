@@ -106,7 +106,7 @@ fn greet(debugger: bool) {
     if GREETS.swap(false, Ordering::Relaxed) {
         let what = if debugger { "debugger" } else { "repl" };
         let version = cranix_core::version::nix_version_line();
-        eprintln!("cranix {what}, compatible with Nix {version}\nType :? for help.");
+        notice!("cranix {what}, compatible with Nix {version}\nType :? for help.");
     }
 }
 
@@ -514,11 +514,11 @@ impl Repl<'_> {
         let set = self.lift(set)?;
         self.scope.extend(&self.ev, &set);
         let names: Vec<String> = set.iter().map(|(k, _)| k.to_string()).collect();
-        eprintln!("Added {} variables.", names.len());
+        notice!("Added {} variables.", names.len());
         let shown = names.iter().take(MAX_NAMES).map(|n| attribute_name(n));
-        eprintln!("{}", shown.collect::<Vec<_>>().join(", "));
+        notice!("{}", shown.collect::<Vec<_>>().join(", "));
         if names.len() > MAX_NAMES {
-            eprintln!("... and {} more; view with :ll", names.len() - MAX_NAMES);
+            notice!("... and {} more; view with :ll", names.len() - MAX_NAMES);
         }
         self.last_loaded = Some(names);
         Ok(())
@@ -569,7 +569,7 @@ impl Repl<'_> {
         self.scope = Scope::default();
         self.load_files()?;
         for r in std::mem::take(&mut self.flakes) {
-            eprintln!("Loading flake '{r}'...");
+            notice!("Loading flake '{r}'...");
             if let Err(Failure::Error(e)) = self.load_flake(&r) {
                 self.flakes.push(r);
                 eprintln!("{e}");
@@ -582,7 +582,7 @@ impl Repl<'_> {
     /// stays for the next `:r`.
     fn load_files(&mut self) -> Result<(), String> {
         for path in std::mem::take(&mut self.files) {
-            eprintln!("Loading \"{path}\"...");
+            notice!("Loading \"{path}\"...");
             if let Err(Failure::Error(e)) = self.load_file(&path) {
                 self.files.push(path);
                 eprintln!("{e}");
@@ -593,7 +593,7 @@ impl Repl<'_> {
             .map(|r| r.map_err(|e| crate::render_error(&self.ev, self.cli, &e)))
             .collect();
         for (what, v) in values? {
-            eprintln!("Loading installable '{what}'...");
+            notice!("Loading installable '{what}'...");
             if let Err(Failure::Error(e)) = self.add_attrs(&v) {
                 eprintln!("{e}");
             }

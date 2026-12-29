@@ -279,7 +279,7 @@ impl Store {
                 let removed = match &deleted {
                     // What is left of the path is no longer valid.
                     Err(e) if ignored => {
-                        eprintln!("warning: ignoring: {e}");
+                        crate::note!("warning: ignoring: {e}");
                         self.unregister(&p)
                     }
                     _ => deleted.and_then(|()| self.unregister(&p)),

@@ -108,7 +108,6 @@ impl Store {
         all: &HashMap<StorePath, Derivation>,
         opts: &BuildOptions,
         built: &Built,
-        progress: &str,
     ) -> Result<BTreeMap<String, StorePath>> {
         let mut input_paths = BTreeMap::new();
         for (d, outs) in &drv.input_drvs {
@@ -165,7 +164,7 @@ impl Store {
             )?;
         }
         let outputs = if self.missing_outputs(&resolved_path, &resolved)? {
-            self.build_derivation(&resolved_path, &resolved, all, opts, progress)?
+            self.build_derivation(&resolved_path, &resolved, all, opts)?
         } else {
             self.output_paths(&resolved_path, &resolved)?
         };

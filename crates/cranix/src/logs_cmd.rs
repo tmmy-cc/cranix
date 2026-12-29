@@ -225,7 +225,7 @@ pub fn cmd_copy_log(cli: &Cli, args: &[String]) -> Result<(), String> {
         *to = Some(it.next().ok_or_else(|| installable::no_value(&a))?);
     }
     if from.is_none() && to.is_none() {
-        return Err("you must pass '--from' and/or '--to'".into());
+        return Err(crate::wrong_usage("you must pass '--from' and/or '--to'"));
     }
     let specs = installable::only_specs(rest)?;
     let open = |url: Option<&String>| url.map_or_else(|| Logs::open(cli), |u| Logs::at(cli, u));

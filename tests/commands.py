@@ -6,6 +6,10 @@ on a new store each, and compares what they print. Every line that a script
 prints as `--- COMMAND` starts a case. The order of the lines within a case
 is free, and hashes, sizes and progress lines are left out.
 
+The scripts `terminal*.sh` run on a pseudo terminal. What stays on it is
+compared with its colours, and so is each line that shows progress for longer
+than a moment, as `(progress) LINE`.
+
     commands.py [NAME...]     run these scripts, or all of them
     KEEP=DIR commands.py ...  leave the stores and the outputs in DIR
 
@@ -14,12 +18,19 @@ Needs the reference Nix; nothing outside a temporary directory is changed.
 
 import concurrent.futures
 import difflib
+import fcntl
+import json
 import os
+import pty
 import re
+import select
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 
 here = os.path.dirname(os.path.abspath(__file__))
 cranix = os.path.abspath(os.environ.get("CRANIX", os.path.join(here, "..", "target", "release", "cranix")))
@@ -36,8 +47,8 @@ s() { echo "--- $1"; (eval "$1") 2>&1; echo "status $?"; }
 
 REPLACE = [
     (r"\x1b\[[0-9;]*m", ""),
-    # The numbers of cranix for the progress.
-    (r"^((?:building|checking outputs of) '.*'(?: on '.*')?) \(\d+/\d+\)$", r"\1..."),
+    # Their order is that of the hashes in their names.
+    (r"(?<=build of ).*'.*(?= failed)", lambda m: ", ".join(sorted(re.findall("'[^']*'", m[0])))),
     (r"^cranix debugger, compatible with Nix 2\.35$", "Nix 2.35.6 debugger"),
     (r"^cranix repl, compatible with Nix 2\.35$", "Nix 2.35.6"),
     (r"narHash=sha256-[0-9A-Za-z%/+=]+", "narHash=X"),
@@ -56,19 +67,85 @@ REPLACE = [
     (r"\b([0-9a-f]{7}|[0-9a-f]{40}|[0-9a-f]{0,8}H)-dirty", "REV-dirty"),
     (r'"lastModified": ?\d+', '"lastModified":N'),
     (r"\b20\d\d-\d\d-\d\d( \d\d:\d\d:\d\d)?", "DATE"),
-    (r"No such file or directory \(os error 2\)", "No such file or directory"),
-    (r"'\"([^\"]*)\"'", r"'\1'"),
     (r'"(BASH|LINENO)":\{"type":"var","value":"[^"]*"\}', r'"\1":X'),
-    (r"(opening|getting status of|path|opening NAR file) \"([^\"]*)\"", r"\1 '\2'"),
     (r"/builds/nix-\d+-\d+", "/builds/nix-N"),
 ]
 # Lines that only one of them prints, or in words of its own.
 SKIP = re.compile(
-    r".*CFPropertyListCreateFromXMLData|evaluating (file )?'|Try 'nix|removing stale link|note: hard linking|checking path '|got build log|"
-    r"copying \d+ paths|warning: flake '.*' is not locked|warning: you did not specify '--add-root'|"
-    r"waiting for|unpacking '|removing stale temporary roots|(deleting|finding) (specified|unused|garbage)|"
+    r".*CFPropertyListCreateFromXMLData|removing stale (link|temporary roots)|"
+    # What the fetchers say.
+    r"warning: flake '.*' is not locked|unpacking '|"
     r"(declare -x )?(__CF_USER_TEXT_ENCODING|BASH|LINENO|NIX_ATTRS_\w+|PATH|TOOL|LLVM_PROFILE_FILE|__LLVM_PROFILE_RT_INIT_ONCE|NIX_SSL_CERT_FILE)='?"
 )
+
+
+class Terminal:
+    """The text that stays on a terminal, and the progress it showed."""
+
+    WIDTH = 110
+    LASTING = 0.35
+
+    def __init__(self):
+        self.lines, self.cells, self.column, self.style = [], [], 0, ""
+        self.changed, self.shown = time.monotonic(), None
+
+    @staticmethod
+    def text(cells):
+        out, style = "", ""
+        for char, s in cells:
+            if s != style:
+                out += f"<{s or 0}>"
+                style = s
+            out += char
+        return out.rstrip()
+
+    def feed(self, text):
+        now = time.monotonic()
+        line = self.text(self.cells)
+        if line and line != self.shown and now - self.changed > self.LASTING:
+            self.lines.append(f"(progress) {line}")
+            self.shown = line
+        self.changed = now
+        for token in re.findall(r"\x1b\[[0-9;?]*[A-Za-z]|[^\x1b]|\x1b", text):
+            if token == "\n":
+                self.lines.append(self.text(self.cells))
+                self.cells, self.column = [], 0
+            elif token == "\r":
+                self.column = 0
+            elif token == "\x1b[K":
+                del self.cells[self.column :]
+            elif token.startswith("\x1b[") and token.endswith("m"):
+                codes = [c for c in token[2:-1].split(";") if c]
+                self.style = "" if codes in ([], ["0"]) else ";".join(sorted({*self.style.split(";"), *codes} - {""}))
+            elif not token.startswith("\x1b"):
+                self.cells[self.column : self.column + 1] = [(token, self.style)]
+                self.column += 1
+
+
+def on_terminal(command, **options):
+    """What `command` leaves on a terminal."""
+    ours, theirs = pty.openpty()
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, Terminal.WIDTH, 0, 0))
+    p = subprocess.Popen(command, stdout=theirs, stderr=theirs, **options)
+    os.close(theirs)
+    screen, rest, end = Terminal(), b"", time.monotonic() + 600
+    while time.monotonic() < end:
+        if not select.select([ours], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(ours, 65536)
+        except OSError:  # Linux: nothing has it open any more
+            break
+        if not data:
+            break
+        # What ends in the middle of a character or a sequence waits.
+        whole = re.match(rb"(?s)(.*?)(\x1b\[?[0-9;?]*|[\xc0-\xff][\x80-\xbf]*)?\Z", rest + data)
+        rest = whole[2] or b""
+        screen.feed(whole[1].decode(errors="replace"))
+    p.kill()
+    p.wait()
+    os.close(ours)
+    return "\n".join(screen.lines)
 
 
 def run(tool, name, tmp):
@@ -104,22 +181,22 @@ def run(tool, name, tmp):
         LC_ALL="C",
     )
     script = os.path.join(here, "commands", name + ".sh")
-    p = subprocess.run(
-        ["bash", "-c", PRELUDE + f'. "{script}"'],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        env=env,
-        cwd=os.path.join(root, "work"),
-        timeout=600,
-    )
-    out = p.stdout.decode(errors="replace")
+    command = ["bash", "-c", PRELUDE + f'. "{script}"']
+    options = {"stdin": subprocess.DEVNULL, "env": env, "cwd": os.path.join(root, "work")}
+    if name.startswith("terminal"):
+        env["TERM"] = "xterm-256color"
+        out = on_terminal(command, **options)
+    else:
+        p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, **options)
+        out = p.stdout.decode(errors="replace")
     for path, name in ((f"{nix}/store", "STORE"), (os.path.join(root, "work"), "WORK"), (home, "HOME"), (root, "ROOT")):
         out = out.replace(path, name)
     cases = [["(start)"]]
     for line in out.splitlines():
         for pattern, by in REPLACE:
             line = re.sub(pattern, by, line)
+        if line.startswith('{"derivations":'):  # in the order of their hashes
+            line = json.dumps(json.loads(line), sort_keys=True)
         if line.startswith("--- "):
             cases.append([line])
         elif line.strip() and not SKIP.match(line):
@@ -135,8 +212,12 @@ def main():
     tmp = keep and os.path.abspath(keep) or os.path.realpath(tempfile.mkdtemp(prefix="cxc-", dir="/tmp"))
     try:
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("WORKERS", "4"))) as pool:
-            both = {n: [pool.submit(run, t, n, tmp) for t in ("nix", "cranix")] for n in names}
-            bad = sum(report(n, *(f.result() for f in fs)) for n, fs in both.items())
+            bad = 0
+            # What shows on a terminal depends on the time that commands take.
+            for alone in (False, True):
+                these = [n for n in names if n.startswith("terminal") == alone]
+                both = {n: [pool.submit(run, t, n, tmp) for t in ("nix", "cranix")] for n in these}
+                bad += sum(report(n, *(f.result() for f in fs)) for n, fs in both.items())
     finally:
         if not keep:
             subprocess.run(["chmod", "-R", "u+w", tmp])

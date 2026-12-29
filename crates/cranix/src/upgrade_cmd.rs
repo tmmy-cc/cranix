@@ -33,7 +33,7 @@ pub fn cmd_upgrade_nix(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             _ if a.starts_with('-') => return Err(installable::unknown_flag(a)),
             _ => {
-                return Err(format!("unexpected argument '{a}'{}", crate::try_help()));
+                return Err(crate::wrong_usage(format!("unexpected argument '{a}'")));
             }
         }
     }

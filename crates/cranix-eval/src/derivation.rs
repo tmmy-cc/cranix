@@ -267,7 +267,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
     }
     if !structured && drv.env.contains_key("__json") {
-        eprintln!(
+        cranix_store::note!(
             "warning: In derivation '{}': setting structured attributes via '__json' is deprecated, and may be disallowed in future versions of Nix. Set '__structuredAttrs = true' instead.",
             drv.name
         );
@@ -528,6 +528,6 @@ fn drv_closure(ev: &Eval, p: &StorePath) -> R<BTreeSet<StorePath>> {
 /// What an empty hash stands for: all zeros, with a warning.
 pub(crate) fn empty_hash(algo: HashAlgo) -> Hash {
     let h = Hash::from_bytes(algo, &vec![0; algo.size()]);
-    eprintln!("warning: found empty hash, assuming '{}'", h.to_sri());
+    cranix_store::note!("warning: found empty hash, assuming '{}'", h.to_sri());
     h
 }

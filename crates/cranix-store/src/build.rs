@@ -172,15 +172,21 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     fn start_activity(
         &self,
         id: u64,
+        level: u64,
         ty: u64,
         text: &str,
         fields: &[crate::activity::Field],
         parent: u64,
     ) {
         let _ = (id, ty, fields, parent);
-        if !text.is_empty() {
-            self.message(text);
+        if !text.is_empty() && level <= crate::activity::lvl::INFO {
+            self.message(&format!("{text}..."));
         }
+    }
+    /// A message of a level, as [`crate::activity::lvl`] numbers them.
+    fn message_at(&self, level: u64, text: &str) {
+        let _ = level;
+        self.message(text);
     }
     /// A result of a running activity, such as its progress.
     fn result(&self, id: u64, ty: u64, fields: &[crate::activity::Field]) {
@@ -189,6 +195,10 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     /// A progress message about the activity `id`.
     fn info(&self, id: u64, text: &str) {
         self.line(id, text);
+    }
+    /// The build `id` of the derivation at `drv_path` runs on `machine`.
+    fn on_machine(&self, id: u64, drv_path: &str, machine: &str) {
+        self.info(id, &format!("building '{drv_path}' on '{machine}'..."));
     }
     /// Whether a logger that writes plain text shows the output of builds.
     fn show_output(&self, _on: bool) {}
@@ -201,9 +211,20 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
 /// Sends `text` to `logger`, or to stderr without one.
 pub fn log_message(logger: Option<&Arc<dyn BuildLogger>>, text: &str) {
     match logger {
-        Some(l) => l.message(text),
-        None => eprintln!("{text}"),
+        Some(l) => l.message_at(crate::activity::level_of_text(text), text),
+        None => crate::note!("{text}"),
     }
+}
+
+/// The phase that `line`, a structured message of a builder (`@nix {...}`),
+/// begins, as stdenv's `setPhase` does.
+fn phase_of(line: &str) -> Option<String> {
+    let message = line.strip_prefix("@nix ")?;
+    let v: serde_json::Value = serde_json::from_str(message).ok()?;
+    if v.get("action")?.as_str()? != "setPhase" {
+        return None;
+    }
+    Some(v.get("phase")?.as_str()?.to_string())
 }
 
 /// Where the output of one build goes: the configured logger, or stderr
@@ -225,7 +246,7 @@ impl BuildLog {
                 l.show_output(opts.print_logs);
                 l.start(id, drv_path, text)
             }
-            None => eprintln!("{text}"),
+            None => eprintln!("{text}..."),
         }
         BuildLog {
             logger: opts.logger.clone(),
@@ -238,9 +259,15 @@ impl BuildLog {
     /// One line of build output.
     pub fn line(&self, line: &str) {
         match &self.logger {
+            // Structured messages of the builder are logged, but Nix does
+            // not show them as output.
+            Some(l) if line.starts_with("@nix ") => {
+                if let Some(phase) = phase_of(line) {
+                    let field = phase.as_str().into();
+                    l.result(self.id, crate::activity::res::SET_PHASE, &[field]);
+                }
+            }
             Some(l) => l.line(self.id, line),
-            // Structured messages from the builder (stdenv's setPhase) are
-            // passed on and logged, but Nix does not show them as output.
             None if line.starts_with("@nix ") => {}
             None if self.print => eprintln!("{}", crate::activity::log_line(&self.name, line)),
             None => {}
@@ -251,6 +278,14 @@ impl BuildLog {
     pub fn failed(&self, error: &str) {
         if let Some(l) = &self.logger {
             l.build_failed(self.id, error);
+        }
+    }
+
+    /// Says that the build of `drv_path` runs on `machine`.
+    pub fn on_machine(&self, drv_path: &str, machine: &str) {
+        match &self.logger {
+            Some(l) => l.on_machine(self.id, drv_path, machine),
+            None => eprintln!("building '{drv_path}' on '{machine}'..."),
         }
     }
 
@@ -480,7 +515,7 @@ impl BuildOptions {
             // As Nix, which goes on without the setting.
             "external-builders" => match external_builder::parse(value) {
                 Ok(b) => self.external_builders = b,
-                Err(e) => eprintln!("warning: {e}"),
+                Err(e) => crate::note!("warning: {e}"),
             },
             "sandbox-dev-shm-size" => self.sandbox_dev_shm_size = value.to_string(),
             "darwin-log-sandbox-violations" => {
@@ -891,7 +926,7 @@ impl Store {
                 }
                 let built = Mutex::new(HashMap::new());
                 crate::cancel::until_stopped(opts, &|| (), |opts| {
-                    self.build_one(drv_path, drv, &HashMap::new(), opts, "", &built, up)
+                    self.build_one(drv_path, drv, &HashMap::new(), opts, &built, up)
                 })?;
                 built
                     .into_inner()
@@ -1046,7 +1081,6 @@ impl Store {
             }
         }
         let total = needed.len();
-        let done = AtomicUsize::new(0);
         let finished = Mutex::new((0u64, 0u64, 0u64));
         let report = |d: i64, r: i64, f: u64| {
             let mut c = finished.lock().unwrap();
@@ -1097,17 +1131,8 @@ impl Store {
                                 cv.notify_all();
                                 return;
                             };
-                            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                             report(0, 1, 0);
-                            let r = self.build_one(
-                                &p,
-                                &drvs[&p],
-                                drvs,
-                                opts,
-                                &format!(" ({n}/{total})"),
-                                built,
-                                up,
-                            );
+                            let r = self.build_one(&p, &drvs[&p], drvs, opts, built, up);
                             match &r {
                                 Ok(()) => report(1, -1, 0),
                                 Err(e) if e == CANCELLED => report(0, -1, 0),
@@ -1203,15 +1228,14 @@ impl Store {
         drv: &Derivation,
         all: &HashMap<StorePath, Derivation>,
         opts: &BuildOptions,
-        progress: &str,
         built: &Built,
         up: Option<&Uploads>,
     ) -> Result<()> {
         self.auto_gc();
         let outputs = if needs_resolution(drv) {
-            self.build_resolved(drv_path, drv, all, opts, built, progress)
+            self.build_resolved(drv_path, drv, all, opts, built)
         } else {
-            self.build_derivation(drv_path, drv, all, opts, progress)
+            self.build_derivation(drv_path, drv, all, opts)
         };
         let outputs = outputs?;
         if let Some(up) = up {
@@ -1316,14 +1340,13 @@ impl Store {
     }
 
     /// Runs the builder of `drv` and registers its outputs. Returns the
-    /// output paths. `progress` follows the build message.
+    /// output paths.
     pub(crate) fn build_derivation(
         &self,
         drv_path: &StorePath,
         drv: &Derivation,
         all: &HashMap<StorePath, Derivation>,
         opts: &BuildOptions,
-        progress: &str,
     ) -> Result<BTreeMap<String, StorePath>> {
         check_features(drv, opts)?;
         // Outputs whose final path is unknown are built at a scratch path
@@ -1375,12 +1398,7 @@ impl Store {
             failure::note(failure::Failure::Build);
             return Err(e);
         }
-        let log = BuildLog::start(
-            opts,
-            &drv_s,
-            &drv.name,
-            &format!("building '{drv_s}'{progress}"),
-        );
+        let log = BuildLog::start(opts, &drv_s, &drv.name, &format!("building '{drv_s}'"));
         let _activity = Activity(&log);
         for w in ignored_attributes(drv) {
             opts.message(&format!("warning: {w}"));
