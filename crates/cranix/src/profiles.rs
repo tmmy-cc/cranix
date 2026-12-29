@@ -299,7 +299,13 @@ impl Lock {
                 .write(true)
                 .open(&path)
                 .map_err(err)?;
-            file.lock().map_err(err)?;
+            if file.try_lock().is_err() {
+                crate::progress::info(&format!(
+                    "waiting for lock on profile \"{}\"",
+                    profile.display()
+                ));
+                file.lock().map_err(err)?;
+            }
             // One that has text was removed by the one who had it before.
             if file.metadata().map_err(err)?.len() == 0 {
                 return Ok(Lock { file, path });

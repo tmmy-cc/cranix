@@ -1698,7 +1698,17 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     let t = parse_target(
         &args,
         match build {
-            true => &["-o", "--out-link", "-j", "--max-jobs", "--cores"],
+            true if args.iter().any(|a| a == "--legacy-file") => {
+                &["-o", "--out-link", "-j", "--max-jobs", "--cores"]
+            }
+            true => &[
+                "-o",
+                "--out-link",
+                "--profile",
+                "-j",
+                "--max-jobs",
+                "--cores",
+            ],
             false => &["--add-root", "-j", "--max-jobs", "--cores"],
         },
     )?;

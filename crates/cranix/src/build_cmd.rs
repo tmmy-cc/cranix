@@ -277,7 +277,7 @@ pub fn build_file(
         json: flag(&["--json"]),
         print: true,
         print_with_json: false,
-        profile: None,
+        profile: value(&["--profile"]).cloned(),
     };
     // The links are numbered by derivation: `result`, `result-dev`,
     // `result-2`.

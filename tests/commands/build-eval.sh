@@ -131,9 +131,18 @@ s 'nix-instantiate walk.nix -A loop --option max-call-depth 200 2>&1 | grep -c "
 r nix-instantiate walk.nix -A dup
 r nix-instantiate walk.nix -A same --add-root $T/rt
 s 'ls -d rt*'
-r nix-build walk.nix -A fail -k --no-out-link
+# Several are listed by their hashes.
+s "nix-build walk.nix -A fail -k --no-out-link 2>&1 | sed 's/build of .* failed/build of several failed/'; exit \${PIPESTATUS[0]}"
 r nix-build walk.nix -A dup --add-root $T/zz --no-out-link
-r nix build -f walk.nix fail --no-link --log-lines 1 --keep-going
+# Several are listed by their hashes.
+s "nix build -f walk.nix fail --no-link --log-lines 1 --keep-going 2>&1 | sed 's/build of .* failed/build of several failed/'; exit \${PIPESTATUS[0]}"
 r nix eval -f walk.nix l --write-to $T/written
 r nix-build walk.nix -A dup --frob
 r nix-instantiate walk.nix -A dup --frob
+# Options that change nothing, and short ones written together.
+for f in --no-gc-warning -kK -KQ --readonly-mode --add-drv-link --pure '--drv-link x' '--exclude x' '-kj 1'; do
+  s "nix-build walk.nix -A dup --no-out-link $f"
+done
+for f in --no-gc-warning -kK -KQ --no-location --raw --json --xml '-kj 1'; do
+  s "nix-instantiate walk.nix -A dup $f"
+done
