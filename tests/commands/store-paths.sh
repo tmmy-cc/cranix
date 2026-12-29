@@ -48,3 +48,8 @@ nix copy --to file://$T/cache2 $C 2>/dev/null
 r nix copy --from file://$T/cache2 --to $T/root2 $C
 s 'nix path-info --store $T/root2 $C'
 s 'find $T/root2 -name "*-copied*" | sort'
+r nix copy --from ./root2 --to ./root3 $C
+r nix copy --from file://$T/cache2 --to ./root4 $C
+s 'find root3 root4 -name "*-d.nix" | sort'
+r nix copy --to ./root5 $C
+r nix copy --to "local?root=$T/root6" $C

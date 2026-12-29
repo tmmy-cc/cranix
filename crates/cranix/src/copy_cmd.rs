@@ -183,11 +183,6 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         .collect();
     // A store at a path, `local?root=DIR`: the local-store copies below.
     let tops_local = tops.clone();
-    // The store of `--store`, `local` or `local?root=DIR`, or this one.
-    let this = match &cli.store {
-        Some(d) => local_store(&d.to_string_lossy())?.unwrap_or_default(),
-        None => at_root(&crate::default_root()),
-    };
     // Without one of them, the copy is between this store and the other.
     let local_dest: Option<Option<Params>> = match to.as_deref() {
         None => Some(None),
@@ -205,16 +200,27 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         && !dry_run
         && to_nars.is_none()
     {
-        let (src, dst) = match (f, t) {
-            (Some(f), Some(t)) => (f, t),
-            (Some(f), None) => (f, this),
-            (None, Some(t)) => (this, t),
-            (None, None) => (this.clone(), this),
+        // The store of `--store`, or that of this machine.
+        let open = |given: Option<Params>| match given {
+            Some(params) => crate::local_url::open(&params),
+            None if cli.remote.is_some() => {
+                crate::local_url::open(&at_root(&crate::default_root()))
+            }
+            None => open_local_store(cli),
+        };
+        let dest = match &to {
+            Some(u) => Some(u.as_str()),
+            None => cli.store.as_ref().and_then(|d| d.to_str()),
+        };
+        // As in Nix, which leaves out the root.
+        let name = match dest.is_some_and(crate::local_url::is_local) {
+            true => "local://",
+            false => "local",
         };
         return copy_between_local_stores(
             cli,
-            &src,
-            &dst,
+            open(f)?,
+            (open(t)?, name),
             &roots,
             &tops_local,
             &links,
@@ -323,7 +329,21 @@ pub fn between(
         remote.set_store_dir(dir.clone());
         (Dest::Remote(remote), uri.to_string())
     } else if let Some(url) = crate::store_url(dest) {
-        let cache = open_cache(&url, &dest.settings)?;
+        let s = &dest.settings;
+        let cache = open_cache(&url, s)?;
+        // Later builds learn that the cache has the paths.
+        let (positive, negative) = (s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl);
+        let this = Cli {
+            store: None,
+            ..dest.clone()
+        };
+        let cache = match open_local_store(&this) {
+            Ok(store) => {
+                let disk = store.narinfo_cache(&cache.url, positive, negative);
+                cache.with_narinfo_cache(disk)
+            }
+            Err(_) => cache,
+        };
         cache.init_for_writing(&dir)?;
         let files = dest.settings.secret_key_files.iter().map(String::as_str);
         let signers = read_signers(files.chain(cache.secret_keys()), &dest.settings)?;
@@ -383,7 +403,8 @@ pub fn between(
         let s = &source.settings;
         store.set_substituters(
             Substituters::new(vec![cache], Vec::new(), false, s.max_substitution_jobs)
-                .narinfo_ttls(s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl),
+                // The cache has them, whatever it said before.
+                .narinfo_ttls(s.narinfo_cache_positive_ttl, 0),
         );
         let logger: Option<Arc<dyn BuildLogger>> = match source.quiet {
             true => Some(Arc::new(OnlyErrors)),
@@ -437,16 +458,14 @@ type Params = std::collections::BTreeMap<String, String>;
 /// the source store's files when they are there and its narinfo when not.
 fn copy_between_local_stores(
     cli: &Cli,
-    src: &Params,
-    dst: &Params,
+    mut src: Store,
+    (mut dst, name): (Store, &str),
     roots: &[StorePath],
     tops: &[StorePath],
     links: &Links,
     keys: Option<&[PublicKey]>,
 ) -> Result<(), String> {
-    let mut src = crate::local_url::open(src)?;
     src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
-    let mut dst = crate::local_url::open(dst)?;
     dst.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     let closure = src.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
     let missing: Vec<StorePath> = closure.into_iter().filter(|p| !dst.is_valid(p)).collect();
@@ -471,15 +490,7 @@ fn copy_between_local_stores(
             }
             host
         };
-        eprintln!(
-            "copying path '{}' to '{}'...",
-            src.dir.print(&p),
-            if dst.dir.as_str() == "/nix/store" {
-                "local://".to_string()
-            } else {
-                format!("{}/", dst.dir.as_str())
-            }
-        );
+        eprintln!("copying path '{}' to '{name}'...", src.dir.print(&p),);
         piped(
             |w| nar::dump(&files, w).map_err(|e| e.to_string()),
             |nar| dst.import_from(&info, &reg, nar),
@@ -501,9 +512,7 @@ fn local_store(uri: &str) -> Result<Option<Params>, String> {
         return Ok(Some(params));
     }
     // A directory at the root of a store, as Nix takes a bare path.
-    Ok(Path::new(uri)
-        .is_absolute()
-        .then(|| at_root(Path::new(uri))))
+    Ok(crate::local_url::directory(uri).map(|root| at_root(&root)))
 }
 
 fn at_root(root: &Path) -> Params {
