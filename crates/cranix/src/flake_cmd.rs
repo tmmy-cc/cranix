@@ -859,7 +859,7 @@ impl Show<'_> {
     fn get_str(&self, v: &Value, path: &[String], k: &str) -> R<String> {
         let a = self.attrs(v, path)?;
         match a.get_str(k) {
-            Some(x) => self.ev.force_plain_str(&x),
+            Some(x) => self.ev.force_text(&x),
             None => {
                 let mut p = path.to_vec();
                 p.push(k.to_string());
@@ -914,7 +914,7 @@ impl Show<'_> {
                 && let Value::Attrs(m) = self.ev.force(&m)?
                 && let Some(d) = m.get_str("description")
             {
-                desc = Some(self.ev.force_plain_str(&d)?);
+                desc = Some(self.ev.force_text(&d)?);
             }
             j.insert("type".into(), "derivation".into());
             j.insert("name".into(), name.into());
@@ -1097,7 +1097,7 @@ impl Show<'_> {
         } else if (len == 2 && p0 == "defaultApp") || (len == 3 && p0 == "apps") {
             let a = self.attrs(v, path)?;
             let is_app = match a.get_str("type") {
-                Some(t) => self.ev.force_plain_str(&t)? == "app",
+                Some(t) => self.ev.force_text(&t)? == "app",
                 None => false,
             };
             if !is_app {
@@ -1108,7 +1108,7 @@ impl Show<'_> {
                 && let Value::Attrs(m) = self.ev.force(&m)?
                 && let Some(d) = m.get_str("description")
             {
-                desc = Some(self.ev.force_plain_str(&d)?);
+                desc = Some(self.ev.force_text(&d)?);
             }
             if self.json {
                 j.insert("type".into(), "app".into());
@@ -1743,10 +1743,10 @@ pub fn cmd_flake(
                 copy_template(&ev.store.resolve(&src), Path::new(&dest), &mut created)
                     .or_else(err)?;
                 for c in &created {
-                    eprintln!("wrote: {c}");
+                    eprintln!("wrote: \"{c}\"");
                 }
                 if let Some(m) = ta.get_str("welcomeText") {
-                    eprintln!("{}", ev.force_plain_str(&m)?);
+                    eprintln!("{}", ev.force_text(&m)?);
                 }
                 if std::path::Path::new(&dest).join(".git").exists() && !created.is_empty() {
                     let _ = std::process::Command::new("git")
@@ -1816,18 +1816,18 @@ fn main_program(ev: &Eval, v: &Value) -> R<String> {
         && let Value::Attrs(m) = ev.force(&m)?
         && let Some(p) = m.get_str("mainProgram")
     {
-        return ev.force_plain_str(&p);
+        return ev.force_text(&p);
     }
     if let Some(p) = a.get_str("pname") {
-        return ev.force_plain_str(&p);
+        return ev.force_text(&p);
     }
-    let name = ev.force_plain_str(
+    let name = ev.force_text(
         &(a.get_str("name")
             .ok_or(())
             .or_else(|_| err("derivation has no name"))?),
     )?;
     let parsed = ev.call(&ev.global("__parseDrvName").unwrap(), Value::str(name))?;
-    ev.force_plain_str(&(ev.force_attrs(&parsed)?.get_str("name").unwrap()))
+    ev.force_text(&(ev.force_attrs(&parsed)?.get_str("name").unwrap()))
 }
 
 /// The environment that programs start in, if options change it.

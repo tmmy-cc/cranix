@@ -71,3 +71,9 @@ for a in bad worse missing missing2 deep viaset type type2 type3 type4 type5 typ
   r nix eval -f a.nix $a
   r nix eval --show-trace -f a.nix $a
 done
+# What messages may be, and strings with a context.
+for e in 'throw 1' 'builtins.tryEval (throw null)' 'abort 1' 'builtins.tryEval (throw ./missing)' \
+  'builtins.addErrorContext 1 (throw "x")' 'builtins.addErrorContext "c" (throw "x")' 'assert ./a == ./b; 1' \
+  'let d = builtins.toFile "f" "y"; in builtins.replaceStrings [ "${d}" ] [ "@" ] "path ${d}/bin"'; do
+  r nix-instantiate --eval --strict -E "$e"
+done

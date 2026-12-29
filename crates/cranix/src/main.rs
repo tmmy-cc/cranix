@@ -338,12 +338,12 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 .ok_or_else(|| format!("{name} requires an argument"))
         };
         match a.as_str() {
-            // What follows belongs to the program being run.
             // The command of `nix-shell` is one argument.
             "--command" | "--run" if cli.rest.first().is_some_and(|c| c == "__nix-shell") => {
                 let command = val(&a)?;
                 cli.rest.extend([a, command]);
             }
+            // What follows belongs to the program being run.
             "--" | "-c" | "--command" if !cli.rest.is_empty() => {
                 cli.rest.push(a);
                 cli.rest.extend(it.by_ref());
@@ -1498,7 +1498,7 @@ fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cra
                     .or_else(|_| cranix_eval::eval::err("derivation without drvPath"))?),
             )?;
             let out_name = match a.get_str("outputName") {
-                Some(o) => ev.force_plain_str(&o)?,
+                Some(o) => ev.force_text(&o)?,
                 None => "out".into(),
             };
             out.push((
@@ -3463,13 +3463,18 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
 /// together: a reference may come later in the input, so references are
 /// registered before the paths that refer to them.
 fn cmd_load_db(store: &Store) -> Result<(), String> {
-    register_validity(store, true, true)
+    register_validity(store, true, true, false)
 }
 
 /// Registers what standard input describes: only paths that are not valid
 /// unless `reregister`, and without the hash and size unless `hashed`, which
-/// are then computed.
-fn register_validity(store: &Store, reregister: bool, hashed: bool) -> Result<(), String> {
+/// are then computed. The files are made canonical with `canonicalise`.
+fn register_validity(
+    store: &Store,
+    reregister: bool,
+    hashed: bool,
+    canonicalise: bool,
+) -> Result<(), String> {
     use cranix_store::PathInfo;
     let mut infos: BTreeMap<StorePath, PathInfo> = BTreeMap::new();
     let mut text = String::new();
@@ -3509,13 +3514,12 @@ fn register_validity(store: &Store, reregister: bool, hashed: bool) -> Result<()
         }
         let path = store.dir.parse(path)?;
         if reregister || !store.is_valid(&path) {
+            if canonicalise {
+                cranix_store::canonicalise(&store.real_path(&path))?;
+            }
             let (nar_hash, nar_size) = match given {
                 Some(g) => g,
-                None => {
-                    let real = store.real_path(&path);
-                    cranix_store::canonicalise(&real)?;
-                    Store::nar_hash(&real)?
-                }
+                None => Store::nar_hash(&store.real_path(&path))?,
             };
             infos.insert(
                 path.clone(),

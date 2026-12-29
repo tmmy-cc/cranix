@@ -321,7 +321,7 @@ fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval
             Some(o) => ev
                 .force_list(&o)?
                 .iter()
-                .map(|x| ev.force_plain_str(x))
+                .map(|x| ev.force_text(x))
                 .collect::<Result<_, _>>()?,
             None => vec!["out".into()],
         };

@@ -985,7 +985,7 @@ fn names(ev: &Eval, v: Option<Value>) -> R<Option<BTreeSet<String>>> {
     let Some(v) = v else { return Ok(None) };
     let mut out = BTreeSet::new();
     for x in ev.force_list(&v)?.iter() {
-        out.insert(ev.force_plain_str(&x.get())?);
+        out.insert(ev.force_text(&x.get())?);
     }
     Ok(Some(out))
 }
@@ -997,7 +997,7 @@ fn chosen_outputs(ev: &Eval, a: &cranix_eval::value::Attrs) -> R<Option<BTreeSet
         if ev.force_bool(&v)?
             && let Some(o) = a.get_str("outputName")
         {
-            return Ok(Some(BTreeSet::from([ev.force_plain_str(&o)?])));
+            return Ok(Some(BTreeSet::from([ev.force_text(&o)?])));
         }
         return Ok(None);
     }

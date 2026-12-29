@@ -69,6 +69,9 @@ s 'printf "%s\n\n0\n" $G | nix-store --register-validity; nix-store -q --hash $G
 s 'printf "%s\n%s\n77\n\n0\n" $G sha256:$(nix-hash --type sha256 --flat f) | nix-store --register-validity --hash-given --reregister; nix-store -q --size $G'
 chmod 757 $G
 s 'printf "%s\n\n0\n" $G | nix-store --register-validity --reregister; nix-store -q --hash $G; ls -l $G | cut -c1-10'
-rm -f $G
+G2=$NIX_STORE_DIR/22222222222222222222222222222222-given
+echo hi > $G2; chmod 777 $G2
+s 'printf "%s\n%s\n112\n\n0\n" $G2 sha256:$(nix-hash --type sha256 $G2) | nix-store --register-validity --hash-given; ls -l $G2 | cut -c1-10'
+rm -f $G $G2
 r nix-store --verify
 s 'nix-store --optimize >/dev/null 2>&1'

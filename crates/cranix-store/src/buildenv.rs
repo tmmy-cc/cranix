@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use cranix_core::derivation::Derivation;
 
@@ -75,14 +75,29 @@ impl Env {
             Ok(rest) => real.join(rest),
             Err(_) => p.to_path_buf(),
         };
-        let mut path = path.to_path_buf();
-        for _ in 0..40 {
-            let Ok(target) = fs::read_link(place(&path)) else {
-                break;
-            };
-            path = path.parent().unwrap_or(Path::new("/")).join(target);
+        // Each directory on the way can be a link that names the store.
+        let mut left: Vec<PathBuf> = vec![path.to_path_buf()];
+        let (mut done, mut links) = (PathBuf::new(), 0);
+        while let Some(next) = left.pop() {
+            let mut parts = next.components();
+            let Some(part) = parts.next() else { continue };
+            left.push(parts.as_path().to_path_buf());
+            match part {
+                Component::ParentDir => {
+                    done.pop();
+                }
+                part => done.push(part),
+            }
+            if matches!(part, Component::Normal(_))
+                && links < 40
+                && let Ok(target) = fs::read_link(place(&done))
+            {
+                links += 1;
+                done.pop();
+                left.push(target);
+            }
         }
-        place(&path)
+        place(&done)
     }
 
     fn link_tree(&mut self, src: &Path, dst: &Path, priority: i64) -> Result<(), String> {
@@ -339,7 +354,7 @@ mod tests {
         let root = tmp("elsewhere");
         let real = root.join("real");
         pkg(&real, "a", &["bin/a", "share/x/1"]);
-        pkg(&real, "b", &["share/x/2"]);
+        pkg(&real, "b", &["share/x/2", "lib/linked/x/3"]);
         fs::create_dir_all(real.join("a/lib")).unwrap();
         symlink("/s/store/b/share", real.join("a/lib/linked")).unwrap();
         let of = |name: &str, priority| Package {
@@ -352,7 +367,13 @@ mod tests {
         build_env_of(&out, &[of("a", 5), of("b", 6)], store).unwrap();
         let link = |p: &str| fs::read_link(out.join(p)).unwrap();
         assert_eq!(link("bin"), Path::new("/s/store/a/bin"));
-        assert_eq!(link("lib"), Path::new("/s/store/a/lib"));
+        // `lib/linked/x` of the first one is behind a link.
+        let behind = Path::new("/s/store/a/lib/linked/x/2");
+        assert_eq!(link("lib/linked/x/2"), behind);
+        assert_eq!(
+            link("lib/linked/x/3"),
+            Path::new("/s/store/b/lib/linked/x/3")
+        );
         assert_eq!(link("share/x/1"), Path::new("/s/store/a/share/x/1"));
         assert_eq!(link("share/x/2"), Path::new("/s/store/b/share/x/2"));
         fs::remove_dir_all(&root).unwrap();

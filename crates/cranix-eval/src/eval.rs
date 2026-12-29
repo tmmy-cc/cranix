@@ -1647,8 +1647,14 @@ impl Eval {
         let Some((name, src)) = files.get(pos.file as usize) else {
             return String::new();
         };
-        let dir = source_dir(name);
-        crate::parser::assert_condition(&src.text(), pos.offset as usize, dir).unwrap_or_default()
+        // An expression that is not in a file has the paths of the
+        // directory it is given in.
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let dir = match name.starts_with('«') {
+            true => cwd.to_string_lossy(),
+            false => source_dir(name).into(),
+        };
+        crate::parser::assert_condition(&src.text(), pos.offset as usize, &dir).unwrap_or_default()
     }
 
     /// Error for a variable that neither the static scope nor any `with`
@@ -2012,6 +2018,11 @@ impl Eval {
             Value::Str(s) => Ok(s),
             v => self.type_error("a string", &v),
         }
+    }
+
+    /// The text of a string, whatever its context is.
+    pub fn force_text(&self, v: &(impl Force + ?Sized)) -> R<String> {
+        Ok(self.force_str(v)?.s.to_string())
     }
 
     /// A string without context (attribute names, regexes, …).

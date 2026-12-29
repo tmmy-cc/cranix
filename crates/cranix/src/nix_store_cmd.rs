@@ -83,7 +83,7 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
         "register-validity" => {
             let given = flags(&["--reregister", "--hash-given"])?;
             none()?;
-            crate::register_validity(&crate::open_local_store(cli)?, given[0], given[1])
+            crate::register_validity(&crate::open_local_store(cli)?, given[0], given[1], true)
         }
         "init" => {
             flags(&[])?;

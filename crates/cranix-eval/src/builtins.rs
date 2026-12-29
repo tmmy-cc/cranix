@@ -29,8 +29,8 @@ pub static PRIMOPS: &[PrimOp] = &[
             .coerce_to_string(
                 &a[0],
                 &CoerceOpts {
-                    more: true,
-                    copy: false,
+                    more: false,
+                    copy: true,
                 },
                 &mut Context::new(),
             )
@@ -64,14 +64,19 @@ pub static PRIMOPS: &[PrimOp] = &[
         ev.arith(crate::ast::BinOp::Div, &x, &y)
     }),
     prim!("addErrorContext", 2, |ev, a| {
-        ev.force(&a[1]).map_err(|mut e| {
-            if let Ok(s) = ev.force_str(&a[0]) {
-                e.trace.push(crate::error::Frame {
-                    always: true,
-                    ..s.s.to_string().into()
-                });
-            }
-            e
+        ev.force(&a[1]).or_else(|mut e| {
+            let opts = CoerceOpts {
+                more: false,
+                copy: false,
+            };
+            let s = ev
+                .coerce_to_string(&a[0], &opts, &mut Context::new())
+                .coerced("while evaluating the error message passed to builtins.addErrorContext")?;
+            e.trace.push(crate::error::Frame {
+                always: true,
+                ..s.to_string().into()
+            });
+            Err(e)
         })
     }),
     prim!("addDrvOutputDependencies", 1, |ev, a| {
@@ -1068,8 +1073,8 @@ pub static PRIMOPS: &[PrimOp] = &[
             .coerce_to_string(
                 &a[0],
                 &CoerceOpts {
-                    more: true,
-                    copy: false,
+                    more: false,
+                    copy: true,
                 },
                 &mut Context::new(),
             )
@@ -1922,7 +1927,7 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
     let from: Vec<String> = from
         .iter()
         .map(|x| {
-            ev.force_plain_str(x).within(
+            ev.force_text(x).within(
                 "while evaluating one of the strings to replace passed to builtins.replaceStrings",
             )
         })
