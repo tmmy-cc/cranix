@@ -25,7 +25,7 @@ export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config
 mkdir -p "$tmp/etc"
 printf 'substituters =\n' > "$tmp/etc/nix.conf"
 export NIX_CONF_DIR=$tmp/etc NIX_USER_CONF_FILES=$tmp/etc/nix.conf
-unset NIX_CONFIG CRANIX_CONFIG || true
+unset NIX_CONFIG CRANIX_CONFIG NIX_REMOTE CRANIX_STORE || true
 export NIX_SSHOPTS="${NIX_SSHOPTS:-} -o BatchMode=yes -o ConnectTimeout=10"
 fail() { echo "remote builder: $*" >&2; exit 1; }
 nonce=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')

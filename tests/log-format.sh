@@ -74,7 +74,7 @@ else
 fi
 
 # Through a daemon the client sees the daemon's build activities.
-cx --store "$tmp/d" daemon --socket "$tmp/d.sock" > "$tmp/daemon.log" 2>&1 &
+"$cranix" --option substituters "" --store "$tmp/d" daemon --socket "$tmp/d.sock" > "$tmp/daemon.log" 2>&1 &
 daemon=$!
 i=0
 while [ ! -S "$tmp/d.sock" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
