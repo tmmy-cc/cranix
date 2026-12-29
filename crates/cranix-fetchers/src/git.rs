@@ -10,7 +10,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use cranix_core::hash::Hash;
+use cranix_core::hash::{Hash, HashAlgo, HashSink};
+use cranix_core::wire::WriteExt;
 use cranix_store::Store;
 
 use crate::attrs::{Attr, Attrs, get_bool, req_str};
@@ -62,6 +63,65 @@ fn repo_info(input: &Input) -> Result<RepoInfo> {
 
 pub fn local_path(input: &Input) -> Option<String> {
     repo_info(input).ok().filter(|r| r.is_local).map(|r| r.url)
+}
+
+/// The files of a working tree that differ from its last commit, and those
+/// that are gone, in the order Nix has them in.
+fn changed_files(dir: &Path) -> Result<(Vec<String>, Vec<String>)> {
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ];
+    let (mut there, mut gone) = (Vec::new(), Vec::new());
+    for record in git(dir, &args)?.split('\0').filter(|r| r.len() > 3) {
+        let (status, path) = (&record[..2], record[3..].to_string());
+        // In a merge conflict `D` says what one side did.
+        let conflict = matches!(status, "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
+        match status.contains('D') && !conflict {
+            true => gone.push(path),
+            false => there.push(path),
+        }
+    }
+    // The separator comes before every other character.
+    let key = |p: &String| -> Vec<libc::c_char> {
+        p.bytes()
+            .map(|b| if b == b'/' { 0 } else { b as libc::c_char })
+            .collect()
+    };
+    there.sort_by_key(key);
+    gone.sort_by_key(key);
+    Ok((there, gone))
+}
+
+/// What identifies the contents of the working tree of `input`: the commit
+/// it is based on, and a hash of what was changed since. `None` for one
+/// with submodules.
+pub fn workdir_fingerprint(input: &Input) -> Option<(String, String)> {
+    let dir = PathBuf::from(local_path(input)?);
+    let staged = git(&dir, &["ls-files", "-z", "--cached", "--stage"]).ok()?;
+    if staged.split('\0').any(|r| r.starts_with("160000")) {
+        return None;
+    }
+    let head = git_ok(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (there, gone) = changed_files(&dir).ok()?;
+    let mut sink = HashSink::new(HashAlgo::Sha512);
+    for path in &there {
+        sink.write_str("modified:").ok()?;
+        sink.write_str(&format!("/{path}")).ok()?;
+        cranix_core::nar::dump(&dir.join(path), &mut sink).ok()?;
+    }
+    for path in &gone {
+        sink.write_str("deleted:").ok()?;
+        sink.write_str(&format!("/{path}")).ok()?;
+    }
+    let changes = format!(";d={}", sink.finish().0.to_base16());
+    Some((head.unwrap_or_else(|| NULL_REV.into()), changes))
 }
 
 pub fn put_file(input: &Input, rel: &str, contents: &str) -> Result<()> {

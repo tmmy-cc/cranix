@@ -71,6 +71,9 @@
             <i>PATH</i></a></dt>
           <dd>Use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://,
               ssh://), or for store path-info and store info a binary cache URL.</dd>
+          <dt id="eval"><a class="permalink" href="#eval"><b>--eval-store</b>
+            <i>PATH</i></a></dt>
+          <dd>Evaluate in the local store at PATH and build in the one of --store.</dd>
           <dt id="builders"><a class="permalink" href="#builders"><b>--builders</b>
             <i>VALUE</i></a></dt>
           <dd>Remote builders in Nix's machines format, or @FILE.</dd>
@@ -93,10 +96,14 @@
           <dt id="system"><a class="permalink" href="#system"><b>--system</b>
             <i>x86_64-linux|aarch64-linux|x86_64-darwin|aarch64-darwin</i></a></dt>
           <dd>The value of builtins.currentSystem.</dd>
+          <dt id="offline"><a class="permalink" href="#offline"><b>--offline</b></a></dt>
+          <dd>Use no substituters, and fetched flakes however old they are.</dd>
           <dt id="pure"><a class="permalink" href="#pure"><b>--pure</b></a></dt>
           <dd>Restrict impure builtins.</dd>
           <dt id="show"><a class="permalink" href="#show"><b>--show-trace</b></a></dt>
           <dd>Show the full trace of evaluation errors.</dd>
+          <dt id="debugger"><a class="permalink" href="#debugger"><b>--debugger</b></a></dt>
+          <dd>Stop where the evaluation fails, in a REPL.</dd>
           <dt id="log"><a class="permalink" href="#log"><b>--log-format</b>
             <i>raw|tree|internal-json</i></a></dt>
           <dd>How builds report progress: raw lines, a live tree on a terminal, or Nix's

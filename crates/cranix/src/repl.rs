@@ -4,7 +4,9 @@
 
 use std::io::{BufRead as _, IsTerminal, Write as _};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use cranix_eval::debug::{Resume, Stop};
 use cranix_eval::error::{ErrKind, Frame, R};
 use cranix_eval::flake::{self, flakeref};
 use cranix_eval::scope::{self, Doc, Scope};
@@ -47,10 +49,20 @@ The following commands are available:
   :?, :help                    Brings up this help menu
 ";
 
+const DEBUG_HELP: &str = "
+        Debug mode commands
+  :env             Show env stack
+  :bt, :backtrace  Show trace stack
+  :st              Show current trace
+  :st <idx>        Change to another trace in the stack
+  :c, :continue    Go until end of program, exception, or builtins.break
+  :s, :step        Go one step
+";
+
 /// What the repl does after an input.
 enum Next {
     Prompt,
-    Quit,
+    End(Resume),
 }
 
 /// Why an input was not carried out.
@@ -83,6 +95,81 @@ struct Repl<'a> {
     source: Source,
     installables: Vec<String>,
     show_trace: bool,
+    /// The step of the evaluation the debugger shows.
+    step: usize,
+}
+
+/// Whether the greeting is still to be printed.
+static GREETS: AtomicBool = AtomicBool::new(true);
+
+fn greet(debugger: bool) {
+    if GREETS.swap(false, Ordering::Relaxed) {
+        let what = if debugger { "debugger" } else { "repl" };
+        let version = cranix_core::version::nix_version_line();
+        eprintln!("cranix {what}, compatible with Nix {version}\nType :? for help.");
+    }
+}
+
+/// Turns the debugger on in `ev` if the command line asks for it.
+pub fn debug(ev: &Rc<Eval>, cli: &Cli) -> Result<(), String> {
+    if !cli.debugger {
+        return Ok(());
+    }
+    let setting = |name| crate::given_bool(cli, name).map(|v| v.unwrap_or(false));
+    let settings = cranix_eval::debug::Settings {
+        ignore_try: setting("ignore-try")?,
+        on_trace: setting("debugger-on-trace")?,
+        on_warn: setting("debugger-on-warn")?,
+    };
+    let (cli, weak) = (cli.clone(), Rc::downgrade(ev));
+    ev.debug_with(settings, move |stop| match weak.upgrade() {
+        Some(ev) => stopped(&ev, &cli, stop),
+        None => Resume::Continue,
+    });
+    Ok(())
+}
+
+/// Shows why the evaluation stopped and lets the user look around.
+fn stopped(ev: &Rc<Eval>, cli: &Cli, stop: Stop) -> Resume {
+    let mut repl = Repl {
+        cli,
+        ev: ev.clone(),
+        scope: Scope::default(),
+        last_loaded: None,
+        files: Vec::new(),
+        flakes: Vec::new(),
+        source: Source::default(),
+        installables: Vec::new(),
+        show_trace: cli.show_trace,
+        step: 0,
+    };
+    let step = matches!(stop, Stop::Step);
+    match stop {
+        Stop::Error { error, caught } => {
+            crate::progress::message(cranix_fetchers::LEVEL_ERROR, &repl.render(error));
+            if caught {
+                let note =
+                    "This exception occurred in a 'tryEval' call. Use --ignore-try to skip these.";
+                crate::progress::message(cranix_fetchers::LEVEL_ERROR, note);
+            }
+            eprintln!();
+        }
+        Stop::Break => {
+            crate::progress::message(cranix_fetchers::LEVEL_ERROR, "info: breakpoint reached\n");
+        }
+        Stop::Step => {}
+    }
+    greet(true);
+    repl.load_step();
+    match repl.run() {
+        // Nothing failed that would end the program.
+        Ok(Resume::Quit) if step => {
+            crate::progress::finish(None);
+            std::process::exit(0)
+        }
+        Ok(how) => how,
+        Err(_) => Resume::Quit,
+    }
 }
 
 pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -112,18 +199,17 @@ pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
         source,
         installables,
         show_trace: cli.show_trace,
+        step: 0,
     };
-    eprintln!(
-        "cranix repl, compatible with Nix {}\nType :? for help.",
-        cranix_core::version::nix_version_line()
-    );
+    greet(cli.debugger);
     repl.load_files()?;
-    repl.run()
+    repl.run().map(|_| ())
 }
 
 impl Repl<'_> {
-    /// Reads and carries out inputs until `:q` or the end of the input.
-    fn run(&mut self) -> Result<(), String> {
+    /// Reads and carries out inputs until one of them, or the end of the
+    /// input, ends the session.
+    fn run(&mut self) -> Result<Resume, String> {
         let interactive = std::io::stdin().is_terminal();
         let mut editor = Editor::new(crate::lineedit::history_file());
         let mut input = String::new();
@@ -154,15 +240,15 @@ impl Repl<'_> {
             };
             let Some(line) = line else {
                 println!();
-                return Ok(());
+                return Ok(Resume::Quit);
             };
             input.push_str(&line);
             input.push('\n');
             let done = {
                 let _interrupts = interactive.then(Collect::start);
-                self.ev.limit(u64::MAX - 1, Some(interrupt::is_pending));
+                let before = self.ev.limit(u64::MAX - 1, Some(interrupt::is_pending));
                 let done = self.process(input.trim());
-                self.ev.limit(u64::MAX, None);
+                self.ev.limit(before.0, before.1);
                 match done {
                     // Programs that the interrupt ended fail in other words.
                     Err(Failure::Error(e))
@@ -180,7 +266,7 @@ impl Repl<'_> {
             }
             match done {
                 Ok(Next::Prompt) => {}
-                Ok(Next::Quit) => return Ok(()),
+                Ok(Next::End(how)) => return Ok(how),
                 Err(Failure::More) => continue,
                 Err(Failure::Error(e)) => eprintln!("{e}"),
             }
@@ -201,8 +287,38 @@ impl Repl<'_> {
         let (command, arg) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         let arg = arg.trim();
         match command {
-            ":q" | ":quit" => return Ok(Next::Quit),
-            ":?" | ":help" => print!("{HELP}"),
+            ":q" | ":quit" => return Ok(Next::End(Resume::Quit)),
+            ":?" | ":help" => {
+                print!("{HELP}");
+                if self.cli.debugger {
+                    print!("{DEBUG_HELP}");
+                }
+            }
+            ":c" | ":continue" if self.cli.debugger => {
+                return Ok(Next::End(Resume::Continue));
+            }
+            ":s" | ":step" if self.cli.debugger => return Ok(Next::End(Resume::Step)),
+            ":bt" | ":backtrace" if self.cli.debugger => {
+                let steps = (0..).map_while(|i| self.show_step(i));
+                steps.for_each(|s| print!("{s}"));
+            }
+            ":env" if self.cli.debugger => {
+                if let Some(step) = self.ev.debug_step(self.step) {
+                    print!("{}", step.show_scopes(!crate::no_color()));
+                }
+            }
+            ":st" if self.cli.debugger => {
+                if let Ok(i) = arg.parse() {
+                    self.step = i;
+                }
+                if let Some(shown) = self.show_step(self.step)
+                    && let Some(step) = self.ev.debug_step(self.step)
+                {
+                    println!("{shown}");
+                    print!("{}", step.show_scopes(!crate::no_color()));
+                    self.load_step();
+                }
+            }
             ":a" | ":add" => {
                 let v = self.eval(arg)?;
                 self.add_attrs(&v)?;
@@ -266,6 +382,23 @@ impl Repl<'_> {
         Ok(Next::Prompt)
     }
 
+    /// The step `i` of the evaluation that stopped, after its number.
+    fn show_step(&self, i: usize) -> Option<String> {
+        let color = !crate::no_color();
+        let step = self.ev.show_step(&*self.ev.debug_step(i)?, color);
+        Some(match color {
+            true => format!("\n\x1b[34;1m{i}\x1b[0m: {step}"),
+            false => format!("\n{i}: {step}"),
+        })
+    }
+
+    /// Adds the variables of the step that is shown to the scope.
+    fn load_step(&mut self) {
+        if let Some(step) = self.ev.debug_step(self.step) {
+            self.scope.add(&self.ev, step.variables());
+        }
+    }
+
     /// The result, or its error as it is shown.
     fn lift<T>(&self, r: R<T>) -> Done<T> {
         r.map_err(|e| Failure::Error(self.render(&e)))
@@ -276,6 +409,7 @@ impl Repl<'_> {
         self.ev.render_error(
             e,
             &cranix_eval::RenderOptions {
+                plain: crate::multicall::program().is_some(),
                 show_trace: self.show_trace,
                 color: std::io::stderr().is_terminal() && !crate::no_color(),
             },
@@ -501,17 +635,29 @@ impl Repl<'_> {
                 Ok((file, u32::try_from(line).ok()))
             }
             _ => {
-                let pos = crate::select_attr(ev, self.cli, v.clone(), "meta.position")
-                    .map_err(|_| format!("package '{what}' has no source location information"))?;
-                let pos = path(&pos)?;
-                let parts = pos.rsplit_once(':');
-                let parts = parts.and_then(|(f, l)| Some((f.to_string(), l.parse().ok()?)));
-                let (file, line) = parts
-                    .ok_or_else(|| format!("cannot parse 'meta.position' attribute '{pos}'"))?;
+                let (file, line) = package_position(ev, self.cli, v)?.ok_or_else(|| {
+                    format!("package '{what}' has no source location information")
+                })?;
                 Ok((file, Some(line)))
             }
         }
     }
+}
+
+/// The file and line of `meta.position` of the package `v`, if it has one.
+pub fn package_position(ev: &Eval, cli: &Cli, v: &Value) -> Result<Option<(String, u32)>, String> {
+    let Ok(pos) = crate::select_attr(ev, cli, v.clone(), "meta.position") else {
+        return Ok(None);
+    };
+    let pos = ev
+        .coerce_to_path(&pos, &mut Default::default())
+        .map_err(|e| crate::render_error(ev, cli, &e))?
+        .to_string();
+    let parts = pos.rsplit_once(':');
+    let parts = parts.and_then(|(f, l)| Some((f.to_string(), l.parse().ok()?)));
+    parts
+        .map(Some)
+        .ok_or_else(|| format!("cannot parse 'meta.position' attribute '{pos}'"))
 }
 
 /// How many of the names that were added are shown.
@@ -696,7 +842,7 @@ fn editor_command(editor: &str, file: &str, line: Option<u32>) -> Vec<String> {
 }
 
 /// Runs `$EDITOR` (`cat` when unset, as Nix) on `file` and waits for it.
-fn edit(file: &str, line: Option<u32>) -> Result<(), String> {
+pub fn edit(file: &str, line: Option<u32>) -> Result<(), String> {
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "cat".into());
     let args = editor_command(&editor, file, line);
     let (prog, rest) = args.split_first().ok_or("EDITOR is empty")?;
@@ -769,23 +915,25 @@ fn shell_env(
     cli: &Cli,
     drv: &cranix_core::StorePath,
 ) -> Result<(), String> {
-    let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv, true)?;
-    let start = crate::flake_cmd::run_and_wait;
-    let r = crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None, start);
-    let _ = std::fs::remove_dir_all(&tmp);
-    r
+    let program = crate::remote::own_program()?;
+    let mut args = Vec::new();
+    if let Some(s) = &cli.store {
+        args.extend(["--store".to_string(), s.to_string_lossy().into_owned()]);
+    } else if let Some(u) = &cli.remote {
+        args.extend(["--store".to_string(), u.to_string()]);
+    }
+    args.extend(["__nix-shell".to_string(), ev.store.dir.print(drv)]);
+    crate::flake_cmd::run_and_wait(&program, &args, &Default::default())
 }
 
 /// `:log drv`: the build log of `drv`, printed as the builder wrote it.
 fn log(ev: &cranix_eval::Eval, drv: &cranix_core::StorePath) -> Result<(), String> {
-    let path = ev.store.log_path(drv);
-    if !path.exists() {
-        return Err(format!(
+    let text = crate::logs_cmd::local_log(&ev.store, drv).ok_or_else(|| {
+        format!(
             "build log of '{}' is not available",
             ev.store.dir.print(drv)
-        ));
-    }
-    let text = std::fs::read(&path).map_err(|e| format!("reading '{}': {e}", path.display()))?;
+        )
+    })?;
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
     out.write_all(&text)

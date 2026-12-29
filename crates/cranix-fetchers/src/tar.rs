@@ -53,9 +53,18 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
                 .spawn()
                 .map_err(|e| format!("running {}: {e}", cmd[0]))?;
             let stdout = child.stdout.take().unwrap();
-            let r = unpack_stream(io::BufReader::with_capacity(1 << 20, stdout), dest);
+            let mut tar = io::BufReader::with_capacity(1 << 20, stdout);
+            let r = unpack_stream(&mut tar, dest);
+            // What pads the archive: closing the pipe before its end would
+            // stop the command with an error.
+            if r.is_ok() {
+                let _ = io::copy(&mut tar, &mut io::sink());
+            }
+            drop(tar);
             let out = child.wait_with_output().map_err(|e| e.to_string())?;
-            if r.is_ok() && !out.status.success() {
+            // With 2 gzip warns of something else after the archive.
+            let warned = cmd[0] == "gzip" && out.status.code() == Some(2);
+            if r.is_ok() && !out.status.success() && !warned {
                 return Err(format!(
                     "decompressing '{}': {}",
                     archive.display(),
@@ -576,6 +585,34 @@ mod tests {
         }
         out.resize(out.len() + 1024, 0);
         out
+    }
+
+    /// The command that decompresses ends well however much padding follows
+    /// the end of the archive.
+    #[test]
+    fn padding_is_read_to_its_end() {
+        let dir = std::env::temp_dir().join(format!("cranix-tar-pad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        fs::write(dir.join("f"), "x").unwrap();
+        let sh = "tar -cf a.tar f && head -c 8000000 /dev/zero >> a.tar && gzip a.tar";
+        let made = Command::new("sh")
+            .args(["-c", sh])
+            .current_dir(&dir)
+            .status();
+        assert!(made.unwrap().success());
+        unpack(&dir.join("a.tar.gz"), &dir.join("out")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("out/f")).unwrap(), "x");
+
+        // Something else after the compressed data is passed over.
+        let mut f = fs::File::options()
+            .append(true)
+            .open(dir.join("a.tar.gz"))
+            .unwrap();
+        io::Write::write_all(&mut f, b"junk\n").unwrap();
+        fs::remove_file(dir.join("out/f")).unwrap();
+        unpack(&dir.join("a.tar.gz"), &dir.join("out")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

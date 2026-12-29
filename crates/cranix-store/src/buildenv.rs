@@ -8,9 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use cranix_core::derivation::Derivation;
+
+use crate::Store;
 
 /// A package directory and its priority; lower numbers win collisions.
 #[derive(Clone)]
@@ -58,11 +60,48 @@ fn is_ignored(path: &Path) -> bool {
 
 struct Env {
     priorities: BTreeMap<PathBuf, i64>,
+    /// The store directory and where its files are, if that is elsewhere.
+    /// Links name the store directory.
+    store: Option<(PathBuf, PathBuf)>,
 }
 
 impl Env {
+    /// Where the file that `path` leads to is.
+    fn real(&self, path: &Path) -> PathBuf {
+        let Some((dir, real)) = &self.store else {
+            return path.to_path_buf();
+        };
+        let place = |p: &Path| match p.strip_prefix(dir) {
+            Ok(rest) => real.join(rest),
+            Err(_) => p.to_path_buf(),
+        };
+        // Each directory on the way can be a link that names the store.
+        let mut left: Vec<PathBuf> = vec![path.to_path_buf()];
+        let (mut done, mut links) = (PathBuf::new(), 0);
+        while let Some(next) = left.pop() {
+            let mut parts = next.components();
+            let Some(part) = parts.next() else { continue };
+            left.push(parts.as_path().to_path_buf());
+            match part {
+                Component::ParentDir => {
+                    done.pop();
+                }
+                part => done.push(part),
+            }
+            if matches!(part, Component::Normal(_))
+                && links < 40
+                && let Ok(target) = fs::read_link(place(&done))
+            {
+                links += 1;
+                done.pop();
+                left.push(target);
+            }
+        }
+        place(&done)
+    }
+
     fn link_tree(&mut self, src: &Path, dst: &Path, priority: i64) -> Result<(), String> {
-        let mut entries: Vec<_> = fs::read_dir(src)
+        let mut entries: Vec<_> = fs::read_dir(self.real(src))
             .map_err(|e| format!("reading '{}': {e}", src.display()))?
             .filter_map(|e| e.ok().map(|e| e.file_name()))
             .collect();
@@ -74,7 +113,7 @@ impl Env {
             let src_file = src.join(&name);
             let dst_file = dst.join(&name);
             // Dangling symlinks in packages are skipped.
-            let Ok(st) = fs::metadata(&src_file) else {
+            let Ok(st) = fs::metadata(self.real(&src_file)) else {
                 continue;
             };
             if is_ignored(&src_file) {
@@ -92,7 +131,7 @@ impl Env {
                         let target = fs::read_link(&dst_file)
                             .map_err(|e| format!("reading '{}': {e}", dst_file.display()))?;
                         let target = dst.join(target);
-                        if !target.is_dir() {
+                        if !self.real(&target).is_dir() {
                             return Err(format!(
                                 "collision between '{}' and non-directory '{}'",
                                 src_file.display(),
@@ -146,6 +185,14 @@ impl Env {
 /// Links the active packages, and the packages they list in
 /// `nix-support/propagated-user-env-packages`, into `out`.
 pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
+    build_env_of(out, packages, None)
+}
+
+fn build_env_of(
+    out: &Path,
+    packages: &[Package],
+    store: Option<(PathBuf, PathBuf)>,
+) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
     let mut pkgs: Vec<&Package> = packages.iter().filter(|p| p.active).collect();
     // Higher priorities (lower numbers) first; the sort is stable, so
@@ -153,6 +200,7 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
     pkgs.sort_by_key(|p| p.priority);
     let mut env = Env {
         priorities: BTreeMap::new(),
+        store,
     };
     let mut done = BTreeSet::new();
     let mut postponed: Vec<(String, i64)> = Vec::new();
@@ -165,7 +213,8 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
             return Ok(());
         }
         let dir = Path::new(path);
-        if dir.is_dir() {
+        let real = env.real(dir);
+        if real.is_dir() {
             env.link_tree(dir, out, priority)?;
         } else {
             // A package that is a single file is linked under its name.
@@ -177,7 +226,7 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
                 symlink(dir, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
             }
         }
-        if let Ok(s) = fs::read_to_string(dir.join("nix-support/propagated-user-env-packages")) {
+        if let Ok(s) = fs::read_to_string(real.join("nix-support/propagated-user-env-packages")) {
             postponed.extend(s.split_whitespace().map(|p| (p.to_string(), priority + 1)));
         }
         Ok(())
@@ -193,10 +242,12 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a `builtin:buildenv` derivation into `out`.
-pub fn run(drv: &Derivation, out: &Path) -> Result<(), String> {
+/// Runs a `builtin:buildenv` derivation of `store` into `out`.
+pub fn run(drv: &Derivation, store: &Store, out: &Path) -> Result<(), String> {
     let packages = parse_packages(drv.env.get("derivations").map(String::as_str).unwrap_or(""))?;
-    build_env(out, &packages)?;
+    let dir = PathBuf::from(store.dir.as_str());
+    let elsewhere = (dir != store.real).then(|| (dir, store.real.clone()));
+    build_env_of(out, &packages, elsewhere)?;
     if let Some(manifest) = drv.env.get("manifest").filter(|m| !m.is_empty()) {
         let dst = out.join("manifest.nix");
         symlink(manifest, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
@@ -295,5 +346,36 @@ mod tests {
         );
         assert!(err.unwrap_err().contains("same priority"));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Links name the store directory, wherever the store has its files.
+    #[test]
+    fn links_name_the_store_directory() {
+        let root = tmp("elsewhere");
+        let real = root.join("real");
+        pkg(&real, "a", &["bin/a", "share/x/1"]);
+        pkg(&real, "b", &["share/x/2", "lib/linked/x/3"]);
+        fs::create_dir_all(real.join("a/lib")).unwrap();
+        symlink("/s/store/b/share", real.join("a/lib/linked")).unwrap();
+        let of = |name: &str, priority| Package {
+            path: format!("/s/store/{name}"),
+            active: true,
+            priority,
+        };
+        let out = root.join("out");
+        let store = Some((PathBuf::from("/s/store"), real));
+        build_env_of(&out, &[of("a", 5), of("b", 6)], store).unwrap();
+        let link = |p: &str| fs::read_link(out.join(p)).unwrap();
+        assert_eq!(link("bin"), Path::new("/s/store/a/bin"));
+        // `lib/linked/x` of the first one is behind a link.
+        let behind = Path::new("/s/store/a/lib/linked/x/2");
+        assert_eq!(link("lib/linked/x/2"), behind);
+        assert_eq!(
+            link("lib/linked/x/3"),
+            Path::new("/s/store/b/lib/linked/x/3")
+        );
+        assert_eq!(link("share/x/1"), Path::new("/s/store/a/share/x/1"));
+        assert_eq!(link("share/x/2"), Path::new("/s/store/b/share/x/2"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

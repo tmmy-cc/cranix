@@ -102,7 +102,7 @@ fn templates_are_copied() {
     let said = String::from_utf8_lossy(&o.stderr).into_owned();
     assert!(o.status.success(), "{said}");
     assert!(said.contains("Welcome"), "{said}");
-    assert_eq!(said.matches("wrote: ").count(), 3, "{said}");
+    assert_eq!(said.matches("wrote: ").count(), 4, "{said}");
     assert_eq!(s.read("work/project/link"), "main\n");
     assert!(s.0.join("work/project/link").is_symlink());
 
@@ -117,7 +117,10 @@ fn templates_are_copied() {
     assert_eq!(s.read("work/flake.nix"), "{ }\n");
     let none = format!("{url}#three");
     let e = s.run(&["flake", "init", "-t", &none]).unwrap_err();
-    assert!(e.contains("does not provide a template"), "{e}");
+    assert!(
+        e.contains("does not provide attribute 'templates.three' or 'three'"),
+        "{e}"
+    );
 }
 
 /// A derivation with a shell hook that sets a variable and a function.
@@ -127,6 +130,7 @@ derivation {
   system = builtins.currentSystem;
   builder = "@bash@";
   args = [ "-c" "echo $GREETING > $out" ];
+  outputs = [ "out" ];
   GREETING = "hello from the shell";
   shellHook = "HOOKED=yes; genericBuild() { echo generic; }";
 }
@@ -169,6 +173,24 @@ fn development_shells_have_the_variables_of_the_derivation() {
     assert_eq!(out.unwrap(), "generic\n");
     let status = s.command("nix-shell", &["--run", "exit 3"]).status();
     assert_eq!(status.unwrap().code(), Some(3));
+}
+
+/// A list that cannot be read is not replaced by one with the new channel.
+#[test]
+fn an_unreadable_list_of_channels_stays() {
+    let s = Scratch::new("chan-bad");
+    let list = s.0.join("home/.nix-channels");
+    let bytes = b"https://example.org/\xff one\n";
+    fs::write(&list, bytes).unwrap();
+    for args in [
+        &["--add", "https://example.org/two"][..],
+        &["--remove", "one"],
+        &["--list"],
+    ] {
+        let e = s.call("nix-channel", args).unwrap_err();
+        assert!(e.contains(".nix-channels"), "{e}");
+        assert_eq!(fs::read(&list).unwrap(), bytes);
+    }
 }
 
 #[test]

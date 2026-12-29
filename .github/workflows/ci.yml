@@ -85,7 +85,7 @@ jobs:
           # Rust comes from the dev shell.
           cmd-format: nix develop -c {0}
       - name: cargo test
-        run: .github/dev cargo test --workspace --locked
+        run: scripts/test-watch.sh 15 .github/dev cargo test --workspace --locked
       - name: cargo build --release
         run: .github/dev cargo build --release --locked --bin cranix
       - name: site pages generated from this commit
@@ -116,6 +116,8 @@ jobs:
         run: .github/dev python3 tests/git-hashing.py
       - name: store-query
         run: .github/dev python3 tests/store-query.py
+      - name: commands
+        run: .github/dev python3 tests/commands.py
       - name: binary caches with fake services
         run: |
           for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder; do

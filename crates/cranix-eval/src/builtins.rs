@@ -8,7 +8,8 @@ use std::rc::Rc;
 use cranix_core::hash::{Encoding, Hash, HashAlgo};
 use cranix_core::{FileIngestion, StorePath};
 
-use crate::eval::{CoerceOpts, ErrKind, Eval, Options, R, err, err_kind};
+use crate::error::Within as _;
+use crate::eval::{CoerceOpts, ErrKind, Eval, EvalError, Options, R, err, err_kind};
 use crate::parser::{NO_FILE, canon_path, search_path_value};
 use crate::value::*;
 
@@ -24,14 +25,16 @@ macro_rules! prim {
 
 pub static PRIMOPS: &[PrimOp] = &[
     prim!("abort", 1, |ev, a| {
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: true,
-                copy: false,
-            },
-            &mut Context::new(),
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                &mut Context::new(),
+            )
+            .coerced("while evaluating the error message passed to builtins.abort")?;
         err_kind(
             ErrKind::Abort,
             format!("evaluation aborted with the following error message: '{s}'"),
@@ -55,18 +58,31 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("div", 2, |ev, a| {
         let x = ev.force(&a[0])?;
         let y = ev.force(&a[1])?;
+        if matches!(y, Value::Int(0)) || matches!(y, Value::Float(0.0)) {
+            return err("division by zero");
+        }
         ev.arith(crate::ast::BinOp::Div, &x, &y)
     }),
     prim!("addErrorContext", 2, |ev, a| {
-        ev.force(&a[1]).map_err(|mut e| {
-            if let Ok(s) = ev.force_str(&a[0]) {
-                e.trace.push(s.s.to_string());
-            }
-            e
+        ev.force(&a[1]).or_else(|mut e| {
+            let opts = CoerceOpts {
+                more: false,
+                copy: false,
+            };
+            let s = ev
+                .coerce_to_string(&a[0], &opts, &mut Context::new())
+                .coerced("while evaluating the error message passed to builtins.addErrorContext")?;
+            e.trace.push(crate::error::Frame {
+                always: true,
+                ..s.to_string().into()
+            });
+            Err(e)
         })
     }),
     prim!("addDrvOutputDependencies", 1, |ev, a| {
-        let s = ev.force_str(&a[0])?;
+        let s = ev
+            .force_str(&a[0])
+            .within("while evaluating the argument passed to builtins.addDrvOutputDependencies")?;
         let elems: Vec<&CtxElem> = s.ctx.iter().collect();
         let [elem] = elems.as_slice() else {
             return err(format!(
@@ -79,53 +95,70 @@ pub static PRIMOPS: &[PrimOp] = &[
             CtxElem::Opaque(p) if p.ends_with(".drv") => CtxElem::DrvDeep(p.clone()),
             CtxElem::Opaque(p) => return err(format!("path '{p}' is not a derivation")),
             CtxElem::DrvDeep(p) => CtxElem::DrvDeep(p.clone()),
-            CtxElem::Built { drv, output } => {
+            CtxElem::Built { output, .. } => {
                 return err(format!(
-                    "`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '{output}' of '{drv}'"
+                    "`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '{output}'"
                 ));
             }
         };
         Ok(Value::str_ctx(&s.s, [deep].into_iter().collect()))
     }),
     prim!("all", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
-        for x in ev.force_list(&a[1])?.iter() {
-            if !ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
+        let f = ev.force_fn(&a[0]).arg("first", "all")?;
+        for x in ev.force_list(&a[1]).arg("second", "all")?.iter() {
+            if !ev.force_bool(&ev.call(&f, x.get())?).within(
+                "while evaluating the return value of the function passed to builtins.all",
+            )? {
                 return Ok(Value::Bool(false));
             }
         }
         Ok(Value::Bool(true))
     }),
     prim!("any", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
-        for x in ev.force_list(&a[1])?.iter() {
-            if ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
+        let f = ev.force_fn(&a[0]).arg("first", "any")?;
+        for x in ev.force_list(&a[1]).arg("second", "any")?.iter() {
+            if ev.force_bool(&ev.call(&f, x.get())?).within(
+                "while evaluating the return value of the function passed to builtins.any",
+            )? {
                 return Ok(Value::Bool(true));
             }
         }
         Ok(Value::Bool(false))
     }),
     prim!("appendContext", 2, |ev, a| {
-        let s = ev.force_str(&a[0])?;
+        let s = ev.force_str(&a[0]).arg("first", "appendContext")?;
         let mut ctx = s.ctx.clone();
-        for (k, v) in ev.force_attrs(&a[1])?.iter() {
+        for (k, v) in ev.force_attrs(&a[1]).arg("second", "appendContext")?.iter() {
             let path: Rc<str> = k.as_str().into();
-            let info = ev.force_attrs(v)?;
+            let info = ev
+                .force_attrs(v)
+                .within("while evaluating the value of a string context")?;
             if let Some(p) = info.get_str("path")
-                && ev.force_bool(&p)?
+                && ev
+                    .force_bool(&p)
+                    .within("while evaluating the `path` attribute of a string context")?
             {
                 ctx.insert(CtxElem::Opaque(path.clone()));
             }
             if let Some(p) = info.get_str("allOutputs")
-                && ev.force_bool(&p)?
+                && ev
+                    .force_bool(&p)
+                    .within("while evaluating the `allOutputs` attribute of a string context")?
             {
                 ctx.insert(CtxElem::DrvDeep(path.clone()));
             }
             if let Some(o) = info.get_str("outputs") {
-                for o in ev.force_list(&o)?.iter() {
+                for o in ev
+                    .force_list(&o)
+                    .within("while evaluating the `outputs` attribute of a string context")?
+                    .iter()
+                {
                     ctx.insert(CtxElem::Built {
                         drv: path.clone(),
-                        output: ev.force_plain_str(o)?.into(),
+                        output: ev
+                            .force_plain_str(o)
+                            .within("while evaluating an output name within a string context")?
+                            .into(),
                     });
                 }
             }
@@ -133,23 +166,29 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str_ctx(&s.s, ctx))
     }),
     prim!("attrNames", 1, |ev, a| {
-        let s = ev.force_attrs(&a[0])?;
+        let s = ev
+            .force_attrs(&a[0])
+            .within("while evaluating the argument passed to builtins.attrNames")?;
         Ok(Value::list(s.iter().map(|(k, _)| k.as_value()).collect()))
     }),
     prim!("attrValues", 1, |ev, a| {
-        let s = ev.force_attrs(&a[0])?;
+        let s = ev
+            .force_attrs(&a[0])
+            .within("while evaluating the argument passed to builtins.attrValues")?;
         Ok(Value::list(s.iter().map(|(_, v)| v.get()).collect()))
     }),
     prim!("baseNameOf", 1, |ev, a| {
         let mut ctx = Context::new();
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: false,
-                copy: false,
-            },
-            &mut ctx,
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: false,
+                    copy: false,
+                },
+                &mut ctx,
+            )
+            .coerced("while evaluating the first argument passed to builtins.baseNameOf")?;
         let t = s.strip_suffix('/').unwrap_or(&s);
         let b = match t.rfind('/') {
             Some(i) => &t[i + 1..],
@@ -158,20 +197,28 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str_ctx(b, ctx))
     }),
     prim!("bitAnd", 2, |ev, a| Ok(Value::Int(
-        ev.force_int(&a[0])? & ev.force_int(&a[1])?
+        ev.force_int(&a[0]).arg("first", "bitAnd")?
+            & ev.force_int(&a[1]).arg("second", "bitAnd")?
     ))),
     prim!("bitOr", 2, |ev, a| Ok(Value::Int(
-        ev.force_int(&a[0])? | ev.force_int(&a[1])?
+        ev.force_int(&a[0]).arg("first", "bitOr")? | ev.force_int(&a[1]).arg("second", "bitOr")?
     ))),
     prim!("bitXor", 2, |ev, a| Ok(Value::Int(
-        ev.force_int(&a[0])? ^ ev.force_int(&a[1])?
+        ev.force_int(&a[0]).arg("first", "bitXor")?
+            ^ ev.force_int(&a[1]).arg("second", "bitXor")?
     ))),
-    prim!("break", 1, |ev, a| ev.force(&a[0])),
+    prim!("break", 1, |ev, a| {
+        ev.stop_at_break()?;
+        ev.force(&a[0])
+    }),
     prim!("catAttrs", 2, |ev, a| {
-        let name = Sym::new(&ev.force_str(&a[0])?.s);
+        let name = Sym::new(&ev.force_plain_str(&a[0]).arg("first", "catAttrs")?);
         let mut out = Vec::new();
-        for x in ev.force_list(&a[1])?.iter() {
-            if let Some(v) = ev.force_attrs(x)?.get(&name) {
+        for x in ev.force_list(&a[1]).arg("second", "catAttrs")?.iter() {
+            if let Some(v) = ev
+                .force_attrs(x)
+                .within("while evaluating an element in the list passed as second argument to builtins.catAttrs")?
+                .get(&name) {
                 out.push(v.clone());
             }
         }
@@ -180,17 +227,17 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("ceil", 1, |ev, a| match ev.force(&a[0])? {
         Value::Float(f) => Ok(Value::Int(f.ceil() as i64)),
         Value::Int(n) => Ok(Value::Int(n)),
-        v => err(format!("expected a float but found {}", v.describe())),
+        v => ev.type_error("a float", &v).arg("first", "ceil"),
     }),
     prim!("floor", 1, |ev, a| match ev.force(&a[0])? {
         Value::Float(f) => Ok(Value::Int(f.floor() as i64)),
         Value::Int(n) => Ok(Value::Int(n)),
-        v => err(format!("expected a float but found {}", v.describe())),
+        v => ev.type_error("a float", &v).arg("first", "floor"),
     }),
     prim!("compareVersions", 2, |ev, a| {
-        let x = ev.force_str(&a[0])?;
-        let y = ev.force_str(&a[1])?;
-        Ok(Value::Int(match compare_versions(&x.s, &y.s) {
+        let x = ev.force_plain_str(&a[0]).arg("first", "compareVersions")?;
+        let y = ev.force_plain_str(&a[1]).arg("second", "compareVersions")?;
+        Ok(Value::Int(match compare_versions(&x, &y) {
             Ordering::Less => -1,
             Ordering::Equal => 0,
             Ordering::Greater => 1,
@@ -198,17 +245,28 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("concatLists", 1, |ev, a| {
         let mut out = Vec::new();
-        for l in ev.force_list(&a[0])?.iter() {
-            out.extend(ev.force_list(l)?.iter().cloned());
+        for l in ev.force_list(&a[0]).arg("first", "concatLists")?.iter() {
+            out.extend(
+                ev.force_list(l)
+                    .within("while evaluating a value of the list passed to builtins.concatLists")?
+                    .iter()
+                    .cloned(),
+            );
         }
         Ok(Value::items(out))
     }),
     prim!("concatMap", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
+        let f = ev.force_fn(&a[0]).arg("first", "concatMap")?;
         let mut out = Vec::new();
-        for x in ev.force_list(&a[1])?.iter() {
+        for x in ev.force_list(&a[1]).arg("second", "concatMap")?.iter() {
             out.extend(
-                ev.force_list(&ev.call(&f, (x.clone()).get())?)?
+                ev.force_list(&ev.call(&f, x.get())?)
+                    .within_with(|| {
+                        crate::error::Frame::new(
+                            "while evaluating the return value of the function passed to builtins.concatMap",
+                            Eval::fn_pos(&f),
+                        )
+                    })?
                     .iter()
                     .cloned(),
             );
@@ -217,18 +275,25 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("concatStringsSep", 2, |ev, a| {
         let mut ctx = Context::new();
-        let sep = ev.force_str(&a[0])?;
+        let sep = ev.force_str(&a[0]).within(
+            "while evaluating the first argument (the separator string) passed to builtins.concatStringsSep",
+        )?;
         ctx.union(&sep.ctx);
         let mut out = String::new();
         let o = CoerceOpts {
             more: false,
             copy: true,
         };
-        for (i, x) in ev.force_list(&a[1])?.iter().enumerate() {
+        let list = ev.force_list(&a[1]).within(
+            "while evaluating the second argument (the list of strings to concat) passed to builtins.concatStringsSep",
+        )?;
+        for (i, x) in list.iter().enumerate() {
             if i > 0 {
                 out.push_str(&sep.s);
             }
-            ev.append_string(&mut out, x, &o, &mut ctx)?;
+            ev.append_string(&mut out, x, &o, &mut ctx).coerced(
+                "while evaluating one element of the list of strings to concat passed to builtins.concatStringsSep",
+            )?;
         }
         Ok(Value::str_ctx(out, ctx))
     }),
@@ -296,20 +361,22 @@ pub static PRIMOPS: &[PrimOp] = &[
             }
             _ => {
                 let mut ctx = Context::new();
-                let s = ev.coerce_to_string(
-                    &v,
-                    &CoerceOpts {
-                        more: false,
-                        copy: false,
-                    },
-                    &mut ctx,
-                )?;
+                let s = ev
+                    .coerce_to_string(
+                        &v,
+                        &CoerceOpts {
+                            more: false,
+                            copy: false,
+                        },
+                        &mut ctx,
+                    )
+                    .coerced("while evaluating the first argument passed to 'builtins.dirOf'")?;
                 Ok(Value::str_ctx(dir(&s), ctx))
             }
         }
     }),
     prim!("elem", 2, |ev, a| {
-        for x in ev.force_list(&a[1])?.iter() {
+        for x in ev.force_list(&a[1]).arg("second", "elem")?.iter() {
             if ev.eq_member(&a[0], &x.get())? {
                 return Ok(Value::Bool(true));
             }
@@ -317,11 +384,18 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::Bool(false))
     }),
     prim!("elemAt", 2, |ev, a| {
-        let l = ev.force_list(&a[0])?;
-        let i = ev.force_int(&a[1])?;
+        let i = ev
+            .force_int(&a[1])
+            .within("while evaluating the second argument passed to 'builtins.elemAt'")?;
+        let l = ev
+            .force_list(&a[0])
+            .within("while evaluating the first argument passed to 'builtins.elemAt'")?;
         match usize::try_from(i).ok().and_then(|i| l.get(i)) {
             Some(v) => ev.force(v),
-            None => err(format!("list index {i} is out of bounds")),
+            None => err(format!(
+                "'builtins.elemAt' called with index {i} on a list of size {}",
+                l.len()
+            )),
         }
     }),
     prim!("fetchGit", 1, crate::fetch::prim_fetch_git),
@@ -335,11 +409,16 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("fetchTree", 1, crate::fetch::prim_fetch_tree),
     prim!("fetchurl", 1, crate::fetch::prim_fetchurl),
     prim!("filter", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
-        let l = ev.force_list(&a[1])?;
+        let l = ev.force_list(&a[1]).arg("second", "filter")?;
+        if l.is_empty() {
+            return Ok(Value::List(l));
+        }
+        let f = ev.force_fn(&a[0]).arg("first", "filter")?;
         let mut out = Vec::new();
         for x in l.iter() {
-            if ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
+            if ev.force_bool(&ev.call(&f, x.get())?).within(
+                "while evaluating the return value of the filtering function passed to builtins.filter",
+            )? {
                 out.push(x.clone());
             }
         }
@@ -350,8 +429,10 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("filterSource", 2, |ev, a| {
         let mut ctx = Context::new();
-        let p = ev.coerce_to_path_value(&a[1], &mut ctx)?;
-        ev.force_fn(&a[0])?;
+        let p = ev.coerce_to_path_value(&a[1], &mut ctx).within(
+            "while evaluating the second argument (the path to filter) passed to 'builtins.filterSource'",
+        )?;
+        ev.force_fn(&a[0]).arg("first", "filterSource")?;
         let name = path_name(&p);
         let method = FileIngestion::Recursive;
         add_value_to_store(ev, &p, &ctx, &name, Some(a[0].clone()), method, None)
@@ -359,28 +440,32 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("findFile", 2, |ev, a| find_file(
         ev,
         &a[0],
-        &ev.force_plain_str(&a[1])?
+        &ev.force_plain_str(&a[1]).arg("second", "findFile")?
     )),
     prim!("foldl'", 3, |ev, a| {
         // The initial accumulator is forced only for an empty list; each
         // result of the function is forced before the next step.
-        let f = ev.force_fn(&a[0])?;
-        let list = ev.force_list(&a[2])?;
+        let f = ev.force_fn(&a[0]).arg("first", "foldlStrict")?;
+        let list = ev.force_list(&a[2]).arg("third", "foldlStrict")?;
         let mut acc = a[1].clone();
         for x in list.iter() {
             acc = ev.force(&ev.call2(&f, acc, (x.clone()).get())?)?;
         }
         ev.force(&acc)
     }),
-    prim!("fromJSON", 1, |ev, a| crate::print::from_json(
-        &ev.force_str(&a[0])?.s
-    )),
+    prim!("fromJSON", 1, |ev, a| {
+        let s = ev.force_plain_str(&a[0]).arg("first", "fromJSON")?;
+        crate::print::from_json(&s)
+    }),
     prim!("fromTOML", 1, |ev, a| {
         let timestamps = ev
             .opts
             .experimental_features
             .contains("parse-toml-timestamps");
-        crate::toml::from_toml_with(&ev.force_str(&a[0])?.s, timestamps)
+        let s = ev
+            .force_plain_str(&a[0])
+            .within("while evaluating the argument passed to builtins.fromTOML")?;
+        crate::toml::from_toml_with(&s, timestamps)
     }),
     prim!("functionArgs", 1, |ev, a| match ev.force(&a[0])? {
         Value::Lambda(def, _) => Ok(Value::Attrs(match &def.get().formals {
@@ -388,13 +473,14 @@ pub static PRIMOPS: &[PrimOp] = &[
             None => Attrs::default(),
         })),
         Value::PrimOp(_) => Ok(Value::Attrs(Attrs::default())),
-        v => err(format!("expected a function but found {}", v.describe())),
+        _ => err("'functionArgs' requires a function"),
     }),
     prim!("genList", 2, |ev, a| {
-        let n = ev.force_int(&a[1])?;
+        let n = ev.force_int(&a[1]).arg("second", "genList")?;
         if n < 0 {
             return err(format!("cannot create list of size {n}"));
         }
+        ev.force_fn(&a[0]).arg("first", "genList")?;
         let f = Rc::new(a[0].clone());
         Ok(Value::list(
             (0..n)
@@ -405,14 +491,17 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("genericClosure", 1, generic_closure),
     prim!("getFlake", 1, crate::flake::prim_get_flake),
     prim!("getAttr", 2, |ev, a| {
-        let k = ev.force_str(&a[0])?;
-        match ev.force_attrs(&a[1])?.item_str(&k.s) {
+        let k = ev.force_plain_str(&a[0]).arg("first", "getAttr")?;
+        match ev.force_attrs(&a[1]).arg("second", "getAttr")?.item_str(&k) {
             Some(v) => ev.force(v),
-            None => err(format!("attribute '{}' missing", &k.s)),
+            None => err(format!("attribute '{k}' missing"))
+                .within("in the attribute set under consideration"),
         }
     }),
     prim!("getContext", 1, |ev, a| {
-        let s = ev.force_str(&a[0])?;
+        let s = ev
+            .force_str(&a[0])
+            .within("while evaluating the argument passed to builtins.getContext")?;
         let mut m: BTreeMap<String, (bool, bool, Vec<String>)> = BTreeMap::new();
         for c in &s.ctx {
             match c {
@@ -447,17 +536,19 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::attrs(Attrs::from_unsorted(entries)))
     }),
     prim!("getEnv", 1, |ev, a| {
-        let k = ev.force_plain_str(&a[0])?;
+        let k = ev.force_plain_str(&a[0]).arg("first", "getEnv")?;
         if ev.is_restricted() {
             return Ok(Value::str(""));
         }
         Ok(Value::str(std::env::var(k).unwrap_or_default()))
     }),
     prim!("groupBy", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
+        let f = ev.force_fn(&a[0]).arg("first", "groupBy")?;
         let mut m: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        for x in ev.force_list(&a[1])?.iter() {
-            let k = ev.force_plain_str(&ev.call(&f, (x.clone()).get())?)?;
+        for x in ev.force_list(&a[1]).arg("second", "groupBy")?.iter() {
+            let k = ev.force_plain_str(&ev.call(&f, x.get())?).within(
+                "while evaluating the return value of the grouping function passed to builtins.groupBy",
+            )?;
             m.entry(k).or_default().push((x.clone()).get());
         }
         Ok(Value::attrs(Attrs::from_unsorted(
@@ -467,26 +558,36 @@ pub static PRIMOPS: &[PrimOp] = &[
         )))
     }),
     prim!("hasAttr", 2, |ev, a| {
-        let k = ev.force_str(&a[0])?;
-        Ok(Value::Bool(ev.force_attrs(&a[1])?.get_str(&k.s).is_some()))
+        let k = ev.force_plain_str(&a[0]).arg("first", "hasAttr")?;
+        let set = ev.force_attrs(&a[1]).arg("second", "hasAttr")?;
+        Ok(Value::Bool(set.get_str(&k).is_some()))
     }),
     prim!("hasContext", 1, |ev, a| Ok(Value::Bool(
-        !ev.force_str(&a[0])?.ctx.is_empty()
+        !ev.force_str(&a[0])
+            .within("while evaluating the argument passed to builtins.hasContext")?
+            .ctx
+            .is_empty()
     ))),
     prim!("hashFile", 2, |ev, a| {
-        let algo = parse_algo(&ev.force_str(&a[0])?.s)?;
+        let algo = parse_algo(&ev.force_plain_str(&a[0]).arg("first", "hashFile")?)?;
         let mut ctx = Context::new();
-        let p = ev.coerce_to_path_value(&a[1], &mut ctx)?;
+        let p = ev
+            .coerce_to_path_value(&a[1], &mut ctx)
+            .within("while realising the context of a path")?;
         let p = realise_context(ev, p.to_string(), &ctx)?;
         let data = read_file(ev, &p)?;
         Ok(Value::str(Hash::digest(algo, &data).to_base16()))
     }),
     prim!("hashString", 2, |ev, a| {
-        let algo = parse_algo(&ev.force_str(&a[0])?.s)?;
-        let s = ev.force_str(&a[1])?;
+        let algo = parse_algo(&ev.force_plain_str(&a[0]).arg("first", "hashString")?)?;
+        let s = ev.force_str(&a[1]).arg("second", "hashString")?;
         Ok(Value::str(Hash::digest(algo, s.s.as_bytes()).to_base16()))
     }),
-    prim!("head", 1, |ev, a| match ev.force_list(&a[0])?.first() {
+    prim!("head", 1, |ev, a| match ev
+        .force_list(&a[0])
+        .within("while evaluating the first argument passed to 'builtins.head'")?
+        .first()
+    {
         Some(v) => ev.force(v),
         None => err("'builtins.head' called on an empty list"),
     }),
@@ -498,8 +599,8 @@ pub static PRIMOPS: &[PrimOp] = &[
         }
     }),
     prim!("intersectAttrs", 2, |ev, a| {
-        let x = ev.force_attrs(&a[0])?;
-        let y = ev.force_attrs(&a[1])?;
+        let x = ev.force_attrs(&a[0]).arg("first", "intersectAttrs")?;
+        let y = ev.force_attrs(&a[1]).arg("second", "intersectAttrs")?;
         Ok(Value::Attrs(Attrs::intersected(&x, &y)))
     }),
     prim!("isAttrs", 1, |ev, a| Ok(Value::Bool(matches!(
@@ -539,25 +640,35 @@ pub static PRIMOPS: &[PrimOp] = &[
         Value::Str(_)
     )))),
     prim!("length", 1, |ev, a| Ok(Value::Int(
-        ev.force_list(&a[0])?.len() as i64
+        ev.force_list(&a[0]).arg("first", "length")?.len() as i64
     ))),
     prim!("lessThan", 2, |ev, a| Ok(Value::Bool(
         ev.compare(&a[0], &a[1])? == Ordering::Less
     ))),
     prim!("listToAttrs", 1, |ev, a| {
-        let l = ev.force_list(&a[0])?;
+        let l = ev
+            .force_list(&a[0])
+            .within("while evaluating the argument passed to builtins.listToAttrs")?;
         let mut v = Vec::with_capacity(l.len());
         for x in l.iter() {
-            let e = ev.force_attrs(x)?;
-            let name = e
-                .get(&ev.syms.name)
-                .ok_or(())
-                .or_else(|_| err("attribute 'name' missing in listToAttrs element"))?;
-            let value = e
-                .get(&ev.syms.value)
-                .ok_or(())
-                .or_else(|_| err("attribute 'value' missing in listToAttrs element"))?;
-            let k = Sym::new(&ev.force_str(&name)?.s);
+            let e = ev
+                .force_attrs(x)
+                .within("while evaluating an element of the list passed to builtins.listToAttrs")?;
+            let pair = "in a {name=...; value=...;} pair";
+            let name = ev.required(&e, "name", pair)?;
+            let at = e.position(&ev.syms.name);
+            let name = ev.force_plain_str(&name).map_err(|mut e| {
+                e.pos = e.pos.or(at);
+                e
+            });
+            let name = name.within_with(|| {
+                crate::error::Frame::new(
+                    "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs",
+                    at,
+                )
+            })?;
+            let k = Sym::new(&name);
+            let value = ev.required(&e, "value", pair)?;
             v.push((k, value, e.position(&ev.syms.value)));
         }
         v.sort_by(|a, b| a.0.cmp(&b.0));
@@ -565,7 +676,10 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::Attrs(Attrs::from_defined(v)))
     }),
     prim!("map", 2, |ev, a| {
-        let l = ev.force_list(&a[1])?;
+        let l = ev.force_list(&a[1]).arg("second", "map")?;
+        if !l.is_empty() {
+            ev.force_fn(&a[0]).arg("first", "map")?;
+        }
         let f = Rc::new(a[0].clone());
         Ok(Value::list(
             l.iter()
@@ -574,15 +688,15 @@ pub static PRIMOPS: &[PrimOp] = &[
         ))
     }),
     prim!("mapAttrs", 2, |ev, a| {
-        let s = ev.force_attrs(&a[1])?;
+        let s = ev.force_attrs(&a[1]).arg("second", "mapAttrs")?;
         let call = Rc::new((a[0].clone(), s.clone()));
         Ok(Value::Attrs(s.map_names(|k| {
             Value::LazyAttr(MapRef::new(call.clone()), k.clone())
         })))
     }),
     prim!("match", 2, |ev, a| {
-        let re = regex(ev, &ev.force_str(&a[0])?.s, true)?;
-        let s = ev.force_str(&a[1])?;
+        let re = regex(ev, &ev.force_plain_str(&a[0]).arg("first", "match")?, true)?;
+        let s = ev.force_str(&a[1]).arg("second", "match")?;
         match re.captures(&s.s) {
             None => Ok(Value::Null),
             Some(c) => Ok(Value::list(
@@ -594,8 +708,8 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("parseFlakeRef", 1, crate::flake::prim_parse_flake_ref),
     prim!("parseDrvName", 1, |ev, a| {
-        let s = ev.force_str(&a[0])?;
-        let s = &s.s;
+        let s = ev.force_plain_str(&a[0]).arg("first", "parseDrvName")?;
+        let s = s.as_str();
         let b = s.as_bytes();
         let split = (0..b.len())
             .find(|&i| b[i] == b'-' && b.get(i + 1).is_some_and(|c| !c.is_ascii_alphabetic()));
@@ -609,10 +723,12 @@ pub static PRIMOPS: &[PrimOp] = &[
         ])))
     }),
     prim!("partition", 2, |ev, a| {
-        let f = ev.force_fn(&a[0])?;
+        let f = ev.force_fn(&a[0]).arg("first", "partition")?;
         let (mut right, mut wrong) = (Vec::new(), Vec::new());
-        for x in ev.force_list(&a[1])?.iter() {
-            if ev.force_bool(&ev.call(&f, (x.clone()).get())?)? {
+        for x in ev.force_list(&a[1]).arg("second", "partition")?.iter() {
+            if ev.force_bool(&ev.call(&f, x.get())?).within(
+                "while evaluating the return value of the partition function passed to builtins.partition",
+            )? {
                 right.push(x.clone());
             } else {
                 wrong.push(x.clone());
@@ -624,7 +740,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         ])))
     }),
     prim!("path", 1, |ev, a| {
-        let args = ev.force_attrs(&a[0])?;
+        let args = ev
+            .force_attrs(&a[0])
+            .within("while evaluating the argument passed to 'builtins.path'")?;
         for (k, _) in args.iter() {
             if !matches!(
                 k.as_str(),
@@ -642,18 +760,25 @@ pub static PRIMOPS: &[PrimOp] = &[
                 "missing required 'path' attribute in the first argument to 'builtins.path'",
             );
         };
-        let p = ev.coerce_to_path_value(&p, &mut ctx)?;
+        let p = ev
+            .coerce_to_path_value(&p, &mut ctx)
+            .within("while evaluating the 'path' attribute passed to 'builtins.path'")?;
         let name = match args.get_str("name") {
-            Some(n) => ev.force_plain_str(&n)?,
+            Some(n) => ev
+                .force_plain_str(&n)
+                .within("while evaluating the `name` attribute passed to builtins.path")?,
             None => String::new(),
         };
         let name = if name.is_empty() { path_name(&p) } else { name };
         let filter = args.get_str("filter");
         if let Some(f) = &filter {
-            ev.force_fn(f)?;
+            ev.force_fn(f)
+                .within("while evaluating the `filter` parameter passed to builtins.path")?;
         }
         let recursive = match args.get_str("recursive") {
-            Some(r) => ev.force_bool(&r)?,
+            Some(r) => ev
+                .force_bool(&r)
+                .within("while evaluating the `recursive` attribute passed to builtins.path")?,
             None => true,
         };
         let method = if recursive {
@@ -663,7 +788,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         };
         let expected = match args.get_str("sha256") {
             Some(h) => {
-                let h = ev.force_plain_str(&h)?;
+                let h = ev
+                    .force_plain_str(&h)
+                    .within("while evaluating the `sha256` attribute passed to builtins.path")?;
                 Some(if h.is_empty() {
                     crate::derivation::empty_hash(HashAlgo::Sha256)
                 } else {
@@ -682,7 +809,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         }
     }),
     prim!("placeholder", 1, |ev, a| {
-        let o = ev.force_plain_str(&a[0])?;
+        let o = ev.force_plain_str(&a[0]).arg("first", "placeholder")?;
         Ok(Value::str(format!(
             "/{}",
             Hash::sha256(format!("nix-output:{o}").as_bytes()).to_nix32()
@@ -697,7 +824,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             .and_then(corepkg)
             .is_some()
         {
-            return err(format!("file '{}' is not a directory", reader_name(&p)));
+            return err(format!("'{}' is not a directory", reader_name(&p)));
         }
         if path == "/__corepkgs__" {
             // The accessor root holds its one file.
@@ -707,16 +834,14 @@ pub static PRIMOPS: &[PrimOp] = &[
             )])));
         }
         if !crate::parser::has_file(path) {
-            return err(format!("file '{}' does not exist", reader_name(&p)));
+            return err(format!("path '{}' does not exist", reader_name(&p)));
         }
         let dir = ev.real_path(path)?;
         let rd = std::fs::read_dir(ev.host_path(path, true)?).or_else(|e| match e.kind() {
             std::io::ErrorKind::NotFound => {
-                err(format!("file '{}' does not exist", reader_name(&p)))
+                err(format!("path '{}' does not exist", reader_name(&p)))
             }
-            std::io::ErrorKind::NotADirectory => {
-                err(format!("file '{}' is not a directory", reader_name(&p)))
-            }
+            std::io::ErrorKind::NotADirectory => err(format!("'{dir}' is not a directory")),
             _ => err(format!("reading directory '{}': {e}", reader_name(&p))),
         })?;
         let mut v = Vec::new();
@@ -762,11 +887,16 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str(file_type_name(&md.file_type())))
     }),
     prim!("removeAttrs", 2, |ev, a| {
-        let s = ev.force_attrs(&a[0])?;
+        let s = ev.force_attrs(&a[0]).arg("first", "removeAttrs")?;
         let names: BTreeSet<String> = ev
-            .force_list(&a[1])?
+            .force_list(&a[1])
+            .arg("second", "removeAttrs")?
             .iter()
-            .map(|n| ev.force_plain_str(n))
+            .map(|n| {
+                ev.force_plain_str(n).within(
+                    "while evaluating the values of the second argument passed to builtins.removeAttrs",
+                )
+            })
             .collect::<R<_>>()?;
         if names.is_empty() {
             return Ok(Value::Attrs(s));
@@ -777,7 +907,7 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("replaceStrings", 3, replace_strings),
     prim!("scopedImport", 2, |ev, a| {
-        let scope = ev.force_attrs(&a[0])?;
+        let scope = ev.force_attrs(&a[0]).arg("first", "scopedImport")?;
         let p = realised_path(ev, &a[1])?;
         match crate::derivation::imported(ev, &p)? {
             Some(v) => Ok(v),
@@ -791,23 +921,25 @@ pub static PRIMOPS: &[PrimOp] = &[
     prim!("sort", 2, |ev, a| {
         // Nix bounds these before it looks at the comparator: an empty list
         // never calls it, and every element is forced before the sort.
-        let l = ev.force_list(&a[1])?;
+        let l = ev.force_list(&a[1]).arg("second", "sort")?;
         if l.is_empty() {
             return Ok(Value::List(l));
         }
-        let f = ev.force_fn(&a[0])?;
+        let f = ev.force_fn(&a[0]).arg("first", "sort")?;
         let mut v = Vec::with_capacity(l.len());
         for x in l.iter() {
             v.push(ev.force(&x.get())?);
         }
         peeksort(&mut v, &mut |x, y| {
-            ev.force_bool(&ev.call2(&f, x.clone(), y.clone())?)
+            ev.force_bool(&ev.call2(&f, x.clone(), y.clone())?).within(
+                "while evaluating the return value of the sorting function passed to builtins.sort",
+            )
         })?;
         Ok(Value::list(v))
     }),
     prim!("split", 2, |ev, a| {
-        let re = regex(ev, &ev.force_str(&a[0])?.s, false)?;
-        let s = ev.force_str(&a[1])?;
+        let re = regex(ev, &ev.force_plain_str(&a[0]).arg("first", "split")?, false)?;
+        let s = ev.force_str(&a[1]).arg("second", "split")?;
         // Matches are found as std::regex_iterator finds them: the search
         // goes on at the end of a match, where an empty match counts too,
         // and moves one character past an empty match.
@@ -840,8 +972,8 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::list(out))
     }),
     prim!("splitVersion", 1, |ev, a| {
-        let s = ev.force_str(&a[0])?;
-        let mut rest = &s.s;
+        let s = ev.force_plain_str(&a[0]).arg("first", "splitVersion")?;
+        let mut rest = s.as_str();
         let mut out = Vec::new();
         loop {
             let (c, r) = next_component(rest);
@@ -855,7 +987,9 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("storePath", 1, |ev, a| {
         let mut ctx = Context::new();
-        let p = ev.coerce_to_path_value(&a[0], &mut ctx)?;
+        let p = ev
+            .coerce_to_path_value(&a[0], &mut ctx)
+            .within("while evaluating the first argument passed to 'builtins.storePath'")?;
         if ev.opts.pure {
             return err("'builtins.storePath' is not allowed in pure evaluation mode");
         }
@@ -874,38 +1008,48 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.store.dir.print(&sp);
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
-        if !ev.read_only.get() && !ev.store.is_valid(&sp) && !ev.store.resolve(&s).exists() {
+        if !ev.read_only.get() && !ev.store.is_readable(&sp) {
             ev.store.ensure_path(&sp).or_else(err)?;
         }
         ctx.insert(CtxElem::Opaque(s.as_str().into()));
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("stringLength", 1, |ev, a| {
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: false,
-                copy: true,
-            },
-            &mut Context::new(),
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                &mut Context::new(),
+            )
+            .coerced("while evaluating the argument passed to builtins.stringLength")?;
         Ok(Value::Int(s.len() as i64))
     }),
     prim!("substring", 3, |ev, a| {
-        let start = ev.force_int(&a[0])?;
-        let len = ev.force_int(&a[1])?;
-        let mut ctx = Context::new();
-        let s = ev.coerce_to_string(
-            &a[2],
-            &CoerceOpts {
-                more: false,
-                copy: true,
-            },
-            &mut ctx,
+        let start = ev.force_int(&a[0]).within(
+            "while evaluating the first argument (the start offset) passed to builtins.substring",
         )?;
         if start < 0 {
             return err("negative start position in 'substring'");
         }
+        let len = ev.force_int(&a[1]).within(
+            "while evaluating the second argument (the substring length) passed to builtins.substring",
+        )?;
+        let mut ctx = Context::new();
+        let s = ev
+            .coerce_to_string(
+                &a[2],
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                &mut ctx,
+            )
+            .coerced(
+                "while evaluating the third argument (the string) passed to builtins.substring",
+            )?;
         let b = s.as_bytes();
         let start = (start as usize).min(b.len());
         let end = if len < 0 {
@@ -916,26 +1060,30 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str_ctx(String::from_utf8_lossy(&b[start..end]), ctx))
     }),
     prim!("tail", 1, |ev, a| {
-        let l = ev.force_list(&a[0])?;
+        let l = ev
+            .force_list(&a[0])
+            .within("while evaluating the first argument passed to 'builtins.tail'")?;
         if l.is_empty() {
             return err("'builtins.tail' called on an empty list");
         }
         Ok(Value::items(l[1..].to_vec()))
     }),
     prim!("throw", 1, |ev, a| {
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: true,
-                copy: false,
-            },
-            &mut Context::new(),
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                &mut Context::new(),
+            )
+            .coerced("while evaluating the error message passed to builtin.throw")?;
         err_kind(ErrKind::Throw, s)
     }),
     prim!("toFile", 2, |ev, a| {
-        let name = ev.force_plain_str(&a[0])?;
-        let c = ev.force_str(&a[1])?;
+        let name = ev.force_plain_str(&a[0]).arg("first", "toFile")?;
+        let c = ev.force_str(&a[1]).arg("second", "toFile")?;
         let mut refs = BTreeSet::new();
         for e in &c.ctx {
             match e {
@@ -970,20 +1118,22 @@ pub static PRIMOPS: &[PrimOp] = &[
         // coerced, and then it is already an absolute path string.
         let p = match &v {
             Value::Path(p) => crate::parser::displayed_path(p).to_string(),
-            _ => ev.coerce_to_path(&v, &mut ctx)?,
+            _ => ev.coerce_to_path(&v, &mut ctx).arg("first", "toPath")?,
         };
         Ok(Value::str_ctx(canon_path(&p), ctx))
     }),
     prim!("toString", 1, |ev, a| {
         let mut ctx = Context::new();
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: true,
-                copy: false,
-            },
-            &mut ctx,
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: true,
+                    copy: false,
+                },
+                &mut ctx,
+            )
+            .coerced("while evaluating the first argument passed to builtins.toString")?;
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("toXML", 1, |ev, a| {
@@ -997,6 +1147,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             _ => crate::print::print_value(ev, &v, false)?,
         };
         cranix_fetchers::message(cranix_fetchers::LEVEL_ERROR, &format!("trace: {text}"));
+        ev.stop_at_message(false)?;
         ev.force(&a[1])
     }),
     prim!("traceVerbose", 2, |ev, a| {
@@ -1008,7 +1159,7 @@ pub static PRIMOPS: &[PrimOp] = &[
         ev.force(&a[1])
     }),
     prim!("tryEval", 1, |ev, a| {
-        let (ok, v) = match ev.force(&a[0]) {
+        let (ok, v) = match ev.trying(|| ev.force(&a[0])) {
             Ok(v) => (true, v),
             Err(e) if matches!(e.kind, ErrKind::Throw | ErrKind::Assert) => {
                 (false, Value::Bool(false))
@@ -1027,14 +1178,18 @@ pub static PRIMOPS: &[PrimOp] = &[
     // copied to the store.
     prim!("unsafeDiscardOutputDependency", 1, |ev, a| {
         let mut c = Context::new();
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: false,
-                copy: true,
-            },
-            &mut c,
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                &mut c,
+            )
+            .coerced(
+                "while evaluating the argument passed to builtins.unsafeDiscardOutputDependency",
+            )?;
         let ctx = c
             .iter()
             .map(|c| match c {
@@ -1045,28 +1200,37 @@ pub static PRIMOPS: &[PrimOp] = &[
         Ok(Value::str_ctx(s, ctx))
     }),
     prim!("unsafeDiscardStringContext", 1, |ev, a| {
-        let s = ev.coerce_to_string(
-            &a[0],
-            &CoerceOpts {
-                more: false,
-                copy: true,
-            },
-            &mut Context::new(),
-        )?;
+        let s = ev
+            .coerce_to_string(
+                &a[0],
+                &CoerceOpts {
+                    more: false,
+                    copy: true,
+                },
+                &mut Context::new(),
+            )
+            .coerced(
+                "while evaluating the argument passed to builtins.unsafeDiscardStringContext",
+            )?;
         Ok(Value::str(s))
     }),
     prim!("unsafeGetAttrPos", 2, |ev, a| {
-        let name = Sym::new(&ev.force_str(&a[0])?.s);
-        let set = ev.force_attrs(&a[1])?;
+        let name = Sym::new(&ev.force_plain_str(&a[0]).arg("first", "unsafeGetAttrPos")?);
+        let set = ev.force_attrs(&a[1]).arg("second", "unsafeGetAttrPos")?;
         Ok(match set.position(&name).filter(|_| set.contains(&name)) {
             Some(pos) => ev.pos_value(pos),
             None => Value::Null,
         })
     }),
     prim!("warn", 2, |ev, a| {
-        let s = ev.force_plain_str(&a[0])?;
+        let s = ev
+            .force_str(&a[0])
+            .within("while evaluating the first argument; the message passed to builtins.warn")?
+            .s
+            .to_string();
         let text = format!("evaluation warning: {s}");
         cranix_fetchers::message(cranix_fetchers::LEVEL_WARN, &text);
+        ev.stop_at_message(true)?;
         if ev.abort_on_warn.get() {
             return err_kind(
                 ErrKind::Abort,
@@ -1077,8 +1241,12 @@ pub static PRIMOPS: &[PrimOp] = &[
     }),
     prim!("zipAttrsWith", 2, |ev, a| {
         let mut m: BTreeMap<Sym, Vec<Value>> = BTreeMap::new();
-        for s in ev.force_list(&a[1])?.iter() {
-            for (k, v) in ev.force_attrs(s)?.iter() {
+        ev.force_fn(&a[0]).arg("first", "zipAttrsWith")?;
+        for s in ev.force_list(&a[1]).arg("second", "zipAttrsWith")?.iter() {
+            let set = ev.force_attrs(s).within(
+                "while evaluating a value of the list passed as second argument to builtins.zipAttrsWith",
+            )?;
+            for (k, v) in set.iter() {
                 m.entry(k.clone()).or_default().push(v.get());
             }
         }
@@ -1125,7 +1293,9 @@ const FETCHURL_NIX: &str = "\n{\n  system ? \"\", # obsolete\n  url,\n  hash ? \
 
 fn path_exists(ev: &Eval, v: &Value) -> R<bool> {
     let mut ctx = Context::new();
-    let p = ev.coerce_to_path_value(v, &mut ctx)?;
+    let p = ev
+        .coerce_to_path_value(v, &mut ctx)
+        .within("while realising the context of a path")?;
     let p = realise_context(ev, p.to_string(), &ctx)?;
     // A trailing `/` or `/.` asks whether the path is a directory.
     if let Some((_, shown, real)) = crate::parser::search_path_parts(&p) {
@@ -1224,12 +1394,17 @@ pub fn corepkg(name: &str) -> Option<&'static str> {
 }
 
 fn parse_algo(s: &str) -> R<HashAlgo> {
-    HashAlgo::parse(s)
-        .ok_or(())
-        .or_else(|_| err(format!("unknown hash algorithm '{s}'")))
+    HashAlgo::parse(s).ok_or(()).or_else(|_| {
+        crate::error::err_kind(ErrKind::Usage, format!(
+            "unknown hash algorithm '{s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
+        ))
+    })
 }
 
 fn encode_hash(h: &Hash, fmt: &str) -> R<String> {
+    if fmt == "base32" {
+        cranix_fetchers::warn("\"base32\" is a deprecated alias for hash format \"nix32\".");
+    }
     Ok(match fmt {
         "base16" => h.encode(Encoding::Base16, false),
         "nix32" | "base32" => h.encode(Encoding::Nix32, false),
@@ -1282,7 +1457,7 @@ fn read_file(ev: &Eval, p: &str) -> R<Vec<u8>> {
         return err(format!("file '{}' does not exist", reader_name(p)));
     }
     std::fs::read(ev.host_path(real, true)?).or_else(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => err(format!("file '{}' does not exist", reader_name(p))),
+        std::io::ErrorKind::NotFound => err(format!("path '{}' does not exist", reader_name(p))),
         _ => err(format!("reading '{}': {e}", reader_name(p))),
     })
 }
@@ -1295,7 +1470,9 @@ fn realised_path(ev: &Eval, v: &Value) -> R<String> {
         return Ok(p.to_string());
     }
     let mut ctx = Context::new();
-    let p = ev.coerce_to_path(&v, &mut ctx)?;
+    let p = ev
+        .coerce_to_path(&v, &mut ctx)
+        .within("while realising the context of a path")?;
     realise_context(ev, p, &ctx)
 }
 
@@ -1385,13 +1562,17 @@ fn realise_for_import(
 }
 
 fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
-    for e in ev.force_list(path)?.iter() {
-        let e = ev.force_attrs(e)?;
+    for e in ev.force_list(path).arg("first", "findFile")?.iter() {
+        let e = ev
+            .force_attrs(e)
+            .within("while evaluating an element of the list passed to builtins.findFile")?;
         let prefix = match e.get_str("prefix") {
-            Some(p) => ev.force_plain_str(&p)?,
+            Some(p) => ev.force_plain_str(&p).within(
+                "while evaluating the `prefix` attribute of an element of the list passed to builtins.findFile",
+            )?,
             None => String::new(),
         };
-        let Some(p) = e.get_str("path") else { continue };
+        let p = ev.required(&e, "path", "in an element of the __nixPath")?;
         let entry = match ev.force(&p)? {
             Value::Path(p) => p.to_string(),
             _ => {
@@ -1680,7 +1861,10 @@ fn add_path_source(
         let ty = file_type_name(&md.file_type());
         let r = ev
             .call2(f, Value::str(logical), Value::str(ty))
-            .and_then(|v| ev.force_bool(&v));
+            .and_then(|v| {
+                ev.force_bool(&v)
+                    .within("while evaluating the return value of the path filter function")
+            });
         match r {
             Ok(b) => Ok(b),
             Err(e) => {
@@ -1701,7 +1885,7 @@ fn add_path_source(
         refs,
     );
     if let Some(e) = failure.into_inner() {
-        return Err(e);
+        return Err(e).within_with(|| format!("while adding path '{}'", ev.path_display(p)));
     }
     r.or_else(|e| err(format!("adding '{}' to the store: {e}", ev.path_display(p))))
 }
@@ -1715,8 +1899,8 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
     } else {
         format!("(?s){pat}")
     };
-    let re = regex::Regex::new(&src)
-        .or_else(|e| err(format!("invalid regular expression '{pat}': {e}")))?;
+    let re =
+        regex::Regex::new(&src).or_else(|_| err(format!("invalid regular expression '{pat}'")))?;
     let re = Rc::new(re);
     let cache = &mut ev.regex_cache.borrow_mut()[usize::from(anchored)];
     // A compiled pattern can take a hundred kilobytes or more, and an
@@ -1733,19 +1917,23 @@ fn regex(ev: &Eval, pat: &str, anchored: bool) -> R<Rc<regex::Regex>> {
 pub const REGEX_CACHE_SIZE: usize = 512;
 
 fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
-    let from: Vec<StrRef> = ev
-        .force_list(&a[0])?
-        .iter()
-        .map(|x| ev.force_str(x))
-        .collect::<R<_>>()?;
-    let to_l = ev.force_list(&a[1])?;
+    let from = ev.force_list(&a[0]).arg("first", "replaceStrings")?;
+    let to_l = ev.force_list(&a[1]).arg("second", "replaceStrings")?;
     if from.len() != to_l.len() {
         return err(
             "'from' and 'to' arguments passed to builtins.replaceStrings have different lengths",
         );
     }
+    let from: Vec<String> = from
+        .iter()
+        .map(|x| {
+            ev.force_text(x).within(
+                "while evaluating one of the strings to replace passed to builtins.replaceStrings",
+            )
+        })
+        .collect::<R<_>>()?;
     let mut to: Vec<Option<StrRef>> = vec![None; to_l.len()];
-    let s = ev.force_str(&a[2])?;
+    let s = ev.force_str(&a[2]).arg("third", "replaceStrings")?;
     let b = s.s.as_bytes();
     let mut ctx = s.ctx.clone();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -1753,11 +1941,13 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
     while p <= b.len() {
         let mut found = false;
         for (i, f) in from.iter().enumerate() {
-            let fb = f.s.as_bytes();
+            let fb = f.as_bytes();
             if b[p..].starts_with(fb) {
                 found = true;
                 if to[i].is_none() {
-                    to[i] = Some(ev.force_str(&to_l[i].get())?);
+                    to[i] = Some(ev.force_str(&to_l[i].get()).within(
+                        "while evaluating one of the replacement strings passed to builtins.replaceStrings",
+                    )?);
                 }
                 let t = to[i].as_ref().unwrap();
                 out.extend_from_slice(t.s.as_bytes());
@@ -1784,19 +1974,20 @@ fn replace_strings(ev: &Eval, a: &[Value]) -> R<Value> {
 }
 
 fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
-    let args = ev.force_attrs(&a[0])?;
-    let start = args
-        .get_str("startSet")
-        .ok_or(())
-        .or_else(|_| err("attribute 'startSet' required"))?;
-    let op = ev.force_fn(
-        &(args
-            .get_str("operator")
-            .ok_or(())
-            .or_else(|_| err("attribute 'operator' required"))?),
+    let args = ev.force_attrs(&a[0]).arg("first", "genericClosure")?;
+    let whole = "in the attrset passed as argument to builtins.genericClosure";
+    let start = ev.required(&args, "startSet", whole)?;
+    let start = ev.force_list(&start).within(
+        "while evaluating the 'startSet' attribute passed as argument to builtins.genericClosure",
     )?;
-    let mut todo: std::collections::VecDeque<Value> =
-        ev.force_list(&start)?.iter().map(Item::get).collect();
+    let mut todo: std::collections::VecDeque<Value> = start.iter().map(Item::get).collect();
+    if todo.is_empty() {
+        return Ok(Value::List(start));
+    }
+    let op = ev.required(&args, "operator", whole)?;
+    let op = ev.force_fn(&op).within(
+        "while evaluating the 'operator' attribute passed as argument to builtins.genericClosure",
+    )?;
     // Nix keeps the keys in an ordered set, so a key that cannot be
     // compared with one already seen is an error (Nix 2.35). Plain values
     // of one type all compare with each other, so one of each type stands
@@ -1808,12 +1999,16 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
     let mut out = Vec::new();
     let key_sym = Sym::new("key");
     while let Some(x) = todo.pop_front() {
-        let e = ev.force_attrs(&x)?;
-        let k = ev.force(
-            &(e.get(&key_sym)
-                .ok_or(())
-                .or_else(|_| err("attribute 'key' required in genericClosure element"))?),
-        )?;
+        let in_element = |mut e: Box<EvalError>| {
+            let element = ev.preview(&x);
+            e.trace.push(format!("in genericClosure element {element}"));
+            e
+        };
+        let e = ev.force_attrs(&x).map_err(in_element)?;
+        let k = match e.get(&key_sym) {
+            Some(k) => ev.force(&k)?,
+            None => return err("attribute 'key' missing").map_err(in_element),
+        };
         let plain = PlainKey::of(&k);
         let known = plain.as_ref().map(std::mem::discriminant);
         if shapes.len() != 1
@@ -1821,7 +2016,25 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
             || known.is_none_or(|d| !plain_shapes.contains(&d))
         {
             for prev in shapes.iter().chain(&seen_keys) {
-                ev.compare(&k, prev)?;
+                ev.compare(&k, prev).map_err(|mut e| {
+                    // The first element whose key does not compare.
+                    let other = out.iter().find(|x: &&Value| {
+                        let key = ev.force_attrs(*x).ok().and_then(|e| e.get(&key_sym));
+                        key.and_then(|o| ev.force(&o).ok())
+                            .is_some_and(|o| ev.compare(&k, &o).is_err())
+                    });
+                    let element = ev.preview(&x);
+                    match other {
+                        Some(o) => {
+                            e.trace.push(format!("with element {}", ev.preview(o)));
+                            e.trace.push(format!("while comparing element {element}"));
+                        }
+                        None => e
+                            .trace
+                            .push(format!("while checking key of element {element}")),
+                    }
+                    e
+                })?;
             }
         }
         let new = match plain {
@@ -1849,7 +2062,21 @@ fn generic_closure(ev: &Eval, a: &[Value]) -> R<Value> {
             continue;
         }
         out.push(x.clone());
-        todo.extend(ev.force_list(&ev.call(&op, x)?)?.iter().map(Item::get));
+        let more = ev
+            .call(&op, x.clone())
+            .and_then(|v| {
+                ev.force_list(&v).within(
+                    "while evaluating the return value of the `operator` passed to builtins.genericClosure",
+                )
+            })
+            .map_err(|mut e| {
+                let element = ev.preview(&x);
+                e.trace.push(format!(
+                    "while calling operator on genericClosure element {element}"
+                ));
+                e
+            })?;
+        todo.extend(more.iter().map(Item::get));
     }
     Ok(Value::list(out))
 }

@@ -49,6 +49,9 @@ pub enum UriKind {
         host: String,
         port: Option<u16>,
     },
+    /// A daemon that this program and its arguments start, on their
+    /// standard input and output.
+    Program(Vec<String>),
 }
 
 fn percent_decode(s: &str) -> String {
@@ -120,13 +123,12 @@ impl StoreUri {
         Some(StoreUri { kind, params })
     }
 
+    /// The directory of the `store` parameter, or else of this machine.
     pub fn store_dir(&self) -> StoreDir {
-        StoreDir::new(
-            self.params
-                .get("store")
-                .cloned()
-                .unwrap_or_else(|| "/nix/store".into()),
-        )
+        match self.params.get("store") {
+            Some(dir) => StoreDir::new(dir.clone()),
+            None => cranix_store::named_store_dir(),
+        }
     }
 }
 
@@ -144,6 +146,7 @@ impl std::fmt::Display for StoreUri {
                 host,
                 port: Some(p),
             } => write!(f, "ssh://{host}:{p}"),
+            UriKind::Program(_) => write!(f, "local"),
         }
     }
 }
@@ -170,6 +173,8 @@ pub struct Connection {
     r: BufReader<Box<dyn Read + Send>>,
     w: BufWriter<Box<dyn Write + Send>>,
     pub version: u64,
+    /// The protocol version the daemon offers.
+    pub daemon_protocol: u64,
     pub daemon_version: Option<String>,
     /// Whether the daemon trusts this client, when it says.
     pub trusted: Option<bool>,
@@ -300,6 +305,17 @@ impl Connection {
                 let inp = child.stdin.take().unwrap();
                 (Box::new(out), Box::new(inp), Some(child))
             }
+            UriKind::Program(args) => {
+                let mut child = Command::new(&args[0])
+                    .args(&args[1..])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("{ctx}: running '{}': {e}", args[0]))?;
+                let out = child.stdout.take().unwrap();
+                let inp = child.stdin.take().unwrap();
+                (Box::new(out), Box::new(inp), Some(child))
+            }
             UriKind::Ssh { .. } => {
                 return Err(format!(
                     "{ctx}: ssh:// stores speak the serve protocol; use serve::ServeConnection"
@@ -310,6 +326,7 @@ impl Connection {
             r: BufReader::with_capacity(1 << 16, r),
             w: BufWriter::with_capacity(1 << 16, w),
             version: 0,
+            daemon_protocol: 0,
             daemon_version: None,
             trusted: None,
             sd: uri.store_dir(),
@@ -340,6 +357,7 @@ impl Connection {
             r: BufReader::new(r),
             w: BufWriter::new(w),
             version: 0,
+            daemon_protocol: 0,
             daemon_version: None,
             trusted: None,
             sd,
@@ -373,6 +391,7 @@ impl Connection {
                 minor(daemon)
             ));
         }
+        self.daemon_protocol = daemon;
         self.version = daemon.min(proto::PROTOCOL_VERSION);
         self.w.write_u64(proto::PROTOCOL_VERSION).map_err(&e)?;
         if minor(self.version) >= 38 {
@@ -467,12 +486,22 @@ impl Connection {
     }
 
     pub fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        self.valid_or_substituted(ps, false)
+    }
+
+    /// The valid paths among `ps`, once the daemon has substituted what it
+    /// can of them if `substitute` is set.
+    pub fn valid_or_substituted(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+        substitute: bool,
+    ) -> Result<BTreeSet<StorePath>> {
         let v = self.version;
         let sd = self.sd.clone();
         let r = self.simple(Op::QueryValidPaths, |w, sd| {
             proto::write_paths(w, sd, ps)?;
             if minor(v) >= 27 {
-                w.write_bool(false)?;
+                w.write_bool(substitute)?;
             }
             Ok(())
         })?;
@@ -489,6 +518,26 @@ impl Connection {
             proto::write_paths(w, sd, ps)
         })?;
         proto::read_paths(r, &sd).map_err(ioe("reading reply"))
+    }
+
+    /// Has the daemon check its store, and repair it with `repair`. Returns
+    /// whether errors are left.
+    pub fn verify_store(&mut self, contents: bool, repair: bool) -> Result<bool> {
+        let r = self.simple(Op::VerifyStore, |w, _| {
+            w.write_bool(contents)?;
+            w.write_bool(repair)
+        })?;
+        r.read_u64().map(|n| n != 0).map_err(ioe("reading reply"))
+    }
+
+    /// Stores `log` as the build log of `drv`.
+    pub fn add_build_log(&mut self, drv: &StorePath, log: &[u8]) -> Result<()> {
+        let w = self.start(Op::AddBuildLog)?;
+        // This operation has the path without the store directory.
+        w.write_str(drv.base_name())
+            .map_err(ioe("sending request"))?;
+        self.framed(|f| f.write_all(log))?;
+        self.r.read_u64().map(|_| ()).map_err(ioe("reading reply"))
     }
 
     /// Asks the daemon to hard-link identical files of its store.
@@ -940,7 +989,7 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                     // Structured messages of the builder are no output.
                     match names.get(&id).filter(|_| log.sink.is_none()) {
                         Some(_) if s.starts_with("@nix ") => {}
-                        Some(n) => print(&format!("{n}> {s}")),
+                        Some(n) => print(&cranix_store::activity::log_line(n, s)),
                         None => print(s),
                     }
                 }

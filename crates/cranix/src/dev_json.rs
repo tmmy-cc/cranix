@@ -1,4 +1,4 @@
-//! `print-dev-env --json`: the variables and functions that a build of a
+//! The variables and functions that a build of a
 //! derivation starts with.
 //!
 //! As in Nix, they come from a build: of the same derivation, with a script
@@ -75,6 +75,13 @@ pub fn environment(ev: &Eval, cli: &Cli, drv_path: &StorePath) -> Result<(String
         }
     }
     Err("the build of the environment wrote nothing".into())
+}
+
+/// The environment that the store path `out` holds.
+pub fn read_environment(ev: &Eval, cli: &Cli, out: &StorePath) -> Result<Value, String> {
+    let shown = ev.store.dir.print(out);
+    serde_json::from_slice(&read(ev, cli, out)?)
+        .map_err(|e| format!("reading environment file '{shown}': {e}"))
 }
 
 /// The contents of the file `path` in the store that built it.

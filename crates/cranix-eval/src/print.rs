@@ -488,7 +488,7 @@ pub fn to_json(ev: &Eval, v: &Value, out: &mut String, ctx: &mut Context) -> R<(
         strict: true,
         copy: true,
     };
-    to_json_at(ev, v, out, ctx, 1, opts)
+    to_json_at(ev, v, out, ctx, 1, opts, None)
 }
 
 /// [`to_json`] with other `opts`.
@@ -499,7 +499,7 @@ pub fn to_json_with(
     ctx: &mut Context,
     opts: JsonOptions,
 ) -> R<()> {
-    to_json_at(ev, v, out, ctx, 1, opts)
+    to_json_at(ev, v, out, ctx, 1, opts, None)
 }
 
 /// [`to_json`] at a nesting `depth`. Nix bounds the recursion of its JSON
@@ -513,59 +513,33 @@ fn to_json_at(
     ctx: &mut Context,
     depth: usize,
     opts: JsonOptions,
+    pos: Option<crate::ast::Pos>,
 ) -> R<()> {
-    if depth > ev.opts.max_call_depth {
-        return crate::error::err_kind(
-            crate::error::ErrKind::Overflow,
-            "stack overflow; max-call-depth exceeded",
-        );
-    }
-    let v = match v {
-        Value::Thunk(t) if !opts.strict => match t.peek() {
-            Some(v) => v,
-            None => return err("cannot convert a thunk to JSON"),
-        },
-        Value::Lambda(..) if !opts.strict && depth > 1 => {
-            return err("cannot convert a thunk to JSON");
-        }
-        v => ev.force(v)?,
-    };
-    match &v {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Int(n) => write!(out, "{n}").unwrap(),
-        Value::Float(f) => out.push_str(&json_float(*f)),
-        Value::Str(s) => {
-            // A Nix string cannot hold a NUL byte, so refuse rather than write
-            // a \u0000 that fromJSON would reject, keeping toJSON's output
-            // readable.
-            check_no_nul(&s.s)?;
-            ctx.union(&s.ctx);
-            json_string(&s.s, out);
-        }
-        Value::Path(_) => {
-            let s = ev.coerce_to_string(
-                &v,
-                &CoerceOpts {
-                    more: false,
-                    copy: opts.copy,
-                },
-                ctx,
-            )?;
-            json_string(&s, out);
-        }
-        Value::List(l) => {
-            out.push('[');
-            for (i, x) in l.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                to_json_at(ev, &x.get(), out, ctx, depth + 1, opts)?;
+    ev.deeper(pos, || {
+        let v = match v {
+            Value::Thunk(t) if !opts.strict => match t.peek() {
+                Some(v) => v,
+                None => return err("cannot convert a thunk to JSON"),
+            },
+            Value::Lambda(..) if !opts.strict && depth > 1 => {
+                return err("cannot convert a thunk to JSON");
             }
-            out.push(']');
-        }
-        Value::Attrs(a) => {
-            if a.get(&ev.syms.to_string).is_some() {
+            v => ev.force(v)?,
+        };
+        match &v {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Int(n) => write!(out, "{n}").unwrap(),
+            Value::Float(f) => out.push_str(&json_float(*f)),
+            Value::Str(s) => {
+                // A Nix string cannot hold a NUL byte, so refuse rather than write
+                // a \u0000 that fromJSON would reject, keeping toJSON's output
+                // readable.
+                check_no_nul(&s.s)?;
+                ctx.union(&s.ctx);
+                json_string(&s.s, out);
+            }
+            Value::Path(_) => {
                 let s = ev.coerce_to_string(
                     &v,
                     &CoerceOpts {
@@ -575,30 +549,60 @@ fn to_json_at(
                     ctx,
                 )?;
                 json_string(&s, out);
-                return Ok(());
             }
-            if let Some(p) = a.get(&ev.syms.out_path) {
-                // Nix re-enters `printValueAsJSON`, which counts a level.
-                return to_json_at(ev, &p, out, ctx, depth + 1, opts);
-            }
-            out.push('{');
-            for (i, (k, x)) in a.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
+            Value::List(l) => {
+                out.push('[');
+                for (i, x) in l.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    to_json_at(ev, &x.get(), out, ctx, depth + 1, opts, pos).map_err(|mut e| {
+                        let what = format!("while evaluating list element at index {i}");
+                        e.trace.push(crate::error::Frame::new(what, pos));
+                        e
+                    })?;
                 }
-                check_no_nul(k.as_str())?;
-                json_string(k.as_str(), out);
-                out.push(':');
-                to_json_at(ev, &x.get(), out, ctx, depth + 1, opts).map_err(|mut e| {
-                    e.trace.push(format!("while evaluating attribute '{k}'"));
-                    e
-                })?;
+                out.push(']');
             }
-            out.push('}');
+            Value::Attrs(a) => {
+                if a.get(&ev.syms.to_string).is_some() {
+                    let s = ev.coerce_to_string(
+                        &v,
+                        &CoerceOpts {
+                            more: false,
+                            copy: opts.copy,
+                        },
+                        ctx,
+                    )?;
+                    json_string(&s, out);
+                    return Ok(());
+                }
+                if let Some(p) = a.get(&ev.syms.out_path) {
+                    // Nix re-enters `printValueAsJSON`, which counts a level.
+                    let at = a.position(&ev.syms.out_path);
+                    return to_json_at(ev, &p, out, ctx, depth + 1, opts, at);
+                }
+                out.push('{');
+                for (i, (k, x)) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    check_no_nul(k.as_str())?;
+                    json_string(k.as_str(), out);
+                    out.push(':');
+                    let at = a.position(k);
+                    to_json_at(ev, &x.get(), out, ctx, depth + 1, opts, at).map_err(|mut e| {
+                        let what = format!("while evaluating attribute '{k}'");
+                        e.trace.push(crate::error::Frame::new(what, at));
+                        e
+                    })?;
+                }
+                out.push('}');
+            }
+            v => return err(format!("cannot convert {} to JSON", v.describe())),
         }
-        v => return err(format!("cannot convert {} to JSON", v.describe())),
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The deepest nesting of arrays and objects `fromJSON` accepts. Nix has
@@ -643,7 +647,11 @@ pub fn from_json(s: &str) -> R<Value> {
     de.disable_recursion_limit();
     let j = <serde_json::Value as serde::Deserialize>::deserialize(&mut de)
         .and_then(|j| de.end().map(|()| j))
-        .or_else(|e| err(format!("invalid JSON: {e}")))?;
+        .or_else(|e| err(format!("invalid JSON: {e}")))
+        .map_err(|mut e| {
+            e.trace.push("while decoding a JSON string");
+            e
+        })?;
     convert(j)
 }
 

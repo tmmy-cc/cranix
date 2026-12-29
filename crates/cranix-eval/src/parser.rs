@@ -71,8 +71,15 @@ pub struct Parser<'a> {
     /// Literals the `lint-*` settings of Nix 2.35 look at, with their text
     /// and offsets.
     pub lints: Vec<(LiteralLint, String, usize)>,
+    /// Applications to a variable `or` that would mean something else if
+    /// `or` were a name like any other: their offsets and texts.
+    pub cursed: Vec<(usize, String)>,
+    /// The application `f or` that `select` just read, as offsets.
+    or_app: Option<(usize, usize)>,
     /// The `/** … */` comments, when they are wanted.
     pub docs: Option<Docs>,
+    /// The offsets of the `${` in the string being read, when wanted.
+    interps: Option<Vec<usize>>,
 }
 
 /// The documentation comments of a file, by the offsets they belong to.
@@ -355,7 +362,10 @@ impl<'a> Parser<'a> {
             has_pipes: false,
             deprecated: Vec::new(),
             lints: Vec::new(),
+            cursed: Vec::new(),
+            or_app: None,
             docs: None,
+            interps: None,
         }
     }
 
@@ -1242,7 +1252,7 @@ impl<'a> Parser<'a> {
             if t != Tok::Kw("let") && !Self::starts_primary(&t) {
                 break;
             }
-            args.push(self.select()?);
+            args.push(self.argument()?);
         }
         if args.is_empty() {
             Ok(f)
@@ -1257,14 +1267,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A selection in a place where another expression may follow.
+    fn argument(&mut self) -> R<Ast> {
+        let e = self.select()?;
+        if let Some((from, to)) = self.or_app.take() {
+            let text = String::from_utf8_lossy(&self.src[from..to]).into_owned();
+            self.cursed.push((from, text));
+        }
+        Ok(e)
+    }
+
     fn select(&mut self) -> R<Ast> {
         let at = self.tok_start()?;
         let e = self.primary()?;
+        self.or_app = None;
         if !self.is(".")? {
             // `f or` applies `f` to the variable `or`, which Nix accepts
             // for an old nixpkgs function of that name.
             if self.is("or")? {
                 let (_, or_at) = self.next()?;
+                self.or_app = Some((at, or_at + 2));
                 let or = Ast::Var(Sym::new("or"), self.mkpos(or_at));
                 return Ok(Ast::App(
                     Box::new(AppNode {
@@ -1280,10 +1302,11 @@ impl<'a> Parser<'a> {
         let path = self.attrpath()?;
         let def = if self.is("or")? {
             self.next()?;
-            Some(self.select()?)
+            Some(self.argument()?)
         } else {
             None
         };
+        self.or_app = None;
         Ok(Ast::Select(
             Box::new(SelectNode {
                 expr: e,
@@ -1358,8 +1381,7 @@ impl<'a> Parser<'a> {
                 let mut parts = vec![StrPart::Lit(prefix)];
                 self.expect_interp()?;
                 loop {
-                    let e = self.expr()?;
-                    self.expect("}")?;
+                    let e = self.interpolated(self.pos - 2)?;
                     parts.push(StrPart::Interp(Box::new(e)));
                     let s = self.src;
                     let from = self.pos;
@@ -1406,7 +1428,7 @@ impl<'a> Parser<'a> {
             Tok::Sym("[") => {
                 let mut items = Vec::new();
                 while !self.is("]")? {
-                    items.push(self.nested(|p| p.select())?);
+                    items.push(self.nested(|p| p.argument())?);
                 }
                 self.next()?;
                 Ast::List(items)
@@ -1441,6 +1463,40 @@ impl<'a> Parser<'a> {
                 return self.unexpected(at, &t, "");
             }
         })
+    }
+
+    /// The construct that starts at `offset`, and for a string or a path
+    /// where the `${` in it are.
+    pub(crate) fn construct_at(&mut self, offset: usize) -> Option<(Ast, Vec<usize>)> {
+        self.pos = offset;
+        let ast = match self.peek().ok()? {
+            Tok::Sym("!") => self.prefix(),
+            Tok::Kw("assert" | "if") => self.expr(),
+            Tok::DQuote | Tok::IndOpen | Tok::PathStart(_) => {
+                self.interps = Some(Vec::new());
+                let s = self.primary();
+                if s.is_ok() && self.is(".").ok()? {
+                    self.pos = offset;
+                    self.select()
+                } else {
+                    s
+                }
+            }
+            _ => self.select(),
+        };
+        Some((ast.ok()?, self.interps.take().unwrap_or_default()))
+    }
+
+    /// The expression between the `${` at `at` and its `}`.
+    fn interpolated(&mut self, at: usize) -> R<Ast> {
+        let outer = self.interps.take();
+        let e = self.expr()?;
+        self.expect("}")?;
+        self.interps = outer;
+        if let Some(i) = &mut self.interps {
+            i.push(at);
+        }
+        Ok(e)
     }
 
     fn expect_interp(&mut self) -> R<()> {
@@ -1483,8 +1539,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                     self.pos += 2;
-                    let e = self.expr()?;
-                    self.expect("}")?;
+                    let e = self.interpolated(i)?;
                     parts.push(StrPart::Interp(Box::new(e)));
                 }
                 b'$' => {
@@ -1518,6 +1573,13 @@ impl<'a> Parser<'a> {
             Interp(Ast),
         }
         let s = self.src;
+        // The line of the opening quotes, if nothing else is on it, belongs
+        // to them.
+        let spaces = s[self.pos..].iter().take_while(|c| **c == b' ').count();
+        let begin = match s.get(self.pos + spaces) {
+            Some(b'\n') => self.pos + spaces + 1,
+            _ => self.pos,
+        };
         let mut raw: Vec<P> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         let flush = |buf: &mut Vec<u8>, raw: &mut Vec<P>| {
@@ -1561,8 +1623,7 @@ impl<'a> Parser<'a> {
             } else if s[i] == b'$' && s.get(i + 1) == Some(&b'{') {
                 flush(&mut buf, &mut raw);
                 self.pos += 2;
-                let e = self.expr()?;
-                self.expect("}")?;
+                let e = self.interpolated(i)?;
                 raw.push(P::Interp(e));
             } else if s[i] == b'$' && s.get(i + 1).is_some_and(|&c| c != b'\'') {
                 buf.push(b'$');
@@ -1582,6 +1643,11 @@ impl<'a> Parser<'a> {
             }
         }
         flush(&mut buf, &mut raw);
+        let nul = |p: &&P| matches!(p, P::Text(t) if t.contains(&0));
+        if let Some(P::Text(t)) = raw.iter().find(nul) {
+            let lit = String::from_utf8_lossy(t).into_owned();
+            self.no_nul(begin, vec![StrPart::Lit(lit)])?;
+        }
 
         // Pass 1: minimum indentation over lines that have content.
         let mut min_indent = usize::MAX;
@@ -1694,20 +1760,20 @@ fn split_path(part: StrPart) -> Vec<StrPart> {
     out
 }
 
-/// Source text of the condition of the `assert` keyword at `offset`.
-pub fn assert_condition(src: &str, offset: usize) -> Option<String> {
+/// The condition of the `assert` at `offset` as `nix-instantiate --parse`
+/// shows it, for a file in the directory `dir`.
+pub fn assert_condition(src: &str, offset: usize, dir: &str) -> Option<String> {
     // The file may have changed since it was parsed.
     if !src.is_char_boundary(offset) {
         return None;
     }
-    let mut p = Parser::new(src, 0, "/");
+    let mut p = Parser::new(src, 0, dir);
+    p.pipe_operators = true;
     p.pos = offset;
     if p.next().ok()?.0 != Tok::Kw("assert") {
         return None;
     }
-    let start = p.tok_start().ok()?;
-    p.expr().ok()?;
-    Some(src.get(start..p.pos)?.to_string())
+    crate::show::show(p.expr().ok()?).ok()
 }
 
 fn static_string(parts: &[StrPart]) -> Option<String> {

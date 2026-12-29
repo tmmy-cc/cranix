@@ -103,6 +103,35 @@ const ABOUT: &[(&str, &str)] = &[
         "nar dump",
         "write the NAR serialisation of a path to standard output",
     ),
+    (
+        "nar pack",
+        "write the NAR serialisation of a path to standard output",
+    ),
+    ("nar ls", "list the files in a NAR archive"),
+    ("nar cat", "print a file of a NAR archive"),
+    ("log", "print the build logs of packages or paths"),
+    ("why-depends", "show how one package comes to need another"),
+    (
+        "search",
+        "find packages by their attribute path, name or description",
+    ),
+    ("edit", "open the file that defines a package in an editor"),
+    ("bundle", "make an app run outside of the store"),
+    ("help", "show the manual page of a command"),
+    ("help-stores", "describe the kinds of stores"),
+    (
+        "store repair",
+        "fetch or build store paths again that were changed",
+    ),
+    (
+        "store copy-log",
+        "copy build logs from one store to another",
+    ),
+    ("config check", "look for problems of the installation"),
+    (
+        "registry pin",
+        "keep a registry entry at the current revision of a flake",
+    ),
     ("nar restore", "unpack a NAR archive from standard input"),
     ("store", "work with the store"),
     ("store add", "add a file or directory to the store"),
@@ -737,6 +766,46 @@ The changes made, as JSON.
     s
 }
 
+/// The page of the command `words`, also by the name Nix gives its pages
+/// (`nix3-store-gc`).
+fn page_of(words: &[String]) -> Option<String> {
+    let mut path = words.join("-");
+    for prefix in ["nix3-", "cranix-"] {
+        path = path.strip_prefix(prefix).unwrap_or(&path).to_string();
+    }
+    let name = match path.as_str() {
+        "" | "nix" | "cranix" => "cranix".to_string(),
+        "conf" | "nix.conf" => "cranix-conf".to_string(),
+        p => format!("cranix-{p}"),
+    };
+    let named = |rel: &str| {
+        let file = rel.rsplit('/').next().unwrap_or(rel);
+        file.rsplit_once('.').is_some_and(|(n, _)| n == name)
+    };
+    pages().into_iter().find(|(r, _)| named(r)).map(|(_, t)| t)
+}
+
+/// `cranix help [COMMAND...]`: shows the manual page of a command.
+pub fn cmd_help(args: &[String]) -> Result<(), String> {
+    let page =
+        page_of(args).ok_or_else(|| format!("'{}' is not a recognised command", args.join(" ")))?;
+    let dir = crate::private_temp_dir("cranix-help")?;
+    let file = dir.join("page.1");
+    let shown = std::fs::write(&file, page)
+        .and_then(|()| std::process::Command::new("man").arg(&file).status());
+    let _ = std::fs::remove_dir_all(&dir);
+    match shown {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("program 'man' failed: {s}")),
+        Err(e) => Err(format!("showing the manual page with 'man': {e}")),
+    }
+}
+
+/// `cranix help-stores`: the kinds of stores.
+pub fn cmd_help_stores() {
+    print!("{}", include_str!("stores.txt"));
+}
+
 /// `cranix man [--out DIR]`.
 pub fn cmd_man(args: &[String]) -> Result<(), String> {
     let out = match args {
@@ -887,18 +956,19 @@ mod tests {
             "--branch",
             // Set by the `nix-build` wrapper: its paths are files.
             "--legacy-file",
-            "--legacy-run",
-            "--legacy-shell",
             // Set by the `nix` wrapper: the arguments of `build` are no files.
             "--installables",
+            "--realise",
+            "-Q",
+            "--no-build-output",
             // Other names that Nix has.
             "--ignore-environment",
             "--keep",
             "--unset",
-            // Refused by `store prefetch-file`.
-            "--unpack",
             "-R",
             "--rcfile",
+            // Of `nix-shell`.
+            "--run",
             // Set for `nix-instantiate --eval`, with its own options.
             "--instantiate",
             "--xml",

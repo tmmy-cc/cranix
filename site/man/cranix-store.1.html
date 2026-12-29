@@ -92,14 +92,17 @@
           <dd>Print the closure of store paths. See <a href="cranix-store-closure.1.html"><b>cranix-store-closure</b>(1)</a>.</dd>
           <dt id="ls"><a class="permalink" href="#ls"><b>ls</b></a></dt>
           <dd>List the paths in the store. See <a href="cranix-store-ls.1.html"><b>cranix-store-ls</b>(1)</a>.</dd>
-          <dt id="verify~2"><a class="permalink" href="#verify~2"><b>verify</b></a></dt>
-          <dd>Check that store paths are there and have not been modified. See
-              <a href="cranix-store-verify.1.html"><b>cranix-store-verify</b>(1)</a>.</dd>
           <dt id="delete"><a class="permalink" href="#delete"><b>delete</b></a></dt>
           <dd>Delete paths from the store, or the dead ones among a closure. See
               <a href="cranix-store-delete.1.html"><b>cranix-store-delete</b>(1)</a>.</dd>
           <dt id="gc"><a class="permalink" href="#gc"><b>gc</b></a></dt>
           <dd>Delete unreachable store paths. See <a href="cranix-store-gc.1.html"><b>cranix-store-gc</b>(1)</a>.</dd>
+          <dt id="repair"><a class="permalink" href="#repair"><b>repair</b></a></dt>
+          <dd>Fetch or build store paths again that were changed. See
+              <a href="cranix-store-repair.1.html"><b>cranix-store-repair</b>(1)</a>.</dd>
+          <dt id="copy~2"><a class="permalink" href="#copy~2"><b>copy-log</b></a></dt>
+          <dd>Copy build logs from one store to another. See
+              <a href="cranix-store-copy-log.1.html"><b>cranix-store-copy-log</b>(1)</a>.</dd>
           <dt id="serve"><a class="permalink" href="#serve"><b>serve</b></a></dt>
           <dd>Serve the store to ssh:// clients. See <a href="cranix-store-serve.1.html"><b>cranix-store-serve</b>(1)</a>.</dd>
           <dt id="load"><a class="permalink" href="#load"><b>load-db</b></a></dt>
@@ -118,6 +121,9 @@
             <i>PATH</i></a></dt>
           <dd>Use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://,
               ssh://), or for store path-info and store info a binary cache URL.</dd>
+          <dt id="eval"><a class="permalink" href="#eval"><b>--eval-store</b>
+            <i>PATH</i></a></dt>
+          <dd>Evaluate in the local store at PATH and build in the one of --store.</dd>
           <dt id="builders"><a class="permalink" href="#builders"><b>--builders</b>
             <i>VALUE</i></a></dt>
           <dd>Remote builders in Nix's machines format, or @FILE.</dd>
@@ -140,10 +146,14 @@
           <dt id="system"><a class="permalink" href="#system"><b>--system</b>
             <i>x86_64-linux|aarch64-linux|x86_64-darwin|aarch64-darwin</i></a></dt>
           <dd>The value of builtins.currentSystem.</dd>
+          <dt id="offline"><a class="permalink" href="#offline"><b>--offline</b></a></dt>
+          <dd>Use no substituters, and fetched flakes however old they are.</dd>
           <dt id="pure"><a class="permalink" href="#pure"><b>--pure</b></a></dt>
           <dd>Restrict impure builtins.</dd>
           <dt id="show"><a class="permalink" href="#show"><b>--show-trace</b></a></dt>
           <dd>Show the full trace of evaluation errors.</dd>
+          <dt id="debugger"><a class="permalink" href="#debugger"><b>--debugger</b></a></dt>
+          <dd>Stop where the evaluation fails, in a REPL.</dd>
           <dt id="log"><a class="permalink" href="#log"><b>--log-format</b>
             <i>raw|tree|internal-json</i></a></dt>
           <dd>How builds report progress: raw lines, a live tree on a terminal, or Nix's

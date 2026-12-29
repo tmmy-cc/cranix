@@ -84,5 +84,5 @@ collector=
 kill "$daemon"
 wait "$daemon" 2> /dev/null || true
 daemon=
-cx store verify --all --check-contents
+cx store verify --all --check-contents --no-trust
 echo "gc while building: $((rounds * builds)) builds survived collection"

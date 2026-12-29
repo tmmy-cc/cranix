@@ -18,6 +18,7 @@ pub mod check;
 pub mod compression;
 pub mod dirs;
 pub mod external_builder;
+pub mod failure;
 pub mod fsutil;
 pub mod gc_roots;
 pub mod http;
@@ -33,6 +34,7 @@ pub mod pipe;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
+mod repair;
 pub mod retry;
 pub mod runtime_roots;
 pub mod s3;
@@ -43,6 +45,7 @@ pub mod signer;
 pub mod ssh;
 pub mod substitute;
 pub mod transfer;
+pub mod unpack_channel;
 pub mod upload;
 pub mod wanted;
 
@@ -266,6 +269,13 @@ fn nix_store_dir() -> Option<PathBuf> {
     std::env::var_os("NIX_STORE_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// The directory that `NIX_STORE_DIR` names, or else `/nix/store`.
+pub fn named_store_dir() -> StoreDir {
+    nix_store_dir().map_or_else(StoreDir::default, |d| {
+        StoreDir::new(d.to_string_lossy().into_owned())
+    })
 }
 
 /// Whether this user may write to `dir`, or create it.
@@ -546,20 +556,22 @@ impl Store {
     }
 
     /// The store of Nix's URL `local?root=…&real=…&state=…`: `/nix/store`,
-    /// kept in `real` or below `root`, with Nix's state in `state`.
+    /// or the directory that `NIX_STORE_DIR` names, kept in `real` or below `root`, with Nix's state in `state`.
     pub fn open_local(
         root: Option<&Path>,
         dir: Option<&Path>,
         real: Option<&Path>,
         state: Option<&Path>,
     ) -> Result<Store> {
+        let named = nix_store_dir();
         if (dir, real, state) == (None, None, None) {
-            return match root {
-                Some(root) => Store::open_chroot(root),
-                None => Store::open_system(),
-            };
+            match root {
+                Some(root) if named.is_none() => return Store::open_chroot(root),
+                None => return Store::open_system(),
+                Some(_) => {}
+            }
         }
-        let dir = dir.unwrap_or(Path::new("/nix/store"));
+        let dir = dir.or(named.as_deref()).unwrap_or(Path::new("/nix/store"));
         if !dir.is_absolute() {
             return Err(format!(
                 "the store directory '{}' is not an absolute path",
@@ -689,6 +701,14 @@ impl Store {
 
     pub fn is_valid(&self, p: &StorePath) -> bool {
         self.nix().is_valid(p).unwrap_or(false)
+    }
+
+    /// Whether `p` can be read: it is valid here, or in the store of the host
+    /// at the same location. What a failed build left of `p` in this store
+    /// is not registered, and does not count.
+    pub fn is_readable(&self, p: &StorePath) -> bool {
+        let there = self.readable_path(p);
+        self.is_valid(p) || there != self.real_path(p) && there.exists()
     }
 
     /// Keeps `p` from being collected by Nix while this handle lives,
@@ -1068,7 +1088,7 @@ impl Store {
             if filter.is_some() {
                 return Err("Git file ingestion does not support filters".into());
             }
-            return self.add_git(src, name, HashAlgo::Sha256);
+            return self.add_fixed(src, name, method, HashAlgo::Sha256);
         }
         // What the filter keeps while hashing is what is copied, since a
         // filter may answer differently when asked again.
@@ -1105,7 +1125,7 @@ impl Store {
                 (p, nh, ns, format!("fixed:sha256:{}", h.to_nix32()))
             }
             FileIngestion::Git => {
-                unreachable!("Git is added by add_git")
+                unreachable!("Git is added by add_fixed")
             }
         };
         let info = PathInfo {
@@ -1230,29 +1250,53 @@ impl Store {
         Ok(p)
     }
 
-    /// Copies `src` into the store with the Git file ingestion method, as
-    /// `nix store add --mode git --hash-algo` does.
-    pub fn add_git(&self, src: &Path, name: &str, algo: HashAlgo) -> Result<StorePath> {
-        let (_, h) = cranix_core::git::dump_hash(src, algo)
-            .map_err(io_err(format!("hashing '{}'", src.display())))?;
-        let p = self.dir.make_fixed_output_path(
-            FileIngestion::Git,
-            &h,
-            name,
-            &BTreeSet::new(),
-            false,
-        )?;
-        let (nar_hash, nar_size) = Store::nar_hash(src)?;
-        let ca = format!("fixed:git:{}:{}", h.algo, h.to_nix32());
+    /// Copies `src` into the store with the content address that `method`
+    /// and `algo` give it, as `nix store add --mode git --hash-algo` and
+    /// `nix-store --add-fixed` do.
+    pub fn add_fixed(
+        &self,
+        src: &Path,
+        name: &str,
+        method: FileIngestion,
+        algo: HashAlgo,
+    ) -> Result<StorePath> {
+        if algo == HashAlgo::Sha256 && method != FileIngestion::Git {
+            return self.add_path(src, name, method, None);
+        }
+        let reading = || io_err(format!("reading '{}'", src.display()));
+        let mut nar = HashSink::new(HashAlgo::Sha256);
+        let (kind, h) = match method {
+            FileIngestion::Git => {
+                let (_, h) = cranix_core::git::dump_hash(src, algo)
+                    .map_err(io_err(format!("hashing '{}'", src.display())))?;
+                nar::dump(src, &mut nar).map_err(reading())?;
+                ("git:", h)
+            }
+            FileIngestion::Recursive => {
+                let mut sink = HashSink::new(algo);
+                nar::dump(src, &mut sink).map_err(reading())?;
+                nar::dump(src, &mut nar).map_err(reading())?;
+                ("r:", sink.finish().0)
+            }
+            FileIngestion::Flat => {
+                let data = fs::read(src).map_err(reading())?;
+                nar::dump_bytes(&data, false, &mut nar).map_err(reading())?;
+                ("", Hash::digest(algo, &data))
+            }
+        };
+        let path = self
+            .dir
+            .make_fixed_output_path(method, &h, name, &BTreeSet::new(), false)?;
+        let (nar_hash, nar_size) = nar.finish();
         let info = PathInfo {
-            path: p,
+            path,
             nar_hash,
             nar_size,
             references: BTreeSet::new(),
             deriver: None,
-            ca: Some(ca),
+            ca: Some(format!("fixed:{kind}{}:{}", h.algo, h.to_nix32())),
         };
-        self.add_computed(src, info, How::Copy(FileIngestion::Git), &mut None)
+        self.add_computed(src, info, How::Copy(method), &mut None)
     }
 
     /// All paths reachable from `roots` through references.

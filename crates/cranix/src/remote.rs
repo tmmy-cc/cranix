@@ -28,11 +28,72 @@ pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), Str
     Ok(())
 }
 
+/// This program under its own name, whatever link it was started through.
+pub fn own_program() -> Result<String, String> {
+    let program = std::env::current_exe().and_then(|p| p.canonicalize());
+    let program = program.map_err(|e| format!("finding cranix: {e}"))?;
+    Ok(program.to_string_lossy().into_owned())
+}
+
+/// The parameter of a [`StoreUri`] that names the store of `--eval-store`.
+const EVAL_STORE: &str = "eval-store";
+
+/// Has `cli` evaluate in the local store `named` and build in its own store.
+/// A store that is local as well is served by a process of its own, which
+/// the derivations are copied to as to any daemon.
+pub fn use_eval_store(cli: &mut crate::Cli, named: &str) -> Result<(), String> {
+    // Evaluation has a store of its own next to these.
+    if named.is_empty()
+        || named == "auto"
+        || named == "dummy://"
+        || StoreUri::parse(named).is_some()
+    {
+        return Ok(());
+    }
+    if cli.remote.is_none() && cli.store.is_none() {
+        cli.remote = crate::auto_daemon();
+    }
+    if cli.remote.is_none() {
+        let sd = crate::open_local_store(cli)?.dir;
+        let mut args = vec![own_program()?];
+        if let Some(s) = cli.store.take() {
+            args.extend(["--store".to_string(), s.to_string_lossy().into_owned()]);
+        }
+        args.extend(["daemon", "--stdio", "--force-trusted"].map(String::from));
+        cli.remote = Some(StoreUri {
+            kind: UriKind::Program(args),
+            params: [("store".to_string(), sd.as_str().to_string())].into(),
+        });
+    }
+    if let Some(u) = &mut cli.remote {
+        u.params.insert(EVAL_STORE.into(), named.into());
+    }
+    Ok(())
+}
+
 /// The local store that evaluation writes `.drv` files and sources into
 /// before they are copied to the daemon; it uses the daemon's store
 /// directory.
 pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
     let sd = uri.store_dir();
+    if let Some(named) = uri.params.get(EVAL_STORE) {
+        let store = match crate::local_url::parse(named)? {
+            Some(params) => crate::local_url::open(&params)?,
+            // A directory that the store is below.
+            None => crate::local_url::open(&BTreeMap::from([
+                ("root".to_string(), named.clone()),
+                ("store".to_string(), sd.as_str().to_string()),
+            ]))?,
+        };
+        if store.dir != sd {
+            return Err(format!(
+                "the evaluation store '{named}' is for paths in '{}' and the store for paths in '{}'",
+                store.dir.as_str(),
+                sd.as_str()
+            ));
+        }
+        return Ok(store);
+    }
     if sd == StoreDir::default() {
         return Store::open_chroot(&default_root());
     }
@@ -92,7 +153,7 @@ impl Session {
     pub fn open(uri: &StoreUri) -> Result<Session, String> {
         Ok(Session {
             conn: cranix_daemon::remote_store::open(uri)?,
-            local: matches!(uri.kind, UriKind::Unix(_)),
+            local: matches!(uri.kind, UriKind::Unix(_) | UriKind::Program(_)),
         })
     }
 
@@ -337,6 +398,40 @@ impl Session {
         self.conn.query_all_valid_paths()
     }
 
+    /// Whether the store is a daemon of this machine.
+    pub fn is_local(&self) -> bool {
+        self.local
+    }
+
+    /// Has the daemon repair what was changed of the closures of `paths`.
+    pub fn repair(&mut self, paths: &[StorePath]) -> Result<(), String> {
+        let targets: Vec<DerivedPath> = paths.iter().cloned().map(DerivedPath::Opaque).collect();
+        for (_, res) in self.conn.repair_paths(&targets)? {
+            if !res.status.success() {
+                return Err(res.error_msg);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<(), String> {
+        self.conn.add_signatures(p, sigs)
+    }
+
+    /// Has the daemon check its store; whether errors are left.
+    pub fn verify_store(&mut self, contents: bool, repair: bool) -> Result<bool, String> {
+        self.conn.set_log(LogOptions {
+            build_logs: cranix_store::activity::shows_plain_logs(),
+            ..Default::default()
+        });
+        self.conn.verify_store(contents, repair)
+    }
+
+    /// Stores `log` as the build log of `drv`.
+    pub fn add_build_log(&mut self, drv: &StorePath, log: &[u8]) -> Result<(), String> {
+        self.conn.add_build_log(drv, log)
+    }
+
     /// Has the daemon hard-link the identical files of its store.
     pub fn optimise_store(&mut self) -> Result<(), String> {
         self.conn.optimise_store()
@@ -355,6 +450,21 @@ impl Session {
     /// Adds `info.path` with the contents `nar` to the daemon's store.
     pub fn add_nar(&mut self, info: &cranix_store::PathInfo, nar: &[u8]) -> Result<(), String> {
         let nar_of = |_: &cranix_store::PathInfo, w: &mut dyn Write| w.write_all(nar);
+        let infos = [(info.clone(), cranix_store::Registered::default())];
+        self.conn.add_paths(&infos, &nar_of, false)
+    }
+
+    /// [`Session::add_nar`] for contents in a file.
+    pub fn add_nar_file(
+        &mut self,
+        info: &cranix_store::PathInfo,
+        nar: std::fs::File,
+    ) -> Result<(), String> {
+        if self.query_path_info(&info.path)?.is_some() {
+            return Ok(());
+        }
+        let nar_of =
+            |_: &cranix_store::PathInfo, w: &mut dyn Write| std::io::copy(&mut &nar, w).map(|_| ());
         let infos = [(info.clone(), cranix_store::Registered::default())];
         self.conn.add_paths(&infos, &nar_of, false)
     }

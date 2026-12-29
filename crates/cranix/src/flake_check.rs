@@ -10,6 +10,8 @@ use cranix_eval::eval::err;
 use cranix_eval::value::{Attrs, Context, CtxElem, Sym, Value};
 use cranix_eval::{Eval, R};
 
+use crate::progress::{detail, step};
+
 /// What a flake was found to hold.
 #[derive(Default)]
 pub struct Checked {
@@ -178,6 +180,7 @@ impl Checker<'_> {
     }
 
     fn derivation(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<Option<StorePath>> {
+        step(&format!("checking derivation {path}"));
         let r = (|| {
             let v = self.ev.force(v)?;
             let is_drv = matches!(&v, Value::Attrs(a) if self.ev.is_derivation(a)?);
@@ -199,10 +202,18 @@ impl Checker<'_> {
                 .map(|(p, _)| p))
         })();
         let what = format!("while checking the derivation '{path}'");
-        Ok(self.report(r, what, pos)?.flatten())
+        let drv = self.report(r, what, pos)?.flatten();
+        if let Some(d) = &drv {
+            detail(&format!(
+                "derivation evaluated to {}",
+                self.ev.store.dir.print(d)
+            ));
+        }
+        Ok(drv)
     }
 
     fn app(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking app '{path}'"));
         let r = (|| {
             let a = self.ev.force_attrs(v)?;
             for k in ["type", "program"] {
@@ -226,6 +237,7 @@ impl Checker<'_> {
     }
 
     fn overlay(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking overlay '{path}'"));
         let r = (|| {
             let v = self.ev.force(v)?;
             let Value::Lambda(def, _) = &v else {
@@ -249,12 +261,14 @@ impl Checker<'_> {
     }
 
     fn module(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking NixOS module '{path}'"));
         let r = self.ev.force(v);
         let what = format!("while checking the NixOS module '{path}'");
         self.report(r, what, pos).map(|_| ())
     }
 
     fn hydra_jobs(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking Hydra job '{path}'"));
         if path.matches('.').count() > self.ev.opts.max_call_depth {
             return err("stack overflow; max-call-depth exceeded");
         }
@@ -267,6 +281,7 @@ impl Checker<'_> {
                 let path = format!("{path}.{name}");
                 let job = self.ev.force_attrs(&v)?;
                 if self.ev.is_derivation(&job)? {
+                    step(&format!("checking Hydra job '{path}'"));
                     self.derivation(&path, &v, pos)?;
                 } else {
                     self.hydra_jobs(&path, &v, pos)?;
@@ -302,6 +317,7 @@ impl Checker<'_> {
     }
 
     fn nixos_configuration(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking NixOS configuration '{path}'"));
         let r = (|| {
             let mut v = v.clone();
             for k in ["config", "system", "build", "toplevel"] {
@@ -326,6 +342,7 @@ impl Checker<'_> {
     }
 
     fn template(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking template '{path}'"));
         let r = (|| {
             let a = self.ev.force_attrs(v)?;
             let Some(p) = a.get_str("path") else {
@@ -354,6 +371,7 @@ impl Checker<'_> {
     }
 
     fn bundler(&mut self, path: &str, v: &Value, pos: Option<Pos>) -> R<()> {
+        step(&format!("checking bundler '{path}'"));
         let r = self.ev.force(v).and_then(|v| match v {
             Value::Lambda(..) => Ok(()),
             _ => err("bundler must be a function"),
@@ -462,6 +480,7 @@ impl Checker<'_> {
         let mut entries = self.entries(&outputs)?;
         entries.sort_by_key(|(name, ..)| name != "hydraJobs");
         for (name, v, pos) in entries {
+            step(&format!("checking flake output '{name}'"));
             let r = self.output(&name, &v, pos);
             self.report(r, format!("while checking flake output '{name}'"), pos)?;
         }

@@ -50,7 +50,7 @@ fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-fn use_xdg(settings: &Settings) -> bool {
+pub fn use_xdg(settings: &Settings) -> bool {
     settings.use_xdg_base_directories
 }
 
@@ -68,7 +68,7 @@ pub fn profiles_dir() -> Result<PathBuf, String> {
 }
 
 /// Points `link` at `target` (as given) by renaming a new link over it.
-fn force_link(target: &Path, link: &Path) -> Result<(), String> {
+pub fn force_link(target: &Path, link: &Path) -> Result<(), String> {
     let tmp = link.with_file_name(format!(
         ".{}-tmp-{}",
         link.file_name().unwrap_or_default().to_string_lossy(),
@@ -126,10 +126,44 @@ pub fn default_profile(settings: &Settings) -> PathBuf {
     resolve().unwrap_or(link)
 }
 
+/// Makes `profile` the default profile of the user.
+pub fn switch_profile(settings: &Settings, profile: &Path) -> Result<(), String> {
+    let link = match use_xdg(settings) {
+        true => nix_user_state_dir().join("profile"),
+        false => home().join(".nix-profile"),
+    };
+    if let Some(dir) = link.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    }
+    force_link(profile, &link)
+}
+
 /// The profile `nix-env` uses without `-p`: `NIX_PROFILE`, or the default
 /// profile.
 pub fn default_env_profile(settings: &Settings) -> PathBuf {
     env_path("NIX_PROFILE").unwrap_or_else(|| default_profile(settings))
+}
+
+/// The entries at the end of every lookup path: the channels of the user and
+/// those of root.
+pub fn default_search(settings: &Settings) -> Vec<(String, String)> {
+    let root = nix_state_dir().join("profiles/per-user/root/channels");
+    let entries = [
+        ("", defexpr_dir(settings).join("channels")),
+        ("nixpkgs", root.join("nixpkgs")),
+        ("", root),
+    ];
+    let there = entries.into_iter().filter(|(_, p)| p.exists());
+    there
+        .map(|(prefix, p)| (prefix.to_string(), p.to_string_lossy().into_owned()))
+        .collect()
+}
+
+fn defexpr_dir(settings: &Settings) -> PathBuf {
+    match use_xdg(settings) {
+        true => nix_user_state_dir().join("defexpr"),
+        false => home().join(".nix-defexpr"),
+    }
 }
 
 /// `nix-env`'s default expression, `~/.nix-defexpr` (or
@@ -137,11 +171,7 @@ pub fn default_env_profile(settings: &Settings) -> PathBuf {
 /// missing, with `channels` (and `channels_root` for other users than
 /// root) linking to the channel profiles.
 pub fn default_defexpr(settings: &Settings) -> PathBuf {
-    let dir = if use_xdg(settings) {
-        nix_user_state_dir().join("defexpr")
-    } else {
-        home().join(".nix-defexpr")
-    };
+    let dir = defexpr_dir(settings);
     if fs::symlink_metadata(&dir).is_err() && fs::create_dir_all(&dir).is_ok() {
         let root_channels = nix_state_dir().join("profiles/per-user/root/channels");
         if let Ok(p) = profiles_dir() {
@@ -281,13 +311,12 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
         Some(n) => gens
             .iter()
             .find(|g| g.number == n)
-            .ok_or_else(|| format!("generation {n} does not exist"))?,
+            .ok_or_else(|| format!("profile version {n} does not exist"))?,
         None => {
-            let cur = cur.ok_or("no generation older than the current one exists")?;
-            gens.iter()
-                .rev()
-                .find(|g| g.number < cur)
-                .ok_or_else(|| format!("no generation older than the current ({cur}) exists"))?
+            let cur = cur.ok_or("no profile version older than the current one exists")?;
+            gens.iter().rev().find(|g| g.number < cur).ok_or_else(|| {
+                format!("no profile version older than the current ({cur}) exists")
+            })?
         }
     };
     eprintln!(

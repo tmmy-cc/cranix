@@ -110,7 +110,7 @@ valid_in_cranix "$slow"
 
 # A cranix daemon roots what its clients add until they disconnect, then
 # Nix's collector may take it.
-cx daemon --socket "$tmp/d.sock" > "$tmp/daemon.log" 2>&1 &
+"$cranix" --store "$s" --option substituters "" daemon --socket "$tmp/d.sock" > "$tmp/daemon.log" 2>&1 &
 daemon=$!
 i=0
 while [ ! -S "$tmp/d.sock" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done

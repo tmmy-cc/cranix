@@ -6,20 +6,24 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
-use cranix_core::StorePath;
 use cranix_core::nar;
-use cranix_core::signing::PublicKey;
+use cranix_core::signing::{PublicKey, SignerRef};
+use cranix_core::{StoreDir, StorePath};
 use cranix_daemon::client::StoreUri;
-use cranix_daemon::remote_store;
-use cranix_store::binary_cache::{read_signers, redact_url};
+use cranix_daemon::remote_store::{self, RemoteStore};
+use cranix_store::activity::Field;
+use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
+use cranix_store::build::BuildLogger;
 use cranix_store::pipe::piped;
 use cranix_store::select::{Filter, Reason, Selection, Selector};
 use cranix_store::substitute::{Substituters, default_keys, open_cache};
 use cranix_store::{PathInfo, Registered, Store};
 
-use crate::installable::{self, Item, Source};
+use crate::installable::{self, Item, Source, View};
+use crate::objects::Objects;
+use crate::store_paths::{Operands, at_store};
 use crate::{Cli, flake_cmd, open_local_store, parse_store_path};
 
 const USAGE: &str = "usage: cranix copy (--to URL | --to-nars DIR) [--dry-run] [--type TYPES] [--exclude-host GLOB]...
@@ -37,51 +41,116 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut out_link: Option<String> = None;
     let mut filter = Filter::default();
     let mut check_sigs = cli.settings.require_sigs;
-    let mut paths = Vec::new();
-    let mut stdin = false;
+    let mut substitute = false;
     let mut args = args.to_vec();
-    let source = installable::take_source(&mut args)?;
+    let mut of = Operands::new(&mut args, true)?;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{flag} requires an argument"))
-        };
+        let mut value = || it.next().cloned().ok_or_else(|| installable::no_value(a));
         match a.as_str() {
-            "--to" => to = Some(value("--to")?),
-            "--to-nars" => to_nars = Some(PathBuf::from(value("--to-nars")?)),
-            "--from" => from = Some(value("--from")?),
+            "--to" => to = Some(value()?),
+            "--to-nars" => to_nars = Some(PathBuf::from(value()?)),
+            "--from" => from = Some(value()?),
             "--no-check-sigs" => check_sigs = false,
             "--dry-run" => dry_run = true,
             "--include-outputs" => include_outputs = true,
-            "--profile" => profile = Some(value("--profile")?),
-            "--out-link" => out_link = Some(value("--out-link")?),
-            "--type" => filter.add_types(&value("--type")?)?,
-            "--exclude-host" => filter.hosts.push(value("--exclude-host")?),
-            "--exclude-name" => filter.names.push(value("--exclude-name")?),
-            "--exclude-class" => filter.add_classes(&value("--exclude-class")?)?,
+            "--profile" => profile = Some(value()?),
+            "-o" | "--out-link" => out_link = Some(value()?),
+            "-s" | "--substitute-on-destination" => substitute = true,
+            "--type" => filter.add_types(&value()?)?,
+            "--exclude-host" => filter.hosts.push(value()?),
+            "--exclude-name" => filter.names.push(value()?),
+            "--exclude-class" => filter.add_classes(&value()?)?,
             "--exclude-local" => filter.local = true,
-            "--stdin" => stdin = true,
-            f if installable::is_verbosity(f) => {}
-            f if f.starts_with('-') => return Err(format!("copy: unknown flag '{f}'\n{USAGE}")),
-            p => paths.push(p.to_string()),
+            _ => of.accept(a).map_err(|e| format!("copy: {e}\n{USAGE}"))?,
         }
     }
-    if stdin {
-        paths.extend(installable::from_stdin()?);
-    } else if paths.is_empty() && (to.is_some() || to_nars.is_some() || from.is_some()) {
-        paths.push(".".into());
+    if to.is_none() && to_nars.is_none() && from.is_none() {
+        return Err(crate::usage_error(
+            "nix",
+            "you must pass '--from' and/or '--to'",
+        ));
     }
-    let dir = cranix_core::StoreDir::default();
+    of.complete()?;
+    let dir = open_local_store(cli)?.dir.clone();
     let plain = |p: &String| {
         parse_store_path(&dir, p).is_ok()
             || p.starts_with('/')
                 && !p.contains(['^', '#'])
                 && !Path::new(p).join("flake.nix").exists()
     };
-    if source.is_value() || !paths.iter().all(plain) {
-        paths = installed_paths(cli, &source, &paths, from.is_some())?;
+    let is_plain = !of.source.is_value() && of.specs.iter().all(plain);
+    // What a link to each path is named after.
+    let mut names: Vec<(usize, String)> = Vec::new();
+    let mut paths = of.specs.clone();
+    if !is_plain && !of.derivation {
+        let made = installed_paths(cli, &of.source, &of.specs, from.is_some())?;
+        names = (made.iter())
+            .map(|m| (m.number, m.output.clone()))
+            .collect();
+        paths = made.into_iter().map(|m| m.path).collect();
+    }
+    let links = Links {
+        profile,
+        out_link,
+        names,
+    };
+    // Between two stores that are both elsewhere, and for what the ways
+    // below do not know.
+    let elsewhere = |u: &Option<String>| -> Result<bool, String> {
+        Ok(match u {
+            Some(u) => local_store(u)?.is_none(),
+            None => false,
+        })
+    };
+    let both = from.is_some() && to.is_some() && (elsewhere(&from)? || elsewhere(&to)?);
+    if both || of.all || of.derivation || !of.recursive || substitute {
+        if !filter.is_empty() || dry_run || to_nars.is_some() {
+            return Err(format!(
+                "copy: filters, --dry-run and --to-nars apply to whole closures of this store\n{USAGE}"
+            ));
+        }
+        let source = from
+            .as_ref()
+            .map_or_else(|| cli.clone(), |u| at_store(cli, u));
+        let dest = to
+            .as_ref()
+            .map_or_else(|| cli.clone(), |u| at_store(cli, u));
+        let recursive = std::mem::take(&mut of.recursive);
+        let of_paths = of.derivation || of.all;
+        if !of_paths {
+            of.source.file = None;
+            of.source.expr = None;
+            of.specs = paths.clone();
+        }
+        let mut wanted = of.paths(&source)?.1;
+        // In the order they were asked for.
+        let named = paths.iter().map(|p| parse_store_path(&dir, p));
+        let named = named.collect::<Result<Vec<_>, _>>();
+        let tops = match named {
+            Ok(p) if !of_paths => p,
+            _ => wanted.clone(),
+        };
+        if include_outputs {
+            wanted.extend(View::open(&source)?.outputs_within(&wanted)?);
+        }
+        let check_sigs = check_sigs && !to.as_deref().is_some_and(takes_unsigned);
+        let keys = check_sigs.then(|| default_keys(&cli.settings));
+        between(
+            &source,
+            &dest,
+            &wanted,
+            recursive,
+            keys.as_deref(),
+            substitute,
+        )?;
+        if links.is_empty() {
+            return Ok(());
+        }
+        if dest.remote.is_some() || crate::store_url(&dest).is_some() {
+            return Err("'--out-link' is not supported for this Nix store".into());
+        }
+        return links.make(&dest, &open_local_store(&dest)?, &tops);
     }
     let mut store = open_local_store(cli)?;
     let mut roots: Vec<StorePath> = paths
@@ -107,8 +176,6 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         roots = with_outputs(&store, roots)?;
     }
-    // The first path the copy was asked for is the one a profile or link
-    // points at, as in Nix.
     let tops: Vec<StorePath> = top_paths(&store, &paths)
         .unwrap_or_default()
         .into_iter()
@@ -116,11 +183,6 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         .collect();
     // A store at a path, `local?root=DIR`: the local-store copies below.
     let tops_local = tops.clone();
-    // The store of `--store`, `local` or `local?root=DIR`, or this one.
-    let this = match &cli.store {
-        Some(d) => local_store(&d.to_string_lossy())?.unwrap_or_default(),
-        None => at_root(&crate::default_root()),
-    };
     // Without one of them, the copy is between this store and the other.
     let local_dest: Option<Option<Params>> = match to.as_deref() {
         None => Some(None),
@@ -138,20 +200,30 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         && !dry_run
         && to_nars.is_none()
     {
-        let (src, dst) = match (f, t) {
-            (Some(f), Some(t)) => (f, t),
-            (Some(f), None) => (f, this),
-            (None, Some(t)) => (this, t),
-            (None, None) => (this.clone(), this),
+        // The store of `--store`, or that of this machine.
+        let open = |given: Option<Params>| match given {
+            Some(params) => crate::local_url::open(&params),
+            None if cli.remote.is_some() => {
+                crate::local_url::open(&at_root(&crate::default_root()))
+            }
+            None => open_local_store(cli),
+        };
+        let dest = match &to {
+            Some(u) => Some(u.as_str()),
+            None => cli.store.as_ref().and_then(|d| d.to_str()),
+        };
+        // As in Nix, which leaves out the root.
+        let name = match dest.is_some_and(crate::local_url::is_local) {
+            true => "local://",
+            false => "local",
         };
         return copy_between_local_stores(
             cli,
-            &src,
-            &dst,
+            open(f)?,
+            (open(t)?, name),
             &roots,
             &tops_local,
-            profile.as_deref(),
-            out_link.as_deref(),
+            &links,
             keys.as_deref(),
         );
     }
@@ -165,14 +237,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             (None, Some(uri)) if to.is_none() => {
                 copy_from_ssh(&store, &roots, &uri, keys.as_deref())?;
-                let top = tops_local.first().map(|p| store.dir.print(p));
-                return link_result(
-                    cli,
-                    &store,
-                    top.as_deref(),
-                    profile.as_deref(),
-                    out_link.as_deref(),
-                );
+                return links.make(cli, &store, &tops_local);
             }
             _ => {}
         }
@@ -192,15 +257,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
                 (_, Some(dir)) => export_nars(&store, &sel, &dir)?,
                 _ => unreachable!(),
             }
-            let top = tops.first().map(|p| store.dir.print(p));
-            link_result(
-                cli,
-                &store,
-                top.as_deref(),
-                profile.as_deref(),
-                out_link.as_deref(),
-            )?;
-            Ok(())
+            links.make(cli, &store, &tops)
         }
         (None, None, Some(from)) if filter.is_empty() && !dry_run => {
             let s = &cli.settings;
@@ -218,21 +275,180 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
                     redact_url(&from)
                 ));
             }
-            let top = tops.first().map(|p| store.dir.print(p));
-            link_result(
-                cli,
-                &store,
-                top.as_deref(),
-                profile.as_deref(),
-                out_link.as_deref(),
-            )?;
-            Ok(())
+            links.make(cli, &store, &tops)
         }
         (None, None, Some(_)) => Err(format!(
             "copy: filters and --dry-run apply to --to and --to-nars\n{USAGE}"
         )),
         _ => Err(USAGE.into()),
     }
+}
+
+/// Shows only what is said outside of activities, such as errors.
+#[derive(Debug)]
+struct OnlyErrors;
+
+impl BuildLogger for OnlyErrors {
+    fn start(&self, _: u64, _: &str, _: &str) {}
+    fn line(&self, _: u64, _: &str) {}
+    fn stop(&self, _: u64) {}
+    fn message(&self, text: &str) {
+        eprintln!("{text}");
+    }
+    fn start_activity(&self, _: u64, _: u64, _: &str, _: &[Field], _: u64) {}
+}
+
+/// A store that paths are copied to.
+enum Dest {
+    Local(Box<Store>),
+    Remote(Box<dyn RemoteStore>),
+    Cache(Box<BinaryCache>, Vec<SignerRef>),
+}
+
+/// Copies `paths`, which come after those they refer to, from the store of
+/// `source` to that of `dest`, whatever kind each of them is, with their
+/// closures if `recursive` is set. What the destination has is left out,
+/// after it got what it can from its substituters if `substitute` is set.
+/// Paths have to be signed by one of `keys`, if there are any.
+pub fn between(
+    source: &Cli,
+    dest: &Cli,
+    paths: &[StorePath],
+    recursive: bool,
+    keys: Option<&[PublicKey]>,
+    substitute: bool,
+) -> Result<(), String> {
+    let mut view = View::open(source)?;
+    let mut wanted: BTreeSet<StorePath> = paths.iter().cloned().collect();
+    if recursive {
+        wanted = view.closure(wanted)?;
+    }
+    let dir = view.dir().clone();
+    let (mut to, name) = if let Some(uri) = &dest.remote {
+        let mut remote = remote_store::open(uri)?;
+        remote.set_store_dir(dir.clone());
+        (Dest::Remote(remote), uri.to_string())
+    } else if let Some(url) = crate::store_url(dest) {
+        let s = &dest.settings;
+        let cache = open_cache(&url, s)?;
+        // Later builds learn that the cache has the paths.
+        let (positive, negative) = (s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl);
+        let this = Cli {
+            store: None,
+            ..dest.clone()
+        };
+        let cache = match open_local_store(&this) {
+            Ok(store) => {
+                let disk = store.narinfo_cache(&cache.url, positive, negative);
+                cache.with_narinfo_cache(disk)
+            }
+            Err(_) => cache,
+        };
+        cache.init_for_writing(&dir)?;
+        let files = dest.settings.secret_key_files.iter().map(String::as_str);
+        let signers = read_signers(files.chain(cache.secret_keys()), &dest.settings)?;
+        let name = cache.shown().to_string();
+        (Dest::Cache(Box::new(cache), signers), name)
+    } else {
+        let store = open_local_store(dest)?;
+        let is_url = dest.store.as_ref().and_then(|d| d.to_str());
+        let is_url = is_url.is_some_and(crate::local_url::is_local);
+        let name = match is_url || store.dir.as_str() == "/nix/store" {
+            true => "local://".to_string(),
+            false => format!("{}/", store.dir.as_str()),
+        };
+        (Dest::Local(Box::new(store)), name)
+    };
+    let present: BTreeSet<StorePath> = match &mut to {
+        Dest::Remote(r) if substitute => r.substitute_and_query(&wanted)?,
+        Dest::Remote(r) => r.query_valid_paths(&wanted)?,
+        Dest::Local(s) => wanted.iter().filter(|p| s.is_valid(p)).cloned().collect(),
+        Dest::Cache(c, _) => {
+            let all: Vec<&StorePath> = wanted.iter().collect();
+            let there = in_order(
+                &vec![Vec::new(); all.len()],
+                dest.settings.http_connections()?,
+                |i| c.file_exists(&format!("{}.narinfo", all[i].hash_part())),
+            )?;
+            let there = all.into_iter().zip(there).filter(|(_, t)| *t);
+            there.map(|(p, _)| p.clone()).collect()
+        }
+    };
+    let missing = wanted.difference(&present).cloned().collect();
+    let missing = view.sorted(&missing)?;
+    if !source.quiet {
+        eprintln!("copying {} paths...", missing.len());
+    }
+    let from = match (&source.remote, crate::store_url(source)) {
+        // The daemon of this machine stands for its store.
+        (Some(uri), _) if !matches!(uri.kind, cranix_daemon::client::UriKind::Unix(_)) => {
+            format!(" from '{uri}'")
+        }
+        (None, Some(url)) => format!(" from '{}'", redact_url(&url)),
+        _ => String::new(),
+    };
+    // A cache serves many paths at a time. They come with their closures.
+    let at_once = match (&mut to, crate::store_url(source)) {
+        (Dest::Local(s), Some(url)) if recursive => Some((s, open_cache(&url, &source.settings)?)),
+        _ => None,
+    };
+    if let Some((store, cache)) = at_once {
+        for p in &missing {
+            let entry = view.valid(p)?;
+            let trusted = |k: &[PublicKey]| entry.info.is_trusted(&dir, k, &entry.reg.sigs);
+            if keys.is_some_and(|k| !trusted(k)) {
+                return Err(unsigned(&dir, p));
+            }
+        }
+        let s = &source.settings;
+        store.set_substituters(
+            Substituters::new(vec![cache], Vec::new(), false, s.max_substitution_jobs)
+                // The cache has them, whatever it said before.
+                .narinfo_ttls(s.narinfo_cache_positive_ttl, 0),
+        );
+        let logger: Option<Arc<dyn BuildLogger>> = match source.quiet {
+            true => Some(Arc::new(OnlyErrors)),
+            false => None,
+        };
+        let failed = store.substitute_paths_logged(&missing, logger.as_ref())?;
+        return match failed.first() {
+            Some(p) => Err(format!("path '{}' could not be copied{from}", dir.print(p))),
+            None => Ok(()),
+        };
+    }
+    let mut objects = Objects::open(source)?;
+    for p in &missing {
+        cranix_store::interrupt::check()?;
+        let entry = view.valid(p)?;
+        let info = &entry.info;
+        let reg = Registered {
+            ultimate: false,
+            ..entry.reg.clone()
+        };
+        let trusted = |k: &[PublicKey]| info.is_trusted(&dir, k, &reg.sigs);
+        if matches!(to, Dest::Local(_)) && keys.is_some_and(|k| !trusted(k)) {
+            return Err(unsigned(&dir, p));
+        }
+        if !source.quiet {
+            eprintln!("copying path '{}'{from} to '{name}'...", dir.print(p));
+        }
+        let object = objects.object(p)?;
+        match &mut to {
+            Dest::Local(s) => piped(
+                |w| nar::dump(&object.files, w).map_err(|e| e.to_string()),
+                |nar| s.import_from(info, &reg, nar),
+            )?,
+            Dest::Remote(r) => r.add_paths(
+                &[(info.clone(), reg.clone())],
+                &|_: &PathInfo, w: &mut dyn Write| nar::dump(&object.files, w),
+                keys.is_some(),
+            )?,
+            Dest::Cache(c, signers) => {
+                c.add_path(&dir, &object.files, info, &reg.sigs, signers)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The parameters of a local store URL.
@@ -242,17 +458,14 @@ type Params = std::collections::BTreeMap<String, String>;
 /// the source store's files when they are there and its narinfo when not.
 fn copy_between_local_stores(
     cli: &Cli,
-    src: &Params,
-    dst: &Params,
+    mut src: Store,
+    (mut dst, name): (Store, &str),
     roots: &[StorePath],
     tops: &[StorePath],
-    profile: Option<&str>,
-    out_link: Option<&str>,
+    links: &Links,
     keys: Option<&[PublicKey]>,
 ) -> Result<(), String> {
-    let mut src = crate::local_url::open(src)?;
     src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
-    let mut dst = crate::local_url::open(dst)?;
     dst.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     let closure = src.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
     let missing: Vec<StorePath> = closure.into_iter().filter(|p| !dst.is_valid(p)).collect();
@@ -277,22 +490,13 @@ fn copy_between_local_stores(
             }
             host
         };
-        eprintln!(
-            "copying path '{}' to '{}'...",
-            src.dir.print(&p),
-            if dst.dir.as_str() == "/nix/store" {
-                "local://".to_string()
-            } else {
-                format!("{}/", dst.dir.as_str())
-            }
-        );
+        eprintln!("copying path '{}' to '{name}'...", src.dir.print(&p),);
         piped(
             |w| nar::dump(&files, w).map_err(|e| e.to_string()),
             |nar| dst.import_from(&info, &reg, nar),
         )?;
     }
-    let top = tops.first().map(|p| dst.dir.print(p));
-    link_result(cli, &dst, top.as_deref(), profile, out_link)
+    links.make(cli, &dst, tops)
 }
 
 /// Whether a store of this machine is asked to do without signatures.
@@ -308,9 +512,7 @@ fn local_store(uri: &str) -> Result<Option<Params>, String> {
         return Ok(Some(params));
     }
     // A directory at the root of a store, as Nix takes a bare path.
-    Ok(Path::new(uri)
-        .is_absolute()
-        .then(|| at_root(Path::new(uri))))
+    Ok(crate::local_url::directory(uri).map(|root| at_root(&root)))
 }
 
 fn at_root(root: &Path) -> Params {
@@ -324,20 +526,23 @@ fn installed_paths(
     source: &Source,
     specs: &[String],
     from: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<flake_cmd::Made>, String> {
     let ev = installable::eval_for(cli, source)?;
     if !from {
-        return flake_cmd::realise_installables(&ev, cli, source, specs);
+        return flake_cmd::realise_outputs(&ev, cli, source, specs);
     }
     let dir = ev.store.dir.clone();
     let mut out = Vec::new();
-    for i in installable::items_of(cli, source, specs, &dir, &mut Some(ev.clone()))?
-        .into_iter()
-        .flatten()
-    {
+    let items = installable::items_of(cli, source, specs, &dir, &mut Some(ev.clone()))?;
+    for (number, i) in items.into_iter().flatten().enumerate() {
+        let made = |p: &StorePath, output: &str| flake_cmd::Made {
+            path: dir.print(p),
+            number,
+            output: output.into(),
+        };
         let (d, outs) = match i {
             Item::Path(p, _) => {
-                out.push(dir.print(&p));
+                out.push(made(&p, "out"));
                 continue;
             }
             Item::Built(d, outs) => (d, outs),
@@ -350,7 +555,7 @@ fn installed_paths(
                     dir.print(&d)
                 )
             })?;
-            out.push(dir.print(&p));
+            out.push(made(&p, &o));
         }
     }
     Ok(out)
@@ -375,29 +580,47 @@ fn top_paths(store: &Store, paths: &[String]) -> Result<Vec<StorePath>, String> 
         .collect()
 }
 
-/// `--profile` makes a new generation of the profile point at `top`;
-/// `--out-link` links `top` under that name, as Nix's `copy` does before
-/// the closure can be collected.
-fn link_result(
-    cli: &Cli,
-    store: &Store,
-    top: Option<&str>,
-    profile: Option<&str>,
-    out_link: Option<&str>,
-) -> Result<(), String> {
-    let Some(top) = top else {
-        return Ok(());
-    };
-    if let Some(p) = profile {
-        let p = crate::profiles::absolute(std::path::Path::new(p))?;
-        crate::profiles::set_generation(cli, store, &p, top)?;
+/// What points at the copied paths afterwards.
+struct Links {
+    /// `--profile`, which gets a new generation.
+    profile: Option<String>,
+    /// `--out-link`, which the links are named after.
+    out_link: Option<String>,
+    /// The number and the output of each path, where they are known.
+    names: Vec<(usize, String)>,
+}
+
+impl Links {
+    fn is_empty(&self) -> bool {
+        self.profile.is_none() && self.out_link.is_none()
     }
-    if let Some(link) = out_link {
-        let link = crate::profiles::absolute(std::path::Path::new(link))?;
-        flake_cmd::place_link(&link, top)?;
-        store.add_indirect_root(&link)?;
+
+    fn make(&self, cli: &Cli, store: &Store, tops: &[StorePath]) -> Result<(), String> {
+        if let Some(p) = &self.profile {
+            let [top] = tops else {
+                return Err(format!(
+                    "'--profile' requires that the arguments produce a single store path, but there are {}",
+                    tops.len()
+                ));
+            };
+            let p = crate::profiles::absolute(Path::new(p))?;
+            crate::profiles::set_generation(cli, store, &p, &store.dir.print(top))?;
+        }
+        let Some(base) = &self.out_link else {
+            return Ok(());
+        };
+        for (i, top) in tops.iter().enumerate() {
+            let (number, output) = match self.names.get(i) {
+                Some((n, o)) => (*n, o.as_str()),
+                None => (i, "out"),
+            };
+            let link = crate::build_cmd::link_name(base, number, 1, output);
+            let link = crate::profiles::absolute(Path::new(&link))?;
+            flake_cmd::place_link(&link, &store.dir.print(top))?;
+            store.add_indirect_root(&link)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// `roots` with the valid outputs of every derivation in their closure,
@@ -441,6 +664,13 @@ fn copy_to_ssh(
     remote.add_paths(&infos, &nar_of, check_sigs)
 }
 
+fn unsigned(dir: &StoreDir, p: &StorePath) -> String {
+    format!(
+        "cannot add path '{}' because it lacks a signature by a trusted key",
+        dir.print(p)
+    )
+}
+
 /// Refuses a path of another store that is neither content-addressed nor
 /// signed by one of `keys`; `None` takes every path.
 fn check_signature(
@@ -450,10 +680,9 @@ fn check_signature(
     keys: Option<&[PublicKey]>,
 ) -> Result<(), String> {
     match keys {
-        Some(keys) if !info.is_trusted(&store.dir, keys, &reg.sigs) => Err(format!(
-            "cannot add path '{}' because it lacks a signature by a trusted key",
-            store.dir.print(&info.path)
-        )),
+        Some(keys) if !info.is_trusted(&store.dir, keys, &reg.sigs) => {
+            Err(unsigned(&store.dir, &info.path))
+        }
         _ => Ok(()),
     }
 }
@@ -561,11 +790,10 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     key_files.extend(cache.secret_keys());
     let keys = read_signers(key_files, s)?;
     let paths: Vec<&StorePath> = sel.take.iter().map(|(p, _)| p).collect();
-    let known = in_order(
-        &vec![Vec::new(); paths.len()],
-        s.max_substitution_jobs,
-        |i| cache.file_exists(&format!("{}.narinfo", paths[i].hash_part())),
-    )?;
+    let connections = s.http_connections()?;
+    let known = in_order(&vec![Vec::new(); paths.len()], connections, |i| {
+        cache.file_exists(&format!("{}.narinfo", paths[i].hash_part()))
+    })?;
     let mut infos = Vec::new();
     let mut numbers = HashMap::new();
     // The numbers of the paths that each one refers to, which come first.
@@ -579,7 +807,8 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
         numbers.insert((*p).clone(), infos.len());
         infos.push(info);
     }
-    in_order(&references, s.upload_jobs, |i| {
+    eprintln!("copying {} paths...", infos.len());
+    in_order(&references, connections, |i| {
         let (p, info) = (&infos[i].path, &infos[i]);
         eprintln!(
             "copying path '{}' to '{}'...",
@@ -594,7 +823,6 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     for r in store.realisations_of(&taken)? {
         cache.add_realisation(&r, &keys)?;
     }
-    eprintln!("copied {} paths", infos.len());
     Ok(())
 }
 

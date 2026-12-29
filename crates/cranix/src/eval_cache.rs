@@ -4,9 +4,9 @@
 //! stored in one JSON file per locked flake under
 //! `$XDG_CACHE_HOME/cranix/eval-cache-v2` (or `~/.cache/cranix/...`), named
 //! by the flake's fingerprint. Within a file, an entry is keyed by the
-//! command kind, output mode, system, store directory, the settings that
-//! change what an evaluation gives, and the attribute fragment. A flake without a fingerprint (a dirty tree or an unlocked
-//! input) and impure evaluation get no cache; the `eval-cache` setting
+//! command kind, output mode, system, source in the store, the settings that
+//! change what an evaluation gives, and the attribute fragment. A flake
+//! without a fingerprint (one with an unlocked input) and impure evaluation get no cache; the `eval-cache` setting
 //! (`--no-eval-cache`) turns it off.
 
 use std::path::PathBuf;
@@ -42,6 +42,7 @@ impl EvalCache {
             || restricted
             || !ev.opts.pure
             || !cli.settings.eval_cache
+            || cli.debugger
             || cli.settings.eval_profiler != "disabled"
             || locked.flake.force_dirty
         {
@@ -63,7 +64,9 @@ impl EvalCache {
         let key = format!(
             "{what}\u{0}{}\u{0}{}\u{0}{settings}\u{0}{frag}",
             cli.system(),
-            ev.store.dir.as_str()
+            // Names the store too. A file of a working tree can change
+            // between copying it and looking for its fingerprint.
+            ev.store.dir.print(&locked.flake.store_path)
         );
         Some(EvalCache {
             path: base.join(FORMAT).join(format!("{fp}.json")),

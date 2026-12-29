@@ -253,8 +253,8 @@ outputs it copies, signed with the copy keys.
 
 **Upload while building.** With `upload-to` (`build --upload-to URL`), each
 output goes to that cache as soon as it is built and registered, while
-later builds run, on `upload-jobs` threads (default 4), as many as `copy
---to` uses. Any cache URL works, the registry caches included. A path is uploaded only once every
+later builds run, on `upload-jobs` threads (default 4). `copy --to` makes
+up to `http-connections` uploads at a time. Any cache URL works, the registry caches included. A path is uploaded only once every
 path it references is in the cache, and its NAR before its narinfo, so the
 cache holds complete closures at every moment, also when the build is
 stopped half way. At the end the closures of the requested outputs are in
@@ -783,7 +783,7 @@ installable, and a passing `flake check`, keep their results (the printed value,
 build) in an evaluation cache under `$XDG_CACHE_HOME/cranix/eval-cache-v2`,
 one JSON file per flake fingerprint, so a repeated command on the same
 locked flake only locks it; derivations a cached entry names must be valid
-in the store. Dirty trees, unlocked inputs and `--impure` get no cache, and
+in the store. Unlocked inputs and `--impure` get no cache, and
 `--no-eval-cache` (the `eval-cache` setting) turns it off. `run`, `shell` and `develop` use outputs that
 are already in the host store and build the missing ones: through the
 daemon given with `--store` (such as `--store daemon` for the system Nix
@@ -946,7 +946,14 @@ such as close names for a missing attribute or an undefined variable.
 variables, attribute paths (`pkgs.hel<Tab>`) and commands with Tab, keeps
 its history in `$XDG_STATE_HOME/cranix/repl-history` (default
 `~/.local/state`), and shows Nix 2.35.6's documentation of builtins with
-`:doc map`, and the `/** … */` comment of a function or attribute. Piped input is read as before. It has no debugger.
+`:doc map`, and the `/** … */` comment of a function or attribute. Piped input is read as before.
+
+`--debugger` stops where the evaluation fails, or where it calls
+`builtins.break`, in a REPL with the variables of that place. `:bt` shows
+the trace, `:st N` goes to a frame of it, `:env` lists the variables, `:s`
+does one step and `:c` goes on. Errors that `tryEval` catches stop too,
+unless `--ignore-try` is given; `debugger-on-trace` and `debugger-on-warn`
+stop at `builtins.trace` and `builtins.warn`.
 
 Deprecated constructs that Lix warns about, and the `rec { }` shadowing
 that cranix lints, are accepted silently, as in Nix. The settings `deprecation-warnings` and `deprecation-errors` (in
@@ -1032,6 +1039,10 @@ set to a non-empty value.
   `legacyPackages`, nested `hydraJobs`, non-derivation and broken outputs;
   and `nixpkgs#hello.drvPath`. `--network` adds remote Git and GitHub inputs.
   The unit tests round-trip a `flake.lock` written by Nix.
+* `tests/commands.py` runs the scripts of `tests/commands/` with cranix and
+  with the reference Nix, each on a store of its own, and compares the output
+  and exit status of every command: `nix-store`, `nix-shell`, `nix-channel`,
+  `nix-env`, `nix develop`, the commands of the store and those of a daemon.
 * `tests/store-query.py` compares the answers of `nix-store --query` with
   those of Nix, for the outputs, derivations and links of a small closure.
 * `tests/git-hashing.py` compares the `git` hashing mode with Nix:

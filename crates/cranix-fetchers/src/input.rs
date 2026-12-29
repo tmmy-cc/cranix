@@ -536,13 +536,17 @@ impl Input {
     pub fn fingerprint(&self, store: &Store) -> Option<String> {
         match self.ty().as_str() {
             "git" => {
-                let rev = self.get_rev().ok()??;
+                let (rev, changes) = match self.get_rev().ok()? {
+                    Some(rev) => (rev, String::new()),
+                    None => crate::git::workdir_fingerprint(self)?,
+                };
                 let mut fp = rev;
                 for (k, mark) in [("submodules", ";s"), ("exportIgnore", ";e"), ("lfs", ";l")] {
                     if get_bool(&self.attrs, k).ok()?.unwrap_or(false) {
                         fp.push_str(mark);
                     }
                 }
+                fp.push_str(&changes);
                 Some(fp)
             }
             "github" | "gitlab" | "sourcehut" => self.get_rev().ok()?,
@@ -623,7 +627,10 @@ impl Input {
         }
         let r = (|| {
             let (tree, mut fin) = self.fetch_tree(store)?;
-            let sp = tree_to_store(store, tree, fin.fingerprint(store), &fin.get_name())?;
+            // The files of a working tree can change while they are copied.
+            let fixed = fin.ty() != "git" || fin.get_rev()?.is_some();
+            let print = fixed.then(|| fin.fingerprint(store)).flatten();
+            let sp = tree_to_store(store, tree, print, &fin.get_name())?;
             fin.set("narHash", storeutil::nar_hash(store, &sp)?.to_sri());
             check_locks(self, &fin)?;
             Ok((sp, fin))

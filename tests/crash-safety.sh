@@ -106,7 +106,7 @@ NIX
 }
 
 check_store() {
-  bounded cx store verify --all --check-contents > /dev/null 2> "$tmp/verify.err" \
+  bounded cx store verify --all --check-contents --no-trust > /dev/null 2> "$tmp/verify.err" \
     || fail "store verify after $1: $(cat "$tmp/verify.err")"
   # A registered path exists, with every path it refers to registered.
   for p in $(cx store ls); do

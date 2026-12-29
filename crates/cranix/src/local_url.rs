@@ -2,7 +2,7 @@
 //! `local://ROOT?PARAMS`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cranix_fetchers::url::{percent_decode, percent_encode};
 use cranix_store::Store;
@@ -65,6 +65,13 @@ pub fn print(params: &BTreeMap<String, String>) -> String {
 pub fn of_root(root: &Path) -> String {
     let root = percent_encode(&root.to_string_lossy(), "/:");
     format!("local?root={root}")
+}
+
+/// The directory that `uri` names, the root of a store: a word with a slash
+/// that is no URL.
+pub fn directory(uri: &str) -> Option<PathBuf> {
+    let is_path = uri.contains('/') && !uri.contains("://") && !is_local(uri);
+    is_path.then(|| std::path::absolute(uri).unwrap_or_else(|_| uri.into()))
 }
 
 #[cfg(test)]

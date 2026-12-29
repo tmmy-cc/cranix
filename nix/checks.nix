@@ -134,6 +134,8 @@ in
         cat > shell.nix <<'NIX'
         derivation { name = "shell"; system = builtins.currentSystem; builder = "/bin/sh"; GREETING = "hello from shell.nix"; }
         NIX
+        # Without it, nix-shell builds the bash of nixpkgs.
+        export NIX_BUILD_SHELL=bash
         test "$(nix-shell --run 'echo "$GREETING"')" = 'hello from shell.nix'
         nix-channel --add https://example.invalid/nixpkgs-unstable
         test "$(nix-channel --list)" = 'nixpkgs https://example.invalid/nixpkgs-unstable'

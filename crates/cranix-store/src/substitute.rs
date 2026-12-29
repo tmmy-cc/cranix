@@ -354,6 +354,17 @@ impl Store {
         found
     }
 
+    /// The cache that offers `p`, and what it says of it.
+    pub(crate) fn offer_of(&self, p: &StorePath) -> Option<(&BinaryCache, NarInfo)> {
+        let (i, ni) = self.lookup(p)?;
+        Some((&self.subst.caches[i], ni))
+    }
+
+    /// The caches in the order they are asked.
+    pub fn caches(&self) -> impl Iterator<Item = &BinaryCache> {
+        self.cache_order().iter().map(|&i| &self.subst.caches[i])
+    }
+
     /// Looks up `paths` in parallel so later `lookup`s hit the cache.
     fn prefetch(&self, paths: &[StorePath]) {
         let todo: Vec<StorePath> = {

@@ -21,6 +21,7 @@ use crate::build_users::{self, BuildUser};
 use crate::cancel::{CANCELLED, Cancel, Failures};
 use crate::cgroup::{self, Cgroup, CpuTimes};
 use crate::external_builder::{self, ExternalBuilder};
+use crate::failure;
 use crate::nar_import::PathLock;
 use crate::output_checks::{OutputChecks, PLAIN_LIMITS, exported_paths, wrong_type};
 use crate::sandbox::{self, Sandbox, SandboxMode};
@@ -213,7 +214,7 @@ impl BuildLog {
             // Structured messages from the builder (stdenv's setPhase) are
             // passed on and logged, but Nix does not show them as output.
             None if line.starts_with("@nix ") => {}
-            None if self.print => eprintln!("{}> {line}", self.name),
+            None if self.print => eprintln!("{}", crate::activity::log_line(&self.name, line)),
             None => {}
         }
     }
@@ -277,7 +278,7 @@ impl Default for BuildOptions {
             jobs: n,
             local_running: Default::default(),
             cores: n,
-            print_logs: false,
+            print_logs: crate::activity::shows_plain_logs(),
             keep_failed: false,
             keep_going: false,
             cancel: None,
@@ -714,7 +715,9 @@ impl Store {
         }
 
         if !needed.is_empty() {
-            if !self.can_build() && opts.hook.is_none() {
+            // What cranix does itself needs no process that sees the paths.
+            let own = |p: &StorePath| loaded[p].builder.starts_with("builtin:");
+            if !self.can_build() && opts.hook.is_none() && !needed.iter().all(own) {
                 return Err(self.cannot_build());
             }
             self.run_scheduler(&loaded, &needed, opts, &built, up, builds)?;
@@ -969,10 +972,11 @@ impl Store {
         up: Option<&Uploads>,
     ) -> Result<()> {
         let outputs = if needs_resolution(drv) {
-            self.build_resolved(drv_path, drv, all, opts, built, progress)?
+            self.build_resolved(drv_path, drv, all, opts, built, progress)
         } else {
-            self.build_derivation(drv_path, drv, all, opts, progress)?
+            self.build_derivation(drv_path, drv, all, opts, progress)
         };
+        let outputs = outputs.inspect_err(|_| failure::note(failure::Failure::Build))?;
         if let Some(up) = up {
             up.submit_built(outputs.values());
         }
@@ -1181,7 +1185,7 @@ impl Store {
             };
             // It may have waited for a slot.
             opts.check_cancelled()?;
-            if !self.can_build() {
+            if !self.can_build() && !drv.builder.starts_with("builtin:") {
                 return Err(self.cannot_build());
             }
             if let Some(e) = opts.refusal(&drv_s, drv) {
@@ -1223,7 +1227,8 @@ impl Store {
             if let Some(b) = drv.builder.strip_prefix("builtin:") {
                 match b {
                     "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, opts, &log)?,
-                    "buildenv" => crate::buildenv::run(drv, &self.real_path(&outputs[0].1))?,
+                    "buildenv" => crate::buildenv::run(drv, self, &self.real_path(&outputs[0].1))?,
+                    "unpack-channel" => self.unpack_channel(drv, &self.real_path(&outputs[0].1))?,
                     _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
                 }
             } else {
@@ -1298,6 +1303,40 @@ impl Store {
             .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))
     }
 
+    /// The contents of `.attrs.json` and `.attrs.sh` for the structured
+    /// attributes `json` of `drv`, whose outputs are at `output`.
+    pub fn structured_attrs(
+        &self,
+        json: &str,
+        drv: &Derivation,
+        output: &dyn Fn(&str) -> Option<String>,
+        inputs: &BTreeSet<StorePath>,
+    ) -> Result<(String, String)> {
+        let mut v: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("parsing __json: {e}"))?;
+        // As Nix does, `outputs` maps each output to its path.
+        if let Some(o) = v.as_object_mut() {
+            let outs: serde_json::Map<String, serde_json::Value> = drv
+                .outputs
+                .keys()
+                .filter_map(|n| Some((n.clone(), output(n)?.into())))
+                .collect();
+            o.insert("outputs".into(), outs.into());
+            // Each graph lists the path infos of the closure of its paths.
+            let graphs = match o.get("exportReferencesGraph") {
+                Some(serde_json::Value::Object(g)) => g.clone(),
+                _ => Default::default(),
+            };
+            for (name, paths) in graphs {
+                let roots = exported_paths(&paths)?;
+                let closure = self.export_references(roots, inputs)?;
+                o.insert(name, self.path_infos_json(&closure)?);
+            }
+        }
+        let sh = attrs_sh(&v);
+        Ok((v.to_string(), sh))
+    }
+
     /// The path infos of `paths` as Nix writes them into `.attrs.json`.
     fn path_infos_json(&self, paths: &BTreeSet<StorePath>) -> Result<serde_json::Value> {
         let mut list = Vec::new();
@@ -1348,6 +1387,11 @@ impl Store {
         Ok(s)
     }
 
+    /// The closure of the inputs of `drv`, which are valid.
+    pub fn input_closure_of(&self, drv: &Derivation) -> Result<BTreeSet<StorePath>> {
+        self.input_closure(drv, &HashMap::new())
+    }
+
     /// The closure of a derivation's inputs: what a sandboxed builder can
     /// see, and what outputs may refer to besides each other.
     pub(crate) fn input_closure(
@@ -1368,6 +1412,52 @@ impl Store {
             }
         }
         self.closure(inputs)
+    }
+
+    /// Fails if the output `name`, which was written to `real`, is a fixed
+    /// one with other contents than the derivation says. Returns its content
+    /// address.
+    pub(crate) fn check_fixed(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        name: &str,
+        real: &Path,
+        nar_hash: &Hash,
+        references: &BTreeSet<StorePath>,
+    ) -> Result<Option<String>> {
+        let Some((method, want)) = drv.outputs[name].fixed() else {
+            return Ok(None);
+        };
+        let p = method.make_path(&self.dir, &want, &drv.name, references, false)?;
+        let got = match method.ingestion() {
+            FileIngestion::Flat => {
+                crate::ca::check_flat_output(real, &self.dir.print(&p))?;
+                let contents = fs::read(real).map_err(|e| format!("reading output: {e}"))?;
+                Hash::digest(want.algo, &contents)
+            }
+            FileIngestion::Recursive if want.algo == HashAlgo::Sha256 => nar_hash.clone(),
+            FileIngestion::Recursive => {
+                let mut sink = HashSink::new(want.algo);
+                nar::dump(real, &mut sink).map_err(|e| e.to_string())?;
+                sink.finish().0
+            }
+            FileIngestion::Git => {
+                cranix_core::git::dump_hash(real, want.algo)
+                    .map_err(|e| format!("hashing output: {e}"))?
+                    .1
+            }
+        };
+        if got != want {
+            failure::note(failure::Failure::HashMismatch);
+            return Err(format!(
+                "hash mismatch in fixed-output derivation '{}':\n  specified: {}\n     got:    {}",
+                self.dir.print(drv_path),
+                want.to_sri(),
+                got.to_sri()
+            ));
+        }
+        Ok(Some(method.content_address(&want)))
     }
 
     /// Fails if the output `name` is a fixed one with references: its path
@@ -1425,44 +1515,9 @@ impl Store {
                 false => refs::scan_path(&real, candidates)
                     .map_err(|e| format!("scanning references: {e}"))?,
             };
-            let mut ca = None;
-            if let Some((method, want)) = drv.outputs[*name].fixed() {
-                if let Err(e) = method.make_path(&self.dir, &want, &drv.name, &references, false) {
-                    fsutil::remove_all(&real)?;
-                    return Err(e);
-                }
-                if method.ingestion() == FileIngestion::Flat {
-                    crate::ca::check_flat_output(&real, &self.dir.print(p))
-                        .or_else(|e| fsutil::remove_all(&real).and(Err(e)))?;
-                }
-                let got = match method.ingestion() {
-                    FileIngestion::Flat => Hash::digest(
-                        want.algo,
-                        &fs::read(&real).map_err(|e| format!("reading output: {e}"))?,
-                    ),
-                    FileIngestion::Recursive if want.algo == HashAlgo::Sha256 => nar_hash.clone(),
-                    FileIngestion::Recursive => {
-                        let mut sink = HashSink::new(want.algo);
-                        nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
-                        sink.finish().0
-                    }
-                    FileIngestion::Git => {
-                        cranix_core::git::dump_hash(&real, want.algo)
-                            .map_err(|e| format!("hashing output: {e}"))?
-                            .1
-                    }
-                };
-                if got != want {
-                    fsutil::remove_all(&real)?;
-                    return Err(format!(
-                        "hash mismatch in fixed-output derivation '{}':\n  specified: {}\n     got:    {}",
-                        self.dir.print(drv_path),
-                        want.to_sri(),
-                        got.to_sri()
-                    ));
-                }
-                ca = Some(method.content_address(&want));
-            }
+            let ca = self
+                .check_fixed(drv_path, drv, name, &real, &nar_hash, &references)
+                .or_else(|e| fsutil::remove_all(&real).and(Err(e)))?;
             if let Err(e) = self.check_fixed_references(drv_path, drv, name, &references) {
                 fsutil::remove_all(&real)?;
                 return Err(e);
@@ -1489,8 +1544,12 @@ impl Store {
         for name in by_name.keys() {
             self.check_output(drv_path, drv, &checks, name, &by_name, &paths)?;
         }
-        // One output can refer to another (`foo` to `out`), and a path is
-        // only registered once its references are valid.
+        self.register_all(infos)
+    }
+
+    /// Registers `infos`. One output can refer to another (`foo` to `out`),
+    /// and a path is only registered once its references are valid.
+    pub(crate) fn register_all(&self, mut infos: Vec<PathInfo>) -> Result<()> {
         while !infos.is_empty() {
             let ready = infos
                 .iter()
@@ -1731,34 +1790,11 @@ impl Store {
         }
         if let Some(json) = drv.env.get("__json") {
             let json = rewrite_strings(json, rewrites);
-            let mut v: serde_json::Value =
-                serde_json::from_str(&json).map_err(|e| format!("parsing __json: {e}"))?;
-            // As Nix does, `outputs` maps each output to its path.
-            if let Some(o) = v.as_object_mut() {
-                let outs: serde_json::Map<String, serde_json::Value> = drv
-                    .outputs
-                    .keys()
-                    .filter_map(|n| {
-                        let path = rewrite_strings(drv.env.get(n)?, rewrites);
-                        Some((n.clone(), path.into()))
-                    })
-                    .collect();
-                o.insert("outputs".into(), outs.into());
-                // Each graph lists the path infos of the closure of its paths.
-                let graphs = match o.get("exportReferencesGraph") {
-                    Some(serde_json::Value::Object(g)) => g.clone(),
-                    _ => Default::default(),
-                };
-                for (name, paths) in graphs {
-                    let roots = exported_paths(&paths)?;
-                    let closure = self.export_references(roots, inputs)?;
-                    o.insert(name, self.path_infos_json(&closure)?);
-                }
-            }
-            fs::write(work.join(".attrs.json"), v.to_string())
+            let output = |n: &str| Some(rewrite_strings(drv.env.get(n)?, rewrites));
+            let (json, sh) = self.structured_attrs(&json, drv, &output, inputs)?;
+            fs::write(work.join(".attrs.json"), json)
                 .map_err(|e| format!("writing .attrs.json: {e}"))?;
-            fs::write(work.join(".attrs.sh"), attrs_sh(&v))
-                .map_err(|e| format!("writing .attrs.sh: {e}"))?;
+            fs::write(work.join(".attrs.sh"), sh).map_err(|e| format!("writing .attrs.sh: {e}"))?;
             env.insert("NIX_ATTRS_JSON_FILE".into(), format!("{tmp}/.attrs.json"));
             env.insert("NIX_ATTRS_SH_FILE".into(), format!("{tmp}/.attrs.sh"));
         }
@@ -2081,6 +2117,7 @@ impl Store {
             u.kill_processes();
         }
         if let Some(why) = timed_out.into_inner().unwrap() {
+            failure::note(failure::Failure::TimedOut);
             return Err(failure(format!(
                 "building of '{}' {why}",
                 self.dir.print(drv_path)

@@ -7,6 +7,40 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Added
+
+- `nix search`, `nix log`, `nix why-depends`, `nix edit`, `nix bundle` and `nix help`, also as `cranix …`
+- `nix nar ls`, `nar cat` and `nar pack`, `nix store repair`, `store copy-log`, `nix registry pin` and `nix config check`
+- The operations of `nix-store` that were missing: `--delete`, `--export`, `--import`, `--add`, `--add-fixed`, `--print-fixed-path`, `--print-env`, `--verify-path`, `--repair-path`, `--check-validity`, `--register-validity`, `--generate-binary-cache-key` and `--verify --repair`
+- `build --repair`, and repairs, checks and build logs through the daemon
+- `nix-channel` keeps generations: `--rollback` and `--list-generations`, and the default channels are found without `NIX_PATH`
+- `nix-env --switch-profile`, `--from-expression` and `--from-profile`; `nix-shell` with scripts, `--exclude`, `--keep` and structured attributes; `nix-prefetch-url` with `--unpack`, `-A` and mirrors
+- `develop --redirect`, `print-dev-env --redirect` and shells of derivations with structured attributes. The environment comes from a derivation, as in Nix, so that a profile of `develop --profile` works with both
+- `store verify` checks signatures (`--sigs-needed`, `--no-trust`) and works with caches and daemons. It, `store sign`, `copy-sigs`, `delete`, `dump-path` and `make-content-addressed` take installables, `--all`, `--stdin` and `--derivation`
+- `copy` between any two stores (`--from` with `--to`), with `--all`, `--derivation`, `--no-recursive` and `--substitute-on-destination`
+- `--debugger`, with `builtins.break`, `--ignore-try`, `debugger-on-trace`, `debugger-on-warn` and the commands `:bt`, `:env`, `:st`, `:s` and `:c`
+- `--offline`, which leaves out substituters and uses fetched flakes however old they are
+- `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
+
+### Changed
+
+- `nix … --expr` evaluates purely unless `--impure` is given, as in Nix
+- The exit status tells how a build failed: 100, 101 for a timeout, 102 for a wrong hash and 104 for a build that is not deterministic
+- `nix-build`, `nix-store` and `nix-shell` print the output of builders without the name of the derivation, and `run`, `shell`, `develop` and `nix-env` say first what they will build
+- Evaluation errors have the text, the trace and the positions of Nix 2.35.6: 316 of the 321 messages in Nix's language tests are the same to the letter. Under Nix's names cranix gives no advice of its own
+- A value whose evaluation failed keeps its error, as in Nix, rather than being evaluated again
+- `copy --to` makes up to `http-connections` uploads at a time: 151 paths take 2.6 s instead of 10.5 s where each request takes 50 ms. `copy --from CACHE --to STORE` fetches in parallel too
+- Store path names may start with a period, as in Nix
+- Error messages no longer have the number of an error of the system: `No such file or directory (os error 2)`
+
+### Fixed
+
+- A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends
+- `NIX_STORE_DIR` applies to daemons and to `local?root=…` stores
+- `--override-input` leaves the lock file as it is, `flake update` and `flake lock` look for new versions of inputs that were fetched a moment ago, and `flake new` and `flake init` go on after a file that is in the way
+- The evaluation of a flake in a Git working tree with changes is cached, and `flake metadata` shows its fingerprint
+- `throw` and `abort` refuse numbers, lists and other values that are no strings, as Nix does
+
 ## [0.3.1] - 2026-12-28
 
 cranix 0.3.1 targets Nix 2.35.6, as 0.3.0 does.

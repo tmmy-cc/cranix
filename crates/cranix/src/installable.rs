@@ -8,6 +8,7 @@ use cranix_core::derivation::{Derivation, downstream_placeholder};
 use cranix_core::store_path::FileIngestion;
 use cranix_core::{Hash, NarInfo, StoreDir, StorePath, nar};
 use cranix_eval::eval::err;
+use cranix_eval::flake::flakeref;
 use cranix_eval::value::CtxElem;
 use cranix_eval::{Eval, R, Value, print};
 use cranix_store::binary_cache::BinaryCache;
@@ -21,6 +22,7 @@ use crate::{Cli, remote, render_error};
 
 /// Where installables are taken from: a file or an expression, or else the
 /// flakes and store paths they name.
+#[derive(Default)]
 pub struct Source {
     pub file: Option<String>,
     pub expr: Option<String>,
@@ -70,6 +72,66 @@ pub fn is_verbosity(a: &str) -> bool {
     a == "--debug"
         || a.strip_prefix('-')
             .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c == b'v'))
+}
+
+/// Says that the option `a` lacks its value.
+pub fn no_value(a: &str) -> String {
+    format!("flag '{a}' requires 1 argument(s), but only 0 were given")
+}
+
+/// The installables among `args`, which may have no other options than
+/// `--stdin` and those that only say how much is printed.
+pub fn only_specs(args: Vec<String>) -> Result<Vec<String>, String> {
+    let mut specs = Vec::new();
+    let mut stdin = false;
+    for a in args {
+        match a.as_str() {
+            "--stdin" => stdin = true,
+            "-L" | "--print-build-logs" => {}
+            _ if is_verbosity(&a) => {}
+            _ if a.starts_with('-') => return Err(unknown_flag(&a)),
+            _ => specs.push(a),
+        }
+    }
+    if stdin {
+        specs.extend(from_stdin()?);
+    }
+    Ok(specs)
+}
+
+/// What messages call the installable `spec`.
+pub fn what(cli: &Cli, source: &Source, spec: &str) -> String {
+    if source.is_value() || spec.starts_with('/') && !spec.contains('#') && spec.contains("/store/")
+    {
+        return spec.to_string();
+    }
+    match flakeref::parse_with_fragment(split_outputs(spec).0, Some(&crate::cwd()), true, true) {
+        Ok((r, frag)) if frag.is_empty() => {
+            format!("{r}#packages.{}.default", cli.system())
+        }
+        Ok((r, frag)) => format!("{r}#{}", frag.trim_start_matches('.')),
+        Err(_) => spec.to_string(),
+    }
+}
+
+/// The value of the installable `spec`, looked for where `kind` is.
+pub fn value_of(
+    ev: &Eval,
+    cli: &Cli,
+    source: &Source,
+    spec: &str,
+    kind: flake_cmd::Kind,
+) -> R<Value> {
+    let spec = split_outputs(spec).0;
+    if source.is_value() {
+        return source.select(ev, cli, &mut None, spec);
+    }
+    if names_store_path(&ev.store.dir, spec) {
+        return err(format!(
+            "installable '{spec}' does not correspond to a Nix language value"
+        ));
+    }
+    flake_cmd::eval_installable(ev, cli, &source.flags, spec, kind).map(|s| s.value)
 }
 
 pub fn unknown_flag(a: &str) -> String {
@@ -206,6 +268,20 @@ impl View {
     pub fn valid(&mut self, p: &StorePath) -> Result<Rc<Entry>, String> {
         self.info(p)?
             .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))
+    }
+
+    /// Adds signatures to a valid path.
+    pub fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<(), String> {
+        self.known.remove(p);
+        if let Some(s) = &mut self.daemon
+            && s.query_path_info(p)?.is_some()
+        {
+            return s.add_signatures(p, sigs);
+        }
+        match &self.local {
+            Some(s) => s.add_signatures(p, sigs),
+            None => Err(self.unsupported("addSignatures")),
+        }
     }
 
     /// Every valid path.
@@ -531,6 +607,25 @@ impl View {
                             )
                         })?);
                     }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The valid outputs of the derivations in the closure of `paths`.
+    pub fn outputs_within(&mut self, paths: &[StorePath]) -> Result<Vec<StorePath>, String> {
+        let mut out = Vec::new();
+        for p in self.closure(paths.iter().cloned())? {
+            if !p.name().ends_with(".drv") {
+                continue;
+            }
+            let drv = self.read_derivation(&p)?;
+            for o in drv.outputs.keys() {
+                if let Some(o) = self.output_path(&p, &drv, o)?
+                    && self.info(&o)?.is_some()
+                {
+                    out.push(o);
                 }
             }
         }
@@ -890,7 +985,7 @@ fn names(ev: &Eval, v: Option<Value>) -> R<Option<BTreeSet<String>>> {
     let Some(v) = v else { return Ok(None) };
     let mut out = BTreeSet::new();
     for x in ev.force_list(&v)?.iter() {
-        out.insert(ev.force_plain_str(&x.get())?);
+        out.insert(ev.force_text(&x.get())?);
     }
     Ok(Some(out))
 }
@@ -902,7 +997,7 @@ fn chosen_outputs(ev: &Eval, a: &cranix_eval::value::Attrs) -> R<Option<BTreeSet
         if ev.force_bool(&v)?
             && let Some(o) = a.get_str("outputName")
         {
-            return Ok(Some(BTreeSet::from([ev.force_plain_str(&o)?])));
+            return Ok(Some(BTreeSet::from([ev.force_text(&o)?])));
         }
         return Ok(None);
     }

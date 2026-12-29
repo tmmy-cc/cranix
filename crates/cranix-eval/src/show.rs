@@ -17,7 +17,7 @@ pub(crate) fn show(ast: Ast) -> R<String> {
     Ok(out)
 }
 
-fn name(s: &Sym, out: &mut String) {
+pub(crate) fn name(s: &Sym, out: &mut String) {
     match is_ident(s.as_str()) {
         true => out.push_str(s.as_str()),
         false => nix_string(s.as_str(), out),

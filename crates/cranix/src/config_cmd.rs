@@ -11,6 +11,12 @@ const USAGE: &str = "usage: cranix config show [--json] [--show-secrets] [NAME]"
 /// as `name = value` lines or as Nix's JSON. Secrets in substituter URLs
 /// and access tokens are hidden unless `--show-secrets` is given.
 pub fn run(cli: &Cli, args: &[String], pretty: &JsonPretty) -> Result<(), String> {
+    if args.first().is_some_and(|a| a == "check") {
+        return match args.get(1).filter(|a| !crate::installable::is_verbosity(a)) {
+            Some(a) => Err(format!("unexpected argument '{a}'")),
+            None => crate::check_cmd::cmd_config_check(cli),
+        };
+    }
     let (mut json, mut secrets) = (false, false);
     let mut rest = Vec::new();
     for a in args {

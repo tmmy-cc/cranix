@@ -16,6 +16,9 @@ pub enum GcAction {
     DeleteDead,
     /// Deletes only the requested paths, which must be dead.
     DeleteSpecific,
+    /// Like `DeleteSpecific`, whatever the roots say. A path that another
+    /// one refers to stays.
+    DeleteDespiteRoots,
     /// Deletes the dead paths among the requested ones, as
     /// `nix store delete --skip-alive` does with `--recursive`.
     DeleteDeadWithin,
@@ -53,6 +56,7 @@ impl Store {
             action,
             GcAction::DeleteDead
                 | GcAction::DeleteSpecific
+                | GcAction::DeleteDespiteRoots
                 | GcAction::DeleteDeadWithin
                 | GcAction::DeleteDeadWithinWithReferrers
         );
@@ -78,8 +82,10 @@ impl Store {
         let mut r = self.gc_locked(action, specific, extra_roots, max_freed);
         // As Nix does, after a collection that deletes: the files of
         // `.links` that nothing links to any more.
-        if matches!(action, GcAction::DeleteDead | GcAction::DeleteSpecific)
-            && let Ok((_, freed)) = &mut r
+        if matches!(
+            action,
+            GcAction::DeleteDead | GcAction::DeleteSpecific | GcAction::DeleteDespiteRoots
+        ) && let Ok((_, freed)) = &mut r
             && let Ok(more) = self.remove_unused_links()
         {
             *freed += more;
@@ -121,7 +127,11 @@ impl Store {
         } else {
             Some(self.nix().start_gc()?)
         };
-        let mut roots = self.roots(deleting)?;
+        // The paths that running builds and clients use stay in any case.
+        let mut roots = match action {
+            GcAction::DeleteDespiteRoots => BTreeSet::new(),
+            _ => self.roots(deleting)?,
+        };
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
         let live = self.closure(roots)?;
@@ -166,7 +176,7 @@ impl Store {
                     .filter(|p| requested.contains(p))
                     .collect()
             }
-            GcAction::DeleteSpecific => {
+            GcAction::DeleteSpecific | GcAction::DeleteDespiteRoots => {
                 for p in specific {
                     if live.contains(p) {
                         return Err(format!(

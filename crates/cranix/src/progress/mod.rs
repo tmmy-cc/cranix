@@ -304,7 +304,7 @@ impl Sink for RawSink {
                 {
                     let names = self.names.lock().unwrap();
                     match names.get(&id) {
-                        Some(n) => eprintln!("{n}> {line}"),
+                        Some(n) => eprintln!("{}", cranix_store::activity::log_line(n, line)),
                         None => eprintln!("{line}"),
                     }
                 }
@@ -424,6 +424,20 @@ pub fn set_graph(
 /// Prints an informational line on stderr in the chosen format.
 pub fn info(text: &str) {
     message(lvl::INFO, text);
+}
+
+/// Says that `text` begins, as [`detail`] does.
+pub fn step(text: &str) {
+    detail(&format!("{text}..."));
+}
+
+/// Prints what is going on where Nix prints it line by line: in a log and
+/// under one of Nix's names. In a terminal cranix shows results.
+pub fn detail(text: &str) {
+    use std::io::IsTerminal;
+    if crate::multicall::program().is_some() || !std::io::stderr().is_terminal() {
+        info(text);
+    }
 }
 
 /// Prints `text`, a message of `level`, on stderr in the chosen format.

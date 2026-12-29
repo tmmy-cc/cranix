@@ -212,14 +212,14 @@ fn program(ev: &Eval, v: &Value, out: Option<&String>) -> Result<String, String>
         _ => {
             let a = ev.force_attrs(v).map_err(|e| e.to_string())?;
             let name = match a.get_str("pname") {
-                Some(p) => ev.force_plain_str(&p).map_err(|e| e.to_string())?,
+                Some(p) => ev.force_text(&p).map_err(|e| e.to_string())?,
                 None => {
                     let name = a
                         .get_str("name")
                         .ok_or(())
                         .or_else(|_| err("formatter has no name"))
                         .map_err(|e| e.to_string())?;
-                    let name = ev.force_plain_str(&name).map_err(|e| e.to_string())?;
+                    let name = ev.force_text(&name).map_err(|e| e.to_string())?;
                     let parsed = ev
                         .call(&ev.global("__parseDrvName").unwrap(), Value::str(name))
                         .map_err(|e| e.to_string())?;
@@ -229,7 +229,7 @@ fn program(ev: &Eval, v: &Value, out: Option<&String>) -> Result<String, String>
                         .ok_or(())
                         .or_else(|_| err("bad derivation name"))
                         .map_err(|e| e.to_string())?;
-                    ev.force_plain_str(&n).map_err(|e| e.to_string())?
+                    ev.force_text(&n).map_err(|e| e.to_string())?
                 }
             };
             let out = out.ok_or("formatter has no output")?;

@@ -50,6 +50,7 @@ fn render(src: &str, show_trace: bool) -> String {
     ev.render_error(
         &e,
         &RenderOptions {
+            plain: false,
             show_trace,
             color: false,
         },
@@ -129,6 +130,8 @@ error:
             1| builtins.length 5
              | ^
 
+       … while evaluating the first argument passed to builtins.length
+
        error: expected a list but found an integer: 5"#,
     );
 }
@@ -143,6 +146,8 @@ error:
          at «string»:1:1:
             1| toString { a = [ 1 2 3 4 5 6 7 8 9 10 11 12 ]; b = 1 + 1; }
              | ^
+
+       … while evaluating the first argument passed to builtins.toString
 
        error: cannot coerce a set to a string: { a = «thunk»; b = «thunk»; }"#,
     );
@@ -212,7 +217,7 @@ fn assertion_shows_its_condition() {
     check(
         "let x = 1; in assert x > 1; x",
         r#"
-error: assertion 'x > 1' failed
+error: assertion '(__lessThan 1 x)' failed
        at «string»:1:15:
             1| let x = 1; in assert x > 1; x
              |               ^"#,
@@ -226,19 +231,19 @@ fn infinite_recursion_points_at_the_attribute() {
         r#"
 error:
        … while evaluating the attribute 'a'
-         at «string»:1:26:
+         at «string»:1:11:
             1| let r = { a = r.a; }; in r.a
-             |                          ^
+             |           ^
 
        … while evaluating the attribute 'a'
-         at «string»:1:15:
+         at «string»:1:11:
             1| let r = { a = r.a; }; in r.a
-             |               ^
+             |           ^
 
        error: infinite recursion encountered
-       at «string»:1:15:
+       at «string»:1:11:
             1| let r = { a = r.a; }; in r.a
-             |               ^"#,
+             |           ^"#,
     );
 }
 
@@ -249,9 +254,6 @@ fn operator_errors_name_the_operand() {
         r#"
 error:
        … in the right operand of the update (//) operator
-         at «string»:1:12:
-            1| { a = 1; } // 3
-             |            ^
 
        error: expected a set but found an integer: 3"#,
     );
@@ -339,7 +341,10 @@ error:
             1| 1 && true
              |   ^
 
-       error: expected a Boolean but found an integer: 1"#,
+       error: expected a Boolean but found an integer: 1
+       at «string»:1:3:
+            1| 1 && true
+             |   ^"#,
     );
     check(
         r#"1 + "a""#,
@@ -470,6 +475,7 @@ fn colour_marks_the_error_and_caret() {
     let out = ev.render_error(
         &e,
         &RenderOptions {
+            plain: false,
             show_trace: false,
             color: true,
         },
@@ -909,7 +915,9 @@ fn json_of_a_derivation_is_an_object() {
         let e = format!(
             "(derivation {{ name = \"y\"; system = \"s\"; builder = \"b\"; __json = ''{json}''; }}).drvPath"
         );
-        ev.eval_string(&e, "/").and_then(|v| ev.force_plain_str(&v))
+        ev.eval_string(&e, "/")
+            .and_then(|v| ev.force_str(&v))
+            .map(|s| s.s.to_string())
     };
     // The text is written anew, so its spelling does not matter.
     assert_eq!(
@@ -960,11 +968,12 @@ fn a_file_may_change_after_it_was_parsed() {
         let shown = ev.render_error(
             &e,
             &RenderOptions {
+                plain: false,
                 show_trace: true,
                 color: false,
             },
         );
-        assert!(shown.contains("failed"), "{shown}");
+        assert!(shown.contains("is not equal to"), "{shown}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

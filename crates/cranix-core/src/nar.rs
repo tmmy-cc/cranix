@@ -295,6 +295,27 @@ impl<R: Read> Reader<R> {
         std::str::from_utf8(self.bytes(1024)?).map_err(|_| bad("invalid tag in NAR"))
     }
 
+    /// The name of a directory entry, which comes after `prev`, up to its
+    /// node.
+    fn entry_name(&mut self, prev: &Option<Vec<u8>>) -> io::Result<Vec<u8>> {
+        self.expect("(")?;
+        self.expect("name")?;
+        let name = self.bytes(255)?.to_vec();
+        if name.is_empty()
+            || name == b"."
+            || name == b".."
+            || name.contains(&b'/')
+            || name.contains(&0)
+        {
+            return Err(bad("invalid file name in NAR"));
+        }
+        if prev.as_ref().is_some_and(|p| *p >= name) {
+            return Err(bad("NAR directory entries are not sorted"));
+        }
+        self.expect("node")?;
+        Ok(name)
+    }
+
     /// Unpacks a node; `top` is the one that nothing encloses.
     fn node(&mut self, dest: &Path, top: bool) -> io::Result<()> {
         self.expect("(")?;
@@ -352,22 +373,8 @@ impl<R: Read> Reader<R> {
                             return Ok(());
                         }
                         "entry" => {
-                            self.expect("(")?;
-                            self.expect("name")?;
-                            let name = self.bytes(255)?.to_vec();
-                            if name.is_empty()
-                                || name == b"."
-                                || name == b".."
-                                || name.contains(&b'/')
-                                || name.contains(&0)
-                            {
-                                return Err(bad("invalid file name in NAR"));
-                            }
-                            if prev.as_ref().is_some_and(|p| *p >= name) {
-                                return Err(bad("NAR directory entries are not sorted"));
-                            }
+                            let name = self.entry_name(&prev)?;
                             let file = names.next(&name);
-                            self.expect("node")?;
                             self.node(&dest.join(OsStr::from_bytes(&file)), false)?;
                             self.expect(")")?;
                             prev = Some(name);
@@ -379,6 +386,124 @@ impl<R: Read> Reader<R> {
             t => Err(bad(format!("unknown NAR node type '{t}'"))),
         }
     }
+}
+
+/// Counts the bytes read.
+struct Counted<R> {
+    inp: R,
+    at: u64,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inp.read(buf)?;
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+/// Receives the contents of each file of a NAR with its path below the top.
+pub type FileVisitor<'a> = &'a mut dyn FnMut(&[String], &mut dyn Read) -> io::Result<()>;
+
+impl<R: Read> Reader<Counted<R>> {
+    fn list(&mut self, at: &mut Vec<String>, file: FileVisitor<'_>) -> io::Result<Listing> {
+        self.expect("(")?;
+        self.expect("type")?;
+        match self.tag()? {
+            "regular" => {
+                let mut t = self.tag()?;
+                let mut executable = false;
+                if t == "executable" {
+                    self.expect("")?;
+                    executable = true;
+                    t = self.tag()?;
+                }
+                if t != "contents" {
+                    return Err(bad("expected 'contents' in NAR"));
+                }
+                let size = self.u64()?;
+                let offset = self.inp.at;
+                let mut contents = (&mut self.inp).take(size);
+                file(at, &mut contents)?;
+                io::copy(&mut contents, &mut io::sink())?;
+                if self.inp.at - offset != size {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated NAR",
+                    ));
+                }
+                self.skip_pad(size)?;
+                self.expect(")")?;
+                Ok(Listing::File {
+                    executable,
+                    size,
+                    offset,
+                })
+            }
+            "symlink" => {
+                self.expect("target")?;
+                let target = String::from_utf8_lossy(self.bytes(4096)?).into_owned();
+                self.expect(")")?;
+                Ok(Listing::Symlink(target))
+            }
+            "directory" => {
+                let mut entries = BTreeMap::new();
+                let mut prev: Option<Vec<u8>> = None;
+                loop {
+                    match self.tag()? {
+                        ")" => return Ok(Listing::Directory(entries)),
+                        "entry" => {
+                            let name = self.entry_name(&prev)?;
+                            let shown = String::from_utf8_lossy(&name).into_owned();
+                            at.push(shown.clone());
+                            let node = self.list(at, file)?;
+                            at.pop();
+                            entries.insert(shown, node);
+                            self.expect(")")?;
+                            prev = Some(name);
+                        }
+                        t => return Err(bad(format!("unexpected '{t}' in NAR directory"))),
+                    }
+                }
+            }
+            t => Err(bad(format!("unknown NAR node type '{t}'"))),
+        }
+    }
+}
+
+/// Reads one NAR from `inp`, which may go on after it, and returns what it
+/// holds. `file` sees the contents of every file and may leave them unread.
+pub fn read_listing(inp: impl Read, file: FileVisitor<'_>) -> io::Result<Listing> {
+    let mut r = Reader {
+        inp: Counted { inp, at: 0 },
+        sealed: false,
+        token: Vec::new(),
+    };
+    r.expect(MAGIC)?;
+    r.list(&mut Vec::new(), file)
+}
+
+/// What a NAR of the file or directory `path` would hold, without the
+/// places of the contents.
+pub fn list_path(path: &Path) -> io::Result<Listing> {
+    let md = fs::symlink_metadata(path)?;
+    if md.file_type().is_symlink() {
+        let t = fs::read_link(path)?;
+        return Ok(Listing::Symlink(t.to_string_lossy().into_owned()));
+    }
+    if md.is_file() {
+        return Ok(Listing::File {
+            executable: md.permissions().mode() & 0o100 != 0,
+            size: md.len(),
+            offset: 0,
+        });
+    }
+    let mut entries = BTreeMap::new();
+    for e in sorted_entries(path)? {
+        let name = String::from_utf8_lossy(archived_name(e.as_bytes())).into_owned();
+        entries.insert(name, list_path(&path.join(&e))?);
+    }
+    Ok(Listing::Directory(entries))
 }
 
 fn restore_node<R: Read>(inp: R, dest: &Path, sealed: bool) -> io::Result<io::BufReader<R>> {

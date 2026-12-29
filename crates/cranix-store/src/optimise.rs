@@ -25,6 +25,13 @@ pub struct Optimised {
     pub files: u64,
 }
 
+impl std::fmt::Display for Optimised {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let freed = show_bytes(self.freed);
+        write!(f, "{freed} freed by hard-linking {} files", self.files)
+    }
+}
+
 impl Store {
     /// Replaces every regular file of a valid path that has the content of
     /// another with a hard link to it.

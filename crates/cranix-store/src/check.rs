@@ -55,10 +55,22 @@ impl Store {
         drv_path: &StorePath,
         opts: &BuildOptions,
     ) -> Result<Vec<OutputDiff>> {
-        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts))
+        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts, false))
     }
 
-    fn check_with(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<Vec<OutputDiff>> {
+    /// Rebuilds `drv_path` and puts its outputs in the place of those whose
+    /// contents no longer have their hash.
+    pub(crate) fn rebuild_damaged(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<()> {
+        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts, true))
+            .map(|_| ())
+    }
+
+    fn check_with(
+        &self,
+        drv_path: &StorePath,
+        opts: &BuildOptions,
+        repair: bool,
+    ) -> Result<Vec<OutputDiff>> {
         let drv = self.read_derivation(drv_path)?;
         let drv_s = self.dir.print(drv_path);
         if drv.has_unknown_outputs() {
@@ -72,7 +84,8 @@ impl Store {
                 .path
                 .clone()
                 .ok_or_else(|| format!("output '{n}' of '{drv_s}' has no path"))?;
-            if !self.is_valid(&p) {
+            // A repair makes the outputs that are missing too.
+            if !repair && !self.is_valid(&p) {
                 return Err(format!(
                     "cannot check '{drv_s}': its output '{n}' is not valid; build it first"
                 ));
@@ -116,7 +129,10 @@ impl Store {
             &opts,
             &drv_s,
             &drv.name,
-            &format!("checking outputs of '{drv_s}'"),
+            &match repair {
+                true => format!("repairing outputs of '{drv_s}'..."),
+                false => format!("checking outputs of '{drv_s}'..."),
+            },
         );
         let _activity = Activity(&log);
         for w in crate::build::ignored_attributes(&drv) {
@@ -164,7 +180,8 @@ impl Store {
         let built = if builtin {
             match drv.builder.as_str() {
                 "builtin:fetchurl" => self.builtin_fetchurl(&drv, &places[0].1, &opts, &log),
-                "builtin:buildenv" => crate::buildenv::run(&drv, &rebuilt[0]),
+                "builtin:buildenv" => crate::buildenv::run(&drv, self, &rebuilt[0]),
+                "builtin:unpack-channel" => self.unpack_channel(&drv, &rebuilt[0]),
                 b => Err(format!("unsupported builtin builder '{b}'")),
             }
         } else {
@@ -176,6 +193,8 @@ impl Store {
         let diffs = built.and_then(|()| {
             let mut diffs = Vec::new();
             let mut infos = Vec::new();
+            // Outputs to replace, and whether to register them again.
+            let mut damaged = Vec::new();
             for ((name, p), real) in outputs.iter().zip(&rebuilt) {
                 if real.symlink_metadata().is_err() {
                     return Err(format!(
@@ -189,19 +208,29 @@ impl Store {
                 let registered = self.real_path(p);
                 let want = self.query_info(p)?.map(|i| i.nar_hash);
                 let (got, nar_size) = Store::nar_hash(real)?;
-                if want.as_ref() == Some(&got) {
+                if repair || want.as_ref() == Some(&got) {
                     let references = match checks.discards(name) {
                         true => BTreeSet::new(),
                         false => refs::scan_path(real, &candidates)
                             .map_err(|e| format!("scanning references: {e}"))?,
                     };
+                    let ca = match repair {
+                        true => self.check_fixed(drv_path, &drv, name, real, &got, &references)?,
+                        false => None,
+                    };
+                    if repair {
+                        let there = Store::nar_hash(&registered).ok().map(|(h, _)| h);
+                        if there.is_none() || there != want {
+                            damaged.push((infos.len(), real, want.as_ref() != Some(&got)));
+                        }
+                    }
                     infos.push(PathInfo {
                         path: p.clone(),
                         nar_hash: got,
                         nar_size,
                         references,
-                        deriver: None,
-                        ca: None,
+                        deriver: repair.then(|| drv_path.clone()),
+                        ca,
                     });
                     continue;
                 }
@@ -219,6 +248,7 @@ impl Store {
                 } else {
                     None
                 };
+                crate::failure::note(crate::failure::Failure::NotDeterministic);
                 diffs.push(OutputDiff {
                     output: (*name).clone(),
                     path: p.clone(),
@@ -238,6 +268,14 @@ impl Store {
                     self.check_output(drv_path, &drv, &checks, name, &infos, &paths)?;
                 }
             }
+            let mut changed = Vec::new();
+            for (i, real, register) in damaged {
+                self.put_in_place(real, &infos[i].path)?;
+                if register {
+                    changed.push(infos[i].clone());
+                }
+            }
+            self.register_all(changed)?;
             Ok(diffs)
         })?;
         // Nix runs the hook for a check build too, once nothing differs.
@@ -287,7 +325,7 @@ impl Store {
 
 /// Renames a canonical store object. A directory is writable while it
 /// moves, since renaming one updates its `..` entry.
-fn move_object(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn move_object(from: &Path, to: &Path) -> Result<()> {
     let md = fs::symlink_metadata(from).map_err(|e| e.to_string())?;
     if md.is_dir() {
         fs::set_permissions(from, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;

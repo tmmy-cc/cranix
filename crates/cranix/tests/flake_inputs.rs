@@ -361,7 +361,14 @@ fn flags_that_make_no_sense_are_refused() {
     let e = s
         .run(&["flake", "metadata", "--override-input", "/", "path:./c"])
         .unwrap_err();
-    assert!(e.contains("cannot be zero-length"), "{e}");
+    assert!(e.contains("a zero-length input path"), "{e}");
+    let e = s
+        .run(&["flake", "update", "--no-update-lock-file"])
+        .unwrap_err();
+    assert!(
+        e.contains("unrecognised flag '--no-update-lock-file'"),
+        "{e}"
+    );
     let e = s.run(&["flake", "update", "/"]).unwrap_err();
     assert!(e.contains("cannot be zero-length"), "{e}");
 }

@@ -674,6 +674,8 @@ pub enum ThunkState {
     Native(NativeThunk),
     Blackhole,
     Done(Value),
+    /// Its evaluation failed with this error.
+    Failed(Box<crate::error::EvalError>),
 }
 
 /// A lazy value. The state is only touched by `take`, `put` and `peek`,
@@ -980,7 +982,9 @@ impl Value {
             return None;
         };
         match code.expr() {
-            Expr::Local { up, idx } => env.variable(*up, *idx),
+            Expr::Local { up, idx } | Expr::Located(Expr::Local { up, idx }, _) => {
+                env.variable(*up, *idx)
+            }
             _ => None,
         }
     }
@@ -1232,7 +1236,7 @@ impl Env {
     pub(crate) fn alias(&self, i: usize) -> Value {
         // SAFETY: as in `slot`.
         if let Value::Lazy(code, env) = unsafe { self.slot_ptr(i).as_ref() } {
-            if let Expr::Local { .. } = code.expr() {
+            if let Expr::Local { .. } | Expr::Located(..) = code.expr() {
                 return Value::Lazy(*code, env.clone());
             }
             if let Some(e) = crate::compile::shared_local(i) {
@@ -1253,7 +1257,11 @@ impl Env {
         // SAFETY: as in `slot`.
         match unsafe { env.slot_ptr(idx as usize).as_ref() } {
             Value::Null | Value::Busy => None,
-            Value::Lazy(code, _) if matches!(code.expr(), Expr::Local { .. }) => None,
+            Value::Lazy(code, _)
+                if matches!(code.expr(), Expr::Local { .. } | Expr::Located(..)) =>
+            {
+                None
+            }
             _ => Some(env.slot(idx as usize)),
         }
     }
