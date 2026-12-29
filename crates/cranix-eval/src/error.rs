@@ -388,11 +388,60 @@ pub fn did_you_mean<'a>(
 
 // ---- rendering ----
 
+/// `text` with what is in quotes in the colour Nix gives the names in its
+/// messages. An apostrophe within a word is no quote.
+pub fn paint_quoted(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('\'') {
+        let (before, quoted) = (&rest[..start], &rest[start + 1..]);
+        let opens = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "([{,:«".contains(c));
+        let ends = |i: &usize| {
+            let next = quoted[i + 1..].chars().next();
+            next.is_none_or(|c| !c.is_alphanumeric())
+        };
+        let end = match opens {
+            true => quoted.match_indices('\'').map(|(i, _)| i).find(ends),
+            false => None,
+        };
+        let Some(end) = end else {
+            out.push_str(&rest[..=start]);
+            rest = quoted;
+            continue;
+        };
+        out.push_str(&format!("{before}'\x1b[35;1m{}\x1b[0m'", &quoted[..end]));
+        rest = &quoted[end + 1..];
+    }
+    out + rest
+}
+
+/// Advice, with the names of "Did you mean one of a, b or c?" painted.
+pub fn paint_hint(text: &str) -> String {
+    let names = text.strip_suffix('?').and_then(|s| {
+        let names = s.strip_prefix("Did you mean ")?;
+        Some(names.strip_prefix("one of ").unwrap_or(names))
+    });
+    let Some(names) = names else {
+        return text.to_string();
+    };
+    let st = Style { on: true };
+    let list = names.split(", ").map(|n| match n.split_once(" or ") {
+        Some((a, b)) => format!("{} or {}", st.magenta(a), st.magenta(b)),
+        None => st.magenta(n),
+    });
+    let list: Vec<String> = list.collect();
+    let start = &text[..text.len() - names.len() - 1];
+    format!("{start}{}?", list.join(", "))
+}
+
 pub struct RenderOptions {
     /// Show every frame, detail frames included.
     pub show_trace: bool,
     pub color: bool,
-    /// Leave out the advice that Nix does not give.
+    /// The layout of Nix, without the advice that Nix does not give.
     pub plain: bool,
 }
 
@@ -401,6 +450,9 @@ pub struct RenderOptions {
 const SHORT_TRACE_FRAMES: usize = 3;
 
 const INDENT: &str = "       ";
+
+/// The columns of the line numbers in Nix.
+const NIX_GUTTER: usize = 13;
 
 struct Style {
     on: bool,
@@ -423,11 +475,42 @@ impl Style {
     fn blue(&self, s: &str) -> String {
         self.paint("34;1", s)
     }
-    fn yellow(&self, s: &str) -> String {
-        self.paint("33;1", s)
+    fn cyan(&self, s: &str) -> String {
+        self.paint("36;1", s)
     }
     fn faint(&self, s: &str) -> String {
         self.paint("2", s)
+    }
+
+    /// The text of a message, whose names stand out. A value that has the
+    /// wrong type stays as it is.
+    fn message(&self, s: &str) -> String {
+        if !self.on {
+            return s.to_string();
+        }
+        let wrong = [" but found ", "cannot coerce "].iter().find_map(|w| {
+            let start = s.find(w)? + w.len();
+            let end = match *w {
+                "cannot coerce " => s[start..].find(" to a string")?,
+                _ => s[start..].find(": ")?,
+            };
+            Some((start, start + end))
+        });
+        match wrong {
+            Some((start, end)) => {
+                let before = paint_quoted(&s[..start]);
+                format!("{before}{}{}", self.magenta(&s[start..end]), &s[end..])
+            }
+            None => paint_quoted(s),
+        }
+    }
+
+    fn hint(&self, s: &str) -> String {
+        if self.on {
+            paint_hint(s)
+        } else {
+            s.to_string()
+        }
     }
 }
 
@@ -435,56 +518,113 @@ enum Item<'a> {
     Frame(&'a Frame),
     /// Repeats of frames that were already shown.
     Duplicates(usize),
-    /// Where a short trace was cut, which Nix names without a count.
-    Cut,
+    /// Where a short trace leaves out frames, and how many, which Nix does
+    /// not tell.
+    Cut(usize),
 }
 
 impl Eval {
-    /// Renders an error as Nix does: the trace from the outermost frame
-    /// inwards, then the message, each with the source line it refers to.
+    /// Renders an error with its trace from the outermost frame inwards,
+    /// then the message and the source it refers to: as Nix does if `plain`
+    /// is set, and in cranix's shorter layout otherwise.
     pub fn render_error(&self, e: &EvalError, o: &RenderOptions) -> String {
         let st = Style { on: o.color };
-        let items = select_frames(e, o.show_trace);
+        match o.plain {
+            true => self.render_as_nix(e, o.show_trace, &st),
+            false => self.render_short(e, o.show_trace, &st),
+        }
+    }
+
+    fn render_as_nix(&self, e: &EvalError, show_trace: bool, st: &Style) -> String {
+        let items = select_frames(e, show_trace);
         let mut out = String::new();
+        let msg = st.message(&indent_rest(&e.msg));
         if items.is_empty() {
-            write!(out, "{} {}", st.red("error:"), indent_rest(&e.msg)).unwrap();
-            self.render_pos(&mut out, self.error_pos(e), INDENT, &st);
+            write!(out, "{} {msg}", st.red("error:")).unwrap();
         } else {
             writeln!(out, "{}", st.red("error:")).unwrap();
             for it in items {
                 match it {
                     Item::Frame(f) => {
-                        write!(out, "{INDENT}{} {}", st.faint("…"), indent_rest(&f.msg)).unwrap();
+                        write!(out, "{INDENT}… {}", st.message(&indent_rest(&f.msg))).unwrap();
                         let pos = f.pos.and_then(|p| self.place(p, f.part));
-                        self.render_pos(&mut out, pos, "         ", &st);
+                        self.render_pos(&mut out, pos, "         ", NIX_GUTTER, st);
                         out.push_str("\n\n");
                     }
                     Item::Duplicates(n) => {
-                        let s = format!(
-                            "({n} duplicate frame{} omitted)",
-                            if n == 1 { "" } else { "s" }
-                        );
-                        write!(out, "{INDENT}{}\n\n", st.yellow(&s)).unwrap();
+                        let s = duplicates(n);
+                        write!(out, "{INDENT}{}\n\n", st.magenta(&s)).unwrap();
                     }
-                    Item::Cut => {
-                        write!(
-                            out,
-                            "{INDENT}{}\n\n",
-                            st.yellow(
-                                "(stack trace truncated; use '--show-trace' to show the full, detailed trace)"
-                            )
-                        )
-                        .unwrap();
+                    Item::Cut(_) => {
+                        let s = "(stack trace truncated; use '--show-trace' to show the full, detailed trace)";
+                        write!(out, "{INDENT}{}\n\n", st.magenta(s)).unwrap();
                     }
                 }
             }
-            write!(out, "{INDENT}{} {}", st.red("error:"), indent_rest(&e.msg)).unwrap();
-            self.render_pos(&mut out, self.error_pos(e), INDENT, &st);
+            write!(out, "{INDENT}{} {msg}", st.red("error:")).unwrap();
         }
-        if let Some(h) = e.hint.as_ref().filter(|_| !(o.plain && e.own_hint)) {
-            write!(out, "\n{INDENT}{}", indent_rest(h)).unwrap();
+        self.render_pos(&mut out, self.error_pos(e), INDENT, NIX_GUTTER, st);
+        if let Some(h) = e.hint.as_ref().filter(|_| !e.own_hint) {
+            write!(out, "\n{INDENT}{}", st.hint(&indent_rest(h))).unwrap();
         }
         out
+    }
+
+    /// The layout of cranix: steps of the trace take a line or two, the
+    /// source stands below the message, and advice comes last.
+    fn render_short(&self, e: &EvalError, show_trace: bool, st: &Style) -> String {
+        let place = self.error_pos(e);
+        let items = match show_trace {
+            true => select_frames(e, true),
+            false => shortest_frames(e),
+        };
+        let mut out = String::new();
+        if !items.is_empty() {
+            writeln!(out, "{}", st.red("error:")).unwrap();
+        }
+        // Without a place of its own the message is about the last step.
+        let last = items.iter().rposition(|i| matches!(i, Item::Frame(_)));
+        for (n, item) in items.iter().enumerate() {
+            match item {
+                Item::Frame(f) => {
+                    let msg = f.msg.replace('\n', "\n    ");
+                    write!(out, "  {} {}", st.faint("…"), st.message(&msg)).unwrap();
+                    let pos = f.pos.and_then(|p| self.place(p, f.part));
+                    if show_trace || (place.is_none() && Some(n) == last) {
+                        self.render_pos(&mut out, pos, "    ", 8, st);
+                    } else if let Some(at) = pos.and_then(|p| self.shown_pos(p)) {
+                        write!(out, "\n    {} {}", st.faint("at"), st.blue(&at)).unwrap();
+                    }
+                }
+                Item::Duplicates(n) => write!(out, "  {}", st.faint(&duplicates(*n))).unwrap(),
+                Item::Cut(n) => {
+                    let s = if *n == 1 { "" } else { "s" };
+                    let note =
+                        format!("… ({n} more step{s}; use '--show-trace' to see all of them)");
+                    write!(out, "  {}", st.faint(&note)).unwrap();
+                }
+            }
+            out.push('\n');
+        }
+        if !items.is_empty() {
+            out.push('\n');
+        }
+        let msg = st.message(&indent_rest(&e.msg));
+        write!(out, "{} {msg}", st.red("error:")).unwrap();
+        self.render_pos(&mut out, place, "  ", 6, st);
+        if let Some(h) = &e.hint {
+            let hint = h.replace('\n', "\n      ");
+            write!(out, "\n{} {}", st.cyan("hint:"), st.hint(&hint)).unwrap();
+        }
+        out
+    }
+
+    /// `FILE:LINE:COL`.
+    fn shown_pos(&self, pos: Pos) -> Option<String> {
+        let files = self.files.borrow();
+        let (name, _) = files.get(pos.file as usize)?;
+        let (_, line, col) = self.pos_info(pos);
+        Some(format!("{name}:{line}:{col}"))
     }
 
     /// Where `e` was raised.
@@ -496,7 +636,13 @@ impl Eval {
     /// lines of their own.
     pub(crate) fn show_pos(&self, pos: Pos, at_indent: &str) -> String {
         let mut out = String::new();
-        self.render_pos(&mut out, Some(pos), at_indent, &Style { on: false });
+        self.render_pos(
+            &mut out,
+            Some(pos),
+            at_indent,
+            NIX_GUTTER,
+            &Style { on: false },
+        );
         out
     }
 
@@ -512,21 +658,28 @@ impl Eval {
     }
 
     /// Appends `at FILE:LINE:COL:` and the lines around it, with a caret
-    /// under the column.
-    fn render_pos(&self, out: &mut String, pos: Option<Pos>, at_indent: &str, st: &Style) {
+    /// under the column. The numbers of the lines take `gutter` columns.
+    fn render_pos(
+        &self,
+        out: &mut String,
+        pos: Option<Pos>,
+        at_indent: &str,
+        gutter: usize,
+        st: &Style,
+    ) {
         let Some(pos) = pos else { return };
         let files = self.files.borrow();
         let Some((name, src)) = files.get(pos.file as usize) else {
             return;
         };
         let (_, line, col) = self.pos_info(pos);
-        write!(
-            out,
-            "\n{at_indent}at {}:",
-            st.magenta(&format!("{name}:{line}:{col}"))
-        )
+        let at = format!("{name}:{line}:{col}");
+        match st.on {
+            true => write!(out, "\n{at_indent}\x1b[34;1mat \x1b[35;1m{at}\x1b[0m:"),
+            false => write!(out, "\n{at_indent}at {at}:"),
+        }
         .unwrap();
-        for l in source_lines(&src.text(), line, col, 13, st) {
+        for l in source_lines(&src.text(), line, col, gutter, st) {
             write!(out, "\n{l}").unwrap();
         }
     }
@@ -557,7 +710,7 @@ fn source_lines(src: &str, line: usize, col: usize, width: usize, st: &Style) ->
     let mut out = Vec::new();
     for n in first..=last {
         let text = lines[n - 1];
-        out.push(format!("{} {text}", st.blue(&format!("{n:>width$}|"))));
+        out.push(format!("{n:>width$}| {text}"));
         if n == line {
             // Tabs keep their width so the caret lines up.
             let pad: String = text
@@ -565,11 +718,52 @@ fn source_lines(src: &str, line: usize, col: usize, width: usize, st: &Style) ->
                 .take(col - 1)
                 .map(|c| if c == '\t' { '\t' } else { ' ' })
                 .collect();
-            let gutter = st.blue(&format!("{:>1$}", "|", width + 1));
+            let gutter = format!("{:>1$}", "|", width + 1);
             out.push(format!("{gutter} {pad}{}", st.red("^")));
         }
     }
     out
+}
+
+fn duplicates(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("({n} duplicate frame{s} omitted)")
+}
+
+/// How many steps of a trace cranix shows next to the error, and how many
+/// more at the start.
+const INNER_STEPS: usize = 3;
+const OUTER_STEPS: usize = 1;
+
+/// The frames of a short trace of cranix: where it began, what led to the
+/// error directly, and what `addErrorContext` adds.
+fn shortest_frames(e: &EvalError) -> Vec<Item<'_>> {
+    let mut frames: Vec<&Frame> = Vec::new();
+    let mut hidden = 0;
+    for f in e.trace.outermost().filter(|f| !f.msg.is_empty()) {
+        match f.detail || frames.contains(&f) {
+            true => hidden += 1,
+            false => frames.push(f),
+        }
+    }
+    // One step more takes no more room than the line that counts it.
+    let fits = frames.len() <= OUTER_STEPS + INNER_STEPS + 1;
+    let inner = frames.len().saturating_sub(INNER_STEPS);
+    let mut items = Vec::new();
+    let mut at = None;
+    for (n, f) in frames.into_iter().enumerate() {
+        if fits || n < OUTER_STEPS || n >= inner || f.always {
+            items.push(Item::Frame(f));
+        } else {
+            hidden += 1;
+            at.get_or_insert(items.len());
+        }
+    }
+    if hidden > 0 && !items.is_empty() {
+        let at = at.unwrap_or(items.len());
+        items.insert(at, Item::Cut(hidden));
+    }
+    items
 }
 
 /// Continuation lines of a multi-line message line up with its first line.
@@ -591,12 +785,14 @@ fn select_frames(e: &EvalError, show_trace: bool) -> Vec<Item<'_>> {
     let mut skipped: Vec<&Frame> = Vec::new();
     let mut count = 0;
     let mut cut = false;
+    let mut left_out = 0;
     for f in e.trace.outermost() {
         if f.msg.is_empty() || (!show_trace && f.detail) {
             continue;
         }
         cut |= !show_trace && count > SHORT_TRACE_FRAMES;
         if cut && !f.always {
+            left_out += 1;
             continue;
         }
         if !seen.insert((&f.msg, f.pos, f.part)) {
@@ -612,7 +808,7 @@ fn select_frames(e: &EvalError, show_trace: bool) -> Vec<Item<'_>> {
     }
     print_skipped(&mut items, &mut skipped);
     if cut {
-        items.push(Item::Cut);
+        items.push(Item::Cut(left_out));
     }
     items
 }

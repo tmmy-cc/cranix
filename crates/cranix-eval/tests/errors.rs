@@ -50,7 +50,7 @@ fn render(src: &str, show_trace: bool) -> String {
     ev.render_error(
         &e,
         &RenderOptions {
-            plain: false,
+            plain: true,
             show_trace,
             color: false,
         },
@@ -79,6 +79,13 @@ fn check(src: &str, want: &str) {
     );
 }
 
+/// Checks the advice that cranix gives and Nix does not.
+#[track_caller]
+fn advises(src: &str, hint: &str) {
+    let got = render_as_cranix(src, false, false);
+    assert!(got.ends_with(&format!("\nhint: {hint}")), "{got}");
+}
+
 #[test]
 fn undefined_variable_suggests_names_in_scope() {
     check(
@@ -87,9 +94,9 @@ fn undefined_variable_suggests_names_in_scope() {
 error: undefined variable 'longNme'
        at «string»:1:22:
             1| let longName = 1; in longNme
-             |                      ^
-       Did you mean longName?"#,
+             |                      ^"#,
     );
+    advises("let longName = 1; in longNme", "Did you mean longName?");
 }
 
 #[test]
@@ -100,9 +107,9 @@ fn undefined_variable_suggests_with_attributes() {
 error: undefined variable 'abd'
        at «string»:1:20:
             1| with { abc = 1; }; abd
-             |                    ^
-       Did you mean abc?"#,
+             |                    ^"#,
     );
+    advises("with { abc = 1; }; abd", "Did you mean abc?");
 }
 
 #[test]
@@ -188,8 +195,11 @@ error:
        at «string»:1:9:
             1| let f = { src, version ? 1 }: src; in
              |         ^
-            2| f { src = 1; source = 2; }
-       The function accepts 'src' and 'version'."#,
+            2| f { src = 1; source = 2; }"#,
+    );
+    advises(
+        "let f = { src, version ? 1 }: src; in\nf { src = 1; source = 2; }",
+        "The function accepts 'src' and 'version'.",
     );
 }
 
@@ -207,8 +217,11 @@ error:
        error: function 'f' called without required argument 'b'
        at «string»:1:9:
             1| let f = { a, b }: a; in f { a = 1; bb = 2; }
-             |         ^
-       Did you mean to pass 'b' instead of 'bb'?"#,
+             |         ^"#,
+    );
+    advises(
+        "let f = { a, b }: a; in f { a = 1; bb = 2; }",
+        "Did you mean to pass 'b' instead of 'bb'?",
     );
 }
 
@@ -475,13 +488,13 @@ fn colour_marks_the_error_and_caret() {
     let out = ev.render_error(
         &e,
         &RenderOptions {
-            plain: false,
+            plain: true,
             show_trace: false,
             color: true,
         },
     );
     assert!(
-        out.starts_with("\x1b[31;1merror:\x1b[0m undefined variable 'x'"),
+        out.starts_with("\x1b[31;1merror:\x1b[0m undefined variable '\x1b[35;1mx\x1b[0m'"),
         "{out:?}"
     );
     assert!(out.contains("\x1b[31;1m^\x1b[0m"), "{out:?}");
@@ -968,7 +981,7 @@ fn a_file_may_change_after_it_was_parsed() {
         let shown = ev.render_error(
             &e,
             &RenderOptions {
-                plain: false,
+                plain: true,
                 show_trace: true,
                 color: false,
             },
@@ -986,4 +999,83 @@ fn a_long_chain_of_maps_is_dropped() {
         (builtins.genList (x: x) 200000)))";
     let ev = eval();
     assert!(matches!(ev.eval_string(src, "/"), Ok(Value::Int(1))));
+}
+
+/// The error of evaluating `src` in the layout of cranix.
+fn render_as_cranix(src: &str, show_trace: bool, color: bool) -> String {
+    let ev = eval();
+    let e = ev
+        .eval_string(src, "/")
+        .and_then(|v| ev.deep_force(&v))
+        .err()
+        .expect("evaluation should fail");
+    let options = RenderOptions {
+        plain: false,
+        show_trace,
+        color,
+    };
+    ev.render_error(&e, &options)
+}
+
+#[test]
+fn cranix_shows_the_source_below_the_message_and_then_advice() {
+    let src = "let longName = 1; in longNme";
+    assert_eq!(
+        render_as_cranix(src, false, false),
+        "\
+error: undefined variable 'longNme'
+  at «string»:1:22:
+     1| let longName = 1; in longNme
+      |                      ^
+hint: Did you mean longName?"
+    );
+    let colored = render_as_cranix(src, false, true);
+    assert!(
+        colored.ends_with("\n\x1b[36;1mhint:\x1b[0m Did you mean \x1b[35;1mlongName\x1b[0m?"),
+        "{colored:?}"
+    );
+}
+
+#[test]
+fn cranix_shortens_traces_around_the_error() {
+    let src = "let f = n: if n == 0 then throw \"deep\" else builtins.add 1 (f (n - 1)); in { a.b.c = f 9; }";
+    let short = render_as_cranix(src, false, false);
+    assert_eq!(
+        short,
+        r#"error:
+  … while evaluating the attribute 'a'
+    at «string»:1:78
+  … while evaluating the attribute 'b'
+    at «string»:1:78
+  … while evaluating the attribute 'c'
+    at «string»:1:78
+  … while calling the 'add' builtin
+    at «string»:1:45
+  … while calling the 'throw' builtin
+    at «string»:1:27:
+       1| let f = n: if n == 0 then throw "deep" else builtins.add 1 (f (n - 1)); in { a.b.c = f 9; }
+        |                           ^
+  … (28 more steps; use '--show-trace' to see all of them)
+
+error: deep"#
+    );
+    let long = render_as_cranix(src, true, false);
+    assert!(long.lines().count() > short.lines().count());
+    assert!(!long.contains("--show-trace"), "{long}");
+}
+
+#[test]
+fn colours_name_the_type_that_is_wrong() {
+    let ev = eval();
+    let e = ev
+        .eval_string("1 + { }", "/")
+        .err()
+        .expect("a set is no number");
+    let options = RenderOptions {
+        plain: true,
+        show_trace: false,
+        color: true,
+    };
+    let out = ev.render_error(&e, &options);
+    assert!(out.contains("\x1b[35;1m"), "{out:?}");
 }
