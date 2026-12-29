@@ -409,6 +409,8 @@ pub struct Settings {
     /// The names among [`DAEMON_SETTINGS`] set outside the system's
     /// `nix.conf`, which a daemon reads itself.
     pub overridden: BTreeSet<&'static str>,
+    /// The names of all settings that were given somewhere.
+    pub given: BTreeSet<String>,
     /// Whether the command line has `pure-eval`.
     pub pure_eval_given: bool,
     pub substituters: Vec<String>,
@@ -507,6 +509,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             overridden: BTreeSet::new(),
+            given: BTreeSet::new(),
             pure_eval_given: false,
             substituters: vec![DEFAULT_CACHE.into()],
             trusted_substituters: Vec::new(),
@@ -675,6 +678,7 @@ impl Settings {
             DAEMON_SETTINGS.iter().find(|s| **s == n)
         };
         self.pure_eval_given |= name == "pure-eval";
+        self.given.insert(name.to_string());
         if let Some(n) = find(name).or_else(|| find(name.strip_prefix("extra-")?)) {
             self.overridden.insert(n);
         }

@@ -62,7 +62,9 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
             }
             drop(tar);
             let out = child.wait_with_output().map_err(|e| e.to_string())?;
-            if r.is_ok() && !out.status.success() {
+            // With 2 gzip warns of something else after the archive.
+            let warned = cmd[0] == "gzip" && out.status.code() == Some(2);
+            if r.is_ok() && !out.status.success() && !warned {
                 return Err(format!(
                     "decompressing '{}': {}",
                     archive.display(),
@@ -601,6 +603,15 @@ mod tests {
         assert!(made.unwrap().success());
         unpack(&dir.join("a.tar.gz"), &dir.join("out")).unwrap();
         assert_eq!(fs::read_to_string(dir.join("out/f")).unwrap(), "x");
+
+        // Something else after the compressed data is passed over.
+        let mut f = fs::File::options()
+            .append(true)
+            .open(dir.join("a.tar.gz"))
+            .unwrap();
+        io::Write::write_all(&mut f, b"junk\n").unwrap();
+        fs::remove_file(dir.join("out/f")).unwrap();
+        unpack(&dir.join("a.tar.gz"), &dir.join("out")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

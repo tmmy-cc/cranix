@@ -137,6 +137,8 @@ r nix eval git+file://$T/git#c
 echo '# x' >> git/flake.nix
 r nix flake metadata git+file://$T/git --json
 r nix eval git+file://$T/git#r --no-warn-dirty
+mkdir git/lib; echo 1 > git/lib/a; echo 1 > git/lib-x; echo 1 > git/ü; git -C git add .; git -C git rm -qf --cached flake.lock
+r nix flake metadata git+file://$T/git
 r nix flake clone git+file://$T/git --dest gitcl
 s 'ls -A gitcl'
 s 'cd git && nix flake metadata --no-warn-dirty && nix eval .#v'

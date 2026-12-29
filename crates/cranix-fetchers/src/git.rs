@@ -65,9 +65,9 @@ pub fn local_path(input: &Input) -> Option<String> {
     repo_info(input).ok().filter(|r| r.is_local).map(|r| r.url)
 }
 
-/// The files of a working tree that differ from its last commit, as Git
-/// lists them, and whether each is gone.
-fn changed_files(dir: &Path) -> Result<BTreeMap<String, bool>> {
+/// The files of a working tree that differ from its last commit, and those
+/// that are gone, in the order Nix has them in.
+fn changed_files(dir: &Path) -> Result<(Vec<String>, Vec<String>)> {
     let args = [
         "status",
         "--porcelain=v1",
@@ -76,10 +76,25 @@ fn changed_files(dir: &Path) -> Result<BTreeMap<String, bool>> {
         "--untracked-files=no",
         "--ignore-submodules=all",
     ];
-    Ok(git(dir, &args)?
-        .split('\0')
-        .filter_map(|r| Some((r.get(3..)?.to_string(), r[..2].contains('D'))))
-        .collect())
+    let (mut there, mut gone) = (Vec::new(), Vec::new());
+    for record in git(dir, &args)?.split('\0').filter(|r| r.len() > 3) {
+        let (status, path) = (&record[..2], record[3..].to_string());
+        // In a merge conflict `D` says what one side did.
+        let conflict = matches!(status, "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
+        match status.contains('D') && !conflict {
+            true => gone.push(path),
+            false => there.push(path),
+        }
+    }
+    // The separator comes before every other character.
+    let key = |p: &String| -> Vec<libc::c_char> {
+        p.bytes()
+            .map(|b| if b == b'/' { 0 } else { b as libc::c_char })
+            .collect()
+    };
+    there.sort_by_key(key);
+    gone.sort_by_key(key);
+    Ok((there, gone))
 }
 
 /// What identifies the contents of the working tree of `input`: the commit
@@ -94,14 +109,14 @@ pub fn workdir_fingerprint(input: &Input) -> Option<(String, String)> {
     let head = git_ok(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let changed = changed_files(&dir).ok()?;
+    let (there, gone) = changed_files(&dir).ok()?;
     let mut sink = HashSink::new(HashAlgo::Sha512);
-    for (path, _) in changed.iter().filter(|(_, gone)| !**gone) {
+    for path in &there {
         sink.write_str("modified:").ok()?;
         sink.write_str(&format!("/{path}")).ok()?;
         cranix_core::nar::dump(&dir.join(path), &mut sink).ok()?;
     }
-    for (path, _) in changed.iter().filter(|(_, gone)| **gone) {
+    for path in &gone {
         sink.write_str("deleted:").ok()?;
         sink.write_str(&format!("/{path}")).ok()?;
     }

@@ -2259,7 +2259,7 @@ fn program_of(ev: &Eval, cli: &Cli, v: &Value, at: &str) -> Result<String, Strin
     let ty = a
         .get_str("type")
         .ok_or_else(|| format!("attribute '{at}type' does not exist"))?;
-    let ty = ev.force_plain_str(&ty).map_err(show)?;
+    let ty = ev.force_text(&ty).map_err(show)?;
     let is_app = at.starts_with("apps.") || at.starts_with("defaultApp.");
     let wanted = if is_app { "app" } else { "derivation" };
     if ty != wanted {
@@ -2290,6 +2290,9 @@ fn program_of(ev: &Eval, cli: &Cli, v: &Value, at: &str) -> Result<String, Strin
             _ => None,
         })
         .collect();
+    if ev.store.dir.to_store_path(&s).is_none() {
+        return Err(format!("app program '{s}' is not in the Nix store"));
+    }
     realise(ev, cli, &drvs)?;
     Ok(s)
 }

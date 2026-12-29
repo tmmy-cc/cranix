@@ -404,14 +404,13 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             }
             // For what a configuration leaves at its default.
             "--offline" if !cli.rest.first().is_some_and(|c| c.starts_with("nix-")) => {
-                let defaults = Settings::default();
                 for (name, v) in [
                     ("substitute", "false"),
                     ("tarball-ttl", "4294967295"),
                     ("download-attempts", "1"),
                     ("connect-timeout", "1"),
                 ] {
-                    if cli.settings.get(name) == defaults.get(name) {
+                    if !cli.settings.given.contains(name) {
                         cli.settings.set(name, v)?;
                     }
                 }
