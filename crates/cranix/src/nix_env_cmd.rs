@@ -481,7 +481,7 @@ fn realise(cli: &Cli, ev: &Eval, elems: &[Elem]) -> Result<(), String> {
         }
     }
     if !drvs.is_empty() {
-        crate::flake_cmd::realise(ev, cli, &drvs)?;
+        crate::flake_cmd::realise_opt(ev, cli, &drvs, true)?;
     }
     Ok(())
 }
@@ -510,6 +510,19 @@ struct Opts {
     json: bool,
     meta: bool,
     status: bool,
+    /// Where the packages to install come from.
+    from: From,
+    /// Does not say what is installed.
+    quiet: bool,
+    /// Of what is installed.
+    priority: Option<i64>,
+}
+
+enum From {
+    /// What the arguments look like.
+    Default,
+    Expression,
+    Profile(PathBuf),
 }
 
 impl Opts {
@@ -560,6 +573,9 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         json: false,
         meta: false,
         status: false,
+        from: From::Default,
+        priority: None,
+        quiet: false,
     };
     let mut op: Option<String> = None;
     let mut rest = Vec::new();
@@ -603,6 +619,16 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             "-u" | "--upgrade" => op = Some("upgrade".into()),
             "-q" | "--query" => op = Some("query".into()),
             "--set-flag" => op = Some("set-flag".into()),
+            "-S" | "--switch-profile" => op = Some("switch-profile".into()),
+            "-E" | "--from-expression" => o.from = From::Expression,
+            "--from-profile" => o.from = From::Profile(profiles::absolute(&PathBuf::from(val()?))?),
+            "--priority" => {
+                let n = val()?;
+                let n = n
+                    .parse()
+                    .map_err(|_| "--priority requires an integer argument");
+                o.priority = Some(n?);
+            }
             "--rollback" => op = Some("rollback".into()),
             "--list-generations" => op = Some("list-generations".into()),
             "--delete-generations" => op = Some("delete-generations".into()),
@@ -614,7 +640,8 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
                 println!("{USAGE}");
                 return Ok(());
             }
-            f if crate::multicall::is_unused_here(f) => {}
+            "--quiet" => o.quiet = true,
+            f if crate::multicall::is_unused_here(f) || crate::multicall::is_verbosity(f) => {}
             f if f.starts_with('-') => return Err(format!("unknown flag '{f}'")),
             _ => rest.push(a.clone()),
         }
@@ -685,6 +712,12 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
             create_user_env(cli, &ev, &profile, &elems)
         }
+        "switch-profile" => {
+            let [to] = rest.as_slice() else {
+                return Err("exactly one argument expected".into());
+            };
+            profiles::switch_profile(&cli.settings, &profiles::absolute(Path::new(to))?)
+        }
         "rollback" => profiles::switch_generation(&profile, None, o.dry_run),
         "switch-generation" => {
             let n = rest
@@ -752,9 +785,16 @@ fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<
 
 /// The value of the `-f` expression, auto-called with `--arg`s.
 fn top_value(cli: &Cli, ev: &Eval, o: &Opts) -> cranix_eval::R<Value> {
-    let v = match &o.file {
+    auto_call(ev, cli, file_value(ev, o)?)
+}
+
+fn file_value(ev: &Eval, o: &Opts) -> cranix_eval::R<Value> {
+    Ok(match &o.file {
         Some(f) => {
-            let p = if f.starts_with('/') {
+            let p = if let Some(tree) = crate::named_tree(f) {
+                let v = ev.eval_string(&format!("toString ({tree})"), &cwd())?;
+                ev.force_str(&v)?.s.to_string()
+            } else if f.starts_with('/') {
                 f.clone()
             } else {
                 format!("{}/{f}", cwd())
@@ -772,8 +812,7 @@ fn top_value(cli: &Cli, ev: &Eval, o: &Opts) -> cranix_eval::R<Value> {
             Value::Path(p) => ev.import(&p),
             v => Ok(v),
         })?,
-    };
-    auto_call(ev, cli, v)
+    })
 }
 
 /// Adds the Nix expressions in the directory `dir` to `text` as
@@ -1048,6 +1087,30 @@ fn select(cli: &Cli, ev: &Eval, avail: &[Package], args: &[String]) -> Result<Ve
 /// The derivations that the arguments of `--install` or `--set` name.
 fn resolve(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<Vec<Elem>, String> {
     let mut new = Vec::new();
+    match &o.from {
+        From::Default => {}
+        // Functions of the default expression.
+        From::Expression => {
+            for a in args {
+                let r = file_value(ev, o).and_then(|v| {
+                    let v = ev.call(&ev.eval_string(a, &cwd())?, v)?;
+                    let found = derivations(cli, ev, &v, "")?;
+                    found
+                        .iter()
+                        .map(|p| p.elem(ev))
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                new.extend(r.map_err(|e| render_error(ev, cli, &e))?);
+            }
+            return Ok(new);
+        }
+        From::Profile(p) => {
+            let sel: Vec<Selector> = args.iter().map(|s| Selector::parse(s)).collect();
+            new = installed(ev, p)?;
+            new.retain(|e| sel.is_empty() || sel.iter().any(|s| s.matches(&e.name)));
+            return Ok(new);
+        }
+    }
     let mut names = Vec::new();
     for a in args {
         if a.starts_with('/') && !o.attr {
@@ -1067,7 +1130,12 @@ fn resolve(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<Vec<Elem>,
 }
 
 fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String> {
-    let new = resolve(cli, ev, o, args)?;
+    let mut new = resolve(cli, ev, o, args)?;
+    if let Some(p) = o.priority {
+        for e in &mut new {
+            e.meta.insert("priority".into(), J::String(p.to_string()));
+        }
+    }
     let new_names: BTreeSet<String> = new.iter().map(|e| e.drv_name().name).collect();
     let mut elems = Vec::new();
     if !o.remove_all {
@@ -1079,7 +1147,7 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
             }
         }
     }
-    for e in &new {
+    for e in new.iter().filter(|_| !o.quiet) {
         eprintln!("installing '{}'", e.name);
     }
     if o.dry_run {

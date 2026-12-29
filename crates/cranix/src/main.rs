@@ -19,26 +19,36 @@ use cranix_store::substitute::{Substituters, open_cache};
 use cranix_store::wanted::Wanted;
 
 mod build_cmd;
+mod bundle_cmd;
 mod cache_serve;
+mod channel_cmd;
+mod check_cmd;
 mod completion;
 mod config_cmd;
 mod copy_cmd;
 mod dev_json;
+mod develop_cmd;
 mod eval_cache;
 mod eval_cmd;
+mod explore_cmd;
 mod flake_check;
 mod flake_cmd;
 mod formatter_cmd;
 mod installable;
 mod lineedit;
 mod local_url;
+mod logs_cmd;
 mod man;
 mod markdown;
 mod multicall;
 mod nix_env_cmd;
+mod nix_shell_cmd;
+mod nix_store_cmd;
 mod nswrapper;
+mod objects;
 mod parse_cmd;
 mod path_info;
+mod prefetch_cmd;
 mod profile_cmd;
 mod profiles;
 mod progress;
@@ -50,6 +60,7 @@ mod repl;
 mod sbom_cmd;
 mod signer_cmd;
 mod source_archive_cmd;
+mod store_paths;
 mod vuln_cmd;
 
 #[cfg(not(feature = "dhat-heap"))]
@@ -69,7 +80,7 @@ commands:
   instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
   instantiate --parse [FILE... | - | --expr E]  print the parsed expression
   build [FILE | INSTALLABLE... | (-f FILE | --expr E) [ATTR...]] [-A ATTR] [-o LINK | --no-link] [--profile PATH]
-        [--dry-run] [--json] [--print-out-paths] [-j N] [-L] [--keep-failed] [--keep-going] [--check]
+        [--dry-run] [--json] [--print-out-paths] [-j N] [-L] [--keep-failed] [--keep-going] [--check] [--repair]
         [--upload-to URL [--upload-jobs N] [--upload-required]]   upload outputs as they are built
   run [INSTALLABLE] [ARGS] [-- ARGS]             build and run a flake app or package
   shell INSTALLABLE... [-c CMD ARGS]             shell with the packages on PATH
@@ -77,6 +88,7 @@ commands:
         [--unpack | --configure | --build | --check | --install | --installcheck]   run one phase
   run|shell|develop [-f FILE | --expr E] [-i | --ignore-env] [-k | --keep-env-var VAR]
         [-s | --set-env-var VAR VALUE] [-u | --unset-env-var VAR]   change the environment
+  develop|print-dev-env [--redirect INSTALLABLE DIR]   have DIR stand for the paths of a dependency
   print-dev-env [--json] [INSTALLABLE]           print that environment as shell code (direnv's `use flake`) or as JSON
   fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
@@ -89,37 +101,48 @@ commands:
   flake clone FLAKEREF (-f | --dest) DIR   clone the repository of a flake
   registry list|add|remove|resolve [ARGS...]     manage the flake registry
   show-derivation [-r] [INSTALLABLE...]          print derivations as JSON (-r: and those they need)
-  derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add   print derivations as JSON, or add one read as JSON
+  derivation show [-r] [-f FILE | --expr E] [--stdin] [INSTALLABLE...] | add [--dry-run]   print derivations as JSON, or add one read as JSON
                                                  from standard input (format 4 only) and print its path
   realisation info [FILE | --expr E | DRV^OUT...] [-A ATTR] [--json]
   hash path|file PATH [--type|--algo ALGO] [--base16|--base32|--base64|--sri] [--truncate]
   hash path --mode nar|flat|git PATH   hash a tree as a NAR, a flat file or a Git object
   hash convert HASH [--hash-algo ALGO] [--from FORMAT] [--to base16|nix32|base64|sri]
-  nar dump PATH > out.nar | nar restore DEST < in.nar
+  nar pack | dump PATH > out.nar | nar restore DEST < in.nar
+  nar ls [-R | --recursive] [-l | --long] [-d | --directory] [--json] NAR PATH | nar cat NAR PATH   look into a NAR
+  log INSTALLABLE...   print the build logs, from here or a cache
+  why-depends [-a | --all] [--precise] PACKAGE DEPENDENCY   show how one package comes to need another
+  search [--json] [-e | --exclude REGEX] INSTALLABLE REGEX...   find packages by name and description
+  edit [INSTALLABLE]   open the file that defines a package in $EDITOR
+  bundle [--bundler FLAKE] [-o | --out-link LINK] [INSTALLABLE]   make an app run outside of the store
+  help [COMMAND...] | help-stores   show the manual page of a command, or the kinds of stores
   store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | gc [--dry-run | --max N | --print-roots | --print-live | --print-dead] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
-  store make-content-addressed [--json] PATH...   rewrite the closure to content-addressed form
-  store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [PATH...]   check that paths are there and unchanged
+  store ls [-R | --recursive] [-l | --long] [-d | --directory] [--json] PATH   list the files of a store path
+  store repair INSTALLABLE...   fetch or build changed paths again
+  store copy-log [--from URL] [--to URL] INSTALLABLE...   copy build logs between stores
+  store make-content-addressed [--json] [--from URL] [--to URL] [-r] [--all | --stdin] [INSTALLABLE...]   rewrite the closure to content-addressed form
+  store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [INSTALLABLE...]   check that paths are unchanged and signed by trusted keys
   store optimise   hard-link identical files of the store
-  store copy-sigs (-s | --substituter) URL [-r] [--all] [PATH...]   add the signatures binary caches have
+  store copy-sigs (-s | --substituter) URL [-r] [--all] [INSTALLABLE...]   add the signatures other stores have
   store diff-closures BEFORE AFTER   the packages and versions that differ between two closures
-  store prefetch-file [--json] [--name NAME] [--executable] [--expected-hash HASH] [--hash-type sha256] URL   download a file into the store
-  store dump-path PATH   print the NAR of a store path
+  store prefetch-file [--json] [--name NAME] [--executable | --unpack] [--expected-hash HASH] [--hash-type ALGO] URL   download a file into the store
+  store dump-path INSTALLABLE   print the NAR of a store path
   store path-from-hash-part HASH   print the valid path with that hash part
   store add-path | add-file [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
-  store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--stdin] PATH...
+  store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--all | --stdin] [INSTALLABLE...]
   store path-info [-f FILE | --expr E] [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--derivation] [--all | --stdin] [INSTALLABLE...]
-  store sign (-k KEY | --signer URL) [-r] PATH...   add signatures to local paths;
+  store sign (-k KEY | --signer URL) [-r] [--all | --stdin] [INSTALLABLE...]   add signatures to paths;
                                                  KEY is a key file or a pkcs11: URI
   copy --to URL PATH... | copy --from URL PATH...   copy closures to or from a binary cache,
                                                  a local store, a daemon or an ssh:// store
         [--no-check-sigs]   copy to and from stores without trusted signatures
         [--to-nars DIR] [--dry-run] [--type TYPES] [--exclude-host GLOB] [--exclude-name GLOB]
         [--exclude-class system|test] [--exclude-local]   choose what is copied
-        [--include-outputs] [--profile PATH | --out-link LINK]   also the outputs of
-                                                 the derivations, and root the first path
+        [--include-outputs] [--profile PATH | -o | --out-link LINK]   also the outputs of
+                                                 the derivations, and root the paths
+        [--derivation] [--no-recursive] [--all | --stdin] [-s | --substitute-on-destination]
   cache serve [--listen ADDR:PORT] [--sign] URL  serve a binary cache (e.g. s3://, gitlab://) over HTTP
   signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
   sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
@@ -140,11 +163,11 @@ commands:
   config show [--json] [--show-secrets] [--no-net] [NAME]
                                                  print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
-  nix-env [-p PROFILE] [-f FILE] -i [-A] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
+  nix-env [-p PROFILE] [-f FILE] -i [-A | -E | --from-expression | --from-profile PATH] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
         | -q [-a] [-s] [-P] [--compare-versions] [--prebuilt-only] [--no-name]
              [--system] [--drv-path] [--out-path] [--description] [--json | --xml]
              [--meta] [-A ATTR] [--system-filter SYSTEM]
-        | --rollback | --list-generations | --switch-generation N | --delete-generations old|Nd|+N|N...
+        | --rollback | --list-generations | --switch-generation N | -S | --switch-profile PATH | --delete-generations old|Nd|+N|N...
                                                  manage a profile with manifest.nix, as nix-env does
   profile install|remove|upgrade|list|rollback|history|diff-closures|wipe-history [--profile PATH] ...
                                                  manage a profile with manifest.json, as nix profile does
@@ -159,6 +182,7 @@ global options:
                     (required for building); default: chroot store at ~/.local/share/cranix
   --store daemon | unix://SOCKET[?store=DIR] | ssh-ng://[USER@]HOST | ssh://[USER@]HOST
                     build through a Nix daemon (evaluation still writes to the default store)
+  --eval-store DIR  evaluate in the local store DIR and build in the one of '--store'
   --builders SPEC   remote builders in Nix's machines format, or @FILE
                     (the `builders` setting; default @/etc/nix/machines)
   -I, --include [PREFIX=]PATH  add to the search path (also read from
@@ -199,8 +223,6 @@ struct Cli {
     store: Option<PathBuf>,
     remote: Option<cranix_daemon::client::StoreUri>,
     search: Vec<(String, String)>,
-    /// `prefix=flake:ref` search path entries, resolved when evaluating.
-    flake_search: Vec<(String, String)>,
     args: Vec<(String, ArgVal)>,
     pure: bool,
     show_trace: bool,
@@ -216,6 +238,8 @@ struct Cli {
 enum ArgVal {
     Expr(String),
     Str(String),
+    /// An expression, with the directory that its paths are relative to.
+    ExprAt(String, String),
 }
 
 fn parse_search(s: &str) -> Option<(String, String)> {
@@ -255,13 +279,7 @@ impl Cli {
     }
 
     fn add_search(&mut self, s: &str) {
-        let (prefix, path) = s.split_once('=').unwrap_or(("", s));
-        if path.starts_with("flake:") {
-            self.flake_search
-                .push((prefix.to_string(), path.to_string()));
-        } else {
-            self.search.extend(parse_search(s));
-        }
+        self.search.extend(parse_search(s));
     }
 }
 
@@ -295,7 +313,6 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         store: env_store,
         remote: env_remote,
         search: Vec::new(),
-        flake_search: Vec::new(),
         args: Vec::new(),
         pure: false,
         show_trace: false,
@@ -303,6 +320,12 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         settings: Settings::load()?,
         rest: Vec::new(),
     };
+    // It overrides the configuration, and is overridden by flags.
+    if let Ok(np) = std::env::var("NIX_PATH") {
+        cli.settings
+            .set("nix-path", &split_nix_path(&np).join(" "))?;
+    }
+    let mut eval_store = None;
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| {
@@ -328,6 +351,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                     None => cli.store = Some(PathBuf::from(v)),
                 }
             }
+            "--eval-store" => eval_store = Some(val(&a)?),
             "-I" | "--include" => {
                 let v = val(&a)?;
                 cli.add_search(&v);
@@ -402,12 +426,22 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             },
         }
     }
-    if let Ok(np) = std::env::var("NIX_PATH") {
-        for e in split_nix_path(&np) {
-            cli.add_search(&e);
-        }
+    // After what `-I` gives.
+    for e in cli
+        .settings
+        .get("nix-path")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        cli.add_search(e);
+    }
+    if cli.settings.get("restrict-eval").as_deref() != Some("true") {
+        cli.search.extend(profiles::default_search(&cli.settings));
     }
     cranix_fetchers::set_settings(|f| *f = cli.settings.fetch.clone());
+    if let Some(v) = &eval_store {
+        remote::use_eval_store(&mut cli, v)?;
+    }
     cli.settings.retry.configure();
     cranix_store::transfer::Transfer::from_settings(&cli.settings)?.configure();
     let get = |name: &str| cli.settings.get(name).unwrap_or_default();
@@ -760,8 +794,13 @@ fn main() -> ExitCode {
         eprintln!("error: {}", nswrapper::run(argv0, &argv[1..]));
         return ExitCode::FAILURE;
     }
+    // SAFETY: no thread has started.
+    unsafe { nix_shell_cmd::set_marker(&argv) };
     end_with_closed_output();
     cranix_fetchers::print_messages_with(progress::message);
+    cranix_store::unpack_channel::unpack_with(|archive, dest| {
+        cranix_fetchers::tar::unpack(archive, dest).map(|_| ())
+    });
     default_ssl_cert_file();
     raise_open_file_limit();
     install_interrupt_handler();
@@ -783,11 +822,29 @@ fn main() -> ExitCode {
                 true => e,
                 false => format!("error: {e}"),
             };
+            let text = without_codes(&text);
             progress::finish(Some(&text));
-            ExitCode::FAILURE
+            ExitCode::from(cranix_store::failure::status())
         }
         Err(_) => ExitCode::from(101),
     }
+}
+
+/// `text` without the numbers of the errors of the system, which their names
+/// follow already: `No such file or directory (os error 2)`.
+fn without_codes(text: &str) -> String {
+    let mut parts = text.split(" (os error ");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.split_once(')') {
+            Some((code, rest)) if code.parse::<i32>().is_ok() => out.push_str(rest),
+            _ => {
+                out.push_str(" (os error ");
+                out.push_str(part);
+            }
+        }
+    }
+    out
 }
 
 /// Ends the program with an error, in place of a panic, when what reads its
@@ -816,6 +873,10 @@ fn run() -> Result<(), String> {
         argv.remove(0)
     };
     if let Some(name) = multicall::called_as(&argv0) {
+        let quiet = |a: &String| a == "-Q" || a == "--no-build-output";
+        if name != "nix" && !argv.iter().any(quiet) {
+            cranix_store::activity::show_plain_logs();
+        }
         match multicall::plan(name, &argv, &multicall::Env::current())? {
             multicall::Plan::Cranix(a) => argv = a,
             multicall::Plan::Print(s) => {
@@ -860,11 +921,21 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
             cmd_realisation(&cli, &args, json)
         }
         "hash" => cmd_hash(&cli, &args),
-        "nar" => cmd_nar(&args),
+        "nar" => objects::cmd_nar(&args),
         "store" if args.first().map(String::as_str) == Some("serve") => serve(&cli, &args[1..]),
         "--serve" => serve(&cli, &args),
         "store" => cmd_store(&cli, &args, json),
         "copy" => copy_cmd::cmd_copy(&cli, &args),
+        "log" => logs_cmd::cmd_log(&cli, &args),
+        "why-depends" => explore_cmd::cmd_why_depends(&cli, &args),
+        "search" => explore_cmd::cmd_search(&cli, &args, json),
+        "edit" => explore_cmd::cmd_edit(&cli, &args),
+        "bundle" => bundle_cmd::cmd_bundle(&cli, &args),
+        "help" => man::cmd_help(&args),
+        "help-stores" => {
+            man::cmd_help_stores();
+            Ok(())
+        }
         "sbom" => sbom_cmd::cmd_sbom(&cli, &args),
         "provenance" => provenance_cmd::cmd_provenance(&cli, &args),
         "source-archive" => source_archive_cmd::cmd_source_archive(&cli, &args),
@@ -898,6 +969,10 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         }
         "repl" => repl::cmd_repl(&cli, &args),
         // What the name `nix-store` runs for `--query`.
+        "__nix-channel" => channel_cmd::cmd_nix_channel(&cli, &args),
+        "__nix-prefetch-url" => prefetch_cmd::cmd_nix_prefetch_url(&cli, &args),
+        "__nix-shell" => nix_shell_cmd::cmd_nix_shell(&cli, &args),
+        "__nix-store" => nix_store_cmd::run(&cli, &args),
         "__query" => query_cmd::cmd_query(&cli, &args),
         // Nix's hidden command: the documentation of the language, which
         // the manual is generated from.
@@ -953,6 +1028,7 @@ fn take_json_pretty(args: &mut Vec<String>, cmd: &str) -> bool {
             | "build"
             | "realisation"
             | "store"
+            | "search"
             | "profile"
             | "nix-env"
             | "config"
@@ -1031,7 +1107,6 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
 
 fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     let mut search_path = cli.search.clone();
-    search_path.extend(cli.flake_search.iter().cloned());
     let store = open_eval_store(cli)?;
     let pure = cli.pure || given_bool(cli, "pure-eval")?.unwrap_or(false);
     if pure {
@@ -1246,14 +1321,7 @@ fn eval_target(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
 fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
-        (None, Some(f)) => {
-            let p = if f.starts_with('/') {
-                f.clone()
-            } else {
-                format!("{}/{f}", cwd())
-            };
-            ev.import(&p)?
-        }
+        (None, Some(f)) => import_file(ev, f)?,
         (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
     };
     let Some(path) = t.attrs.first() else {
@@ -1262,10 +1330,37 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     select_attr(ev, cli, v, path)
 }
 
-/// The value of the file a command line names, which may be `<nixpkgs>`.
-fn import_file(ev: &Eval, file: &str) -> cranix_eval::R<Value> {
+/// `message` about a wrong command line of `program`, with where to read how
+/// it is right.
+pub(crate) fn usage_error(program: &str, message: impl std::fmt::Display) -> String {
+    format!("{message}\nTry '{program} --help' for more information.")
+}
+
+/// The expression for the source tree that a command line names in place of
+/// a file: a lookup path such as `<nixpkgs>`, the URL of an archive, a
+/// `channel:` or a `flake:`.
+pub(crate) fn named_tree(file: &str) -> Option<String> {
+    use profiles::nix_string;
     if file.starts_with('<') && file.ends_with('>') {
-        return ev.eval_string(&format!("import {file}"), &cwd());
+        return Some(file.to_string());
+    }
+    if let Some(name) = file.strip_prefix("channel:") {
+        let url = format!("https://channels.nixos.org/{name}/nixexprs.tar.xz");
+        return Some(format!("builtins.fetchTarball {}", nix_string(&url)));
+    }
+    if let Some(flake) = file.strip_prefix("flake:") {
+        return Some(format!("(builtins.getFlake {}).outPath", nix_string(flake)));
+    }
+    let schemes = ["http://", "https://", "file://"];
+    let is_url = schemes.iter().any(|s| file.starts_with(s));
+    is_url.then(|| format!("builtins.fetchTarball {}", nix_string(file)))
+}
+
+/// The value of the file a command line names, or of the tree of
+/// [`named_tree`].
+fn import_file(ev: &Eval, file: &str) -> cranix_eval::R<Value> {
+    if let Some(tree) = named_tree(file) {
+        return ev.eval_string(&format!("import ({tree})"), &cwd());
     }
     match file.starts_with('/') {
         true => ev.import(file),
@@ -1324,14 +1419,7 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
 fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> {
     let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
-        (None, Some(f)) => {
-            let p = if f.starts_with('/') {
-                f.clone()
-            } else {
-                format!("{}/{f}", cwd())
-            };
-            ev.import(&p)?
-        }
+        (None, Some(f)) => import_file(ev, f)?,
         (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
     };
     // Without `-A`, the target itself is what is built.
@@ -1370,6 +1458,7 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
         let val = match a {
             ArgVal::Expr(e) => ev.eval_string(e, &cwd())?,
             ArgVal::Str(s) => Value::str(s.as_str()),
+            ArgVal::ExprAt(e, base) => ev.eval_string(e, base)?,
         };
         entries.push((Sym::new(name), val));
     }
@@ -1520,15 +1609,17 @@ fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<
     let mut args = args.to_vec();
     let source = installable::take_source(&mut args)?;
     let mut recursive = false;
-    let mut specs = Vec::new();
-    for a in args {
-        match a.as_str() {
-            "-r" | "--recursive" => recursive = true,
-            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
-            _ => specs.push(a),
-        }
-    }
-    let (mut store, items) = installable::resolve(cli, &source, specs)?;
+    args.retain(|a| {
+        let is = matches!(a.as_str(), "-r" | "--recursive");
+        recursive |= is;
+        !is
+    });
+    let stdin = args.iter().any(|a| a == "--stdin");
+    let specs = installable::only_specs(args)?;
+    let (mut store, items) = match specs.is_empty() && stdin {
+        true => (installable::View::open(cli)?, Vec::new()),
+        false => installable::resolve(cli, &source, specs)?,
+    };
     let roots = store.derivers(&items)?;
     // With `--recursive`, the derivations the given ones need too.
     let mut drvs = serde_json::Map::new();
@@ -1550,10 +1641,10 @@ fn cmd_show_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<
 
 /// `derivation show` and `derivation add`, as Nix 2.35 has them.
 fn cmd_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), String> {
-    let usage = "usage: cranix derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add";
+    let usage = "usage: cranix derivation show [-r] [-f FILE | --expr E] [INSTALLABLE...] | add [--dry-run]";
     match args.split_first() {
         Some((sub, rest)) if sub == "show" => cmd_show_derivation(cli, rest, json),
-        Some((sub, rest)) if sub == "add" && rest.is_empty() => {
+        Some((sub, rest)) if sub == "add" && rest.iter().all(|a| a == "--dry-run") => {
             let store = open_store(cli)?;
             let mut text = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
@@ -1561,13 +1652,14 @@ fn cmd_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), S
             let j: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| format!("[json.exception.parse_error] {e}"))?;
             let d = derivation_from_json(cli, &store, &j)?;
-            let p = store
-                .add_text(
-                    &format!("{}.drv", d.name),
-                    d.to_aterm(&store.dir).as_bytes(),
-                    &d.references(),
-                )
-                .map_err(|e| e.to_string())?;
+            let (name, text) = (format!("{}.drv", d.name), d.to_aterm(&store.dir));
+            let p = match rest.is_empty() {
+                true => store.add_text(&name, text.as_bytes(), &d.references())?,
+                false => {
+                    let hash = Hash::sha256(text.as_bytes());
+                    store.dir.make_text_path(&name, &hash, &d.references())?
+                }
+            };
             println!("{}", store.dir.print(&p));
             Ok(())
         }
@@ -2335,19 +2427,6 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_nar(args: &[String]) -> Result<(), String> {
-    match args {
-        [m, p] if m == "dump" => {
-            let stdout = std::io::stdout().lock();
-            nar::dump(Path::new(p), stdout).map_err(|e| format!("{p}: {e}"))
-        }
-        [m, p] if m == "restore" => {
-            nar::restore(std::io::stdin().lock(), Path::new(p)).map_err(|e| format!("{p}: {e}"))
-        }
-        _ => Err("usage: cranix nar dump PATH | nar restore DEST".into()),
-    }
-}
-
 /// The daemon that serves `store`, when this is the system store (root's
 /// `nix-*` commands name it with `--store /nix`) and a daemon listens on
 /// its socket.
@@ -2442,9 +2521,25 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
     }
+    // Without a path `ls` lists the valid ones, which is cranix's own.
+    if args.first().map(String::as_str) == Some("ls") && args.len() > 1 {
+        return objects::cmd_store_ls(cli, &args[1..]);
+    }
+    match args.first().map(String::as_str) {
+        Some("repair") => return check_cmd::cmd_repair(cli, &args[1..]),
+        Some("verify") => return store_paths::cmd_verify(cli, &args[1..]),
+        Some("copy-sigs") => return store_paths::cmd_copy_sigs(cli, &args[1..]),
+        Some("sign") => return store_paths::cmd_sign(cli, &args[1..]),
+        Some("dump-path") => return store_paths::cmd_dump_path(cli, &args[1..]),
+        Some("make-content-addressed") => {
+            return store_paths::cmd_make_content_addressed(cli, &args[1..], json_pretty);
+        }
+        Some("copy-log") => return logs_cmd::cmd_copy_log(cli, &args[1..]),
+        _ => {}
+    }
     if matches!(
         args.first().map(String::as_str),
-        Some("cat" | "dump-path" | "path-from-hash-part")
+        Some("cat" | "path-from-hash-part")
     ) {
         return cmd_store_object(cli, args);
     }
@@ -2459,27 +2554,16 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         return match &cli.remote {
             Some(u) => remote::Session::open(u)?.optimise_store(),
             None => {
-                let o = open_local_store(cli)?.optimise_store()?;
-                eprintln!(
-                    "{} freed by hard-linking {} files",
-                    cranix_store::optimise::show_bytes(o.freed),
-                    o.files
-                );
+                eprintln!("{}", open_local_store(cli)?.optimise_store()?);
                 Ok(())
             }
         };
-    }
-    if args.first().map(String::as_str) == Some("make-content-addressed") {
-        return cmd_make_content_addressed(cli, &args[1..], json_pretty);
-    }
-    if args.first().map(String::as_str) == Some("copy-sigs") {
-        return cmd_copy_sigs(cli, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("diff-closures") {
         return cmd_diff_closures(cli, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("prefetch-file") {
-        return cmd_prefetch_file(cli, &args[1..], json_pretty);
+        return prefetch_cmd::cmd_prefetch_file(cli, &args[1..], json_pretty);
     }
     let store = open_store(cli)?;
     let parse = |s: &String| parse_store_path(&store.dir, s);
@@ -2503,8 +2587,7 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                         .and_then(|i| i.deriver)
                         .ok_or_else(|| format!("path '{a}' has no deriver"))?
                 };
-                let log = store.log_path(&drv);
-                let text = std::fs::read(&log).map_err(|_| {
+                let text = logs_cmd::local_log(&store, &drv).ok_or_else(|| {
                     format!("build log of '{}' is not available", store.dir.print(&drv))
                 })?;
                 out.write_all(&text).map_err(|e| e.to_string())?;
@@ -2535,9 +2618,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                     "Git file ingestion must use SHA-1 or SHA-256 hash, but instead using: {algo}"
                 ));
             }
-            if mode != FileIngestion::Git && algo != HashAlgo::Sha256 {
-                return Err("store add: --hash-algo other than sha256 needs --mode git".into());
-            }
             for p in &paths {
                 let path = Path::new(p);
                 let name = name_opt.clone().unwrap_or_else(|| {
@@ -2545,11 +2625,7 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or("source".into())
                 });
-                let sp = if mode == FileIngestion::Git {
-                    store.add_git(path, &name, algo)?
-                } else {
-                    store.add_path(path, &name, mode, None)?
-                };
+                let sp = store.add_fixed(path, &name, mode, algo)?;
                 // With a daemon store the path belongs in the daemon's.
                 if let Some(u) = &cli.remote {
                     remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;
@@ -2564,42 +2640,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                 args[1..].iter().map(parse).collect::<Result<_, _>>()?,
             );
         }
-        Some("sign") => {
-            let mut keys = Vec::new();
-            let mut remote_signer = None;
-            let mut recursive = false;
-            let mut paths = Vec::new();
-            let mut it = args[1..].iter();
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "-k" | "--key-file" | "--key" => {
-                        keys.push(it.next().ok_or("--key-file requires an argument")?.clone())
-                    }
-                    "--signer" => {
-                        remote_signer =
-                            Some(it.next().ok_or("--signer requires an argument")?.clone())
-                    }
-                    "-r" | "--recursive" => recursive = true,
-                    _ => paths.push(parse(a)?),
-                }
-            }
-            // --signer is the global setting; read_signers adds it.
-            let mut settings = cli.settings.clone();
-            if let Some(u) = remote_signer {
-                settings.signer = u;
-            }
-            let keys = read_signers(keys.iter().map(String::as_str), &settings)?;
-            if keys.is_empty() {
-                return Err("store sign: pass a key file or PKCS#11 URI with --key-file, or a remote signer with --signer".into());
-            }
-            let paths: Vec<StorePath> = if recursive {
-                store.closure(paths)?.into_iter().collect()
-            } else {
-                paths
-            };
-            let n = store.sign_paths(&paths, &keys)?;
-            eprintln!("added {n} signatures");
-        }
         Some("closure") => {
             let roots: Vec<StorePath> = args[1..].iter().map(parse).collect::<Result<_, _>>()?;
             if let Some(p) = roots.iter().find(|p| !store.is_valid(p)) {
@@ -2612,87 +2652,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         Some("ls") => {
             for p in store.valid_paths()? {
                 writeln!(out, "{}", store.dir.print(&p)).ok();
-            }
-        }
-        // `store verify [-r] [--all] [--no-contents] [--no-trust] PATH...`:
-        // as Nix prints it, on standard error. Trust is not checked, so
-        // `--no-trust` changes nothing.
-        Some("verify") => {
-            if cli.remote.is_some() {
-                return Err("'store verify' does not support a daemon store".into());
-            }
-            let mut recursive = false;
-            let mut all = false;
-            let mut contents = true;
-            let mut paths = Vec::new();
-            let mut it = args[1..].iter();
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "-r" | "--recursive" => recursive = true,
-                    "--all" => all = true,
-                    "--no-contents" => contents = false,
-                    // The contents are checked by default; trust is not
-                    // checked, so these two flags and the signature count
-                    // and the stores they name change nothing.
-                    "--check-contents" | "--no-trust" => {}
-                    "-n" | "--sigs-needed" | "-s" | "--substituter" => {
-                        it.next()
-                            .ok_or_else(|| format!("flag '{a}' requires an argument"))?;
-                    }
-                    f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
-                    p => {
-                        let sp = parse(&p.to_string())?;
-                        if !store.is_valid(&sp) {
-                            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
-                        }
-                        paths.push(sp)
-                    }
-                }
-            }
-            if all && !paths.is_empty() {
-                return Err("'--all' does not expect arguments".into());
-            }
-            let targets: Vec<StorePath> = if all || paths.is_empty() {
-                store.valid_paths()?
-            } else if recursive {
-                store.closure(paths)?.into_iter().collect()
-            } else {
-                let set: BTreeSet<StorePath> = paths.into_iter().collect();
-                set.into_iter().collect()
-            };
-            // As Nix's exit status: 1 for a modified path, 4 for one that
-            // could not be checked.
-            let mut status = 0;
-            // Nix announces the paths while its threads hash them, so the
-            // announcements come before what they find.
-            for p in &targets {
-                eprintln!("checking '{}'...", store.dir.print(p));
-            }
-            for (p, verdict) in store.verify_paths(&targets, contents)? {
-                let shown = store.dir.print(&p);
-                let hash = |h: &Hash| format!("{}:{}", h.algo, h.to_nix32());
-                match verdict {
-                    cranix_store::Verdict::Intact => {}
-                    cranix_store::Verdict::Missing => {
-                        eprintln!("path '{shown}' is missing from the store");
-                        status |= 4;
-                    }
-                    cranix_store::Verdict::Modified { expected, got } => {
-                        eprintln!(
-                            "path '{shown}' was modified! expected hash '{}', got '{}'",
-                            hash(&expected),
-                            hash(&got)
-                        );
-                        status |= 1;
-                    }
-                    cranix_store::Verdict::Unreadable(e) => {
-                        eprintln!("error: {e}");
-                        status |= 4;
-                    }
-                }
-            }
-            if status != 0 {
-                std::process::exit(status);
             }
         }
         Some("gc") => cmd_store_gc(cli, &store, &args[1..])?,
@@ -2887,38 +2846,22 @@ fn progress_deleted<P: std::fmt::Display>(dead: &[P], freed: u64, max_freed: u64
 /// `nix store delete`: the paths given, or the dead ones among their
 /// closures with `--recursive --skip-alive`, as Nix 2.35.
 fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let mut recursive = false;
     let mut skip_alive = false;
     let mut also_referrers = false;
     let mut ignore_liveness = false;
-    let mut stdin = false;
-    let mut names: Vec<String> = Vec::new();
-    for a in args {
+    let mut args = args.to_vec();
+    let mut of = store_paths::Operands::new(&mut args, false)?;
+    for a in &args {
         match a.as_str() {
-            "--recursive" | "-r" => recursive = true,
             "--skip-alive" | "--skip-live" => skip_alive = true,
             "--also-referrers" => also_referrers = true,
             "--ignore-liveness" => ignore_liveness = true,
-            "--stdin" => stdin = true,
-            f if f.starts_with('-') => {
-                return Err(format!(
-                    "unrecognised flag '{f}'\nTry 'cranix --help' for more information."
-                ));
-            }
-            p => names.push(p.to_string()),
+            _ => of.accept(a)?,
         }
     }
-    if stdin {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-            .map_err(|e| format!("reading the standard input: {e}"))?;
-        names.extend(text.split_whitespace().map(String::from));
-    }
-    if ignore_liveness {
-        return Err(
-            "you are not allowed to ignore liveness: specify '--skip-alive' instead".into(),
-        );
-    }
+    of.complete()?;
+    // The collector follows references itself.
+    let recursive = std::mem::take(&mut of.recursive);
     let mut target = match cli.remote.clone().or_else(|| match cli.store {
         None => auto_daemon(),
         Some(_) => None,
@@ -2929,11 +2872,16 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
         ),
         None => Collected::Local(Box::new(open_store(cli)?)),
     };
+    if ignore_liveness && matches!(target, Collected::Daemon(..)) {
+        return Err("you are not allowed to ignore liveness".into());
+    }
     let dir = target.dir().clone();
-    let roots: BTreeSet<StorePath> = names
-        .iter()
-        .map(|p| parse_store_path(&dir, p))
-        .collect::<Result<_, _>>()?;
+    let roots: BTreeSet<StorePath> = match of.is_plain(&dir) && !of.all && !of.derivation {
+        true => (of.specs.iter())
+            .map(|p| parse_store_path(&dir, p))
+            .collect::<Result<_, _>>()?,
+        false => of.paths(cli)?.1.into_iter().collect(),
+    };
     let requested = match recursive {
         true => target.closed_over(roots, false)?,
         false => roots,
@@ -2944,6 +2892,7 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
         false => requested,
     };
     let (action, what) = match (skip_alive, also_referrers) {
+        (false, _) if ignore_liveness => (GcAction::DeleteDespiteRoots, "deleting specified paths"),
         (false, _) => (GcAction::DeleteSpecific, "deleting specified paths"),
         (true, false) => (
             GcAction::DeleteDeadWithin,
@@ -2956,7 +2905,10 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
     };
     eprintln!("finding garbage collector roots...");
     eprintln!("{what}...");
-    let (dead, freed) = target.delete(action, &requested)?;
+    // Nix counts what is gone whether or not the deletion failed.
+    let (dead, freed) = target.delete(action, &requested).inspect_err(|_| {
+        println!("0 store paths deleted, {} freed", human_size(0));
+    })?;
     for p in &dead {
         eprintln!("deleting '{p}'");
     }
@@ -3143,108 +3095,6 @@ fn local_store_layout(cli: &Cli) -> Result<(StoreDir, PathBuf), String> {
     })
 }
 
-/// `store copy-sigs -s URL [-r] [--all] PATH...`: adds the signatures that
-/// binary caches have for paths of the store.
-fn cmd_copy_sigs(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let mut urls = Vec::new();
-    let mut recursive = false;
-    let mut all = false;
-    let mut paths = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-s" | "--substituter" => urls.push(
-                it.next()
-                    .ok_or_else(|| format!("flag '{a}' requires an argument"))?
-                    .clone(),
-            ),
-            "-r" | "--recursive" => recursive = true,
-            "--all" => all = true,
-            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
-            p => paths.push(p.to_string()),
-        }
-    }
-    if urls.is_empty() {
-        return Err("you must specify at least one substituter using '-s'".into());
-    }
-    if cli.remote.is_some() {
-        return Err("'store copy-sigs' does not support a daemon store".into());
-    }
-    if all && !paths.is_empty() {
-        return Err("'--all' does not expect arguments".into());
-    }
-    if !all && paths.is_empty() {
-        return Err("more arguments are required".into());
-    }
-    let store = open_local_store(cli)?;
-    let mut roots = BTreeSet::new();
-    if all {
-        roots.extend(store.valid_paths()?);
-    }
-    for p in &paths {
-        let sp = parse_store_path(&store.dir, p)?;
-        if !store.is_valid(&sp) {
-            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
-        }
-        roots.insert(sp);
-    }
-    let targets: BTreeSet<StorePath> = if recursive {
-        store.closure(roots)?
-    } else {
-        roots
-    };
-    let caches = urls
-        .iter()
-        .map(|u| {
-            let c = open_cache(u, &cli.settings)?;
-            let prefix = c.info()?.store_dir;
-            if prefix != store.dir.as_str() {
-                return Err(format!(
-                    "binary cache '{u}' is for Nix stores with prefix '{prefix}', not '{}'",
-                    store.dir.as_str()
-                ));
-            }
-            Ok((c, store.dir.clone()))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let mut imported = 0;
-    for p in &targets {
-        let Some(info) = store.query_info(p)? else {
-            continue;
-        };
-        let mut have: BTreeSet<String> = store.query_sigs(p)?.into_iter().collect();
-        let mut added = Vec::new();
-        for (cache, dir) in &caches {
-            // A path the cache lacks is skipped; a cache that fails is not.
-            let ni = match cache.query_narinfo(dir, p.hash_part())? {
-                Some(ni) => ni,
-                None => continue,
-            };
-            // A signature covers the hash, the size and the references:
-            // it is of this very object or of none.
-            if ni.path != *p
-                || ni.nar_hash != info.nar_hash
-                || ni.nar_size != info.nar_size
-                || ni.references.iter().collect::<BTreeSet<_>>()
-                    != info.references.iter().collect::<BTreeSet<_>>()
-            {
-                continue;
-            }
-            for s in ni.sigs {
-                if have.insert(s.clone()) {
-                    added.push(s);
-                }
-            }
-        }
-        if !added.is_empty() {
-            store.add_signatures(p, &added)?;
-            imported += added.len();
-        }
-    }
-    eprintln!("imported {imported} signatures");
-    Ok(())
-}
-
 /// What `store diff-closures` needs to know of a path: the paths it refers
 /// to and its size.
 type PathLookup<'a> = dyn FnMut(&StorePath) -> Result<Option<(Vec<StorePath>, u64)>, String> + 'a;
@@ -3397,206 +3247,7 @@ fn cmd_diff_closures(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `store make-content-addressed PATH...`: the closure of the paths, stored
-/// again under content-addressed paths.
-fn cmd_make_content_addressed(
-    cli: &Cli,
-    args: &[String],
-    json_pretty: &JsonPretty,
-) -> Result<(), String> {
-    let mut json = false;
-    let mut paths = Vec::new();
-    for a in args {
-        match a.as_str() {
-            "--json" => json = true,
-            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
-            p => paths.push(p.to_string()),
-        }
-    }
-    if paths.is_empty() {
-        return Err("more arguments are required".into());
-    }
-    if cli.remote.is_some() {
-        return Err("'store make-content-addressed' does not support a daemon store".into());
-    }
-    let store = open_local_store(cli)?;
-    let mut roots = BTreeSet::new();
-    for p in &paths {
-        let sp = parse_store_path(&store.dir, p)?;
-        if !store.is_valid(&sp) {
-            return Err(format!("path '{}' is not valid", store.dir.print(&sp)));
-        }
-        roots.insert(sp);
-    }
-    let done = store.make_content_addressed(&roots, |old, new| {
-        if let Some(new) = new {
-            eprintln!(
-                "rewriting '{}' to '{}'",
-                store.dir.print(old),
-                store.dir.print(new)
-            );
-        }
-    })?;
-    if json {
-        let m: serde_json::Map<String, serde_json::Value> = done
-            .iter()
-            .filter(|(o, _)| roots.contains(*o))
-            .map(|(o, n)| (store.dir.print(o), store.dir.print(n).into()))
-            .collect();
-        print_json(json_pretty, &serde_json::json!({ "rewrites": m }));
-    } else {
-        for (o, n) in &done {
-            if roots.contains(o) {
-                eprintln!(
-                    "rewrote '{}' to '{}'",
-                    store.dir.print(o),
-                    store.dir.print(n)
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The name of the store path for a download: the last non-empty segment of
-/// the URL's path, percent-decoded, as Nix takes it.
-fn prefetch_file_name(url: &str) -> Result<String, String> {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let path = rest.split(['?', '#']).next().unwrap_or("");
-    let path = path.split_once('/').map_or("", |(_, p)| p);
-    match path.rsplit('/').find(|c| !c.is_empty()) {
-        Some(c) => cranix_fetchers::url::percent_decode(c),
-        None => Err(format!("cannot figure out file name for '{url}'")),
-    }
-}
-
-/// `store prefetch-file URL`: downloads a file into the store as a fixed
-/// output and prints where it is and what it hashes to.
-fn cmd_prefetch_file(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(), String> {
-    let mut json = false;
-    let mut executable = false;
-    let mut name = None;
-    let mut expected = None;
-    let mut url = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut value = |f: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("flag '{f}' requires an argument"))
-        };
-        match a.as_str() {
-            "--json" => json = true,
-            "--executable" => executable = true,
-            "--name" => name = Some(value("--name")?),
-            "--expected-hash" => expected = Some(value("--expected-hash")?),
-            "--hash-type" => {
-                let t = value("--hash-type")?;
-                if t != "sha256" {
-                    return Err(format!(
-                        "'--hash-type {t}' is not supported: cranix stores fixed outputs with sha256"
-                    ));
-                }
-            }
-            "--unpack" => return Err("'--unpack' is not supported by 'store prefetch-file'".into()),
-            f if f.starts_with('-') => return Err(format!("unrecognised flag '{f}'")),
-            u if url.is_none() => url = Some(u.to_string()),
-            u => return Err(format!("unexpected argument '{u}'")),
-        }
-    }
-    let url = url.ok_or("more arguments are required")?;
-    let name = match name {
-        Some(n) => n,
-        None => prefetch_file_name(&url)?,
-    };
-    let method = if executable {
-        FileIngestion::Recursive
-    } else {
-        FileIngestion::Flat
-    };
-    let store = open_store(cli)?;
-    let want = expected
-        .as_deref()
-        .map(|e| Hash::parse(e, Some(HashAlgo::Sha256)))
-        .transpose()?;
-    // A name that cannot be a store path name is refused before anything
-    // is downloaded.
-    store
-        .dir
-        .make_fixed_output_path(method, &Hash::sha256(b""), &name, &BTreeSet::new(), false)?;
-    // With the hash known, the path is known, and a valid one is not
-    // downloaded again. On a daemon store it is the daemon that is asked.
-    let known = match &want {
-        Some(h) => {
-            let sp = store
-                .dir
-                .make_fixed_output_path(method, h, &name, &BTreeSet::new(), false)?;
-            let valid = match &cli.remote {
-                Some(u) => remote::Session::open(u)?.query_path_info(&sp)?.is_some(),
-                None => store.is_valid(&sp),
-            };
-            valid.then_some((sp, h.clone()))
-        }
-        None => None,
-    };
-    let (sp, hash) = match known {
-        Some(k) => k,
-        None => {
-            let tmp = private_temp_dir("cranix-prefetch")?;
-            let r = (|| {
-                let file = tmp.join("file");
-                cranix_fetchers::download::download(&url, &Default::default(), None, &file)?;
-                // With --executable the file is a NAR, whose hash is the
-                // one shown.
-                let mut sink = HashSink::new(HashAlgo::Sha256);
-                if executable {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
-                        .map_err(|e| e.to_string())?;
-                    nar::dump(&file, &mut sink).map_err(|e| e.to_string())?;
-                } else {
-                    let mut f = std::fs::File::open(&file)
-                        .map_err(|e| format!("reading the download: {e}"))?;
-                    std::io::copy(&mut f, &mut sink).map_err(|e| e.to_string())?;
-                }
-                let hash = sink.finish().0;
-                if let Some(w) = &want
-                    && *w != hash
-                {
-                    return Err(format!(
-                        "hash mismatch for '{url}'\n         specified: {}\n            got:    {}",
-                        w.to_sri(),
-                        hash.to_sri()
-                    ));
-                }
-                let sp = store.add_path(&file, &name, method, None)?;
-                // With a daemon store the path belongs in the daemon's.
-                if let Some(u) = &cli.remote {
-                    remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;
-                }
-                Ok((sp, hash))
-            })();
-            let _ = std::fs::remove_dir_all(&tmp);
-            r?
-        }
-    };
-    let shown = store.dir.print(&sp);
-    if json {
-        print_json(
-            json_pretty,
-            &serde_json::json!({ "hash": hash.to_sri(), "storePath": shown }),
-        );
-    } else {
-        eprintln!(
-            "Downloaded '{url}' to '{shown}' (hash '{}').",
-            hash.to_sri()
-        );
-    }
-    Ok(())
-}
-
-/// `store cat PATH`, `store dump-path PATH` and `store path-from-hash-part
-/// HASH`, on the local store or on a daemon.
+/// `store cat PATH` and `store path-from-hash-part HASH`, on the local store or on a daemon.
 fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
     let sub = args[0].as_str();
     let arg = match &args[1..] {
@@ -3625,53 +3276,12 @@ fn cmd_store_object(cli: &Cli, args: &[String]) -> Result<(), String> {
             None => Err(format!("there is no store path corresponding to '{arg}'")),
         };
     }
-    // `cat` and `dump-path`: a valid path of the store, which a daemon
-    // serves as a NAR.
-    let remote = cli.remote.as_ref().map(remote::Session::open).transpose()?;
-    let (dir, mut remote) = match remote {
-        Some(mut s) => (s.store_dir()?, Some(s)),
-        None => (open_local_store(cli)?.dir.clone(), None),
-    };
-    let (sp, rest) = dir
-        .to_store_path(arg)
-        .ok_or_else(|| format!("path '{arg}' is not in the Nix store"))?;
-    let shown = dir.print(&sp);
-    let not_valid = || format!("path '{shown}' is not a valid store path");
-    match (&mut remote, sub) {
-        (Some(sess), _) => {
-            if sess.query_path_info(&sp)?.is_none() {
-                return Err(not_valid());
-            }
-            if sub == "dump-path" {
-                return sess.nar_from_path(&sp, &mut out);
-            }
-            // The file is read from the NAR, unpacked on the side.
-            let tmp = private_temp_dir("cranix-cat")?;
-            let obj = tmp.join("obj");
-            let unpack = |nar: &mut dyn std::io::Read| {
-                nar::restore(nar, &obj).map_err(|e| format!("unpacking '{shown}': {e}"))
-            };
-            let r = cranix_store::pipe::piped(|w| sess.nar_from_path(&sp, w), unpack)
-                .and_then(|_| cat_in_object(&obj, &shown, rest));
-            let _ = std::fs::remove_dir_all(&tmp);
-            out.write_all(&r?).map_err(|e| e.to_string())
-        }
-        (None, _) => {
-            let store = open_local_store(cli)?;
-            if !store.is_valid(&sp) {
-                return Err(not_valid());
-            }
-            // Only this store's own directory: a path it lacks is not
-            // looked for elsewhere.
-            let obj = store.real_dir().join(sp.to_string());
-            if sub == "dump-path" {
-                nar::dump(&obj, &mut out).map_err(|e| format!("{arg}: {e}"))
-            } else {
-                out.write_all(&cat_in_object(&obj, &shown, rest)?)
-                    .map_err(|e| e.to_string())
-            }
-        }
-    }
+    let mut objects = objects::Objects::open(cli)?;
+    let (sp, rest) = objects::split(objects.dir(), arg)?;
+    let shown = objects.dir().print(&sp);
+    let object = objects.object(&sp)?;
+    out.write_all(&cat_in_object(&object.files, &shown, &rest)?)
+        .map_err(|e| e.to_string())
 }
 
 /// A new directory only this user can use, which does not exist yet when
@@ -3833,6 +3443,13 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
 /// together: a reference may come later in the input, so references are
 /// registered before the paths that refer to them.
 fn cmd_load_db(store: &Store) -> Result<(), String> {
+    register_validity(store, true, true)
+}
+
+/// Registers what standard input describes: only paths that are not valid
+/// unless `reregister`, and without the hash and size unless `hashed`, which
+/// are then computed.
+fn register_validity(store: &Store, reregister: bool, hashed: bool) -> Result<(), String> {
     use cranix_store::PathInfo;
     let mut infos: BTreeMap<StorePath, PathInfo> = BTreeMap::new();
     let mut text = String::new();
@@ -3851,10 +3468,14 @@ fn cmd_load_db(store: &Store) -> Result<(), String> {
                 .next()
                 .ok_or_else(|| format!("registration of '{path}': missing {what}"))
         };
-        let nar_hash = Hash::parse(next("NAR hash")?, Some(HashAlgo::Sha256))?;
-        let nar_size = next("NAR size")?
-            .parse()
-            .map_err(|_| "registration: invalid NAR size")?;
+        let given = match hashed {
+            true => {
+                let hash = Hash::parse(next("NAR hash")?, Some(HashAlgo::Sha256))?;
+                let size = next("NAR size")?.parse();
+                Some((hash, size.map_err(|_| "registration: invalid NAR size")?))
+            }
+            false => None,
+        };
         let deriver = match next("deriver")? {
             "" => None,
             d => Some(store.dir.parse(d)?),
@@ -3867,7 +3488,11 @@ fn cmd_load_db(store: &Store) -> Result<(), String> {
             references.insert(store.dir.parse(next("reference")?)?);
         }
         let path = store.dir.parse(path)?;
-        if !store.is_valid(&path) {
+        if reregister || !store.is_valid(&path) {
+            let (nar_hash, nar_size) = match given {
+                Some(g) => g,
+                None => Store::nar_hash(&store.real_path(&path))?,
+            };
             infos.insert(
                 path.clone(),
                 PathInfo {
@@ -4054,21 +3679,6 @@ mod tests {
     }
 
     /// The name of a download is the last non-empty segment of the path.
-    #[test]
-    fn prefetch_file_names() {
-        let n = |u: &str| prefetch_file_name(u);
-        assert_eq!(n("file:///tmp/pfile.txt").unwrap(), "pfile.txt");
-        assert_eq!(n("http://h/a/b.tar.gz?x=1#f").unwrap(), "b.tar.gz");
-        assert_eq!(n("http://h/sub/").unwrap(), "sub");
-        assert_eq!(n("http://h/a%2Etxt").unwrap(), "a.txt");
-        assert!(
-            n("http://h/")
-                .unwrap_err()
-                .contains("cannot figure out file name")
-        );
-        assert!(n("http://127.0.0.1:8765").is_err());
-    }
-
     /// Sizes change unit when more than 1024 whole units of the smaller one.
     #[test]
     fn diff_closures_sizes_are_rendered_as_nix_does() {

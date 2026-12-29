@@ -29,7 +29,7 @@ ln -s sub/file "$tmp/tree/link"
 top=$("$cranix" eval --raw --expr "builtins.toFile \"top\" \"\${$tmp/tree} \${builtins.toFile \"leaf\" \"x\"}\"")
 
 "$cranix" copy --to "$url?secret-key=$tmp/sk" "$top"
-"$cranix" copy --to "$url?secret-key=$tmp/sk" "$top" 2>&1 | grep -q 'copied 0 paths'
+"$cranix" copy --to "$url?secret-key=$tmp/sk" "$top" 2>&1 | grep -q 'copying 0 paths'
 
 paths() { python3 -c 'import json,sys; d=json.load(sys.stdin); d=d.values() if isinstance(d,dict) else d; print(len(list(d)))'; }
 [ "$("$cranix" --store "$url" store path-info -r --json "$top" | paths)" = 3 ]

@@ -45,7 +45,7 @@ for url in "gitlab://$addr/group/project?scheme=http&$tokens" \
            "github://owner/repo?registry=http://$addr&layout=name&$tokens"; do
     n=$((n + 1))
     "$cranix" copy --to "$url&secret-key=$tmp/sk" "$top"
-    "$cranix" copy --to "$url" "$top" 2>&1 | grep -q 'copied 0 paths'
+    "$cranix" copy --to "$url" "$top" 2>&1 | grep -q 'copying 0 paths'
     [ "$("$cranix" --store "$url" store path-info -r --json "$top" | paths)" = 2 ]
     # Messages hide the tokens.
     if "$cranix" copy --to "$url" "$top" 2>&1 | grep -q TEST; then exit 1; fi

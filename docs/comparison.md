@@ -209,13 +209,10 @@ Nix's single-process, single-machine shape:
   with Nix 2.35) 2.35.6`, as Lix names itself, so version checks see the
   Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d`,
   `nix-shell` with packages or a file, `nix-store --realise` of a
-  derivation and `nix repl` work. cranix lacks the debugger, `nix search`,
-  `log`, `why-depends`, `edit`, `bundle`, `nar ls`, `nar cat`, `nar pack`,
-  `store repair`, `store copy-log`, `registry pin`, `config check` and
-  `help`, several operations of `nix-store` (`--delete`, `--export`,
-  `--import`, `--add-fixed`, `--print-fixed-path`,
-  `--print-env`, `--verify-path` and repairs), generations of
-  `nix-channel`, and some rarely used options and old names.
+  derivation and `nix repl` work, and `tests/commands.py` compares the
+  output and exit status of over 300 command lines with those of Nix.
+  cranix lacks the debugger and some rarely used options;
+  `cranix-installer upgrade` takes the place of `nix upgrade-nix`.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or
   launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in

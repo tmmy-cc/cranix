@@ -32,7 +32,7 @@ suite() {
 python3 tests/langtest.py --fetch
 suite python3 tests/langtest.py
 suite env CRANIX_EVAL=vm python3 tests/langtest.py
-for t in difftest jsontest flaketest catest profiles profile-defaults git-hashing store-query develop; do
+for t in difftest jsontest flaketest catest profiles profile-defaults git-hashing store-query develop commands; do
   suite python3 "tests/$t.py"
 done
 for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format dropin; do

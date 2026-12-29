@@ -304,7 +304,7 @@ impl Sink for RawSink {
                 {
                     let names = self.names.lock().unwrap();
                     match names.get(&id) {
-                        Some(n) => eprintln!("{n}> {line}"),
+                        Some(n) => eprintln!("{}", cranix_store::activity::log_line(n, line)),
                         None => eprintln!("{line}"),
                     }
                 }

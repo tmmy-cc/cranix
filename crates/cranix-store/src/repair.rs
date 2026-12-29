@@ -1,0 +1,246 @@
+//! Repairing store paths: what was changed behind the store's back is
+//! fetched again, or built again when no cache has it.
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use cranix_core::{Hash, StorePath};
+
+use crate::build::BuildOptions;
+use crate::{PathInfo, Registered, Result, Store, Verdict, fsutil};
+
+fn hash_of(h: &Hash) -> String {
+    format!("{}:{}", h.algo, h.to_nix32())
+}
+
+impl Store {
+    /// Puts the contents of the valid path `p` back in place, from a cache
+    /// or else by a build of its deriver.
+    pub fn repair_path(&self, p: &StorePath, opts: &BuildOptions) -> Result<()> {
+        if self.fetch_again(p)? {
+            return Ok(());
+        }
+        let shown = self.dir.print(p);
+        let info = self
+            .query_info(p)?
+            .ok_or_else(|| format!("path '{shown}' is not valid"))?;
+        let Some(drv) = info.deriver.filter(|d| self.is_valid(d)) else {
+            return Err(format!("cannot repair path '{shown}'"));
+        };
+        // Everything the outputs need is looked at, `p` first, which may
+        // be the output of another build by now.
+        let mut paths = vec![p.clone()];
+        let read = self.read_derivation(&drv)?;
+        for name in read.outputs.keys() {
+            let known = self.output_path(&drv, &read, name)?;
+            paths.extend(known.filter(|o| self.is_valid(o)));
+        }
+        self.repair_closure(&paths, opts)
+    }
+
+    /// Repairs the paths of the closure of `paths` that were changed.
+    pub fn repair_closure(&self, paths: &[StorePath], opts: &BuildOptions) -> Result<()> {
+        let closure: Vec<StorePath> = self.closure(paths.to_vec())?.into_iter().collect();
+        for (p, verdict) in self.verify_paths(&closure, true)? {
+            let shown = self.dir.print(&p);
+            opts.message(&format!("checking path '{shown}'..."));
+            if matches!(verdict, Verdict::Intact) {
+                continue;
+            }
+            opts.message(&format!("path '{shown}' is corrupted or missing!"));
+            if self.fetch_again(&p)? {
+                continue;
+            }
+            let deriver = self.query_info(&p)?.and_then(|i| i.deriver);
+            match deriver.filter(|d| self.is_valid(d)) {
+                Some(drv) => self.rebuild_damaged(&drv, opts)?,
+                None => return Err(format!("cannot repair path '{shown}'")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces `p` by the copy of a cache; false when none has one.
+    fn fetch_again(&self, p: &StorePath) -> Result<bool> {
+        if self.substituters().is_empty() {
+            return Ok(false);
+        }
+        let Some((cache, ni)) = self.offer_of(p) else {
+            return Ok(false);
+        };
+        self.add_temp_root(p)?;
+        let missing: Vec<StorePath> = ni.references.iter().filter(|r| *r != p).cloned().collect();
+        self.ensure_paths(&missing)?;
+        let real = self.real_path(p);
+        let _lock = crate::lock_for_writing(&real)?;
+        let new = real.with_file_name(format!(
+            ".tmp-repair-{}-{}",
+            std::process::id(),
+            p.hash_part()
+        ));
+        fsutil::remove_all(&new)?;
+        cache.fetch_nar(&self.dir, &ni, &new)?;
+        self.put_in_place(&new, p)?;
+        let info = PathInfo {
+            path: p.clone(),
+            nar_hash: ni.nar_hash.clone(),
+            nar_size: ni.nar_size,
+            references: ni.references.clone(),
+            deriver: ni.deriver.clone(),
+            ca: ni.ca.clone(),
+        };
+        let reg = Registered {
+            sigs: ni.sigs.clone(),
+            ..Registered::default()
+        };
+        self.register_as(&info, &reg)?;
+        Ok(true)
+    }
+
+    /// Moves `new` to the place of the object `p`, which stays there until
+    /// then.
+    pub(crate) fn put_in_place(&self, new: &std::path::Path, p: &StorePath) -> Result<()> {
+        let real = self.real_path(p);
+        let old = real.with_file_name(format!(".old-{}-{}", std::process::id(), p.hash_part()));
+        fsutil::remove_all(&old)?;
+        let there = real.symlink_metadata().is_ok();
+        if there {
+            crate::check::move_object(&real, &old)
+                .map_err(|e| format!("moving '{}' away: {e}", real.display()))?;
+        }
+        if let Err(e) = crate::check::move_object(new, &real) {
+            if there {
+                let _ = crate::check::move_object(&old, &real);
+            }
+            return Err(format!("moving '{}' into the store: {e}", real.display()));
+        }
+        fsutil::remove_all(&old)
+    }
+
+    /// Checks that every valid path is there and, with `contents`, that its
+    /// contents and the files of `.links` still have their hashes, and
+    /// repairs what is not with `repair`. `report` gets the messages of
+    /// Nix. Returns whether errors are left.
+    pub fn verify_store(
+        &self,
+        contents: bool,
+        repair: Option<&BuildOptions>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<bool> {
+        report("reading the Nix store...");
+        report("checking path existence...");
+        let mut left = false;
+        let mut present = Vec::new();
+        let mut gone = BTreeSet::new();
+        for p in self.valid_paths()? {
+            match self.real_path(&p).symlink_metadata() {
+                Ok(_) => present.push(p),
+                Err(_) => {
+                    gone.insert(p);
+                }
+            }
+        }
+        // A path that is gone is forgotten once everything that refers to
+        // it is.
+        loop {
+            let mut forgotten = Vec::new();
+            for p in &gone {
+                if self.referring_paths(p)?.iter().all(|r| r == p) {
+                    forgotten.push(p.clone());
+                }
+            }
+            if forgotten.is_empty() {
+                break;
+            }
+            for p in forgotten {
+                report(&format!(
+                    "path '{}' disappeared, removing from database...",
+                    self.dir.print(&p)
+                ));
+                self.nix().unregister(&p)?;
+                gone.remove(&p);
+            }
+        }
+        for p in &gone {
+            report(&format!(
+                "path '{}' disappeared, but it still has valid referrers!",
+                self.dir.print(p)
+            ));
+            left |= !self.repaired(p, repair, report);
+        }
+        if !contents {
+            return Ok(left);
+        }
+        report("checking link hashes...");
+        left |= self.verify_links(repair.is_some(), report)?;
+        report("checking store hashes...");
+        for (p, verdict) in self.verify_paths(&present, true)? {
+            match verdict {
+                Verdict::Intact => {}
+                Verdict::Modified { expected, got } => {
+                    report(&format!(
+                        "path '{}' was modified! expected hash '{}', got '{}'",
+                        self.dir.print(&p),
+                        hash_of(&expected),
+                        hash_of(&got)
+                    ));
+                    left |= !self.repaired(&p, repair, report);
+                }
+                Verdict::Missing => left = true,
+                Verdict::Unreadable(e) => {
+                    report(&format!("error: {e}"));
+                    left = true;
+                }
+            }
+        }
+        Ok(left)
+    }
+
+    /// Whether `p` could be repaired, if it was to be.
+    fn repaired(
+        &self,
+        p: &StorePath,
+        repair: Option<&BuildOptions>,
+        report: &mut dyn FnMut(&str),
+    ) -> bool {
+        let Some(opts) = repair else { return false };
+        match self.repair_path(p, opts) {
+            Ok(()) => true,
+            Err(e) => {
+                report(&format!("warning: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Checks the files of `.links`, which are named by their hash.
+    fn verify_links(&self, repair: bool, report: &mut dyn FnMut(&str)) -> Result<bool> {
+        let Ok(dir) = fs::read_dir(self.real_dir().join(".links")) else {
+            return Ok(false);
+        };
+        let mut links: Vec<_> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
+        links.sort();
+        let mut left = false;
+        for link in links {
+            crate::interrupt::check()?;
+            let name = link.file_name().unwrap_or_default().to_string_lossy();
+            let (hash, _) = Store::nar_hash(&link)?;
+            if hash.to_nix32() == name {
+                continue;
+            }
+            report(&format!(
+                "link \"{}\" was modified! expected hash {name}, got '{}'",
+                link.display(),
+                hash.to_nix32()
+            ));
+            if repair {
+                fs::remove_file(&link)
+                    .map_err(|e| format!("removing '{}': {e}", link.display()))?;
+                report(&format!("removed link \"{}\"", link.display()));
+            } else {
+                left = true;
+            }
+        }
+        Ok(left)
+    }
+}

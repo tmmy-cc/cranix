@@ -1,0 +1,42 @@
+Stores
+
+  A store is named by a URL, in --store and in the options --from and --to of
+  the commands that copy paths. Parameters follow a '?', with '&' between them.
+
+  auto, or no --store
+      The daemon of this machine when one listens, else the local store.
+
+  local?root=DIR, /DIR
+      A store on this machine that is opened without a daemon. With root its
+      files lie below DIR while its paths begin with /nix/store.
+      Parameters: root, store, state, real
+
+  daemon, unix://SOCKET
+      A Nix daemon, spoken to over a Unix socket.
+      Parameters: store
+
+  ssh-ng://[USER@]HOST
+      The store of another machine, reached with ssh and the daemon protocol.
+      Parameters: ssh-key, remote-program, remote-store
+
+  ssh://[USER@]HOST
+      The same with the older protocol of 'nix-store --serve', which knows
+      fewer operations.
+      Parameters: ssh-key, remote-program, remote-store
+
+  https://HOST, http://HOST
+      A binary cache on a web server.
+      Parameters: priority, trusted, compression, compression-level,
+      secret-key, secret-keys, store-dir
+
+  file://DIR
+      A binary cache in a directory.
+      Parameters: as for https://
+
+  s3://BUCKET
+      A binary cache in an S3 bucket.
+      Parameters: profile, region, endpoint, scheme, addressing-style,
+      storage-class, multipart-upload, and those of https://
+
+  dummy://
+      A store without paths, for evaluations that need none.

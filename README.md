@@ -1032,6 +1032,10 @@ set to a non-empty value.
   `legacyPackages`, nested `hydraJobs`, non-derivation and broken outputs;
   and `nixpkgs#hello.drvPath`. `--network` adds remote Git and GitHub inputs.
   The unit tests round-trip a `flake.lock` written by Nix.
+* `tests/commands.py` runs the scripts of `tests/commands/` with cranix and
+  with the reference Nix, each on a store of its own, and compares the output
+  and exit status of every command: `nix-store`, `nix-shell`, `nix-channel`,
+  `nix-env`, `nix develop`, the commands of the store and those of a daemon.
 * `tests/store-query.py` compares the answers of `nix-store --query` with
   those of Nix, for the outputs, derivations and links of a small closure.
 * `tests/git-hashing.py` compares the `git` hashing mode with Nix:

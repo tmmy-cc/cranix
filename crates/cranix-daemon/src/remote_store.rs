@@ -28,6 +28,9 @@ pub trait RemoteStore: Send {
     fn set_log(&mut self, log: LogOptions);
     fn set_options(&mut self, opts: &ClientOptions) -> Result<()>;
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
+    /// The valid paths among `ps` once the store has substituted what it can
+    /// of them.
+    fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
     /// The paths its substituters have, where the protocol can say.
     fn query_substitutable_paths(
         &mut self,
@@ -72,6 +75,22 @@ pub trait RemoteStore: Send {
     fn check_paths(&mut self, _targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
         Err("a store reached with ssh:// cannot check builds; use ssh-ng://".into())
     }
+    /// Builds `targets` and repairs what of their closures was changed.
+    fn repair_paths(
+        &mut self,
+        _targets: &[DerivedPath],
+    ) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        Err("a store reached with ssh:// cannot repair paths; use ssh-ng://".into())
+    }
+    /// Checks the store, and repairs it with `repair`; whether errors are
+    /// left.
+    fn verify_store(&mut self, _contents: bool, _repair: bool) -> Result<bool> {
+        Err("a store reached with ssh:// cannot be verified; use ssh-ng://".into())
+    }
+    /// Stores the build log of `drv`.
+    fn add_build_log(&mut self, _drv: &StorePath, _log: &[u8]) -> Result<()> {
+        Err("a store reached with ssh:// does not take build logs; use ssh-ng://".into())
+    }
     /// Registers a GC root on the remote side where the protocol allows.
     fn add_indirect_root(&mut self, link: &str) -> Result<()>;
     /// Hard-links identical files of the store, where the protocol can.
@@ -82,6 +101,10 @@ pub trait RemoteStore: Send {
     /// say.
     fn query_path_from_hash_part(&mut self, _hash: &str) -> Result<Option<StorePath>> {
         Err("this store does not look paths up by their hash part".into())
+    }
+    /// Adds signatures to a valid path, where the protocol can say so.
+    fn add_signatures(&mut self, _p: &StorePath, _sigs: &[String]) -> Result<()> {
+        Err("operation 'addSignatures' is not supported by this store".into())
     }
     /// The store directory this connection serves.
     fn remote_store_dir(&mut self) -> Result<StoreDir> {
@@ -175,6 +198,12 @@ impl RemoteStore for Connection {
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         Connection::query_valid_paths(self, ps)
     }
+    fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<()> {
+        Connection::add_signatures(self, p, sigs)
+    }
+    fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        self.valid_or_substituted(ps, true)
+    }
     fn query_substitutable_paths(
         &mut self,
         ps: &BTreeSet<StorePath>,
@@ -225,6 +254,15 @@ impl RemoteStore for Connection {
     fn check_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
         self.build_paths_in_mode(targets, 2)
     }
+    fn repair_paths(&mut self, targets: &[DerivedPath]) -> Result<Vec<(DerivedPath, BuildResult)>> {
+        self.build_paths_in_mode(targets, 1)
+    }
+    fn verify_store(&mut self, contents: bool, repair: bool) -> Result<bool> {
+        Connection::verify_store(self, contents, repair)
+    }
+    fn add_build_log(&mut self, drv: &StorePath, log: &[u8]) -> Result<()> {
+        Connection::add_build_log(self, drv, log)
+    }
     fn query_missing(&mut self, targets: &[DerivedPath]) -> Result<Missing> {
         Connection::query_missing(self, targets)
     }
@@ -260,6 +298,9 @@ impl RemoteStore for ServeConnection {
     }
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         ServeConnection::query_valid_paths(self, ps)
+    }
+    fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        self.valid_or_substituted(ps, true)
     }
     fn query_path_info(&mut self, p: &StorePath) -> Result<Option<PathInfo>> {
         ServeConnection::query_path_info(self, p)

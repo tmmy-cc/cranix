@@ -7,6 +7,31 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Added
+
+- `nix search`, `nix log`, `nix why-depends`, `nix edit`, `nix bundle` and `nix help`, also as `cranix …`
+- `nix nar ls`, `nar cat` and `nar pack`, `nix store repair`, `store copy-log`, `nix registry pin` and `nix config check`
+- The operations of `nix-store` that were missing: `--delete`, `--export`, `--import`, `--add`, `--add-fixed`, `--print-fixed-path`, `--print-env`, `--verify-path`, `--repair-path`, `--check-validity`, `--register-validity`, `--generate-binary-cache-key` and `--verify --repair`
+- `build --repair`, and repairs, checks and build logs through the daemon
+- `nix-channel` keeps generations: `--rollback` and `--list-generations`, and the default channels are found without `NIX_PATH`
+- `nix-env --switch-profile`, `--from-expression` and `--from-profile`; `nix-shell` with scripts, `--exclude`, `--keep` and structured attributes; `nix-prefetch-url` with `--unpack`, `-A` and mirrors
+- `develop --redirect`, `print-dev-env --redirect` and shells of derivations with structured attributes. The environment comes from a derivation, as in Nix, so that a profile of `develop --profile` works with both
+- `store verify` checks signatures (`--sigs-needed`, `--no-trust`) and works with caches and daemons. It, `store sign`, `copy-sigs`, `delete`, `dump-path` and `make-content-addressed` take installables, `--all`, `--stdin` and `--derivation`
+- `copy` between any two stores (`--from` with `--to`), with `--all`, `--derivation`, `--no-recursive` and `--substitute-on-destination`
+- `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
+
+### Changed
+
+- `nix … --expr` evaluates purely unless `--impure` is given, as in Nix
+- The exit status tells how a build failed: 100, 101 for a timeout, 102 for a wrong hash and 104 for a build that is not deterministic
+- `nix-build`, `nix-store` and `nix-shell` print the output of builders without the name of the derivation, and `run`, `shell`, `develop` and `nix-env` say first what they will build
+- Error messages no longer have the number of an error of the system: `No such file or directory (os error 2)`
+
+### Fixed
+
+- A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends
+- `NIX_STORE_DIR` applies to daemons and to `local?root=…` stores
+
 ## [0.3.1] - 2026-12-28
 
 cranix 0.3.1 targets Nix 2.35.6, as 0.3.0 does.

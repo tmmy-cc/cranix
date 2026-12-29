@@ -28,6 +28,14 @@ use crate::wire::{FramedReader, ReadExt, WriteExt, bad};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Sends the client the log message `msg`.
+fn send_line(w: &Mutex<W>, msg: &str) -> io::Result<()> {
+    let mut w = w.lock().unwrap();
+    w.write_u64(proto::STDERR_NEXT)?;
+    w.write_str(&format!("{msg}\n"))?;
+    w.flush()
+}
+
 #[derive(Clone, Debug)]
 pub struct DaemonConfig {
     /// Users (or `@group`s, or `*`) whose requests are trusted: they may add
@@ -189,6 +197,7 @@ struct Conn<'d> {
 }
 
 /// The build mode of `--check` and `--rebuild`.
+const MODE_REPAIR: u64 = 1;
 const MODE_CHECK: u64 = 2;
 
 /// The substituters a client sends with `SetOptions`. An untrusted
@@ -538,13 +547,26 @@ impl<'d> Conn<'d> {
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(e) => return Err(e),
             };
-            let Some(op) = Op::from_u64(op) else {
-                return Err(bad(format!("invalid operation {op}")));
+            let res = match Op::from_u64(op) {
+                None => Err(bad(format!("invalid operation {op}"))),
+                Some(op) if self.d.config.refused_ops.contains(&op) => {
+                    Err(bad(format!("operation {op:?} is not allowed")))
+                }
+                Some(op) => self.op(op),
             };
-            if self.d.config.refused_ops.contains(&op) {
-                return Err(bad(format!("operation {op:?} is not allowed")));
-            }
-            let res = self.op(op)?;
+            let res = match res {
+                Ok(res) => res,
+                Err(e) => {
+                    // What follows in the stream has no known meaning, so
+                    // the connection ends once the client knows why.
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        let mut w = self.w.lock().unwrap();
+                        proto::write_error(&mut *w, &e.to_string(), self.version)?;
+                        w.flush()?;
+                    }
+                    return Err(e);
+                }
+            };
             let sd = self.sd();
             let mut w = self.w.lock().unwrap();
             match res {
@@ -583,8 +605,12 @@ impl<'d> Conn<'d> {
             }
             Op::QueryValidPaths => {
                 let ps = self.paths()?;
-                if minor(self.version) >= 27 {
-                    self.r.read_bool()?; // substitute
+                let substitute = minor(self.version) >= 27 && self.r.read_bool()?;
+                if substitute && self.substitute {
+                    let wanted: Vec<StorePath> = ps.iter().cloned().collect();
+                    if let Err(e) = self.store().substitute_paths(&wanted) {
+                        return Ok(Reply::Err(e));
+                    }
                 }
                 reply_paths(
                     ps.into_iter()
@@ -768,7 +794,14 @@ impl<'d> Conn<'d> {
                         }
                         let r = self.build_targets(&targets);
                         self.add_build_results(&targets, &r);
-                        r.map(|_| ())
+                        let built = r?;
+                        match mode {
+                            MODE_REPAIR => self.repair_targets(
+                                &targets,
+                                built.into_values().flat_map(BTreeMap::into_values),
+                            ),
+                            _ => Ok(()),
+                        }
                     })
                     .and_then(|_| reply_u64(1))
             }
@@ -779,7 +812,16 @@ impl<'d> Conn<'d> {
                 self.check_mode(mode)
                     .and_then(|()| match mode {
                         MODE_CHECK => self.check_with_results(&targets),
-                        _ => self.build_with_results(&targets),
+                        _ => {
+                            let results = self.build_with_results(&targets)?;
+                            if mode == MODE_REPAIR {
+                                let built = results.iter().flat_map(|(_, r)| {
+                                    r.built_outputs.values().map(|o| o.out_path.clone())
+                                });
+                                self.repair_targets(&targets, built)?;
+                            }
+                            Ok(results)
+                        }
                     })
                     .and_then(|results| {
                         reply(move |w, sd, v| {
@@ -1047,23 +1089,28 @@ impl<'d> Conn<'d> {
                 if !self.trusted {
                     Err("you are not privileged to optimise the store".into())
                 } else {
-                    self.store().optimise_store().and_then(|_| reply_u64(1))
+                    self.store().optimise_store().and_then(|o| {
+                        let _ = send_line(&self.w, &o.to_string());
+                        reply_u64(1)
+                    })
                 }
             }
             Op::VerifyStore => {
-                let check = self.r.read_bool()?;
-                let _repair = self.r.read_bool()?;
-                let mut errors = false;
-                if check {
-                    for p in self.store().verify_all().unwrap_or_default() {
-                        self.log(&format!(
-                            "path '{}' was modified! expected hash differs",
-                            sd.print(&p)
-                        ))?;
-                        errors = true;
-                    }
-                }
-                reply_u64(errors as u64)
+                let contents = self.r.read_bool()?;
+                let repair = self.r.read_bool()?;
+                let opts = self.build_opts();
+                self.check_repair(repair)
+                    .and_then(|()| {
+                        // No collection of this process takes a path that
+                        // is being checked.
+                        let _g = self.d.gc.read().unwrap();
+                        let mut report = |m: &str| {
+                            let _ = send_line(&self.w, m);
+                        };
+                        self.store()
+                            .verify_store(contents, repair.then_some(&opts), &mut report)
+                    })
+                    .and_then(|errors| reply_u64(errors as u64))
             }
             Op::ExportPath | Op::ImportPaths | Op::QueryFailedPaths | Op::ClearFailedPaths => {
                 return Err(bad(format!("operation {op:?} is not supported")));
@@ -1072,10 +1119,7 @@ impl<'d> Conn<'d> {
     }
 
     fn log(&mut self, msg: &str) -> io::Result<()> {
-        let mut w = self.w.lock().unwrap();
-        w.write_u64(proto::STDERR_NEXT)?;
-        w.write_str(&format!("{msg}\n"))?;
-        w.flush()
+        send_line(&self.w, msg)
     }
 
     /// The client's build options, with build output sent to the client.
@@ -1088,6 +1132,22 @@ impl<'d> Conn<'d> {
             logger: Some(Arc::new(logger)),
             ..self.opts.clone()
         }
+    }
+
+    /// Repairs the closures of the paths among `targets` and of what was
+    /// `built` for them.
+    fn repair_targets(
+        &self,
+        targets: &[DerivedPath],
+        built: impl Iterator<Item = StorePath>,
+    ) -> Result<()> {
+        let _g = self.d.gc.read().unwrap();
+        let mut paths: Vec<StorePath> = built.collect();
+        paths.extend(targets.iter().filter_map(|t| match t {
+            DerivedPath::Opaque(p) => Some(p.clone()),
+            DerivedPath::Built { .. } => None,
+        }));
+        self.store().repair_closure(&paths, &self.build_opts())
     }
 
     /// Rebuilds the derivations of `targets` and fails if an output differs.
@@ -1165,7 +1225,7 @@ impl<'d> Conn<'d> {
     }
 
     fn check_mode(&self, mode: u64) -> Result<()> {
-        if mode == MODE_CHECK && !self.trusted {
+        if matches!(mode, MODE_CHECK | MODE_REPAIR) && !self.trusted {
             return Err(
                 "repairing or checking is not allowed because you are not in 'trusted-users'"
                     .into(),

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use cranix_core::derivation::Derivation;
 
+use crate::Store;
+
 /// A package directory and its priority; lower numbers win collisions.
 #[derive(Clone)]
 pub struct Package {
@@ -193,11 +195,23 @@ pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a `builtin:buildenv` derivation into `out`.
-pub fn run(drv: &Derivation, out: &Path) -> Result<(), String> {
-    let packages = parse_packages(drv.env.get("derivations").map(String::as_str).unwrap_or(""))?;
+/// Runs a `builtin:buildenv` derivation of `store` into `out`. The links
+/// lead to where the store keeps its paths.
+pub fn run(drv: &Derivation, store: &Store, out: &Path) -> Result<(), String> {
+    let real = |p: &str| match p.strip_prefix(store.dir.as_str()) {
+        Some(rest) if rest.starts_with('/') => {
+            format!("{}{rest}", store.real.display())
+        }
+        _ => p.to_string(),
+    };
+    let mut packages =
+        parse_packages(drv.env.get("derivations").map(String::as_str).unwrap_or(""))?;
+    for p in &mut packages {
+        p.path = real(&p.path);
+    }
     build_env(out, &packages)?;
     if let Some(manifest) = drv.env.get("manifest").filter(|m| !m.is_empty()) {
+        let manifest = real(manifest);
         let dst = out.join("manifest.nix");
         symlink(manifest, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
     }

@@ -40,7 +40,7 @@ big=$("$cranix" store add "$tmp/big")
 
 paths() { python3 -c 'import json,sys; d=json.load(sys.stdin); d=d.values() if isinstance(d,dict) else d; print(len(list(d)))'; }
 "$cranix" copy --to "$url&secret-key=$tmp/sk" "$top"
-"$cranix" copy --to "$url" "$top" 2>&1 | grep -q 'copied 0 paths'
+"$cranix" copy --to "$url" "$top" 2>&1 | grep -q 'copying 0 paths'
 "$cranix" copy --to "$url&secret-key=$tmp/sk&compression=none&multipart-threshold=1&buffer-size=5242880" "$big"
 [ "$("$cranix" --store "$url" store path-info -r --json "$top" | paths)" = 2 ]
 # Messages never show the secret.

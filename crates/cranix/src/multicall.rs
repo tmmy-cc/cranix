@@ -51,8 +51,6 @@ pub enum Native {
         older_than: Option<String>,
         gc: Vec<String>,
     },
-    /// `nix-prefetch-url URL`.
-    PrefetchUrl { store: Vec<String>, url: String },
     /// `nix-store --realise PATH... [--add-root LINK]` of valid outputs.
     Realise {
         store: Vec<String>,
@@ -61,15 +59,11 @@ pub enum Native {
         /// The ssh:// and ssh-ng:// stores among the substituters given
         /// on the command line, which paths are copied from.
         ssh: Vec<String>,
-    },
-    /// `nix-channel ...`.
-    Channel { store: Vec<String>, op: ChannelOp },
-    /// `nix-shell [FILE] [-A ATTR] [--arg …] [--run CMD]`: the derivation
-    /// the file evaluates to, entered with `develop`.
-    ShellFile {
-        store: Vec<String>,
-        instantiate: Vec<String>,
-        run: Option<String>,
+        /// `--dry-run`, `--check` and `--repair`.
+        how: Vec<String>,
+        /// Leaves out the paths that no store has, and prints nothing.
+        ignore_unknown: bool,
+        no_output: bool,
     },
     /// `nix-store --query --force-realise`: the arguments of the query,
     /// whose paths are realised before it.
@@ -80,14 +74,6 @@ pub enum Native {
     /// `nix-daemon --stdio` of a user who cannot open the store: the
     /// connection is passed through to the daemon listening on `socket`.
     ProxyStdio { socket: PathBuf },
-}
-
-#[derive(Debug, PartialEq)]
-pub enum ChannelOp {
-    List,
-    Add { url: String, name: String },
-    Remove { name: String },
-    Update { names: Vec<String> },
 }
 
 /// The process state the store default depends on.
@@ -187,7 +173,7 @@ pub fn is_verbosity(a: &str) -> bool {
 }
 
 fn no_arguments() -> String {
-    "no arguments expected\nTry 'nix-store --help' for more information.".into()
+    crate::usage_error("nix-store", "no arguments expected")
 }
 
 fn unsupported(cmd: &str, hint: &str) -> String {
@@ -331,36 +317,55 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         }
         "nix-store" => nix_store(&store, args),
         "nix-copy-closure" => {
-            // `--to HOST`/`--from HOST` copy over ssh://; compression and
-            // substitution on the far side are Nix's own options.
+            let (settings, _, args) = setting_args(split_short(args))?;
+            let (mut from, mut gzip) = (false, false);
             let mut v = vec!["copy".to_string()];
-            let mut paths = Vec::new();
-            let mut it = args.into_iter();
-            while let Some(a) = it.next() {
+            let mut words = Vec::new();
+            for a in args {
                 match a.as_str() {
-                    "--to" | "--from" => {
-                        let host = it.next().ok_or_else(|| format!("{a} requires a host"))?;
-                        v.push(a);
-                        v.push(format!("ssh://{host}"));
+                    "--to" => from = false,
+                    "--from" => from = true,
+                    "--gzip" | "--bzip2" | "--xz" => {
+                        if a != "--gzip" {
+                            eprintln!("warning: '{a}' is not implemented, falling back to gzip");
+                        }
+                        gzip = true;
                     }
-                    "--gzip" | "--bzip2" | "--xz" | "--zstd" | "-s" | "--use-substitutes"
-                    | "-v" | "--verbose" => {}
+                    "--show-progress" => {
+                        eprintln!("Warning: '--show-progress' is not implemented")
+                    }
                     "--include-outputs" => v.push(a),
-                    _ if a.starts_with('-') => {
-                        return Err(unsupported(&format!("nix-copy-closure {a}"), ""));
+                    "-s" | "--use-substitutes" => {
+                        v.push("--substitute-on-destination".into());
                     }
-                    _ => paths.push(a),
+                    "--dry-run" => {}
+                    _ if is_verbosity(&a) || is_unused_here(&a) => {}
+                    _ => words.push(a),
                 }
             }
-            if !v.iter().any(|a| a == "--to" || a == "--from") {
-                return Err("nix-copy-closure: give --to HOST or --from HOST".into());
+            if words.is_empty() {
+                return Err(crate::usage_error(
+                    "nix-copy-closure",
+                    "no host name specified",
+                ));
             }
-            if paths.is_empty() {
+            let host = words.remove(0);
+            if host.starts_with('-') {
+                return Err(format!(
+                    "invalid SSH authority: '{host}': host name '{host}' must not start with '-'"
+                ));
+            }
+            if words.is_empty() {
                 return Ok(Plan::Print(String::new()));
             }
+            v.push(if from { "--from" } else { "--to" }.into());
+            v.push(match gzip {
+                true => format!("ssh://{host}?compress=true"),
+                false => format!("ssh://{host}"),
+            });
             v.push("--no-check-sigs".into());
-            v.extend(paths);
-            Ok(Plan::Cranix([store, v].concat()))
+            v.extend(words);
+            Ok(Plan::Cranix([store, settings, v].concat()))
         }
         "nix-collect-garbage" => {
             let (settings, _, args) = setting_args(args)?;
@@ -427,15 +432,9 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             }))
         }
         "nix-prefetch-url" => {
-            let mut url = None;
-            for a in args {
-                if a.starts_with('-') {
-                    return Err(unsupported(&format!("nix-prefetch-url {a}"), ""));
-                }
-                url.get_or_insert(a);
-            }
-            let url = url.ok_or("usage: nix-prefetch-url URL")?;
-            Ok(Plan::Native(Native::PrefetchUrl { store, url }))
+            let (settings, _, args) = setting_args(args)?;
+            let v = [store, settings, s(&["__nix-prefetch-url"]), args].concat();
+            Ok(Plan::Cranix(v))
         }
         "nix-hash" => {
             let mut mode = "path".to_string();
@@ -508,22 +507,9 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             }
         }
         "nix-channel" => {
-            let op = match args.first().map(String::as_str) {
-                Some("--list") => ChannelOp::List,
-                Some("--add") => {
-                    let url = args.get(1).ok_or("--add requires a URL")?.clone();
-                    let name = match args.get(2) {
-                        Some(n) => n.clone(),
-                        None => channel_name(&url),
-                    };
-                    ChannelOp::Add { url, name }
-                }
-                Some("--remove") => ChannelOp::Remove { name: args.get(1).ok_or("--remove requires a name")?.clone() },
-                Some("--update") => ChannelOp::Update { names: args[1..].to_vec() },
-                Some(o) => return Err(unsupported(&format!("nix-channel {o}"), "")),
-                None => return Err("usage: nix-channel --list | --add URL [NAME] | --remove NAME | --update [NAME...]".into()),
-            };
-            Ok(Plan::Native(Native::Channel { store, op }))
+            let (settings, _, args) = setting_args(args)?;
+            let v = [store, settings, s(&["__nix-channel"]), args].concat();
+            Ok(Plan::Cranix(v))
         }
         _ => Err(unsupported(name, "")),
     }
@@ -570,7 +556,26 @@ fn first_word(args: &[String]) -> Option<usize> {
     None
 }
 
+/// Whether `nix` evaluates `args` in pure mode where cranix does not: an
+/// expression on the command line, without `--impure`.
+fn is_pure_expression(args: &[String]) -> Result<bool, String> {
+    let end = |a: &&String| !matches!(a.as_str(), "--" | "-c" | "--command");
+    let options: Vec<&str> = args.iter().take_while(end).map(String::as_str).collect();
+    let has = |names: &[&str]| options.iter().any(|o| names.contains(o));
+    if has(&["--pure-eval"]) && has(&["-f", "--file"]) {
+        return Err(crate::usage_error(
+            "nix",
+            "'--file' is not compatible with '--pure-eval'",
+        ));
+    }
+    let command = first_word(args).map(|i| args[i].as_str());
+    Ok(command != Some("repl") && has(&["--expr"]) && !has(&["--impure", "-f", "--file"]))
+}
+
 fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
+    if is_pure_expression(&args)? {
+        args.insert(0, "--pure".into());
+    }
     if let Some(i) = first_word(&args) {
         let rename = |args: &mut Vec<String>, to: &[&str], drop: usize| {
             args.splice(i..i + drop, to.iter().map(|x| x.to_string()));
@@ -582,7 +587,11 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                     "use 'cranix-installer upgrade'",
                 ));
             }
-            c @ ("bundle" | "search" | "why-depends" | "edit" | "log" | "store-delete") => {
+            // `env shell` is `shell`.
+            "env" if args.get(i + 1).is_some_and(|a| a == "shell") => {
+                rename(&mut args, &["shell"], 2)
+            }
+            c @ "store-delete" => {
                 return Err(unsupported(&format!("nix {c}"), ""));
             }
             // `derivation show` and `derivation add` are cranix's own.
@@ -660,245 +669,260 @@ fn setting_args(args: Vec<String>) -> Result<SettingArgs, String> {
     Ok((settings, ssh, rest))
 }
 
+/// `args` with `-qR` written as `-q -R` and `-j4` as `-j 4`, as every old
+/// command of Nix reads them.
+fn split_short(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in args {
+        let letters = match a.strip_prefix('-') {
+            Some(l) if l.len() > 1 && l.starts_with(|c: char| c.is_ascii_alphabetic()) => l,
+            _ => {
+                out.push(a);
+                continue;
+            }
+        };
+        for (i, c) in letters.char_indices() {
+            if c.is_ascii_alphabetic() {
+                out.push(format!("-{c}"));
+            } else {
+                out.push(letters[i..].to_string());
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The operation that an option of `nix-store` names.
+fn store_operation(a: &str) -> Option<&'static str> {
+    const OPERATIONS: &[&str] = &[
+        "realise",
+        "add",
+        "add-fixed",
+        "print-fixed-path",
+        "delete",
+        "query",
+        "print-env",
+        "read-log",
+        "dump-db",
+        "load-db",
+        "register-validity",
+        "check-validity",
+        "gc",
+        "dump",
+        "restore",
+        "export",
+        "import",
+        "init",
+        "verify",
+        "verify-path",
+        "repair-path",
+        "optimise",
+        "serve",
+        "generate-binary-cache-key",
+    ];
+    let name = match a {
+        "-r" | "--realize" => "realise",
+        "-A" => "add",
+        "-q" => "query",
+        "-l" => "read-log",
+        "--optimize" => "optimise",
+        a => a.strip_prefix("--")?,
+    };
+    OPERATIONS.iter().find(|o| **o == name).copied()
+}
+
+fn unknown_store_flag(a: &str) -> String {
+    crate::usage_error("nix-store", format!("unknown flag '{a}'"))
+}
+
 fn nix_store(store: &[String], args: Vec<String>) -> Result<Plan, String> {
-    let (settings, ssh, args) = setting_args(args)?;
-    let store = &[store.to_vec(), settings].concat();
-    let op = args.first().cloned().unwrap_or_default();
-    let rest = args.get(1..).unwrap_or_default().to_vec();
-    let c = |v: &[&str], rest: Vec<String>| Ok(Plan::Cranix([store.to_vec(), s(v), rest].concat()));
-    match op.as_str() {
-        "--load-db" => c(&["store", "load-db"], rest),
-        "--dump-db" => c(&["store", "dump-db"], rest),
-        "--add" => c(&["store", "add"], rest),
-        "--verify" => {
-            for a in &rest {
-                match a.as_str() {
-                    // It checks them anyway.
-                    "--check-contents" => {}
-                    "--repair" => return Err(unsupported("nix-store --verify --repair", "")),
-                    _ if is_verbosity(a) => {}
-                    _ if a.starts_with('-') => {
-                        return Err(format!(
-                            "unknown flag '{a}'\nTry 'nix-store --help' for more information."
-                        ));
-                    }
-                    _ => return Err(no_arguments()),
-                }
+    let (mut settings, ssh, args) = setting_args(split_short(args))?;
+    let mut op = None;
+    let (mut root, mut stdin, mut no_output) = (None, false, false);
+    let (mut flags, mut rest) = (Vec::new(), Vec::new());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{a} requires an argument"));
+        let mut set = |name: &str, value: String| {
+            settings.extend(["--option".to_string(), name.to_string(), value])
+        };
+        if let Some(new) = store_operation(&a) {
+            if op.is_some_and(|o| o != new) {
+                return Err(crate::usage_error(
+                    "nix-store",
+                    "only one operation may be specified",
+                ));
             }
-            c(&["store", "verify"], Vec::new())
+            op = Some(new);
+            continue;
         }
-        "--optimise" => {
-            if let Some(a) = rest.iter().find(|a| !is_verbosity(a)) {
-                return Err(match a.starts_with('-') {
-                    true => {
-                        format!("unknown flag '{a}'\nTry 'nix-store --help' for more information.")
-                    }
-                    false => no_arguments(),
-                });
+        match a.as_str() {
+            "--add-root" => root = Some(value()?),
+            "--indirect" => {}
+            "--stdin" if !std::io::IsTerminal::is_terminal(&std::io::stdin()) => stdin = true,
+            "--no-output" => no_output = true,
+            "-j" => {
+                let jobs = value()?;
+                set("max-jobs", jobs)
             }
-            c(&["store", "optimise"], Vec::new())
+            "-k" => set("keep-going", "true".into()),
+            "-K" => set("keep-failed", "true".into()),
+            "-Q" | "--no-build-output" => {}
+            "--log-format" => {
+                let format = value()?;
+                settings.extend([a, format]);
+            }
+            _ if is_verbosity(&a) => {}
+            "--max-freed" | "--max-links" | "--max-atime" => {
+                let of = value()?;
+                flags.extend([a, of]);
+            }
+            // The write options of `--serve` and the letters of a query
+            // are its own.
+            _ if a.starts_with('-') => flags.push(a),
+            _ => rest.push(a),
         }
-        "--gc" => {
+    }
+    let op = op.ok_or_else(|| crate::usage_error("nix-store", "no operation specified"))?;
+    if stdin && !matches!(op, "import" | "restore" | "serve") {
+        let text = std::io::read_to_string(std::io::stdin())
+            .map_err(|e| format!("reading standard input: {e}"))?;
+        rest.extend(text.split_whitespace().map(String::from));
+    }
+    let store = [store.to_vec(), settings].concat();
+    let c = |v: &[&str], rest: Vec<String>| Ok(Plan::Cranix([store.clone(), s(v), rest].concat()));
+    let no_flags = || match flags.first() {
+        Some(f) => Err(unknown_store_flag(f)),
+        None => Ok(()),
+    };
+    let none = || match rest.is_empty() {
+        true => Ok(()),
+        false => Err(no_arguments()),
+    };
+    match op {
+        "load-db" => {
+            no_flags()?;
+            none()?;
+            c(&["store", "load-db"], rest)
+        }
+        "dump-db" => {
+            no_flags()?;
+            c(&["store", "dump-db"], rest)
+        }
+        "add" => {
+            no_flags()?;
+            c(&["store", "add"], rest)
+        }
+        "add-fixed" => {
+            if let Some(f) = flags.iter().find(|f| *f != "--recursive") {
+                return Err(unknown_store_flag(f));
+            }
+            let mode = if flags.is_empty() { "flat" } else { "nar" };
+            let (algo, paths) = rest.split_first().ok_or_else(|| {
+                crate::usage_error("nix-store", "first argument must be hash algorithm")
+            })?;
+            c(
+                &["store", "add", "--mode", mode, "--hash-algo", algo],
+                paths.to_vec(),
+            )
+        }
+        "optimise" => {
+            no_flags()?;
+            none()?;
+            c(&["store", "optimise"], rest)
+        }
+        "gc" => {
             let mut gc = Vec::new();
-            let mut global = store.to_vec();
-            let mut it = rest.into_iter();
+            let mut it = flags.into_iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--print-roots" | "--print-live" | "--print-dead" => gc.push(a),
-                    "--max-freed" => gc.extend([
-                        "--max".into(),
-                        it.next().ok_or("--max-freed requires an argument")?,
-                    ]),
-                    "--log-format" => {
-                        let format = it.next().ok_or("--log-format requires an argument")?;
-                        global.extend([a, format]);
+                    "--max-freed" => {
+                        gc.push("--max".into());
+                        gc.extend(it.next());
                     }
-                    "-j" => {
-                        it.next().ok_or("-j requires an argument")?;
-                    }
-                    _ if is_verbosity(&a) || is_unused_here(&a) => {}
-                    _ if a.starts_with('-') => {
+                    _ if is_unused_here(&a) => {}
+                    _ => {
                         return Err(format!(
                             "bad sub-operation '{a}' in GC\nTry 'nix-store --help' for more information."
                         ));
                     }
-                    _ => return Err(no_arguments()),
                 }
             }
-            Ok(Plan::Cranix([global, s(&["store", "gc"]), gc].concat()))
+            none()?;
+            c(&["store", "gc"], gc)
         }
-        "-l" | "--read-log" => c(&["store", "read-log"], rest),
-        // Fails for a path that is not valid, as path-info does.
-        "--check-validity" => c(&["store", "path-info"], rest),
-        "--dump" => c(&["nar", "dump"], rest),
-        "--restore" => c(&["nar", "restore"], rest),
-        "--serve" => c(&["--serve"], rest),
-        "-r" | "--realise" => {
-            let mut root = None;
-            let mut keep_going = false;
-            let mut paths = Vec::new();
-            let mut it = rest.into_iter();
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--add-root" => {
-                        root = Some(it.next().ok_or("--add-root requires an argument")?)
-                    }
-                    "--indirect" => {}
-                    "-k" | "--keep-going" => keep_going = true,
-                    _ if a.starts_with('-') => {
-                        return Err(unsupported(&format!("nix-store --realise {a}"), ""));
-                    }
-                    _ => paths.push(a),
-                }
+        "delete" => {
+            if let Some(f) = flags.iter().find(|f| *f != "--ignore-liveness") {
+                return Err(unknown_store_flag(f));
             }
-            let mut store = store.to_vec();
-            if keep_going {
-                store.extend(s(&["--option", "keep-going", "true"]));
+            if rest.is_empty() {
+                let nothing = "0 store paths deleted, 0.0 KiB freed";
+                return Ok(Plan::Print(nothing.into()));
+            }
+            c(&["store", "delete"], [flags, rest].concat())
+        }
+        "read-log" => {
+            no_flags()?;
+            c(&["store", "read-log"], rest)
+        }
+        "dump" | "restore" => {
+            no_flags()?;
+            if rest.len() != 1 {
+                return Err(crate::usage_error("nix-store", "only one argument allowed"));
+            }
+            c(&["nar", op], rest)
+        }
+        "serve" => c(&["--serve"], [flags, rest].concat()),
+        "realise" => {
+            let mut how = Vec::new();
+            let mut ignore_unknown = false;
+            for f in flags {
+                match f.as_str() {
+                    "--dry-run" | "--check" | "--repair" => how.push(f),
+                    "--ignore-unknown" => ignore_unknown = true,
+                    _ => return Err(unknown_store_flag(&f)),
+                }
             }
             Ok(Plan::Native(Native::Realise {
                 store,
-                paths,
+                paths: rest,
                 root,
                 ssh,
+                how,
+                ignore_unknown,
+                no_output,
             }))
         }
-        "-q" | "--query" => {
-            let mut force = false;
-            let mut query = Vec::new();
-            for a in rest {
-                match a.as_str() {
-                    "-f" | "--force-realise" | "--force-realize" => force = true,
-                    _ if is_verbosity(&a) => {}
-                    _ => query.push(a),
-                }
-            }
-            Ok(match force {
-                true => Plan::Native(Native::RealiseAndQuery {
-                    store: store.to_vec(),
-                    query,
-                }),
-                false => Plan::Cranix([store.to_vec(), s(&["__query"]), query].concat()),
+        "query" => {
+            let force =
+                |f: &String| matches!(f.as_str(), "-f" | "--force-realise" | "--force-realize");
+            let forced = flags.iter().any(force);
+            flags.retain(|f| !force(f));
+            let query = [flags, rest].concat();
+            Ok(match forced {
+                true => Plan::Native(Native::RealiseAndQuery { store, query }),
+                false => Plan::Cranix([store, s(&["__query"]), query].concat()),
             })
         }
-        // `-qR` is `-q -R`.
-        _ if op.starts_with("-q") && !op.starts_with("--") => {
-            let flags = op[2..].chars().map(|f| format!("-{f}"));
-            let args = std::iter::once("-q".to_string()).chain(flags).chain(rest);
-            nix_store(store, args.collect())
-        }
-        o => Err(unsupported(&format!("nix-store {o}"), "")),
+        op => c(&["__nix-store", op], [flags, rest].concat()),
     }
 }
 
 fn nix_shell(store: &[String], args: Vec<String>) -> Result<Plan, String> {
-    let mut pkgs = Vec::new();
-    let mut run = None;
-    let mut it = args.into_iter();
-    let mut packages = false;
-    let mut file = None;
-    let mut inst = Vec::new();
-    while let Some(a) = it.next() {
+    let mut args = crate::nix_shell_cmd::from_script(args);
+    // Evaluation has options of these names.
+    for a in &mut args {
         match a.as_str() {
-            "-p" | "--packages" => packages = true,
-            "--run" | "--command" => run = Some(it.next().ok_or("--run requires an argument")?),
-            "--pure" => {}
-            "-i" => {
-                it.next();
-            }
-            "-A" | "--attr" | "-I" | "--include" => {
-                inst.push(a.clone());
-                inst.push(
-                    it.next()
-                        .ok_or_else(|| format!("{a} requires an argument"))?,
-                );
-            }
-            "--arg" | "--argstr" => {
-                inst.push(a.clone());
-                inst.push(
-                    it.next()
-                        .ok_or_else(|| format!("{a} requires two arguments"))?,
-                );
-                inst.push(
-                    it.next()
-                        .ok_or_else(|| format!("{a} requires two arguments"))?,
-                );
-            }
-            "-E" | "--expr" => {
-                inst.push("--expr".into());
-                file = Some(it.next().ok_or("--expr requires an argument")?);
-            }
-            _ if a.starts_with('-') => return Err(unsupported(&format!("nix-shell {a}"), "")),
-            _ if packages => pkgs.push(format!("nixpkgs#{a}")),
-            _ if file.is_none() => file = Some(a),
-            _ => return Err("nix-shell takes one file".into()),
+            "--pure" => *a = "--pure-shell".into(),
+            "--impure" => *a = "--impure-shell".into(),
+            _ => {}
         }
     }
-    if !packages {
-        // As Nix: `shell.nix` when it exists, `default.nix` otherwise.
-        let file = file.unwrap_or_else(|| {
-            if Path::new("shell.nix").exists() {
-                "shell.nix".into()
-            } else {
-                "default.nix".into()
-            }
-        });
-        inst.push(file);
-        return Ok(Plan::Native(Native::ShellFile {
-            store: store.to_vec(),
-            instantiate: inst,
-            run,
-        }));
-    }
-    if pkgs.is_empty() {
-        return Err("nix-shell -p needs a package".into());
-    }
-    let mut v = [store.to_vec(), vec!["shell".to_string()], pkgs].concat();
-    if let Some(cmd) = run {
-        v.extend(["-c".to_string(), "sh".to_string(), "-c".to_string(), cmd]);
-    }
+    let (settings, _, args) = setting_args(split_short(args))?;
+    let v = [store.to_vec(), settings, s(&["__nix-shell"]), args].concat();
     Ok(Plan::Cranix(v))
-}
-
-/// The name `nix-channel --add` gives a URL: its last component, without
-/// a `-unstable` or version suffix, as Nix does.
-fn channel_name(url: &str) -> String {
-    let base = url.trim_end_matches('/').rsplit('/').next().unwrap_or(url);
-    let base = base.split(['-', '_']).next().unwrap_or(base);
-    if base.is_empty() {
-        "nixpkgs".into()
-    } else {
-        base.to_string()
-    }
-}
-
-/// `~/.nix-channels`, as Nix keeps it: `URL NAME` per line.
-fn channels_file() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())).join(".nix-channels")
-}
-
-fn read_channels() -> Vec<(String, String)> {
-    std::fs::read_to_string(channels_file())
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            let url = w.next()?.to_string();
-            let name = w
-                .next()
-                .map(str::to_string)
-                .unwrap_or_else(|| channel_name(&url));
-            Some((url, name))
-        })
-        .collect()
-}
-
-fn write_channels(ch: &[(String, String)]) -> Result<(), String> {
-    let text = ch.iter().fold(String::new(), |mut s, (u, n)| {
-        s.push_str(&format!("{u} {n}\n"));
-        s
-    });
-    std::fs::write(channels_file(), text)
-        .map_err(|e| format!("writing '{}': {e}", channels_file().display()))
 }
 
 /// Runs cranix with `args` and returns its standard output.
@@ -1119,21 +1143,6 @@ pub fn run_native(n: Native) -> Result<(), String> {
             }
             run_cranix(&[store, s(&["store", "gc"]), gc].concat())
         }
-        Native::PrefetchUrl { store, url } => {
-            let expr = format!("builtins.fetchurl {}", profiles::nix_string(&url));
-            let path =
-                capture(&[store.clone(), s(&["eval", "--raw", "--expr"]), vec![expr]].concat())?;
-            eprintln!("path is '{path}'");
-            run_cranix(
-                &[
-                    store,
-                    s(&["hash", "file", "--type", "sha256", "--base32"]),
-                    vec![path],
-                ]
-                .concat(),
-            )
-        }
-        Native::Channel { store, op } => channel(store, op),
         Native::ProxyStdio { socket } => proxy_stdio(&socket),
         Native::RealiseAndQuery { store, query } => {
             let paths = query.iter().filter(|a| a.contains('/'));
@@ -1145,33 +1154,14 @@ pub fn run_native(n: Native) -> Result<(), String> {
             capture_or_end(&[store.clone(), build, installables.collect()].concat())?;
             run_cranix(&[store, s(&["__query"]), query].concat())
         }
-        Native::ShellFile {
-            store,
-            instantiate,
-            run,
-        } => {
-            let out = capture(&[store.clone(), s(&["instantiate"]), instantiate].concat())?;
-            let drv = out
-                .lines()
-                .next()
-                .ok_or("the expression is not a derivation")?
-                .to_string();
-            let mut v = [
-                store,
-                s(&["develop", "--legacy-shell", "--impure"]),
-                vec![drv],
-            ]
-            .concat();
-            if let Some(cmd) = run {
-                v.extend(["--legacy-run".to_string(), cmd]);
-            }
-            run_cranix(&v)
-        }
         Native::Realise {
             store,
             paths,
             root,
             ssh,
+            how,
+            ignore_unknown,
+            no_output,
         } => {
             // Derivations are built, other paths must be valid (or
             // substitutable); each resulting path is printed and, with
@@ -1184,6 +1174,45 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     format!("{p}^*")
                 }
             };
+            let mut paths = paths;
+            if ignore_unknown {
+                let ask = [
+                    store.clone(),
+                    s(&["__nix-store", "print-unknown"]),
+                    paths.clone(),
+                ];
+                let unknown = capture_or_end(&ask.concat())?;
+                let unknown: Vec<&str> = unknown.lines().collect();
+                paths.retain(|p| !unknown.contains(&p.as_str()));
+                if paths.is_empty() {
+                    return Ok(());
+                }
+            }
+            let build = s(&["build", "--realise"]);
+            let logs = match cranix_store::activity::shows_plain_logs() {
+                true => s(&["-L"]),
+                false => Vec::new(),
+            };
+            if !how.is_empty() {
+                // It says what it does and prints nothing else.
+                let specs = paths
+                    .iter()
+                    .map(|p| if is_drv(p) { spec(p) } else { p.clone() });
+                let more = s(&["--installables", "--no-link"]);
+                let build = [
+                    store.clone(),
+                    build.clone(),
+                    more,
+                    logs.clone(),
+                    how.clone(),
+                    specs.collect(),
+                ]
+                .concat();
+                run_cranix(&build)?;
+                if how.iter().any(|h| h == "--dry-run") {
+                    return Ok(());
+                }
+            }
             // The derivations are built together, so that they run in
             // parallel, and once: an impure one is never valid already.
             let drvs: Vec<String> = paths.iter().filter(|p| is_drv(p)).map(spec).collect();
@@ -1191,7 +1220,14 @@ pub fn run_native(n: Native) -> Result<(), String> {
                 Vec::new()
             } else {
                 let json = capture_or_end(
-                    &[store.clone(), s(&["build", "--no-link", "--json"]), drvs].concat(),
+                    &[
+                        store.clone(),
+                        build,
+                        s(&["--no-link", "--json"]),
+                        logs,
+                        drvs,
+                    ]
+                    .concat(),
                 )?;
                 serde_json::from_str::<Vec<serde_json::Value>>(&json)
                     .map_err(|e| format!("reading the built outputs: {e}"))?
@@ -1239,6 +1275,11 @@ pub fn run_native(n: Native) -> Result<(), String> {
                     out.push(p.clone());
                 }
             }
+            if root.is_none() && !ignore_unknown {
+                eprintln!(
+                    "warning: you did not specify '--add-root'; the result might be removed by the garbage collector"
+                );
+            }
             let mut links = Vec::new();
             for (i, p) in out.iter().enumerate() {
                 if let Some(r) = &root {
@@ -1259,7 +1300,17 @@ pub fn run_native(n: Native) -> Result<(), String> {
                         .map_err(|e| format!("creating '{link}': {e}"))?;
                     links.push(link);
                 }
-                println!("{p}");
+                if no_output || ignore_unknown {
+                    continue;
+                }
+                // The root stands for the path, as in Nix.
+                match links.last() {
+                    Some(l) => {
+                        let link = crate::profiles::absolute(Path::new(l))?;
+                        println!("{}", link.display());
+                    }
+                    None => println!("{p}"),
+                }
             }
             if !links.is_empty() {
                 capture(&[store, s(&["store", "add-root"]), links].concat())?;
@@ -1267,82 +1318,6 @@ pub fn run_native(n: Native) -> Result<(), String> {
             Ok(())
         }
     }
-}
-
-fn channel(store: Vec<String>, op: ChannelOp) -> Result<(), String> {
-    let mut ch = read_channels();
-    match op {
-        ChannelOp::List => {
-            for (u, n) in ch {
-                println!("{n} {u}");
-            }
-            Ok(())
-        }
-        ChannelOp::Add { url, name } => {
-            ch.retain(|(_, n)| *n != name);
-            ch.push((url, name));
-            write_channels(&ch)
-        }
-        ChannelOp::Remove { name } => {
-            ch.retain(|(_, n)| *n != name);
-            write_channels(&ch)
-        }
-        ChannelOp::Update { names } => {
-            // Each channel's tarball is fetched, and the channels profile
-            // gets a generation of links NAME -> its unpacked tree.
-            let tree = std::env::temp_dir().join(format!("cranix-channels-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tree);
-            std::fs::create_dir_all(&tree).map_err(|e| e.to_string())?;
-            for (url, name) in &ch {
-                if !names.is_empty() && !names.contains(name) {
-                    continue;
-                }
-                let tarball = if url.ends_with(".tar.xz") || url.ends_with(".tar.gz") {
-                    url.clone()
-                } else {
-                    format!("{url}/nixexprs.tar.xz")
-                };
-                eprintln!("unpacking channel '{name}' from '{tarball}'");
-                let expr = format!("builtins.fetchTarball {}", profiles::nix_string(&tarball));
-                let path = capture(
-                    &[store.clone(), s(&["eval", "--raw", "--expr"]), vec![expr]].concat(),
-                )?;
-                std::os::unix::fs::symlink(&path, tree.join(name)).map_err(|e| e.to_string())?;
-            }
-            let out = capture(
-                &[
-                    store.clone(),
-                    s(&["store", "add"]),
-                    vec![tree.to_string_lossy().into_owned()],
-                ]
-                .concat(),
-            )?;
-            let _ = std::fs::remove_dir_all(&tree);
-            let profile = channels_profile();
-            if let Some(d) = profile.parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-            }
-            run_cranix(
-                &[
-                    store,
-                    s(&["nix-env", "-p"]),
-                    vec![profile.to_string_lossy().into_owned()],
-                    s(&["--set"]),
-                    vec![out],
-                ]
-                .concat(),
-            )
-        }
-    }
-}
-
-fn channels_profile() -> PathBuf {
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
-        let state = crate::profiles::nix_state_dir();
-        return state.join("profiles/per-user/root/channels");
-    }
-    cranix_store::dirs::nix_state().join("profiles/channels")
 }
 
 #[cfg(test)]
@@ -1522,7 +1497,10 @@ mod tests {
             plan_of("nix", &["registry", "resolve", "nixpkgs"]),
             cranix(&["registry", "resolve", "nixpkgs"])
         );
-        assert!(plan_of("nix", &["bundle", "x"]).is_err());
+        assert_eq!(
+            plan_of("nix", &["env", "shell", "x"]),
+            cranix(&["shell", "x"])
+        );
         // `nix-instantiate --eval --raw` prints strings as they are.
         assert_eq!(
             plan_of("nix-instantiate", &["--eval", "--raw", "-E", "\"x\""]),
@@ -1598,25 +1576,33 @@ mod tests {
         );
         assert_eq!(
             plan_of("nix-copy-closure", &["--to", "root@h", "--gzip", "/p"]),
-            cranix(&["copy", "--to", "ssh://root@h", "--no-check-sigs", "/p"])
+            cranix(&[
+                "copy",
+                "--to",
+                "ssh://root@h?compress=true",
+                "--no-check-sigs",
+                "/p"
+            ])
         );
         assert_eq!(
             plan_of(
                 "nix-copy-closure",
-                &["--to", "h", "--include-outputs", "/p.drv"]
+                &["h", "--from", "--include-outputs", "-s", "/p.drv"]
             ),
             cranix(&[
                 "copy",
-                "--to",
-                "ssh://h",
                 "--include-outputs",
+                "--substitute-on-destination",
+                "--from",
+                "ssh://h",
                 "--no-check-sigs",
                 "/p.drv"
             ])
         );
+        assert!(plan_of("nix-copy-closure", &[]).is_err());
         assert_eq!(
             plan_of("nix-store", &["--check-validity", "/p"]),
-            cranix(&["store", "path-info", "/p"])
+            cranix(&["__nix-store", "check-validity", "/p"])
         );
         assert_eq!(
             plan_of("nix-store", &["-qR", "/p"]),
@@ -1636,6 +1622,9 @@ mod tests {
                 paths: s(&["/nix/store/a"]),
                 root: Some("r".into()),
                 ssh: vec![],
+                how: vec![],
+                ignore_unknown: false,
+                no_output: false,
             }))
         );
         // Settings may come before the operation; ssh stores among the
@@ -1655,6 +1644,9 @@ mod tests {
                 paths: s(&["/nix/store/a"]),
                 root: None,
                 ssh: s(&["ssh://root@h?trusted=1"]),
+                how: vec![],
+                ignore_unknown: false,
+                no_output: false,
             }))
         );
         assert_eq!(
@@ -1662,7 +1654,14 @@ mod tests {
                 "nix-store",
                 &["--option", "max-jobs", "1", "--check-validity", "/p"]
             ),
-            cranix(&["--option", "max-jobs", "1", "store", "path-info", "/p"])
+            cranix(&[
+                "--option",
+                "max-jobs",
+                "1",
+                "__nix-store",
+                "check-validity",
+                "/p"
+            ])
         );
         assert_eq!(
             plan_of("nix-hash", &["--type", "sha256", "--flat", "f"]),
@@ -1690,13 +1689,22 @@ mod tests {
             Ok(Plan::Native(Native::CollectGarbage { .. }))
         ));
         assert_eq!(
-            plan_of("nix-shell", &["-p", "hello", "--run", "hello"]),
-            cranix(&["shell", "nixpkgs#hello", "-c", "sh", "-c", "hello"])
+            plan_of(
+                "nix-shell",
+                &["-ps", "--pure", "--option", "cores", "1", "--run", "x"]
+            ),
+            cranix(&[
+                "--option",
+                "cores",
+                "1",
+                "__nix-shell",
+                "-p",
+                "-s",
+                "--pure-shell",
+                "--run",
+                "x"
+            ])
         );
-        assert!(matches!(
-            plan_of("nix-shell", &["shell.nix", "-A", "x"]).unwrap(),
-            Plan::Native(Native::ShellFile { .. })
-        ));
 
         for (url, trusted) in [
             ("ssh://root@h?trusted=1", true),
@@ -1749,17 +1757,11 @@ mod tests {
                 "nix-channel",
                 &["--add", "https://nixos.org/channels/nixpkgs-unstable"]
             ),
-            Ok(Plan::Native(Native::Channel {
-                store: vec![],
-                op: ChannelOp::Add {
-                    url: "https://nixos.org/channels/nixpkgs-unstable".into(),
-                    name: "nixpkgs".into()
-                }
-            }))
-        );
-        assert_eq!(
-            channel_name("https://github.com/nix-community/home-manager/archive/master.tar.gz"),
-            "master.tar.gz"
+            cranix(&[
+                "__nix-channel",
+                "--add",
+                "https://nixos.org/channels/nixpkgs-unstable"
+            ])
         );
     }
 }

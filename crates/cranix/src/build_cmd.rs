@@ -43,6 +43,8 @@ struct How {
     opts: BuildOptions,
     dry_run: bool,
     check: bool,
+    /// Whether what was changed of the closures is made again.
+    repair: bool,
     /// Whether outputs that are in the store of the host will do.
     hosted: bool,
 }
@@ -51,6 +53,14 @@ struct How {
 /// files as arguments and is silent.
 pub fn cmd_build(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
+    // For `nix-store --realise`, whose status tells how a build failed.
+    let realises = args.first().is_some_and(|a| a == "--realise");
+    if realises {
+        args.remove(0);
+        if args.iter().any(|a| a == "-L") {
+            cranix_store::activity::show_plain_logs();
+        }
+    }
     let as_nix = args.first().is_some_and(|a| a == "--installables");
     if as_nix {
         args.remove(0);
@@ -85,6 +95,7 @@ pub fn cmd_build(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--json" => res.json = true,
             "--dry-run" => how.dry_run = true,
             "--rebuild" | "--check" => how.check = true,
+            "--repair" => how.repair = true,
             "--stdin" => stdin = true,
             "-L" | "--print-build-logs" => how.opts.print_logs = true,
             "-K" | "--keep-failed" => how.opts.keep_failed = true,
@@ -110,7 +121,12 @@ pub fn cmd_build(cli: &Cli, args: &[String]) -> Result<(), String> {
     let (ev, things) = things(cli, &source, &specs, !as_nix)?;
     let dir = &ev.store.dir;
     how.hosted = !source.is_value() && !specs.iter().any(|s| installable::names_store_path(dir, s));
-    build(cli, &ev, &things, how, &res)
+    // Every failure is reported by then, and the status is 1.
+    build(cli, &ev, &things, how, &res).inspect_err(|_| {
+        if !realises {
+            cranix_store::failure::clear();
+        }
+    })
 }
 
 /// Whether the arguments name a file to evaluate, as `nix-build` takes it,
@@ -286,6 +302,7 @@ pub fn build_file(
         opts,
         dry_run: flag(&["--dry-run"]),
         check: flag(&["--check", "--rebuild"]),
+        repair: flag(&["--repair"]),
         hosted,
     };
     build(cli, ev, &things, how, &res)
@@ -317,7 +334,7 @@ fn build(
         false => drvs.iter().collect(),
     };
     // It takes a store that has the outputs itself.
-    let present = || match how.hosted && !how.check {
+    let present = || match how.hosted && !how.check && !how.repair {
         true => flake_cmd::present_outputs(ev, &wanted),
         false => None,
     };
@@ -361,6 +378,14 @@ fn build(
         match &mut session {
             Some(s) => s.check(&wanted)?,
             None => crate::check_reproducible(&ev.store, &paths, &how.opts)?,
+        }
+    }
+    if how.repair {
+        let mut paths = opaque.clone();
+        paths.extend(built.values().flat_map(|o| o.values().cloned()));
+        match &mut session {
+            Some(s) => s.repair(&paths)?,
+            None => ev.store.repair_closure(&paths, &how.opts)?,
         }
     }
     progress::close();
@@ -426,7 +451,7 @@ fn build(
     Ok(())
 }
 
-fn link_name(base: &str, number: usize, second: usize, output: &str) -> String {
+pub fn link_name(base: &str, number: usize, second: usize, output: &str) -> String {
     let mut link = match number {
         0 => base.to_string(),
         n => format!("{base}-{}", n - 1 + second),

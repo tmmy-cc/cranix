@@ -127,6 +127,7 @@ derivation {
   system = builtins.currentSystem;
   builder = "@bash@";
   args = [ "-c" "echo $GREETING > $out" ];
+  outputs = [ "out" ];
   GREETING = "hello from the shell";
   shellHook = "HOOKED=yes; genericBuild() { echo generic; }";
 }

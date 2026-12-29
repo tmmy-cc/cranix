@@ -230,15 +230,10 @@ fn path_info_json(
     m
 }
 
-/// A size as Nix prints it with `-h`: in KiB or a larger unit.
+/// A size as Nix prints it with `-h`, for a column.
 fn padded_human_size(bytes: u64) -> String {
-    let mut v = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while v >= 1024.0 && unit < 7 {
-        v /= 1024.0;
-        unit += 1;
-    }
-    format!("{v:6.1} {}iB", "KMGTPEZY".as_bytes()[unit] as char)
+    let shown = cranix_core::units::human_size(bytes);
+    format!("{shown:>10}")
 }
 
 /// `nix path-info` without `--json`: the path, then the columns the flags

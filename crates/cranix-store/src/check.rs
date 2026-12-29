@@ -55,10 +55,22 @@ impl Store {
         drv_path: &StorePath,
         opts: &BuildOptions,
     ) -> Result<Vec<OutputDiff>> {
-        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts))
+        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts, false))
     }
 
-    fn check_with(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<Vec<OutputDiff>> {
+    /// Rebuilds `drv_path` and puts its outputs in the place of those whose
+    /// contents no longer have their hash.
+    pub(crate) fn rebuild_damaged(&self, drv_path: &StorePath, opts: &BuildOptions) -> Result<()> {
+        crate::cancel::until_stopped(opts, &|| (), |opts| self.check_with(drv_path, opts, true))
+            .map(|_| ())
+    }
+
+    fn check_with(
+        &self,
+        drv_path: &StorePath,
+        opts: &BuildOptions,
+        repair: bool,
+    ) -> Result<Vec<OutputDiff>> {
         let drv = self.read_derivation(drv_path)?;
         let drv_s = self.dir.print(drv_path);
         if drv.has_unknown_outputs() {
@@ -116,7 +128,10 @@ impl Store {
             &opts,
             &drv_s,
             &drv.name,
-            &format!("checking outputs of '{drv_s}'"),
+            &match repair {
+                true => format!("repairing outputs of '{drv_s}'..."),
+                false => format!("checking outputs of '{drv_s}'..."),
+            },
         );
         let _activity = Activity(&log);
         for w in crate::build::ignored_attributes(&drv) {
@@ -164,7 +179,8 @@ impl Store {
         let built = if builtin {
             match drv.builder.as_str() {
                 "builtin:fetchurl" => self.builtin_fetchurl(&drv, &places[0].1, &opts, &log),
-                "builtin:buildenv" => crate::buildenv::run(&drv, &rebuilt[0]),
+                "builtin:buildenv" => crate::buildenv::run(&drv, self, &rebuilt[0]),
+                "builtin:unpack-channel" => self.unpack_channel(&drv, &rebuilt[0]),
                 b => Err(format!("unsupported builtin builder '{b}'")),
             }
         } else {
@@ -189,6 +205,25 @@ impl Store {
                 let registered = self.real_path(p);
                 let want = self.query_info(p)?.map(|i| i.nar_hash);
                 let (got, nar_size) = Store::nar_hash(real)?;
+                if repair {
+                    let there = Store::nar_hash(&registered).ok().map(|(h, _)| h);
+                    if there.is_none() || there != want {
+                        let references = refs::scan_path(real, &candidates)
+                            .map_err(|e| format!("scanning references: {e}"))?;
+                        self.put_in_place(real, p)?;
+                        if want.as_ref() != Some(&got) {
+                            self.register_built(&PathInfo {
+                                path: p.clone(),
+                                nar_hash: got,
+                                nar_size,
+                                references,
+                                deriver: Some(drv_path.clone()),
+                                ca: None,
+                            })?;
+                        }
+                    }
+                    continue;
+                }
                 if want.as_ref() == Some(&got) {
                     let references = match checks.discards(name) {
                         true => BTreeSet::new(),
@@ -219,6 +254,7 @@ impl Store {
                 } else {
                     None
                 };
+                crate::failure::note(crate::failure::Failure::NotDeterministic);
                 diffs.push(OutputDiff {
                     output: (*name).clone(),
                     path: p.clone(),
@@ -227,7 +263,7 @@ impl Store {
                 });
             }
             // The registered outputs may never have been held to the limits.
-            if diffs.is_empty() {
+            if diffs.is_empty() && !repair {
                 let names = outputs.iter().map(|(name, _)| name.as_str());
                 let infos: BTreeMap<&str, &PathInfo> = names.clone().zip(&infos).collect();
                 let paths = names.clone().zip(outputs.iter().map(|(_, p)| p)).collect();
@@ -287,7 +323,7 @@ impl Store {
 
 /// Renames a canonical store object. A directory is writable while it
 /// moves, since renaming one updates its `..` entry.
-fn move_object(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn move_object(from: &Path, to: &Path) -> Result<()> {
     let md = fs::symlink_metadata(from).map_err(|e| e.to_string())?;
     if md.is_dir() {
         fs::set_permissions(from, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;

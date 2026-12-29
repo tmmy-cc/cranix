@@ -501,17 +501,29 @@ impl Repl<'_> {
                 Ok((file, u32::try_from(line).ok()))
             }
             _ => {
-                let pos = crate::select_attr(ev, self.cli, v.clone(), "meta.position")
-                    .map_err(|_| format!("package '{what}' has no source location information"))?;
-                let pos = path(&pos)?;
-                let parts = pos.rsplit_once(':');
-                let parts = parts.and_then(|(f, l)| Some((f.to_string(), l.parse().ok()?)));
-                let (file, line) = parts
-                    .ok_or_else(|| format!("cannot parse 'meta.position' attribute '{pos}'"))?;
+                let (file, line) = package_position(ev, self.cli, v)?.ok_or_else(|| {
+                    format!("package '{what}' has no source location information")
+                })?;
                 Ok((file, Some(line)))
             }
         }
     }
+}
+
+/// The file and line of `meta.position` of the package `v`, if it has one.
+pub fn package_position(ev: &Eval, cli: &Cli, v: &Value) -> Result<Option<(String, u32)>, String> {
+    let Ok(pos) = crate::select_attr(ev, cli, v.clone(), "meta.position") else {
+        return Ok(None);
+    };
+    let pos = ev
+        .coerce_to_path(&pos, &mut Default::default())
+        .map_err(|e| crate::render_error(ev, cli, &e))?
+        .to_string();
+    let parts = pos.rsplit_once(':');
+    let parts = parts.and_then(|(f, l)| Some((f.to_string(), l.parse().ok()?)));
+    parts
+        .map(Some)
+        .ok_or_else(|| format!("cannot parse 'meta.position' attribute '{pos}'"))
 }
 
 /// How many of the names that were added are shown.
@@ -696,7 +708,7 @@ fn editor_command(editor: &str, file: &str, line: Option<u32>) -> Vec<String> {
 }
 
 /// Runs `$EDITOR` (`cat` when unset, as Nix) on `file` and waits for it.
-fn edit(file: &str, line: Option<u32>) -> Result<(), String> {
+pub fn edit(file: &str, line: Option<u32>) -> Result<(), String> {
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "cat".into());
     let args = editor_command(&editor, file, line);
     let (prog, rest) = args.split_first().ok_or("EDITOR is empty")?;
@@ -769,23 +781,25 @@ fn shell_env(
     cli: &Cli,
     drv: &cranix_core::StorePath,
 ) -> Result<(), String> {
-    let (rc, tmp, env) = crate::flake_cmd::dev_env(ev, cli, drv, true)?;
-    let start = crate::flake_cmd::run_and_wait;
-    let r = crate::flake_cmd::run_shell(ev, cli, &env, &rc, &tmp, None, start);
-    let _ = std::fs::remove_dir_all(&tmp);
-    r
+    let program = crate::remote::own_program()?;
+    let mut args = Vec::new();
+    if let Some(s) = &cli.store {
+        args.extend(["--store".to_string(), s.to_string_lossy().into_owned()]);
+    } else if let Some(u) = &cli.remote {
+        args.extend(["--store".to_string(), u.to_string()]);
+    }
+    args.extend(["__nix-shell".to_string(), ev.store.dir.print(drv)]);
+    crate::flake_cmd::run_and_wait(&program, &args, &Default::default())
 }
 
 /// `:log drv`: the build log of `drv`, printed as the builder wrote it.
 fn log(ev: &cranix_eval::Eval, drv: &cranix_core::StorePath) -> Result<(), String> {
-    let path = ev.store.log_path(drv);
-    if !path.exists() {
-        return Err(format!(
+    let text = crate::logs_cmd::local_log(&ev.store, drv).ok_or_else(|| {
+        format!(
             "build log of '{}' is not available",
             ev.store.dir.print(drv)
-        ));
-    }
-    let text = std::fs::read(&path).map_err(|e| format!("reading '{}': {e}", path.display()))?;
+        )
+    })?;
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
     out.write_all(&text)

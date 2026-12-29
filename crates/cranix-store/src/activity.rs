@@ -4,7 +4,7 @@
 //! through them, so that front ends see the same stream Nix writes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::build::BuildLogger;
 
@@ -59,6 +59,26 @@ impl From<u64> for Field {
 impl From<&str> for Field {
     fn from(s: &str) -> Field {
         Field::Str(s.to_string())
+    }
+}
+
+static PLAIN_LOGS: AtomicBool = AtomicBool::new(false);
+
+/// Prints the output of builders as it is, as the older commands of Nix do.
+pub fn show_plain_logs() {
+    PLAIN_LOGS.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`show_plain_logs`] was called.
+pub fn shows_plain_logs() -> bool {
+    PLAIN_LOGS.load(Ordering::Relaxed)
+}
+
+/// How a line of the output of the build `name` is shown.
+pub fn log_line(name: &str, line: &str) -> String {
+    match shows_plain_logs() {
+        true => line.to_string(),
+        false => format!("{name}> {line}"),
     }
 }
 

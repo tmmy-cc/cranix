@@ -129,6 +129,36 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
             r.remove(&flake_cmd::parse_flake_reference(url, true)?.input);
             r.write(&path).map_err(|e| e.to_string())
         }
+        "pin" => {
+            let Some(url) = positional.first() else {
+                return Err(more_arguments());
+            };
+            if let Some(extra) = positional.get(2) {
+                return Err(unexpected_argument(extra));
+            }
+            let path = file(registry.as_deref())?;
+            if path.starts_with("flake:") {
+                return Err(format!("'{path}' is not a registry file"));
+            }
+            let store = crate::open_store(cli)?;
+            let from = flake_cmd::parse_flake_reference(url, false)?;
+            let to = flake_cmd::parse_flake_reference(positional.get(1).unwrap_or(url), false)?;
+            let (_, locked) = to.resolve(&store, false)?.input.fetch_to_store(&store)?;
+            if !locked.is_locked() {
+                eprintln!("warning: flake '{locked}' is not locked");
+            }
+            let mut r = Registry::read(&path);
+            let mut extra = cranix_fetchers::Attrs::new();
+            if !from.subdir.is_empty() {
+                extra.insert(
+                    "dir".into(),
+                    cranix_fetchers::Attr::Str(from.subdir.clone()),
+                );
+            }
+            r.remove(&from.input);
+            r.add(from.input, locked, extra);
+            r.write(&path).map_err(|e| e.to_string())
+        }
         "resolve" => {
             let store = crate::open_store(cli)?;
             for r in &positional {

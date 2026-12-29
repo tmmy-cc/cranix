@@ -260,7 +260,7 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--dry-run" | "--indirect" | "--debug" | "-v" | "--eval" | "--eval-only"
             | "--repair" | "--fallback" | "-k" | "--keep-going" | "-K" | "--keep-failed" | "-Q"
             | "--no-build-output" => {}
-            "--add-root" | "-j" | "--eval-store" => {
+            "--add-root" | "-j" => {
                 it.next()
                     .ok_or_else(|| format!("'{a}' requires an argument"))?;
             }

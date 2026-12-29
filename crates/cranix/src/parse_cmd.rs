@@ -47,7 +47,7 @@ pub fn cmd_parse(cli: &Cli, args: &[String]) -> Result<(), String> {
             f if names_only && f != "--" && f.starts_with('-') => {
                 return Err(format!("unexpected argument '{f}'"));
             }
-            "-A" | "--attr" | "--add-root" | "-j" | "--eval-store" => {
+            "-A" | "--attr" | "--add-root" | "-j" => {
                 it.next()
                     .ok_or_else(|| format!("'{a}' requires an argument"))?;
             }

@@ -342,10 +342,20 @@ impl ServeConnection {
     }
 
     pub fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        self.valid_or_substituted(ps, false)
+    }
+
+    /// The valid paths among `ps`, once the other side has substituted what
+    /// it can of them if `substitute` is set.
+    pub fn valid_or_substituted(
+        &mut self,
+        ps: &BTreeSet<StorePath>,
+        substitute: bool,
+    ) -> Result<BTreeSet<StorePath>> {
         self.call(|w, r, sd, _| {
             w.write_u64(cmd::QUERY_VALID_PATHS)?;
-            w.write_bool(false)?; // lock
-            w.write_bool(false)?; // substitute
+            w.write_bool(false)?;
+            w.write_bool(substitute)?;
             proto::write_paths(w, sd, ps)?;
             w.flush()?;
             proto::read_paths(r, sd)
@@ -534,8 +544,12 @@ fn serve_loop(
         match c {
             cmd::QUERY_VALID_PATHS => {
                 let _lock = r.read_bool()?;
-                let _substitute = r.read_bool()?;
+                let substitute = r.read_bool()?;
                 let ps = proto::read_paths(r, sd)?;
+                if substitute && write {
+                    let wanted: Vec<StorePath> = ps.iter().cloned().collect();
+                    store.substitute_paths(&wanted).map_err(other)?;
+                }
                 let valid: BTreeSet<StorePath> =
                     ps.into_iter().filter(|p| store.is_valid(p)).collect();
                 proto::write_paths(w, sd, &valid)?;

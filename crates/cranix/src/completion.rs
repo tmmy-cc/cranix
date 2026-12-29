@@ -123,6 +123,11 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         "use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://, ssh://), or for store path-info and store info a binary cache URL"
     ),
     o!(
+        &["--eval-store"],
+        &[File],
+        "evaluate in the local store at PATH and build in the one of --store"
+    ),
+    o!(
         &["--builders"],
         &[Any],
         "remote builders in Nix's machines format, or @FILE"
@@ -314,6 +319,16 @@ const EXPR_ONLY: Opt = o!(
     &[Any],
     "take packages from the expression VALUE; the arguments are attribute paths"
 );
+const LS_OPTS: &[Opt] = &[
+    o!(&["-R", "--recursive"], &[], "list the subdirectories too"),
+    o!(&["-l", "--long"], &[], "show the permissions and sizes"),
+    o!(
+        &["-d", "--directory"],
+        &[],
+        "show a directory itself, not its entries"
+    ),
+    o!(&["--json"], &[], "print the listing as JSON"),
+];
 const INSTALLABLE_FILE: Opt = o!(
     &["-f", "--file"],
     &[File],
@@ -323,6 +338,22 @@ const INSTALLABLE_EXPR: Opt = o!(
     &["--expr"],
     &[Any],
     "take installables from the expression VALUE; the arguments are attribute paths"
+);
+const DERIVATION: Opt = o!(
+    &["--derivation"],
+    &[],
+    "act on the derivations of the installables"
+);
+const RECURSIVE: Opt = o!(
+    &["-r", "--recursive"],
+    &[],
+    "act on the closures of the paths"
+);
+const ALL: Opt = o!(&["--all"], &[], "act on every path of the store");
+const REDIRECT: Opt = o!(
+    &["--redirect"],
+    &[Any, File],
+    "have the paths of an installable stand for the directory PATH"
 );
 const EX_HOST: Opt = o!(
     &["--exclude-host"],
@@ -464,6 +495,11 @@ pub const COMMANDS: &[Cmd] = &[
                 "build the derivations again and fail if an output differs (an alias of --check)"
             ),
             o!(
+                &["--repair"],
+                &[],
+                "fetch or build changed paths of the results again"
+            ),
+            o!(
                 &["--upload-to"],
                 &[Any],
                 "upload each output to the binary cache VALUE as soon as it is built"
@@ -526,6 +562,7 @@ pub const COMMANDS: &[Cmd] = &[
             o!(&["--check"], &[], "run the check phase"),
             o!(&["--install"], &[], "run the install phase"),
             o!(&["--installcheck"], &[], "run the installcheck phase"),
+            REDIRECT,
             PROFILE,
             SOURCE_FILE,
             SOURCE_EXPR,
@@ -542,7 +579,8 @@ pub const COMMANDS: &[Cmd] = &[
             PROFILE,
             SOURCE_FILE,
             SOURCE_EXPR,
-            o!(&["--json"], &[], "print the environment as JSON")
+            o!(&["--json"], &[], "print the environment as JSON"),
+            REDIRECT
         ],
         Some(Installable)
     ),
@@ -697,7 +735,11 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(Installable)
             ),
-            c!("add", &[], None),
+            c!(
+                "add",
+                &[o!(&["--dry-run"], &[], "print the path and write nothing")],
+                None
+            ),
         ]
     ),
     c!(
@@ -802,8 +844,76 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     group!(
         "nar",
-        &[c!("dump", &[], Some(File)), c!("restore", &[], Some(File))]
+        &[
+            c!("dump", &[], Some(File)),
+            c!("pack", &[], Some(File)),
+            c!("restore", &[], Some(File)),
+            c!("ls", LS_OPTS, Some(File)),
+            c!("cat", &[], Some(File)),
+        ]
     ),
+    fc!(
+        "log",
+        &[INSTALLABLE_FILE, INSTALLABLE_EXPR, STDIN],
+        Some(Installable)
+    ),
+    fc!(
+        "why-depends",
+        &[
+            INSTALLABLE_FILE,
+            INSTALLABLE_EXPR,
+            o!(
+                &["-a", "--all"],
+                &[],
+                "show every way, where the shortest one is shown"
+            ),
+            o!(
+                &["--precise"],
+                &[],
+                "also show the files that name the other path"
+            ),
+        ],
+        Some(Installable)
+    ),
+    fc!(
+        "search",
+        &[
+            INSTALLABLE_FILE,
+            INSTALLABLE_EXPR,
+            o!(&["--json"], &[], "print the packages as JSON"),
+            o!(
+                &["-e", "--exclude"],
+                &[Any],
+                "leave out the packages that match REGEX"
+            ),
+        ],
+        Some(Installable)
+    ),
+    fc!(
+        "edit",
+        &[INSTALLABLE_FILE, INSTALLABLE_EXPR],
+        Some(Installable)
+    ),
+    fc!(
+        "bundle",
+        &[
+            INSTALLABLE_FILE,
+            INSTALLABLE_EXPR,
+            o!(
+                &["--bundler"],
+                &[Installable],
+                "the flake with the bundler, default github:NixOS/bundlers"
+            ),
+            o!(
+                &["-o", "--out-link"],
+                &[File],
+                "the symlink to the result, default the name of the bundle"
+            ),
+        ],
+        Some(Installable)
+    ),
+    c!("help", &[], Some(Any)),
+    c!("help-stores", &[], None),
     c!(
         "fmt",
         &[o!(
@@ -849,6 +959,7 @@ pub const COMMANDS: &[Cmd] = &[
             c!("add", &[REGISTRY], Some(Any)),
             c!("list", &[], None),
             c!("remove", &[REGISTRY], Some(Any)),
+            c!("pin", &[REGISTRY], Some(Any)),
             c!("resolve", &[], Some(Any)),
         ]
     ),
@@ -877,58 +988,68 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(File)
             ),
             c!("cat", &[], Some(File)),
-            c!(
+            fc!(
                 "make-content-addressed",
-                &[o!(&["--json"], &[], "print the rewrites as JSON")],
-                Some(File)
+                &[
+                    o!(&["--json"], &[], "print the rewrites as JSON"),
+                    o!(&["--from"], &[Any], "the store that has the paths"),
+                    o!(&["--to"], &[Any], "the store that the new paths go to"),
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    DERIVATION,
+                    RECURSIVE,
+                    ALL,
+                    STDIN
+                ],
+                Some(Installable)
             ),
-            c!(
+            fc!(
                 "verify",
                 &[
-                    o!(
-                        &["-r", "--recursive"],
-                        &[],
-                        "act on the closures of the paths"
-                    ),
-                    o!(&["--all"], &[], "act on every path of the store"),
                     o!(&["--no-contents"], &[], "do not hash the contents"),
                     o!(
                         &["--check-contents"],
                         &[],
-                        "accepted; the contents are checked by default"
+                        "hash the contents, as is the default"
                     ),
                     o!(
                         &["-n", "--sigs-needed"],
                         &[Any],
-                        "accepted; trust is not checked"
+                        "the number of trusted signatures that each path needs"
                     ),
                     o!(
                         &["-s", "--substituter"],
                         &[Any],
-                        "accepted; trust is not checked"
+                        "another store to take signatures from"
                     ),
-                    o!(&["--no-trust"], &[], "accepted; trust is not checked"),
+                    o!(&["--no-trust"], &[], "do not ask for trusted signatures"),
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    DERIVATION,
+                    RECURSIVE,
+                    ALL,
+                    STDIN
                 ],
-                Some(File)
+                Some(Installable)
             ),
             c!("optimise", &[], None),
             c!("diff-closures", &[], Some(File)),
-            c!(
+            fc!(
                 "copy-sigs",
                 &[
                     o!(
                         &["-s", "--substituter"],
                         &[Any],
-                        "a binary cache to take signatures from"
+                        "a store to take signatures from"
                     ),
-                    o!(
-                        &["-r", "--recursive"],
-                        &[],
-                        "act on the closures of the paths"
-                    ),
-                    o!(&["--all"], &[], "act on every path of the store"),
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    DERIVATION,
+                    RECURSIVE,
+                    ALL,
+                    STDIN
                 ],
-                Some(File)
+                Some(Installable)
             ),
             c!(
                 "prefetch-file",
@@ -941,11 +1062,20 @@ pub const COMMANDS: &[Cmd] = &[
                         "make the file executable, which makes the hash a NAR hash"
                     ),
                     o!(&["--expected-hash"], &[Any], "the hash the file must have"),
-                    o!(&["--hash-type"], &[Any], "the hash algorithm, only sha256"),
+                    o!(
+                        &["--hash-type"],
+                        &[Any],
+                        "the hash algorithm, default sha256"
+                    ),
+                    o!(&["--unpack"], &[], "unpack the archive and hash its tree"),
                 ],
                 None
             ),
-            c!("dump-path", &[], Some(File)),
+            fc!(
+                "dump-path",
+                &[INSTALLABLE_FILE, INSTALLABLE_EXPR, DERIVATION],
+                Some(Installable)
+            ),
             c!("path-from-hash-part", &[], None),
             c!(
                 "info",
@@ -993,7 +1123,7 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(Installable)
             ),
-            c!(
+            fc!(
                 "sign",
                 &[
                     o!(
@@ -1006,20 +1136,24 @@ pub const COMMANDS: &[Cmd] = &[
                         &[Any],
                         "the remote signer to sign with, a URL"
                     ),
-                    o!(
-                        &["-r", "--recursive"],
-                        &[],
-                        "sign the closures of the paths"
-                    )
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    DERIVATION,
+                    RECURSIVE,
+                    ALL,
+                    STDIN
                 ],
-                Some(StorePath)
+                Some(Installable)
             ),
             c!("closure", &[], Some(StorePath)),
-            c!("ls", &[], None),
-            c!("verify", &[], None),
+            c!("ls", LS_OPTS, Some(StorePath)),
             c!(
                 "delete",
                 &[
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    DERIVATION,
+                    ALL,
                     o!(
                         &["-r", "--recursive"],
                         &[],
@@ -1071,6 +1205,22 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 None
             ),
+            fc!(
+                "repair",
+                &[INSTALLABLE_FILE, INSTALLABLE_EXPR, STDIN],
+                Some(Installable)
+            ),
+            fc!(
+                "copy-log",
+                &[
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    STDIN,
+                    o!(&["--from"], &[Any], "the store that has the logs"),
+                    o!(&["--to"], &[Any], "the store the logs are copied to"),
+                ],
+                Some(Installable)
+            ),
             c!(
                 "serve",
                 &[o!(&["--write"], &[], "let clients add paths to the store")],
@@ -1083,8 +1233,8 @@ pub const COMMANDS: &[Cmd] = &[
     c!(
         "copy",
         &[
-            o!(&["--to"], &[Any], "the binary cache to copy to"),
-            o!(&["--from"], &[Any], "the binary cache to copy from"),
+            o!(&["--to"], &[Any], "the store to copy to"),
+            o!(&["--from"], &[Any], "the store to copy from"),
             o!(
                 &["--to-nars"],
                 &[File],
@@ -1113,13 +1263,25 @@ pub const COMMANDS: &[Cmd] = &[
             o!(
                 &["--profile"],
                 &[File],
-                "make a new generation of the profile point at the first path"
+                "make a new generation of the profile point at the path"
             ),
             o!(
-                &["--out-link"],
+                &["-o", "--out-link"],
                 &[File],
-                "also link the first path under the name PATH"
+                "also link the paths under the name PATH"
             ),
+            o!(
+                &["-s", "--substitute-on-destination"],
+                &[],
+                "have the destination fetch what it can from its substituters"
+            ),
+            o!(
+                &["--no-recursive"],
+                &[],
+                "copy the paths without their closures"
+            ),
+            DERIVATION,
+            ALL,
             SOURCE_FILE,
             SOURCE_EXPR,
             STDIN,
@@ -1383,23 +1545,26 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     group!(
         "config",
-        &[c!(
-            "show",
-            &[
-                o!(&["--json"], &[], "print JSON"),
-                o!(
-                    &["--show-secrets"],
-                    &[],
-                    "show the values of secret settings"
-                ),
-                o!(
-                    &["--no-net"],
-                    &[],
-                    "accepted for Nix; showing the settings never uses the network"
-                )
-            ],
-            Some(Setting)
-        )]
+        &[
+            c!("check", &[], None),
+            c!(
+                "show",
+                &[
+                    o!(&["--json"], &[], "print JSON"),
+                    o!(
+                        &["--show-secrets"],
+                        &[],
+                        "show the values of secret settings"
+                    ),
+                    o!(
+                        &["--no-net"],
+                        &[],
+                        "accepted for Nix; showing the settings never uses the network"
+                    )
+                ],
+                Some(Setting)
+            )
+        ]
     ),
     c!(
         "daemon",
@@ -1431,6 +1596,21 @@ pub const COMMANDS: &[Cmd] = &[
                 &["-p", "--profile"],
                 &[File],
                 "the profile to act on, default ~/.nix-profile"
+            ),
+            o!(
+                &["-S", "--switch-profile"],
+                &[File],
+                "make the user's environment the one of the profile PATH"
+            ),
+            o!(
+                &["-E", "--from-expression"],
+                &[],
+                "install what functions that take the file's value return"
+            ),
+            o!(
+                &["--from-profile"],
+                &[File],
+                "install packages of another profile"
             ),
             o!(
                 &["-f", "--file"],
@@ -2028,7 +2208,6 @@ fn completion_cli(before: &[String]) -> Option<crate::Cli> {
         store,
         remote,
         search: Vec::new(),
-        flake_search: Vec::new(),
         args: Vec::new(),
         pure: true,
         show_trace: false,
