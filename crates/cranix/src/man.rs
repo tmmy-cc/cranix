@@ -976,6 +976,9 @@ mod tests {
             "--strict",
             "--indirect",
             "--read-write-mode",
+            "--readonly-mode",
+            "--debug",
+            "--fallback",
         ];
         let mut missing = Vec::new();
         for src in sources {

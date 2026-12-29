@@ -678,7 +678,11 @@ pub fn cmd_profile(
             "--dry-run" => c.dry_run = true,
             "--json" => c.json = true,
             "--priority" => c.priority = Some(number()?),
-            "--to" => c.to = Some(number()?.unsigned_abs()),
+            "--to" => {
+                let v = val()?;
+                let n = v.parse().map_err(|_| format!("'{v}' is not an integer"))?;
+                c.to = Some(n);
+            }
             "--older-than" => c.older_than = Some(val()?),
             "--all" => c.matchers.push(Matcher::All),
             "--regex" => {

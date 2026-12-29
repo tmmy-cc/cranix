@@ -268,3 +268,28 @@ fn priorities_and_systems_decide_as_in_nix() {
     let (ok, err) = run(&["-iA", "--dry-run", "h"]);
     assert!(ok && !err.contains("replacing"), "{err}");
 }
+
+/// Programs that change a profile at the same time do not undo what the
+/// others did.
+#[test]
+fn installations_at_the_same_time_all_count() {
+    let env = Env::new("together");
+    let drv = |n: &str| {
+        format!(
+            "{n} = derivation {{ name = \"{n}-1\"; system = builtins.currentSystem; \
+             builder = \"/bin/sh\"; args = [ \"-c\" \"while :; do echo x; break; done > $out\" ]; }};\n"
+        )
+    };
+    let names = ["a", "b", "c", "d", "e"];
+    let text: String = names.iter().map(|n| drv(n)).collect();
+    fs::write(env.root.join("all.nix"), format!("{{\n{text}}}")).unwrap();
+    std::thread::scope(|s| {
+        for n in names {
+            let env = &env;
+            s.spawn(move || lines(&env.output("all.nix", &["-iA", n])));
+        }
+    });
+    let all = names.map(|n| format!("{n}-1"));
+    assert_eq!(lines(&env.output("all.nix", &["-q"])), all);
+    assert!(!env.root.join("profile.lock").exists());
+}

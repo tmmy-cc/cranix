@@ -1905,7 +1905,7 @@ pub fn eval_installable_text(
         }
         let before = cranix_fetchers::messages();
         let sel = eval_locked(&ev, cli, &inst, Kind::Eval)?;
-        let s = output.text(&ev, &sel.value)?;
+        let s = output.text(&ev, &sel.value, None)?;
         // What the evaluation itself printed has to appear every time, and
         // an error that was printed in place of a value may not last.
         let silent = cranix_fetchers::messages() == before && !s.contains("«error: ");

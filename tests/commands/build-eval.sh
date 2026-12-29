@@ -97,7 +97,7 @@ s 'echo "1 + 1" | nix eval --file -'
 s 'echo "1 + 1" | nix eval --expr - '
 
 r nix derivation show -f x.nix one
-r nix derivation show -f x.nix dependent -r
+s "nix derivation show -f x.nix dependent -r | python3 -c 'import json, sys; print(sorted(d[\"name\"] for d in json.load(sys.stdin)[\"derivations\"].values()))'"
 r nix derivation show -f x.nix attrs
 r nix derivation show -f x.nix fixed
 r nix derivation show -f x.nix num
@@ -115,3 +115,25 @@ for k in name version outputs inputs system builder args env; do
   s "python3 -c \"import json; d=json.load(open('e.json')); d['$k']=7; print(json.dumps(d))\" | nix derivation add"
 done
 r nix derivation nope
+# Sets that contain themselves, derivations that show up twice, several
+# failed builds and options that only some commands take.
+cat > walk.nix <<X
+let
+  d = name: script: derivation { inherit name; system = "$(nix eval --impure --raw --expr builtins.currentSystem)"; builder = "/bin/sh"; args = [ "-c" script ]; };
+  ok = d "ok" "echo > \$out"; ok2 = d "ok2" "echo > \$out"; bad = d "bad" "exit 1"; bad2 = d "bad2" "exit 1";
+in {
+  loop = let x = { recurseForDerivations = true; y = x; }; in x;
+  dup = [ ok ok ]; same = { a = ok; b = ok; c = ok2; }; fail = [ bad ok bad2 ];
+  l = [ ];
+}
+X
+s 'nix-instantiate walk.nix -A loop --option max-call-depth 200 2>&1 | grep -c "max-call-depth exceeded"'
+r nix-instantiate walk.nix -A dup
+r nix-instantiate walk.nix -A same --add-root $T/rt
+s 'ls -d rt*'
+r nix-build walk.nix -A fail -k --no-out-link
+r nix-build walk.nix -A dup --add-root $T/zz --no-out-link
+r nix build -f walk.nix fail --no-link --log-lines 1 --keep-going
+r nix eval -f walk.nix l --write-to $T/written
+r nix-build walk.nix -A dup --frob
+r nix-instantiate walk.nix -A dup --frob

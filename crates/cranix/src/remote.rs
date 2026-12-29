@@ -251,12 +251,16 @@ impl Session {
         let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
+        let name_of = |d: &StorePath| match opts.own_results {
+            true => wanted.show(&store_dir, d),
+            false => store_dir.print(d),
+        };
         for (t, res) in results {
             let DerivedPath::Built { drv, .. } = t else {
                 continue;
             };
             if !res.status.success() {
-                errors.push((wanted.show(&store_dir, &drv), Some(res.error_msg.clone())));
+                errors.push((name_of(&drv), Some(res.error_msg.clone())));
                 if let Some(f) = &opts.failures {
                     f.lock().unwrap().failed.insert(drv, res.error_msg);
                 }
@@ -294,7 +298,7 @@ impl Session {
             if !opts.own_results {
                 let made = |d: &&StorePath| out.contains_key(*d);
                 for d in wanted.drvs().filter(|d| !made(d)) {
-                    let name = wanted.show(&store_dir, d);
+                    let name = name_of(d);
                     if errors.iter().all(|(n, _)| *n != name) {
                         errors.push((name, None));
                     }

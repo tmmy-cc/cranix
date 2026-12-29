@@ -395,24 +395,42 @@ pub fn install_derivation(cli: &Cli, ev: &Eval, drv: &StorePath) -> Result<(), S
         Some(p) => profiles::absolute(&p)?,
         None => profiles::absolute(&profiles::default_env_profile(&cli.settings))?,
     };
-    let existing = installed(ev, &profile)?;
-    eprintln!("installing '{}'", elem.name);
-    realise(cli, ev, std::slice::from_ref(&elem))?;
     let name = elem.drv_name().name;
-    let mut elems = vec![elem];
-    for e in existing {
-        if e.drv_name().name == name {
-            eprintln!("replacing old '{}'", e.name);
-        } else {
-            elems.push(e);
+    changing(&profile, |before| {
+        let existing = installed(ev, &profile)?;
+        eprintln!("installing '{}'", elem.name);
+        realise(cli, ev, std::slice::from_ref(&elem))?;
+        let mut elems = vec![elem.clone()];
+        for e in existing {
+            if e.drv_name().name == name {
+                eprintln!("replacing old '{}'", e.name);
+            } else {
+                elems.push(e);
+            }
         }
-    }
-    create_user_env(cli, ev, &profile, &elems)
+        create_user_env(cli, ev, &profile, &elems, before)
+    })
+}
+
+/// Runs `change`, which gets what the profile points at, until no other
+/// program changed the profile meanwhile.
+fn changing(
+    profile: &Path,
+    mut change: impl FnMut(Option<&Path>) -> Result<bool, String>,
+) -> Result<(), String> {
+    while !change(profiles::seen(profile).as_deref())? {}
+    Ok(())
 }
 
 /// Writes a user environment holding `elems` as the profile's next
-/// generation.
-pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> Result<(), String> {
+/// generation, if the profile still points at `before`.
+fn create_user_env(
+    cli: &Cli,
+    ev: &Eval,
+    profile: &Path,
+    elems: &[Elem],
+    before: Option<&Path>,
+) -> Result<bool, String> {
     let store = &ev.store;
     let mut refs = BTreeSet::new();
     let mut packages = Vec::new();
@@ -451,8 +469,15 @@ pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> 
     );
     profiles::fetch_from_remote(cli, store, &refs)?;
     let manifest = store.add_text("env-manifest.nix", text.as_bytes(), &refs)?;
-    profiles::build_user_env(cli, ev, profile, "user-environment", &packages, manifest)?;
-    Ok(())
+    profiles::build_user_env(
+        cli,
+        ev,
+        profile,
+        "user-environment",
+        &packages,
+        manifest,
+        before,
+    )
 }
 
 /// The derivations and outputs that `elems` are made of.
@@ -756,7 +781,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             profiles::set_generation(cli, &ev.store, &profile, &e.out_path)?;
             Ok(())
         }
-        "uninstall" => {
+        "uninstall" => changing(&profile, |before| {
             let mut kept = installed(&ev, &profile)?;
             for s in &rest {
                 let path = s.contains('/').then(|| elem_of_path(&ev, s)).transpose()?;
@@ -777,10 +802,10 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
                 }
             }
             if o.dry_run {
-                return Ok(());
+                return Ok(true);
             }
-            create_user_env(cli, &ev, &profile, &kept)
-        }
+            create_user_env(cli, &ev, &profile, &kept, before)
+        }),
         "upgrade" => upgrade(cli, &ev, &o, &rest),
         "query" => {
             // One attribute path, beside the names.
@@ -796,21 +821,23 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
                 return Err("not enough arguments to '--set-flag'".into());
             };
             let sel: Vec<Selector> = names.iter().map(|s| Selector::parse(s)).collect();
-            let mut used = vec![false; sel.len()];
-            let mut elems = installed(&ev, &profile)?;
-            for e in &mut elems {
-                let Some(n) = sel.iter().position(|s| s.matches(&e.name)) else {
-                    continue;
-                };
-                used[n] = true;
-                eprintln!("setting flag on '{}'", e.name);
-                // Nix stores every flag as a string.
-                e.meta.insert(flag.clone(), J::String(value.clone()));
-            }
-            if let Some((s, _)) = names.iter().zip(used).find(|(s, u)| !u && *s != "*") {
-                return Err(format!("selector '{s}' matches no derivations"));
-            }
-            create_user_env(cli, &ev, &profile, &elems)
+            changing(&profile, |before| {
+                let mut used = vec![false; sel.len()];
+                let mut elems = installed(&ev, &profile)?;
+                for e in &mut elems {
+                    let Some(n) = sel.iter().position(|s| s.matches(&e.name)) else {
+                        continue;
+                    };
+                    used[n] = true;
+                    eprintln!("setting flag on '{}'", e.name);
+                    // Nix stores every flag as a string.
+                    e.meta.insert(flag.clone(), J::String(value.clone()));
+                }
+                if let Some((s, _)) = names.iter().zip(used).find(|(s, u)| !u && *s != "*") {
+                    return Err(format!("selector '{s}' matches no derivations"));
+                }
+                create_user_env(cli, &ev, &profile, &elems, before)
+            })
         }
         "switch-profile" => {
             profiles::switch_profile(&cli.settings, &profiles::absolute(Path::new(&one()?))?)
@@ -873,7 +900,9 @@ fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<
             if a.len() < 2 {
                 return Err(format!("invalid number of generations '{a}'"));
             }
-            let keep: usize = a[1..]
+            let keep: usize = a
+                .get(1..)
+                .unwrap_or_default()
                 .parse()
                 .map_err(|_| format!("invalid number of generations to keep '{a}'"))?;
             profiles::keep_generations(profile, keep, dry_run)
@@ -1202,24 +1231,26 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
         }
     }
     let new_names: BTreeSet<String> = new.iter().map(|e| e.drv_name().name).collect();
-    let mut elems = new.clone();
-    if !o.remove_all {
-        for e in installed(ev, &o.profile)? {
-            if !o.preserve && !e.keep() && new_names.contains(&e.drv_name().name) {
-                eprintln!("replacing old '{}'", e.name);
-            } else {
-                elems.push(e);
+    changing(&o.profile, |before| {
+        let mut elems = new.clone();
+        if !o.remove_all {
+            for e in installed(ev, &o.profile)? {
+                if !o.preserve && !e.keep() && new_names.contains(&e.drv_name().name) {
+                    eprintln!("replacing old '{}'", e.name);
+                } else {
+                    elems.push(e);
+                }
+            }
+            for e in new.iter().filter(|_| !o.quiet) {
+                eprintln!("installing '{}'", e.name);
             }
         }
-        for e in new.iter().filter(|_| !o.quiet) {
-            eprintln!("installing '{}'", e.name);
+        if o.dry_run {
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new)).map(|()| true);
         }
-    }
-    if o.dry_run {
-        return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new));
-    }
-    realise(cli, ev, &new)?;
-    create_user_env(cli, ev, &o.profile, &elems)
+        realise(cli, ev, &new)?;
+        create_user_env(cli, ev, &o.profile, &elems, before)
+    })
 }
 
 /// Replaces the installed packages by newer ones that the arguments select,
@@ -1261,25 +1292,27 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
         }
         best.map(|b| b.elem(ev)).transpose()
     };
-    let mut elems = installed(ev, &o.profile)?;
-    let mut changed = Vec::new();
-    for e in elems.iter_mut().filter(|e| !e.keep()) {
-        let best = best_for(e).map_err(|e| render_error(ev, cli, &e))?;
-        if let Some(b) = best.filter(|b| b.out_path != e.out_path) {
-            let action = match compare_versions(split_name(&e.name).1, split_name(&b.name).1) {
-                std::cmp::Ordering::Greater => "downgrading",
-                _ => "upgrading",
-            };
-            eprintln!("{action} '{}' to '{}'", e.name, b.name);
-            *e = b.clone();
-            changed.push(b);
+    changing(&o.profile, |before| {
+        let mut elems = installed(ev, &o.profile)?;
+        let mut changed = Vec::new();
+        for e in elems.iter_mut().filter(|e| !e.keep()) {
+            let best = best_for(e).map_err(|e| render_error(ev, cli, &e))?;
+            if let Some(b) = best.filter(|b| b.out_path != e.out_path) {
+                let action = match compare_versions(split_name(&e.name).1, split_name(&b.name).1) {
+                    std::cmp::Ordering::Greater => "downgrading",
+                    _ => "upgrading",
+                };
+                eprintln!("{action} '{}' to '{}'", e.name, b.name);
+                *e = b.clone();
+                changed.push(b);
+            }
         }
-    }
-    if o.dry_run {
-        return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed));
-    }
-    realise(cli, ev, &changed)?;
-    create_user_env(cli, ev, &o.profile, &elems)
+        if o.dry_run {
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed)).map(|()| true);
+        }
+        realise(cli, ev, &changed)?;
+        create_user_env(cli, ev, &o.profile, &elems, before)
+    })
 }
 
 /// The versions there are of each package, in the order they were found.

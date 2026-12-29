@@ -256,6 +256,7 @@ const NIX_SETTINGS: &[(&str, Kind)] = {
         ("keep-failed", Bool),
         ("keep-going", Bool),
         ("keep-outputs", Bool),
+        ("log-lines", Value),
         ("max-build-log-size", Value),
         ("max-call-depth", Value),
         ("max-free", Value),

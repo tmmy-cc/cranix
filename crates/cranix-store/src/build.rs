@@ -1073,7 +1073,11 @@ impl Store {
         for p in roots.drvs().filter(|p| needed.contains(*p)) {
             let why = found.failed.get(p).or(found.blocked.get(p));
             if why.is_some() || (!opts.own_results && !made.contains_key(p)) {
-                failed.push((roots.show(&self.dir, p), why.cloned()));
+                let name = match opts.own_results {
+                    true => roots.show(&self.dir, p),
+                    false => self.dir.print(p),
+                };
+                failed.push((name, why.cloned()));
             }
         }
         match failed.is_empty() {

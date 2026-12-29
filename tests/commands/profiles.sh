@@ -127,3 +127,7 @@ r nix profile
 r nix-env -p $P -q
 r nix profile list --profile $E
 r nix profile add --profile $E path:$T/fl
+# Numbers that are none, and too large ones.
+r nix profile rollback --to -3
+r nix-env --delete-generations 200000000000000d
+r nix profile wipe-history --older-than 200000000000000d

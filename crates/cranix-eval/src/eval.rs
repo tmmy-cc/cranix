@@ -1788,7 +1788,7 @@ impl Eval {
 
     /// Runs `f` one level of `max-call-depth` further down, for a value at
     /// `site`.
-    pub(crate) fn deeper<T>(&self, site: Option<Pos>, f: impl FnOnce() -> R<T>) -> R<T> {
+    pub fn deeper<T>(&self, site: Option<Pos>, f: impl FnOnce() -> R<T>) -> R<T> {
         let d = self.depth.get();
         if d > self.opts.max_call_depth {
             return self.too_deep(site);

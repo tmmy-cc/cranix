@@ -278,12 +278,94 @@ fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
     fs::rename(&tmp, link).map_err(|e| format!("replacing '{}': {e}", link.display()))
 }
 
+/// The lock of a profile, in the file `PROFILE.lock` as Nix has it, which
+/// goes when the lock is given up.
+struct Lock {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl Lock {
+    fn of(profile: &Path) -> Result<Lock, String> {
+        let mut path = profile.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        let err = |e| format!("locking '{}': {e}", path.display());
+        loop {
+            let file = fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(err)?;
+            file.lock().map_err(err)?;
+            // One that has text was removed by the one who had it before.
+            if file.metadata().map_err(err)?.len() == 0 {
+                return Ok(Lock { file, path });
+            }
+        }
+    }
+
+    /// The lock for a change, which a dry run does not make.
+    fn unless(dry_run: bool, profile: &Path) -> Result<Option<Lock>, String> {
+        match dry_run || generations(profile)?.is_empty() {
+            true => Ok(None),
+            false => Lock::of(profile).map(Some),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = std::io::Write::write_all(&mut self.file, b"d");
+    }
+}
+
+/// What `profile` points at, by which a change of it shows.
+pub fn seen(profile: &Path) -> Option<PathBuf> {
+    fs::read_link(profile).ok()
+}
+
 /// Makes `out` the newest generation of `profile` (reusing the newest one
 /// when it already points there) and switches the profile to it.
 pub fn add_generation(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Result<u64, String> {
-    if let Some(dir) = profile.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    make_parent(profile)?;
+    let _lock = Lock::of(profile)?;
+    add_locked(roots, profile, out)
+}
+
+/// [`add_generation`] if the profile still points at `before`, else false.
+fn add_to_unchanged(
+    roots: &mut Roots<'_>,
+    profile: &Path,
+    out: &str,
+    before: Option<&Path>,
+) -> Result<bool, String> {
+    make_parent(profile)?;
+    let _lock = Lock::of(profile)?;
+    if seen(profile).as_deref() != before {
+        eprintln!(
+            "profile \"{}\" changed while we were busy; restarting",
+            profile.display()
+        );
+        return Ok(false);
     }
+    add_locked(roots, profile, out)?;
+    Ok(true)
+}
+
+fn make_parent(profile: &Path) -> Result<(), String> {
+    match profile.parent() {
+        Some(dir) => {
+            fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))
+        }
+        None => Ok(()),
+    }
+}
+
+fn add_locked(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Result<u64, String> {
     let gens = generations(profile)?;
     let reuse = gens
         .last()
@@ -306,6 +388,7 @@ pub fn add_generation(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Resul
 /// Switches `profile` to generation `to`, or to the one before the current
 /// one, printing what it does as Nix does.
 pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     let gens = generations(profile)?;
     let cur = current(profile);
     let dst = match to {
@@ -349,6 +432,7 @@ pub fn delete_generations(
     numbers: &BTreeSet<u64>,
     dry_run: bool,
 ) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     if current(profile).is_some_and(|c| numbers.contains(&c)) {
         return Err(format!(
             "cannot delete current version of profile \"{}\"",
@@ -371,6 +455,7 @@ pub fn keep_generations(profile: &Path, keep: usize, dry_run: bool) -> Result<()
             "Must keep at least one generation, otherwise the current one would be deleted".into(),
         );
     }
+    let _lock = Lock::unless(dry_run, profile)?;
     let cur = current(profile);
     let gens = generations(profile)?;
     let before = gens.iter().rev().skip_while(|g| Some(g.number) != cur);
@@ -381,6 +466,7 @@ pub fn keep_generations(profile: &Path, keep: usize, dry_run: bool) -> Result<()
 
 /// Deletes every generation but the current one.
 pub fn delete_old_generations(profile: &Path, dry_run: bool) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     let cur = current(profile);
     for g in generations(profile)?
         .iter()
@@ -398,6 +484,7 @@ pub fn delete_generations_older_than(
     cutoff: i64,
     dry_run: bool,
 ) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     let cur = current(profile);
     let gens = generations(profile)?;
     let mut kept_one = false;
@@ -418,7 +505,7 @@ pub fn delete_generations_older_than(
 
 /// Parses `Nd`, the `--older-than` argument, into a cutoff time.
 pub fn parse_older_than(s: &str) -> Result<i64, String> {
-    let days: i64 = s
+    let days: i32 = s
         .strip_suffix('d')
         .and_then(|d| d.parse().ok())
         .filter(|d| *d > 0)
@@ -428,7 +515,7 @@ pub fn parse_older_than(s: &str) -> Result<i64, String> {
                 format!("invalid number of days specifier '{s}', expected something like '14d'")
             }
         })?;
-    Ok(now() - days * 24 * 3600)
+    Ok(now() - i64::from(days) * 24 * 3600)
 }
 
 pub fn now() -> i64 {
@@ -628,7 +715,8 @@ pub fn build_user_env(
     name: &str,
     packages: &[(Vec<String>, bool, i64)],
     manifest: StorePath,
-) -> Result<String, String> {
+    before: Option<&Path>,
+) -> Result<bool, String> {
     let store = &ev.store;
     let mut drv = Derivation {
         name: name.into(),
@@ -685,8 +773,7 @@ pub fn build_user_env(
         .ok_or("the user environment has no output")?;
     let out = store.dir.print(out);
     let mut roots = Roots { store, session };
-    add_generation(&mut roots, profile, &out)?;
-    Ok(out)
+    add_to_unchanged(&mut roots, profile, &out, before)
 }
 
 /// Why a profile could not be made: two of its packages have the same file,

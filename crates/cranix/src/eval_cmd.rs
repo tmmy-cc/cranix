@@ -75,8 +75,8 @@ impl Output {
         })
     }
 
-    /// What is printed for `v`.
-    pub fn text(&self, ev: &Eval, v: &Value) -> R<String> {
+    /// What is printed for `v`, defined at `at`.
+    pub fn text(&self, ev: &Eval, v: &Value, at: Option<Pos>) -> R<String> {
         let mut v = v.clone();
         if let Some(f) = &self.apply {
             let f = ev.eval_string(f, &crate::cwd())?;
@@ -87,7 +87,7 @@ impl Output {
             if Path::new(to).symlink_metadata().is_ok() {
                 return err(format!("path '{to}' already exists"));
             }
-            write_value(ev, &v, None, Path::new(to))?;
+            write_value(ev, &v, at.filter(|_| self.apply.is_none()), Path::new(to))?;
             return Ok(String::new());
         }
         if self.raw {
@@ -182,7 +182,7 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         if !cli.args.is_empty() {
             v = crate::auto_call(&ev, cli, v)?;
         }
-        output.text(&ev, &v)
+        output.text(&ev, &v, None)
     })();
     let text = text.map_err(|e| render_error(&ev, cli, &e))?;
     remote::send_derivations(cli, &text)?;
@@ -207,8 +207,8 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
     ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
         let v = source.value(&ev)?;
-        let v = crate::select_attr(&ev, cli, v, path)?;
-        output.text(&ev, &v)
+        let (v, at) = crate::select_attr_at(&ev, cli, v, path)?;
+        output.text(&ev, &v, at)
     })();
     let text = text.map_err(|e| render_error(&ev, cli, &e))?;
     remote::send_derivations(cli, &text)?;

@@ -427,7 +427,9 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             // Nix's verbosity flags; cranix has one log level.
             "--quiet" => cli.quiet = true,
             "--verbose" => {}
-            f if f.len() > 1 && f[1..].bytes().all(|c| c == b'v') && f.starts_with('-') => {}
+            f if f
+                .strip_prefix('-')
+                .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c == b'v')) => {}
             // `-h` is `--human-readable` of `store path-info`.
             "-h" if cli.rest.iter().any(|r| r == "path-info") => cli.rest.push(a),
             "-h" | "--help" => {
@@ -1574,8 +1576,47 @@ fn collect_drvs(
 
 /// Gives `take` the derivations in `v` with their attribute paths: `v`
 /// itself, the elements of a list, or the attributes of a set and of its
-/// sets with `recurseForDerivations`. `take` tells whether it got one.
+/// sets with `recurseForDerivations`. `take` tells whether it got one, and
+/// gets each set once.
 fn walk_drvs(
+    ev: &Eval,
+    cli: &Cli,
+    v: &Value,
+    path: &str,
+    take: &mut dyn FnMut(&Value, &str) -> cranix_eval::R<bool>,
+) -> cranix_eval::R<()> {
+    let mut taken: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    walk_drvs_in(ev, cli, v, path, &mut |x, path| {
+        // What fails is for `take` to report, or to pass over.
+        let id = match ev.force(x) {
+            Ok(Value::Attrs(a)) => Some(a.addr()),
+            _ => None,
+        };
+        if id.is_some_and(|id| seen.contains(&id)) {
+            return Ok(true);
+        }
+        let took = take(x, path)?;
+        if let Some(id) = id.filter(|_| took) {
+            seen.insert(id);
+            // Its address stays its own while it is kept.
+            taken.push(ev.force(x)?);
+        }
+        Ok(took)
+    })
+}
+
+fn walk_drvs_in(
+    ev: &Eval,
+    cli: &Cli,
+    v: &Value,
+    path: &str,
+    take: &mut dyn FnMut(&Value, &str) -> cranix_eval::R<bool>,
+) -> cranix_eval::R<()> {
+    ev.deeper(None, || walk_drvs_at(ev, cli, v, path, take))
+}
+
+fn walk_drvs_at(
     ev: &Eval,
     cli: &Cli,
     v: &Value,
@@ -1615,7 +1656,7 @@ fn walk_drvs(
                             _ => return Ok(()),
                         }
                     }
-                    walk_drvs(ev, cli, &x, &path, take)
+                    walk_drvs_in(ev, cli, &x, &path, take)
                 };
                 one().within_with(|| {
                     let what = format!("while evaluating the attribute '{k}'");
@@ -1628,7 +1669,7 @@ fn walk_drvs(
             for (i, x) in l.iter().enumerate() {
                 let path = join(&i.to_string());
                 if !take(&x.get(), &path)? {
-                    walk_drvs(ev, cli, &x.get(), &path, take)?;
+                    walk_drvs_in(ev, cli, &x.get(), &path, take)?;
                 }
             }
             Ok(())
@@ -1656,15 +1697,42 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     }
     let t = parse_target(
         &args,
-        &[
-            "-o",
-            "--out-link",
-            "-j",
-            "--max-jobs",
-            "--cores",
-            "--add-root",
-        ],
+        match build {
+            true => &["-o", "--out-link", "-j", "--max-jobs", "--cores"],
+            false => &["--add-root", "-j", "--max-jobs", "--cores"],
+        },
     )?;
+    // Those of `nix-build` and `nix-instantiate` that change nothing here.
+    let mut known = vec![
+        "-v",
+        "-Q",
+        "-k",
+        "--keep-going",
+        "-K",
+        "--keep-failed",
+        "--no-build-output",
+        "--indirect",
+        "--debug",
+        "--repair",
+        "--fallback",
+        "--dry-run",
+    ];
+    known.extend(match build {
+        true => &[
+            "-L",
+            "--print-build-logs",
+            "--no-link",
+            "--json",
+            "--print-out-paths",
+            "--legacy-file",
+            "--check",
+            "--rebuild",
+        ][..],
+        false => &["--strict", "--read-write-mode", "--readonly-mode"],
+    });
+    if let Some(f) = t.flags.iter().find(|f| !known.contains(&f.as_str())) {
+        return Err(installable::unknown_flag(f));
+    }
     // Derivations given by store path, which are built together.
     let last_is_derived = t.file.as_deref().and_then(derived_path).is_some();
     let derived: Vec<(String, Option<String>)> =
