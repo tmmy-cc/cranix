@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::error::ErrKind;
+use crate::error::{ErrKind, EvalError};
 use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::hash::HashSet;
 use crate::value::*;
@@ -599,7 +599,17 @@ fn to_json_at(
                 }
                 out.push('}');
             }
-            v => return err(format!("cannot convert {} to JSON", v.describe())),
+            v => {
+                let mut e = EvalError::new(
+                    ErrKind::Other,
+                    format!("cannot convert {} to JSON", v.describe()),
+                );
+                e.pos = match &v {
+                    Value::Lambda(def, _) => Some(def.get().pos),
+                    _ => pos,
+                };
+                return Err(Box::new(e));
+            }
         }
         Ok(())
     })

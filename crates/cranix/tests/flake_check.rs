@@ -215,13 +215,14 @@ fn only_checks_that_failed_are_named() {
         ))
     };
     assert!(named("bad") && named("needs") && !named("good"), "{e}");
-    // Each failure is told once, and a blocked check has only its own.
-    assert_eq!(e.matches("failed with exit status: 3").count(), 1, "{e}");
+    // The failure is told when it happens, as others wait for the build, and
+    // for its check. A blocked check has only its own.
+    assert_eq!(e.matches("failed with exit code 3.").count(), 2, "{e}");
     let lost = &e[e.find(".lost'").unwrap()..];
     let lost = &lost[..lost.find("failed to build").unwrap_or(lost.len())];
     assert!(lost.contains("Reason: 1 dependency failed."), "{e}");
-    assert!(lost.contains("failed with exit status: 4"), "{e}");
-    assert!(!lost.contains("failed with exit status: 3"), "{e}");
+    assert!(e.contains("failed with exit code 4."), "{e}");
+    assert!(!lost.contains("failed with exit code 3."), "{e}");
 }
 
 #[test]

@@ -336,23 +336,21 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Up to three of `candidates` that are plausible misspellings of `name`,
-/// closest first. The allowed edit distance grows with the name's length
-/// so that one-letter names do not match every other one-letter name.
+/// The `candidates` that `name` may be a misspelling of, closest first: as
+/// in Nix up to five that differ in at most two letters.
 pub fn close_matches<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Vec<&'a str> {
-    let max = (name.chars().count() + 1) / 3;
     let mut found: Vec<(usize, &str)> = candidates
         .into_iter()
         .filter(|c| *c != name)
         .map(|c| (levenshtein(name, c), c))
-        .filter(|(d, _)| *d <= max.max(1))
+        .filter(|(d, _)| *d <= 2)
         .collect();
     found.sort();
     found.dedup();
-    found.into_iter().take(3).map(|(_, c)| c).collect()
+    found.into_iter().take(5).map(|(_, c)| c).collect()
 }
 
 /// "a", "a or b", "a, b or c".

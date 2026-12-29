@@ -92,8 +92,8 @@ fn a_failure_ends_the_running_builds() {
     assert!(!out.status.success(), "{err}");
     assert!(took < Duration::from_secs(40), "{took:?}\n{err}");
     // Only the build that failed is reported.
-    assert!(err.contains("-bad.drv' failed"), "{err}");
-    assert!(!err.contains("-slow.drv' failed"), "{err}");
+    assert!(err.contains("-bad.drv'.\n"), "{err}");
+    assert!(!err.contains("-slow.drv'.\n"), "{err}");
     assert!(!err.contains("cancelled"), "{err}");
     assert!(env.built().is_empty(), "{:?}", env.built());
 }
@@ -123,7 +123,7 @@ fn a_failure_ends_the_running_hooks() {
     assert!(!out.status.success(), "{err}");
     assert!(took < Duration::from_secs(20), "{took:?}\n{err}");
     assert!(ran.exists() && !done.exists(), "{err}");
-    assert!(err.contains("-bad.drv' failed"), "{err}");
+    assert!(err.contains("-bad.drv'.\n"), "{err}");
     assert!(
         !err.contains("hook.sh") && !err.contains("cancelled"),
         "{err}"
@@ -145,7 +145,8 @@ fn keep_going_builds_what_does_not_need_the_failure() {
         let (out, _) = env.build(arg0, args, 2, &["needs", "after"]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{err}");
-        assert!(err.contains("-bad.drv' failed"), "{err}");
+        assert_eq!(err.matches("exit code").count(), 1, "{err}");
+        assert!(err.contains("Reason: 1 dependency failed."), "{err}");
         assert_eq!(env.built(), ["after", "slow"], "{arg0} {args:?}\n{err}");
     }
 }

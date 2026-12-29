@@ -436,7 +436,12 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             EXPR,
             ATTR,
-            o!(&["--parse"], &[], "print the parsed expression")
+            o!(&["--parse"], &[], "print the parsed expression"),
+            o!(
+                &["--add-root"],
+                &[File],
+                "make a link to each derivation that keeps it from being collected"
+            )
         ],
         Some(File)
     ),
@@ -1701,6 +1706,10 @@ pub const COMMANDS: &[Cmd] = &[
                 "remove packages from the profile"
             ),
             o!(&["-u", "--upgrade"], &[], "upgrade packages of the profile"),
+            o!(&["--lt"], &[], "upgrade to newer versions, the default"),
+            o!(&["--leq"], &[], "upgrade also to the same version"),
+            o!(&["--eq"], &[], "upgrade only to the same version"),
+            o!(&["--always"], &[], "upgrade also to older versions"),
             o!(&["-q", "--query"], &[], "list packages"),
             o!(&["--set-flag"], &[], "set a meta attribute of packages"),
             o!(&["--set"], &[], "make the profile contain only the package"),
@@ -1791,6 +1800,11 @@ pub const COMMANDS: &[Cmd] = &[
                         &["--regex"],
                         &[Any],
                         "act on the packages whose name matches the regular expression"
+                    ),
+                    o!(
+                        &["--dry-run"],
+                        &[],
+                        "print what would change and change nothing"
                     )
                 ],
                 Some(Any)

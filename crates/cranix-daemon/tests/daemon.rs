@@ -1527,8 +1527,8 @@ fn results_tell_failures_apart() {
     let res = build(true, &[&needs, &bad2, &after]);
     assert_eq!(res.len(), 3, "{res:?}");
     assert_eq!(res[0].1.status, BuildStatus::DependencyFailed);
-    // Nobody asked for `bad`, so this is where its failure shows.
-    assert!(res[0].1.error_msg.contains("builder for"), "{res:?}");
+    let msg = &res[0].1.error_msg;
+    assert!(msg.contains("Reason: 1 dependency failed."), "{msg}");
     let msg = &res[1].1.error_msg;
     assert!(
         msg.contains("-bad2.drv") && !msg.contains("-bad.drv"),
@@ -1580,7 +1580,7 @@ fn results_tell_failures_apart() {
         .unwrap();
     let failed: Vec<_> = res.iter().filter(|(_, r)| !r.status.success()).collect();
     assert_eq!(failed.len(), 1, "{res:?}");
-    assert!(failed[0].1.error_msg.contains("-half.drv"), "{res:?}");
+    assert_eq!(failed[0].1.status, BuildStatus::DependencyFailed);
 }
 
 /// The outputs of a derivation whose post-build hook failed are valid. The

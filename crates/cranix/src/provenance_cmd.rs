@@ -55,7 +55,7 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     .map_err(|e| render_error(&ev, cli, &e))?;
     let mut drvs = Vec::new();
-    collect_drvs(&ev, &value, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
+    collect_drvs(&ev, cli, &value, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
     if drvs.is_empty() {
         return Err("provenance: the expression names no derivation".into());
     }

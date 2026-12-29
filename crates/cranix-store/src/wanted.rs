@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cranix_core::{Derivation, StorePath};
+use cranix_core::{Derivation, StoreDir, StorePath};
 
 use crate::{Result, Store};
 
@@ -49,6 +49,15 @@ impl Wanted {
         self.0
             .get(drv)
             .is_some_and(|o| o.as_ref().is_none_or(|o| o.contains(output)))
+    }
+
+    /// `drv` with the wanted outputs, as Nix writes it.
+    pub fn show(&self, dir: &StoreDir, drv: &StorePath) -> String {
+        let outputs = match self.0.get(drv) {
+            Some(Some(names)) => names.iter().cloned().collect::<Vec<_>>().join(","),
+            _ => "*".into(),
+        };
+        format!("{}^{outputs}", dir.print(drv))
     }
 
     /// The names of the outputs of `d`, at `drv`, that are wanted.

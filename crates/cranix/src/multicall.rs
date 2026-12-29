@@ -616,10 +616,12 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
             "derivation" if matches!(args.get(i + 1).map(String::as_str), Some("show" | "add")) => {
             }
             "derivation" => {
-                return Err(unsupported(
-                    "nix derivation",
-                    "use 'nix derivation show DRV' or 'nix derivation add'",
-                ));
+                return Err(match args.get(i + 1) {
+                    Some(a) if !a.starts_with('-') => {
+                        format!("'{a}' is not a recognised command")
+                    }
+                    _ => "'nix derivation' requires a sub-command.".into(),
+                });
             }
             "path-info" => rename(&mut args, &["store", "path-info"], 1),
             // Its arguments are installables only.

@@ -180,10 +180,13 @@ impl Store {
         let built = if builtin {
             match drv.builder.as_str() {
                 "builtin:fetchurl" => self.builtin_fetchurl(&drv, &places[0].1, &opts, &log),
-                "builtin:buildenv" => crate::buildenv::run(&drv, self, &rebuilt[0]),
+                "builtin:buildenv" => crate::buildenv::run(&drv, self, &rebuilt[0], &|w| {
+                    log.line(&format!("warning: {w}"))
+                }),
                 "builtin:unpack-channel" => self.unpack_channel(&drv, &rebuilt[0]),
                 b => Err(format!("unsupported builtin builder '{b}'")),
             }
+            .map_err(|e| self.own_builder_failed(drv_path, &drv, &opts, &log, e))
         } else {
             let outs: Vec<&StorePath> = places.iter().map(|(_, p)| p).collect();
             self.run_builder(

@@ -1820,26 +1820,7 @@ impl<'d> Conn<'d> {
             let new = wanted.iter().any(|n| !present_before[drv].contains_key(*n));
             (missing || (new && present.len() == d.outputs.len())).then_some(e)
         };
-        let mut told = BTreeSet::new();
         let mut cancelled = Vec::new();
-        // The derivations whose own results tell of their failure.
-        let mut shown = BTreeSet::new();
-        for t in targets {
-            if let DerivedPath::Built { drv, outputs } = t
-                && failures.failed.contains_key(drv)
-            {
-                let d = s.read_derivation(drv)?;
-                let present = self.present_outputs(drv, &d);
-                let wanted: Vec<&String> = d
-                    .outputs
-                    .keys()
-                    .filter(|n| outputs.as_ref().is_none_or(|o| o.contains(*n)))
-                    .collect();
-                if failure(drv, &d, &present, &wanted).is_some() {
-                    shown.insert(drv.clone());
-                }
-            }
-        }
         let mut out = Vec::new();
         for t in targets {
             let res = match t {
@@ -1937,16 +1918,10 @@ impl<'d> Conn<'d> {
                             res.built_outputs.insert(n.clone(), r);
                         }
                         res
-                    } else if failures.blocked.contains_key(&front_path) {
-                        // Nothing else tells the client about a failure of a
-                        // derivation it did not name.
-                        told.extend(shown.iter().cloned());
-                        let msg = failures
-                            .blocked_message(&s.dir, &front_path, &mut told)
-                            .unwrap_or_default();
+                    } else if let Some(msg) = failures.blocked.get(&front_path) {
                         BuildResult {
                             status: BuildStatus::DependencyFailed,
-                            ..BuildResult::failure(msg)
+                            ..BuildResult::failure(msg.clone())
                         }
                     } else if !failures.failed.is_empty() {
                         // Another failure ended this build, or kept it from

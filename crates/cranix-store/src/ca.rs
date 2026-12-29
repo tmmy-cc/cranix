@@ -210,7 +210,7 @@ impl Store {
             let real = self.real_path(scratch);
             if real.symlink_metadata().is_err() {
                 return Err(format!(
-                    "builder for '{}' failed to produce output '{name}' at '{}'",
+                    "builder for '{}' failed to produce output path for output '{name}' at \"{}\"",
                     self.dir.print(drv_path),
                     self.dir.print(scratch)
                 ));

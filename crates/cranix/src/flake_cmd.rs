@@ -376,9 +376,9 @@ fn not_provided<T>(inst: &Installable, candidates: &[String]) -> R<T> {
 }
 
 /// Derivations named by a value, with the output each one selects.
-pub fn drvs_of(ev: &Eval, v: &Value) -> R<Vec<(StorePath, String)>> {
+pub fn drvs_of(ev: &Eval, cli: &Cli, v: &Value) -> R<Vec<(StorePath, String)>> {
     let mut out = Vec::new();
-    crate::collect_drvs(ev, v, &mut out)?;
+    crate::collect_drvs(ev, cli, v, &mut out)?;
     Ok(out)
 }
 
@@ -417,7 +417,9 @@ pub fn present_outputs(
 pub fn realise(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<Vec<String>, String> {
     // As Nix's `build`, `run` and `shell`, which report every failure and
     // end with 1.
-    realise_opt(ev, cli, drvs, true).inspect_err(|_| cranix_store::failure::clear())
+    let mut opts = crate::build_options(cli);
+    opts.own_results = true;
+    realise_opt(ev, cli, drvs, true, opts).inspect_err(|_| cranix_store::failure::clear())
 }
 
 /// [`realise`], which says what will be built if `tells`. The status of the
@@ -427,6 +429,7 @@ pub fn realise_opt(
     cli: &Cli,
     drvs: &[(StorePath, String)],
     tells: bool,
+    opts: BuildOptions,
 ) -> Result<Vec<String>, String> {
     let mut paths: Vec<Option<String>> = Vec::new();
     let mut missing = Vec::new();
@@ -447,7 +450,7 @@ pub fn realise_opt(
         if tells {
             announce(ev, cli, &missing)?;
         }
-        built = build_missing(ev, cli, &missing)?;
+        built = build_with(ev, cli, &missing.iter().collect(), opts)?;
     }
     // The build tells the paths of content-addressed outputs.
     let path = |((d, o), p): (&(StorePath, String), Option<String>)| {
@@ -463,7 +466,7 @@ pub fn realise_opt(
 }
 
 /// Tells what building `drvs` will build and fetch.
-fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<(), String> {
+pub fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<(), String> {
     let mut wanted = cranix_store::wanted::Wanted::default();
     for (d, o) in drvs {
         wanted.add(d, Some(&BTreeSet::from([o.clone()])));
@@ -491,14 +494,9 @@ pub fn build(ev: &Eval, cli: &Cli, drv: &StorePath) -> Result<BTreeMap<String, S
     Ok(built.remove(drv).unwrap_or_default())
 }
 
-/// Builds `missing`: through the store `--store` names when it is a
-/// daemon, else in this store, which substitutes what it can and hands
-/// builds to the configured remote builders.
-fn build_missing(ev: &Eval, cli: &Cli, missing: &[(StorePath, String)]) -> Result<Outputs, String> {
-    let wanted: Wanted = missing.iter().collect();
-    build_with(ev, cli, &wanted, crate::build_options(cli))
-}
-
+/// Builds `wanted`: through the store `--store` names when it is a daemon,
+/// else in this store, which substitutes what it can and hands builds to the
+/// configured remote builders.
 fn build_with(
     ev: &Eval,
     cli: &Cli,
@@ -1328,21 +1326,11 @@ fn check_flake(
             // The checks that failed themselves come first, and a failure
             // behind several checks is shown with the first of them.
             drvs.sort_by_key(|d| !failures.failed.contains_key(d));
-            let mut told: BTreeSet<StorePath> = match keep_going {
-                true => failures
-                    .failed
-                    .keys()
-                    .filter(|d| drvs.contains(d))
-                    .cloned()
-                    .collect(),
-                false => BTreeSet::new(),
-            };
             for d in &drvs {
-                let blocked = || failures.blocked_message(&ev.store.dir, d, &mut told);
-                let Some(e) = failures.failed.get(d).cloned().or_else(blocked) else {
+                let Some(e) = failures.failed.get(d).or(failures.blocked.get(d)) else {
                     continue;
                 };
-                let e = e.strip_prefix("error: ").unwrap_or(&e);
+                let e = e.strip_prefix("error: ").unwrap_or(e);
                 for path in &found.checks[d] {
                     let e = EvalError::new(
                         ErrKind::Other,
@@ -2267,7 +2255,7 @@ fn program_of(ev: &Eval, cli: &Cli, v: &Value, at: &str) -> Result<String, Strin
         return Err(format!("attribute '{at}' should have type '{wanted}'"));
     }
     if !is_app {
-        let drvs = drvs_of(ev, v).map_err(show)?;
+        let drvs = drvs_of(ev, cli, v).map_err(show)?;
         let outs = realise(ev, cli, &drvs)?;
         let mp = main_program(ev, v).map_err(show)?;
         return Ok(format!("{}/bin/{mp}", outs[0]));
@@ -2354,11 +2342,20 @@ pub fn realise_outputs(
 ) -> Result<Vec<Made>, String> {
     let mut slot = Some(ev.clone());
     let items = installable::items_of(cli, source, specs, &ev.store.dir, &mut slot)?;
+    realise_items(ev, cli, items.into_iter().flatten())
+}
+
+/// Builds or fetches what `items` stand for.
+pub fn realise_items(
+    ev: &Eval,
+    cli: &Cli,
+    items: impl Iterator<Item = Item>,
+) -> Result<Vec<Made>, String> {
     let mut drvs = Vec::new();
     // A path, or the number of an output among `drvs`.
     let mut order: Vec<(usize, Result<String, usize>)> = Vec::new();
     let mut missing = Vec::new();
-    for (number, i) in items.into_iter().flatten().enumerate() {
+    for (number, i) in items.enumerate() {
         match i {
             Item::Path(p, _) => {
                 let s = ev.store.dir.print(&p);
@@ -2432,7 +2429,7 @@ pub fn dev_drv(
             (Some(inst), sel.value)
         }
     };
-    let drvs = drvs_of(ev, &value).map_err(show)?;
+    let drvs = drvs_of(ev, cli, &value).map_err(show)?;
     let (drv_path, _) = drvs
         .into_iter()
         .next()
@@ -2462,7 +2459,7 @@ pub fn interactive_bash(
     let r: Result<String, String> = (|| {
         let sel =
             eval_installable(ev, cli, flags, &spec, Kind::Build).map_err(|e| e.to_string())?;
-        let drvs = drvs_of(ev, &sel.value).map_err(|e| e.to_string())?;
+        let drvs = drvs_of(ev, cli, &sel.value).map_err(|e| e.to_string())?;
         let outs = realise(ev, cli, &drvs)?;
         let bash = ev
             .store

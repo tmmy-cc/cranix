@@ -172,9 +172,9 @@ fn installing_and_upgrading_choose_the_best_version() {
     };
     // The higher version of the two has the lower priority.
     let out = env.output("packages.nix", &["-i", "--dry-run", "hello"]);
-    assert!(named(out).ends_with("installing 'hello-2.12'"));
+    assert!(named(out).contains("installing 'hello-2.12'\n"));
     let out = env.output("packages.nix", &["-i", "--dry-run", "hello-2.13"]);
-    assert!(named(out).ends_with("installing 'hello-2.13'"));
+    assert!(named(out).contains("installing 'hello-2.13'\n"));
     // Building is not needed for a derivation that makes no files of its own.
     let own = r#"
       let pkg = version: derivation { name = "tool-${version}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; };
@@ -183,7 +183,7 @@ fn installing_and_upgrading_choose_the_best_version() {
     fs::write(env.root.join("tool.nix"), own).unwrap();
     assert!(named(env.output("tool.nix", &["-iA", "old"])).contains("installing 'tool-1.0'"));
     let out = env.output("tool.nix", &["-u", "--dry-run"]);
-    assert!(named(out).ends_with("upgrading 'tool-1.0' to 'tool-1.10'"));
+    assert!(named(out).contains("upgrading 'tool-1.0' to 'tool-1.10'\n"));
     let out = env.output("tool.nix", &["-qc"]);
     assert_eq!(lines(&out), ["tool-1.0 < 1.10"]);
 }
@@ -249,7 +249,10 @@ fn priorities_and_systems_decide_as_in_nix() {
     installs(&["-iA", "e", "g"], &["low-1", "old-1"]);
     // `low-2` has a lower priority than what is installed.
     let (ok, err) = run(&["-u", "--dry-run"]);
-    assert!(ok && err.trim() == "upgrading 'old-1' to 'old-2'", "{err}");
+    assert!(
+        ok && err.matches("upgrading").count() == 1 && err.contains("'old-1' to 'old-2'\n"),
+        "{err}"
+    );
     let (ok, err) = run(&["-u", "--dry-run", "old-2"]);
     assert!(ok && err.contains("upgrading 'old-1'"), "{err}");
     let (ok, err) = run(&["-u", "nosuch"]);
@@ -258,7 +261,10 @@ fn priorities_and_systems_decide_as_in_nix() {
         "{err}"
     );
     assert!(run(&["--set-flag", "keep", "true", "old"]).0);
-    assert_eq!(run(&["-u", "--dry-run"]), (true, String::new()));
+    assert_eq!(
+        run(&["-u", "--dry-run"]),
+        (true, "(dry run; not doing anything)\n".to_string())
+    );
     let (ok, err) = run(&["-iA", "--dry-run", "h"]);
     assert!(ok && !err.contains("replacing"), "{err}");
 }

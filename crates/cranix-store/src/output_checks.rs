@@ -7,6 +7,7 @@ use cranix_core::derivation::Derivation;
 use cranix_core::store_path::StorePath;
 use serde_json::Value;
 
+use crate::failure::while_doing;
 use crate::{PathInfo, Result, Store};
 
 /// The limits of one output. The references are store paths or names of
@@ -123,11 +124,12 @@ impl OutputChecks {
             return Ok(OutputChecks::default());
         };
         let context =
-            |e: String| format!("… while parsing derivation '{drv_path}'\n\n       error: {e}");
+            |e: String| while_doing(&format!("while parsing derivation '{drv_path}'"), &e);
         let context_of = |attr: &str, e: String| {
-            format!(
-                "… while parsing derivation '{drv_path}'\n\n       … while parsing attribute '{attr}'\n\n       error: {e}"
-            )
+            context(while_doing(
+                &format!("while parsing attribute '{attr}'"),
+                &e,
+            ))
         };
         let mut checks = OutputChecks::default();
         if let Some(v) = attrs.get("outputChecks") {

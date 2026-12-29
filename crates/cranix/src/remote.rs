@@ -247,6 +247,7 @@ impl Session {
         let m = c.query_missing(&targets)?;
         let order = eval.build_order(&m);
         crate::print_missing(c.store_dir(), &m, &order);
+        let store_dir = c.store_dir().clone();
         let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
@@ -255,11 +256,10 @@ impl Session {
                 continue;
             };
             if !res.status.success() {
+                errors.push((wanted.show(&store_dir, &drv), Some(res.error_msg.clone())));
                 if let Some(f) = &opts.failures {
-                    let failed = &mut f.lock().unwrap().failed;
-                    failed.insert(drv, res.error_msg.clone());
+                    f.lock().unwrap().failed.insert(drv, res.error_msg);
                 }
-                errors.push(res.error_msg);
                 continue;
             }
             let mut outs: BTreeMap<String, StorePath> = res
@@ -290,7 +290,17 @@ impl Session {
             out.insert(drv, outs);
         }
         if !errors.is_empty() {
-            return Err(errors.join("\n"));
+            // The failure kept these from being built.
+            if !opts.own_results {
+                let made = |d: &&StorePath| out.contains_key(*d);
+                for d in wanted.drvs().filter(|d| !made(d)) {
+                    let name = wanted.show(&store_dir, d);
+                    if errors.iter().all(|(n, _)| *n != name) {
+                        errors.push((name, None));
+                    }
+                }
+            }
+            return Err(cranix_store::failure::report(errors, &|t| opts.message(t)));
         }
         Ok(out)
     }

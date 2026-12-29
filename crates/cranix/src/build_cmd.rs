@@ -72,6 +72,7 @@ pub fn cmd_build(cli: &Cli, args: &[String]) -> Result<(), String> {
         opts: crate::build_options(cli),
         ..How::default()
     };
+    how.opts.own_results = as_nix;
     let mut res = Results {
         link: Some("result".into()),
         second: 1,
