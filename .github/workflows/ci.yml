@@ -117,7 +117,9 @@ jobs:
       - name: store-query
         run: .github/dev python3 tests/store-query.py
       - name: commands
-        run: .github/dev python3 tests/commands.py
+        run: |
+          .github/dev python3 tests/commands.py
+          .github/dev python3 tests/terminal.py
       - name: binary caches with fake services
         run: |
           for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder; do
