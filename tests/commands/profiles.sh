@@ -131,3 +131,7 @@ r nix profile add --profile $E path:$T/fl
 r nix profile rollback --to -3
 r nix-env --delete-generations 200000000000000d
 r nix profile wipe-history --older-than 200000000000000d
+# What stays keeps the order that Nix gives it.
+for a in a b clash two; do r nix-env -p $T/order -f p.nix -iA $a; done
+r nix-env -p $T/order -e two
+s "tr '{' '\n' < $T/order/manifest.nix | grep -o ' name = [^;]*'"

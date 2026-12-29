@@ -790,7 +790,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
                     Some(p) => p.out_path == e.out_path,
                     None => by_name.matches(&e.name),
                 };
-                let (gone, rest): (Vec<Elem>, _) = kept.into_iter().partition(hit);
+                let (rest, gone) = split(kept, |e| !hit(e));
                 kept = rest;
                 if gone.is_empty() {
                     cranix_fetchers::warn(format!(
@@ -887,6 +887,26 @@ const OPERATIONS: &[(&str, &[&str])] = &[
     ("list-generations", &["--list-generations"]),
     ("delete-generations", &["--delete-generations"]),
 ];
+
+/// The items that `keep` holds for, and the others. Nix moves the last ones
+/// to keep to the places of those that go, which decides the store path of
+/// the environment.
+fn split<T>(mut items: Vec<T>, keep: impl Fn(&T) -> bool) -> (Vec<T>, Vec<T>) {
+    let (mut first, mut last) = (0, items.len());
+    loop {
+        while first < last && keep(&items[first]) {
+            first += 1;
+        }
+        while first < last && !keep(&items[last - 1]) {
+            last -= 1;
+        }
+        if first >= last {
+            let gone = items.split_off(first);
+            return (items, gone);
+        }
+        items.swap(first, last - 1);
+    }
+}
 
 fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<(), String> {
     match args {
