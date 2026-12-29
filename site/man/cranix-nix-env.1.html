@@ -60,6 +60,15 @@
           <dt id="p"><a class="permalink" href="#p"><b>-p</b>, <b>--profile</b>
             <i>PATH</i></a></dt>
           <dd>The profile to act on, default ~/.nix-profile.</dd>
+          <dt id="S"><a class="permalink" href="#S"><b>-S</b>, <b>--switch-profile</b>
+            <i>PATH</i></a></dt>
+          <dd>Make the user's environment the one of the profile PATH.</dd>
+          <dt id="E"><a class="permalink" href="#E"><b>-E</b>,
+            <b>--from-expression</b></a></dt>
+          <dd>Install what functions that take the file's value return.</dd>
+          <dt id="from"><a class="permalink" href="#from"><b>--from-profile</b>
+            <i>PATH</i></a></dt>
+          <dd>Install packages of another profile.</dd>
           <dt id="f"><a class="permalink" href="#f"><b>-f</b>, <b>--file</b>
             <i>PATH</i></a></dt>
           <dd>The Nix expression to take packages from.</dd>
@@ -137,6 +146,9 @@
             <i>PATH</i></a></dt>
           <dd>Use the store rooted at PATH, a daemon (daemon, unix://, ssh-ng://,
               ssh://), or for store path-info and store info a binary cache URL.</dd>
+          <dt id="eval"><a class="permalink" href="#eval"><b>--eval-store</b>
+            <i>PATH</i></a></dt>
+          <dd>Evaluate in the local store at PATH and build in the one of --store.</dd>
           <dt id="builders"><a class="permalink" href="#builders"><b>--builders</b>
             <i>VALUE</i></a></dt>
           <dd>Remote builders in Nix's machines format, or @FILE.</dd>
@@ -163,6 +175,8 @@
           <dd>Restrict impure builtins.</dd>
           <dt id="show"><a class="permalink" href="#show"><b>--show-trace</b></a></dt>
           <dd>Show the full trace of evaluation errors.</dd>
+          <dt id="debugger"><a class="permalink" href="#debugger"><b>--debugger</b></a></dt>
+          <dd>Stop where the evaluation fails, in a REPL.</dd>
           <dt id="log"><a class="permalink" href="#log"><b>--log-format</b>
             <i>raw|tree|internal-json</i></a></dt>
           <dd>How builds report progress: raw lines, a live tree on a terminal, or Nix's
