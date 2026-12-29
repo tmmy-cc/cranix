@@ -253,8 +253,8 @@ outputs it copies, signed with the copy keys.
 
 **Upload while building.** With `upload-to` (`build --upload-to URL`), each
 output goes to that cache as soon as it is built and registered, while
-later builds run, on `upload-jobs` threads (default 4), as many as `copy
---to` uses. Any cache URL works, the registry caches included. A path is uploaded only once every
+later builds run, on `upload-jobs` threads (default 4). `copy --to` makes
+up to `http-connections` uploads at a time. Any cache URL works, the registry caches included. A path is uploaded only once every
 path it references is in the cache, and its NAR before its narinfo, so the
 cache holds complete closures at every moment, also when the build is
 stopped half way. At the end the closures of the requested outputs are in

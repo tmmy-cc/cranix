@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_core::signing::{SecretKey, SignerRef};
@@ -243,6 +243,38 @@ pub struct BinaryCache {
     /// are looked at.
     ahead: Mutex<HashMap<String, Option<Vec<u8>>>>,
     info: OnceLock<std::result::Result<CacheInfo, String>>,
+}
+
+/// The uploads that pack their contents, one for each processor.
+static PACKING: Turns = Turns {
+    taken: Mutex::new(0),
+    changed: Condvar::new(),
+};
+
+struct Turns {
+    taken: Mutex<usize>,
+    changed: Condvar,
+}
+
+/// Gives the turn back once it is dropped.
+struct Turn(&'static Turns);
+
+impl Turns {
+    fn take(&'static self) -> Turn {
+        let turns = std::thread::available_parallelism().map_or(1, usize::from);
+        let free = self
+            .changed
+            .wait_while(self.taken.lock().unwrap(), |n| *n >= turns);
+        *free.unwrap() += 1;
+        Turn(self)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap() -= 1;
+        self.0.changed.notify_one();
+    }
 }
 
 /// How files are uploaded, from the parameters of the cache's URL.
@@ -982,6 +1014,9 @@ impl BinaryCache {
     ) -> Result<NarInfo> {
         let compression = self.options.nar.unwrap_or(Compression::Xz);
         let tmp = std::env::temp_dir().join(tmp_name("nar"));
+        // Uploads mostly wait for the cache, while packing needs a processor
+        // and much memory.
+        let mut turn = Some(PACKING.take());
         let r = (|| {
             let what = dir.print(&info.path);
             let err = |e: io::Error| format!("archiving '{what}': {e}");
@@ -1002,6 +1037,7 @@ impl BinaryCache {
                     "path '{what}' was modified: its contents no longer match the NAR hash in the store"
                 ));
             }
+            turn = None;
             let (file_hash, file_size) = out.sink.finish();
             let url = self.layout.nar_rel(
                 &info.path,

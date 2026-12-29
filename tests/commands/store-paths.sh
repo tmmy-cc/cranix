@@ -42,3 +42,9 @@ r nix store delete --all $B
 r nix store delete -f d.nix a^dev
 r nix store delete
 r nix store ls --store file://$T/c1 -lR $B
+# From a cache to a store below a directory.
+C=$(nix store add-file --name copied $T/a.nix 2>/dev/null || nix-store --add $T/*.nix | head -1)
+nix copy --to file://$T/cache2 $C 2>/dev/null
+r nix copy --from file://$T/cache2 --to $T/root2 $C
+s 'nix path-info --store $T/root2 $C'
+s 'find $T/root2 -name "*-copied*" | sort'

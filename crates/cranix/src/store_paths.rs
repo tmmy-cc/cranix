@@ -110,10 +110,15 @@ impl Operands {
     }
 }
 
-/// `cli` with the store `uri` in place of its own.
+/// `cli` with the store `uri` in place of its own. A directory is the root
+/// of a store, as in Nix.
 pub fn at_store(cli: &Cli, uri: &str) -> Cli {
     let mut cli = cli.clone();
     cli.remote = StoreUri::parse(uri);
+    let uri = match uri.starts_with('/') {
+        true => crate::local_url::of_root(uri.as_ref()),
+        false => uri.to_string(),
+    };
     cli.store = cli.remote.is_none().then(|| PathBuf::from(uri));
     cli
 }

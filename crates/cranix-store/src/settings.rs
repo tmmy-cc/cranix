@@ -816,6 +816,18 @@ impl Settings {
             self.experimental_features.contains("auto-allocate-uids");
     }
 
+    /// How many requests to make at a time, `http-connections`. As many as
+    /// make sense for 0, which stands for no limit.
+    pub fn http_connections(&self) -> Result<usize> {
+        let name = "http-connections";
+        Ok(
+            match parse_int(name, &self.get(name).unwrap_or_default())? {
+                0 => 100,
+                n => n,
+            },
+        )
+    }
+
     /// The value of a setting cranix uses, as `nix.conf` would spell it.
     pub fn get(&self, name: &str) -> Option<String> {
         let list = |l: &[String]| l.join(" ");

@@ -6,14 +6,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
-use cranix_core::StorePath;
 use cranix_core::nar;
 use cranix_core::signing::{PublicKey, SignerRef};
+use cranix_core::{StoreDir, StorePath};
 use cranix_daemon::client::StoreUri;
 use cranix_daemon::remote_store::{self, RemoteStore};
+use cranix_store::activity::Field;
 use cranix_store::binary_cache::{BinaryCache, read_signers, redact_url};
+use cranix_store::build::BuildLogger;
 use cranix_store::pipe::piped;
 use cranix_store::select::{Filter, Reason, Selection, Selector};
 use cranix_store::substitute::{Substituters, default_keys, open_cache};
@@ -276,6 +278,20 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Shows only what is said outside of activities, such as errors.
+#[derive(Debug)]
+struct OnlyErrors;
+
+impl BuildLogger for OnlyErrors {
+    fn start(&self, _: u64, _: &str, _: &str) {}
+    fn line(&self, _: u64, _: &str) {}
+    fn stop(&self, _: u64) {}
+    fn message(&self, text: &str) {
+        eprintln!("{text}");
+    }
+    fn start_activity(&self, _: u64, _: u64, _: &str, _: &[Field], _: u64) {}
+}
+
 /// A store that paths are copied to.
 enum Dest {
     Local(Box<Store>),
@@ -331,7 +347,7 @@ pub fn between(
             let all: Vec<&StorePath> = wanted.iter().collect();
             let there = in_order(
                 &vec![Vec::new(); all.len()],
-                dest.settings.max_substitution_jobs,
+                dest.settings.http_connections()?,
                 |i| c.file_exists(&format!("{}.narinfo", all[i].hash_part())),
             )?;
             let there = all.into_iter().zip(there).filter(|(_, t)| *t);
@@ -351,6 +367,34 @@ pub fn between(
         (None, Some(url)) => format!(" from '{}'", redact_url(&url)),
         _ => String::new(),
     };
+    // A cache serves many paths at a time. They come with their closures.
+    let at_once = match (&mut to, crate::store_url(source)) {
+        (Dest::Local(s), Some(url)) if recursive => Some((s, open_cache(&url, &source.settings)?)),
+        _ => None,
+    };
+    if let Some((store, cache)) = at_once {
+        for p in &missing {
+            let entry = view.valid(p)?;
+            let trusted = |k: &[PublicKey]| entry.info.is_trusted(&dir, k, &entry.reg.sigs);
+            if keys.is_some_and(|k| !trusted(k)) {
+                return Err(unsigned(&dir, p));
+            }
+        }
+        let s = &source.settings;
+        store.set_substituters(
+            Substituters::new(vec![cache], Vec::new(), false, s.max_substitution_jobs)
+                .narinfo_ttls(s.narinfo_cache_positive_ttl, s.narinfo_cache_negative_ttl),
+        );
+        let logger: Option<Arc<dyn BuildLogger>> = match source.quiet {
+            true => Some(Arc::new(OnlyErrors)),
+            false => None,
+        };
+        let failed = store.substitute_paths_logged(&missing, logger.as_ref())?;
+        return match failed.first() {
+            Some(p) => Err(format!("path '{}' could not be copied{from}", dir.print(p))),
+            None => Ok(()),
+        };
+    }
     let mut objects = Objects::open(source)?;
     for p in &missing {
         cranix_store::interrupt::check()?;
@@ -362,10 +406,7 @@ pub fn between(
         };
         let trusted = |k: &[PublicKey]| info.is_trusted(&dir, k, &reg.sigs);
         if matches!(to, Dest::Local(_)) && keys.is_some_and(|k| !trusted(k)) {
-            return Err(format!(
-                "cannot add path '{}' because it lacks a signature by a trusted key",
-                dir.print(p)
-            ));
+            return Err(unsigned(&dir, p));
         }
         if !source.quiet {
             eprintln!("copying path '{}'{from} to '{name}'...", dir.print(p));
@@ -614,6 +655,13 @@ fn copy_to_ssh(
     remote.add_paths(&infos, &nar_of, check_sigs)
 }
 
+fn unsigned(dir: &StoreDir, p: &StorePath) -> String {
+    format!(
+        "cannot add path '{}' because it lacks a signature by a trusted key",
+        dir.print(p)
+    )
+}
+
 /// Refuses a path of another store that is neither content-addressed nor
 /// signed by one of `keys`; `None` takes every path.
 fn check_signature(
@@ -623,10 +671,9 @@ fn check_signature(
     keys: Option<&[PublicKey]>,
 ) -> Result<(), String> {
     match keys {
-        Some(keys) if !info.is_trusted(&store.dir, keys, &reg.sigs) => Err(format!(
-            "cannot add path '{}' because it lacks a signature by a trusted key",
-            store.dir.print(&info.path)
-        )),
+        Some(keys) if !info.is_trusted(&store.dir, keys, &reg.sigs) => {
+            Err(unsigned(&store.dir, &info.path))
+        }
         _ => Ok(()),
     }
 }
@@ -734,11 +781,10 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
     key_files.extend(cache.secret_keys());
     let keys = read_signers(key_files, s)?;
     let paths: Vec<&StorePath> = sel.take.iter().map(|(p, _)| p).collect();
-    let known = in_order(
-        &vec![Vec::new(); paths.len()],
-        s.max_substitution_jobs,
-        |i| cache.file_exists(&format!("{}.narinfo", paths[i].hash_part())),
-    )?;
+    let connections = s.http_connections()?;
+    let known = in_order(&vec![Vec::new(); paths.len()], connections, |i| {
+        cache.file_exists(&format!("{}.narinfo", paths[i].hash_part()))
+    })?;
     let mut infos = Vec::new();
     let mut numbers = HashMap::new();
     // The numbers of the paths that each one refers to, which come first.
@@ -753,7 +799,7 @@ pub fn upload(cli: &Cli, store: &Store, sel: &Selection, url: &str) -> Result<()
         infos.push(info);
     }
     eprintln!("copying {} paths...", infos.len());
-    in_order(&references, s.upload_jobs, |i| {
+    in_order(&references, connections, |i| {
         let (p, info) = (&infos[i].path, &infos[i]);
         eprintln!(
             "copying path '{}' to '{}'...",

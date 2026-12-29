@@ -967,6 +967,8 @@ mod tests {
             "--unset",
             "-R",
             "--rcfile",
+            // Of `nix-shell`.
+            "--run",
             // Set for `nix-instantiate --eval`, with its own options.
             "--instantiate",
             "--xml",
