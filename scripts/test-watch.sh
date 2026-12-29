@@ -6,14 +6,30 @@
 set -uo pipefail
 
 minutes=$1; shift
-"$@" &
-command=$!
+# The processes below process $1, but for those of the watcher.
+below() {
+  local pid
+  for pid in $(pgrep -P "$1"); do
+    [ "$pid" = "$watcher" ] && continue
+    echo "$pid"
+    below "$pid"
+  done
+}
+
+# The command runs in the foreground: a shell has what it starts in the
+# background ignore SIGINT, which tests send.
+script=$$
 (
+  watcher=$(sh -c 'echo $PPID')
   sleep $((minutes * 60))
   echo "::group::still running after $minutes minutes"
-  ps -eo pid,ppid,etime,stat,wchan:32,args 2> /dev/null || ps -axo pid,ppid,etime,stat,command
-  for pid in $(pgrep -f 'target/(debug|release)'); do
-    echo "== $pid: $(tr '\0' ' ' 2> /dev/null < "/proc/$pid/cmdline" | cut -c1-200)"
+  running=$(below "$script")
+  for pid in $running; do
+    ps -o pid=,ppid=,etime=,stat=,wchan=,args= -p "$pid" | cut -c1-300
+  done
+  for pid in $running; do
+    ps -o args= -p "$pid" | grep -qE 'target/(debug|release)' || continue
+    echo "== $pid"
     ls -l "/proc/$pid/fd" 2> /dev/null
     if command -v gdb > /dev/null; then
       sudo -n gdb -p "$pid" -batch -ex 'thread apply all bt 25' 2> /dev/null | grep -E '^(Thread|#)'
@@ -22,11 +38,10 @@ command=$!
     fi
   done
   echo "::endgroup::"
-  pkill -f 'target/(debug|release)'
-  kill "$command"
+  [ -z "$running" ] || kill $running 2> /dev/null
 ) &
 watcher=$!
-wait "$command"
+"$@"
 status=$?
 children=$(pgrep -P "$watcher")
 kill "$watcher" $children 2> /dev/null
