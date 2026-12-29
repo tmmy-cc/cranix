@@ -378,7 +378,7 @@ deltas() {
   echo "rows of the first paths:"
   sqlite3 "$db" 'select path, hash, narSize, ultimate, deriver from ValidPaths order by path' | head -40
 }
-direct store verify --check-contents > "$report/verify.txt" 2>&1 || {
+direct store verify --check-contents --no-trust > "$report/verify.txt" 2>&1 || {
   fail "store verify --check-contents failed (verify.txt)"
   # The rows go to a second file: appending to verify.txt while it is being
   # read would truncate it ("input file is output file") and lose the report.

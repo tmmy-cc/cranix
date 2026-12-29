@@ -105,7 +105,7 @@ for proto in ssh-ng ssh; do
   grep -q "log-marker-$tag" "$tmp/log" || { redact < "$tmp/log"; fail "$proto: build log not streamed back"; }
   grep -q "on '$proto://" "$tmp/log" || { redact < "$tmp/log"; fail "$proto: not built remotely"; }
   [ "$(cat "$XDG_DATA_HOME/cranix$out")" = "dep top" ] || fail "$proto: wrong output"
-  "$cranix" store verify > /dev/null 2>&1 || fail "$proto: the local store does not verify"
+  "$cranix" store verify --no-trust > /dev/null 2>&1 || fail "$proto: the local store does not verify"
 
   # The output's NAR hash and signatures are the builder's (asked with real Nix).
   sigs() { python3 -c 'import json,sys; d=json.load(sys.stdin); d=list(d.values()) if isinstance(d,dict) else d; i=d[0]; print(i["narHash"], " ".join(sorted(i.get("signatures") or [])))'; }

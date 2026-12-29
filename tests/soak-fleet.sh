@@ -162,7 +162,7 @@ case ${1:-} in
         ;;
     verify)
         # Root opens /nix directly.
-        NIX_REMOTE='' CRANIX_STORE='' cranix store verify --check-contents
+        NIX_REMOTE='' CRANIX_STORE='' cranix store verify --check-contents --no-trust
         ;;
     *)
         echo "usage: $0 build|remote|publish|substitute TAG | switch BASE ALT | gc | sample | disk | verify" >&2

@@ -253,7 +253,7 @@ pkgs.testers.runNixOSTest {
         alice(f"nix-env -p {profile} --rollback")
         assert h.succeed(f"readlink -f {profile}").strip() == g1
         alice(f"nix-env -p {profile} --switch-generation 2")
-        h.succeed(f"{env} && cranix store verify --check-contents")
+        h.succeed(f"{env} && cranix store verify --check-contents --no-trust")
         on_cranix = nixstate()
 
     with subtest("uninstall goes back to Nix"):

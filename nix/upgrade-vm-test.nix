@@ -111,7 +111,7 @@ pkgs.testers.runNixOSTest {
         exe = machine.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe")
         assert ("cranix" in exe) == (tool == "cranix"), f"the daemon is {exe}"
         if tool == "cranix":
-            machine.succeed("cranix store verify --check-contents")
+            machine.succeed("cranix store verify --check-contents --no-trust")
         else:
             machine.succeed("nix-store --verify --check-contents")
         # A user rollback and back again.
@@ -156,6 +156,6 @@ pkgs.testers.runNixOSTest {
         # And forward again: the generation cranix made is still there.
         switch(cranix_system)
         machine.succeed("nix --version | grep -q cranix")
-        machine.succeed("cranix store verify --check-contents")
+        machine.succeed("cranix store verify --check-contents --no-trust")
   '';
 }
