@@ -36,10 +36,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
-      # Ubuntu keeps user namespaces from programs without a profile; the
-      # tests of the sandbox are skipped without them.
-      - name: allow sandboxes
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: tests and report
         run: .github/dev scripts/coverage.sh target/coverage
       - name: badge

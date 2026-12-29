@@ -51,6 +51,13 @@ suite tests/gc-while-building.sh 1
 # What only root can do, on machines that let us become it. This comes last,
 # as the files it counts in then belong to root.
 if [ "$(uname)" = Linux ] && sudo -n true 2> /dev/null; then
+  # Ubuntu keeps user namespaces from programs without a profile, and the
+  # tests above run their builds without a sandbox then.
+  userns=kernel.apparmor_restrict_unprivileged_userns
+  sudo sysctl -w $userns=0 || true
+  suite cargo test --release --locked -p cranix --test sandbox
+  suite cargo test --release --locked -p cranix-store --lib
+  sudo sysctl -w $userns=1 || true
   suite sudo env PATH="$PATH" LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" tests/root-builds.sh "$CRANIX"
   for t in target/release/deps/cgroups-*[0-9a-f]; do
     suite sudo systemd-run --quiet --scope -p Delegate=yes env PATH="$PATH" \

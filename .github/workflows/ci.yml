@@ -84,11 +84,6 @@ jobs:
         with:
           # Rust comes from the dev shell.
           cmd-format: nix develop -c {0}
-      # Ubuntu keeps user namespaces from programs without a profile; the
-      # tests of the sandbox are skipped without them.
-      - name: allow sandboxes
-        if: matrix.system != 'aarch64-darwin'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: cargo test
         run: scripts/test-watch.sh 15 .github/dev cargo test --workspace --locked
       - name: cargo build --release
@@ -132,6 +127,14 @@ jobs:
           done
       - name: drop-in Nix names
         run: .github/dev tests/dropin.sh
+      # Ubuntu keeps user namespaces from programs without a profile; the
+      # tests of the sandbox are skipped without them.
+      - name: sandboxed builds
+        if: matrix.system != 'aarch64-darwin'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          .github/dev cargo test --locked -p cranix --test sandbox
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
       - name: builds as root
         if: matrix.system != 'aarch64-darwin'
         run: sudo tests/root-builds.sh "$CRANIX"
