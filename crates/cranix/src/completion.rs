@@ -169,6 +169,11 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         "show the full trace of evaluation errors"
     ),
     o!(
+        &["--debugger"],
+        &[],
+        "stop where the evaluation fails, in a REPL"
+    ),
+    o!(
         &["--log-format"],
         &[OneOf(LOG_FORMATS)],
         "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages"
@@ -2211,6 +2216,7 @@ fn completion_cli(before: &[String]) -> Option<crate::Cli> {
         args: Vec::new(),
         pure: true,
         show_trace: false,
+        debugger: false,
         quiet: false,
         settings,
         rest: Vec::new(),

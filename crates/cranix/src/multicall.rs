@@ -4,6 +4,7 @@
 //! cranix counterpart fails with a message naming the alternative.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::profiles;
 
@@ -118,6 +119,18 @@ fn is_socket(p: &Path) -> bool {
 pub fn called_as(argv0: &str) -> Option<&'static str> {
     let base = argv0.rsplit('/').next().unwrap_or(argv0);
     NAMES.iter().copied().find(|n| *n == base)
+}
+
+static PROGRAM: OnceLock<&str> = OnceLock::new();
+
+/// Notes that cranix runs as `name`, one of [`NAMES`].
+pub fn set_program(name: &'static str) {
+    let _ = PROGRAM.set(name);
+}
+
+/// The name of [`NAMES`] that cranix runs as.
+pub fn program() -> Option<&'static str> {
+    PROGRAM.get().copied()
 }
 
 /// The `--version` line of every Nix name, in the form Lix uses: tools

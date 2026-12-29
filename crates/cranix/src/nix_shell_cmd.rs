@@ -309,7 +309,7 @@ pub fn cmd_nix_shell(cli: &Cli, args: &[String]) -> Result<(), String> {
             drvs.push(p);
             continue;
         }
-        let v = ev.import(&shell_file(&file)?.to_string_lossy());
+        let v = ev.import_main(&shell_file(&file)?.to_string_lossy());
         add_derivations(&cli, &ev, &a.attrs, v, &mut drvs)?;
     }
     let [drv_path] = drvs.as_slice() else {

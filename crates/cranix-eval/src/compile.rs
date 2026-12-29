@@ -10,6 +10,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::ast::{self, Ast, AttrName, BinOp, Binding, Pos, StrPart};
+use crate::debug::{self, Kind, Traced, What};
 use crate::hash::HashMap;
 use crate::parser::Deprecation;
 use crate::value::{Attrs, Names, Sym, Value};
@@ -139,6 +140,11 @@ pub enum Expr {
     CurPos(Pos),
     /// The expression run as bytecode, compiled on first use.
     Code(crate::vm::Code),
+    /// An expression the debugger can stop at.
+    Traced(&'static Traced),
+    /// A variable of the scope being defined, as `b` in `let a = b; b = a;`,
+    /// with its position for the infinite recursion it can lead to.
+    Located(&'static Expr, Pos),
 }
 
 /// Room for the compiled code of many expressions, which lives as long as
@@ -204,6 +210,15 @@ fn shared_or_new(up: u32, idx: u32, new: bool) -> Option<&'static Expr> {
     })
 }
 
+/// `e`, a variable at `at`, with that position if it is one of the
+/// innermost scope.
+fn located(e: &'static Expr, at: Option<Pos>) -> &'static Expr {
+    match (e, at) {
+        (Expr::Local { up: 0, .. }, Some(pos)) => leak(Expr::Located(e, pos)),
+        _ => e,
+    }
+}
+
 struct Scope {
     names: HashMap<Sym, u32>,
     with: bool,
@@ -213,6 +228,8 @@ struct Scope {
 
 pub struct Compiler {
     scopes: Vec<Scope>,
+    /// The names in scope as the debugger shows them, if there is one.
+    names: Option<&'static debug::Names>,
     /// Whether to look for the `rec-shadowing` deprecation.
     lint_rec: bool,
     /// The deprecated constructs found, with their positions.
@@ -420,6 +437,7 @@ impl Compiler {
                 with: false,
                 rec: false,
             }],
+            names: None,
             lint_rec: false,
             deprecated: RefCell::new(Vec::new()),
         }
@@ -449,8 +467,39 @@ impl Compiler {
         }
     }
 
-    pub fn compile(&mut self, ast: Ast) -> R<&'static Expr> {
-        self.expr(ast, None)
+    /// Keeps what the debugger needs. For a compiler whose scopes are the
+    /// globals only.
+    pub fn trace(mut self) -> Compiler {
+        let mut names: Vec<_> = self.scopes[0].names.iter().collect();
+        names.sort_unstable_by_key(|(_, i)| **i);
+        let names = names.into_iter().map(|(s, _)| s.clone()).collect();
+        self.names = Some(leak(debug::Names {
+            names,
+            kind: Kind::Variables,
+            up: None,
+        }));
+        self
+    }
+
+    /// Compiles `ast`, the contents of `file` if it has a name.
+    pub fn compile(&mut self, ast: Ast, file: Option<&str>) -> R<&'static Expr> {
+        let e = self.expr(ast, None)?;
+        Ok(match file {
+            Some(f) => self.traced(e, || What::File(f.into())),
+            None => e,
+        })
+    }
+
+    /// `e` as an expression the debugger can stop at, if there is one.
+    fn traced(&self, e: &'static Expr, what: impl FnOnce() -> What) -> &'static Expr {
+        match self.names {
+            None => e,
+            Some(names) => leak(Expr::Traced(leak(Traced {
+                e,
+                names,
+                what: what(),
+            }))),
+        }
     }
 
     /// Adds a scope of `names` in front of the globals, in slot order, as
@@ -477,11 +526,12 @@ impl Compiler {
             }
         }
         if has_with {
-            Ok(leak(Expr::WithVar {
+            let e = leak(Expr::WithVar {
                 at: Cell::new(0),
                 name: name.clone(),
                 pos,
-            }))
+            });
+            Ok(self.traced(e, || What::Itself))
         } else {
             let mut e = CompileError::new(pos, format!("undefined variable '{name}'"));
             let names = self
@@ -496,6 +546,8 @@ impl Compiler {
     }
 
     fn push(&mut self, names: impl IntoIterator<Item = Sym>) {
+        let names: Vec<Sym> = names.into_iter().collect();
+        self.push_traced(|| names.iter().cloned().collect(), Kind::Variables);
         let names = names
             .into_iter()
             .enumerate()
@@ -508,8 +560,24 @@ impl Compiler {
         });
     }
 
+    /// Adds a scope to what the debugger shows.
+    fn push_traced(&mut self, names: impl FnOnce() -> Box<[Sym]>, kind: Kind) {
+        if let Some(up) = self.names {
+            self.names = Some(leak(debug::Names {
+                names: names(),
+                kind,
+                up: Some(up),
+            }));
+        }
+    }
+
+    fn pop_traced(&mut self) {
+        self.names = self.names.and_then(|n| n.up);
+    }
+
     fn pop(&mut self) {
         self.scopes.pop();
+        self.pop_traced();
     }
 
     fn keys(&mut self, path: Vec<AttrName>) -> R<Box<[Key]>> {
@@ -546,6 +614,21 @@ impl Compiler {
     }
 
     fn expr(&mut self, ast: Ast, name: Option<&Sym>) -> R<&'static Expr> {
+        let e = self.untraced(ast, name)?;
+        Ok(match e {
+            Expr::App { .. }
+            | Expr::Select { .. }
+            | Expr::If { .. }
+            | Expr::Assert { .. }
+            | Expr::BinOp { .. }
+            | Expr::Not(..)
+            | Expr::Neg(..)
+            | Expr::Concat { .. } => self.traced(e, || What::Itself),
+            e => e,
+        })
+    }
+
+    fn untraced(&mut self, ast: Ast, name: Option<&Sym>) -> R<&'static Expr> {
         Ok(match ast {
             Ast::Int(n) => leak(Expr::Const(Value::Int(n))),
             Ast::Float(f) => leak(Expr::Const(Value::Float(f))),
@@ -632,7 +715,14 @@ impl Compiler {
                     }) => {
                         let entries = entries
                             .into_iter()
-                            .map(|(s, d)| Ok((s, d.map(|d| self.expr(d, None)).transpose()?)))
+                            .map(|(s, d)| {
+                                let at = match &d {
+                                    Some(Ast::Var(_, pos)) => Some(*pos),
+                                    _ => None,
+                                };
+                                let d = d.map(|d| self.expr(d, None)).transpose()?;
+                                Ok((s, d.map(|d| located(d, at))))
+                            })
                             .collect::<R<_>>()?;
                         Some(FormalsDef {
                             entries,
@@ -645,7 +735,9 @@ impl Compiler {
                 };
                 // The name of `f = x: y: z` is that of both functions.
                 let inner = name.filter(|_| matches!(body, Ast::Lambda(..)));
-                let body = self.expr(body, inner);
+                let body = self
+                    .expr(body, inner)
+                    .map(|e| self.traced(e, || What::Call(name.cloned(), pos)));
                 self.pop();
                 let def = leak(LambdaDef {
                     name: name.cloned(),
@@ -677,7 +769,7 @@ impl Compiler {
                     ));
                 }
                 let (slots, _statics) = self.rec_scope(tree, false)?;
-                let body = self.expr(body, None);
+                let body = self.expr(body, None).map(|e| self.traced(e, || What::Let));
                 self.pop();
                 leak(Expr::Let { slots, body: body? })
             }
@@ -694,6 +786,7 @@ impl Compiler {
             }
             Ast::With(a, body, _) => {
                 let attrs = self.expr(*a, None)?;
+                self.push_traced(Box::default, Kind::With);
                 self.scopes.push(Scope {
                     names: HashMap::default(),
                     with: true,
@@ -744,12 +837,13 @@ impl Compiler {
             Node::InheritFrom(i, n, pos) => {
                 let base = sources_base.expect("inherit source without environment");
                 let src = local(0, base + i as u32);
-                leak(Expr::Select {
+                let e = leak(Expr::Select {
                     e: src,
                     path: Box::new([Key::Static(n, Cell::new(0))]),
                     default: None,
                     pos,
-                })
+                });
+                self.traced(e, || What::Itself)
             }
             Node::Nested(tree, _) if tree.rec => self.rec_attrs(tree)?,
             Node::Nested(tree, _) => self.attrs(tree)?,
@@ -765,6 +859,9 @@ impl Compiler {
                 slots.push(self.expr(s, None)?);
             }
             self.push([]);
+            // The scope has the sources only.
+            self.pop_traced();
+            self.push_traced(Box::default, Kind::Hidden);
         }
         let result = (|| {
             let mut statics = Vec::new();
@@ -813,7 +910,11 @@ impl Compiler {
         }
         let mut slots = Vec::new();
         for (k, v) in tree.statics {
-            slots.push(self.node(&k, v, Some(n))?);
+            let at = match &v {
+                Node::Leaf(Ast::Var(_, pos), _) => Some(*pos),
+                _ => None,
+            };
+            slots.push(located(self.node(&k, v, Some(n))?, at));
         }
         for s in tree.sources {
             slots.push(self.expr(s, None)?);

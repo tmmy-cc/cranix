@@ -22,6 +22,7 @@ use crate::{Cli, remote, render_error};
 
 /// Where installables are taken from: a file or an expression, or else the
 /// flakes and store paths they name.
+#[derive(Default)]
 pub struct Source {
     pub file: Option<String>,
     pub expr: Option<String>,

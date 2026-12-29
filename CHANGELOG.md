@@ -18,6 +18,7 @@ names the Nix release it is compatible with.
 - `develop --redirect`, `print-dev-env --redirect` and shells of derivations with structured attributes. The environment comes from a derivation, as in Nix, so that a profile of `develop --profile` works with both
 - `store verify` checks signatures (`--sigs-needed`, `--no-trust`) and works with caches and daemons. It, `store sign`, `copy-sigs`, `delete`, `dump-path` and `make-content-addressed` take installables, `--all`, `--stdin` and `--derivation`
 - `copy` between any two stores (`--from` with `--to`), with `--all`, `--derivation`, `--no-recursive` and `--substitute-on-destination`
+- `--debugger`, with `builtins.break`, `--ignore-try`, `debugger-on-trace`, `debugger-on-warn` and the commands `:bt`, `:env`, `:st`, `:s` and `:c`
 - `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
 
 ### Changed
@@ -25,6 +26,9 @@ names the Nix release it is compatible with.
 - `nix … --expr` evaluates purely unless `--impure` is given, as in Nix
 - The exit status tells how a build failed: 100, 101 for a timeout, 102 for a wrong hash and 104 for a build that is not deterministic
 - `nix-build`, `nix-store` and `nix-shell` print the output of builders without the name of the derivation, and `run`, `shell`, `develop` and `nix-env` say first what they will build
+- Evaluation errors have the text, the trace and the positions of Nix 2.35.6: 316 of the 321 messages in Nix's language tests are the same to the letter. Under Nix's names cranix gives no advice of its own
+- A value whose evaluation failed keeps its error, as in Nix, rather than being evaluated again
+- Store path names may start with a period, as in Nix
 - Error messages no longer have the number of an error of the system: `No such file or directory (os error 2)`
 
 ### Fixed

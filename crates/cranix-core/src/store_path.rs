@@ -27,13 +27,25 @@ impl StorePath {
     /// Parses a base name `<hash>-<name>`.
     pub fn from_base_name(s: &str) -> Result<StorePath, String> {
         let b = s.as_bytes();
-        if b.len() < HASH_PART_LEN + 2 || b[HASH_PART_LEN] != b'-' {
-            return Err(format!("'{s}' is not a valid store path name"));
+        if b.len() < HASH_PART_LEN + 1 {
+            return Err(format!("'{s}' is too short to be a valid store path"));
         }
-        if !b[..HASH_PART_LEN].iter().all(|&c| base32::is_valid_char(c)) {
-            return Err(format!("'{s}' has an invalid hash part"));
+        if b[HASH_PART_LEN] != b'-' {
+            return Err(format!(
+                "'{s}' can't name a store path because the hash part is not followed by a '-'"
+            ));
         }
-        validate_name(&s[HASH_PART_LEN + 1..])?;
+        if let Some(c) = b[..HASH_PART_LEN]
+            .iter()
+            .position(|&c| !base32::is_valid_char(c))
+        {
+            let c = s[c..].chars().next().unwrap_or_default();
+            return Err(format!(
+                "store path '{s}' contains illegal base-32 character '{c}'"
+            ));
+        }
+        validate_name(&s[HASH_PART_LEN + 1..])
+            .map_err(|e| format!("path '{s}' is not a valid store path: {e}"))?;
         Ok(StorePath { base: s.into() })
     }
 
@@ -68,23 +80,29 @@ impl fmt::Display for StorePath {
 
 pub fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
-        return Err("store path name is empty".into());
+        return Err("name must not be empty".into());
     }
     if name.len() > 211 {
         return Err(format!(
-            "store path name '{name}' is longer than 211 characters"
+            "name '{name}' must be no longer than 211 characters"
         ));
     }
-    if name.starts_with('.') {
-        return Err(format!("store path name '{name}' starts with a period"));
+    match name.split('-').next() {
+        Some(_) if name == "." || name == ".." => {
+            return Err(format!("name '{name}' is not valid"));
+        }
+        Some(first @ ("." | "..")) => {
+            return Err(format!(
+                "name '{name}' is not valid: first dash-separated component must not be '{first}'"
+            ));
+        }
+        _ => {}
     }
     if let Some(c) = name
         .chars()
         .find(|c| !(c.is_ascii_alphanumeric() || "+-._?=".contains(*c)))
     {
-        return Err(format!(
-            "store path name '{name}' contains illegal character '{c}'"
-        ));
+        return Err(format!("name '{name}' contains illegal character '{c}'"));
     }
     Ok(())
 }

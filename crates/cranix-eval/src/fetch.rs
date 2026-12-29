@@ -105,6 +105,14 @@ pub fn value_to_input_attrs(
                 }
             }
             Value::Bool(b) => Attr::Bool(*b),
+            Value::Int(n) if *n < 0 => {
+                return err(match what {
+                    "flakeRefToString" => {
+                        format!("negative value given for flake ref attr {k}: {n}")
+                    }
+                    _ => format!("negative value given for '{what}' argument '{k}': {n}"),
+                });
+            }
             Value::Int(n) => Attr::Int(*n as u64),
             v => {
                 return err(format!(

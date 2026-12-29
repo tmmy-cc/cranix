@@ -15,14 +15,17 @@ The suites are cloned at pinned revisions into ~/.cache/cranix/langtests
 - identity-NAME.nix (Snix) evaluates to its own text.
 
 A failing test fails the run unless tests/langtest-known.txt lists it; a
-listed test that passes is reported so the list can shrink. For failing
-cases the first error line is also compared with the expected one, and
-the number of matches is reported.
+listed test that passes is reported so the list can shrink.
+
+What nix-instantiate writes to stderr is compared with NAME.err.exp as a
+whole: the trace, the positions and the source lines, and warnings. Such a
+comparison is a test of its own, listed as NAME:message.
 
 cranix is $CRANIX, by default target/release/cranix.
 """
 import argparse
 import concurrent.futures
+import itertools
 import os
 import re
 import subprocess
@@ -54,9 +57,18 @@ SUITES = {
 # eval-okay tests whose expected output the reference Nix does not produce, with
 # Nix's own output, which cranix matches. Snix forces every replacement of
 # replaceStrings; Nix forces only the ones it uses, so in
-# `replaceStrings [ "a" "b" ] [ "c" (throw "d") ] "a"` nothing throws.
+# `replaceStrings [ "a" "b" ] [ "c" (throw "d") ] "a"` nothing throws. Nix
+# forces the function that map and genList get, Snix does not.
 NIX_OUTPUT = {
+    "snix/eval-okay-builtins-gen-list-propagate-catchable": "[ false false true ]",
+    "snix/eval-okay-builtins-map-propagate-catchable": "[ false false true ]",
     "snix/eval-okay-builtins-replace-strings-propagate-catchable": "[ false false true false false false false false false ]",
+}
+
+# eval-okay tests that fail with the reference Nix, for the same reason.
+NIX_FAILS = {
+    "snix/eval-okay-builtins-genList-function-strictness",
+    "snix/eval-okay-builtins-map-function-strictness",
 }
 
 # First error lines that mean the file did not parse.
@@ -101,6 +113,40 @@ def innermost_error(text):
     return lines[-1] if lines else first_error(text)
 
 
+def message(program, cwd, d, name, env):
+    """Whether `program`, cranix as nix-instantiate, writes what Nix writes
+    to stderr for the test, and the first line that differs."""
+    base = os.path.join(cwd, d, name)
+    with open(base + ".err.exp", errors="replace") as f:
+        want = f.read()
+    flags = ""
+    if os.path.exists(base + ".flags"):
+        with open(base + ".flags") as f:
+            flags = re.sub(r"#.*", "", f.read())
+    stdin = None
+    if name.startswith("parse-"):
+        words = ["--parse", "-"]
+        with open(base + ".nix", errors="replace") as f:
+            stdin = f.read()
+    else:
+        words = flags.split() + [f"{d}/{name}.nix"]
+        if "-fail-" in name and "--eval" not in words:
+            words = ["--eval", "--strict", "--show-trace", *words]
+        elif "--eval" not in words:
+            words = ["--eval", "--strict", *words]
+    code, out, err = run([program, *words], cwd, env, stdin)
+    err = err.replace(os.path.realpath(cwd), "/pwd").replace(cwd, "/pwd")
+    if os.path.exists(base + ".postprocess"):
+        # It makes the line numbers of derivation.nix alike.
+        err = re.sub(r"(?m)^ *\d+\|", "     <number>|", err)
+        err = re.sub(r":\d+:\d+", ":<number>:<number>", err)
+    want, got = ([l.rstrip() for l in t.strip().splitlines()] for t in (want, err))
+    if want == got:
+        return True, ""
+    pairs = itertools.zip_longest(want, got, fillvalue="")
+    return False, next(f"{g.strip()!r} rather than {w.strip()!r}" for w, g in pairs if w != g)
+
+
 def split_flags(flags):
     """nix-instantiate flags as cranix's global options and eval arguments."""
     words = flags.split()
@@ -132,7 +178,7 @@ def split_flags(flags):
 
 
 def case(cranix, suite, sdir, name, env):
-    """Runs one test; returns (passed, message_matched or None, detail)."""
+    """Runs one test; returns (passed, detail)."""
     cwd, d = sdir
     rel = f"{d}/{name}.nix"
     path = os.path.join(cwd, rel)
@@ -154,23 +200,17 @@ def case(cranix, suite, sdir, name, env):
         code, out, err = run([cranix, *glob, "eval", "--lazy", rel], cwd, env)
         e = norm(first_error(err))
         parse_error = bool(PARSE_ERRORS.match(e))
-        want = read("err.exp")
-        matched = None
-        if name.startswith("parse-fail") and want is not None:
-            matched = e.replace(f"/pwd/{rel}", "«stdin»") == first_error(want).replace(f"/pwd/{rel}", "«stdin»")
         if name.startswith("parse-okay"):
-            return (not parse_error, None, e)
-        return (code != 0 and parse_error, matched, e or "evaluated")
+            return (not parse_error, e)
+        return (code != 0 and parse_error, e or "evaluated")
     if name.startswith("eval-fail"):
         code, out, err = run([cranix, *glob, "eval", "--instantiate", "--strict", *args, rel], cwd, env)
-        want = read("err.exp")
-        matched = None if want is None else norm(first_error(err)) == first_error(want)
-        return (code != 0, matched, norm(innermost_error(err)) or "evaluated")
+        return (code != 0, norm(innermost_error(err)) or "evaluated")
     if name.startswith("identity-"):
         with open(path) as f:
             src = f.read().strip()
         code, out, err = run([cranix, *glob, "eval", "--instantiate", "--strict", *args, rel], cwd, env)
-        return (code == 0 and out.strip() == src, None, norm(innermost_error(err)) or out.strip()[:200])
+        return (code == 0 and out.strip() == src, norm(innermost_error(err)) or out.strip()[:200])
     # eval-okay
     if read("exp-disabled") is not None:
         return None
@@ -178,14 +218,16 @@ def case(cranix, suite, sdir, name, env):
     if xml is not None:
         expr = f"builtins.toXML (import ./{rel})"
         code, out, err = run([cranix, *glob, "eval", "--raw", "--expr", expr], cwd, env)
-        return (code == 0 and out.strip() == xml.strip(), None, norm(innermost_error(err)) or "output differs")
+        return (code == 0 and out.strip() == xml.strip(), norm(innermost_error(err)) or "output differs")
     want = NIX_OUTPUT.get(f"{suite}/{name}", read("exp"))
     if want is None:
         return None
     # The expected output is that of `nix-instantiate --eval --strict`.
     code, out, err = run([cranix, *glob, "eval", "--instantiate", "--strict", *args, rel], cwd, env)
+    if f"{suite}/{name}" in NIX_FAILS:
+        return (code != 0, "evaluated")
     ok = code == 0 and norm(out).strip() == want.strip()
-    return (ok, None, norm(innermost_error(err)) if code else f"got {norm(out).strip()[:200]}")
+    return (ok, norm(innermost_error(err)) if code else f"got {norm(out).strip()[:200]}")
 
 
 def tests_of(sdir):
@@ -216,6 +258,8 @@ def main():
         with open(KNOWN) as f:
             known = {l.strip() for l in f if l.strip() and not l.startswith("#")}
     tmp = tempfile.mkdtemp(prefix="cranix-langtest-")
+    program = os.path.join(tmp, "nix-instantiate")
+    os.symlink(os.path.abspath(cranix), program)
     failing, fixed, unexpected = [], [], []
     for suite in a.suite or sorted(SUITES):
         s = SUITES[suite]
@@ -233,24 +277,25 @@ def main():
             XDG_DATA_HOME=os.path.join(tmp, "data"),
             XDG_CONFIG_HOME=os.path.join(tmp, "config"),
             NIX_CONF_DIR=os.path.join(tmp, "etc"),
+            NO_COLOR="1",
         )
         for k in ("NIX_CONFIG", "CRANIX_CONFIG", "NIX_USER_CONF_FILES"):
             env.pop(k, None)
         names = [n for n in tests_of(sdir) if not a.k or a.k in n]
         counts = {}
-        msgs = [0, 0]
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
             results = list(pool.map(lambda n: (n, case(cranix, suite, sdir, n, env)), names))
+            if suite == "nix":
+                shown = [n for n in names if os.path.exists(os.path.join(cwd, s["dir"], n + ".err.exp"))]
+                texts = pool.map(lambda n: (n + ":message", message(program, *sdir, n, env)), shown)
+                results += texts
         for n, r in results:
             if r is None:
                 continue
-            ok, matched, detail = r
-            kind = re.match(r"^(eval-okay|eval-fail|parse-okay|parse-fail|identity)", n).group(1)
+            ok, detail = r
+            kind = "message" if n.endswith(":message") else re.match(r"^(\w+-okay|\w+-fail|identity)", n).group(1)
             c = counts.setdefault(kind, [0, 0])
             c[1] += 1
-            if matched is not None:
-                msgs[1] += 1
-                msgs[0] += matched
             key = f"{suite}/{n}"
             if ok:
                 c[0] += 1
@@ -265,7 +310,7 @@ def main():
         total = sum(c[1] for c in counts.values())
         passed = sum(c[0] for c in counts.values())
         parts = ", ".join(f"{k} {c[0]}/{c[1]}" for k, c in sorted(counts.items()))
-        print(f"{suite}: passed {passed}/{total} ({parts}); first error line as expected in {msgs[0]}/{msgs[1]} failing cases")
+        print(f"{suite}: passed {passed}/{total} ({parts})")
     for k, d in unexpected:
         print(f"FAIL {k}: {d}")
     for k in fixed:

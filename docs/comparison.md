@@ -211,8 +211,7 @@ Nix's single-process, single-machine shape:
   `nix-shell` with packages or a file, `nix-store --realise` of a
   derivation and `nix repl` work, and `tests/commands.py` compares the
   output and exit status of over 300 command lines with those of Nix.
-  cranix lacks the debugger and some rarely used options;
-  `cranix-installer upgrade` takes the place of `nix upgrade-nix`.
+  `--debugger` works as in Nix. `cranix-installer upgrade` takes the place of `nix upgrade-nix`.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or
   launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in

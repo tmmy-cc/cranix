@@ -192,6 +192,8 @@ global options:
   --system SYSTEM   value of builtins.currentSystem
   --pure            restrict impure builtins
   --show-trace      show the full trace of evaluation errors
+  --debugger        stop where the evaluation fails, in a REPL (:? lists its
+                    commands); --ignore-try leaves out errors that tryEval catches
   --pretty, --no-pretty   print JSON indented on a terminal (the default there), or on one line
   --log-format raw|tree|internal-json
                     build output: plain lines (default), a live progress tree
@@ -226,6 +228,8 @@ struct Cli {
     args: Vec<(String, ArgVal)>,
     pure: bool,
     show_trace: bool,
+    /// Stops evaluations at errors and breakpoints.
+    debugger: bool,
     /// Leaves out what is no warning or error.
     quiet: bool,
     /// The configuration files, the environment and the command line's
@@ -316,6 +320,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         args: Vec::new(),
         pure: false,
         show_trace: false,
+        debugger: false,
         quiet: false,
         settings: Settings::load()?,
         rest: Vec::new(),
@@ -384,6 +389,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 cli.rest.push(a)
             }
             "--show-trace" => cli.show_trace = true,
+            "--debugger" => cli.debugger = true,
             "--log-format" => progress::init(progress::LogFormat::parse(&val("--log-format")?)?),
             "--option" => {
                 let n = val("--option")?;
@@ -873,6 +879,7 @@ fn run() -> Result<(), String> {
         argv.remove(0)
     };
     if let Some(name) = multicall::called_as(&argv0) {
+        multicall::set_program(name);
         let quiet = |a: &String| a == "-Q" || a == "--no-build-output";
         if name != "nix" && !argv.iter().any(quiet) {
             cranix_store::activity::show_plain_logs();
@@ -1124,6 +1131,7 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
         max_call_depth: max_call_depth(&cli.settings),
     };
     let ev = Eval::new(store, opts);
+    repl::debug(&ev, cli)?;
     start_eval_profiler(&ev, cli)?;
     Ok(ev)
 }
@@ -1232,13 +1240,20 @@ pub(crate) fn literal_lints(
 pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
     use std::io::IsTerminal;
     let color = std::io::stderr().is_terminal() && !no_color();
-    ev.render_error(
+    let text = ev.render_error(
         e,
         &RenderOptions {
             show_trace: cli.show_trace,
             color,
+            plain: multicall::program().is_some(),
         },
-    )
+    );
+    match e.kind {
+        cranix_eval::error::ErrKind::Usage => {
+            usage_error(multicall::program().unwrap_or("cranix"), text)
+        }
+        _ => text,
+    }
 }
 
 fn build_options(cli: &Cli) -> BuildOptions {
@@ -1322,7 +1337,7 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => import_file(ev, f)?,
-        (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
+        (None, None) => ev.import_main(&format!("{}/default.nix", cwd()))?,
     };
     let Some(path) = t.attrs.first() else {
         return ev.force(&v);
@@ -1363,8 +1378,8 @@ fn import_file(ev: &Eval, file: &str) -> cranix_eval::R<Value> {
         return ev.eval_string(&format!("import ({tree})"), &cwd());
     }
     match file.starts_with('/') {
-        true => ev.import(file),
-        false => ev.import(&format!("{}/{file}", cwd())),
+        true => ev.import_main(file),
+        false => ev.import_main(&format!("{}/{file}", cwd())),
     }
 }
 
@@ -1420,7 +1435,7 @@ fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> 
     let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => import_file(ev, f)?,
-        (None, None) => ev.import(&format!("{}/default.nix", cwd()))?,
+        (None, None) => ev.import_main(&format!("{}/default.nix", cwd()))?,
     };
     // Without `-A`, the target itself is what is built.
     if t.attrs.is_empty() {

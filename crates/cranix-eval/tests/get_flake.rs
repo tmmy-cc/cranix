@@ -39,6 +39,7 @@ fn error(ev: &Eval, src: &str) -> String {
     ev.render_error(
         &e,
         &RenderOptions {
+            plain: false,
             show_trace: false,
             color: false,
         },

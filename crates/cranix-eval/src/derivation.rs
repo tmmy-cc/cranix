@@ -7,6 +7,7 @@ use std::rc::Rc;
 use cranix_core::derivation::downstream_placeholder;
 use cranix_core::{Derivation, DrvHash, Hash, HashAlgo, Output, StorePath};
 
+use crate::error::{Frame, Within as _};
 use crate::eval::{CoerceOpts, Eval, R, err};
 use crate::value::*;
 
@@ -102,23 +103,54 @@ fn parse_outputs(names: Vec<String>) -> R<Vec<String>> {
 }
 
 pub fn derivation_strict(ev: &Eval, arg: &Value) -> R<Value> {
-    let attrs = ev.force_attrs(arg)?;
-    let name = match attrs.get(&ev.syms.name) {
-        Some(n) => ev.force_plain_str(&n)?,
-        None => return err("required attribute 'name' missing"),
-    };
-    let r = derivation_inner(ev, &attrs, &name);
-    r.map_err(|mut e| {
-        e.trace
-            .push(format!("while evaluating derivation '{name}'"));
-        e
+    let attrs = ev
+        .force_attrs(arg)
+        .within("while evaluating the argument passed to builtins.derivationStrict")?;
+    let whole = "in the attrset passed as argument to builtins.derivationStrict";
+    let name = ev.required(&attrs, "name", whole)?;
+    let at = attrs.position(&ev.syms.name);
+    let name = ev
+        .force_plain_str(&name)
+        .within("while evaluating the `name` attribute passed to builtins.derivationStrict")
+        .within_with(|| Frame::new("while evaluating the derivation attribute 'name'", at))?;
+    derivation_inner(ev, &attrs, &name).within_with(|| {
+        let at = at.map_or("«none»:0".to_string(), |p| ev.fmt_pos(p));
+        format!("while evaluating derivation '{name}'\n  whose name attribute is located at {at}")
+    })
+}
+
+/// How the hash of an output is made, by its `outputHashMode`.
+fn hash_prefix(ev: &Eval, mode: &str) -> R<&'static str> {
+    Ok(match mode {
+        "flat" => "",
+        "recursive" | "nar" => "r:",
+        "text" => {
+            ev.opts.require_feature("dynamic-derivations")?;
+            "text:"
+        }
+        "git" => {
+            ev.opts.require_feature("git-hashing")?;
+            "git:"
+        }
+        m => {
+            return err(format!(
+                "invalid value '{m}' for 'outputHashMode' attribute"
+            ));
+        }
     })
 }
 
 fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
+    cranix_core::store_path::validate_name(name).or_else(|e| {
+        err(format!(
+            "invalid derivation name: {e}. Please pass a different 'name'."
+        ))
+    })?;
     let get_bool = |k: &str| -> R<bool> {
         match attrs.get_str(k) {
-            Some(v) => ev.force_bool(&v),
+            Some(v) => ev.force_bool(&v).within_with(|| {
+                format!("while evaluating the `{k}` attribute passed to builtins.derivationStrict")
+            }),
             None => Ok(false),
         }
     };
@@ -135,7 +167,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
     let mut outputs: Vec<String> = vec!["out".into()];
     let mut output_hash: Option<String> = None;
     let mut output_hash_algo: Option<String> = None;
-    let mut hash_mode: Option<String> = None;
+    let mut hash_mode: Option<&'static str> = None;
     let mut content_addressed = false;
     let mut impure = false;
     let coerce = CoerceOpts {
@@ -143,45 +175,34 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         copy: true,
     };
 
-    for (k, v) in attrs.iter() {
+    let mut add = |k: &Sym, v: &Item| -> R<()> {
         let key = k.as_str();
-        if key == "__ignoreNulls" {
-            continue;
-        }
-        let ctxmsg = |e: Box<crate::eval::EvalError>| {
-            let mut e = e;
-            e.trace.push(format!(
-                "while evaluating attribute '{key}' of derivation '{name}'"
-            ));
-            e
-        };
-        if ignore_nulls && matches!(ev.force_item(v).map_err(ctxmsg)?, Value::Null) {
-            continue;
+        if ignore_nulls && matches!(ev.force_item(v)?, Value::Null) {
+            return Ok(());
         }
         // Enabled `__contentAddressed` and `__impure` are not passed to the
         // builder.
-        if key == "__contentAddressed" && ev.force_bool(v).map_err(ctxmsg)? {
-            ev.opts.require_feature("ca-derivations").map_err(ctxmsg)?;
+        if key == "__contentAddressed" && ev.force_bool(v)? {
+            ev.opts.require_feature("ca-derivations")?;
             content_addressed = true;
-            continue;
+            return Ok(());
         }
-        if key == "__impure" && ev.force_bool(v).map_err(ctxmsg)? {
-            ev.opts
-                .require_feature("impure-derivations")
-                .map_err(ctxmsg)?;
+        if key == "__impure" && ev.force_bool(v)? {
+            ev.opts.require_feature("impure-derivations")?;
             impure = true;
-            continue;
+            return Ok(());
         }
         if key == "args" {
-            for a in ev.force_list(v).map_err(ctxmsg)?.iter() {
-                drv.args
-                    .push(ev.coerce_to_string(a, &coerce, &mut ctx).map_err(ctxmsg)?);
+            for a in ev.force_list(v)?.iter() {
+                let what = "while evaluating an element of the argument list";
+                let a = ev.coerce_to_string(a, &coerce, &mut ctx).coerced(what)?;
+                drv.args.push(a);
             }
-            continue;
+            return Ok(());
         }
         if structured {
             if key == "__structuredAttrs" {
-                continue;
+                return Ok(());
             }
             if !json_first {
                 json.push(',');
@@ -189,13 +210,13 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
             json_first = false;
             crate::print::json_string(key, &mut json);
             json.push(':');
-            crate::print::to_json(ev, &v.get(), &mut json, &mut ctx).map_err(ctxmsg)?;
+            crate::print::to_json(ev, &v.get(), &mut json, &mut ctx)?;
             match key {
                 "builder" => drv.builder = ev.force_str(v)?.s.to_string(),
                 "system" => drv.platform = ev.force_plain_str(v)?,
                 "outputHash" => output_hash = Some(ev.force_plain_str(v)?),
                 "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(v)?),
-                "outputHashMode" => hash_mode = Some(ev.force_plain_str(v)?),
+                "outputHashMode" => hash_mode = Some(hash_prefix(ev, &ev.force_plain_str(v)?)?),
                 "outputs" => {
                     let l = ev.force_list(v)?;
                     outputs =
@@ -212,19 +233,30 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 _ => {}
             }
         } else {
-            let s = ev.coerce_to_string(v, &coerce, &mut ctx).map_err(ctxmsg)?;
+            let s = ev.coerce_to_string(v, &coerce, &mut ctx)?;
             match key {
                 "builder" => drv.builder = s.clone(),
                 "system" => drv.platform = s.clone(),
                 "outputHash" => output_hash = Some(s.clone()),
                 "outputHashAlgo" => output_hash_algo = Some(s.clone()),
-                "outputHashMode" => hash_mode = Some(s.clone()),
+                "outputHashMode" => hash_mode = Some(hash_prefix(ev, &s)?),
                 "outputs" => {
                     outputs = parse_outputs(s.split_whitespace().map(String::from).collect())?
                 }
                 _ => {}
             }
             drv.env.insert(key.to_string(), s);
+        }
+        Ok(())
+    };
+    for (k, v) in attrs.iter() {
+        if k.as_str() != "__ignoreNulls" {
+            add(k, v).within_with(|| {
+                Frame::new(
+                    format!("while evaluating attribute '{k}' of derivation '{name}'"),
+                    attrs.position(k),
+                )
+            })?;
         }
     }
     if !structured && drv.env.contains_key("__json") {
@@ -275,8 +307,10 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
     if drv.platform.is_empty() {
         return err("required attribute 'system' missing");
     }
-    if name.ends_with(".drv") {
-        return err("derivation names are not allowed to end in '.drv'");
+    if name.ends_with(".drv") && !(hash_mode == Some("text:") && outputs == ["out"]) {
+        return err(
+            "derivation names are allowed to end in '.drv' only if they produce a single derivation file",
+        );
     }
 
     if let Some(h) = output_hash {
@@ -296,19 +330,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         } else {
             Hash::parse(&h, algo).or_else(|e| err(format!("invalid outputHash: {e}")))?
         };
-        let prefix = match hash_mode.as_deref() {
-            None | Some("flat") => "",
-            Some("recursive") | Some("nar") => "r:",
-            Some("text") => {
-                ev.opts.require_feature("dynamic-derivations")?;
-                "text:"
-            }
-            Some("git") => {
-                ev.opts.require_feature("git-hashing")?;
-                "git:"
-            }
-            Some(m) => return err(format!("invalid value '{m}' for 'outputHashMode'")),
-        };
+        let prefix = hash_mode.unwrap_or("");
         drv.outputs.insert(
             "out".into(),
             Output {
@@ -327,19 +349,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 .ok_or(())
                 .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
         };
-        let prefix = match hash_mode.as_deref() {
-            None | Some("recursive") | Some("nar") => "r:",
-            Some("flat") => "",
-            Some("text") => {
-                ev.opts.require_feature("dynamic-derivations")?;
-                "text:"
-            }
-            Some("git") => {
-                ev.opts.require_feature("git-hashing")?;
-                "git:"
-            }
-            Some(m) => return err(format!("invalid value '{m}' for 'outputHashMode'")),
-        };
+        let prefix = hash_mode.unwrap_or("r:");
         let hash = if impure { "impure" } else { "" };
         for o in &outputs {
             drv.outputs.insert(

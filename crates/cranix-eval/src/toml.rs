@@ -106,20 +106,36 @@ pub fn from_toml_with(src: &str, timestamps: bool) -> R<Value> {
         depth: 0,
     };
     p.document().map_err(|e| {
-        let (line, col) = p.line_col();
+        // What Nix finds wrong with a document that toml11 has read.
+        let read = e.msg.starts_with("input string") || e.msg.starts_with("Dates and times");
+        let msg = match read {
+            true if e.msg.starts_with("input") => format!("error: {}", e.msg),
+            true => e.msg.to_string(),
+            false => p.excerpt(&e.msg),
+        };
         Box::new(crate::error::EvalError::new(
             crate::error::ErrKind::Other,
-            format!("while parsing TOML: {} at line {line}, column {col}", e.msg),
+            format!("while parsing TOML: {msg}"),
         ))
     })
 }
 
 impl Parser<'_> {
-    fn line_col(&self) -> (usize, usize) {
+    /// `msg` with the line that the parser is at, as toml11 shows it. What
+    /// is wrong there follows the message after a line break.
+    fn excerpt(&self, msg: &str) -> String {
         let upto = &self.s[..self.i.min(self.s.len())];
         let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
-        let col = upto.len() - upto.iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
-        (line, col)
+        let start = upto.iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1);
+        let text = self.s[start..].split(|&c| c == b'\n').next();
+        let text = String::from_utf8_lossy(text.unwrap_or_default());
+        let (msg, what) = msg.split_once('\n').unwrap_or((msg, "here"));
+        let number = line.to_string();
+        let (pad, col) = (" ".repeat(number.len()), " ".repeat(upto.len() - start));
+        format!(
+            "[error] {msg}\n{pad}--> fromTOML\n {pad} |\n {number} | {}\n {pad} | {col}^-- {what}",
+            text.trim_end_matches('\r')
+        )
     }
 
     fn peek(&self) -> Option<u8> {
@@ -659,7 +675,7 @@ fn digits(s: &str, ok: impl Fn(u8) -> bool) -> Option<String> {
 fn parse_number(tok: &str) -> Result<Value, Option<String>> {
     let too_large = || {
         Some(
-            "[error] toml::parse_dec_integer: too large integer: current max digits = 2^63"
+            "toml::parse_dec_integer: too large integer: current max digits = 2^63\nmust be < 2^63"
                 .to_string(),
         )
     };

@@ -21,7 +21,8 @@ use smallvec::SmallVec;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Expr, FormalsDef, Key, LambdaDef, leak};
-use crate::eval::{Eval, R, builtin_frame, builtin_of};
+use crate::eval::{Eval, R, builtin_frame, builtin_of, is_update, operand_frame, side_part};
+use crate::place::Part;
 use crate::value::{Context, Env, Value};
 
 pub enum Op {
@@ -55,7 +56,7 @@ pub enum Op {
         target: u32,
         pos: Pos,
     },
-    Assert(Pos),
+    Assert(&'static Expr, Pos),
     /// Checks the Boolean operand of `&&`, `||` or `->`.
     BoolOperand {
         right: bool,
@@ -73,18 +74,27 @@ pub enum Op {
     Not(Pos),
     Neg(Pos),
     StrStart,
-    StrPart(Pos),
+    /// Appends a part of the string at the position.
+    StrPart(Pos, u32),
     StrEnd,
     /// Starts an interpolated path with the string on the stack.
     PathStart,
-    PathPart(Pos),
+    PathPart(Pos, u32),
     PathEnd,
 }
 
 enum RegionKind {
+    /// A comparison that is the negation of another.
+    Negated(Pos),
     Locate(Pos),
     Cond(Pos),
     Assert(Pos),
+    /// The operand of `!`.
+    Not(Pos),
+    /// The operand on a side of an operator.
+    Operand(&'static str, BinOp, Pos),
+    /// An error without a position is that of a part of the construct.
+    Part(Pos, Part),
     /// An operator that is the builtin of the name in Nix.
     Builtin(&'static str, Pos),
 }
@@ -137,7 +147,11 @@ fn leak_slice<T>(v: Vec<T>) -> &'static [T] {
 /// Rewrites `e`, an expression the evaluator starts from, into a chunk.
 pub fn lower(e: &'static Expr) -> &'static Expr {
     match e {
-        Expr::Const(_) | Expr::Local { .. } | Expr::Code(_) => e,
+        Expr::Const(_)
+        | Expr::Local { .. }
+        | Expr::Located(..)
+        | Expr::Code(_)
+        | Expr::Traced(_) => e,
         Expr::Lambda(def) => leak(Expr::Lambda(lower_lambda(def))),
         _ => leak(Expr::Code(Code {
             src: e,
@@ -210,19 +224,47 @@ impl Builder {
         }
     }
 
+    /// Emits part `i` of the string or path at `pos`.
+    fn part(&mut self, e: &'static Expr, pos: Pos, i: u32) {
+        let start = self.here();
+        self.r#gen(e);
+        self.region(start, RegionKind::Part(pos, Part::Inside(i)));
+    }
+
+    /// Emits an operand of the operator at `pos`.
+    fn operand(&mut self, e: &'static Expr, side: &'static str, op: BinOp, pos: Pos) {
+        let start = self.here();
+        self.r#gen(e);
+        self.region(start, RegionKind::Part(pos, side_part(side)));
+        let framed = match op {
+            BinOp::And | BinOp::Or | BinOp::Impl => true,
+            BinOp::Update => !is_update(e),
+            _ => false,
+        };
+        if framed {
+            self.region(start, RegionKind::Operand(side, op, pos));
+        }
+    }
+
     /// Emits the ops that evaluate `e` strictly and push its value.
     fn r#gen(&mut self, e: &'static Expr) {
         match e {
             Expr::Const(v) => self.ops.push(Op::Const(v.clone())),
             Expr::Local { up, idx } => self.ops.push(Op::Local { up: *up, idx: *idx }),
-            Expr::WithVar { .. } | Expr::CurPos(_) | Expr::Code(_) => self.ops.push(Op::Tree(e)),
+            Expr::WithVar { .. }
+            | Expr::CurPos(_)
+            | Expr::Code(_)
+            | Expr::Located(..)
+            | Expr::Traced(_) => self.ops.push(Op::Tree(e)),
             Expr::Select {
                 e,
                 path,
                 default,
                 pos,
             } => {
+                let start = self.here();
                 self.r#gen(e);
+                self.region(start, RegionKind::Locate(*pos));
                 self.ops.push(Op::Select {
                     path: lower_keys(path),
                     default: default.map(lower),
@@ -256,7 +298,9 @@ impl Builder {
             Expr::List(items) => self.ops.push(Op::List(lower_all(items))),
             Expr::Lambda(def) => self.ops.push(Op::Closure(lower_lambda(def))),
             Expr::App { f, args, pos } => {
+                let start = self.here();
                 self.r#gen(f);
+                self.region(start, RegionKind::Locate(*pos));
                 for a in args.iter() {
                     self.ops.push(Op::Call {
                         arg: lower(a),
@@ -272,6 +316,7 @@ impl Builder {
             Expr::If { c, t, e, pos } => {
                 let start = self.here();
                 self.r#gen(c);
+                self.region(start, RegionKind::Part(*pos, Part::Operand));
                 self.region(start, RegionKind::Cond(*pos));
                 let branch = self.here();
                 self.ops.push(Op::Branch {
@@ -288,8 +333,9 @@ impl Builder {
             Expr::Assert { c, body, pos } => {
                 let start = self.here();
                 self.r#gen(c);
+                self.region(start, RegionKind::Part(*pos, Part::Operand));
                 self.region(start, RegionKind::Assert(*pos));
-                self.ops.push(Op::Assert(*pos));
+                self.ops.push(Op::Assert(c, *pos));
                 self.r#gen(body);
             }
             Expr::BinOp {
@@ -307,7 +353,7 @@ impl Builder {
                             BinOp::Or => (true, true),
                             _ => (false, true),
                         };
-                        self.r#gen(l);
+                        self.operand(l, "left", *op, *pos);
                         self.ops.push(Op::BoolOperand {
                             right: false,
                             op: *op,
@@ -319,7 +365,7 @@ impl Builder {
                             result,
                             target: 0,
                         });
-                        self.r#gen(r);
+                        self.operand(r, "right", *op, *pos);
                         self.ops.push(Op::BoolOperand {
                             right: true,
                             op: *op,
@@ -327,39 +373,52 @@ impl Builder {
                         });
                         self.patch(sc);
                     }
+                    BinOp::Update => {
+                        self.operand(r, "right", *op, *pos);
+                        self.operand(l, "left", *op, *pos);
+                        self.ops.push(Op::BinOp(*op, *left, *pos));
+                    }
                     _ => {
-                        self.r#gen(l);
-                        self.r#gen(r);
+                        self.operand(l, "left", *op, *pos);
+                        self.operand(r, "right", *op, *pos);
                         self.ops.push(Op::BinOp(*op, *left, *pos));
                     }
                 }
                 if let Some(name) = builtin_of(*op) {
                     self.region(start, RegionKind::Builtin(name, *pos));
                 }
+                if let BinOp::Le | BinOp::Ge = op {
+                    self.region(start, RegionKind::Negated(*pos));
+                }
                 self.region(start, RegionKind::Locate(*pos));
             }
             Expr::Not(e, pos) => {
+                let start = self.here();
                 self.r#gen(e);
+                self.region(start, RegionKind::Part(*pos, Part::Operand));
+                self.region(start, RegionKind::Not(*pos));
                 self.ops.push(Op::Not(*pos));
             }
             Expr::Neg(e, pos) => {
+                let start = self.here();
                 self.r#gen(e);
+                self.region(start, RegionKind::Builtin("sub", *pos));
                 self.ops.push(Op::Neg(*pos));
             }
             Expr::Concat { parts, path, pos } => {
                 if *path {
                     self.r#gen(parts[0]);
                     self.ops.push(Op::PathStart);
-                    for p in &parts[1..] {
-                        self.r#gen(p);
-                        self.ops.push(Op::PathPart(*pos));
+                    for (i, p) in parts.iter().enumerate().skip(1) {
+                        self.part(p, *pos, i as u32);
+                        self.ops.push(Op::PathPart(*pos, i as u32));
                     }
                     self.ops.push(Op::PathEnd);
                 } else {
                     self.ops.push(Op::StrStart);
-                    for p in parts.iter() {
-                        self.r#gen(p);
-                        self.ops.push(Op::StrPart(*pos));
+                    for (i, p) in parts.iter().enumerate() {
+                        self.part(p, *pos, i as u32);
+                        self.ops.push(Op::StrPart(*pos, i as u32));
                     }
                     self.ops.push(Op::StrEnd);
                 }
@@ -408,9 +467,15 @@ impl Eval {
         for reg in chunk.regions.iter().filter(|g| g.start <= pc && pc < g.end) {
             r = match reg.kind {
                 RegionKind::Locate(pos) => self.locate_at(r, pos),
+                RegionKind::Part(pos, part) => self.locate_part(r, pos, part),
+                RegionKind::Negated(pos) => self.add_frame(r, || crate::eval::negated_frame(pos)),
+                RegionKind::Not(pos) => self.add_frame(r, || Eval::not_frame(pos)),
+                RegionKind::Operand(side, op, pos) => {
+                    self.add_frame(r, || operand_frame(side, op, pos))
+                }
                 RegionKind::Cond(pos) => self.add_frame(r, || Eval::cond_frame(pos)),
                 RegionKind::Builtin(name, pos) => self.add_frame(r, || builtin_frame(name, pos)),
-                RegionKind::Assert(pos) => self.add_frame(r, || self.assert_frame(pos)),
+                RegionKind::Assert(pos) => self.add_frame(r, || Eval::assert_frame(pos)),
             };
         }
         match r {
@@ -464,9 +529,9 @@ impl Eval {
                     *pc = *target as usize;
                 }
             }
-            Op::Assert(pos) => {
+            Op::Assert(cond, pos) => {
                 let v = stack.pop().unwrap();
-                self.assert_check(v, *pos)?;
+                self.assert_check(v, cond, env, *pos)?;
             }
             Op::BoolOperand { right, op, pos } => {
                 let v = stack.pop().unwrap();
@@ -487,8 +552,12 @@ impl Eval {
                 }
             }
             Op::BinOp(op, left, pos) => {
-                let b = stack.pop().unwrap();
-                let a = stack.pop().unwrap();
+                let mut b = stack.pop().unwrap();
+                let mut a = stack.pop().unwrap();
+                if *op == BinOp::Update {
+                    // The right operand came first.
+                    std::mem::swap(&mut a, &mut b);
+                }
                 stack.push(self.binop_values(*op, a, b, *left, *pos)?);
             }
             Op::Not(pos) => {
@@ -500,10 +569,10 @@ impl Eval {
                 stack.push(self.neg(v, *pos)?);
             }
             Op::StrStart => strs.push((String::new(), Context::new())),
-            Op::StrPart(pos) => {
+            Op::StrPart(pos, i) => {
                 let v = stack.pop().unwrap();
                 let (s, ctx) = strs.last_mut().unwrap();
-                self.str_part(s, ctx, &v, *pos)?;
+                self.str_part(s, ctx, &v, *pos, *i)?;
             }
             Op::StrEnd => {
                 let (s, ctx) = strs.pop().unwrap();
@@ -513,10 +582,10 @@ impl Eval {
                 Some(Value::Str(s)) => strs.push((s.s.to_string(), Context::new())),
                 _ => unreachable!(),
             },
-            Op::PathPart(pos) => {
+            Op::PathPart(pos, i) => {
                 let v = stack.pop().unwrap();
                 let (s, _) = strs.last_mut().unwrap();
-                self.path_part(s, &v, *pos)?;
+                self.path_part(s, &v, *pos, *i)?;
             }
             Op::PathEnd => {
                 let (s, _) = strs.pop().unwrap();

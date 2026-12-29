@@ -42,6 +42,7 @@ impl EvalCache {
             || restricted
             || !ev.opts.pure
             || !cli.settings.eval_cache
+            || cli.debugger
             || cli.settings.eval_profiler != "disabled"
             || locked.flake.force_dirty
         {

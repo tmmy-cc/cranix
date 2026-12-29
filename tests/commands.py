@@ -38,6 +38,8 @@ REPLACE = [
     (r"\x1b\[[0-9;]*m", ""),
     # The numbers of cranix for the progress.
     (r"^((?:building|checking outputs of) '.*'(?: on '.*')?) \(\d+/\d+\)$", r"\1..."),
+    (r"^cranix debugger, compatible with Nix 2\.35$", "Nix 2.35.6 debugger"),
+    (r"^cranix repl, compatible with Nix 2\.35$", "Nix 2.35.6"),
     (r"[0-9a-df-np-sv-z]{32}(?=-|\b)", "H"),
     (r"(sha256|sha1|sha512|md5)[:-][0-9A-Za-z+/=]+", r"\1:X"),
     (r"/[^ ']*/(?:cra)?nix-(shell|develop|channels)[-.][-.0-9a-zA-Z]*", "TMP"),
