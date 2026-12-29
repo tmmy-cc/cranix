@@ -19,7 +19,7 @@ pub fn parse_input_path(s: &str) -> Result<InputPath, String> {
     let mut v = Vec::new();
     for e in s.split('/').filter(|e| !e.is_empty()) {
         if !cranix_fetchers::url::flake_id_regex().is_match(e) {
-            return Err(format!("invalid flake input path element '{e}'"));
+            return Err(format!("invalid flake input attribute path element '{e}'"));
         }
         v.push(e.to_string());
     }

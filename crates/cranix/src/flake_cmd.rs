@@ -86,9 +86,17 @@ pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
             "--impure" => f.impure = true,
             "--no-write-lock-file" => f.lock.write_lock_file = false,
             "--no-update-lock-file" => f.lock.update_lock_file = false,
-            "--recreate-lock-file" => f.lock.recreate_lock_file = true,
+            "--recreate-lock-file" => {
+                cranix_fetchers::warn(
+                    "'--recreate-lock-file' is deprecated and will be removed in a future version; use 'nix flake update' instead.",
+                );
+                f.lock.recreate_lock_file = true;
+            }
             "--commit-lock-file" => f.lock.commit_lock_file = true,
-            "--no-registries" => f.lock.use_registries = Some(false),
+            "--no-registries" => {
+                cranix_fetchers::warn("'--no-registries' is deprecated; use '--no-use-registries'");
+                f.lock.use_registries = Some(false);
+            }
             "--refresh" => cranix_fetchers::set_settings(|s| s.tarball_ttl = 0),
             "--reference-lock-file" => f.lock.reference_lock_file = Some(val(&a)?),
             "--output-lock-file" => f.lock.output_lock_file = Some(val(&a)?),
@@ -97,6 +105,9 @@ pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
                 f.inputs_from.get_mut().push(r);
             }
             "--update-input" => {
+                cranix_fetchers::warn(
+                    "'--update-input' is a deprecated alias for 'flake update' and will be removed in a future version.",
+                );
                 let p = parse_input_path(&val(&a)?)?;
                 if p.is_empty() {
                     return Err("--update-input was passed a zero-length input path, which would refer to the flake itself, not an input".into());
@@ -104,9 +115,11 @@ pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
                 f.lock.input_updates.insert(p);
             }
             "--override-input" => {
+                // What is given for one command is not for the lock file.
+                f.lock.write_lock_file = false;
                 let p = parse_input_path(&val(&a)?)?;
                 if p.is_empty() {
-                    return Err("--override-input: input path to be overridden cannot be zero-length; it would refer to the flake itself, not an input".into());
+                    return Err("--override-input was passed a zero-length input path, which would refer to the flake itself, not an input".into());
                 }
                 let r = flakeref::parse(&val(&a)?, Some(&crate::cwd()), true, true)?;
                 f.lock.input_overrides.push((p, r));
@@ -643,7 +656,10 @@ fn clone_source(input: &cranix_fetchers::Input) -> Result<(String, Option<String
             if get("rev").is_some() {
                 return Err("cloning a specific revision is not implemented".into());
             }
-            get("url").ok_or("the Git input has no 'url'")?
+            match cranix_fetchers::git::local_path(input) {
+                Some(path) => path,
+                None => get("url").ok_or("the Git input has no 'url'")?,
+            }
         }
         t @ ("github" | "gitlab" | "sourcehut") => {
             if get("rev").is_some() && branch.is_none() {
@@ -701,6 +717,37 @@ fn archive_inputs(
         out.insert(name.clone(), entry);
     }
     Ok(out.into())
+}
+
+/// Fetches the inputs of `node` and theirs into the store. Prints what
+/// fails, and returns whether nothing did.
+fn prefetch_inputs(
+    ev: &Eval,
+    node: &std::rc::Rc<cranix_eval::flake::lockfile::Node>,
+    done: &mut Vec<std::rc::Rc<cranix_eval::flake::lockfile::Node>>,
+) -> bool {
+    use cranix_eval::flake::lockfile::Edge;
+    if done.iter().any(|d| std::rc::Rc::ptr_eq(d, node)) {
+        return true;
+    }
+    done.push(node.clone());
+    let mut ok = true;
+    if let Some(l) = &node.locked
+        // A relative path is part of its parent's source.
+        && l.locked.input.relative_path().is_none()
+    {
+        crate::progress::step(&format!("fetching '{}'", l.locked));
+        if let Err(e) = l.locked.fetch_tree(&ev.store) {
+            eprintln!("error: {e}");
+            ok = false;
+        }
+    }
+    for edge in node.inputs.borrow().values() {
+        if let Edge::Node(n) = edge {
+            ok &= prefetch_inputs(ev, n, done);
+        }
+    }
+    ok
 }
 
 fn metadata(ev: &Eval, lf: &LockedFlake, json: bool) -> R<String> {
@@ -1249,6 +1296,7 @@ fn check_flake(
                 found: Checked::default(),
             };
             let before = cranix_fetchers::messages();
+            crate::progress::step("evaluating flake");
             let found = checker.run(&flake::call_flake(ev, &lf)?)?;
             // What the evaluation itself printed has to appear every time.
             let silent = cranix_fetchers::messages() - before == found.warnings.len();
@@ -1374,7 +1422,10 @@ pub fn place_link(link: &Path, target: &str) -> Result<(), String> {
     }
     std::os::unix::fs::symlink(target, link).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => {
-            format!("cannot create symlink '{}'; already exists", link.display())
+            format!(
+                "cannot create symlink \"{}\"; already exists",
+                link.display()
+            )
         }
         _ => format!("creating '{}': {e}", link.display()),
     })
@@ -1394,42 +1445,64 @@ fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Vec<StorePath> {
     drvs.iter().filter(of).cloned().collect()
 }
 
-fn copy_template(src: &Path, dst: &Path, created: &mut Vec<String>) -> Result<(), String> {
-    for e in std::fs::read_dir(src).map_err(|e| e.to_string())? {
-        let e = e.map_err(|e| e.to_string())?;
-        let from = e.path();
-        let to = dst.join(e.file_name());
-        let md = std::fs::symlink_metadata(&from).map_err(|e| e.to_string())?;
+/// What copying a template did.
+#[derive(Default)]
+struct Copied {
+    /// The files and directories that are there now.
+    written: Vec<String>,
+    /// Files that were there with other contents.
+    conflicts: usize,
+}
+
+/// Copies the template at `src`, which prints as `shown`, over `dst`.
+/// Files that exist stay as they are.
+fn copy_template(src: &Path, shown: &str, dst: &Path, done: &mut Copied) -> Result<(), String> {
+    let failed = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(dst).map_err(|e| failed(dst, e))?;
+    let mut names = std::fs::read_dir(src)
+        .and_then(|d| {
+            d.map(|e| e.map(|e| e.file_name()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|e| failed(src, e))?;
+    names.sort();
+    for name in names {
+        let (from, to) = (src.join(&name), dst.join(&name));
+        let shown = format!("{shown}/{}", name.to_string_lossy());
+        let md = std::fs::symlink_metadata(&from).map_err(|e| failed(&from, e))?;
         if md.is_dir() {
-            std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-            copy_template(&from, &to, created)?;
+            copy_template(&from, &shown, &to, done)?;
         } else if to.symlink_metadata().is_ok() {
-            if std::fs::read(&from).ok() != std::fs::read(&to).ok() {
-                return Err(format!(
-                    "refusing to overwrite existing file '{}'\n please merge it manually with '{}'",
-                    to.display(),
-                    from.display()
-                ));
-            }
-        } else {
-            if md.is_symlink() {
-                std::os::unix::fs::symlink(
-                    std::fs::read_link(&from).map_err(|e| e.to_string())?,
-                    &to,
-                )
-                .map_err(|e| e.to_string())?;
+            let same = match md.is_symlink() {
+                true => std::fs::read_link(&from).ok() == std::fs::read_link(&to).ok(),
+                false => std::fs::read(&from).ok() == std::fs::read(&to).ok(),
+            };
+            if same {
+                eprintln!("skipping identical file: {shown}");
             } else {
-                std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
-                use std::os::unix::fs::PermissionsExt;
-                let exec = md.permissions().mode() & 0o100 != 0;
-                std::fs::set_permissions(
-                    &to,
-                    std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
-                )
-                .map_err(|e| e.to_string())?;
+                eprintln!(
+                    "refusing to overwrite existing file \"{}\"\n please merge it manually with '{shown}'",
+                    to.display()
+                );
+                done.conflicts += 1;
             }
-            created.push(to.display().to_string());
+            continue;
+        } else if md.is_symlink() {
+            std::fs::read_link(&from)
+                .and_then(|l| std::os::unix::fs::symlink(l, &to))
+                .map_err(|e| failed(&to, e))?;
+        } else {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = match md.permissions().mode() & 0o100 {
+                0 => 0o644,
+                _ => 0o755,
+            };
+            std::fs::copy(&from, &to)
+                .and_then(|_| std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode)))
+                .map_err(|e| failed(&to, e))?;
         }
+        eprintln!("wrote: \"{}\"", to.display());
+        done.written.push(to.display().to_string());
     }
     Ok(())
 }
@@ -1440,9 +1513,12 @@ pub fn cmd_flake(
     json_pretty: &crate::JsonPretty,
 ) -> Result<(), String> {
     let mut args = args.to_vec();
-    if matches!(args.first().map(String::as_str), Some("lock" | "update"))
-        && let Some(f) = args.iter().find(|a| *a == "--no-write-lock-file")
-    {
+    let refused: &[&str] = match args.first().map(String::as_str) {
+        Some("lock") => &["--no-write-lock-file"],
+        Some("update") => &["--no-write-lock-file", "--no-update-lock-file"],
+        _ => &[],
+    };
+    if let Some(f) = args.iter().find(|a| refused.contains(&a.as_str())) {
         return Err(format!("unrecognised flag '{f}'"));
     }
     let flags = take_flake_flags(&mut args)?;
@@ -1558,7 +1634,9 @@ pub fn cmd_flake(
             "prefetch-inputs" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
                 let lf = flake::lock_flake(&ev, &r, &flags.lock)?;
-                archive_inputs(&ev, &lf.lock_file.root, false, &mut Vec::new()).or_else(err)?;
+                if !prefetch_inputs(&ev, &lf.lock_file.root, &mut Vec::new()) {
+                    std::process::exit(1);
+                }
             }
             // `flake clone REF --dest DIR`: a Git clone of the repository
             // the flake lives in.
@@ -1614,6 +1692,7 @@ pub fn cmd_flake(
             }
             "lock" => {
                 let r = flake_ref_arg(&positional).or_else(err)?;
+                cranix_fetchers::set_settings(|s| s.tarball_ttl = 0);
                 let mut l = flags.lock.clone();
                 l.write_lock_file = true;
                 l.fail_on_unlocked = true;
@@ -1621,7 +1700,9 @@ pub fn cmd_flake(
             }
             "update" => {
                 // `flake update [INPUTS...] [--flake REF]`
+                cranix_fetchers::set_settings(|s| s.tarball_ttl = 0);
                 let mut l = flags.lock.clone();
+                l.write_lock_file = true;
                 let mut fref = ".".to_string();
                 let mut inputs = Vec::new();
                 let mut it = args.iter();
@@ -1636,11 +1717,21 @@ pub fn cmd_flake(
                     l.recreate_lock_file = true;
                 } else {
                     for i in inputs {
-                        let p = parse_input_path(&i).or_else(err)?;
-                        if p.is_empty() {
-                            return err(
-                                "input path to be updated cannot be zero-length; it would refer to the flake itself, not an input",
-                            );
+                        let p = parse_input_path(&i).and_then(|p| match p.is_empty() {
+                            true => Err("input path to be updated cannot be zero-length; it would refer to the flake itself, not an input".into()),
+                            false => Ok(p),
+                        });
+                        let p = p.or_else(|e| {
+                            cranix_fetchers::warn(format!(
+                                "Invalid flake input '{i}'. To update a specific flake, use 'nix flake update --flake {i}' instead."
+                            ));
+                            err(e)
+                        })?;
+                        if l.input_updates.contains(&p) {
+                            cranix_fetchers::warn(format!(
+                                "Input '{}' was specified multiple times. You may have done this by accident.",
+                                print_input_path(&p)
+                            ));
                         }
                         l.input_updates.insert(p);
                     }
@@ -1701,16 +1792,21 @@ pub fn cmd_flake(
                 let mut tmpl = "templates".to_string();
                 let mut it = args.iter();
                 let mut dest = crate::cwd();
+                let mut positional_dest = None;
                 while let Some(a) = it.next() {
                     if a == "-t" || a == "--template" {
                         tmpl = it.next().cloned().unwrap_or(tmpl);
                     } else if sub == "new" && !a.starts_with('-') {
+                        positional_dest = Some(a);
                         dest = if a.starts_with('/') {
                             a.clone()
                         } else {
                             format!("{}/{a}", crate::cwd())
                         };
                     }
+                }
+                if sub == "new" && positional_dest.is_none() {
+                    return err("more arguments are required");
                 }
                 let (r, frag) =
                     flakeref::parse_with_fragment(&tmpl, Some(&crate::cwd()), false, true)
@@ -1729,38 +1825,62 @@ pub fn cmd_flake(
                         break;
                     }
                 }
-                let t = found
-                    .ok_or(())
-                    .or_else(|_| err(format!("flake '{}' does not provide a template", r)))?;
+                let t = found.ok_or(()).or_else(|_| {
+                    let names: Vec<String> = cands.iter().map(|c| format!("'{c}'")).collect();
+                    err(format!(
+                        "flake '{r}' does not provide attribute {}",
+                        names.join(" or ")
+                    ))
+                })?;
                 let ta = ev.force_attrs(&t)?;
                 let p = ta
                     .get_str("path")
                     .ok_or(())
                     .or_else(|_| err("template has no 'path' attribute"))?;
                 let src = ev.coerce_to_path(&p, &mut Default::default())?;
-                std::fs::create_dir_all(&dest).or_else(|e| err(e.to_string()))?;
-                let mut created = Vec::new();
-                copy_template(&ev.store.resolve(&src), Path::new(&dest), &mut created)
+                let mut done = Copied::default();
+                copy_template(&ev.store.resolve(&src), &src, Path::new(&dest), &mut done)
                     .or_else(err)?;
-                for c in &created {
-                    eprintln!("wrote: \"{c}\"");
-                }
                 if let Some(m) = ta.get_str("welcomeText") {
                     eprintln!("{}", ev.force_text(&m)?);
                 }
-                if std::path::Path::new(&dest).join(".git").exists() && !created.is_empty() {
+                if std::path::Path::new(&dest).join(".git").exists() && !done.written.is_empty() {
                     let _ = std::process::Command::new("git")
                         .arg("-C")
                         .arg(&dest)
                         .args(["add", "--intent-to-add", "--force", "--"])
-                        .args(&created)
+                        .args(&done.written)
                         .status();
+                }
+                if done.conflicts > 0 {
+                    return err(format!(
+                        "encountered {} conflicts - see above",
+                        done.conflicts
+                    ));
                 }
             }
             "" => {
-                return err("usage: cranix flake metadata|show|lock|update|check|init|new [FLAKE]");
+                let names = [
+                    "archive",
+                    "check",
+                    "clone",
+                    "info",
+                    "init",
+                    "lock",
+                    "metadata",
+                    "new",
+                    "prefetch",
+                    "prefetch-inputs",
+                    "show",
+                    "update",
+                ];
+                return err(format!(
+                    "{} flake requires a sub-command. Available sub-commands:\n\n  \u{b7} {}",
+                    crate::multicall::program().unwrap_or("cranix"),
+                    names.join("\n  \u{b7} ")
+                ));
             }
-            s => return err(format!("unknown flake subcommand '{s}'")),
+            s => return err(format!("'{s}' is not a recognised command")),
         }
         Ok(())
     })();
@@ -1991,9 +2111,17 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
     let mut stdin = false;
     let mut it = mine.into_iter();
     while let Some(a) = it.next() {
+        let mut given = 0;
         let mut value = || {
-            it.next()
-                .ok_or_else(|| format!("flag '{a}' requires more arguments"))
+            let v = it.next().ok_or_else(|| {
+                let wanted = match a.as_str() {
+                    "-s" | "--set-env-var" | "--redirect" => 2,
+                    _ => 1,
+                };
+                format!("flag '{a}' requires {wanted} argument(s), but only {given} were given")
+            });
+            given += 1;
+            v
         };
         if cmd != "print-dev-env" && env.add(&a, &mut value)? {
             continue;
@@ -2027,7 +2155,7 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
     match after.split_first() {
         Some((a, after)) if a != "--" => {
             if after.is_empty() {
-                return Err(format!("flag '{a}' requires at least 1 argument"));
+                return Err("--command requires at least one argument".into());
             }
             // `--` ends the options of cranix only before the command.
             r.command = Some(after.to_vec());
@@ -2078,6 +2206,8 @@ pub fn cmd_run_like(
     let show = |e: Box<cranix_eval::eval::EvalError>| crate::render_error(&ev, cli, &e);
     match cmd {
         "run" => {
+            // Where the value is in its flake.
+            let mut at = String::new();
             let v = match a.source.is_value() {
                 true => a.source.select(&ev, cli, &mut None, &a.specs[0]),
                 false if installable::names_store_path(&ev.store.dir, &a.specs[0]) => {
@@ -2086,10 +2216,14 @@ pub fn cmd_run_like(
                         a.specs[0]
                     ));
                 }
-                false => eval_installable(&ev, cli, &a.source.flags, &a.specs[0], Kind::Run)
-                    .map(|s| s.value),
+                false => {
+                    eval_installable(&ev, cli, &a.source.flags, &a.specs[0], Kind::Run).map(|s| {
+                        at = format!("{}.", s.attr_path);
+                        s.value
+                    })
+                }
             };
-            let prog = program_of(&ev, cli, &v.map_err(show)?)?;
+            let prog = program_of(&ev, cli, &v.map_err(show)?, &at)?;
             let real = ev.store.resolve(&prog);
             exec(&real.to_string_lossy(), &a.rest, &BTreeMap::new())
         }
@@ -2115,15 +2249,24 @@ pub fn cmd_run_like(
     }
 }
 
-/// Builds the app or package `v` and returns its program.
-fn program_of(ev: &Eval, cli: &Cli, v: &Value) -> Result<String, String> {
+/// Builds the app or package `v`, whose attributes are below `at`, and
+/// returns its program.
+fn program_of(ev: &Eval, cli: &Cli, v: &Value, at: &str) -> Result<String, String> {
     let show = |e: Box<cranix_eval::eval::EvalError>| crate::render_error(ev, cli, &e);
-    let a = ev.force_attrs(v).map_err(show)?;
-    let is_app = matches!(a.get_str("type").map(|t| ev.force(&t)), Some(Ok(Value::Str(ref s))) if s.s == *"app");
+    let Value::Attrs(a) = ev.force(v).map_err(show)? else {
+        return Err(format!("attribute '{at}type' does not exist"));
+    };
+    let ty = a
+        .get_str("type")
+        .ok_or_else(|| format!("attribute '{at}type' does not exist"))?;
+    let ty = ev.force_plain_str(&ty).map_err(show)?;
+    let is_app = at.starts_with("apps.") || at.starts_with("defaultApp.");
+    let wanted = if is_app { "app" } else { "derivation" };
+    if ty != wanted {
+        let at = at.trim_end_matches('.');
+        return Err(format!("attribute '{at}' should have type '{wanted}'"));
+    }
     if !is_app {
-        if a.get_str("type").is_none() {
-            return Err("attribute 'type' does not exist".into());
-        }
         let drvs = drvs_of(ev, v).map_err(show)?;
         let outs = realise(ev, cli, &drvs)?;
         let mp = main_program(ev, v).map_err(show)?;
@@ -2131,7 +2274,7 @@ fn program_of(ev: &Eval, cli: &Cli, v: &Value) -> Result<String, String> {
     }
     let p = a
         .get_str("program")
-        .ok_or("app has no 'program' attribute")?;
+        .ok_or_else(|| format!("attribute '{at}program' does not exist"))?;
     let mut ctx = Default::default();
     let opts = cranix_eval::eval::CoerceOpts {
         more: false,

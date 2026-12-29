@@ -162,6 +162,11 @@ pub const GLOBAL_OPTS: &[Opt] = &[
         &[OneOf(SYSTEMS)],
         "the value of builtins.currentSystem"
     ),
+    o!(
+        &["--offline"],
+        &[],
+        "use no substituters, and fetched flakes however old they are"
+    ),
     o!(&["--pure"], &[], "restrict impure builtins"),
     o!(
         &["--show-trace"],

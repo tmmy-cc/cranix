@@ -426,6 +426,20 @@ pub fn info(text: &str) {
     message(lvl::INFO, text);
 }
 
+/// Says that `text` begins, as [`detail`] does.
+pub fn step(text: &str) {
+    detail(&format!("{text}..."));
+}
+
+/// Prints what is going on where Nix prints it line by line: in a log and
+/// under one of Nix's names. In a terminal cranix shows results.
+pub fn detail(text: &str) {
+    use std::io::IsTerminal;
+    if crate::multicall::program().is_some() || !std::io::stderr().is_terminal() {
+        info(text);
+    }
+}
+
 /// Prints `text`, a message of `level`, on stderr in the chosen format.
 pub fn message(level: u64, text: &str) {
     let e = Event::Msg {

@@ -783,7 +783,7 @@ installable, and a passing `flake check`, keep their results (the printed value,
 build) in an evaluation cache under `$XDG_CACHE_HOME/cranix/eval-cache-v2`,
 one JSON file per flake fingerprint, so a repeated command on the same
 locked flake only locks it; derivations a cached entry names must be valid
-in the store. Dirty trees, unlocked inputs and `--impure` get no cache, and
+in the store. Unlocked inputs and `--impure` get no cache, and
 `--no-eval-cache` (the `eval-cache` setting) turns it off. `run`, `shell` and `develop` use outputs that
 are already in the host store and build the missing ones: through the
 daemon given with `--store` (such as `--store daemon` for the system Nix

@@ -375,7 +375,7 @@ even with `--no-eval-cache`.
 
 Nix's evaluation cache does not cover the final value of `nix eval` or
 `nix flake check`, so its times are the same with and without
-`--no-eval-cache`. Unlocked flakes, dirty trees and `--impure` are never
+`--no-eval-cache`. Unlocked flakes and `--impure` are never
 cached. These changes left the uncached path as it was: with the cache
 off, the tree walker took 0.31, 0.32, 0.43 and 2.18 s with the same peak
 memory before them, and 0.31, 0.32, 0.43 and 2.15 s after.

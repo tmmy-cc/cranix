@@ -19,6 +19,7 @@ names the Nix release it is compatible with.
 - `store verify` checks signatures (`--sigs-needed`, `--no-trust`) and works with caches and daemons. It, `store sign`, `copy-sigs`, `delete`, `dump-path` and `make-content-addressed` take installables, `--all`, `--stdin` and `--derivation`
 - `copy` between any two stores (`--from` with `--to`), with `--all`, `--derivation`, `--no-recursive` and `--substitute-on-destination`
 - `--debugger`, with `builtins.break`, `--ignore-try`, `debugger-on-trace`, `debugger-on-warn` and the commands `:bt`, `:env`, `:st`, `:s` and `:c`
+- `--offline`, which leaves out substituters and uses fetched flakes however old they are
 - `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
 
 ### Changed
@@ -36,6 +37,8 @@ names the Nix release it is compatible with.
 
 - A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends
 - `NIX_STORE_DIR` applies to daemons and to `local?root=…` stores
+- `--override-input` leaves the lock file as it is, `flake update` and `flake lock` look for new versions of inputs that were fetched a moment ago, and `flake new` and `flake init` go on after a file that is in the way
+- The evaluation of a flake in a Git working tree with changes is cached, and `flake metadata` shows its fingerprint
 - `throw` and `abort` refuse numbers, lists and other values that are no strings, as Nix does
 
 ## [0.3.1] - 2026-12-28

@@ -195,6 +195,7 @@ global options:
   --debugger        stop where the evaluation fails, in a REPL (:? lists its
                     commands); --ignore-try leaves out errors that tryEval catches
   --pretty, --no-pretty   print JSON indented on a terminal (the default there), or on one line
+  --offline         use no substituters, and fetched flakes however old they are
   --log-format raw|tree|internal-json
                     build output: plain lines (default), a live progress tree
                     (falls back to raw off a terminal or with NO_COLOR), or
@@ -400,6 +401,20 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                 let n = val("--option")?;
                 let v = val("--option")?;
                 cli.settings.set(&n, &v)?;
+            }
+            // For what a configuration leaves at its default.
+            "--offline" if !cli.rest.first().is_some_and(|c| c.starts_with("nix-")) => {
+                let defaults = Settings::default();
+                for (name, v) in [
+                    ("substitute", "false"),
+                    ("tarball-ttl", "4294967295"),
+                    ("download-attempts", "1"),
+                    ("connect-timeout", "1"),
+                ] {
+                    if cli.settings.get(name) == defaults.get(name) {
+                        cli.settings.set(name, v)?;
+                    }
+                }
             }
             "--relaxed-sandbox" => cli.settings.set("sandbox", "relaxed")?,
             // `-j4`, the short form of `--max-jobs 4`.

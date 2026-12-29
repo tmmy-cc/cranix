@@ -50,6 +50,12 @@ REPLACE = [
     (r"k1:[A-Za-z0-9+/=]{40,}", "k1:KEY"),
     (r'"registrationTime":\d+', '"registrationTime":N'),
     (r"lastModified=\d+", "lastModified=N"),
+    # They are of paths and times that differ.
+    (r"narHash=sha256:X(%2B|%2F|%3D|/[0-9A-Za-z]|[0-9A-Za-z+])*", "narHash=X"),
+    (r"(Fingerprint: +|\"fingerprint\":\")[0-9a-f]+H?", r"\1F"),
+    (r"\b([0-9a-f]{7}|[0-9a-f]{40}|[0-9a-f]{0,8}H)-dirty", "REV-dirty"),
+    (r'"lastModified": ?\d+', '"lastModified":N'),
+    (r"\b20\d\d-\d\d-\d\d( \d\d:\d\d:\d\d)?", "DATE"),
     (r"No such file or directory \(os error 2\)", "No such file or directory"),
     (r"'\"([^\"]*)\"'", r"'\1'"),
     (r'"(BASH|LINENO)":\{"type":"var","value":"[^"]*"\}', r'"\1":X'),

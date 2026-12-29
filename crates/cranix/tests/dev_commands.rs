@@ -102,7 +102,7 @@ fn templates_are_copied() {
     let said = String::from_utf8_lossy(&o.stderr).into_owned();
     assert!(o.status.success(), "{said}");
     assert!(said.contains("Welcome"), "{said}");
-    assert_eq!(said.matches("wrote: ").count(), 3, "{said}");
+    assert_eq!(said.matches("wrote: ").count(), 4, "{said}");
     assert_eq!(s.read("work/project/link"), "main\n");
     assert!(s.0.join("work/project/link").is_symlink());
 
@@ -117,7 +117,10 @@ fn templates_are_copied() {
     assert_eq!(s.read("work/flake.nix"), "{ }\n");
     let none = format!("{url}#three");
     let e = s.run(&["flake", "init", "-t", &none]).unwrap_err();
-    assert!(e.contains("does not provide a template"), "{e}");
+    assert!(
+        e.contains("does not provide attribute 'templates.three' or 'three'"),
+        "{e}"
+    );
 }
 
 /// A derivation with a shell hook that sets a variable and a function.
