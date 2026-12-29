@@ -237,8 +237,9 @@ global options:
   --pretty, --no-pretty   print JSON indented on a terminal (the default there), or on one line
   --offline         use no substituters, and fetched flakes however old they are
   --log-format tree|raw|raw-with-logs|bar|bar-with-logs|internal-json
-                    build output: plain lines (default), a live progress tree
-                    (falls back to raw off a terminal or with NO_COLOR), or
+                    build output: a live tree (default on a terminal; plain
+                    lines off it or with NO_COLOR), plain lines, the bar of
+                    Nix (the default of the 'nix' name), or
                     Nix's `@nix` activity messages, e.g. for `nom --json`
   --option NAME VALUE   set a setting; every setting NAME also has the flags
                     --NAME VALUE, --extra-NAME VALUE (lists) or --NAME/--no-NAME
