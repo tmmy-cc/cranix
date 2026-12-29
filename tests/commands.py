@@ -122,7 +122,7 @@ def main():
     # Short enough for the path of a socket.
     tmp = keep and os.path.abspath(keep) or os.path.realpath(tempfile.mkdtemp(prefix="cxc-", dir="/tmp"))
     try:
-        with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("WORKERS", "4"))) as pool:
             both = {n: [pool.submit(run, t, n, tmp) for t in ("nix", "cranix")] for n in names}
             bad = sum(report(n, *(f.result() for f in fs)) for n, fs in both.items())
     finally:

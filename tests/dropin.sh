@@ -16,13 +16,15 @@ cranix=$PWD/target/release/cranix
 tmp=$(mktemp -d /tmp/cxdrop.XXXXXX)
 trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)
+bash=$(readlink -f "$(command -v bash)")
 fail() { echo "drop-in: $*" >&2; exit 1; }
 
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/etc"
 for n in nix nix-build nix-channel nix-collect-garbage nix-env nix-hash nix-instantiate nix-prefetch-url nix-shell nix-store; do
   ln -s "$cranix" "$tmp/bin/$n"
 done
-printf 'substituters =\nexperimental-features = nix-command flakes\n' > "$tmp/etc/nix.conf"
+# The dev shell below is built with this bash, from the store of the system.
+printf 'sandbox = false\nsubstituters =\nexperimental-features = nix-command flakes\n' > "$tmp/etc/nix.conf"
 export PATH="$tmp/bin:$PATH" HOME=$tmp/home CRANIX_STORE=$tmp/store
 export NIX_CONF_DIR=$tmp/etc NIX_USER_CONF_FILES=$tmp/etc/nix.conf
 export XDG_DATA_HOME=$tmp/home/.local/share XDG_CONFIG_HOME=$tmp/home/.config XDG_STATE_HOME=$tmp/home/.local/state
@@ -84,7 +86,8 @@ cat > "$tmp/flake/flake.nix" <<NIX
     devShells.\${system}.default = derivation {
       name = "dev-shell";
       inherit system;
-      builder = "/bin/sh";
+      builder = "$bash";
+      outputs = [ "out" ];
       args = [ "-c" "echo > \$out" ];
       GREETING = "hello from the dev shell";
     };
@@ -148,12 +151,15 @@ nix-collect-garbage --dry-run > /dev/null 2>&1 || fail "nix-collect-garbage --dr
 cat > "$tmp/shell.nix" <<'NIX'
 derivation { name = "shell"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; GREETING = "hello from shell.nix"; }
 NIX
-out=$(cd "$tmp" && nix-shell --run 'echo "$GREETING"')
+# The bash of nixpkgs would have to be downloaded.
+out=$(cd "$tmp" && NIX_BUILD_SHELL=$bash nix-shell --run 'echo "$GREETING"')
 echo "$out" | grep -q 'hello from shell.nix' || fail "nix-shell FILE: $out"
 drv=$(nix-instantiate "$tmp/shell.nix")
-p=$(nix-store --realise "$drv" --add-root "$tmp/shell-root")
+p=$(nix-store --realise "$drv")
 [ -e "$p" ] || nix-store -q -R "$p" > /dev/null || fail "nix-store --realise DRV"
-[ "$(readlink "$tmp/shell-root")" = "$p" ] || fail "nix-store --realise --add-root"
+# With a root, its link is what is printed.
+[ "$(nix-store --realise "$drv" --add-root "$tmp/shell-root")" = "$tmp/shell-root" ] || fail "nix-store --realise --add-root"
+[ "$(readlink "$tmp/shell-root")" = "$p" ] || fail "nix-store --add-root links to the output"
 nix-store --realise "$p" --add-root "$tmp/gcroots/new/root" > /dev/null || fail "nix-store --realise --add-root DIR/ROOT"
 [ "$(readlink "$tmp/gcroots/new/root")" = "$p" ] || fail "nix-store --add-root in a new directory"
 # As in Nix, results are coloured and followed by an empty line.

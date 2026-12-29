@@ -22,6 +22,7 @@ fn a_path_becomes_content_addressed_and_stays_valid() {
             .env("NIX_CONF_DIR", root.join("etc"))
             .env_remove("NIX_CONFIG")
             .env_remove("CRANIX_CONFIG")
+            .current_dir(&root)
             .args(["--store", &store, "store"])
             .args(args)
             .output()
@@ -39,7 +40,8 @@ fn a_path_becomes_content_addressed_and_stays_valid() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["rewrites"][new].as_str().unwrap(), new);
     assert!(run(&["verify", "--all"]).status.success());
+    // Without a path it takes the flake of the current directory.
     let o = run(&["make-content-addressed"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("more arguments are required"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("could not find a flake.nix file"));
     let _ = std::fs::remove_dir_all(&root);
 }
