@@ -40,6 +40,7 @@ REPLACE = [
     (r"^((?:building|checking outputs of) '.*'(?: on '.*')?) \(\d+/\d+\)$", r"\1..."),
     (r"^cranix debugger, compatible with Nix 2\.35$", "Nix 2.35.6 debugger"),
     (r"^cranix repl, compatible with Nix 2\.35$", "Nix 2.35.6"),
+    (r"narHash=sha256-[0-9A-Za-z%/+=]+", "narHash=X"),
     (r"[0-9a-df-np-sv-z]{32}(?=-|\b)", "H"),
     (r"(sha256|sha1|sha512|md5)[:-][0-9A-Za-z+/=]+", r"\1:X"),
     (r"/[^ ']*/(?:cra)?nix-(shell|develop|channels)[-.][-.0-9a-zA-Z]*", "TMP"),
@@ -51,7 +52,6 @@ REPLACE = [
     (r'"registrationTime":\d+', '"registrationTime":N'),
     (r"lastModified=\d+", "lastModified=N"),
     # They are of paths and times that differ.
-    (r"narHash=sha256:X(%2B|%2F|%3D|/[0-9A-Za-z]|[0-9A-Za-z+])*", "narHash=X"),
     (r"(Fingerprint: +|\"fingerprint\":\")[0-9a-f]+H?", r"\1F"),
     (r"\b([0-9a-f]{7}|[0-9a-f]{40}|[0-9a-f]{0,8}H)-dirty", "REV-dirty"),
     (r'"lastModified": ?\d+', '"lastModified":N'),
