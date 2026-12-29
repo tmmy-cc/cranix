@@ -361,7 +361,7 @@ pub fn between(
             ..entry.reg.clone()
         };
         let trusted = |k: &[PublicKey]| info.is_trusted(&dir, k, &reg.sigs);
-        if !matches!(to, Dest::Cache(..)) && keys.is_some_and(|k| !trusted(k)) {
+        if matches!(to, Dest::Local(_)) && keys.is_some_and(|k| !trusted(k)) {
             return Err(format!(
                 "cannot add path '{}' because it lacks a signature by a trusted key",
                 dir.print(p)

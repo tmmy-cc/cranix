@@ -44,6 +44,9 @@ REPLACE = [
     (r"(sha256|sha1|sha512|md5)[:-][0-9A-Za-z+/=]+", r"\1:X"),
     (r"/[^ ']*/(?:cra)?nix-(shell|develop|channels)[-.][-.0-9a-zA-Z]*", "TMP"),
     (r"\b[0-9.]+ [KMG]iB freed", "SIZE freed"),
+    # The parsers of JSON and TOML have words of their own.
+    (r"error: (\[json\.exception.*|invalid JSON: .*)", "error: bad JSON"),
+    (r"while parsing TOML: .*", "while parsing TOML"),
     (r"k1:[A-Za-z0-9+/=]{40,}", "k1:KEY"),
     (r'"registrationTime":\d+', '"registrationTime":N'),
     (r"lastModified=\d+", "lastModified=N"),

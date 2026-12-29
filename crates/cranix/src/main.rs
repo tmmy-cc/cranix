@@ -339,6 +339,11 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         };
         match a.as_str() {
             // What follows belongs to the program being run.
+            // The command of `nix-shell` is one argument.
+            "--command" | "--run" if cli.rest.first().is_some_and(|c| c == "__nix-shell") => {
+                let command = val(&a)?;
+                cli.rest.extend([a, command]);
+            }
             "--" | "-c" | "--command" if !cli.rest.is_empty() => {
                 cli.rest.push(a);
                 cli.rest.extend(it.by_ref());
@@ -3506,7 +3511,11 @@ fn register_validity(store: &Store, reregister: bool, hashed: bool) -> Result<()
         if reregister || !store.is_valid(&path) {
             let (nar_hash, nar_size) = match given {
                 Some(g) => g,
-                None => Store::nar_hash(&store.real_path(&path))?,
+                None => {
+                    let real = store.real_path(&path);
+                    cranix_store::canonicalise(&real)?;
+                    Store::nar_hash(&real)?
+                }
             };
             infos.insert(
                 path.clone(),

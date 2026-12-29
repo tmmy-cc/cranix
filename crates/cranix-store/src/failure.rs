@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub enum Failure {
+    TimedOut = 0x01,
     HashMismatch = 0x02,
     Build = 0x04,
     NotDeterministic = 0x08,
@@ -23,12 +24,13 @@ pub fn clear() {
 }
 
 /// The exit status of Nix after these failures: 100 for a failed build,
+/// 101 for one that took too long,
 /// 102 for a hash mismatch and 104 for a rebuild that differs, or with the
 /// bits of several.
 pub fn status() -> u8 {
     match SEEN.load(Ordering::Relaxed) {
         0 => 1,
-        seen if seen & Failure::HashMismatch as u8 != 0 => 0x64 | seen,
+        seen if seen & (Failure::HashMismatch as u8 | Failure::TimedOut as u8) != 0 => 0x64 | seen,
         seen => 0x60 | seen,
     }
 }
@@ -44,6 +46,9 @@ mod tests {
         assert_eq!(status(), 100);
         note(Failure::HashMismatch);
         assert_eq!(status(), 102);
+        clear();
+        note(Failure::TimedOut);
+        assert_eq!(status(), 101);
         clear();
         note(Failure::NotDeterministic);
         assert_eq!(status(), 104);

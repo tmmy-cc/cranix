@@ -532,9 +532,9 @@ impl Connection {
 
     /// Stores `log` as the build log of `drv`.
     pub fn add_build_log(&mut self, drv: &StorePath, log: &[u8]) -> Result<()> {
-        let sd = self.sd.clone();
         let w = self.start(Op::AddBuildLog)?;
-        w.write_str(&sd.print(drv))
+        // This operation has the path without the store directory.
+        w.write_str(drv.base_name())
             .map_err(ioe("sending request"))?;
         self.framed(|f| f.write_all(log))?;
         self.r.read_u64().map(|_| ()).map_err(ioe("reading reply"))

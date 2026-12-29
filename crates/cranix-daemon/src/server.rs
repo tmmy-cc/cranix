@@ -763,7 +763,13 @@ impl<'d> Conn<'d> {
             Op::AddToStoreNar => self.add_to_store_nar()?,
             Op::AddMultipleToStore => self.add_multiple_to_store()?,
             Op::AddBuildLog => {
-                let p = self.path()?;
+                // Nix sends the path without the store directory.
+                let p = self.r.read_string()?;
+                let p = match p.contains('/') {
+                    true => sd.parse(&p),
+                    false => StorePath::from_base_name(&p),
+                }
+                .map_err(io::Error::other)?;
                 let mut log = Vec::new();
                 let mut sent = FramedReader::new(&mut self.r);
                 match self.trusted {

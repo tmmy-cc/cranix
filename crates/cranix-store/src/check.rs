@@ -84,7 +84,8 @@ impl Store {
                 .path
                 .clone()
                 .ok_or_else(|| format!("output '{n}' of '{drv_s}' has no path"))?;
-            if !self.is_valid(&p) {
+            // A repair makes the outputs that are missing too.
+            if !repair && !self.is_valid(&p) {
                 return Err(format!(
                     "cannot check '{drv_s}': its output '{n}' is not valid; build it first"
                 ));
@@ -192,6 +193,8 @@ impl Store {
         let diffs = built.and_then(|()| {
             let mut diffs = Vec::new();
             let mut infos = Vec::new();
+            // Outputs to replace, and whether to register them again.
+            let mut damaged = Vec::new();
             for ((name, p), real) in outputs.iter().zip(&rebuilt) {
                 if real.symlink_metadata().is_err() {
                     return Err(format!(
@@ -205,38 +208,29 @@ impl Store {
                 let registered = self.real_path(p);
                 let want = self.query_info(p)?.map(|i| i.nar_hash);
                 let (got, nar_size) = Store::nar_hash(real)?;
-                if repair {
-                    let there = Store::nar_hash(&registered).ok().map(|(h, _)| h);
-                    if there.is_none() || there != want {
-                        let references = refs::scan_path(real, &candidates)
-                            .map_err(|e| format!("scanning references: {e}"))?;
-                        self.put_in_place(real, p)?;
-                        if want.as_ref() != Some(&got) {
-                            self.register_built(&PathInfo {
-                                path: p.clone(),
-                                nar_hash: got,
-                                nar_size,
-                                references,
-                                deriver: Some(drv_path.clone()),
-                                ca: None,
-                            })?;
-                        }
-                    }
-                    continue;
-                }
-                if want.as_ref() == Some(&got) {
+                if repair || want.as_ref() == Some(&got) {
                     let references = match checks.discards(name) {
                         true => BTreeSet::new(),
                         false => refs::scan_path(real, &candidates)
                             .map_err(|e| format!("scanning references: {e}"))?,
                     };
+                    let ca = match repair {
+                        true => self.check_fixed(drv_path, &drv, name, real, &got, &references)?,
+                        false => None,
+                    };
+                    if repair {
+                        let there = Store::nar_hash(&registered).ok().map(|(h, _)| h);
+                        if there.is_none() || there != want {
+                            damaged.push((infos.len(), real, want.as_ref() != Some(&got)));
+                        }
+                    }
                     infos.push(PathInfo {
                         path: p.clone(),
                         nar_hash: got,
                         nar_size,
                         references,
-                        deriver: None,
-                        ca: None,
+                        deriver: repair.then(|| drv_path.clone()),
+                        ca,
                     });
                     continue;
                 }
@@ -263,7 +257,7 @@ impl Store {
                 });
             }
             // The registered outputs may never have been held to the limits.
-            if diffs.is_empty() && !repair {
+            if diffs.is_empty() {
                 let names = outputs.iter().map(|(name, _)| name.as_str());
                 let infos: BTreeMap<&str, &PathInfo> = names.clone().zip(&infos).collect();
                 let paths = names.clone().zip(outputs.iter().map(|(_, p)| p)).collect();
@@ -274,6 +268,14 @@ impl Store {
                     self.check_output(drv_path, &drv, &checks, name, &infos, &paths)?;
                 }
             }
+            let mut changed = Vec::new();
+            for (i, real, register) in damaged {
+                self.put_in_place(real, &infos[i].path)?;
+                if register {
+                    changed.push(infos[i].clone());
+                }
+            }
+            self.register_all(changed)?;
             Ok(diffs)
         })?;
         // Nix runs the hook for a check build too, once nothing differs.

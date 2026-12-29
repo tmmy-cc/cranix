@@ -67,6 +67,8 @@ G=$NIX_STORE_DIR/11111111111111111111111111111111-reg
 echo zz > $G
 s 'printf "%s\n\n0\n" $G | nix-store --register-validity; nix-store -q --hash $G'
 s 'printf "%s\n%s\n77\n\n0\n" $G sha256:$(nix-hash --type sha256 --flat f) | nix-store --register-validity --hash-given --reregister; nix-store -q --size $G'
+chmod 757 $G
+s 'printf "%s\n\n0\n" $G | nix-store --register-validity --reregister; nix-store -q --hash $G; ls -l $G | cut -c1-10'
 rm -f $G
 r nix-store --verify
 s 'nix-store --optimize >/dev/null 2>&1'

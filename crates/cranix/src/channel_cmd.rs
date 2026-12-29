@@ -31,14 +31,14 @@ pub fn cmd_nix_channel(cli: &Cli, args: &[String]) -> Result<(), String> {
         (Op::Add, [url, name]) => channels.add(url, name),
         (Op::Add, _) => Err(usage("'--add' requires one or two arguments")),
         (Op::Remove, [name]) => {
-            let mut all = channels.read();
+            let mut all = channels.read()?;
             all.remove(name);
             channels.write(&all)?;
             channels.nix_env(cli, &["--uninstall", name])
         }
         (Op::Remove, _) => Err(usage("'--remove' requires one argument")),
         (Op::List, []) => {
-            for (name, url) in channels.read() {
+            for (name, url) in channels.read()? {
                 println!("{name} {url}");
             }
             Ok(())
@@ -120,10 +120,13 @@ impl Channels {
         })
     }
 
-    fn read(&self) -> Urls {
-        let text = fs::read_to_string(&self.file).unwrap_or_default();
+    fn read(&self) -> Result<Urls, String> {
+        let text = match fs::read_to_string(&self.file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            r => r.map_err(|e| format!("reading '{}': {e}", self.file.display()))?,
+        };
         let lines = text.lines().map(str::trim_start);
-        lines
+        Ok(lines
             .filter(|l| !l.starts_with('#'))
             .filter_map(|l| {
                 let mut words = l.split_whitespace();
@@ -131,7 +134,7 @@ impl Channels {
                 let name = words.next().unwrap_or(base_name(url));
                 Some((name.to_string(), url.to_string()))
             })
-            .collect()
+            .collect())
     }
 
     fn write(&self, channels: &Urls) -> Result<(), String> {
@@ -154,7 +157,7 @@ impl Channels {
         if !name.starts_with(ok) || !name.chars().all(|c| ok(c) || c == '.' || c == '-') {
             return Err(format!("invalid channel identifier '{name}'"));
         }
-        let mut channels = self.read();
+        let mut channels = self.read()?;
         channels.insert(name.to_string(), url.to_string());
         self.write(&channels)
     }
@@ -175,7 +178,7 @@ impl Channels {
     fn update(&self, cli: &Cli, names: &BTreeSet<String>) -> Result<(), String> {
         let store = crate::open_local_store(cli)?;
         let mut packages = Vec::new();
-        for (name, url) in self.read() {
+        for (name, url) in self.read()? {
             let shown = nix_string(&name_with_version(&name, &url));
             if !names.is_empty() && !names.contains(&name) {
                 // The files it has now stay.

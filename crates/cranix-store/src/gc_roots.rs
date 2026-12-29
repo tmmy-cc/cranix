@@ -127,12 +127,13 @@ impl Store {
         } else {
             Some(self.nix().start_gc()?)
         };
-        let mut roots = self.roots(deleting)?;
+        // The paths that running builds and clients use stay in any case.
+        let mut roots = match action {
+            GcAction::DeleteDespiteRoots => BTreeSet::new(),
+            _ => self.roots(deleting)?,
+        };
         roots.extend(extra_roots.iter().cloned());
         roots.extend(session.iter().flat_map(|s| s.roots()));
-        if action == GcAction::DeleteDespiteRoots {
-            roots.clear();
-        }
         let live = self.closure(roots)?;
         let valid = self.valid_paths()?;
         if action == GcAction::ReturnLive {
@@ -213,7 +214,7 @@ impl Store {
                 if r.len() != late.0 {
                     late = (r.len(), self.closure(r)?);
                 }
-                if late.1.contains(&p) && action != GcAction::DeleteDespiteRoots {
+                if late.1.contains(&p) {
                     continue;
                 }
             }

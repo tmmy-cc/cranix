@@ -46,3 +46,32 @@ q nix-shell -p 1
 q nix develop -f d.nix --timeout 1 t
 q nix-build d.nix -A nope
 q nix store repair /nope
+# Repairs: contents that are not those of the hash, and an output that is gone.
+cat > m.nix <<'N'
+let d = a: derivation ({ system = builtins.currentSystem; builder = "/bin/sh"; } // a); in {
+  fixed = d { name = "fixed"; args = [ "-c" "read x < ${toString ./src}; echo $x > $out" ]; outputHash = builtins.hashString "sha256" "good\n"; outputHashAlgo = "sha256"; };
+  two = d { name = "two"; outputs = [ "out" "dev" ]; args = [ "-c" "echo 1 > $out; echo $out > $dev" ]; };
+  strict = d { name = "strict"; allowedReferences = [ ]; args = [ "-c" "echo x > $out; read y < ${toString ./src}; [ $y = good ] || echo $out > $out" ]; };
+}
+N
+echo good > src
+for a in fixed two strict; do nix-build m.nix -A $a -o $a >/dev/null 2>&1; done
+break_it() { chmod u+w "$1"; echo broken > "$1"; }
+F=$(readlink fixed) O=$(readlink two) S=$(readlink strict)
+echo bad > src
+break_it $F
+break_it $S
+# Nix does not report that these fail.
+nix-store --repair-path $F >/dev/null 2>&1
+q nix-store --verify-path $F
+nix-store --repair-path $S >/dev/null 2>&1
+q nix-store --verify-path $S
+echo good > src
+q nix-store --repair-path $F
+q nix-store --verify-path $F
+D=$(nix-build m.nix -A two.dev --no-out-link 2>/dev/null)
+nix-store --delete $D >/dev/null 2>&1
+break_it $O
+q nix-store --repair-path $O
+q nix-store --verify-path $O
+q nix-store --check-validity $D

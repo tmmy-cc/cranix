@@ -172,6 +172,24 @@ fn development_shells_have_the_variables_of_the_derivation() {
     assert_eq!(status.unwrap().code(), Some(3));
 }
 
+/// A list that cannot be read is not replaced by one with the new channel.
+#[test]
+fn an_unreadable_list_of_channels_stays() {
+    let s = Scratch::new("chan-bad");
+    let list = s.0.join("home/.nix-channels");
+    let bytes = b"https://example.org/\xff one\n";
+    fs::write(&list, bytes).unwrap();
+    for args in [
+        &["--add", "https://example.org/two"][..],
+        &["--remove", "one"],
+        &["--list"],
+    ] {
+        let e = s.call("nix-channel", args).unwrap_err();
+        assert!(e.contains(".nix-channels"), "{e}");
+        assert_eq!(fs::read(&list).unwrap(), bytes);
+    }
+}
+
 #[test]
 fn channels_are_unpacked_into_a_profile() {
     let s = Scratch::new("channels");

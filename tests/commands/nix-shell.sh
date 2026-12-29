@@ -55,3 +55,6 @@ s 'nix-shell --bogus 2>&1 | head -2'
 s 'cd s; nix-shell'
 s 'cd s; nix-shell .'
 s 'nix-shell -E "[ (import ./shell.nix { }) (import ./shell.nix { }) ]"'
+echo '{ x ? "no", y ? "no" }: derivation { name = "x"; system = builtins.currentSystem; builder = "/bin/sh"; inherit x y; }' > arg.nix
+r nix-shell arg.nix --run 'echo $x $y' --argstr x yes --arg y '"also"'
+s "echo | nix-shell arg.nix --command 'echo \$x --store; exit' --argstr x yes"

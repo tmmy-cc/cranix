@@ -37,3 +37,7 @@ r nix copy --to local?root=$T/z --all
 s 'nix-store --add-root $T/rr -r $(nix-instantiate d.nix -A a) 2>&1 | grep -v "^log"'
 r nix-store --gc --print-roots
 r nix store copy-log --from file://$T/none $B
+nix store copy-log --to file://$T/logs $B
+s 'nix log --store file://$T/logs $B'
+rm -rf $NIX_LOG_DIR/drvs $NIX_STATE_DIR/log $T/nix/var/log
+s 'nix store copy-log --from file://$T/logs $B; nix log $B'

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use cranix_store::Store;
+use cranix_store::gc_roots::GcAction;
 
 #[test]
 fn unregistered_entries_are_collected() {
@@ -41,5 +42,34 @@ fn unregistered_entries_are_collected() {
     assert!(!stray.exists());
     assert!(busy.exists() && lock.exists());
     assert!(!store.is_valid(&dead));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Deleting a path whatever its roots are leaves the paths in use by
+/// builds and clients.
+#[test]
+fn paths_in_use_stay_whatever_the_roots_are() {
+    let root = std::env::temp_dir().join(format!("cranix-gc-use-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = Store::open_chroot(&root).unwrap();
+    let add = |name: &str| store.add_text(name, b"x", &BTreeSet::new()).unwrap();
+    let both = BTreeSet::from([add("kept"), add("used")]);
+    for p in &both {
+        let link = store.state_dir().join("gcroots").join(p.name());
+        std::os::unix::fs::symlink(store.dir.print(p), link).unwrap();
+    }
+    let used: BTreeSet<_> = both
+        .iter()
+        .filter(|p| p.name() == "used")
+        .cloned()
+        .collect();
+    let none = BTreeSet::new();
+    let delete = |action, paths, used| store.collect_garbage_with(action, paths, used, u64::MAX);
+    assert!(delete(GcAction::DeleteSpecific, &both, &none).is_err());
+    assert!(delete(GcAction::DeleteDespiteRoots, &both, &used).is_err());
+    let kept = both.difference(&used).cloned().collect();
+    delete(GcAction::DeleteDespiteRoots, &kept, &used).unwrap();
+    assert!(used.iter().all(|p| store.is_valid(p)));
+    assert!(!kept.iter().any(|p| store.is_valid(p)));
     let _ = std::fs::remove_dir_all(&root);
 }

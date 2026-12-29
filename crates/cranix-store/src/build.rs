@@ -1414,6 +1414,52 @@ impl Store {
         self.closure(inputs)
     }
 
+    /// Fails if the output `name`, which was written to `real`, is a fixed
+    /// one with other contents than the derivation says. Returns its content
+    /// address.
+    pub(crate) fn check_fixed(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        name: &str,
+        real: &Path,
+        nar_hash: &Hash,
+        references: &BTreeSet<StorePath>,
+    ) -> Result<Option<String>> {
+        let Some((method, want)) = drv.outputs[name].fixed() else {
+            return Ok(None);
+        };
+        let p = method.make_path(&self.dir, &want, &drv.name, references, false)?;
+        let got = match method.ingestion() {
+            FileIngestion::Flat => {
+                crate::ca::check_flat_output(real, &self.dir.print(&p))?;
+                let contents = fs::read(real).map_err(|e| format!("reading output: {e}"))?;
+                Hash::digest(want.algo, &contents)
+            }
+            FileIngestion::Recursive if want.algo == HashAlgo::Sha256 => nar_hash.clone(),
+            FileIngestion::Recursive => {
+                let mut sink = HashSink::new(want.algo);
+                nar::dump(real, &mut sink).map_err(|e| e.to_string())?;
+                sink.finish().0
+            }
+            FileIngestion::Git => {
+                cranix_core::git::dump_hash(real, want.algo)
+                    .map_err(|e| format!("hashing output: {e}"))?
+                    .1
+            }
+        };
+        if got != want {
+            failure::note(failure::Failure::HashMismatch);
+            return Err(format!(
+                "hash mismatch in fixed-output derivation '{}':\n  specified: {}\n     got:    {}",
+                self.dir.print(drv_path),
+                want.to_sri(),
+                got.to_sri()
+            ));
+        }
+        Ok(Some(method.content_address(&want)))
+    }
+
     /// Fails if the output `name` is a fixed one with references: its path
     /// cannot tell them.
     pub(crate) fn check_fixed_references(
@@ -1469,45 +1515,9 @@ impl Store {
                 false => refs::scan_path(&real, candidates)
                     .map_err(|e| format!("scanning references: {e}"))?,
             };
-            let mut ca = None;
-            if let Some((method, want)) = drv.outputs[*name].fixed() {
-                if let Err(e) = method.make_path(&self.dir, &want, &drv.name, &references, false) {
-                    fsutil::remove_all(&real)?;
-                    return Err(e);
-                }
-                if method.ingestion() == FileIngestion::Flat {
-                    crate::ca::check_flat_output(&real, &self.dir.print(p))
-                        .or_else(|e| fsutil::remove_all(&real).and(Err(e)))?;
-                }
-                let got = match method.ingestion() {
-                    FileIngestion::Flat => Hash::digest(
-                        want.algo,
-                        &fs::read(&real).map_err(|e| format!("reading output: {e}"))?,
-                    ),
-                    FileIngestion::Recursive if want.algo == HashAlgo::Sha256 => nar_hash.clone(),
-                    FileIngestion::Recursive => {
-                        let mut sink = HashSink::new(want.algo);
-                        nar::dump(&real, &mut sink).map_err(|e| e.to_string())?;
-                        sink.finish().0
-                    }
-                    FileIngestion::Git => {
-                        cranix_core::git::dump_hash(&real, want.algo)
-                            .map_err(|e| format!("hashing output: {e}"))?
-                            .1
-                    }
-                };
-                if got != want {
-                    fsutil::remove_all(&real)?;
-                    failure::note(failure::Failure::HashMismatch);
-                    return Err(format!(
-                        "hash mismatch in fixed-output derivation '{}':\n  specified: {}\n     got:    {}",
-                        self.dir.print(drv_path),
-                        want.to_sri(),
-                        got.to_sri()
-                    ));
-                }
-                ca = Some(method.content_address(&want));
-            }
+            let ca = self
+                .check_fixed(drv_path, drv, name, &real, &nar_hash, &references)
+                .or_else(|e| fsutil::remove_all(&real).and(Err(e)))?;
             if let Err(e) = self.check_fixed_references(drv_path, drv, name, &references) {
                 fsutil::remove_all(&real)?;
                 return Err(e);
@@ -1534,8 +1544,12 @@ impl Store {
         for name in by_name.keys() {
             self.check_output(drv_path, drv, &checks, name, &by_name, &paths)?;
         }
-        // One output can refer to another (`foo` to `out`), and a path is
-        // only registered once its references are valid.
+        self.register_all(infos)
+    }
+
+    /// Registers `infos`. One output can refer to another (`foo` to `out`),
+    /// and a path is only registered once its references are valid.
+    pub(crate) fn register_all(&self, mut infos: Vec<PathInfo>) -> Result<()> {
         while !infos.is_empty() {
             let ready = infos
                 .iter()
@@ -2103,6 +2117,7 @@ impl Store {
             u.kill_processes();
         }
         if let Some(why) = timed_out.into_inner().unwrap() {
+            failure::note(failure::Failure::TimedOut);
             return Err(failure(format!(
                 "building of '{}' {why}",
                 self.dir.print(drv_path)

@@ -397,7 +397,11 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
             shell_drv = Some(d);
         }
         Err((e, None)) => {
-            eprintln!("error: {e}");
+            eprintln!(
+                "error: {}",
+                e.trim_start_matches("error:")
+                    .trim_start_matches(char::is_whitespace)
+            );
             eprintln!("uses bash from your environment");
         }
     }

@@ -139,3 +139,55 @@ fn outputs_that_name_themselves_and_each_other_pass() {
         "{left:?}"
     );
 }
+
+/// A repair whose build no longer gives what the derivation asks for fails,
+/// and leaves the damaged path and its hash as they are.
+#[test]
+fn a_repair_with_wrong_outputs_fails() {
+    let env = Env::new("repair");
+    let source = env.root.join("src");
+    let drv = |bad: &str, attrs: &str| {
+        format!(
+            r#"derivation {{ name = "x"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "read x < {}; [ $x = bad ] && echo {}; [ -e $out ] || echo $x > $out" ]; {attrs} }}"#,
+            source.display(),
+            bad
+        )
+    };
+    let fixed = r#"outputHash = builtins.hashString "sha256" "good\n"; outputHashAlgo = "sha256";"#;
+    for (bad, attrs, error) in [
+        (
+            "other > $out",
+            fixed,
+            "hash mismatch in fixed-output derivation",
+        ),
+        (
+            "$out > $out",
+            "allowedReferences = [ ];",
+            "is not allowed to refer to",
+        ),
+    ] {
+        let e = drv(bad, attrs);
+        fs::write(&source, "good\n").unwrap();
+        let o = env.build(&e, &["--print-out-paths"]);
+        assert!(o.status.success(), "{o:?}");
+        let out = String::from_utf8(o.stdout).unwrap();
+        let name = out.trim().rsplit('/').next().unwrap();
+        let real = env.root.join("store/store").join(name);
+        let _ = fs::remove_file(&real);
+        fs::write(&real, "damaged\n").unwrap();
+        fs::write(&source, "bad\n").unwrap();
+        let o = env.build(&e, &["--repair"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(error), "{err}");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "damaged\n");
+        fs::write(&source, "good\n").unwrap();
+        let o = env.build(&e, &["--repair"]);
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "good\n");
+        // A path that is gone is made again.
+        let _ = fs::remove_file(&real);
+        let o = env.build(&e, &["--repair"]);
+        assert!(o.status.success(), "{o:?}");
+        assert!(real.exists());
+    }
+}

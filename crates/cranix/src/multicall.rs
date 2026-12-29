@@ -570,7 +570,8 @@ fn first_word(args: &[String]) -> Option<usize> {
 }
 
 /// Whether `nix` evaluates `args` in pure mode where cranix does not: an
-/// expression on the command line, without `--impure`.
+/// expression on the command line, unless `--impure` or the setting
+/// `pure-eval` says otherwise.
 fn is_pure_expression(args: &[String]) -> Result<bool, String> {
     let end = |a: &&String| !matches!(a.as_str(), "--" | "-c" | "--command");
     let options: Vec<&str> = args.iter().take_while(end).map(String::as_str).collect();
@@ -581,8 +582,12 @@ fn is_pure_expression(args: &[String]) -> Result<bool, String> {
             "'--file' is not compatible with '--pure-eval'",
         ));
     }
+    let given = options
+        .windows(3)
+        .any(|w| w[0] == "--option" && w[1] == "pure-eval");
+    let given = given || has(&["--impure", "--no-pure-eval", "-f", "--file"]);
     let command = first_word(args).map(|i| args[i].as_str());
-    Ok(command != Some("repl") && has(&["--expr"]) && !has(&["--impure", "-f", "--file"]))
+    Ok(command != Some("repl") && has(&["--expr"]) && !given)
 }
 
 fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {

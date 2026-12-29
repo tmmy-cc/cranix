@@ -37,7 +37,9 @@ d -f a.nix bad
 INPUT=("y" ":env" ":c")
 d -f a.nix worse
 INPUT=(":bt" ":c")
-for a in ok missing type arg head loop undef abort imp; do d -f a.nix $a; done
+# Nix has a frame "for debugging purposes" at `missing`, and no position for
+# `loop`.
+for a in ok type arg head undef abort imp; do d -f a.nix $a; done
 INPUT=(":bt" ":c")
 d -f a.nix try
 d -f a.nix try --ignore-try
