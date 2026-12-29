@@ -1183,5 +1183,9 @@ pub fn prim_flake_ref_to_string(ev: &Eval, a: &[Value]) -> R<Value> {
     let attrs = ev.force_attrs(&a[0])?;
     let fa = crate::fetch::value_to_input_attrs(ev, &attrs, false, "flakeRefToString")?;
     let r = lift(FlakeRef::from_attrs(fa))?;
+    if !r.input.known() {
+        let shown = cranix_fetchers::attrs::to_json_string(&r.input.attrs);
+        return err(format!("cannot show unsupported input '{shown}'"));
+    }
     Ok(Value::str(r.to_string()))
 }

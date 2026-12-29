@@ -62,9 +62,13 @@ fn indented(text: &str) -> String {
 /// The error `text` as it is printed.
 pub fn shown(text: &str) -> String {
     // One that says what it is about, and colours, are laid out already.
-    match text.starts_with("error:") || text.starts_with('\u{1b}') {
-        true => text.into(),
-        false => format!("error: {}", indented(text)),
+    if text.starts_with("error:") || text.starts_with('\u{1b}') {
+        return text.into();
+    }
+    // The fetchers put what they were doing after the message.
+    match text.rsplit_once("\n       … ") {
+        Some((text, what)) => while_doing(what, text),
+        None => format!("error: {}", indented(text)),
     }
 }
 

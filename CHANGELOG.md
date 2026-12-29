@@ -46,6 +46,8 @@ names the Nix release it is compatible with.
 - `--override-input` leaves the lock file as it is, `flake update` and `flake lock` look for new versions of inputs that were fetched a moment ago, and `flake new` and `flake init` go on after a file that is in the way
 - The evaluation of a flake in a Git working tree with changes is cached, and `flake metadata` shows its fingerprint
 - `throw` and `abort` refuse numbers, lists and other values that are no strings, as Nix does
+- A tar archive that is cut off or has a damaged header is an error
+- `fetchTree` ends with 102 for a wrong `narHash`, and takes a `lastModified` or `revCount` that differs, as Nix does
 
 ## [0.3.1] - 2026-12-28
 

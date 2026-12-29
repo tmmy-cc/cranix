@@ -78,7 +78,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<u64> {
             unpack_stream(io::BufReader::with_capacity(1 << 20, f), dest)
         }
     };
-    r.map_err(|e| format!("unpacking '{}': {e}", archive.display()))
+    r.map_err(|e| e.to_string())
 }
 
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
@@ -211,9 +211,33 @@ fn read_data<R: Read>(r: &mut R, size: u64) -> io::Result<Vec<u8>> {
 }
 
 fn skip_padding<R: Read>(r: &mut R, size: u64) -> io::Result<()> {
-    let pad = (512 - size % 512) % 512;
-    io::copy(&mut r.take(pad), &mut io::sink())?;
-    Ok(())
+    skip(r, (512 - size % 512) % 512)
+}
+
+/// Passes over the next `n` bytes, which have to be there.
+fn skip<R: Read>(r: &mut R, n: u64) -> io::Result<()> {
+    match io::copy(&mut r.take(n), &mut io::sink())? == n {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated tar archive",
+        )),
+    }
+}
+
+/// Whether the checksum of a header is that of its bytes, which some
+/// programs added up as signed ones.
+fn checksum_holds(hdr: &[u8; 512]) -> bool {
+    let bytes = || {
+        let field = 148..156;
+        hdr.iter()
+            .enumerate()
+            .map(move |(i, &b)| if field.contains(&i) { b' ' } else { b })
+    };
+    octal(&hdr[148..156]).is_ok_and(|sum| {
+        sum == bytes().map(u64::from).sum::<u64>()
+            || sum as i64 == bytes().map(|b| i64::from(b as i8)).sum::<i64>()
+    })
 }
 
 /// Turns an archive member name into components below the root,
@@ -350,6 +374,7 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
         dirs: Vec::new(),
     };
     let mut last_modified = 0u64;
+    let mut first = true;
     let mut hdr = [0u8; 512];
     let mut long_name: Option<Vec<u8>> = None;
     let mut long_link: Option<Vec<u8>> = None;
@@ -362,6 +387,13 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
             // End-of-archive marker (two zero blocks); trailing data is ignored.
             break;
         }
+        if !checksum_holds(&hdr) {
+            return Err(io::Error::other(match first {
+                true => "Failed to open archive (Unrecognized archive format)",
+                false => "damaged tar archive",
+            }));
+        }
+        first = false;
         let mut size = octal(&hdr[124..136])?;
         let mut mtime = octal(&hdr[136..148])?;
         let mode = octal(&hdr[100..108])?;
@@ -477,7 +509,13 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
                 return Err(io::Error::other(format!(
                     "file '{}' in tarball has unsupported file type {}",
                     String::from_utf8_lossy(&name),
-                    t as char
+                    match t {
+                        // As the kinds of files have them in their modes.
+                        b'3' => "8192".into(),
+                        b'4' => "24576".into(),
+                        b'6' => "4096".into(),
+                        t => (t as char).to_string(),
+                    }
                 )));
             }
         }
@@ -486,7 +524,7 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
 }
 
 fn skip_data<R: Read>(r: &mut R, size: u64) -> io::Result<()> {
-    io::copy(&mut r.take(size), &mut io::sink())?;
+    skip(r, size)?;
     skip_padding(r, size)
 }
 
@@ -579,12 +617,39 @@ mod tests {
             h[156] = *ty;
             h[157..157 + link.len()].copy_from_slice(link.as_bytes());
             h[257..263].copy_from_slice(b"ustar\0");
+            h[148..156].fill(b' ');
+            let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+            h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
             out.extend(h);
             out.extend(text.as_bytes());
             out.resize(out.len().next_multiple_of(512), 0);
         }
         out.resize(out.len() + 1024, 0);
         out
+    }
+
+    #[test]
+    fn cut_and_damaged_archives_are_errors() {
+        let dest = std::env::temp_dir().join(format!("cranix-tar-cut-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+        fs::create_dir_all(&dest).unwrap();
+        let mut whole = archive(&[(b'0', "a", "", "x"), (b'0', "b", "", "y")]);
+        let unpack = |data: &[u8]| {
+            unpack_stream(data, &dest)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(unpack(&whole), Ok(()));
+        // At the end of a member, whose padding is part of it.
+        assert_eq!(unpack(&whole[..1024]), Ok(()));
+        for cut in [100, 512, 513, 1023, 1100] {
+            assert!(unpack(&whole[..cut]).is_err(), "{cut}");
+        }
+        whole[1024] ^= 1;
+        assert_eq!(unpack(&whole), Err("damaged tar archive".into()));
+        whole[0] ^= 1;
+        assert!(unpack(&whole).unwrap_err().contains("Unrecognized archive"));
+        fs::remove_dir_all(&dest).unwrap();
     }
 
     /// The command that decompresses ends well however much padding follows

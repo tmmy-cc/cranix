@@ -90,7 +90,27 @@ fn credentials_come_from_every_source() {
         format!("[p]\naws_access_key_id = {ACCESS_KEY}\naws_secret_access_key = {SECRET_KEY}\n"),
     );
     let container = format!("{origin}/container");
-    let sources: [&[(&str, &str)]; 5] = [
+    let role = write(
+        "role",
+        "[profile a]\nrole_arn = arn:aws:iam::1:role/r\nexternal_id = e/1\nsource_profile = p\n\
+         [profile c]\nrole_arn = arn:aws:iam::1:role/r\nexternal_id = e/1\n\
+         credential_source = EcsContainer\n\
+         [profile i]\nrole_arn = arn:aws:iam::1:role/r\nexternal_id = e/1\n\
+         credential_source = Ec2InstanceMetadata\n"
+            .into(),
+    );
+    let assumed = |profile| [("AWS_CONFIG_FILE", role.as_str()), ("AWS_PROFILE", profile)];
+    let instance = [
+        ("AWS_EC2_METADATA_DISABLED", "false"),
+        ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &origin),
+    ];
+    let sts = [("AWS_ENDPOINT_URL_STS", origin.as_str())];
+    let in_container = [
+        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", container.as_str()),
+        ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "example-token"),
+    ];
+    let of_profile = [("AWS_SHARED_CREDENTIALS_FILE", keys.as_str())];
+    let sources: [&[(&str, &str)]; 9] = [
         &[
             ("AWS_ACCESS_KEY_ID", ACCESS_KEY),
             ("AWS_SECRET_ACCESS_KEY", SECRET_KEY),
@@ -110,6 +130,10 @@ fn credentials_come_from_every_source() {
             ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &container),
             ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", &token),
         ],
+        &instance,
+        &[&assumed("a")[..], &sts, &of_profile].concat(),
+        &[&assumed("c")[..], &sts, &in_container].concat(),
+        &[&assumed("i")[..], &sts, &instance].concat(),
     ];
     for (i, vars) in sources.into_iter().enumerate() {
         // Each source starts without what the last one downloaded.

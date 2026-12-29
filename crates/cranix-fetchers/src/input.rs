@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use cranix_core::StorePath;
 use cranix_core::hash::{Hash, HashAlgo};
 use cranix_store::Store;
+use cranix_store::failure::{Failure, note};
 
 use crate::attrs::{self, Attr, Attrs, get_bool, get_int, get_str, req_str};
 use crate::url::{self, ParsedUrl, parse_url};
@@ -259,7 +260,8 @@ impl Input {
             .unwrap_or_default()
     }
 
-    fn known(&self) -> bool {
+    /// Whether its type is one that can be fetched.
+    pub fn known(&self) -> bool {
         SCHEMES.contains(&self.ty().as_str())
     }
 
@@ -632,10 +634,15 @@ impl Input {
             let print = fixed.then(|| fin.fingerprint(store)).flatten();
             let sp = tree_to_store(store, tree, print, &fin.get_name())?;
             fin.set("narHash", storeutil::nar_hash(store, &sp)?.to_sri());
-            check_locks(self, &fin)?;
             Ok((sp, fin))
         })();
-        r.map_err(|e| self.trace(e))
+        let (sp, fin) = r.map_err(|e: String| self.trace(e))?;
+        // Nix hashes a download as it fetches it, and other trees later.
+        check_locks(self, &fin).map_err(|e| match fin.ty().as_str() {
+            "file" | "tarball" => self.trace(e),
+            _ => e,
+        })?;
+        Ok((sp, fin))
     }
 }
 
@@ -691,6 +698,9 @@ pub fn tree_to_store(
 
 pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
     if let Some(prev) = specified.get_nar_hash()? {
+        if fin.get_nar_hash()?.as_ref() != Some(&prev) {
+            note(Failure::HashMismatch);
+        }
         match fin.get_nar_hash()? {
             Some(h) if h == prev => {}
             Some(h) => {
@@ -710,27 +720,11 @@ pub fn check_locks(specified: &Input, fin: &Input) -> Result<()> {
             }
         }
     }
-    if let Some(prev) = specified.get_last_modified()?
-        && fin.get_last_modified()? != Some(prev)
-    {
-        return Err(format!(
-            "'lastModified' attribute mismatch in input '{}', expected {prev}",
-            fin
-        ));
-    }
     if let Some(prev) = specified.get_rev()?
         && fin.get_rev()? != Some(prev.clone())
     {
         return Err(format!(
             "'rev' attribute mismatch in input '{}', expected {prev}",
-            fin
-        ));
-    }
-    if let Some(prev) = specified.get_rev_count()?
-        && fin.get_rev_count()? != Some(prev)
-    {
-        return Err(format!(
-            "'revCount' attribute mismatch in input '{}', expected {prev}",
             fin
         ));
     }

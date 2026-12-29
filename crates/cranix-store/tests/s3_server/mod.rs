@@ -4,8 +4,9 @@
 //! request against one access key. Every request is logged.
 //!
 //! It also hands that key out as the services for credentials do: the
-//! token service (`POST /`), single sign-on (`/federation/credentials`)
-//! and a container (`/container`), each for the token `example-token`.
+//! token service (`POST /`), single sign-on (`/federation/credentials`),
+//! a container (`/container`) and an instance (`/latest`), each for the
+//! token `example-token`.
 
 #![allow(dead_code)]
 
@@ -145,18 +146,19 @@ fn read_request(conn: &mut TcpStream) -> std::io::Result<Req> {
 }
 
 /// Whether `req` carries a valid signature by the test key.
-fn signed(req: &Req) -> bool {
+/// Whether the request is signed for `service` with the key.
+fn signed(req: &Req, service: &str) -> bool {
     let Some(auth) = req.headers.get("authorization") else {
         return false;
     };
     let Some(date) = req.headers.get("x-amz-date") else {
         return false;
     };
-    let Some(payload) = req.headers.get("x-amz-content-sha256") else {
-        return false;
-    };
-    if *payload != sha256_hex(&req.body) {
-        return false;
+    let payload = &sha256_hex(&req.body);
+    match req.headers.get("x-amz-content-sha256") {
+        Some(sent) if sent == payload => {}
+        None if service != "s3" => {}
+        _ => return false,
     }
     let Some(names) = auth
         .split("SignedHeaders=")
@@ -182,7 +184,7 @@ fn signed(req: &Req) -> bool {
     let want = authorization(
         &creds,
         "us-east-1",
-        "s3",
+        service,
         date,
         &Request {
             method: &req.method,
@@ -227,9 +229,14 @@ fn credentials(req: &Req) -> Option<Reply> {
     let form = String::from_utf8_lossy(&req.body);
     let (ok, body) = match (req.method.as_str(), req.path.as_str()) {
         ("POST", "/") => (
-            form.contains("Action=AssumeRoleWithWebIdentity&")
-                && form.contains("RoleArn=arn%3Aaws%3Aiam%3A%3A1%3Arole%2Fr&")
-                && form.contains("WebIdentityToken=example-token"),
+            form.contains("RoleArn=arn%3Aaws%3Aiam%3A%3A1%3Arole%2Fr&")
+                && match form.contains("Action=AssumeRole&") {
+                    true => signed(req, "sts") && form.contains("&ExternalId=e%2F1"),
+                    false => {
+                        form.contains("Action=AssumeRoleWithWebIdentity&")
+                            && form.contains("WebIdentityToken=example-token")
+                    }
+                },
             format!(
                 "<AccessKeyId>{ACCESS_KEY}</AccessKeyId><SecretAccessKey>{SECRET_KEY}</SecretAccessKey><SessionToken>s</SessionToken>"
             ),
@@ -240,8 +247,12 @@ fn credentials(req: &Req) -> Option<Reply> {
                 r#"{{"roleCredentials":{{"accessKeyId":"{ACCESS_KEY}","secretAccessKey":"{SECRET_KEY}","sessionToken":"s"}}}}"#
             ),
         ),
-        ("GET", "/container") => (
-            header("authorization"),
+        ("PUT", "/latest/api/token") => (true, "example-token\n".into()),
+        ("GET", "/latest/meta-data/iam/security-credentials/") => {
+            (header("x-aws-ec2-metadata-token"), "r\n".into())
+        }
+        ("GET", "/container" | "/latest/meta-data/iam/security-credentials/r") => (
+            header("authorization") || header("x-aws-ec2-metadata-token"),
             format!(
                 r#"{{"AccessKeyId":"{ACCESS_KEY}","SecretAccessKey":"{SECRET_KEY}","Token":"s"}}"#
             ),
@@ -261,7 +272,7 @@ fn s3(st: &mut State, req: &Req) -> Reply {
     if let Some(r) = credentials(req) {
         return r;
     }
-    if !signed(req) {
+    if !signed(req, "s3") {
         return error(403, "SignatureDoesNotMatch");
     }
     if st.busy > 0 {

@@ -736,7 +736,7 @@ fn prefetch_inputs(
     {
         crate::progress::step(&format!("fetching '{}'", l.locked));
         if let Err(e) = l.locked.fetch_tree(&ev.store) {
-            eprintln!("error: {e}");
+            eprintln!("{}", cranix_store::failure::shown(&e));
             ok = false;
         }
     }
