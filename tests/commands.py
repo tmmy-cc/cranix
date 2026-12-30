@@ -60,6 +60,7 @@ REPLACE = [
     (r"'\"([^\"]*)\"'", r"'\1'"),
     (r'"(BASH|LINENO)":\{"type":"var","value":"[^"]*"\}', r'"\1":X'),
     (r"(opening|getting status of|path|opening NAR file) \"([^\"]*)\"", r"\1 '\2'"),
+    (r"/builds/nix-\d+-\d+", "/builds/nix-N"),
 ]
 # Lines that only one of them prints, or in words of its own.
 SKIP = re.compile(
