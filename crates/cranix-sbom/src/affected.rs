@@ -60,24 +60,30 @@ impl Affected {
     }
 }
 
-/// Whether a changed file is documentation or a test, which is not where a
-/// product is vulnerable.
+/// Whether a file is documentation, which no compiler reads.
+fn is_text(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ends = |l: &[&str]| l.iter().any(|e| name.ends_with(e));
+    let log = |s: &str| {
+        let rest = name.strip_prefix(s);
+        rest.is_some_and(|r| !r.contains(char::is_alphabetic) || r == ".txt")
+    };
+    ends(&[".md", ".rst", ".adoc"])
+        || path.starts_with("Documentation/") && ends(&[".yaml", ".txt"])
+        || ["CHANGES", "ChangeLog", "Changelog", "CHANGELOG", "NEWS"]
+            .into_iter()
+            .any(log)
+}
+
+/// Whether a file that a fix changes is beside the product, as tests are.
 fn is_beside(path: &str) -> bool {
-    let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let beside = |d: &str| {
+    let dirs = path.rsplit_once('/').map_or("", |(d, _)| d);
+    dirs.split('/').any(|d| {
         matches!(
             d,
-            "Documentation" | "doc" | "docs" | "test" | "tests" | "testsuite" | "selftests"
+            "doc" | "docs" | "test" | "tests" | "testsuite" | "selftests"
         )
-    };
-    dirs.split('/').any(beside)
-        || [".md", ".rst", ".adoc"].iter().any(|e| name.ends_with(e))
-        || ["CHANGES", "ChangeLog", "Changelog", "CHANGELOG", "NEWS"]
-            .iter()
-            .any(|s| {
-                name.strip_prefix(s)
-                    .is_some_and(|r| !r.contains(char::is_alphabetic) || r == ".txt")
-            })
+    })
 }
 
 /// The files in which the vulnerability is, of those that a record or a fix
@@ -96,7 +102,7 @@ pub fn code_files<'a>(names: impl Iterator<Item = &'a str>) -> Option<BTreeSet<S
         }
         out.insert(n.to_string());
     }
-    out.retain(|n| !is_beside(n));
+    out.retain(|n| !is_text(n));
     Some(out).filter(|o| !o.is_empty())
 }
 
@@ -193,17 +199,17 @@ impl Evidence {
         }
     }
 
-    /// The files or packages that show that no compiler read `code`, or
+    /// The files or packages that show that no compiler read the code, or
     /// none if one did or if it cannot be told.
-    fn not_compiled(&self, code: &Code) -> Option<BTreeSet<String>> {
-        match code {
+    fn not_compiled(&self, affected: &Affected) -> Option<BTreeSet<String>> {
+        match &affected.code {
             Code::Files(files) => {
                 let mut out = BTreeSet::new();
                 for f in files {
                     let name = f.rsplit('/').next().unwrap_or(f);
                     let below = format!("/{f}");
                     let mut known = false;
-                    for (path, state) in self.files.get(name)? {
+                    for (path, state) in self.files.get(name).into_iter().flatten() {
                         if path == f || path.ends_with(&below) {
                             if *state == State::Read {
                                 return None;
@@ -212,38 +218,51 @@ impl Evidence {
                             out.insert(path.clone());
                         }
                     }
-                    if !known {
+                    // A fix comes with tests, which a release may lack.
+                    let test = affected.source == Source::FixingCommits && is_beside(f);
+                    if !known && !test {
                         return None;
                     }
                 }
                 Some(out).filter(|o| !o.is_empty())
             }
             Code::Packages { module, packages } => {
-                // Go links what it compiled of a module by its import path.
+                let roots: Vec<&str> = self
+                    .go_dirs
+                    .iter()
+                    .filter(|d| d.ends_with("/src/runtime"))
+                    .filter_map(|d| d.strip_suffix("runtime"))
+                    .collect();
+                let std = |d: &&String| roots.iter().any(|r| d.starts_with(r));
+                if roots.is_empty() || packages.is_empty() {
+                    return None;
+                }
+                let read = |p: &String| {
+                    if matches!(module.as_str(), "stdlib" | "toolchain") {
+                        let below = format!("/{p}");
+                        return self.go_dirs.iter().filter(std).any(|d| d.ends_with(&below));
+                    }
+                    // A module in a directory of the source tree has its
+                    // packages by their path in the module.
+                    let inner = p.strip_prefix(module.as_str());
+                    let Some(inner) = inner.filter(|i| i.is_empty() || i.starts_with('/')) else {
+                        return true;
+                    };
+                    let fetched = |d: &str| d.contains("/vendor/") || d.contains("/pkg/mod/");
+                    self.go_dirs
+                        .iter()
+                        .filter(|d| !std(d))
+                        .any(|d| d.ends_with(&format!("/{p}")) || !fetched(d) && d.ends_with(inner))
+                };
                 // A package counts as absent only where the module is seen
                 // under its name.
-                let root = |d: &&String| d.ends_with("/src/runtime");
-                let root = self.go_dirs.iter().find(root)?;
-                let root = root.strip_suffix("runtime")?;
-                let dirs: Vec<&str> = match module.as_str() {
-                    "stdlib" | "toolchain" => {
-                        let own = self.go_dirs.iter().filter(|d| d.starts_with(root));
-                        own.map(String::as_str).collect()
-                    }
-                    _ => {
-                        let own = self.go_dirs.iter().filter(|d| !d.starts_with(root));
-                        let own: Vec<&str> = own.map(String::as_str).collect();
-                        if !own
-                            .iter()
-                            .any(|d| format!("{d}/").contains(&format!("/{module}/")))
-                        {
-                            return None;
-                        }
-                        own
-                    }
-                };
-                let read = |p: &String| dirs.iter().any(|d| d.ends_with(&format!("/{p}")));
-                (!packages.is_empty() && !packages.iter().any(read)).then(|| packages.clone())
+                let seen = matches!(module.as_str(), "stdlib" | "toolchain")
+                    || self
+                        .go_dirs
+                        .iter()
+                        .filter(|d| !std(d))
+                        .any(|d| format!("{d}/").contains(&format!("/{module}/")));
+                (seen && !packages.iter().any(read)).then(|| packages.clone())
             }
         }
     }
@@ -321,7 +340,7 @@ pub fn dismiss(
             if nested && matches!(a.code, Code::Files(_)) {
                 return true;
             }
-            let shown: Option<Vec<_>> = known.iter().map(|e| e.not_compiled(&a.code)).collect();
+            let shown: Option<Vec<_>> = known.iter().map(|e| e.not_compiled(a)).collect();
             let Some(shown) = shown else { return true };
             out.push(Dismissed {
                 id: f.id.clone(),
@@ -380,8 +399,8 @@ pub fn vex(dismissed: &[Dismissed], now: i64) -> Value {
     })
 }
 
-/// The commits and pull requests that fix a vulnerability, with the addresses
-/// of their patches where these are known.
+/// The commits and other references that fix a vulnerability, with the
+/// addresses of their patches where these are known.
 pub fn fixes(entry: &Value) -> BTreeMap<String, Option<String>> {
     let urls = &entry["patches"];
     let commits = entry["fixes"].as_array().into_iter().flatten();
@@ -408,10 +427,11 @@ mod tests {
         let code = |n: &[&str]| code_files(n.iter().copied());
         assert_eq!(
             code(&[
+                "Documentation/x.yaml",
                 "./src/a.c",
                 "/b.c",
-                "docs/a.c",
-                "tests/t.c",
+                "docs/a.md",
+                "NEWS.txt",
                 "CHANGES.md",
                 "ChangeLog-3"
             ]),
@@ -421,14 +441,7 @@ mod tests {
             code(&["https://github.com/o/r/blob/main/web/a.py"]),
             Some(set(&["web/a.py"]))
         );
-        for bad in [
-            "src\\a.c",
-            "../a.c",
-            "a.c?x",
-            "https://example.org/a.c",
-            "",
-            "doc/x.c",
-        ] {
+        for bad in ["src\\a.c", "../a.c", "a.c?x", "https://example.org/a.c", ""] {
             assert_eq!(code(&[bad]), None, "{bad}");
         }
         assert_eq!(
@@ -453,7 +466,7 @@ mod tests {
     #[test]
     fn files_must_be_known_and_unread() {
         let e = Evidence::read(&evidence(
-            &["p-1/lib/a.c", "p-1/x/two.c"],
+            &["p-1/lib/a.c", "p-1/x/two.c", "p-1/tests/read.c"],
             &["p-1/lib/gen.c"],
             &[
                 "p-1/lib/b.c",
@@ -463,7 +476,17 @@ mod tests {
             ],
         ))
         .unwrap();
-        let not = |f: &[&str]| e.not_compiled(&Code::Files(set(f)));
+        let by = |source, f: &[&str]| {
+            let code = Code::Files(set(f));
+            e.not_compiled(&Affected { code, source })
+        };
+        let not = |f: &[&str]| by(Source::CveRecord, f);
+        // Only the tests of a fix may be missing, and none may be read.
+        let fix = |f: &[&str]| by(Source::FixingCommits, f).is_some();
+        assert!(fix(&["lib/b.c", "tests/new.c"]));
+        assert!(!fix(&["lib/b.c", "tests/read.c"]));
+        assert!(!fix(&["tests/new.c"]));
+        assert_eq!(not(&["lib/b.c", "tests/new.c"]), None);
         assert_eq!(not(&["lib/b.c"]), Some(set(&["p-1/lib/b.c"])));
         assert_eq!(
             not(&["lib/b.c", "drivers/c.c"]),
@@ -491,6 +514,8 @@ mod tests {
                 "/nix/store/g-go/share/go/src/net/http/server.go",
                 "/nix/store/g-go/share/go/src/vendor/golang.org/x/crypto/chacha20/a.go",
                 "source/vendor/golang.org/x/net/html/token.go",
+                "source/agent/a.go",
+                "source/vendor/example.org/own/api/a.go",
                 "go/pkg/mod/github.com/!azure/sdk@v1.2.3/core/a.go",
             ],
             &[],
@@ -499,8 +524,9 @@ mod tests {
         .unwrap();
         let not = |module: &str, p: &[&str]| {
             let (module, packages) = (module.to_string(), set(p));
-            e.not_compiled(&Code::Packages { module, packages })
-                .is_some()
+            let code = Code::Packages { module, packages };
+            let source = Source::Advisory;
+            e.not_compiled(&Affected { code, source }).is_some()
         };
         assert!(not("stdlib", &["net/mail"]));
         assert!(!not("stdlib", &["net/mail", "net/http"]));
@@ -510,7 +536,11 @@ mod tests {
         assert!(not("github.com/Azure/sdk", &["github.com/Azure/sdk/blob"]));
         // The copy in the standard library is none of the module.
         assert!(!not("golang.org/x/crypto", &["golang.org/x/crypto/ssh"]));
-        assert!(!not("example.org/own", &["example.org/own/a"]));
+        assert!(!not("example.org/other", &["example.org/other/a"]));
+        // Only `api` of the module in the source tree is a module on its own.
+        assert!(!not("example.org/own", &["example.org/own/agent"]));
+        assert!(!not("example.org/own", &["example.org/own"]));
+        assert!(not("example.org/own", &["example.org/own/absent"]));
     }
 
     #[test]

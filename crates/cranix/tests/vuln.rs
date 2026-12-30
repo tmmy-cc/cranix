@@ -104,8 +104,10 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let path = std::env::var("PATH").unwrap_or_default();
         let o = Command::new(CRANIX)
             .args(args)
+            .env("PATH", format!("{}:{path}", self.path("bin")))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .output()
             .unwrap();
@@ -680,7 +682,17 @@ fn code_that_was_not_compiled() {
     let env = Env::new("sources");
     // A server for the patches of commits, which counts what it answers.
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", l.local_addr().unwrap());
+    let base = format!("https://{}", l.local_addr().unwrap());
+    // Patches are downloaded with TLS, which this server does not speak. curl
+    // reads the address from its standard input.
+    fs::create_dir_all(env.path("bin")).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nsed 's|https://127.0.0.1|http://127.0.0.1|' | curl \"$@\"\n"
+    );
+    fs::write(env.path("bin/curl"), script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(env.path("bin/curl"), fs::Permissions::from_mode(0o755)).unwrap();
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = asked.clone();
     std::thread::spawn(move || {
@@ -712,11 +724,18 @@ fn code_that_was_not_compiled() {
             "configurations": [{ "nodes": [{ "cpeMatch": [{ "vulnerable": true, "criteria": "cpe:2.3:a:v:prog:1.0:*:*:*:*:*:*:*" }] }] }]
         }})
     };
+    // One of its two fixes cannot be read.
+    let mut unreadable = cve("CVE-2025-0007", Some('a'));
+    unreadable["cve"]["references"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "url": "https://example.org/merge_requests/1", "tags": ["Patch"] }));
     env.write(
         "nvd.json",
         &json!({ "vulnerabilities": [
             cve("CVE-2025-0001", None), cve("CVE-2025-0002", None), cve("CVE-2025-0003", None),
             cve("CVE-2025-0004", Some('a')), cve("CVE-2025-0005", Some('b')), cve("CVE-2025-0006", None),
+            unreadable,
         ]}),
     );
     let record = |id: &str, affected: serde_json::Value| json!({ "dataType": "CVE_RECORD", "cveMetadata": { "cveId": id }, "containers": { "cna": { "affected": affected } } });
@@ -799,7 +818,7 @@ fn code_that_was_not_compiled() {
     import(&["--cve-list", &env.path("cves.json")]);
 
     let all = env.scan(&[]).1;
-    assert_eq!(ids(&all).len(), 9, "{all}");
+    assert_eq!(ids(&all).len(), 10, "{all}");
     // A person's assessment stands.
     env.write(
         "people.json",
@@ -830,6 +849,7 @@ fn code_that_was_not_compiled() {
         "CVE-2025-0003",
         "CVE-2025-0005",
         "CVE-2025-0006",
+        "CVE-2025-0007",
         "GO-2025-2",
     ];
     let mut found = ids(&out);
@@ -840,7 +860,7 @@ fn code_that_was_not_compiled() {
         serde_json::from_str::<serde_json::Value>(&fs::read_to_string(p).unwrap()).unwrap()
     };
     let r = read(&report);
-    assert_eq!(r["withoutFiles"], 2);
+    assert_eq!(r["withoutFiles"], 3);
     let by = |id: &str| {
         r["notCompiled"]
             .as_array()
@@ -878,7 +898,7 @@ fn code_that_was_not_compiled() {
         "vulnerable_code_not_present"
     );
     let (_, out, err) = env.scan(&["--vex", &vex]);
-    assert_eq!(ids(&out).len(), 5, "{err}");
+    assert_eq!(ids(&out).len(), 6, "{err}");
     // A commit is downloaded once, and a failed download is tried again.
     let before = asked.load(std::sync::atomic::Ordering::SeqCst);
     env.scan(&args);
@@ -888,7 +908,7 @@ fn code_that_was_not_compiled() {
     statement["predicate"]["rebuild"] = json!({ "identical": false });
     env.write("sources.json", &statement);
     let (_, out, err) = env.scan(&["--sources", &sources]);
-    assert_eq!(ids(&out).len(), 9);
+    assert_eq!(ids(&out).len(), 10);
     assert!(err.contains("rebuild with other outputs"), "{err}");
     assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }

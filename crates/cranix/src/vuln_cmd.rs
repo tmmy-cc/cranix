@@ -258,8 +258,10 @@ fn fixed_files(
         return None;
     }
     for (commit, url) in fixes {
+        // More commits may come to a pull request.
+        let is_commit = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
         let kept = dir.join(format!("{commit}.json"));
-        let known = std::fs::read(&kept).ok();
+        let known = is_commit.then(|| std::fs::read(&kept).ok()).flatten();
         if let Some(names) = known.and_then(|t| serde_json::from_slice::<Vec<String>>(&t).ok()) {
             files.extend(names);
             continue;
@@ -273,6 +275,10 @@ fn fixed_files(
             }
         };
         let names = affected::patched_files(&String::from_utf8_lossy(&patch))?;
+        if !is_commit {
+            files.extend(names);
+            continue;
+        }
         // Without the file the next scan downloads the patch again.
         let tmp = dir.join(format!(".{commit}.{}", std::process::id()));
         let _ = std::fs::create_dir_all(dir)
@@ -420,7 +426,8 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                 sources.push(format!("epss:{}", p.display()));
             }
             if let Some(p) = &cve_list_in {
-                let tmp = std::env::temp_dir().join(format!("cranix-cves-{}", std::process::id()));
+                // Others can write to the directory for temporary files.
+                let tmp = db.join(format!(".cves-{}", std::process::id()));
                 let r = add_cve_list(&out, p, &tmp);
                 let _ = std::fs::remove_dir_all(&tmp);
                 r?;

@@ -100,9 +100,8 @@ pub fn commit_url(repo: &str, commit: &str) -> Option<String> {
     }
 }
 
-/// A name for the pull request on GitHub that `url` shows, and the address of
-/// its patch.
-pub fn pull_request(url: &str) -> Option<(String, String)> {
+/// The address of the patch of the pull request on GitHub that `url` shows.
+pub fn pull_request(url: &str) -> Option<String> {
     let path = url.strip_prefix("https://github.com/")?;
     let path = path.split(['?', '#']).next()?;
     let parts: Vec<&str> = path.split('/').collect();
@@ -110,13 +109,11 @@ pub fn pull_request(url: &str) -> Option<(String, String)> {
         return None;
     };
     n.parse::<u64>().ok()?;
-    Some((
-        format!("{owner}-{repo}-pull-{n}"),
-        format!("https://github.com/{owner}/{repo}/pull/{n}.patch"),
-    ))
+    Some(format!("https://github.com/{owner}/{repo}/pull/{n}.patch"))
 }
 
-/// The address of the patch of the commit that `url` shows.
+/// The address of the patch of the commit that `url` shows, with TLS: a patch
+/// that somebody changed on the way could hide a vulnerability.
 pub fn patch_url(url: &str) -> Option<String> {
     let commit = commit(url)?;
     let url = url.split('#').next()?;
@@ -124,12 +121,6 @@ pub fn patch_url(url: &str) -> Option<String> {
     if !matches!(scheme, "https" | "http") {
         return None;
     }
-    // A patch that somebody changed on the way could hide a vulnerability.
-    // Only a server on this machine needs no TLS.
-    let scheme = match rest.starts_with("127.0.0.1:") {
-        true => scheme,
-        false => "https",
-    };
     let base = |mark: &str| rest.split_once(mark).map(|(b, _)| b);
     if let Some(b) = rest.strip_prefix("git.kernel.org/").and(base("/c/")) {
         // `git.kernel.org/stable/c/…` and `git.kernel.org/linus/c/…`.
@@ -152,10 +143,10 @@ pub fn patch_url(url: &str) -> Option<String> {
     }
     let shown = base("/commit/?").or(base("/commit?")).or(base("/patch/?"));
     if let Some(b) = shown {
-        return Some(format!("{scheme}://{b}/patch/?id={commit}"));
+        return Some(format!("https://{b}/patch/?id={commit}"));
     }
     let b = base("a=commit").or(base("a=patch"))?;
-    Some(format!("{scheme}://{b}a=patch;h={commit}"))
+    Some(format!("https://{b}a=patch;h={commit}"))
 }
 
 /// The words of an attribute of `drv`, from its environment or its structured
@@ -316,7 +307,7 @@ mod tests {
             "https://github.com/o/r/pull/7/files#x",
         ] {
             let patch = "https://github.com/o/r/pull/7.patch".to_string();
-            assert_eq!(pull_request(url), Some(("o-r-pull-7".into(), patch)));
+            assert_eq!(pull_request(url), Some(patch));
         }
         assert_eq!(pull_request("https://github.com/o/r/issues/7"), None);
         for (repo, want) in [

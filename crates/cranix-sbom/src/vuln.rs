@@ -509,22 +509,24 @@ impl Drop for DbWriter {
     }
 }
 
-/// The commits that `urls` show, and the addresses of the patches of these
-/// and of pull requests.
-fn commits<'a>(
-    urls: impl Iterator<Item = &'a str>,
-) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let mut out: (BTreeSet<String>, BTreeMap<String, String>) = Default::default();
+/// The addresses of patches, by commit or by the reference that led there. A
+/// reference that leads to no patch has none.
+type Patches = BTreeMap<String, Option<String>>;
+
+/// The commits that `urls` show, and the patches of all of `urls`.
+fn commits<'a>(urls: impl Iterator<Item = &'a str>) -> (BTreeSet<String>, Patches) {
+    let mut commits = BTreeSet::new();
+    let mut patches = Patches::new();
     for u in urls {
-        if let Some(c) = crate::patches::commit(u) {
-            out.1
-                .extend(crate::patches::patch_url(u).map(|p| (c.clone(), p)));
-            out.0.insert(c);
-        } else {
-            out.1.extend(crate::patches::pull_request(u));
-        }
+        let Some(c) = crate::patches::commit(u) else {
+            patches.insert(u.to_string(), crate::patches::pull_request(u));
+            continue;
+        };
+        let patch = patches.entry(c.clone()).or_default();
+        *patch = patch.take().or_else(|| crate::patches::patch_url(u));
+        commits.insert(c);
     }
-    out
+    (commits, patches)
 }
 
 /// The affected functions that a crates.io or Go advisory names, and the
@@ -635,9 +637,8 @@ impl DbWriter {
                     continue;
                 };
                 let url = crate::patches::commit_url(repo, &c);
-                if let Some(p) = url.and_then(|u| crate::patches::patch_url(&u)) {
-                    patches.entry(c.clone()).or_insert(p);
-                }
+                let patch = patches.entry(c.clone()).or_default();
+                *patch = patch.take().or_else(|| crate::patches::patch_url(&url?));
                 fixes.insert(c);
             }
         }
@@ -1389,6 +1390,20 @@ pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
     Ok(targets.iter().any(kernel) && db.entries(KERNEL)?.is_empty())
 }
 
+/// The packages of a Go module that an entry of an advisory names.
+fn packages(e: &Value) -> Option<Affected> {
+    let names = e["packages"].as_array()?.iter();
+    Some(Affected {
+        code: Code::Packages {
+            module: e["module"].as_str()?.to_string(),
+            packages: names
+                .map(|p| p.as_str().map(str::to_string))
+                .collect::<Option<_>>()?,
+        },
+        source: Source::Advisory,
+    })
+}
+
 /// Gives the advisories of a Go module that name no packages, as those of
 /// GitHub, the packages that Go's own advisory on the same vulnerability
 /// names.
@@ -1412,15 +1427,15 @@ fn share_packages(entries: &mut [Value], module: &str) {
     }
     for e in entries {
         e["module"] = module.into();
-        if e["packages"].is_null() {
-            let shared: BTreeSet<&String> = ids(e)
-                .iter()
-                .filter_map(|i| known.get(i))
-                .flatten()
-                .collect();
-            if !shared.is_empty() {
-                e["packages"] = json!(shared);
-            }
+        let own = e["id"].as_str().is_some_and(|i| i.starts_with("GO-"));
+        if own || !e["packages"].is_null() {
+            continue;
+        }
+        let ids = ids(e);
+        let unknown = |i: &String| i.starts_with("CVE-") && !known.contains_key(i);
+        let shared: BTreeSet<&String> = ids.iter().filter_map(|i| known.get(i)).flatten().collect();
+        if !shared.is_empty() && !ids.iter().any(unknown) {
+            e["packages"] = json!(shared);
         }
     }
 }
@@ -1467,6 +1482,23 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             return;
         }
         let key = (id.clone(), matched.clone(), version.to_string());
+        // An advisory can have several entries for a module, each with some
+        // of the packages.
+        if let Some(f) = by_key.get_mut(&key) {
+            f.affected = match (f.affected.take(), packages(e)) {
+                (Some(mut a), Some(b)) => {
+                    if let (
+                        Code::Packages { packages, .. },
+                        Code::Packages { packages: more, .. },
+                    ) = (&mut a.code, b.code)
+                    {
+                        packages.extend(more);
+                    }
+                    Some(a)
+                }
+                _ => None,
+            };
+        }
         let f = by_key.entry(key).or_insert_with(|| Finding {
             id,
             aliases: e["aliases"]
@@ -1487,19 +1519,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             justification: None,
             exploited: None,
             epss: None,
-            affected: match (e["module"].as_str(), e["packages"].as_array()) {
-                (Some(module), Some(p)) => Some(Affected {
-                    code: Code::Packages {
-                        module: module.to_string(),
-                        packages: p
-                            .iter()
-                            .filter_map(|p| p.as_str().map(str::to_string))
-                            .collect(),
-                    },
-                    source: Source::Advisory,
-                }),
-                _ => None,
-            },
+            affected: packages(e),
             routines: e["routines"]
                 .as_array()
                 .into_iter()

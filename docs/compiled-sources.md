@@ -55,7 +55,9 @@ $ cranix vuln-scan system.cdx.json --sources /nix/var/cranix/sources --fetch-fix
 directory with records, and can be given more than once. `vuln-scan` believes
 them, so check a signed statement with `cranix compiled-sources verify` first.
 Evidence counts for the component that the same derivation built, or that has
-one of its outputs.
+one of its outputs. A scan does not see the store, so it cannot tell when such a
+path came from a cache after it was built here with other contents;
+`cranix compiled-sources` compares the hashes.
 
 The affected code of a finding is known from one of these:
 
@@ -66,13 +68,15 @@ The affected code of a finding is known from one of these:
   of GitHub on the same vulnerability.
 * **The commits and pull requests that fix the vulnerability**, where the record
   names no files. `--fetch-fixes` downloads their patches from GitHub, GitLab,
-  cgit and gitweb, and keeps the names of the files beside the database. The
+  cgit and gitweb, and keeps the names of the files beside the database. When
+  one of the references that a record marks as a patch leads to none, the files
+  are not known. The
   report marks these files as derived (`fixing-commits`): a fix may touch other
   files than the vulnerable ones.
 
 A finding is dismissed when the evidence lists every affected file under
-`notCompiled`. Documentation and tests among the files are left out. The finding
-stays when
+`notCompiled`. Documentation among the files is left out, and so are the tests
+of a fix that the evidence does not have. The finding stays when
 
 * a compiler or another program read one of the files, headers included,
 * one of the files is not in the evidence, as when it was renamed or is a script,
@@ -80,7 +84,8 @@ stays when
 * a person assessed it as `affected` or `under_investigation` with `--vex`.
 
 A Go package was not compiled when no compiler read a file in its directory,
-while files of the standard library and of the same module were read. Findings
+while files of the standard library and of the same module were read. A module in
+the source tree has its packages by their path in the module. Findings
 in crates and other packages nested in a component stay.
 
 Debug information does not tell which files were left out, and neither does the
