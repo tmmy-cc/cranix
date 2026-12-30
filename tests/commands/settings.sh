@@ -63,6 +63,13 @@ r nix-build b.nix -A local --no-out-link $C --option always-allow-substitutes tr
 OLD=$NIX_CONFIG; export NIX_CONFIG="$NIX_CONFIG
 extra-experimental-features = configurable-impure-env"
 r nix-build b.nix -A env --no-out-link --option impure-env SOME_VALUE=given
+# The features a setting needs count where it is set.
+export NIX_CONFIG="$NIX_CONFIG
+impure-env = SOME_VALUE=given"
+r nix --option experimental-features nix-command eval --expr 1
+export NIX_CONFIG="$OLD
+impure-env = SOME_VALUE=given"
+r nix eval --expr 1
 export NIX_CONFIG=$OLD
 # A rebuild that differs.
 r nix-build b.nix -A time --no-out-link

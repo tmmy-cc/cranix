@@ -317,6 +317,12 @@ fn store_from_env() -> (Option<PathBuf>, Option<cranix_daemon::client::StoreUri>
     }
 }
 
+/// Settings that need an experimental feature, and the feature.
+const FEATURE_SETTINGS: [(&str, &str); 2] = [
+    ("impure-env", "configurable-impure-env"),
+    ("auto-allocate-uids", "auto-allocate-uids"),
+];
+
 fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     let (env_store, env_remote) = store_from_env();
     let mut cli = Cli {
@@ -331,6 +337,16 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         settings: Settings::load()?,
         rest: Vec::new(),
     };
+    // As in Nix, the features of the configuration files count for the
+    // settings in them, whatever features the command line leaves.
+    let from_files: Vec<&str> = FEATURE_SETTINGS
+        .into_iter()
+        .filter(|(name, feature)| {
+            let s = &cli.settings;
+            s.given.contains(*name) && s.experimental_features.contains(*feature)
+        })
+        .map(|(name, _)| name)
+        .collect();
     // It overrides the configuration, and is overridden by flags.
     if let Ok(np) = std::env::var("NIX_PATH") {
         cli.settings
@@ -456,12 +472,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         }
     }
     flake_config::apply(&mut cli.settings)?;
-    for (name, feature) in [
-        ("impure-env", "configurable-impure-env"),
-        ("auto-allocate-uids", "auto-allocate-uids"),
-    ] {
+    for (name, feature) in FEATURE_SETTINGS {
         let s = &cli.settings;
-        if s.given.contains(name) && !s.experimental_features.contains(feature) {
+        let applies = s.experimental_features.contains(feature) || from_files.contains(&name);
+        if s.given.contains(name) && !applies {
             eprintln!(
                 "warning: Ignoring setting '{name}' because experimental feature '{feature}' is not enabled"
             );
