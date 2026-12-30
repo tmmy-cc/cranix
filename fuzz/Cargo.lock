@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-daemon"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cranix-core",
  "cranix-store",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-eval"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cranix-core",
  "cranix-fetchers",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-fetchers"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cranix-core",
  "cranix-store",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "cranix-store"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "brotli",
  "bzip2",

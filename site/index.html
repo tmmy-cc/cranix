@@ -683,6 +683,80 @@
                 </div>
                 <div class="prose release-notes reveal">
                     <!-- begin releases -->
+                    <h3 id="release-0.4.0">cranix 0.4.0 <span class="release-date"><time datetime="2026-12-30">2026-12-30</time></span></h3>
+                    <p>cranix 0.4.0 targets Nix 2.35.6, as 0.3.1 does. It has every command and option of that release. Command lines that cranix used to take although Nix refuses them are errors now.</p>
+                    <h4>Added</h4>
+                    <ul>
+                        <li><code>nix search</code>, <code>nix log</code>, <code>nix why-depends</code>, <code>nix edit</code>, <code>nix bundle</code> and <code>nix help</code>, also as <code>cranix …</code></li>
+                        <li><code>nix nar ls</code>, <code>nar cat</code> and <code>nar pack</code>, <code>nix store repair</code>, <code>store copy-log</code>, <code>nix registry pin</code> and <code>nix config check</code></li>
+                        <li>The operations of <code>nix-store</code> that were missing: <code>--delete</code>, <code>--export</code>, <code>--import</code>, <code>--add</code>, <code>--add-fixed</code>, <code>--print-fixed-path</code>, <code>--print-env</code>, <code>--verify-path</code>, <code>--repair-path</code>, <code>--check-validity</code>, <code>--register-validity</code>, <code>--generate-binary-cache-key</code> and <code>--verify --repair</code></li>
+                        <li><code>build --repair</code>, and repairs, checks and build logs through the daemon</li>
+                        <li><code>nix-channel</code> keeps generations: <code>--rollback</code> and <code>--list-generations</code>, and the default channels are found without <code>NIX_PATH</code></li>
+                        <li><code>nix-env --switch-profile</code>, <code>--from-expression</code> and <code>--from-profile</code>; <code>nix-shell</code> with scripts, <code>--exclude</code>, <code>--keep</code> and structured attributes; <code>nix-prefetch-url</code> with <code>--unpack</code>, <code>-A</code> and mirrors</li>
+                        <li><code>develop --redirect</code>, <code>print-dev-env --redirect</code> and shells of derivations with structured attributes. The environment comes from a derivation, as in Nix, so that a profile of <code>develop --profile</code> works with both</li>
+                        <li><code>store verify</code> checks signatures (<code>--sigs-needed</code>, <code>--no-trust</code>) and works with caches and daemons. It, <code>store sign</code>, <code>copy-sigs</code>, <code>delete</code>, <code>dump-path</code> and <code>make-content-addressed</code> take installables, <code>--all</code>, <code>--stdin</code> and <code>--derivation</code></li>
+                        <li><code>copy</code> between any two stores (<code>--from</code> with <code>--to</code>), with <code>--all</code>, <code>--derivation</code>, <code>--no-recursive</code> and <code>--substitute-on-destination</code></li>
+                        <li><code>--debugger</code>, with <code>builtins.break</code>, <code>--ignore-try</code>, <code>debugger-on-trace</code>, <code>debugger-on-warn</code> and the commands <code>:bt</code>, <code>:env</code>, <code>:st</code>, <code>:s</code> and <code>:c</code></li>
+                        <li><code>--offline</code>, which leaves out substituters and uses fetched flakes however old they are</li>
+                        <li><code>--eval-store</code>, <code>derivation add --dry-run</code> and <code>derivation show --stdin</code></li>
+                        <li><code>nix profile add</code> takes outputs (<code>pkg^dev</code>, <code>pkg^*</code>), <code>profile upgrade</code> and <code>remove</code> take <code>--regex</code> and <code>--all</code>, and <code>nix-env -u</code> takes <code>--lt</code>, <code>--leq</code>, <code>--eq</code> and <code>--always</code></li>
+                        <li>As <code>cranix</code> and <code>cx</code>, a live tree of the builds on a terminal, with their output, downloads, uploads and a summary at the end. Evaluation errors show the steps that matter, the source and a hint; <code>--show-trace</code> shows every step</li>
+                        <li>The progress bar of Nix, and <code>--log-format raw</code>, <code>raw-with-logs</code>, <code>bar</code> and <code>bar-with-logs</code></li>
+                        <li><code>log-lines</code> sets how much of the log the message of a failed build has</li>
+                        <li>The settings of Nix that cranix read without acting on them: <code>keep-derivations</code>, <code>keep-outputs</code>, <code>min-free</code>, <code>max-free</code>, <code>auto-optimise-store</code>, <code>gc-reserved-space</code>, <code>pre-build-hook</code>, <code>diff-hook</code>, <code>hashed-mirrors</code>, <code>impure-env</code>, <code>always-allow-substitutes</code>, <code>builders-use-substitutes</code>, <code>eval-system</code>, <code>trace-verbose</code>, <code>print-missing</code>, <code>warn-large-path-threshold</code>, <code>warn-short-path-literals</code>, <code>use-case-hack</code>, <code>sync-before-registering</code> and <code>require-drop-supplementary-groups</code></li>
+                        <li>The settings in the <code>nixConfig</code> of a flake apply when they are accepted, and cranix names those that are not</li>
+                        <li><code>nix upgrade-nix</code>, also as <code>cranix upgrade-nix</code>, which installs the release of Nix that nixpkgs names into the profile of Nix. It warns that this release takes the place of cranix</li>
+                        <li>A collection runs while other processes, such as a daemon, have the store open. What they use is kept</li>
+                        <li><code>--dry-run</code> for <code>store add</code>, <code>add-path</code> and <code>add-file</code>; <code>--stdin</code> for <code>profile add</code> and <code>repl</code>; <code>--all</code>, <code>--recursive</code> and <code>--derivation</code> for <code>store repair</code> and <code>store build-trace info</code>; <code>--derivation</code> for <code>why-depends</code>; installables for <code>store diff-closures</code>; <code>--expr</code> and <code>--file</code> for <code>formatter build</code>; <code>--default-trust</code> and <code>--process-ops</code> for the daemon, and the remaining options of each command of Nix</li>
+                        <li>The old names of commands, such as <code>nix cat-store</code> and <code>nix doctor</code></li>
+                        <li><code>-L</code> shows the build logs of <code>run</code>, <code>shell</code>, <code>develop</code> and <code>flake check</code> too</li>
+                        <li>BLAKE3 hashes, with the experimental feature <code>blake3-hashes</code>, and <code>store add --mode text</code></li>
+                    </ul>
+                    <h4>Changed</h4>
+                    <ul>
+                        <li>The output depends on the name of the command. As <code>nix</code>, <code>nix-build</code>, <code>nix-store</code> and the other names of Nix it has the messages, colours and progress of Nix 2.35.6, on a terminal and in a pipe</li>
+                        <li>Wrong command lines name the command that helps, and a misspelled command gets a suggestion</li>
+                        <li>A failed build is reported as Nix reports it: the reason, the output paths, the end of the log and the command that shows all of it. Each build that this kept from starting says how many of its dependencies failed</li>
+                        <li><code>nix-build</code>, <code>nix-instantiate</code> and <code>nix build -f</code> take derivations out of nested sets with <code>recurseForDerivations</code>, and say where a function that lacks an argument is</li>
+                        <li><code>nix … --expr</code> evaluates purely unless <code>--impure</code> is given, as in Nix</li>
+                        <li>The exit status tells how a build failed: 100, 101 for a timeout, 102 for a wrong hash and 104 for a build that is not deterministic</li>
+                        <li><code>nix-build</code>, <code>nix-store</code> and <code>nix-shell</code> print the output of builders without the name of the derivation, and <code>run</code>, <code>shell</code>, <code>develop</code> and <code>nix-env</code> say first what they will build</li>
+                        <li>Evaluation errors have the text, the trace and the positions of Nix 2.35.6: 316 of the 321 messages in Nix's language tests are the same to the letter. Under Nix's names cranix gives no advice of its own</li>
+                        <li>A value whose evaluation failed keeps its error, as in Nix, rather than being evaluated again</li>
+                        <li><code>copy --to</code> makes up to <code>http-connections</code> uploads at a time: 151 paths take 2.6 s instead of 10.5 s where each request takes 50 ms. <code>copy --from CACHE --to STORE</code> fetches in parallel too</li>
+                        <li>Store path names may start with a period, as in Nix</li>
+                        <li>Error messages no longer have the number of an error of the system: <code>No such file or directory (os error 2)</code></li>
+                    </ul>
+                    <h4>Fixed</h4>
+                    <ul>
+                        <li>A collection that is killed no longer leaves half-deleted paths that count as valid</li>
+                        <li><code>nix-store --register-validity</code> and <code>--load-db</code> keep a collection from removing the files they register</li>
+                        <li>Expressions that read what a derivation builds (import from derivation) work through a daemon, which makes the build; evaluation stopped with <code>cannot build in this store</code>. The settings for builds apply to these builds</li>
+                        <li>The error of a build that failed in a daemon started as <code>nix-daemon</code> has the end of the log and the command that shows all of it</li>
+                        <li><code>max-build-log-size</code> ends a build whose log is longer</li>
+                        <li>Output without a line break counts as output for <code>max-silent-time</code></li>
+                        <li>Store paths that are given as such are announced before they are fetched, and each one that nothing has is named in the error</li>
+                        <li><code>nix why-depends</code> and <code>nix copy</code> fetch the path they are given if a cache has it</li>
+                        <li>A wrong <code>exportReferencesGraph</code> is an error before anything is built, and an unknown builtin builder is a failed build</li>
+                        <li><code>build --rebuild</code> checks derivations with content-addressed outputs, <code>copy</code> takes the records of their builds along and checks their signatures, and <code>store build-trace info</code> takes installables</li>
+                        <li>Lines typed ahead in <code>cranix repl</code> are no longer lost</li>
+                        <li>URLs and headers that hold passwords or tokens are no longer among the arguments of <code>curl</code>, which every user of the machine can read</li>
+                        <li>A collection keeps the derivations of live paths, as <code>keep-derivations</code> is on by default in Nix</li>
+                        <li>Derivations with <code>allowSubstitutes = false</code> are built here even if a cache has their outputs</li>
+                        <li>The daemon applies all settings that a trusted client sends, such as <code>sandbox</code></li>
+                        <li><code>ssh-ng://</code> stores with <code>remote-store</code> find their paths, and <code>copy --from</code> fails for a path that the other store lacks</li>
+                        <li><code>nix-collect-garbage -d</code> also prunes the profiles in the state directory of Nix that the user can change</li>
+                        <li><code>nix-build</code>, <code>nix-instantiate</code> and <code>build -f</code> refuse options they do not know</li>
+                        <li>Every command refuses an option it does not know, and says so before it does anything. <code>flake init --bogus</code> wrote its files, and <code>eval</code>, <code>registry add</code> and most <code>flake</code> commands ran</li>
+                        <li>Changes to a profile that are made at the same time all count</li>
+                        <li>A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends</li>
+                        <li><code>NIX_STORE_DIR</code> applies to daemons and to <code>local?root=…</code> stores</li>
+                        <li><code>--override-input</code> leaves the lock file as it is, <code>flake update</code> and <code>flake lock</code> look for new versions of inputs that were fetched a moment ago, and <code>flake new</code> and <code>flake init</code> go on after a file that is in the way</li>
+                        <li>The evaluation of a flake in a Git working tree with changes is cached, and <code>flake metadata</code> shows its fingerprint</li>
+                        <li><code>throw</code> and <code>abort</code> refuse numbers, lists and other values that are no strings, as Nix does</li>
+                        <li>A tar archive that is cut off or has a damaged header is an error</li>
+                        <li><code>fetchTree</code> ends with 102 for a wrong <code>narHash</code>, and takes a <code>lastModified</code> or <code>revCount</code> that differs, as Nix does</li>
+                    </ul>
                     <h3 id="release-0.3.1">cranix 0.3.1 <span class="release-date"><time datetime="2026-12-28">2026-12-28</time></span></h3>
                     <p>cranix 0.3.1 targets Nix 2.35.6, as 0.3.0 does.</p>
                     <h4>Changed</h4>
