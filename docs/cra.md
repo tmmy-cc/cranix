@@ -36,7 +36,8 @@ The directory of a release has:
   assessed reaches `--fail-on`, by default any. An assessment is an OpenVEX or
   CycloneDX statement given with `--vex`.
 * The records of builds come from the local store. `--sources` names a file or
-  a directory with others.
+  a directory with others. A record of a build whose output differs from the
+  one in the store is left out.
 * A release is kept as it was: a second one of the same name is refused.
 * `cranix cra verify releases/app-1.4 --public-key KEY` checks the signature
   and the files. The other commands check the hashes of the files that they
@@ -53,11 +54,21 @@ new: CVE-2026-1234 critical 9.8 openssl 3.0.13 (unassessed, cpe:2.3:a:openssl:op
 ```
 
 Each release is scanned with its own evidence and assessments, and with those
-of `--vex`. A finding is news once per release, and again when it becomes known
-to be exploited. `watch.json` in the directory notes what was seen;
-`--dry-run` leaves it as it is. The exit status is 2 when news reaches
-`--fail-on`, so that a daily job can alert. Releases whose support has ended
-are left out, unless `--all` is given.
+of `--vex`. `cra watch` names a finding when
+
+* a component has it for the first time,
+* it becomes known to be exploited, or
+* it becomes more severe, or loses its assessment.
+
+`watch.json` in the directory notes what was seen; `--dry-run` leaves it as it
+is. The exit status is 2 when news reaches `--fail-on`, and also for each
+exploited vulnerability, even one that is assessed as `affected`. A daily job
+can alert on it once: the next run has no news.
+
+After the end of support only exploited vulnerabilities are named, unless
+`--all` is given: Article 14 does not limit the duty to report them to the
+support period. Use `--fetch-fixes` here if the release was made with it, or
+the findings that it dismissed come back.
 
 "Known to be exploited" means that CISA's catalogue lists it. The duty to
 report begins when the manufacturer becomes aware of an exploitation in any
@@ -70,8 +81,8 @@ $ cranix cra report CVE-2026-1234 releases --aware 2026-12-30T14:05:00+01:00 -o 
 CVE-2026-1234 affects 1 of 2 kept releases; a person has to check and submit the drafts
 ```
 
-The draft has the affected releases, the releases that fix it, the severity and
-the description, a section for each notification, and marks what a person has to
+The draft has the affected releases, for each product the first later release
+without the finding, the severity and the description, a section for each notification, and marks what a person has to
 fill in. `--json` gives the facts for another program.
 
 | Notification | Due | Counts from |
@@ -80,15 +91,16 @@ fill in. `--json` gives the facts for another program.
 | Vulnerability notification | 72 hours | becoming aware of the exploitation, `--aware` |
 | Final report | 14 days | a corrective or mitigating measure being available, `--fix-available` |
 
-Without `--aware`, the time is when `cra watch` first saw the exploitation.
-Without `--fix-available`, it is that of the first kept release after the
-affected ones that does not have the vulnerability. The draft says so in both
-cases: check them. All of these are latest times, since each notification is
-due without undue delay.
+Without `--aware`, the time is when `cra release` or `cra watch` first noted the
+exploitation. Without `--fix-available`, it is that of the first kept release
+after the affected ones in which the scan does not find the vulnerability. The
+draft says so in both cases: check them. Release lines that are maintained at
+the same time are not told apart. All of these are latest times, since each
+notification is due without undue delay.
 
 "Not found by the scan" says only that the database does not match the
-vulnerability to the release. A vulnerability in your own code is in no
-database, so that the draft names no affected release for it.
+vulnerability to the release. It is no proof of a fix. A vulnerability in your
+own code is in no database, so that a person has to name the products.
 
 The notifications go to the CSIRT designated as coordinator and to ENISA,
 through the single reporting platform.
@@ -100,12 +112,12 @@ through the single reporting platform.
 | Art. 13(5), due diligence for components of third parties | SBOM, scan and provenance of each release | Choosing and judging the components |
 | Art. 13(6), reporting and remediating vulnerabilities of components | `cra watch` names the component | Telling its maintainers and sharing the fix |
 | Art. 13(7), documenting vulnerabilities | Kept scans and assessments, `watch.json` | The risk assessment and its updates |
-| Art. 13(8), handling vulnerabilities in the support period | `cra watch` until `--support-until` | Determining the support period, at least five years unless the product is in use for less |
+| Art. 13(8), handling vulnerabilities in the support period | `cra watch`, with `--support-until` | Determining the support period, at least five years unless the product is in use for less |
 | Art. 13(9), keeping security updates available for 10 years or the support period, whichever is longer | `--source-archive`, binary caches | Keeping them available |
 | Art. 13(13), keeping the technical documentation as long | One signed directory per release | Archiving it |
 | Art. 14(1) and (2), notifying exploited vulnerabilities | `cra report` drafts them with their deadlines | Deciding, completing and submitting |
 | Art. 14(3) and (4), notifying severe incidents | None | All |
-| Art. 14(8), informing users | A section of the draft | Informing them |
+| Art. 14(8), informing the impacted users, and all users where appropriate | A section of the draft, and `--json` | Informing them, where appropriate in a structured, machine-readable format |
 | Annex I Part I (2)(a), no known exploitable vulnerabilities | `cra release` stops at findings that nobody assessed | The assessments, and vulnerabilities that no database has |
 | Annex I Part I, the other requirements | None | All |
 | Annex I Part II (1), identifying components and vulnerabilities, SBOM | SBOM and scan | Components that Nix does not build, such as firmware blobs without a version |

@@ -88,7 +88,21 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
         if !seen.insert(d.clone()) {
             continue;
         }
-        for (_, p, st) in provenance::statements(&ev.store, d, &opts)? {
+        let statements = provenance::statements(&ev.store, d, &opts)?;
+        let outputs = ev.store.output_paths(d, &ev.store.read_derivation(d)?)?;
+        let missing: Vec<&str> = outputs
+            .iter()
+            .filter(|(_, p)| !statements.iter().any(|s| s.1 == **p))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "warning: '{}' has outputs that are not in the store and have no provenance: {}",
+                ev.store.dir.print(d),
+                missing.join(", ")
+            );
+        }
+        for (_, p, st) in statements {
             let payload = serde_json::to_string(&st).unwrap();
             let line = if keys.is_empty() {
                 payload

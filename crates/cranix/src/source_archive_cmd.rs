@@ -82,9 +82,10 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     .map_err(|e| render_error(&ev, cli, &e))?;
     // A NixOS configuration stands for its system.
-    let (value, _) = sbom_cmd::nixos_parts(&ev, &value).unwrap_or((value, Vec::new()));
+    let system = sbom_cmd::nixos_parts(&ev, &value).map(|(top, _)| top);
+    let target = system.as_ref().unwrap_or(&value);
     let mut drvs = Vec::new();
-    collect_drvs(&ev, cli, &value, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
+    collect_drvs(&ev, cli, target, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
     if drvs.is_empty() {
         return Err("source-archive: the expression names no derivation".into());
     }

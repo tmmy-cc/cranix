@@ -48,15 +48,18 @@
         <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
         <p class="Pp">Scan the kept releases and tell what is new.</p>
         <p class="Pp">Each release in the directory is scanned with its own evidence and
-            assessments. A finding is news once per release, and again when it becomes
-            known to be exploited; watch.json in the directory notes what was seen. The
-            exit status is 2 when news reaches --fail-on.</p>
+            assessments. A finding is news when a component has it for the first time,
+            when it becomes known to be exploited, and when it becomes more severe or
+            loses its assessment; watch.json in the directory notes what was seen. The
+            exit status is 2 when news reaches --fail-on or is known to be exploited.
+            After the end of support only exploited vulnerabilities are news, unless
+            --all is given.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
         <dl class="Bl-tag">
           <dt id="all"><a class="permalink" href="#all"><b>--all</b></a></dt>
-          <dd>Scan the releases that are no longer supported as well.</dd>
+          <dd>Name all news of the releases that are no longer supported.</dd>
           <dt id="dry"><a class="permalink" href="#dry"><b>--dry-run</b></a></dt>
           <dd>Do not note what was seen.</dd>
           <dt id="report"><a class="permalink" href="#report"><b>--report</b>

@@ -210,12 +210,12 @@ commands:
   vuln-db update [--db DIR] [--cve-list] | vuln-db import [--osv FILE] [--nvd FEED]   vulnerability database
   vuln-scan SBOM [--vex FILE] [--fail-on LEVEL] [--max-db-age 7d] [--report FILE]
             [--sources FILE|DIR] [--fetch-fixes] [--write-vex FILE]
+                                                 check an SBOM; exits 2 on findings, 3 on an old database
   cra release [FILE | INSTALLABLE] -o DIR [--product NAME] [--product-version V] [--support-until DATE]
               [--vex FILE] [--sources FILE|DIR] [--source-archive] [--sign]   keep the evidence of a release (EU CRA)
   cra watch DIR [--all] [--dry-run] [--report FILE]   scan the kept releases and tell what is new
   cra report CVE DIR [--aware TIME] [--fix-available TIME] [--json] [-o FILE]   draft the notifications
-  cra verify RELEASE-DIR [--public-key KEY]
-                                                 check an SBOM; exits 2 on findings, 3 on an old database
+  cra verify RELEASE-DIR [--public-key KEY]      check a kept release
   key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY
   key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
   completion bash|zsh|fish                       print a shell completion script

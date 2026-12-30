@@ -114,6 +114,9 @@ fn statements_describe_each_output() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(sts.len(), 2);
+    // A NixOS configuration stands for its system.
+    let system = format!("{{ config.system.build.toplevel = {EXPR}; }}");
+    assert_eq!(env.run(&["provenance", "--expr", &system]), text);
     // A cache may have given one of the outputs only.
     env.run(&[
         "store",

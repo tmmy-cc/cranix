@@ -274,7 +274,10 @@ fn news_and_drafts() {
         out.contains("Gate way 1.1: openssl 3.0.13") && !out.contains("gateway 1.0"),
         "{out}"
     );
-    assert!(err.contains("left out: gateway 1.0"), "{err}");
+    assert!(
+        err.contains("only exploited vulnerabilities count: gateway 1.0"),
+        "{err}"
+    );
     let n = env.json("news.json");
     assert_eq!(n["news"][0]["id"], "CVE-2026-1");
     assert_eq!(n["news"][0]["releases"][0]["version"], "1.1");
@@ -282,13 +285,24 @@ fn news_and_drafts() {
 
     // It is news again once it is exploited, for those who ask only for that.
     env.db(&["CVE-2026-1"], &["CVE-2026-1"]);
-    let (code, out, err) = env.watch(&["--fail-on", "exploited"]);
+    // A plan to fix it does not answer that.
+    let vex = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2026-1" },
+            "products": [{ "@id": "pkg:nix/openssl@3.0.13" }],
+            "status": "affected", "action_statement": "update",
+        }],
+    });
+    fs::write(env.root.join("plan.json"), vex.to_string()).unwrap();
+    let plan = env.path("plan.json");
+    let (code, out, err) = env.watch(&["--fail-on", "critical", "--vex", &plan]);
     assert_eq!(code, 2, "{err}");
     assert!(
         out.starts_with("now known to be exploited: CVE-2026-1"),
         "{out}"
     );
-    assert_eq!(env.watch(&["--fail-on", "exploited"]).0, 0);
+    assert_eq!(env.watch(&["--fail-on", "exploited", "--vex", &plan]).0, 0);
 
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let r = env.release(
@@ -298,12 +312,13 @@ fn news_and_drafts() {
     );
     assert_eq!(r.0, 0, "{}", r.2);
     let (kept, db) = (env.path("kept"), env.path("db"));
-    let mut args = vec!["cra", "report", "CVE-2026-1", &kept, "--db", &db];
+    let mut args = vec!["cra", "report", "cve-2026-1", &kept, "--db", &db];
     let text = env.ok(&args);
     for want in [
-        "when `cra watch` first saw the exploitation",
-        "the first release that is not affected; check it",
-        "Fixed in Gate way 1.2",
+        "first noted the exploitation",
+        "the first later release without the finding; check it",
+        "The scan does not find it in Gate way 1.2",
+        "No kept release of gateway is without it.",
         "CVE-2026-1 reads too much",
         "critical (CVSS 9.8)",
         "exploited since 2026-10-01",
@@ -335,6 +350,12 @@ fn news_and_drafts() {
         .map(|r| &r["status"])
         .collect();
     assert_eq!(status, ["affected", "affected", "not_found"]);
+
+    let unknown = env.ok(&["cra", "report", "CVE-2026-9", &kept, "--db", &db]);
+    assert!(
+        unknown.contains("[TO FILL IN: affected products"),
+        "{unknown}"
+    );
 
     args.extend(["--aware", "yesterday"]);
     assert!(env.run(&args).2.contains("is no time"));

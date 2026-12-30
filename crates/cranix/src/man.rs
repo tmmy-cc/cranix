@@ -417,7 +417,7 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "cra watch",
         &[
-            "Each release in the directory is scanned with its own evidence and assessments. A finding is news once per release, and again when it becomes known to be exploited; watch.json in the directory notes what was seen. The exit status is 2 when news reaches --fail-on.",
+            "Each release in the directory is scanned with its own evidence and assessments. A finding is news when a component has it for the first time, when it becomes known to be exploited, and when it becomes more severe or loses its assessment; watch.json in the directory notes what was seen. The exit status is 2 when news reaches --fail-on or is known to be exploited. After the end of support only exploited vulnerabilities are news, unless --all is given.",
         ],
     ),
     (

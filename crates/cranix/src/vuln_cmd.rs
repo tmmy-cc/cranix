@@ -477,8 +477,9 @@ pub(crate) fn open_db(dir: &Path, max_age: Option<i64>, exploited: bool) -> Resu
 /// What a scan leaves open, and what it clears.
 pub(crate) struct Outcome {
     pub findings: Vec<Finding>,
-    /// The findings that people assessed as not affected or fixed.
-    pub assessed: BTreeSet<String>,
+    /// The findings that people assessed as not affected or fixed, with
+    /// their aliases.
+    pub assessed: BTreeMap<String, Vec<String>>,
     pub suppressed: usize,
     pub dismissed: Vec<Dismissed>,
     pub scan: Scan,
@@ -505,7 +506,8 @@ impl Scanner<'_> {
         }
         let mut scan = vuln::scan(self.db, targets, statements)?;
         let found = std::mem::take(&mut scan.findings);
-        let mut assessed: BTreeSet<String> = found.iter().map(|f| f.id.clone()).collect();
+        let known = found.iter().map(|f| (f.id.clone(), f.aliases.clone()));
+        let mut assessed: BTreeMap<String, Vec<String>> = known.collect();
         let (mut findings, suppressed) = vuln::apply_vex(found, statements);
         for f in &findings {
             assessed.remove(&f.id);

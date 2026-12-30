@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::provenance::STATEMENT_TYPE;
 use crate::spdx::rfc3339;
-use crate::vuln::Finding;
+use crate::vuln::{Finding, Severity};
 
 pub const PREDICATE_TYPE: &str = "https://cranix.cc/release/v1";
 pub const VERSION: u64 = 1;
@@ -145,9 +145,8 @@ pub struct Release {
     pub version: String,
     pub released: i64,
     pub support_until: Option<i64>,
-    /// The identifiers of the findings that were open, and whether each was
-    /// known to be exploited.
-    pub findings: BTreeMap<String, bool>,
+    /// The findings that were open, by identifier and component.
+    pub findings: BTreeMap<String, BTreeMap<String, Seen>>,
     subject: Vec<(String, String)>,
 }
 
@@ -178,16 +177,27 @@ impl Release {
             }
             subject.push((name, text(&s["digest"], "sha256")?));
         }
-        let findings = p["findings"].as_array().into_iter().flatten();
+        let released = time("released")?.ok_or("it has no 'released'")?;
+        let mut findings: BTreeMap<String, BTreeMap<String, Seen>> = BTreeMap::new();
+        for f in p["findings"].as_array().into_iter().flatten() {
+            let of = findings.entry(text(f, "id")?).or_default();
+            for c in f["components"].as_array().into_iter().flatten() {
+                let seen = Seen {
+                    first: released,
+                    exploited: (f["exploited"] == true).then_some(released),
+                    severity: Severity::from_name(&text(f, "severity")?),
+                    assessed: f["status"] != "unassessed",
+                };
+                of.insert(c.as_str().unwrap_or_default().to_string(), seen);
+            }
+        }
         Ok(Release {
             dir: dir.to_string(),
             product: text(p, "product")?,
             version: text(p, "productVersion")?,
-            released: time("released")?.ok_or("it has no 'released'")?,
+            released,
             support_until: time("supportUntil")?,
-            findings: findings
-                .filter_map(|f| Some((f["id"].as_str()?.to_string(), f["exploited"] == true)))
-                .collect(),
+            findings,
             subject,
         })
     }
@@ -241,48 +251,75 @@ impl Release {
     }
 }
 
-/// When `cra watch` first saw a finding of a release.
+/// What `cra watch` last saw of a finding in a component of a release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub first: i64,
+    /// When it first was known to be exploited.
     pub exploited: Option<i64>,
+    pub severity: Severity,
+    /// Whether a person had said something about it.
+    pub assessed: bool,
 }
 
-/// What was seen, by the directory of the release and the identifier.
-pub type State = BTreeMap<String, BTreeMap<String, Seen>>;
+/// What was seen, by the directory of the release, the identifier and the
+/// component.
+pub type State = BTreeMap<String, BTreeMap<String, BTreeMap<String, Seen>>>;
 
 pub fn read_state(v: &Value) -> Result<State> {
     if v["version"] != VERSION {
         return Err(format!("it has the unknown version {}", v["version"]));
     }
     let mut out = State::new();
-    for (dir, seen) in v["seen"].as_object().into_iter().flatten() {
-        let of = out.entry(dir.clone()).or_default();
-        for (id, s) in seen.as_object().into_iter().flatten() {
-            let time = |k: &str| s[k].as_str().and_then(parse_time);
-            let first = time("first").ok_or_else(|| format!("'{id}' has no time"))?;
-            let exploited = time("exploited");
-            of.insert(id.clone(), Seen { first, exploited });
+    for (dir, ids) in v["seen"].as_object().into_iter().flatten() {
+        for (id, parts) in ids.as_object().into_iter().flatten() {
+            for (part, s) in parts.as_object().into_iter().flatten() {
+                let time = |k: &str| s[k].as_str().and_then(parse_time);
+                let seen = Seen {
+                    first: time("first").ok_or_else(|| format!("'{id}' has no time"))?,
+                    exploited: time("exploited"),
+                    severity: Severity::from_name(s["severity"].as_str().unwrap_or_default()),
+                    assessed: s["assessed"] == true,
+                };
+                let of = out.entry(dir.clone()).or_default();
+                of.entry(id.clone()).or_default().insert(part.clone(), seen);
+            }
         }
     }
     Ok(out)
 }
 
 pub fn write_state(state: &State) -> Value {
-    let of = |s: &Seen| json!({ "first": rfc3339(s.first), "exploited": s.exploited.map(rfc3339) });
-    let seen: BTreeMap<&String, BTreeMap<&String, Value>> = state
-        .iter()
-        .map(|(dir, seen)| (dir, seen.iter().map(|(id, s)| (id, of(s))).collect()))
-        .collect();
+    let mut seen = json!({});
+    for (dir, ids) in state {
+        for (id, parts) in ids {
+            for (part, s) in parts {
+                seen[dir][id][part] = json!({
+                    "first": rfc3339(s.first),
+                    "exploited": s.exploited.map(rfc3339),
+                    "severity": s.severity.name(),
+                    "assessed": s.assessed,
+                });
+            }
+        }
+    }
     json!({ "version": VERSION, "seen": seen })
 }
 
-/// Why `cra watch` names a finding.
+/// The components that have a finding, with their version.
+pub fn parts(f: &Finding) -> BTreeSet<String> {
+    let names = f.components.iter();
+    names.map(|c| format!("{} {}", c.1, f.version)).collect()
+}
+
+/// Why `cra watch` names a finding, the most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum News {
     /// It was known before, and now is known to be exploited.
     Exploited,
     New,
+    /// It is more severe than before, or an assessment of it is gone.
+    Raised,
 }
 
 impl News {
@@ -290,32 +327,52 @@ impl News {
         match self {
             News::Exploited => "now known to be exploited",
             News::New => "new",
+            News::Raised => "more severe or no longer assessed",
+        }
+    }
+
+    /// The name in a report.
+    pub fn id(self) -> &'static str {
+        match self {
+            News::Exploited => "exploited",
+            News::New => "new",
+            News::Raised => "raised",
         }
     }
 }
 
 /// What a finding of `release` is news of, and notes it in `state`.
 pub fn news(state: &mut State, release: &Release, f: &Finding, now: i64) -> Option<News> {
+    let of = state.entry(release.dir.clone()).or_default();
+    let of = of.entry(f.id.clone()).or_default();
     let at_release = release.findings.get(&f.id);
-    let seen = state.entry(release.dir.clone()).or_default();
-    let before = seen.get(&f.id).cloned();
-    let s = seen.entry(f.id.clone()).or_insert_with(|| Seen {
-        first: if at_release.is_some() {
-            release.released
-        } else {
-            now
-        },
-        exploited: at_release.filter(|e| **e).map(|_| release.released),
-    });
-    let newly = f.exploited.is_some() && s.exploited.is_none();
-    if newly {
-        s.exploited = Some(now);
+    let mut out = None;
+    for part in parts(f) {
+        let known = of.get(&part).or_else(|| at_release?.get(&part));
+        let is_exploited = f.exploited.is_some();
+        let news = match known {
+            None => Some(News::New),
+            Some(k) if is_exploited && k.exploited.is_none() => Some(News::Exploited),
+            Some(k) if f.severity > k.severity || (k.assessed && f.status.is_none()) => {
+                Some(News::Raised)
+            }
+            Some(_) => None,
+        };
+        let seen = Seen {
+            first: known.map_or(now, |k| k.first),
+            exploited: known
+                .and_then(|k| k.exploited)
+                .or(is_exploited.then_some(now)),
+            severity: f.severity,
+            assessed: f.status.is_some(),
+        };
+        of.insert(part, seen);
+        out = match (out, news) {
+            (Some(a), Some(b)) => Some(std::cmp::min(a, b)),
+            (a, b) => a.or(b),
+        };
     }
-    if before.is_none() && at_release.is_none() {
-        Some(News::New)
-    } else {
-        newly.then_some(News::Exploited)
-    }
+    out
 }
 
 /// How a vulnerability affects a release.
@@ -343,36 +400,25 @@ pub struct Case<'a> {
     /// Whether these times are guesses from the kept releases.
     pub aware_guessed: bool,
     pub fix_guessed: bool,
+    /// Whether the database knows which vulnerabilities are exploited.
+    pub knows_exploited: bool,
     pub now: i64,
 }
 
 impl Case<'_> {
-    /// The first release of each affected product that came after an
-    /// affected one and is not affected.
-    pub fn fixed(&self) -> Vec<&Release> {
-        let mut out: BTreeMap<&str, &Release> = BTreeMap::new();
-        for (r, e) in &self.releases {
-            let after = |(o, oe): &(&Release, Effect)| {
-                o.product == r.product
-                    && o.released < r.released
-                    && matches!(oe, Effect::Affected(_))
-            };
-            let not = !matches!(e, Effect::Affected(_));
-            // A later release may bring the vulnerability back.
-            let last = self
-                .releases
-                .iter()
-                .filter(|(o, oe)| o.product == r.product && matches!(oe, Effect::Affected(_)))
-                .map(|(o, _)| o.released)
-                .max();
-            if not && self.releases.iter().any(after) && last.is_some_and(|l| l < r.released) {
-                let first = out.entry(&r.product).or_insert(r);
-                if r.released < first.released {
-                    *first = r;
-                }
-            }
+    /// For each affected product, the first release after all affected ones,
+    /// if there is one. Release lines are not told apart.
+    pub fn later(&self) -> BTreeMap<&str, Option<&Release>> {
+        let mut out: BTreeMap<&str, Option<&Release>> = BTreeMap::new();
+        let affected = |e: &Effect| matches!(e, Effect::Affected(_));
+        for (r, _) in self.releases.iter().filter(|(_, e)| affected(e)) {
+            let of = self.releases.iter().filter(|(o, _)| o.product == r.product);
+            let last = of.clone().filter(|(_, e)| affected(e));
+            let last = last.map(|(o, _)| o.released).max();
+            let after = of.filter(|(o, _)| Some(o.released) > last).map(|(o, _)| *o);
+            out.insert(&r.product, after.min_by_key(|o| o.released));
         }
-        out.into_values().collect()
+        out
     }
 
     /// Each deadline of Article 14(2), where the time it counts from is
@@ -431,8 +477,10 @@ impl Case<'_> {
                 }
                 v
             }).collect::<Vec<_>>(),
-            "fixedBy": self.fixed().iter().map(|r| json!({
-                "product": r.product, "version": r.version, "released": rfc3339(r.released),
+            "laterReleases": self.later().iter().map(|(product, r)| json!({
+                "product": product,
+                "version": r.map(|r| &r.version),
+                "released": r.map(|r| rfc3339(r.released)),
             })).collect::<Vec<_>>(),
         })
     }
@@ -480,7 +528,10 @@ impl Case<'_> {
                 "CISA lists it as exploited since {}.",
                 plain(e["dateAdded"].as_str().unwrap_or("an unknown date"))
             ),
-            None => "The database does not list it as exploited.".to_string(),
+            None if !self.knows_exploited => {
+                "The database does not know which vulnerabilities are exploited.".to_string()
+            }
+            None => "CISA does not list it as exploited.".to_string(),
         };
         line(&format!(
             "# {}: drafts for Article 14 of Regulation (EU) 2024/2847",
@@ -500,7 +551,7 @@ impl Case<'_> {
         line("|---|---|---|");
         let aware = match (self.aware, self.aware_guessed) {
             (Some(t), true) => format!(
-                "{} (when `cra watch` first saw the exploitation; check it)",
+                "{} (when `cra release` or `cra watch` first noted the exploitation; you may have known earlier, check it)",
                 rfc3339(t)
             ),
             (Some(t), false) => format!("{} (aware of the exploitation)", rfc3339(t)),
@@ -508,7 +559,7 @@ impl Case<'_> {
         };
         let fix = match self.fix_available {
             Some(t) if self.fix_guessed => format!(
-                "{} (the first release that is not affected; check it)",
+                "{} (the first later release without the finding; check it)",
                 rfc3339(t)
             ),
             Some(t) => format!("{} (a fix or mitigation is available)", rfc3339(t)),
@@ -559,29 +610,27 @@ impl Case<'_> {
             .map(|(r, _)| format!("{} {}", plain(&r.product), plain(&r.version)))
             .collect();
         let affected = match affected.is_empty() {
-            true => "None of the kept releases is affected.".to_string(),
+            true => todo("affected products; the scan found it in none of the kept releases"),
             false => affected.join(", "),
         };
-        let fixed: Vec<String> = self
-            .fixed()
-            .iter()
-            .map(|r| {
-                format!(
-                    "{} {} of {}",
-                    plain(&r.product),
+        let mut update = String::new();
+        for (product, r) in self.later() {
+            update += &match r {
+                Some(r) => format!(
+                    "The scan does not find it in {} {} of {}. ",
+                    plain(product),
                     plain(&r.version),
                     &rfc3339(r.released)[..10]
-                )
-            })
-            .collect();
-        let update = match fixed.is_empty() {
-            true => todo("security update or other measures"),
-            false => format!(
-                "Fixed in {}. {}",
-                fixed.join(", "),
-                todo("other measures, if any")
-            ),
-        };
+                ),
+                None => format!("No kept release of {} is without it. ", plain(product)),
+            };
+        }
+        update += &todo(match update.is_empty() {
+            true => "security update or other measures",
+            false => {
+                "security update or other measures; check that the releases named here have the fix, for each release line"
+            }
+        });
         line("## Early warning (Article 14(2)(a))");
         line("");
         line(&format!("- Manufacturer: {}", todo("name, contact")));
@@ -644,7 +693,6 @@ impl Case<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vuln::Severity;
 
     #[test]
     fn times() {
@@ -680,7 +728,7 @@ mod tests {
             score: Some(8.0),
             matched: "nvd:x".into(),
             version: "1".into(),
-            components: Vec::new(),
+            components: vec![("r".into(), "x".into(), None)],
             status: None,
             justification: None,
             exploited: exploited.then(|| json!({ "dateAdded": "2026-10-01" })),
@@ -695,11 +743,8 @@ mod tests {
     fn findings_are_news_once() {
         let mut state = State::new();
         let new = release("1", "2026-01-01", json!([]));
-        let old = release(
-            "2",
-            "2026-01-01",
-            json!([{ "id": "CVE-1", "exploited": false }]),
-        );
+        let known = json!({ "id": "CVE-1", "exploited": false, "severity": "high", "status": "unassessed", "components": ["x 1"] });
+        let old = release("2", "2026-01-01", json!([known]));
         assert_eq!(news(&mut state, &new, &finding(false), 5), Some(News::New));
         assert_eq!(news(&mut state, &new, &finding(false), 6), None);
         assert_eq!(news(&mut state, &old, &finding(false), 5), None);
@@ -711,11 +756,21 @@ mod tests {
             );
             assert_eq!(news(&mut state, r, &finding(true), 8), None);
         }
-        let seen = Seen {
-            first: 5,
-            exploited: Some(7),
-        };
-        assert_eq!(state["p-1"]["CVE-1"], seen);
+        let seen = &state["p-1"]["CVE-1"]["x 1"];
+        assert_eq!((seen.first, seen.exploited), (5, Some(7)));
+        // Another version of the component has it as well.
+        let mut other = finding(true);
+        other.version = "2".into();
+        assert_eq!(news(&mut state, &new, &other, 9), Some(News::New));
+        // It gets worse, is assessed, and the assessment goes away.
+        let mut f = finding(true);
+        f.severity = Severity::Critical;
+        assert_eq!(news(&mut state, &new, &f, 9), Some(News::Raised));
+        f.status = Some("under_investigation".into());
+        assert_eq!(news(&mut state, &new, &f, 10), None);
+        f.status = None;
+        assert_eq!(news(&mut state, &new, &f, 11), Some(News::Raised));
+        assert_eq!(news(&mut state, &new, &f, 12), None);
         assert!(read_state(&json!({ "version": 9 })).is_err());
     }
 
@@ -746,15 +801,11 @@ mod tests {
             fix_available: Some(day("2026-10-03")),
             aware_guessed: false,
             fix_guessed: false,
+            knows_exploited: true,
             now: day("2026-10-02T00:00Z"),
         };
-        let fixed = |c: &Case| {
-            c.fixed()
-                .iter()
-                .map(|r| r.version.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(fixed(&case), ["2"]);
+        let later = |c: &Case| c.later()["p"].map(|r| r.version.clone());
+        assert_eq!(later(&case).as_deref(), Some("2"));
         let j = case.json();
         assert_eq!(j["deadlines"]["earlyWarning"], "2026-10-02T12:00:00Z");
         assert_eq!(j["deadlines"]["notification"], "2026-10-04T12:00:00Z");
@@ -764,7 +815,7 @@ mod tests {
         for want in [
             "2026-10-02T12:00:00Z (12 hours left)",
             "a \\<b\\>bad\\</b\\> \\| bug",
-            "Fixed in p 2 of 2026-10-03.",
+            "The scan does not find it in p 2 of 2026-10-03.",
             "exploited since 2026-10-01",
             "[TO FILL IN: Member States]",
         ] {
@@ -774,7 +825,11 @@ mod tests {
         assert!(case.markdown().contains("(passed 1 hours ago)"));
         // The last release has it again.
         case.releases[3].1 = affected();
-        assert_eq!(fixed(&case), Vec::<String>::new());
+        assert_eq!(later(&case), None);
+        assert!(
+            case.markdown()
+                .contains("No kept release of p is without it.")
+        );
     }
 
     #[test]

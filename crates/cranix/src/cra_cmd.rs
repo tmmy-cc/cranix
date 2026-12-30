@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use cranix_core::signing::PublicKey;
 use cranix_sbom::affected::{self, Evidence};
-use cranix_sbom::cra::{self, Case, Effect, News, Release};
+use cranix_sbom::cra::{self, Case, Effect, News, Release, parts};
 use cranix_sbom::dsse;
 use cranix_sbom::spdx::rfc3339;
 use cranix_sbom::vuln::{self, Db, Finding, Statement, Target, Threshold};
@@ -300,17 +300,15 @@ fn collect(
     // The documents come from evaluations of their own, and the source may
     // have changed between them.
     let root = &sbom["metadata"]["component"];
-    let paths = targets
-        .iter()
-        .find(|t| root["bom-ref"] == t.bom_ref.as_str());
     let path = dir.join(cra::PROVENANCE);
     let mut built = BTreeSet::new();
     for st in serde_json::Deserializer::from_slice(&read(&path)?).into_iter::<Value>() {
         let st = st.map_err(|e| format!("parsing '{}': {e}", path.display()))?;
+        let drv = &st["predicate"]["buildDefinition"]["externalParameters"]["derivation"];
+        if !targets.iter().any(|t| *drv == t.bom_ref.as_str()) {
+            return Err("cra release: the package changed while its documents were made".into());
+        }
         built.extend(st["subject"][0]["name"].as_str().map(str::to_string));
-    }
-    if paths.is_some_and(|t| t.paths.iter().any(|p| !built.contains(p))) {
-        return Err("cra release: the package changed while its documents were made".into());
     }
 
     let sources = match w.sources.is_empty() {
@@ -319,6 +317,15 @@ fn collect(
     };
     let (mut evidence, mut lines) = (Vec::new(), String::new());
     for (e, st) in vuln_cmd::read_evidence(&sources, &targets)? {
+        // The output may have come from a cache after a build here gave
+        // another one.
+        if !compiled_cmd::is_about_store(cli, &st)? {
+            eprintln!(
+                "warning: the store has other outputs than the build of {} that was recorded, which is left out",
+                st["predicate"]["derivation"]
+            );
+            continue;
+        }
         lines.push_str(&format!("{st}\n"));
         evidence.push(e);
     }
@@ -362,7 +369,7 @@ fn collect(
         "released": rfc3339(now()),
         "supportUntil": w.support_until,
         "component": root["bom-ref"],
-        "outputs": paths.map(|t| &t.paths),
+        "outputs": built,
         "recordedBuilds": evidence.len(),
         "components": targets.len(),
         "database": rfc3339(db.updated),
@@ -371,6 +378,7 @@ fn collect(
             "severity": f.severity.name(),
             "exploited": f.exploited.is_some(),
             "status": f.status.as_deref().unwrap_or("unassessed"),
+            "components": parts(f),
         })).collect::<Vec<_>>(),
     });
     Ok((predicate, o))
@@ -386,7 +394,15 @@ fn releases(top: &Path) -> Result<Vec<Release>, String> {
         let name = e.map_err(err)?.file_name().to_string_lossy().into_owned();
         let file = top.join(&name).join(cra::MANIFEST);
         // Such a name has one that is being made.
-        if name.starts_with('.') || !file.exists() {
+        if name.starts_with('.') || !top.join(&name).is_dir() {
+            continue;
+        }
+        if !file.exists() {
+            eprintln!(
+                "warning: '{}' has no {} and is left out",
+                top.join(&name).display(),
+                cra::MANIFEST
+            );
             continue;
         }
         let st = parse(&read(&file)?, &file)?;
@@ -462,11 +478,13 @@ fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut out: BTreeMap<(News, String), Vec<(&Release, Finding)>> = BTreeMap::new();
     let (mut open, mut skipped) = (0, Vec::new());
     for r in &releases {
+        let (_, mut o) = scan(&scanner, &top, r, &more)?;
+        // The duty to report an exploited vulnerability does not name the
+        // support period.
         if !all && !r.supported(now()) {
             skipped.push(format!("{} {}", r.product, r.version));
-            continue;
+            o.findings.retain(|f| f.exploited.is_some());
         }
-        let (_, o) = scan(&scanner, &top, r, &more)?;
         open += o.findings.len();
         for f in o.findings {
             if let Some(n) = cra::news(&mut state, r, &f, now()) {
@@ -493,14 +511,19 @@ fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
                 top.display()
             );
         }
-        failing += usize::from(hits.iter().any(|(_, f)| common.fails(f)));
+        // An assessment as affected does not answer an exploitation.
+        let fails = |(_, f): &(&Release, Finding)| f.exploited.is_some() || common.fails(f);
+        failing += usize::from(hits.iter().any(fails));
     }
     if !skipped.is_empty() {
-        eprintln!("no longer supported, and left out: {}", skipped.join(", "));
+        eprintln!(
+            "no longer supported, so that only exploited vulnerabilities count: {}",
+            skipped.join(", ")
+        );
     }
     eprintln!(
         "{} releases, {open} open findings, {} of them news, {failing} failing",
-        releases.len() - skipped.len(),
+        releases.len(),
         out.len()
     );
     if let Some(p) = report {
@@ -510,7 +533,7 @@ fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
                 let f = &hits[0].1;
                 json!({
                     "id": id,
-                    "news": match news { News::New => "new", News::Exploited => "exploited" },
+                    "news": news.id(),
                     "aliases": f.aliases,
                     "summary": f.summary,
                     "severity": f.severity.name(),
@@ -538,13 +561,30 @@ fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The components that have a finding, with their version.
-fn parts(f: &Finding) -> BTreeSet<String> {
-    let names = f
-        .components
-        .iter()
-        .map(|c| format!("{} {}", c.1, f.version));
-    names.collect()
+/// The names of the vulnerability `id`, in upper case. An advisory names the
+/// CVEs that it is about, and what is found for them counts as well.
+fn names<'a>(id: &str, outcomes: impl Iterator<Item = &'a Outcome>) -> BTreeSet<String> {
+    let id = id.to_uppercase();
+    let mut out = BTreeSet::from([id.clone()]);
+    if id.starts_with("CVE-") {
+        return out;
+    }
+    let mut add = |i: &str, aliases: &[String]| {
+        let all: Vec<String> = std::iter::once(i)
+            .chain(aliases.iter().map(String::as_str))
+            .map(str::to_uppercase)
+            .collect();
+        if all.contains(&id) {
+            out.extend(all);
+        }
+    };
+    for o in outcomes {
+        o.findings.iter().for_each(|f| add(&f.id, &f.aliases));
+        o.dismissed.iter().for_each(|d| add(&d.id, &d.aliases));
+        o.scan.patched.iter().for_each(|p| add(&p.id, &p.aliases));
+        o.assessed.iter().for_each(|(i, a)| add(i, a));
+    }
+    out
 }
 
 fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -574,63 +614,73 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     let db = common.open();
     let scanner = common.scanner(cli, &db);
     let more = common.statements()?;
-    let is = |i: &str, aliases: &[String]| i == id || aliases.iter().any(|a| a == id);
-    let mut finding: Option<Finding> = None;
-    let mut effects = Vec::new();
+    let mut outcomes = Vec::new();
     for r in &releases {
-        let (_, o) = scan(&scanner, top, r, &more)?;
+        outcomes.push((r, scan(&scanner, top, r, &more)?.1));
+    }
+    let ids = names(id, outcomes.iter().map(|(_, o)| o));
+    let is = |i: &str, aliases: &[String]| {
+        ids.contains(&i.to_uppercase()) || aliases.iter().any(|a| ids.contains(&a.to_uppercase()))
+    };
+    let mut finding: Option<&Finding> = None;
+    let mut effects = Vec::new();
+    for (r, o) in &outcomes {
         let mut components = BTreeSet::new();
         for f in o.findings.iter().filter(|f| is(&f.id, &f.aliases)) {
             components.extend(parts(f));
             // Several advisories can be about it. The CVE itself has more
             // than those that name it as an alias.
-            if finding.as_ref().is_none_or(|k| k.id != *id && f.id == *id) {
-                finding = Some(f.clone());
+            let is_cve = |f: &Finding| f.id.starts_with("CVE-");
+            if finding.is_none_or(|k| !is_cve(k) && is_cve(f)) {
+                finding = Some(f);
             }
         }
+        let patched = o.scan.patched.iter().find(|p| is(&p.id, &p.aliases));
         let effect = if !components.is_empty() {
             Effect::Affected(components)
         } else if let Some(d) = o.dismissed.iter().find(|d| is(&d.id, &d.aliases)) {
             let files: Vec<&str> = d.not_compiled.iter().map(String::as_str).collect();
             Effect::NotAffected(format!("no compiler read {}", files.join(", ")))
-        } else if let Some(p) = o.scan.patched.iter().find(|p| p.id == *id) {
+        } else if let Some(p) = patched {
             Effect::NotAffected(format!("{} has the patch {}", p.name, p.patches.join(", ")))
-        } else if let Some(c) = o.scan.cleared.iter().find(|c| c.id == *id) {
+        } else if let Some(c) = o.scan.cleared.iter().find(|c| is(&c.id, &[])) {
             Effect::NotAffected(format!("Linux {} has the fix of {}", c.version, c.fixed))
-        } else if o.assessed.contains(id.as_str()) {
+        } else if o.assessed.iter().any(|(i, a)| is(i, a)) {
             Effect::NotAffected("a person assessed it as not affected or fixed".into())
         } else {
             Effect::NotFound
         };
-        effects.push((r, effect));
+        effects.push((*r, effect));
     }
-    // `watch` may have seen the exploitation first.
-    let state = top.join(STATE);
-    let guess = || -> Option<i64> {
-        let state = cra::read_state(&parse(&read(&state).ok()?, &state).ok()?).ok()?;
-        let ids: BTreeSet<&String> = finding
-            .iter()
-            .flat_map(|f| std::iter::once(&f.id).chain(&f.aliases))
-            .collect();
-        let seen = state
-            .values()
-            .flatten()
-            .filter(|(i, _)| *i == id || ids.contains(i));
-        seen.filter_map(|(_, s)| s.exploited).min()
+    // An earlier command may have noted the exploitation.
+    let file_seen = top.join(STATE);
+    let state = match file_seen.exists() {
+        true => cra::read_state(&parse(&read(&file_seen)?, &file_seen)?)
+            .map_err(|e| format!("'{}': {e}", file_seen.display()))?,
+        false => cra::State::new(),
+    };
+    let guess = || {
+        let noted = state.values().chain(releases.iter().map(|r| &r.findings));
+        let noted = noted.flatten().filter(|(i, _)| is(i, &[]));
+        noted
+            .flat_map(|(_, p)| p.values())
+            .filter_map(|s| s.exploited)
+            .min()
     };
     let guessed = aware.is_none().then(guess).flatten();
     let mut case = Case {
         id: id.as_str(),
-        finding: finding.as_ref(),
+        finding,
         releases: effects,
         aware: aware.or(guessed),
         fix_available,
         aware_guessed: guessed.is_some(),
         fix_guessed: false,
+        knows_exploited: db.has_kev,
         now: now(),
     };
     if case.fix_available.is_none() {
-        case.fix_available = case.fixed().iter().map(|r| r.released).min();
+        case.fix_available = case.later().values().flatten().map(|r| r.released).min();
         case.fix_guessed = case.fix_available.is_some();
     }
     let text = match as_json {

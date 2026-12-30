@@ -1694,7 +1694,7 @@ pub const COMMANDS: &[Cmd] = &[
                     o!(
                         &["--all"],
                         &[],
-                        "scan the releases that are no longer supported as well"
+                        "name all news of the releases that are no longer supported"
                     ),
                     o!(&["--dry-run"], &[], "do not note what was seen"),
                     o!(&["--report"], &[File], "write what is new to PATH as JSON"),

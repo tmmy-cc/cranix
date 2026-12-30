@@ -212,6 +212,41 @@ pub fn record_dirs(cli: &Cli) -> Result<Vec<PathBuf>, String> {
     Ok(dirs.into_iter().filter(|d| d.is_dir()).collect())
 }
 
+/// Whether the store that `cli` names has the outputs that the statement
+/// `st` is about, and not others at their paths. A statement without outputs
+/// is about files.
+pub fn is_about_store(cli: &Cli, st: &Value) -> Result<bool, String> {
+    let Some(outputs) = st["predicate"]["outputs"]
+        .as_object()
+        .filter(|o| !o.is_empty())
+    else {
+        return Ok(true);
+    };
+    let mut sess = cli.remote.as_ref().map(remote::Session::open).transpose()?;
+    let store = match &sess {
+        None => Some(crate::open_local_store(cli)?),
+        Some(_) => None,
+    };
+    let mut same = false;
+    for o in outputs.values() {
+        let path = o["path"].as_str().unwrap_or_default();
+        let hash = match (&store, &mut sess) {
+            (Some(s), _) => s.query_info(&s.dir.parse(path)?)?.map(|i| i.nar_hash),
+            (_, Some(r)) => {
+                let p = r.store_dir()?.parse(path)?;
+                r.query_path_info(&p)?.map(|i| i.nar_hash)
+            }
+            _ => None,
+        };
+        match hash {
+            Some(h) if o["narSha256"] != h.to_base16() => return Ok(false),
+            Some(_) => same = true,
+            None => {}
+        }
+    }
+    Ok(same)
+}
+
 /// Where a daemon for the store at `dir` keeps records. The second is that of
 /// a daemon for `local?state=…`.
 fn local_dirs(dir: &str) -> Vec<PathBuf> {
