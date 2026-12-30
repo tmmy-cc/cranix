@@ -44,6 +44,7 @@ pub mod sandbox;
 pub mod select;
 pub mod settings;
 pub mod signer;
+pub mod sources;
 pub mod ssh;
 pub mod substitute;
 pub mod transfer;

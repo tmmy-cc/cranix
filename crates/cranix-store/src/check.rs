@@ -13,6 +13,7 @@ use cranix_core::{Derivation, StoreDir, StorePath};
 use crate::build::{Activity, BuildLog, BuildOptions, Unused};
 use crate::nar_import::PathLock;
 use crate::output_checks::OutputChecks;
+use crate::sources::Origin;
 use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs, sandbox};
 
@@ -321,12 +322,14 @@ impl Store {
             self.register_all(changed)?;
             Ok(diffs)
         })?;
+        let outs = outputs
+            .iter()
+            .map(|(n, p)| ((*n).clone(), p.clone()))
+            .collect();
+        let differ: Vec<&str> = diffs.iter().map(|d| d.output.as_str()).collect();
+        self.write_recording(drv_path, &drv, &outs, Origin::Rebuild(&differ), &opts);
         // Nix runs the hook for a check build too, once nothing differs.
         if diffs.is_empty() {
-            let outs = outputs
-                .iter()
-                .map(|(n, p)| ((*n).clone(), p.clone()))
-                .collect();
             self.run_post_build_hook(drv_path, &outs, &opts)?;
         }
         Ok(diffs)

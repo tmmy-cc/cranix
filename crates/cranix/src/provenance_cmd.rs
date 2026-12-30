@@ -4,10 +4,11 @@
 
 use std::io::Read;
 
-use cranix_core::StorePath;
+use cranix_core::hash::Hash;
 use cranix_core::signing::PublicKey;
-use cranix_sbom::{dsse, provenance};
-use cranix_store::binary_cache::read_signers;
+use cranix_core::{StoreDir, StorePath};
+use cranix_sbom::{compiled, dsse, provenance};
+use cranix_store::binary_cache::{BinaryCache, read_signers};
 use cranix_store::substitute::{open_cache, trusted_keys};
 use serde_json::Value;
 
@@ -20,7 +21,7 @@ const USAGE: &str = "usage: cranix provenance [FILE | --expr E | INSTALLABLE] [-
 
 pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("verify") {
-        return cmd_verify(cli, &args[1..]);
+        return verify(cli, &args[1..], Kind::Provenance);
     }
     let mut file = None;
     let mut sign = false;
@@ -129,10 +130,56 @@ fn read_key(s: &str) -> Result<PublicKey, String> {
     PublicKey::parse(&text)
 }
 
+/// What a signed statement is about.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Provenance,
+    CompiledSources,
+}
+
+impl Kind {
+    fn command(self) -> &'static str {
+        match self {
+            Kind::Provenance => "provenance",
+            Kind::CompiledSources => "compiled-sources",
+        }
+    }
+
+    fn usage(self) -> &'static str {
+        match self {
+            Kind::Provenance => USAGE,
+            Kind::CompiledSources => crate::compiled_cmd::USAGE,
+        }
+    }
+
+    /// The statement about `p` in `cache`.
+    fn fetch(
+        self,
+        cache: &BinaryCache,
+        dir: &StoreDir,
+        p: &StorePath,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if self == Kind::Provenance {
+            return cache.get_file(&provenance::cache_file(p));
+        }
+        // One statement is about all outputs of a derivation.
+        let drv = match p.is_derivation() {
+            true => Some(p.clone()),
+            false => cache
+                .query_narinfo(dir, p.hash_part())?
+                .and_then(|n| n.deriver),
+        };
+        let Some(drv) = drv else { return Ok(None) };
+        let data = cache.get_file(&compiled::cache_file(&drv))?;
+        data.map(|d| cranix_store::sources::unpack(&d)).transpose()
+    }
+}
+
 /// Checks each envelope: a valid signature by a trusted key, an in-toto
 /// statement as payload, and subjects whose digests match the store
 /// paths this store holds.
-fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
+pub fn verify(cli: &Cli, args: &[String], kind: Kind) -> Result<(), String> {
+    let (command, usage) = (kind.command(), kind.usage());
     let mut keys = trusted_keys(&cli.settings.trusted_public_keys);
     let mut file = None;
     let mut from = None;
@@ -145,7 +192,7 @@ fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
             )?),
             "--from" => from = Some(it.next().ok_or("--from requires an argument")?.clone()),
             f if f.starts_with('-') && f != "-" => {
-                return Err(format!("provenance verify: unknown flag '{f}'\n{USAGE}"));
+                return Err(format!("{command} verify: unknown flag '{f}'\n{usage}"));
             }
             f if from.is_some() => paths.push(f.to_string()),
             f => file = Some(f.to_string()),
@@ -157,7 +204,7 @@ fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some(url) => {
             if paths.is_empty() {
                 return Err(format!(
-                    "provenance verify --from needs store paths\n{USAGE}"
+                    "{command} verify --from needs store paths\n{usage}"
                 ));
             }
             let cache = open_cache(url, &cli.settings)?;
@@ -167,9 +214,9 @@ fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
                     .parse(p)
                     .or_else(|_| StorePath::from_base_name(p.rsplit('/').next().unwrap_or(p)))?;
                 let full = dir.print(&sp);
-                let data = cache
-                    .get_file(&provenance::cache_file(&sp))?
-                    .ok_or_else(|| format!("the cache has no provenance for '{full}'"))?;
+                let data = kind
+                    .fetch(&cache, dir, &sp)?
+                    .ok_or_else(|| format!("the cache has no {command} for '{full}'"))?;
                 docs.push((String::from_utf8_lossy(&data).into_owned(), Some(full)));
             }
         }
@@ -192,14 +239,14 @@ fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
     }
     if docs.is_empty() {
-        return Err("provenance verify: no envelopes to verify".into());
+        return Err(format!("{command} verify: no envelopes to verify"));
     }
     let mut failed = 0;
     for (i, (doc, want)) in docs.iter().enumerate() {
         let what = want
             .clone()
             .unwrap_or_else(|| format!("envelope {}", i + 1));
-        match verify_one(doc, want.as_deref(), &keys, store.as_ref()) {
+        match verify_one(doc, want.as_deref(), &keys, store.as_ref(), kind) {
             Ok(line) => println!("{line}"),
             Err(e) => {
                 eprintln!("error: {what}: {e}");
@@ -221,6 +268,7 @@ fn verify_one(
     want: Option<&str>,
     keys: &[PublicKey],
     store: Option<&cranix_store::Store>,
+    kind: Kind,
 ) -> Result<String, String> {
     let env: Value = serde_json::from_str(doc).map_err(|e| format!("not JSON: {e}"))?;
     let v = dsse::verify(&env, keys)?;
@@ -235,6 +283,10 @@ fn verify_one(
     if st["_type"] != provenance::STATEMENT_TYPE {
         return Err("the payload is not an in-toto Statement v1".into());
     }
+    let is_compiled = st["predicateType"] == compiled::PREDICATE_TYPE;
+    if is_compiled != (kind == Kind::CompiledSources) {
+        return Err(format!("the statement is a '{}'", st["predicateType"]));
+    }
     let subjects = st["subject"]
         .as_array()
         .ok_or("the statement has no subjects")?;
@@ -244,7 +296,16 @@ fn verify_one(
         let sha = s["digest"]["sha256"]
             .as_str()
             .ok_or_else(|| format!("subject '{name}' has no sha256 digest"))?;
-        if let Some(store) = store
+        // The subjects are files with debug information.
+        if is_compiled && st["predicate"]["evidence"] == "debug-information" {
+            if let Ok(data) = std::fs::read(name)
+                && Hash::sha256(&data).to_base16() != sha
+            {
+                return Err(format!(
+                    "'{name}' has other contents than the statement says"
+                ));
+            }
+        } else if let Some(store) = store
             && let Ok(p) = store.dir.parse(name)
             && let Some(info) = store.query_info(&p)?
             && info.nar_hash.to_base16() != sha
@@ -258,6 +319,7 @@ fn verify_one(
     }
     if let Some(w) = want
         && !names.iter().any(|n| n == w)
+        && (!is_compiled || st["predicate"]["derivation"] != w)
     {
         return Err(format!("the statement is about {}", names.join(", ")));
     }

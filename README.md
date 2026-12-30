@@ -590,6 +590,26 @@ cranix provenance verify --from gitlab://group/project /nix/store/...-app-1.0
   an in-toto statement as payload, and, for paths this store holds,
   subject digests that match their NAR hashes.
 
+**Compiled source files.** With `record-sources = true`, cranix notes on Linux
+which source files the compilers of each build read, with their hashes, and
+which ones in the source tree none did. `cranix compiled-sources` writes these
+lists as in-toto statements:
+
+```sh
+cranix compiled-sources .#app --rebuild -o app.sources.jsonl
+cranix compiled-sources .#app --sign --to gitlab://group/project
+cranix compiled-sources --debug-info $(cranix build .#app.debug)
+```
+
+* The build is watched through the kernel, so packages need no change, and
+  derivations and output paths stay as they are. It works for any compiled
+  language and for the Linux kernel.
+* `--rebuild` records packages that came from a cache by building them again,
+  and says whether the outputs are identical. `--debug-info` reads the source
+  files from DWARF debug information instead.
+* [docs/compiled-sources.md](docs/compiled-sources.md) describes what counts as
+  compiled, and the format.
+
 **Release sources.** `cranix source-archive INSTALLABLE` (or a file,
 `--expr`, `-A`) bundles every source the build graph of the installable is
 made from, for the documentation and retention duties of the EU Cyber
@@ -778,6 +798,7 @@ target/release/cranix build tests/build.nix --builders 'ssh-ng://builder@host x8
 Commands: `eval` (`--json`, `--raw`, `--lazy`), `instantiate`, `build`
 (`-o`, `--no-link`, `-j`, `-L`, `--keep-failed`, `--check`, `--upload-to`,
 `--upload-jobs`, `--upload-required`), `provenance` and `provenance verify`,
+`compiled-sources` (`--rebuild`, `--debug-info`) and `compiled-sources verify`,
 `source-archive` (`-o`, `--tarball`, `--to`, `--drvs`, `--no-fetch` and the
 filters of `copy`),
 `show-derivation`,

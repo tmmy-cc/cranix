@@ -1,0 +1,95 @@
+# Compiled source files
+
+Much of a package is often never compiled: the drivers that a kernel
+configuration leaves out, the optional parts of a library, the files for
+another system. cranix records which source files the compilers of a build
+read, so that a vulnerability in a file that no compiler read can be told
+from one in the product.
+
+## Recording
+
+With the setting `record-sources = true`, or `--option record-sources true`,
+every build on Linux is recorded. The derivation and its output paths stay the
+same. The kernel stops each system call of the build that opens a file (a
+seccomp user notification, since Linux 5.6) until cranix has noted the path
+and the program. This works on x86_64, aarch64 and riscv64, with and without
+the sandbox. A build that cannot be recorded runs as usual, with a warning.
+
+```console
+$ cranix compiled-sources .#app                  # what builds here have recorded
+$ cranix compiled-sources .#app --rebuild        # build again and record it
+$ cranix compiled-sources .#app --sign --to s3://cache
+$ cranix compiled-sources verify --from s3://cache /nix/store/...-app-1.0
+$ cranix compiled-sources --debug-info $(cranix build .#app.debug)
+```
+
+`--rebuild` is for paths that came from a cache: it fetches them, builds the
+derivation again and compares the outputs. The record says whether they are
+identical. When they differ, it is evidence for the rebuild, and for the paths
+in the store only as far as the difference allows.
+
+`--debug-info` needs no build. It reads the source files that the debug
+information (DWARF) of ELF files names, which nixpkgs puts in the output
+`debug` of packages with `separateDebugInfo = true`. It works on macOS too.
+
+Records are kept in `sources` in cranix's state directory
+(`/nix/var/cranix/sources`), one file per derivation. A build on a remote
+machine is recorded there, if that machine runs cranix with the setting.
+
+## What counts
+
+A program that opens a file is one of these:
+
+* a **compiler** or assembler: those of GCC, LLVM, Rust, Go, OCaml, Haskell, D,
+  Swift, Zig, Nim, Vala, Ada, Fortran and Pascal, `as`, `nasm`, `yasm`, `dtc`
+  and `iasl`. The files that it reads are compiled. Files that a compiler made
+  itself, such as the assembler code that GCC hands to `as`, do not count, and
+  neither do binary files.
+* a **tool** that only searches, compares or patches files, such as `grep`,
+  `find`, `patch` and `make`. What it reads does not count.
+* **any other program**, such as `cat`, `sed`, `python` or `java`. It may hand
+  what it reads to a compiler in another form, so these files are listed apart
+  as `readByOthers`.
+
+Compiled is meant widely: files compiled for a test or for a program that runs
+only during the build count too, as do headers that a compiler opened.
+
+The record is evidence of what an honest build does. A build that sets out to
+hide what it reads can do so.
+
+## Format
+
+The statement is an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
+with the predicate type `https://cranix.cc/compiled-sources/v1`. With a record,
+its subjects are the outputs of the derivation, each with the SHA-256 of its NAR
+serialisation, as in [provenance](provenance.md). With debug information, they
+are the ELF files, with the SHA-256 of their contents.
+
+| Field | Value |
+|---|---|
+| `version` | `1` |
+| `evidence` | `opened-files` for a record of a build, `debug-information` for ELF files |
+| `derivation` | The store path of the `.drv` file. |
+| `system` | The derivation's `system`. |
+| `outputs` | The store path (`path`) and NAR digest (`narSha256`) of each output. |
+| `rebuild` | Only for a rebuild of outputs that were there: `identical`, and the names of the outputs in `differing`. |
+| `compiled` | The compiled files: `path`; `sha256` of the contents the first time a compiler read them; `by`, the compilers. A file that no compiler read, but that has the contents of one that was, has the path of that one in `sameAs`. |
+| `readByOthers` | Files of compiled languages that only other programs read: `path`, and the programs in `by`. |
+| `notCompiled` | The paths of the files of compiled languages that were in the build directory at the end of the build and that no program but a tool read. |
+
+Paths in the build directory are relative to it, such as
+`linux-6.18.7/drivers/pci/pci.c`. Paths elsewhere, such as headers of
+dependencies, are absolute. The lists are sorted.
+
+Debug information has `version`, `evidence` and the paths in `compiled` alone.
+It names the files that left code or types in the binary, so a file that is
+missing there may still have been compiled.
+
+`readByOthers` and `notCompiled` have only files whose names have an ending of a
+compiled language, such as `.c`, `.h`, `.rs` or `.go`. Scripts are installed as
+they are, so no compiler reading them says nothing. A file in none of the lists,
+such as one that the build deleted, is unknown.
+
+A signed statement is a DSSE envelope, as for provenance. In a binary cache it
+lives at `<hash>.sources.json.zst`, compressed with zstd, where `<hash>` is the
+hash part of the derivation.

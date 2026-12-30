@@ -66,6 +66,7 @@ mod bundle_cmd;
 mod cache_serve;
 mod channel_cmd;
 mod check_cmd;
+mod compiled_cmd;
 mod completion;
 mod config_cmd;
 mod copy_cmd;
@@ -199,6 +200,10 @@ commands:
   provenance [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o FILE] [--sign] [--to URL]
                                                  SLSA provenance of the outputs, optionally signed
   provenance verify [FILE | --from URL PATH...] [--public-key KEY]   check signed provenance
+  compiled-sources [-f FILE | --expr E] [INSTALLABLE...] [--rebuild] [-o FILE] [--sign] [--to URL]
+                                                 the source files that builds compiled, optionally signed
+  compiled-sources --debug-info PATH...          the source files that debug information names
+  compiled-sources verify [FILE | --from URL PATH...] [--public-key KEY]   check signed lists
   source-archive [FILE | --expr E | INSTALLABLE] [-A ATTR] (-o DIR | --tarball FILE | --to URL)
         [--drvs] [--no-fetch] [--exclude-host GLOB] ...   bundle every source of a release with an index
   vuln-db update [--db DIR] | vuln-db import [--osv FILE] [--nvd FEED]   vulnerability database
@@ -1138,6 +1143,7 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         }
         "sbom" => sbom_cmd::cmd_sbom(&cli, &args),
         "provenance" => provenance_cmd::cmd_provenance(&cli, &args),
+        "compiled-sources" => compiled_cmd::cmd_compiled_sources(&cli, &args),
         "source-archive" => source_archive_cmd::cmd_source_archive(&cli, &args),
         "vuln-db" => vuln_cmd::cmd_vuln_db(&cli, &args),
         "vuln-scan" => vuln_cmd::cmd_vuln_scan(&args),

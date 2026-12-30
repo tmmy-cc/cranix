@@ -13,3 +13,6 @@ regex.workspace = true
 serde = "1"
 serde_json.workspace = true
 flate2 = "1"
+# The source files in the debug information of ELF files.
+gimli = { version = "0.34", default-features = false, features = ["read", "std"] }
+object = { version = "0.40", default-features = false, features = ["read_core", "elf", "compression"] }

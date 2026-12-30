@@ -1465,6 +1465,52 @@ pub const COMMANDS: &[Cmd] = &[
         args: Some(Installable),
         flake: true,
     },
+    Cmd {
+        name: "compiled-sources",
+        subs: &[c!(
+            "verify",
+            &[
+                o!(
+                    &["--from"],
+                    &[Any],
+                    "the binary cache to read the lists of the paths from"
+                ),
+                o!(
+                    &["--public-key"],
+                    &[File],
+                    "the public key to check signatures against"
+                )
+            ],
+            Some(File)
+        )],
+        opts: &[
+            EXPR,
+            ATTR,
+            o!(&["-o", "--output"], &[File], "write the lists to PATH"),
+            o!(
+                &["--rebuild"],
+                &[],
+                "build the derivations again to record what they compile"
+            ),
+            o!(
+                &["--debug-info"],
+                &[],
+                "read the source files from the debug information of the ELF files at the given paths"
+            ),
+            o!(
+                &["--sign"],
+                &[],
+                "sign the lists with the keys of secret-key-files"
+            ),
+            o!(
+                &["--to"],
+                &[Any],
+                "sign the lists and upload them to the binary cache VALUE"
+            ),
+        ],
+        args: Some(Installable),
+        flake: true,
+    },
     fc!(
         "source-archive",
         &[
