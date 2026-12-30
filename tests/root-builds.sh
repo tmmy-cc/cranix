@@ -4,11 +4,13 @@
 # and two users for the time it runs, and a store in a temporary directory.
 #
 #   sudo tests/root-builds.sh [CRANIX]
-set -euo pipefail
+set -uo pipefail
 
 cranix=$(realpath "${1:-${CRANIX:-target/release/cranix}}")
 [ "$(uname)" = Linux ] && [ "$(id -u)" = 0 ] || { echo "root-builds: needs root on Linux" >&2; exit 1; }
-fail() { echo "root-builds: $*" >&2; exit 1; }
+# Every check runs, so that one run shows all that is wrong.
+failed=0
+fail() { echo "root-builds: $*" >&2; failed=1; }
 
 # A cgroup of its own, below which the builds get theirs.
 if [ -z "${ROOT_BUILDS_SCOPE:-}" ] && command -v systemd-run > /dev/null; then
@@ -16,7 +18,8 @@ if [ -z "${ROOT_BUILDS_SCOPE:-}" ] && command -v systemd-run > /dev/null; then
   exec systemd-run --quiet --scope -p Delegate=yes "$0" "$cranix"
 fi
 
-tmp=$(mktemp -d /tmp/cxroot.XXXXXX)
+# Only root may write to the directories above the builds of root.
+tmp=$(mktemp -d /var/cxroot.XXXXXX) || exit 1
 chmod 755 "$tmp"
 daemon=
 cleanup() {
@@ -71,12 +74,12 @@ N
 owners() { find "$@" -printf '%u:%g\n' | sort -u; }
 is_build_user() { case $(getent passwd "$1" | cut -d: -f1) in cxbuild[12]) ;; *) fail "the build ran as uid $1" ;; esac; }
 
-out=$(build user)
+out=$(build user) || fail "'user' was not built"
 is_build_user "$(cat "$out")"
 [ "$(owners "$out")" = root:root ] || fail "$out belongs to $(owners "$out")"
 [ "$(stat -c %U:%G:%a "$tmp/nix/store")" = root:cxbuild:1775 ] || fail "the store is $(stat -c %U:%G:%a "$tmp/nix/store")"
 
-out=$(build plain --option sandbox false)
+out=$(build plain --option sandbox false) || fail "'plain' was not built"
 is_build_user "$(cat "$out")"
 
 for attr in failing rangeFailing; do
@@ -84,13 +87,13 @@ for attr in failing rangeFailing; do
   [ $attr = failing ] || set -- "$@" --option auto-allocate-uids true
   ! build $attr "$@" --option keep-failed true 2> "$tmp/err" || fail "'$attr' did not fail"
   kept=$(sed -n 's/.*keeping build directory "\([^"]*\)".*/\1/p' "$tmp/err")
-  [ -n "$kept" ] || fail "no build directory was kept: $(cat "$tmp/err")"
+  [ -n "$kept" ] || { fail "no build directory was kept: $(cat "$tmp/err")"; continue; }
   [ "$(owners "$kept")" = root:root ] || fail "$kept belongs to $(owners "$kept")"
   grep -q partial "$kept/note" || fail "$kept lacks its file"
   rm -rf "$kept"
 done
 
-out=$(build leftover --option use-cgroups true)
+out=$(build leftover --option use-cgroups true) || fail "'leftover' was not built"
 grep -q nix-build "$out" || fail "the build ran in the cgroup $(cat "$out")"
 [ ! -e "/sys/fs/cgroup$(cut -c4- "$out")" ] || fail "the cgroup of the build is still there"
 ! pgrep -f 'sleep 777[1]' || fail "a process of the build is still there"
@@ -98,9 +101,9 @@ grep -q nix-build "$out" || fail "the build ran in the cgroup $(cat "$out")"
 auto() { build "$1" --option auto-allocate-uids true --option use-cgroups true; }
 start=$("$cranix" config show start-id) count=$("$cranix" config show id-count)
 in_range() { [ "$1" -ge "$start" ] && [ "$1" -lt $((start + count)) ] || fail "the build ran as uid $1"; }
-out=$(auto auto)
+out=$(auto auto) || fail "'auto' was not built"
 in_range "$(cat "$out")"
-out=$(auto range)
+out=$(auto range) || fail "'range' was not built"
 [ "$(cat "$out/uid")" = 0 ] || fail "the uid is $(cat "$out/uid")"
 read -r inside host ids < "$out/map"
 [ "$inside $ids" = "0 65536" ] || fail "the uids are $inside $host $ids"
@@ -122,4 +125,4 @@ out=$(cd "$tmp" && setpriv --reuid cxbuild2 --regid cxbuild --clear-groups env H
 is_build_user "$(cat "$out")"
 [ "$(owners "$out")" = root:root ] || fail "$out belongs to $(owners "$out")"
 
-echo "root-builds: all passed"
+[ $failed = 0 ] && echo "root-builds: all passed"
