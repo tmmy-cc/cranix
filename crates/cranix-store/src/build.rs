@@ -292,7 +292,7 @@ impl BuildLog {
     pub fn on_machine(&self, drv_path: &str, machine: &str) {
         match &self.logger {
             Some(l) => l.on_machine(self.id, drv_path, machine),
-            None => eprintln!("building '{drv_path}' on '{machine}'..."),
+            None => crate::note!("building '{drv_path}' on '{machine}'..."),
         }
     }
 
@@ -300,7 +300,7 @@ impl BuildLog {
     pub fn info(&self, msg: &str) {
         match &self.logger {
             Some(l) => l.info(self.id, msg),
-            None => eprintln!("{msg}"),
+            None => crate::note!("{msg}"),
         }
     }
 }
