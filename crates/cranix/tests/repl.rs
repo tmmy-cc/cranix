@@ -708,7 +708,9 @@ fn a_shell_returns_to_the_repl() {
     let drv =
         "derivation { name = \"d\"; system = builtins.currentSystem; builder = \"/bin/sh\"; }";
     // The shell reads the rest of the input, of which nothing is left.
-    let o = repl.run(&format!("x = 41\n:sh {drv}\nx + 1\n:q\n"));
+    let input = format!("x = 41\n:sh {drv}\nx + 1\n:q\n");
+    let mut c = repl.command(&[]);
+    let o = finish(c.env("NIX_BUILD_SHELL", "bash"), input.as_bytes());
     assert!(lines(&o.stdout).contains(&"42".to_string()), "{o:?}");
 }
 

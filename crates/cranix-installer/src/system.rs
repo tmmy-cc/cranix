@@ -220,7 +220,7 @@ fn is_delete_volume(argv: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_delete_volume;
+    use super::*;
 
     fn argv(s: &[&str]) -> Vec<String> {
         s.iter().map(|a| (*a).to_string()).collect()
@@ -251,5 +251,26 @@ mod tests {
         ])));
         assert!(!is_delete_volume(&argv(&["diskutil", "unmount", "/nix"])));
         assert!(!is_delete_volume(&argv(&["mdutil", "-i", "off", "/nix"])));
+    }
+
+    /// Commands that change nothing, on the host itself.
+    #[test]
+    fn commands_of_the_host() {
+        let sys = System {
+            root: "/".into(),
+            platform: Platform::host(),
+            cranix: PathBuf::new(),
+        };
+        assert!(!sys.is_fake());
+        sys.run(&[]).unwrap();
+        sys.run(&argv(&["true"])).unwrap();
+        sys.run(&argv(&["-", "false"])).unwrap();
+        let e = sys.run(&argv(&["false", "x"])).unwrap_err();
+        assert!(e.starts_with("'false x' failed with"), "{e}");
+        assert!(sys.run(&argv(&["/no/such/program"])).is_err());
+        assert_eq!(sys.query(&["echo", "hello"]).as_deref(), Some("hello\n"));
+        assert_eq!(sys.query(&["false"]), None);
+        assert!(!sys.has_group("no-such-group-here"));
+        assert!(!sys.has_user("no-such-user-here"));
     }
 }

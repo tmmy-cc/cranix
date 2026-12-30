@@ -61,10 +61,19 @@ pub fn print(params: &BTreeMap<String, String>) -> String {
     }
 }
 
-/// The URL of the store below `root`.
+/// The URL of the store below `root`. The separator at its end tells it from
+/// one that the user wrote, see [`name`].
 pub fn of_root(root: &Path) -> String {
     let root = percent_encode(&root.to_string_lossy(), "/:");
-    format!("local?root={root}")
+    format!("local?root={root}&")
+}
+
+/// What Nix calls the store `url`: one given by its path is `local`.
+pub fn name(url: &str) -> &'static str {
+    match is_local(url) && url.contains('?') && !url.ends_with('&') {
+        true => "local://",
+        false => "local",
+    }
 }
 
 /// The directory that `uri` names, the root of a store: a word with a slash

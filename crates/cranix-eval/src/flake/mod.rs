@@ -444,7 +444,11 @@ pub struct LockFlags {
     pub output_lock_file: Option<String>,
     pub input_overrides: Vec<(InputPath, FlakeRef)>,
     pub input_updates: BTreeSet<InputPath>,
+    /// Takes over the `nixConfig` of the flake.
+    pub use_config: Option<UseConfig>,
 }
+
+pub type UseConfig = fn(&BTreeMap<String, ConfigValue>) -> Result<(), String>;
 
 impl LockFlags {
     pub fn cli() -> LockFlags {
@@ -857,6 +861,9 @@ pub fn lock_flake(ev: &Eval, top: &FlakeRef, flags: &LockFlags) -> R<LockedFlake
         false => UseRegistries::No,
     };
     let mut flake = get_flake(ev, top, registries, &mut cache, &Vec::new())?;
+    if let Some(use_config) = flags.use_config {
+        lift(use_config(&flake.config))?;
+    }
     lock_flake_of(ev, top, &mut flake, use_registries, cache, flags)
 }
 
@@ -1183,5 +1190,9 @@ pub fn prim_flake_ref_to_string(ev: &Eval, a: &[Value]) -> R<Value> {
     let attrs = ev.force_attrs(&a[0])?;
     let fa = crate::fetch::value_to_input_attrs(ev, &attrs, false, "flakeRefToString")?;
     let r = lift(FlakeRef::from_attrs(fa))?;
+    if !r.input.known() {
+        let shown = cranix_fetchers::attrs::to_json_string(&r.input.attrs);
+        return err(format!("cannot show unsupported input '{shown}'"));
+    }
     Ok(Value::str(r.to_string()))
 }

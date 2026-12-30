@@ -665,6 +665,7 @@ const HOST_DEFAULTS: &[&str] = &[
     "id-count",
     "trusted-users",
     "allowed-users",
+    "use-case-hack",
 ];
 
 /// Every page, as (relative path, contents), in a fixed order.

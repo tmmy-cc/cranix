@@ -79,7 +79,7 @@ pub struct CacheInfo {
 impl Default for CacheInfo {
     fn default() -> Self {
         CacheInfo {
-            store_dir: "/nix/store".into(),
+            store_dir: crate::named_store_dir().as_str().to_string(),
             priority: 50,
             want_mass_query: false,
         }

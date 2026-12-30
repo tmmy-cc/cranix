@@ -142,10 +142,11 @@ fn in_group(user: &str, primary_gid: u32, group: &str) -> bool {
         return true;
     }
     let mut p = gr.gr_mem;
-    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf.
+    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf. macOS
+    // puts it at any address, so its elements are read as unaligned.
     unsafe {
-        while !p.is_null() && !(*p).is_null() {
-            if CStr::from_ptr(*p).to_bytes() == user.as_bytes() {
+        while !p.is_null() && !p.read_unaligned().is_null() {
+            if CStr::from_ptr(p.read_unaligned()).to_bytes() == user.as_bytes() {
                 return true;
             }
             p = p.add(1);
@@ -1312,8 +1313,7 @@ impl<'d> Conn<'d> {
             },
             None => return Err(format!("unsupported content-address method '{cam}'")),
         };
-        let algo = HashAlgo::parse(algo)
-            .ok_or_else(|| format!("unsupported content-address method '{cam}'"))?;
+        let algo = HashAlgo::parse(algo)?;
         let ca_hash = match method {
             FileIngestion::Flat | FileIngestion::Recursive => {
                 let mut sink = HashSink::new(algo);
@@ -1550,10 +1550,7 @@ impl<'d> Conn<'d> {
             self.add_temp_root(p);
         }
         match failed.first() {
-            Some(p) => Err(format!(
-                "path '{}' does not exist and cannot be created",
-                self.store().dir.print(p)
-            )),
+            Some(p) => Err(self.store().cannot_create(p)),
             None => Ok(()),
         }
     }
@@ -1607,11 +1604,9 @@ impl<'d> Conn<'d> {
     }
 
     /// Applies one setting a client sends with `SetOptions`, for its
-    /// connection. The build limits apply to every client; trusted clients
-    /// may also enable the experimental features the builder uses. The
-    /// daemon's own settings decide everything else, such as the sandbox
-    /// and the build users. Returns `false` for a setting ignored because
-    /// the client is untrusted, which Nix would apply for a trusted one.
+    /// connection. The build limits apply to every client. Those of a trusted
+    /// client hold whatever they are, such as `sandbox` and `extra-platforms`.
+    /// Returns `false` for a setting ignored because the client is untrusted.
     fn client_setting(&mut self, name: &str, value: &str) -> bool {
         let num = || value.parse::<u64>().ok();
         match name {
@@ -1634,7 +1629,11 @@ impl<'d> Conn<'d> {
             }
             // Nix lets untrusted clients turn off remote builders.
             "builders" if value.is_empty() => self.opts.hook = None,
-            _ => return self.trusted,
+            // A value that is not valid is as good as none, as for Nix.
+            _ if self.trusted => {
+                let _ = self.opts.set(name, value);
+            }
+            _ => return false,
         }
         true
     }
@@ -1830,11 +1829,18 @@ impl<'d> Conn<'d> {
                     BuildStatus::Substituted
                 }),
                 DerivedPath::Opaque(p) => {
-                    let msg = all
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .unwrap_or_else(|| format!("path '{}' is not valid", s.dir.print(p)));
+                    let of_a_path = |e: &String| {
+                        let mut targets = targets.iter();
+                        targets.any(
+                            |t| matches!(t, DerivedPath::Opaque(q) if *e == s.cannot_create(q)),
+                        )
+                    };
+                    let msg = match all.as_ref().err() {
+                        // One of several is named, and none of them is there.
+                        Some(e) if of_a_path(e) => s.cannot_create(p),
+                        Some(e) => e.clone(),
+                        None => format!("path '{}' is not valid", s.dir.print(p)),
+                    };
                     BuildResult {
                         status: BuildStatus::NoSubstituters,
                         ..BuildResult::failure(msg)
@@ -1989,9 +1995,10 @@ impl<'d> Conn<'d> {
                 }
             }
         }
-        Ok(self
-            .store()
-            .query_missing(&wanted, &opaque, self.substitute))
+        let mut opts = self.opts.clone();
+        opts.substitute = self.substitute;
+        let substitution = opts.substitution();
+        self.store().query_missing(&wanted, &opaque, substitution)
     }
 }
 

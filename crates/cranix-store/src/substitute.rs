@@ -770,15 +770,25 @@ impl Store {
     /// [`Store::ensure_path`] for several paths, fetched together.
     pub fn ensure_paths(&self, paths: &[StorePath]) -> Result<()> {
         let missing = self.substitute_paths(paths)?;
-        match paths.iter().find(|p| missing.contains(p)) {
-            Some(p) => Err(self.cannot_create(p)),
-            None => Ok(()),
+        let mut failed: Vec<_> = paths.iter().filter(|p| missing.contains(p)).collect();
+        // The order of Nix, which goes by the names.
+        failed.sort_by_key(|p| p.name());
+        let failed: Vec<_> = failed
+            .into_iter()
+            .map(|p| (self.dir.print(p), Some(self.cannot_create(p))))
+            .collect();
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(crate::failure::report(failed, &|t| eprintln!("{t}"))),
         }
     }
 
-    fn cannot_create(&self, p: &StorePath) -> String {
+    /// The error for `p`, which nothing makes valid.
+    pub fn cannot_create(&self, p: &StorePath) -> String {
         let p = self.dir.print(p);
-        format!("path '{p}' does not exist and cannot be created")
+        let own = format!("path '{p}' does not exist and cannot be created");
+        let nix = format!("path '{p}' is required, but there is no substituter that can build it");
+        crate::failure::either(&own, &nix)
     }
 
     /// [`Store::ensure_path`], reporting progress to `logger`.

@@ -1902,4 +1902,40 @@ mod tests {
         assert_eq!(read(), "");
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    /// A process that needs a path tells the collector that runs, and
+    /// waits while that very path is being deleted.
+    #[test]
+    fn a_running_collection_learns_of_roots() {
+        let (tmp, store) = nix_store("gc-socket");
+        let none = BTreeSet::new();
+        let path = |n: &str| store.add_text(n, n.as_bytes(), &none).unwrap();
+        let (a, b) = (path("a"), path("b"));
+        store.release_temp_roots(None).unwrap();
+        let state = tmp.join("var/nix");
+        let db = NixDb::open(&state, &store.dir).unwrap();
+        let gc = db.start_gc().unwrap();
+        assert!(gc.roots().is_empty());
+        db.add_temp_root(&a).unwrap();
+        assert_eq!(gc.roots(), [a.clone()].into());
+        assert!(!gc.begin_removal(a.hash_part()));
+        assert!(gc.begin_removal(b.hash_part()));
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                db.add_temp_root(&b).unwrap();
+                assert!(ended.load(Ordering::SeqCst));
+            });
+            while !gc.roots().contains(&b) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            ended.store(true, Ordering::SeqCst);
+            gc.end_removal();
+        });
+        assert!(format!("{db:?}").contains("state"));
+        drop(gc);
+        db.release_temp_roots(None).unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

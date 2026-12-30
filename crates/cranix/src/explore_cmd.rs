@@ -245,11 +245,14 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
         .map(|p| ev.store.dir.parse(p))
         .collect::<Result<_, _>>()?;
     let from = single(from, package)?;
+    let mut view = View::open(cli)?;
     // The dependency need not be there.
     let (mut deps, items) = installable::resolve(cli, &source, vec![dependency.clone()])?;
     let to = single(deps.outputs(&items)?, dependency)?;
+    if crate::parse_store_path(view.dir(), dependency).is_ok() {
+        view.missing([&to])?;
+    }
 
-    let mut view = View::open(cli)?;
     let mut graph: BTreeMap<StorePath, Node> = BTreeMap::new();
     let mut todo = vec![from.clone()];
     while let Some(p) = todo.pop() {

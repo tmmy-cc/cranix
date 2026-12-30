@@ -140,7 +140,7 @@ pub fn parse_with_fragment(
 ) -> Result<(FlakeRef, String)> {
     if let Some(m) = flake_id_ref_regex().captures(u) {
         let mut pu = ParsedUrl::new("flake", Some(""), &m[1]);
-        pu.url = u.to_string();
+        pu.url = format!("flake:{}", &m[1]);
         pu.base = format!("flake:{}", &m[1]);
         let i = Input::from_parsed_url(&pu, is_flake)?;
         return Ok((

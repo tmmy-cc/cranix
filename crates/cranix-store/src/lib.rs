@@ -21,6 +21,7 @@ pub mod external_builder;
 pub mod failure;
 pub mod fsutil;
 pub mod gc_roots;
+mod hooks;
 pub mod http;
 pub mod interrupt;
 mod missing;
@@ -31,6 +32,7 @@ mod nixdb;
 pub mod optimise;
 mod output_checks;
 pub mod pipe;
+pub mod policy;
 pub mod realisation;
 pub mod refs;
 pub mod registry;
@@ -155,6 +157,8 @@ pub struct Store {
     /// For tests: the collector ignores the temporary roots this process
     /// registers, which would otherwise keep what a test collects alive.
     unrestrained_gc: bool,
+    policy: Arc<Mutex<policy::Policy>>,
+    auto_gc: Arc<policy::AutoGc>,
 }
 
 /// The Nix database of a store. The handle the database itself keeps on its
@@ -355,12 +359,6 @@ impl Store {
         Ok(())
     }
 
-    /// A chroot store at `root` without its lock: a process that opens the
-    /// store again, in a child of its own, takes the lock.
-    pub fn prepare_chroot(root: &Path) -> Result<()> {
-        Store::prepare(&root.join("nix/store"), &root.join("nix/var/cranix"))
-    }
-
     /// Opens a store whose directories [`prepare`](Self::prepare) made, and
     /// holds a shared lock on it until it closes.
     pub fn attach(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {
@@ -408,6 +406,8 @@ impl Store {
             ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
+            policy: Default::default(),
+            auto_gc: Default::default(),
         };
         nix.attach(&store);
         Ok(store)
@@ -457,25 +457,16 @@ impl Store {
             ignore_delete_failure: self.ignore_delete_failure,
             resolved: Arc::clone(&self.resolved),
             unrestrained_gc: self.unrestrained_gc,
+            policy: Arc::clone(&self.policy),
+            auto_gc: Arc::clone(&self.auto_gc),
         }
     }
 
-    /// The store whose build trace is the one `store` writes, read without
-    /// Nix's big lock: for a daemon's store, which only root opens. `None`
-    /// unless that store keeps a build trace.
-    pub fn trace_store(store: &Store) -> Result<Option<Store>> {
-        nixdb::NixDb::trace_store(&store.dir)
-    }
-
-    /// A store whose real directory is wherever its store directory is:
-    /// for opening the store a daemon's build trace belongs to.
-    pub fn open_at_dir(dir: &StoreDir) -> Result<Store> {
-        let real = PathBuf::from(dir.as_str());
-        let root = real
-            .parent()
-            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
-        let state = root.join("var/nix");
-        Store::open(dir.clone(), real, state)
+    /// The store whose build trace is the one of the store at `dir`, read
+    /// without Nix's big lock: for a daemon's store, which only root opens.
+    /// `None` unless that store keeps a build trace that can be read.
+    pub fn trace_store(dir: &StoreDir) -> Result<Option<Store>> {
+        nixdb::NixDb::trace_store(dir)
     }
 
     /// A store whose metadata comes from `db`, in `state`, for reading a
@@ -497,6 +488,8 @@ impl Store {
             ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
+            policy: Default::default(),
+            auto_gc: Default::default(),
         };
         db.attach(&store);
         store
@@ -799,6 +792,7 @@ impl Store {
     pub(crate) fn register_checked(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
         self.nix().add_temp_root(&info.path)?;
         self.import_host_references(info)?;
+        self.before_registering(&info.path);
         fsutil::sync_path(&self.real_path(&info.path))?;
         self.nix()
             // As Nix: only a derivation's own outputs are listed, under its
@@ -1138,6 +1132,14 @@ impl Store {
         };
         let mut replay = |path: &Path, _: &fs::Metadata| Ok(kept.contains(path));
         let mut replay = filter.is_some().then_some(&mut replay as nar::Filter<'_>);
+        let large = self.policy().large;
+        if large > 0 && nar_size >= large {
+            eprintln!(
+                "warning: copied large path '{}' to the store ({})",
+                src.display(),
+                optimise::show_bytes(nar_size)
+            );
+        }
         self.add_computed(src, info, How::Copy(method), &mut replay)
     }
 
@@ -1211,6 +1213,7 @@ impl Store {
         if self.is_valid(&p) {
             return Ok(p);
         }
+        self.auto_gc();
         fsutil::remove_all(&real)?;
         let tmp = self
             .real

@@ -11,6 +11,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAGIC: &str = "nix-archive-1";
 
@@ -19,9 +20,21 @@ const MAGIC: &str = "nix-archive-1";
 /// such names, macOS always has them.
 const CASE_HACK: &[u8] = b"~nix~case~hack~";
 
+static HACKS_CASE: AtomicBool = AtomicBool::new(cfg!(target_os = "macos"));
+
+/// `use-case-hack`: whether files get such names, and are archived under the
+/// names they stand for.
+pub fn use_case_hack(on: bool) {
+    HACKS_CASE.store(on, Ordering::Relaxed);
+}
+
+fn hacks_case() -> bool {
+    HACKS_CASE.load(Ordering::Relaxed)
+}
+
 /// The name in a NAR of the file `name`.
 pub fn archived_name(name: &[u8]) -> &[u8] {
-    if !cfg!(target_os = "macos") || !name.contains(&CASE_HACK[0]) {
+    if !hacks_case() || !name.contains(&CASE_HACK[0]) {
         return name;
     }
     let at = name.windows(CASE_HACK.len()).position(|w| w == CASE_HACK);
@@ -36,7 +49,7 @@ impl FileNames {
     /// The name of the file for `name`, in the order of the NAR.
     pub fn next(&mut self, name: &[u8]) -> Vec<u8> {
         let mut file = name.to_vec();
-        if cfg!(target_os = "macos") {
+        if hacks_case() {
             // How often the name came, without regard to case.
             let n = self.0.entry(name.to_ascii_lowercase()).or_default();
             if *n > 0 {

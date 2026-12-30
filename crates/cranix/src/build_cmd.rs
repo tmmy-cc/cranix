@@ -340,6 +340,7 @@ fn build(
         false => None,
     };
     let mut session = None;
+    let mut announced = false;
     let mut built = BTreeMap::new();
     if !drvs.is_empty() {
         built = match (present(), &cli.remote) {
@@ -354,8 +355,9 @@ fn build(
                 remote::configure_builders(&mut how.opts, &cli.settings.builders)?;
                 let m = ev
                     .store
-                    .query_missing(&wanted, &opaque, how.opts.substitute);
+                    .query_missing(&wanted, &opaque, how.opts.substitution())?;
                 crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
+                announced = true;
                 ev.store.realise_outputs(&wanted, &how.opts)?
             }
         };
@@ -363,16 +365,9 @@ fn build(
     let missing = opaque.iter().filter(|p| !ev.store.is_valid(p));
     let missing: Vec<StorePath> = missing.cloned().collect();
     if !missing.is_empty() {
-        match &cli.remote {
-            Some(u) => {
-                let mut s = match session.take() {
-                    Some(s) => s,
-                    None => remote::Session::open(u)?,
-                };
-                s.ensure(&missing)?;
-                session = Some(s);
-            }
-            None => ev.store.ensure_paths(&missing)?,
+        match announced {
+            true => ev.store.ensure_paths(&missing)?,
+            false => session = remote::fetch(&ev.store, cli, &missing, session.take())?,
         }
     }
     if how.check {
@@ -531,7 +526,7 @@ fn dry_run(
             Some(s)
         }
         None => {
-            let m = store.query_missing(&wanted, opaque, opts.substitute);
+            let m = store.query_missing(&wanted, opaque, opts.substitution())?;
             crate::print_missing(&store.dir, &m, &store.build_order(&m));
             None
         }

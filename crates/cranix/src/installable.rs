@@ -14,7 +14,7 @@ use cranix_eval::flake::flakeref;
 use cranix_eval::value::CtxElem;
 use cranix_eval::{Eval, R, Value, print};
 use cranix_store::binary_cache::BinaryCache;
-use cranix_store::realisation::DrvOutput;
+use cranix_store::realisation::{DrvOutput, Realisation};
 use cranix_store::wanted::Wanted;
 use cranix_store::{Missing, PathInfo, Registered, Store};
 
@@ -50,10 +50,7 @@ pub fn take_source(args: &mut Vec<String>) -> Result<Source, String> {
                 continue;
             }
         };
-        *to = Some(
-            it.next()
-                .ok_or_else(|| format!("'{a}' requires an argument"))?,
-        );
+        *to = Some(it.next().ok_or_else(|| no_value(&a))?);
     }
     if s.file.is_some() && s.expr.is_some() {
         return Err("'--file' and '--expr' are exclusive".into());
@@ -270,6 +267,43 @@ impl View {
     pub fn valid(&mut self, p: &StorePath) -> Result<Rc<Entry>, String> {
         self.info(p)?
             .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))
+    }
+
+    /// Says which of `paths`, which nothing builds, are not valid. Returns
+    /// the first of them.
+    pub fn missing<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a StorePath>,
+    ) -> Result<Option<StorePath>, String> {
+        let mut missing = BTreeSet::new();
+        for p in paths {
+            if self.info(p)?.is_none() {
+                missing.insert(p.clone());
+            }
+        }
+        if !missing.is_empty() {
+            eprintln!("don't know how to build these paths:");
+        }
+        for p in &missing {
+            eprintln!("  {}", self.dir.print(p));
+        }
+        Ok(missing.pop_first())
+    }
+
+    /// Fails unless `paths`, which nothing builds, are valid.
+    pub fn need<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a StorePath>,
+    ) -> Result<(), String> {
+        for p in paths {
+            if self.info(p)?.is_none() {
+                return Err(format!(
+                    "path '{}' is required, but there is no substituter that can build it",
+                    self.dir.print(p)
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Adds signatures to a valid path.
@@ -502,6 +536,28 @@ impl View {
         self.realised(&drv, output)
     }
 
+    /// What the store knows of the builds that made `paths`. A daemon of
+    /// this machine keeps that in a database that can be read.
+    pub fn realisations(
+        &mut self,
+        paths: &BTreeSet<StorePath>,
+    ) -> Result<Vec<Realisation>, String> {
+        if let Some(s) = &mut self.daemon {
+            if !s.is_local() {
+                return Ok(Vec::new());
+            }
+            // Users that may not read the database do without.
+            let trace = Store::trace_store(&s.store_dir()?).ok().flatten();
+            return Ok(trace
+                .and_then(|s| s.realisations_of(paths).ok())
+                .unwrap_or_default());
+        }
+        match (&self.cache, &self.local) {
+            (None, Some(s)) => s.realisations_of(paths),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// The path that output `output` of `drv` was built to.
     fn realised(&mut self, drv: &StorePath, output: &str) -> Result<Option<StorePath>, String> {
         if let Some(s) = &mut self.daemon {
@@ -577,7 +633,9 @@ impl View {
         }
         let store = self.local.as_ref().or(ev);
         let m = match &self.local {
-            Some(s) => s.query_missing(&wanted, &opaque, crate::build_options(cli).substitute),
+            Some(s) => {
+                s.query_missing(&wanted, &opaque, crate::build_options(cli).substitution())?
+            }
             None => Missing {
                 build: wanted.drvs().cloned().collect(),
                 unknown: opaque.into_iter().collect(),
@@ -1069,7 +1127,10 @@ fn attr_items(
 ) -> R<()> {
     let v = ev.force(&at.0)?;
     let single = single_item(ev, what, &v).map_err(|mut e| {
-        let frame = format!("while evaluating the attribute '{what}'");
+        let frame = format!(
+            "while evaluating the attribute '{}'",
+            if what == "." { "" } else { what }
+        );
         e.trace.push(Frame::new(frame, at.1));
         e
     });

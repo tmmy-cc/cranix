@@ -1042,7 +1042,8 @@ set to a non-empty value.
 * `tests/commands.py` runs the scripts of `tests/commands/` with cranix and
   with the reference Nix, each on a store of its own, and compares the output
   and exit status of every command: `nix-store`, `nix-shell`, `nix-channel`,
-  `nix-env`, `nix develop`, the commands of the store and those of a daemon.
+  `nix-env`, `nix develop`, the commands of the store, those of a daemon and
+  expressions that import from derivations.
 * `tests/store-query.py` compares the answers of `nix-store --query` with
   those of Nix, for the outputs, derivations and links of a small closure.
 * `tests/git-hashing.py` compares the `git` hashing mode with Nix:

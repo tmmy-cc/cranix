@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The kinds, as the bits that Nix gives them in its exit status.
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +37,17 @@ pub fn status() -> u8 {
     }
 }
 
+/// Whether errors have the words of Nix also where cranix says more.
+pub static AS_NIX: AtomicBool = AtomicBool::new(false);
+
+/// `own`, or what Nix says instead under its names.
+pub fn either(own: &str, nix: &str) -> String {
+    match AS_NIX.load(Ordering::Relaxed) {
+        true => nix.into(),
+        false => own.into(),
+    }
+}
+
 /// The program that shows the log of a derivation, if it is not `nix log`.
 pub static LOG_COMMAND: OnceLock<String> = OnceLock::new();
 
@@ -62,9 +73,13 @@ fn indented(text: &str) -> String {
 /// The error `text` as it is printed.
 pub fn shown(text: &str) -> String {
     // One that says what it is about, and colours, are laid out already.
-    match text.starts_with("error:") || text.starts_with('\u{1b}') {
-        true => text.into(),
-        false => format!("error: {}", indented(text)),
+    if text.starts_with("error:") || text.starts_with('\u{1b}') {
+        return text.into();
+    }
+    // The fetchers put what they were doing after the message.
+    match text.rsplit_once("\n       … ") {
+        Some((text, what)) => while_doing(what, text),
+        None => format!("error: {}", indented(text)),
     }
 }
 

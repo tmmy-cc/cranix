@@ -223,6 +223,10 @@ impl<S: Sink> BuildLogger for EventLogger<S> {
         });
     }
     fn start_activity(&self, id: u64, ty: u64, text: &str, fields: &[Field], parent: u64) {
+        let text = match cranix_store::activity::shows(ty) {
+            true => text,
+            false => "",
+        };
         self.0.event(Event::Start {
             id,
             ty,

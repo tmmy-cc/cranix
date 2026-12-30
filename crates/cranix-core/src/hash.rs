@@ -2,6 +2,7 @@
 //! nix-base32, base64 and SRI.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use md5::Md5;
 use sha1::Sha1;
@@ -15,16 +16,30 @@ pub enum HashAlgo {
     Sha1,
     Sha256,
     Sha512,
+    Blake3,
+}
+
+/// Whether the experimental feature `blake3-hashes` is on.
+static BLAKE3: AtomicBool = AtomicBool::new(false);
+
+pub fn enable_blake3(on: bool) {
+    BLAKE3.store(on, Ordering::Relaxed);
 }
 
 impl HashAlgo {
-    pub fn parse(s: &str) -> Option<HashAlgo> {
-        Some(match s {
+    pub fn parse(s: &str) -> Result<HashAlgo, String> {
+        Ok(match s {
+            "blake3" if BLAKE3.load(Ordering::Relaxed) => HashAlgo::Blake3,
+            "blake3" => return Err("experimental Nix feature 'blake3-hashes' is disabled; add '--extra-experimental-features blake3-hashes' to enable it".into()),
             "md5" => HashAlgo::Md5,
             "sha1" => HashAlgo::Sha1,
             "sha256" => HashAlgo::Sha256,
             "sha512" => HashAlgo::Sha512,
-            _ => return None,
+            _ => {
+                return Err(format!(
+                    "unknown hash algorithm '{s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
+                ));
+            }
         })
     }
 
@@ -34,6 +49,7 @@ impl HashAlgo {
             HashAlgo::Sha1 => "sha1",
             HashAlgo::Sha256 => "sha256",
             HashAlgo::Sha512 => "sha512",
+            HashAlgo::Blake3 => "blake3",
         }
     }
 
@@ -41,7 +57,7 @@ impl HashAlgo {
         match self {
             HashAlgo::Md5 => 16,
             HashAlgo::Sha1 => 20,
-            HashAlgo::Sha256 => 32,
+            HashAlgo::Sha256 | HashAlgo::Blake3 => 32,
             HashAlgo::Sha512 => 64,
         }
     }
@@ -125,27 +141,34 @@ impl Hash {
     /// `algo` is given. The digest encoding is inferred from its length.
     pub fn parse(s: &str, algo: Option<HashAlgo>) -> Result<Hash, String> {
         if let Some((a, rest)) = s.split_once(':') {
-            let a2 = HashAlgo::parse(a).ok_or_else(|| format!("unknown hash algorithm '{a}'"))?;
+            let a2 = HashAlgo::parse(a)?;
             if algo.is_some_and(|x| x != a2) {
                 return Err(format!("hash '{s}' should have type '{}'", algo.unwrap()));
             }
             return Hash::parse_bare(rest, a2);
         }
         if let Some((a, rest)) = s.split_once('-')
-            && let Some(a2) = HashAlgo::parse(a)
+            && (a == "blake3" || HashAlgo::parse(a).is_ok())
         {
+            let a2 = HashAlgo::parse(a)?;
             if algo.is_some_and(|x| x != a2) {
                 return Err(format!("hash '{s}' should have type '{}'", algo.unwrap()));
             }
             let bytes = base64_decode(rest).ok_or_else(|| format!("invalid SRI hash '{s}'"))?;
             if bytes.len() != a2.size() {
-                return Err(format!("invalid SRI hash '{s}': wrong length"));
+                return Err(format!(
+                    "invalid SRI hash '{rest}', length {} != expected length {}",
+                    bytes.len(),
+                    a2.size()
+                ));
             }
             return Ok(Hash::from_bytes(a2, &bytes));
         }
         match algo {
             Some(a) => Hash::parse_bare(s, a),
-            None => Err(format!("hash '{s}' does not include a type")),
+            None => Err(format!(
+                "hash '{s}' does not include a type, nor is the type otherwise known from context"
+            )),
         }
     }
 
@@ -160,7 +183,12 @@ impl Hash {
         };
         match bytes {
             Some(b) if b.len() == size => Ok(Hash::from_bytes(algo, &b)),
-            _ => Err(format!("invalid {algo} hash '{s}'")),
+            None if s.len() == size * 2 || s.len() == base32::encoded_len(size) => {
+                Err(format!("invalid {algo} hash '{s}'"))
+            }
+            _ => Err(format!(
+                "hash '{s}' has wrong length for hash algorithm '{algo}'"
+            )),
         }
     }
 }
@@ -183,6 +211,7 @@ pub enum Hasher {
     Sha1(Sha1),
     Sha256(Sha256),
     Sha512(Sha512),
+    Blake3(Box<blake3::Hasher>),
 }
 
 impl Hasher {
@@ -192,6 +221,7 @@ impl Hasher {
             HashAlgo::Sha1 => Hasher::Sha1(Sha1::new()),
             HashAlgo::Sha256 => Hasher::Sha256(Sha256::new()),
             HashAlgo::Sha512 => Hasher::Sha512(Sha512::new()),
+            HashAlgo::Blake3 => Hasher::Blake3(Box::default()),
         }
     }
 
@@ -201,6 +231,9 @@ impl Hasher {
             Hasher::Sha1(h) => h.update(data),
             Hasher::Sha256(h) => h.update(data),
             Hasher::Sha512(h) => h.update(data),
+            Hasher::Blake3(h) => {
+                h.update(data);
+            }
         }
     }
 
@@ -210,6 +243,7 @@ impl Hasher {
             Hasher::Sha1(h) => Hash::from_bytes(HashAlgo::Sha1, &h.finalize()),
             Hasher::Sha256(h) => Hash::from_bytes(HashAlgo::Sha256, &h.finalize()),
             Hasher::Sha512(h) => Hash::from_bytes(HashAlgo::Sha512, &h.finalize()),
+            Hasher::Blake3(h) => Hash::from_bytes(HashAlgo::Blake3, h.finalize().as_bytes()),
         }
     }
 }

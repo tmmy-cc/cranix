@@ -120,12 +120,17 @@ pub fn derivation_strict(ev: &Eval, arg: &Value) -> R<Value> {
 }
 
 /// How the hash of an output is made, by its `outputHashMode`.
-fn hash_prefix(ev: &Eval, mode: &str) -> R<&'static str> {
+fn hash_prefix(ev: &Eval, name: &str, mode: &str) -> R<&'static str> {
     Ok(match mode {
         "flat" => "",
         "recursive" | "nar" => "r:",
         "text" => {
-            ev.opts.require_feature("dynamic-derivations")?;
+            let f = "dynamic-derivations";
+            if ev.opts.require_feature(f).is_err() {
+                return err(format!(
+                    "experimental Nix feature '{f}' is disabled (text-hashed derivation '{name}', outputHashMode = \"text\"); add '--extra-experimental-features {f}' to enable it"
+                ));
+            }
             "text:"
         }
         "git" => {
@@ -216,7 +221,9 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 "system" => drv.platform = ev.force_plain_str(v)?,
                 "outputHash" => output_hash = Some(ev.force_plain_str(v)?),
                 "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(v)?),
-                "outputHashMode" => hash_mode = Some(hash_prefix(ev, &ev.force_plain_str(v)?)?),
+                "outputHashMode" => {
+                    hash_mode = Some(hash_prefix(ev, name, &ev.force_plain_str(v)?)?)
+                }
                 "outputs" => {
                     let l = ev.force_list(v)?;
                     outputs =
@@ -239,7 +246,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 "system" => drv.platform = s.clone(),
                 "outputHash" => output_hash = Some(s.clone()),
                 "outputHashAlgo" => output_hash_algo = Some(s.clone()),
-                "outputHashMode" => hash_mode = Some(hash_prefix(ev, &s)?),
+                "outputHashMode" => hash_mode = Some(hash_prefix(ev, name, &s)?),
                 "outputs" => {
                     outputs = parse_outputs(s.split_whitespace().map(String::from).collect())?
                 }
@@ -319,16 +326,17 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let algo = match output_hash_algo.as_deref() {
             Some("") | None => None,
-            Some(a) => Some(
-                HashAlgo::parse(a)
-                    .ok_or(())
-                    .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
-            ),
+            // One that does not exist counts as none.
+            Some("blake3") => Some(HashAlgo::parse("blake3").or_else(err)?),
+            Some(a) => HashAlgo::parse(a).ok(),
         };
         let hash = if h.is_empty() {
-            empty_hash(algo.unwrap_or(HashAlgo::Sha256))
+            match algo {
+                Some(algo) => empty_hash(algo),
+                None => return err("empty hash requires explicit hash algorithm"),
+            }
         } else {
-            Hash::parse(&h, algo).or_else(|e| err(format!("invalid outputHash: {e}")))?
+            Hash::parse(&h, algo).or_else(err)?
         };
         let prefix = hash_mode.unwrap_or("");
         drv.outputs.insert(
@@ -345,9 +353,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
         }
         let algo = match output_hash_algo.as_deref() {
             Some("") | None => HashAlgo::Sha256,
-            Some(a) => HashAlgo::parse(a)
-                .ok_or(())
-                .or_else(|_| err(format!("unknown hash algorithm '{a}'")))?,
+            Some(a) => HashAlgo::parse(a).or_else(err)?,
         };
         let prefix = hash_mode.unwrap_or("r:");
         let hash = if impure { "impure" } else { "" };

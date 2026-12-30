@@ -119,6 +119,8 @@ pub struct BuildOptions {
     pub hook: Option<Arc<dyn BuildHook>>,
     /// Receives build progress and output in place of stderr.
     pub logger: Option<Arc<dyn BuildLogger>>,
+    /// The `configurable-impure-env` experimental feature.
+    pub impure_env_feature: bool,
     /// The `ca-derivations` experimental feature: build content-addressed
     /// derivations and record realisations of every output.
     pub ca_derivations: bool,
@@ -128,12 +130,32 @@ pub struct BuildOptions {
     pub substitute: bool,
     /// The cache each output is uploaded to as soon as it is built.
     pub upload: Option<Arc<crate::upload::UploadTarget>>,
-    /// Settings Nix has but cranix only parses, with the value they hold.
-    /// `config show` reports them and they change nothing yet.
+    /// The settings without a field here, by name, that were given a value.
     pub accepted: std::collections::BTreeMap<String, String>,
     /// The settings of the user for a daemon that builds in place of this
     /// process, by name.
     pub overrides: Vec<(String, String)>,
+}
+
+/// Which derivations may have their outputs fetched from caches instead of
+/// being built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Substitution {
+    Never,
+    /// Those that allow it: `allowSubstitutes` is not false.
+    Allowed,
+    /// All of them, for `always-allow-substitutes`.
+    Always,
+}
+
+impl Substitution {
+    pub fn of(self, drv: &Derivation) -> bool {
+        match self {
+            Substitution::Never => false,
+            Substitution::Allowed => crate::select::allows_substitutes(drv),
+            Substitution::Always => true,
+        }
+    }
 }
 
 /// Receives the activity of builds: one `start`, the builder's output
@@ -334,6 +356,7 @@ impl Default for BuildOptions {
             allow_new_privileges: false,
             use_cgroups: false,
             cgroups_feature: false,
+            impure_env_feature: false,
             cpu_times: Arc::default(),
             timeout: 0,
             max_silent_time: 0,
@@ -354,6 +377,42 @@ use crate::settings::{Kind, Settings, parse_bool, parse_int};
 
 impl BuildOptions {
     /// A message about realisation, sent where build output goes.
+    /// The value of a setting that has no field of its own.
+    pub fn text(&self, name: &str) -> &str {
+        match self.accepted.get(name) {
+            Some(v) => v,
+            None => crate::settings::accepted_default(name).unwrap_or(""),
+        }
+    }
+
+    /// `impure-env`: the values of `impureEnvVars` that are not those of the
+    /// environment.
+    fn impure_env(&self) -> Vec<(&str, &str)> {
+        match self.impure_env_feature {
+            true => self.text("impure-env").split_whitespace(),
+            false => "".split_whitespace(),
+        }
+        .filter_map(|v| v.split_once('='))
+        .collect()
+    }
+
+    pub fn on(&self, name: &str) -> bool {
+        self.text(name) == "true"
+    }
+
+    pub fn number(&self, name: &str) -> u64 {
+        self.text(name).parse().unwrap_or(0)
+    }
+
+    /// Which derivations may have their outputs fetched from caches.
+    pub fn substitution(&self) -> Substitution {
+        match self.substitute {
+            true if self.on("always-allow-substitutes") => Substitution::Always,
+            true => Substitution::Allowed,
+            false => Substitution::Never,
+        }
+    }
+
     pub fn message(&self, text: &str) {
         log_message(self.logger.as_ref(), text)
     }
@@ -476,6 +535,24 @@ impl BuildOptions {
     }
 }
 
+/// The integer that the kernel has under `name`.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &std::ffi::CStr) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated and `size` is the size of `value`.
+    let r = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (r == 0).then_some(value)
+}
+
 /// Nix's default `system-features`.
 fn default_system_features() -> Vec<String> {
     let mut v: Vec<String> = ["benchmark", "big-parallel", "nixos-test"]
@@ -488,7 +565,8 @@ fn default_system_features() -> Vec<String> {
             v.push("kvm".into());
         }
     }
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    if sysctl(c"kern.hv_vmm_present").unwrap_or(0) == 0 && sysctl(c"kern.hv_support") == Some(1) {
         v.push("apple-virt".into());
     }
     v.sort();
@@ -589,6 +667,7 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>> {
         use crate::activity::{Act, act};
+        self.auto_gc();
         // Shared with the collector: a path registered here is not removed by
         // a garbage collection of this process while the build runs.
         let _no_gc = self.gc_shared();
@@ -624,6 +703,7 @@ impl Store {
         let mut loaded: HashMap<StorePath, Derivation> = HashMap::new();
         let built = Mutex::new(HashMap::new());
         let mut no_subst: BTreeSet<StorePath> = BTreeSet::new();
+        let substitution = opts.substitution();
         let needed = loop {
             let mut needed: BTreeSet<StorePath> = BTreeSet::new();
             let mut fetch: BTreeMap<StorePath, Vec<StorePath>> = BTreeMap::new();
@@ -637,7 +717,7 @@ impl Store {
                         loaded.insert(p.clone(), self.read_derivation(p)?);
                     }
                     self.check_wanted(&wanted, p, &loaded[p])?;
-                    if !no_subst.contains(p) {
+                    if !no_subst.contains(p) && substitution.of(&loaded[p]) {
                         missing.extend(
                             self.missing_output_paths(p, &loaded[p], &wanted)
                                 .into_iter()
@@ -653,11 +733,12 @@ impl Store {
                 let mut next = Vec::new();
                 for p in frontier {
                     let d = &loaded[&p];
+                    let substitute = substitution.of(d);
                     // The wanted outputs a cache has.
                     let cached = |p: &StorePath| -> Vec<StorePath> {
                         let mut v = self
                             .missing_output_paths(p, d, &wanted)
-                            .filter(|_| opts.substitute && !no_subst.contains(p))
+                            .filter(|_| substitute && !no_subst.contains(p))
                             .unwrap_or_default();
                         v.retain(|o| self.substitutable(std::slice::from_ref(o)));
                         v
@@ -673,7 +754,7 @@ impl Store {
                     }
                     let floating = opts.ca_derivations && d.has_unknown_outputs() && !d.is_impure();
                     if floating
-                        && opts.substitute
+                        && substitute
                         && !no_subst.contains(&p)
                         && self.substitute_realisations(&p, d, &wanted, opts.logger.as_ref())?
                     {
@@ -681,7 +762,7 @@ impl Store {
                     }
                     match self.missing_output_paths(&p, d, &wanted) {
                         Some(outs)
-                            if opts.substitute
+                            if substitute
                                 && !no_subst.contains(&p)
                                 && self.substitutable(&outs) =>
                         {
@@ -718,6 +799,17 @@ impl Store {
             }
         };
 
+        for p in &needed {
+            let d = &loaded[p];
+            if d.is_impure() || d.is_fixed_output() {
+                continue;
+            }
+            for i in d.input_drvs.keys() {
+                if loaded.get(i).is_some_and(|i| i.is_impure()) {
+                    return Err(self.depends_on_impure(p, i));
+                }
+            }
+        }
         if !needed.is_empty() {
             // Sources the builds need may be in a cache too.
             let srcs: Vec<StorePath> = needed
@@ -750,6 +842,14 @@ impl Store {
             out.insert(p.clone(), m);
         }
         Ok(out)
+    }
+
+    pub(crate) fn depends_on_impure(&self, drv: &StorePath, input: &StorePath) -> String {
+        format!(
+            "pure derivation '{}' depends on impure derivation '{}'",
+            self.dir.print(drv),
+            self.dir.print(input)
+        )
     }
 
     fn cannot_build(&self) -> String {
@@ -1096,6 +1196,7 @@ impl Store {
         built: &Built,
         up: Option<&Uploads>,
     ) -> Result<()> {
+        self.auto_gc();
         let outputs = if needs_resolution(drv) {
             self.build_resolved(drv_path, drv, all, opts, built, progress)
         } else {
@@ -1166,6 +1267,7 @@ impl Store {
             log,
             stop,
             rest: 1 << 16,
+            got: |_| true,
         };
         let (log_open, log_ended) = channel::<()>();
         let (status, cancelled) = std::thread::scope(|s| {
@@ -1252,7 +1354,7 @@ impl Store {
         opts.check_cancelled()?;
         let drv_s = self.dir.print(drv_path);
         // No machine is asked to build it then.
-        if let Some(e) = malformed_attribute(&drv_s, drv) {
+        if let Some(e) = malformed_attribute(&self.dir, &drv_s, drv) {
             return Err(e);
         }
         if opts.hook.is_none()
@@ -1361,7 +1463,7 @@ impl Store {
                         })
                     }
                     "unpack-channel" => self.unpack_channel(drv, &self.real_path(&outputs[0].1)),
-                    _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
+                    b => Err(format!("unsupported builtin builder '{b}'")),
                 };
                 made.map_err(|e| self.own_builder_failed(drv_path, drv, opts, &log, e))?;
             } else {
@@ -1728,6 +1830,13 @@ impl Store {
             Some(_) => None,
             None => sandbox::plan(self, drv_path, drv, inputs, opts)?,
         };
+        let spec = match spec {
+            Some(mut spec) => {
+                self.run_pre_build_hook(drv_path, &mut spec, opts)?;
+                Some(spec)
+            }
+            None => None,
+        };
         if spec.is_none() && external.is_none() {
             check_home_dir(Path::new(HOME_DIR))?;
         }
@@ -1937,31 +2046,7 @@ impl Store {
             // Pairs of a file name and a path whose closure goes into it, in
             // the format of `nix-store --register-validity`.
             let s = rewrite_strings(s, rewrites);
-            let words: Vec<&str> = s.split_whitespace().collect();
-            if !words.len().is_multiple_of(2) {
-                return Err(format!(
-                    "odd number of tokens in 'exportReferencesGraph': '{s}'"
-                ));
-            }
-            for pair in words.chunks(2) {
-                let (name, path) = (pair[0], pair[1]);
-                let valid_name = name
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-                if !valid_name {
-                    return Err(format!(
-                        "invalid file name '{name}' in 'exportReferencesGraph'"
-                    ));
-                }
-                if !self.dir.is_in_store(path) {
-                    return Err(format!(
-                        "'exportReferencesGraph' contains a non-store path '{path}'"
-                    ));
-                }
+            for (name, path) in reference_graphs(&self.dir, &s)? {
                 let closure = self.export_references([path], inputs)?;
                 fs::write(work.join(name), self.validity_registration(&closure)?)
                     .map_err(|e| format!("writing {name}: {e}"))?;
@@ -1975,8 +2060,12 @@ impl Store {
             env.insert("NIX_OUTPUT_CHECKED".into(), "1".into());
         }
         if drv.is_fixed_output() || drv.is_impure() {
+            let given = opts.impure_env();
             for v in list_attr(drv, "impureEnvVars") {
-                let val = std::env::var(&v).unwrap_or_default();
+                let val = match given.iter().rev().find(|(n, _)| *n == v) {
+                    Some((_, val)) => val.to_string(),
+                    None => std::env::var(&v).unwrap_or_default(),
+                };
                 env.insert(v, val);
             }
         }
@@ -2125,24 +2214,39 @@ impl Store {
         let last_output = AtomicU64::new(0);
         let finished = Mutex::new(false);
         let finished_cv = Condvar::new();
-        let timed_out: Mutex<Option<String>> = Mutex::new(None);
+        // Why the builder was killed.
+        let stopped: Mutex<Option<Stopped>> = Mutex::new(None);
+        let log_limit: u64 = opts.text("max-build-log-size").parse().unwrap_or(0);
 
         let pump = |r: fs::File| {
-            let (log_ended, log_cv) = (&log_ended, &log_cv);
+            let (log_ended, log_cv, stopped) = (&log_ended, &log_cv, &stopped);
             let log = &log;
             let last_output = &last_output;
             move || {
                 // An external builder tells Nix with a line of its own that
                 // it is ready to build.
                 let mut waits_for_ready = external.is_some();
+                let mut size = 0;
                 let r = LogReader {
                     log: r,
                     stop: stop_r,
                     rest: 1 << 16,
+                    got: |n| {
+                        last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        size += n as u64;
+                        let goes_on = log_limit == 0 || size <= log_limit;
+                        if !goes_on {
+                            *stopped.lock().unwrap() = Some(Stopped::LogTooLong(log_limit));
+                            kill_group(pgid);
+                            if let Some(cg) = cg {
+                                cg.kill();
+                            }
+                        }
+                        goes_on
+                    },
                 };
                 for line in BufReader::new(r).split(b'\n') {
                     let Ok(line) = line else { break };
-                    last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
                     if waits_for_ready && line.starts_with(b"\x02") {
                         waits_for_ready = false;
                         continue;
@@ -2169,7 +2273,7 @@ impl Store {
                 if opts.timeout > 0 {
                     let d = Duration::from_secs(opts.timeout);
                     if now >= d {
-                        fire = Some(format!("timed out after {} seconds", opts.timeout));
+                        fire = Some(Stopped::TimedOut(opts.timeout));
                     }
                     deadline = Some(d);
                 }
@@ -2177,15 +2281,12 @@ impl Store {
                     let d = Duration::from_millis(last_output.load(Ordering::Relaxed))
                         + Duration::from_secs(opts.max_silent_time);
                     if now >= d {
-                        fire = Some(format!(
-                            "timed out after {} seconds of silence",
-                            opts.max_silent_time
-                        ));
+                        fire = Some(Stopped::Silent(opts.max_silent_time));
                     }
                     deadline = Some(deadline.map_or(d, |x| x.min(d)));
                 }
                 if let Some(why) = fire {
-                    *timed_out.lock().unwrap() = Some(why);
+                    *stopped.lock().unwrap() = Some(why);
                     kill_group(pgid);
                     if let Some(cg) = cg {
                         cg.kill();
@@ -2208,7 +2309,7 @@ impl Store {
             let mut done = log_ended.lock().unwrap();
             while exited.is_ok() && !*done {
                 let is_cancelled = opts.cancel.as_ref().is_some_and(|c| c.is_cancelled());
-                if is_cancelled || timed_out.lock().unwrap().is_some() {
+                if is_cancelled || stopped.lock().unwrap().is_some() {
                     // Processes that left the group are not waited for.
                     if let Some(u) = user {
                         u.kill_processes();
@@ -2245,10 +2346,9 @@ impl Store {
         if let Some(u) = user {
             u.kill_processes();
         }
-        if let Some(why) = timed_out.into_inner().unwrap() {
-            failure::note(failure::Failure::TimedOut);
+        if let Some(why) = stopped.into_inner().unwrap() {
             keeps();
-            return Err(format!("building of '{}' {why}", self.dir.print(drv_path)));
+            return Err(why.error(&self.dir.print(drv_path)));
         }
         // Even a builder that succeeded may have left a process that was
         // killed while it wrote the outputs.
@@ -2288,7 +2388,27 @@ impl Store {
         } else {
             real.clone()
         };
+        let mut mirrors = Vec::new();
+        for o in drv.outputs.values() {
+            if let Some((cranix_core::derivation::CaMethod::Flat, hash)) = o.fixed() {
+                mirrors.extend(opts.text("hashed-mirrors").split_whitespace().map(|m| {
+                    let m = m.trim_end_matches('/');
+                    format!("{m}/{}/{}", hash.algo.name(), hash.to_base16())
+                }));
+            }
+        }
+        for m in mirrors {
+            if self.download(&m, &dest, opts).is_ok() {
+                return self.place_download(drv, &m, unpack.then_some(&dest), &real);
+            }
+            opts.check_cancelled()?;
+        }
         log.info(&format!("downloading '{url}'"));
+        self.download(url, &dest, opts)?;
+        self.place_download(drv, url, unpack.then_some(&dest), &real)
+    }
+
+    fn download(&self, url: &str, dest: &Path, opts: &BuildOptions) -> Result<()> {
         let cancelled = || opts.check_cancelled();
         crate::retry::Retry::configured().run_unless(cancelled, "download", url, || {
             let mut cmd = Command::new("curl");
@@ -2296,8 +2416,8 @@ impl Store {
                 .args(crate::transfer::args())
                 .args(crate::http::REPORT)
                 .arg("--output")
-                .arg(&dest);
-            crate::http::download_with(&mut cmd, url)?;
+                .arg(dest);
+            crate::http::download_with(&mut cmd, url, [])?;
             let out = match &opts.cancel {
                 Some(c) => c.output(&mut cmd),
                 None => {
@@ -2311,15 +2431,26 @@ impl Store {
                 true => Ok(()),
                 false => Err(crate::http::failure(out.status, &out.stderr)),
             })
-        })?;
-        if unpack {
-            let r = unpack_nar(url, &dest, &real);
-            let _ = fs::remove_file(&dest);
+        })
+    }
+
+    /// Makes what was downloaded from `url` the output `real`: the archive
+    /// `packed` is unpacked there.
+    fn place_download(
+        &self,
+        drv: &Derivation,
+        url: &str,
+        packed: Option<&PathBuf>,
+        real: &Path,
+    ) -> Result<()> {
+        if let Some(packed) = packed {
+            let r = unpack_nar(url, packed, real);
+            let _ = fs::remove_file(packed);
             return r;
         }
         if drv.env.get("executable").is_some_and(|v| v == "1") {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&real, fs::Permissions::from_mode(0o755))
+            fs::set_permissions(real, fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -2344,14 +2475,17 @@ fn unpack_nar(url: &str, file: &Path, dest: &Path) -> Result<()> {
 
 /// The log pipe of a builder. It ends when every process that has it open
 /// is gone or, for a builder that was ended, when `stop` is closed.
-struct LogReader {
+struct LogReader<F> {
     log: fs::File,
     stop: fs::File,
+    /// Called with the size of each piece as it arrives. The log ends when
+    /// it returns `false`.
+    got: F,
     /// How much is still read after `stop` is closed.
     rest: usize,
 }
 
-impl Read for LogReader {
+impl<F: FnMut(usize) -> bool> Read for LogReader<F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             let poll = |f: &fs::File| libc::pollfd {
@@ -2376,7 +2510,7 @@ impl Read for LogReader {
             if stopped {
                 self.rest = self.rest.saturating_sub(n);
             }
-            return Ok(n);
+            return Ok(if (self.got)(n) { n } else { 0 });
         }
     }
 }
@@ -2656,6 +2790,39 @@ fn list_attr(drv: &Derivation, name: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// Why cranix killed a builder, with the limit it exceeded.
+enum Stopped {
+    TimedOut(u64),
+    Silent(u64),
+    LogTooLong(u64),
+}
+
+impl Stopped {
+    /// The error for the derivation `drv`.
+    fn error(self, drv: &str) -> String {
+        let as_nix = failure::AS_NIX.load(Ordering::Relaxed);
+        match self {
+            Stopped::LogTooLong(limit) => {
+                format!(
+                    "building derivation '{drv}' killed after writing more than {limit} bytes of log output"
+                )
+            }
+            Stopped::TimedOut(s) | Stopped::Silent(s) if as_nix => {
+                failure::note(failure::Failure::TimedOut);
+                format!("timed out after {s} seconds")
+            }
+            Stopped::TimedOut(s) => {
+                failure::note(failure::Failure::TimedOut);
+                format!("building of '{drv}' timed out after {s} seconds")
+            }
+            Stopped::Silent(s) => {
+                failure::note(failure::Failure::TimedOut);
+                format!("building of '{drv}' timed out after {s} seconds of silence")
+            }
+        }
+    }
+}
+
 /// The structured attributes that tell how to build, with the type that Nix
 /// expects of each and, for an array, of its items.
 const TYPED_ATTRS: [(&str, &str); 8] = [
@@ -2669,11 +2836,56 @@ const TYPED_ATTRS: [(&str, &str); 8] = [
     ("allowSubstitutes", "boolean"),
 ];
 
+/// The files that the value of `exportReferencesGraph` asks for, each with
+/// the path whose closure goes into it.
+fn reference_graphs<'a>(
+    dir: &cranix_core::StoreDir,
+    value: &'a str,
+) -> Result<Vec<(&'a str, &'a str)>> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    if !words.len().is_multiple_of(2) {
+        return Err(format!(
+            "odd number of tokens in 'exportReferencesGraph': '{value}'"
+        ));
+    }
+    let mut graphs = Vec::new();
+    for pair in words.chunks(2) {
+        let (name, path) = (pair[0], pair[1]);
+        let first = |c: char| c.is_ascii_alphabetic() || c == '_';
+        let other = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+        if !name.starts_with(first) || !name.chars().all(other) {
+            return Err(format!(
+                "invalid file name '{name}' in 'exportReferencesGraph'"
+            ));
+        }
+        // The path of an output may be known only once its build is done.
+        let placeholder = path.len() == 53 && path.rfind('/') == Some(0);
+        if !placeholder && !dir.is_in_store(path) {
+            return Err(format!("path '{path}' is not in the Nix store"));
+        }
+        graphs.push((name, path));
+    }
+    Ok(graphs)
+}
+
 /// The error of Nix about the first structured attribute of `drv` that has
 /// the wrong type.
-pub(crate) fn malformed_attribute(drv_path: &str, drv: &Derivation) -> Option<String> {
+pub(crate) fn malformed_attribute(
+    dir: &cranix_core::StoreDir,
+    drv_path: &str,
+    drv: &Derivation,
+) -> Option<String> {
     if let Err(e) = OutputChecks::of(drv_path, drv) {
         return Some(e);
+    }
+    if !drv.env.contains_key("__json")
+        && let Some(e) = drv
+            .env
+            .get("exportReferencesGraph")
+            .and_then(|g| reference_graphs(dir, g).err())
+    {
+        let what = format!("while parsing derivation '{drv_path}'");
+        return Some(failure::while_doing(&what, &e));
     }
     let attrs: serde_json::Value = serde_json::from_str(drv.env.get("__json")?).ok()?;
     TYPED_ATTRS.iter().find_map(|(name, want)| {
@@ -2889,7 +3101,7 @@ fn tail_lines(p: &Path, n: usize) -> Vec<String> {
 }
 
 /// What Nix says of a program that failed.
-fn how_it_ended(status: std::process::ExitStatus) -> String {
+pub(crate) fn how_it_ended(status: std::process::ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
         (Some(c), _) => format!("failed with exit code {c}"),
@@ -3073,6 +3285,7 @@ mod output_lock_tests {
             log,
             stop,
             rest: 1 << 16,
+            got: |_| true,
         };
         let mut s = String::new();
         r.read_to_string(&mut s).unwrap();

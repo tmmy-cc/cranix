@@ -148,6 +148,7 @@ impl Store {
                 .map_err(|e| format!("receiving '{}': {e}", info.path))?;
             return Ok(());
         }
+        self.auto_gc();
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let real = self.real_path(&info.path);
         let tmp = self.real.join(format!(

@@ -23,6 +23,7 @@ use cranix_store::cancel::Failures;
 use cranix_store::wanted::Wanted;
 
 use crate::installable::{self, Item, Source};
+use crate::remote;
 use crate::{Cli, develop_cmd};
 
 /// Options shared by commands that lock flakes.
@@ -74,7 +75,10 @@ impl FlakeFlags {
 /// Removes the flake-related options from `args`.
 pub fn take_flake_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
     let mut f = FlakeFlags {
-        lock: LockFlags::cli(),
+        lock: LockFlags {
+            use_config: Some(crate::flake_config::use_config),
+            ..LockFlags::cli()
+        },
         impure: false,
         inputs_from: RefCell::default(),
     };
@@ -165,7 +169,7 @@ pub fn new_eval(cli: &Cli, impure: bool) -> Result<Rc<Eval>, String> {
         store,
         Options {
             search_path,
-            system: cli.system().to_string(),
+            system: crate::eval_system(cli),
             pure,
             trace_verbose: false,
             experimental_features: cli.settings.experimental_features.clone(),
@@ -476,7 +480,7 @@ pub fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<()
         None => {
             let m = ev
                 .store
-                .query_missing(&wanted, &[], cli.settings.substitute);
+                .query_missing(&wanted, &[], cli.settings.build.substitution())?;
             crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
             Ok(())
         }
@@ -736,7 +740,7 @@ fn prefetch_inputs(
     {
         crate::progress::step(&format!("fetching '{}'", l.locked));
         if let Err(e) = l.locked.fetch_tree(&ev.store) {
-            eprintln!("error: {e}");
+            eprintln!("{}", cranix_store::failure::shown(&e));
             ok = false;
         }
     }
@@ -1311,7 +1315,7 @@ fn check_flake(
         let mut drvs: Vec<StorePath> = found.checks.keys().cloned().collect();
         if !results {
             // What a cache has builds, and is not needed here.
-            drvs = to_build(ev, cli, &drvs);
+            drvs = to_build(ev, cli, &drvs).map_err(|e| laid_out(&e))?;
         }
         let failures = Arc::new(Mutex::new(Failures::default()));
         let mut opts = crate::build_options(cli);
@@ -1419,18 +1423,37 @@ pub fn place_link(link: &Path, target: &str) -> Result<(), String> {
     })
 }
 
-/// Those of `drvs` that no store or cache has all outputs of.
-fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Vec<StorePath> {
-    if cli.remote.is_some() {
-        return drvs.to_vec();
+/// The error `text` of the store, which has what was being done above it, as
+/// one of the evaluation.
+fn laid_out(text: &str) -> Box<EvalError> {
+    let doing = text
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("… "));
+    let doing: Vec<&str> = doing.collect();
+    let plain = |e: &str| EvalError::new(ErrKind::Other, e);
+    let Some((_, why)) = text.split_once("error: ") else {
+        return Box::new(plain(text));
+    };
+    // The lines after the first are indented as far.
+    let why = &why.replace("\n       ", "\n");
+    let mut whole: R<()> = Err(Box::new(plain(why)));
+    for what in doing.iter().rev() {
+        whole = cranix_eval::error::Within::within(whole, what);
     }
-    let missing = ev.store.query_missing(
-        &Wanted::all(drvs),
-        &[],
-        crate::build_options(cli).substitute,
-    );
+    whole.unwrap_err()
+}
+
+/// Those of `drvs` that no store or cache has all outputs of.
+fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Result<Vec<StorePath>, String> {
+    if cli.remote.is_some() {
+        return Ok(drvs.to_vec());
+    }
+    let substitution = crate::build_options(cli).substitution();
+    let missing = ev
+        .store
+        .query_missing(&Wanted::all(drvs), &[], substitution)?;
     let of = |d: &&StorePath| missing.build.contains(d);
-    drvs.iter().filter(of).cloned().collect()
+    Ok(drvs.iter().filter(of).cloned().collect())
 }
 
 /// What copying a template did.
@@ -1509,7 +1532,7 @@ pub fn cmd_flake(
     if let Some(f) = args.iter().find(|a| refused.contains(&a.as_str())) {
         return Err(format!("unrecognised flag '{f}'"));
     }
-    let flags = take_flake_flags(&mut args)?;
+    let mut flags = take_flake_flags(&mut args)?;
     let sub = if args.is_empty() {
         String::new()
     } else {
@@ -1521,6 +1544,9 @@ pub fn cmd_flake(
         .filter(|a| !a.starts_with('-'))
         .cloned()
         .collect();
+    if !["update", "lock", "check"].contains(&sub.as_str()) {
+        flags.lock.use_config = None;
+    }
     let ev = new_eval(cli, flags.impure)?;
     let r: R<()> = (|| {
         match sub.as_str() {
@@ -2199,10 +2225,9 @@ pub fn cmd_run_like(
             let v = match a.source.is_value() {
                 true => a.source.select(&ev, cli, &mut None, &a.specs[0]),
                 false if installable::names_store_path(&ev.store.dir, &a.specs[0]) => {
-                    return Err(format!(
-                        "installable '{}' does not correspond to a Nix language value",
-                        a.specs[0]
-                    ));
+                    let m = "does not correspond to a Nix language value";
+                    let m = format!("installable '{}' {m}", a.specs[0]);
+                    return Err(crate::usage_error("nix", m));
                 }
                 false => {
                     eval_installable(&ev, cli, &a.source.flags, &a.specs[0], Kind::Run).map(|s| {
@@ -2380,10 +2405,7 @@ pub fn realise_items(
         }
     }
     if !missing.is_empty() {
-        match &cli.remote {
-            Some(u) => crate::remote::Session::open(u)?.ensure(&missing)?,
-            None => ev.store.ensure_paths(&missing)?,
-        }
+        remote::fetch(&ev.store, cli, &missing, None)?;
     }
     let built = realise(ev, cli, &drvs)?;
     let made = |(number, o)| match o {

@@ -7,6 +7,7 @@ use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use cranix_core::StorePath;
 use cranix_eval::eval::Eval;
@@ -50,27 +51,36 @@ struct Environment {
 
 fn environment(ev: &Rc<Eval>, cli: &Cli, a: &RunArgs) -> Result<Environment, String> {
     let spec = &a.specs[0];
-    let (path, vars, flake) =
-        if !a.source.is_value() && installable::names_store_path(&ev.store.dir, spec) {
-            let (mut view, items) = installable::resolve(cli, &a.source, vec![spec.clone()])?;
-            match &items[..] {
-                // What a profile of `--profile` points at.
-                [Item::Path(p, _)] if p.name().ends_with("-env") => {
-                    let vars = dev_json::read_environment(ev, cli, p)?;
-                    (ev.store.dir.print(p), vars, None)
-                }
-                _ => {
-                    let drv = view.derivers(&items)?;
-                    let drv = drv.first().ok_or("the installable has no derivation")?;
-                    let (path, vars) = dev_json::environment(ev, cli, drv)?;
-                    (path, vars, None)
-                }
+    let (path, vars, flake) = if !a.source.is_value()
+        && installable::names_store_path(&ev.store.dir, spec)
+    {
+        let (mut view, items) = installable::resolve(cli, &a.source, vec![spec.clone()])?;
+        match &items[..] {
+            // What a profile of `--profile` points at.
+            [Item::Path(p, _)] if p.name().ends_with("-env") => {
+                let vars = dev_json::read_environment(ev, cli, p)?;
+                (ev.store.dir.print(p), vars, None)
             }
-        } else {
-            let (drv, flake) = flake_cmd::dev_drv(ev, cli, &a.source, spec)?;
-            let (path, vars) = dev_json::environment(ev, cli, &drv)?;
-            (path, vars, flake)
-        };
+            _ => {
+                // Nix takes no path in place of the derivation that made it.
+                let as_nix = cranix_store::failure::AS_NIX.load(Ordering::Relaxed);
+                let made = |i: &Item| matches!(i, Item::Path(p, _) if !p.name().ends_with(".drv"));
+                if as_nix && items.iter().any(made) {
+                    return Err(format!(
+                        "argument '{spec}' did not evaluate to a derivation"
+                    ));
+                }
+                let drv = view.derivers(&items)?;
+                let drv = drv.first().ok_or("the installable has no derivation")?;
+                let (path, vars) = dev_json::environment(ev, cli, drv)?;
+                (path, vars, None)
+            }
+        }
+    } else {
+        let (drv, flake) = flake_cmd::dev_drv(ev, cli, &a.source, spec)?;
+        let (path, vars) = dev_json::environment(ev, cli, &drv)?;
+        (path, vars, flake)
+    };
     if let Some(p) = &a.profile {
         let p = profiles::absolute(Path::new(p))?;
         profiles::set_generation(cli, &ev.store, &p, &path)?;

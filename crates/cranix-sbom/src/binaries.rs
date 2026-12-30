@@ -370,4 +370,92 @@ mod tests {
         assert_eq!(crates[0].purl(), "pkg:cargo/serde@1.0.200");
         assert!(section(&elf, ".missing").is_none());
     }
+
+    /// A 64-bit Mach-O file with one section.
+    fn macho_with_section(name: &str, contents: &[u8]) -> Vec<u8> {
+        let mut d = vec![0u8; 32];
+        d[..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
+        d[16..20].copy_from_slice(&2u32.to_le_bytes());
+        // A command of another kind, then a segment with the section.
+        d.extend(0x1bu32.to_le_bytes());
+        d.extend(24u32.to_le_bytes());
+        d.extend([0; 16]);
+        let mut segment = vec![0u8; 72 + 80];
+        segment[..4].copy_from_slice(&0x19u32.to_le_bytes());
+        segment[4..8].copy_from_slice(&152u32.to_le_bytes());
+        segment[64..68].copy_from_slice(&1u32.to_le_bytes());
+        segment[72..72 + name.len()].copy_from_slice(name.as_bytes());
+        segment[72 + 40..72 + 48].copy_from_slice(&(contents.len() as u64).to_le_bytes());
+        let at = d.len() + segment.len();
+        segment[72 + 48..72 + 52].copy_from_slice(&(at as u32).to_le_bytes());
+        d.extend(segment);
+        d.extend(contents);
+        d
+    }
+
+    #[test]
+    fn sections_of_mach_o_files() {
+        let d = macho_with_section(".dep-v0", b"contents");
+        assert_eq!(section(&d, ".dep-v0"), Some(&b"contents"[..]));
+        assert_eq!(section(&d, ".rustc"), None);
+        assert_eq!(section(&d[..60], ".dep-v0"), None);
+        assert_eq!(section(b"text", ".dep-v0"), None);
+    }
+
+    /// An ELF header of a program of `ty` with program headers of `kinds`.
+    fn elf_program(wide: bool, le: bool, ty: u16, kinds: &[u32]) -> Vec<u8> {
+        let mut d = b"\x7fELF".to_vec();
+        d.push(if wide { 2 } else { 1 });
+        d.push(if le { 1 } else { 2 });
+        d.resize(64, 0);
+        let mut put = |at: usize, value: u64, size: usize| {
+            let b = value.to_be_bytes();
+            let mut b = b[8 - size..].to_vec();
+            if le {
+                b.reverse();
+            }
+            d[at..at + size].copy_from_slice(&b);
+        };
+        put(0x10, ty.into(), 2);
+        let (offset, entry, count, word) = match wide {
+            true => (0x20, 0x36, 0x38, 8),
+            false => (0x1c, 0x2a, 0x2c, 4),
+        };
+        put(offset, 64, word);
+        put(entry, 32, 2);
+        put(count, kinds.len() as u64, 2);
+        for k in kinds {
+            let b = if le { k.to_le_bytes() } else { k.to_be_bytes() };
+            d.extend(b);
+            d.extend([0; 28]);
+        }
+        d
+    }
+
+    #[test]
+    fn programs_without_a_list_of_their_parts() {
+        use std::os::unix::fs::PermissionsExt;
+        for (wide, le) in [(true, true), (true, false), (false, true), (false, false)] {
+            let stat =
+                |ty, kinds: &[u32]| elf_is_static_executable(&elf_program(wide, le, ty, kinds));
+            assert!(stat(2, &[1]));
+            assert!(stat(3, &[1]));
+            assert!(!stat(2, &[1, 3]));
+            assert!(!stat(3, &[1, 2]));
+        }
+        assert!(!elf_is_static_executable(b"\x7fELF"));
+
+        let file = std::env::temp_dir().join(format!("cranix-binary-{}", std::process::id()));
+        let inspected = |data: &[u8], mode| {
+            std::fs::write(&file, data).unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+            inspect(&file)
+        };
+        let program = elf_program(true, true, 2, &[1]);
+        assert!(inspected(&program, 0o755).unwrap().unlisted);
+        assert!(!inspected(&program, 0o644).unwrap().unlisted);
+        assert_eq!(inspected(b"#!/bin/sh", 0o755), None);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(inspect(&file), None);
+    }
 }

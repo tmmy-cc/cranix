@@ -449,6 +449,7 @@ pub fn cmd_make_content_addressed(
     let (mut view, asked) = of.paths(&source)?;
     let roots: BTreeSet<StorePath> = asked.iter().cloned().collect();
     // All of them are valid before anything is written.
+    view.need(&roots)?;
     view.closure(roots.clone())?;
     let dir = view.dir().clone();
     let tmp = match local && to.is_none() {
@@ -462,12 +463,14 @@ pub fn cmd_make_content_addressed(
             ..at_store(cli, &t.store(&dir))
         },
     };
+    // Nothing of these is an output that was asked for.
+    let none = BTreeSet::new();
     if tmp.is_some() {
         let source = Cli {
             quiet: true,
             ..source.clone()
         };
-        crate::copy_cmd::between(&source, &work, &asked, true, None, false)?;
+        crate::copy_cmd::between(&source, &work, &asked, &none, true, None, false)?;
     }
     let store = crate::open_local_store(&work)?;
     let done = store.make_content_addressed(&roots, |old, new| {
@@ -481,7 +484,7 @@ pub fn cmd_make_content_addressed(
             .map_or_else(|| cli.clone(), |u| at_store(cli, u));
         let new: Vec<StorePath> = asked.iter().filter_map(|p| done.get(p).cloned()).collect();
         drop(store);
-        crate::copy_cmd::between(&work, &dest, &new, true, None, false)?;
+        crate::copy_cmd::between(&work, &dest, &new, &none, true, None, false)?;
     }
     if json {
         let m: serde_json::Map<String, serde_json::Value> = done

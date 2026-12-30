@@ -171,6 +171,8 @@ pub struct Elem {
     /// The output that was selected, which a profile does not record.
     pub output_name: String,
     pub meta: Map<String, J>,
+    /// Those that `meta_json` has no value for.
+    pub invalid_meta: Vec<String>,
     /// Where the element was found in the `-f` expression.
     pub attr_path: String,
 }
@@ -296,6 +298,7 @@ fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval
     let out_path = text(parts.out_path || parts.outputs == Some(true), "outPath")?;
     let out_path = out_path.unwrap_or_default();
     let mut meta = Map::new();
+    let mut invalid_meta = Vec::new();
     if parts.meta == Metadata::Description
         && let Some(m) = a.get_str("meta")
         && let Some(d) = ev.force_attrs(&m)?.get_str("description")
@@ -310,8 +313,11 @@ fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval
         for (k, x) in m.iter() {
             // Meta attributes that fail to evaluate or that Nix does
             // not consider valid are left out.
-            if let Ok(Some(j)) = meta_json(ev, &x.get(), 0) {
-                meta.insert(k.as_str().to_string(), j);
+            match meta_json(ev, &x.get(), 0) {
+                Ok(Some(j)) => {
+                    meta.insert(k.as_str().to_string(), j);
+                }
+                _ => invalid_meta.push(k.as_str().to_string()),
             }
         }
     }
@@ -355,6 +361,7 @@ fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval
         outputs,
         output_name: text(parts.output_name, "outputName")?.unwrap_or_default(),
         meta,
+        invalid_meta,
         attr_path: attr_path.to_string(),
     })
 }
@@ -1139,6 +1146,7 @@ fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
             .map(|(_, p)| p.clone())
             .unwrap_or_default();
         return Ok(Elem {
+            invalid_meta: Vec::new(),
             name: drv.name.clone(),
             system: Some(drv.platform.clone()),
             out_path,
@@ -1150,6 +1158,7 @@ fn elem_of_path(ev: &Eval, arg: &str) -> Result<Elem, String> {
         });
     }
     Ok(Elem {
+        invalid_meta: Vec::new(),
         name: profiles::path_name(&s),
         system: None,
         out_path: s.clone(),
@@ -1636,6 +1645,9 @@ fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, oth
             false => x.empty("output", &[("name", name)]),
         }
     }
+    if o.meta {
+        report_invalid_meta(e);
+    }
     for (name, v) in e.meta.iter().filter(|_| o.meta) {
         let mut one = |kind: &str, v: &str| {
             x.empty("meta", &[("name", name), ("type", kind), ("value", v)]);
@@ -1667,6 +1679,12 @@ fn query_xml(x: &mut XmlText, e: &Elem, o: &Opts, status: Option<[bool; 3]>, oth
     x.close();
 }
 
+fn report_invalid_meta(e: &Elem) {
+    for k in &e.invalid_meta {
+        eprintln!("derivation '{}' has invalid meta attribute '{k}'", e.name);
+    }
+}
+
 /// An element as `nix-env -q --json` prints it.
 fn query_json(e: &Elem, o: &Opts) -> J {
     let n = e.drv_name();
@@ -1675,7 +1693,10 @@ fn query_json(e: &Elem, o: &Opts) -> J {
         obj.insert("drvPath".into(), J::String(p.clone()));
     }
     if o.meta {
-        obj.insert("meta".into(), J::Object(e.meta.clone()));
+        report_invalid_meta(e);
+        let mut meta = e.meta.clone();
+        meta.extend(e.invalid_meta.iter().map(|k| (k.clone(), J::Null)));
+        obj.insert("meta".into(), J::Object(meta));
     }
     obj.insert("name".into(), J::String(e.name.clone()));
     obj.insert("outputName".into(), J::String(e.output_name.clone()));

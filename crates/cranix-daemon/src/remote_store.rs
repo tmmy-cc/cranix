@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
 use cranix_store::cancel::Cancel;
+use cranix_store::realisation::Realisation;
 use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::client::{ClientOptions, Connection, LogOptions, StoreUri, UriKind};
@@ -28,6 +29,9 @@ pub trait RemoteStore: Send {
     fn set_log(&mut self, log: LogOptions);
     fn set_options(&mut self, opts: &ClientOptions) -> Result<()>;
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
+    /// [`RemoteStore::query_valid_paths`] once the store has fetched what
+    /// its caches have of `ps`.
+    fn valid_or_substituted(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
     /// The valid paths among `ps` once the store has substituted what it can
     /// of them.
     fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
@@ -119,6 +123,10 @@ pub trait RemoteStore: Send {
     ) -> Result<Vec<(String, crate::proto::Realisation)>> {
         Ok(Vec::new())
     }
+    /// Tells the store what a build made, where the protocol can.
+    fn register_realisation(&mut self, _r: &Realisation) -> Result<()> {
+        Ok(())
+    }
     /// What building `targets` would do, where the protocol can say.
     fn query_missing(&mut self, _targets: &[DerivedPath]) -> Result<Missing> {
         Ok(Missing::default())
@@ -198,6 +206,9 @@ impl RemoteStore for Connection {
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         Connection::query_valid_paths(self, ps)
     }
+    fn valid_or_substituted(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        Connection::valid_or_substituted(self, ps, true)
+    }
     fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<()> {
         Connection::add_signatures(self, p, sigs)
     }
@@ -273,6 +284,9 @@ impl RemoteStore for Connection {
     ) -> Result<Vec<(String, crate::proto::Realisation)>> {
         Connection::query_realisations(self, drv, outputs)
     }
+    fn register_realisation(&mut self, r: &Realisation) -> Result<()> {
+        Connection::register_realisation(self, r)
+    }
     fn add_indirect_root(&mut self, link: &str) -> Result<()> {
         Connection::add_indirect_root(self, link)
     }
@@ -298,6 +312,9 @@ impl RemoteStore for ServeConnection {
     }
     fn query_valid_paths(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         ServeConnection::query_valid_paths(self, ps)
+    }
+    fn valid_or_substituted(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        ServeConnection::valid_or_substituted(self, ps, true)
     }
     fn substitute_and_query(&mut self, ps: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
         self.valid_or_substituted(ps, true)

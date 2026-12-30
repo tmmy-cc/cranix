@@ -35,6 +35,7 @@ mod eval_cmd;
 mod explore_cmd;
 mod flake_check;
 mod flake_cmd;
+mod flake_config;
 mod formatter_cmd;
 mod installable;
 mod lineedit;
@@ -316,6 +317,12 @@ fn store_from_env() -> (Option<PathBuf>, Option<cranix_daemon::client::StoreUri>
     }
 }
 
+/// Settings that need an experimental feature, and the feature.
+const FEATURE_SETTINGS: [(&str, &str); 2] = [
+    ("impure-env", "configurable-impure-env"),
+    ("auto-allocate-uids", "auto-allocate-uids"),
+];
+
 fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     let (env_store, env_remote) = store_from_env();
     let mut cli = Cli {
@@ -330,6 +337,16 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         settings: Settings::load()?,
         rest: Vec::new(),
     };
+    // As in Nix, the features of the configuration files count for the
+    // settings in them, whatever features the command line leaves.
+    let from_files: Vec<&str> = FEATURE_SETTINGS
+        .into_iter()
+        .filter(|(name, feature)| {
+            let s = &cli.settings;
+            s.given.contains(*name) && s.experimental_features.contains(*feature)
+        })
+        .map(|(name, _)| name)
+        .collect();
     // It overrides the configuration, and is overridden by flags.
     if let Ok(np) = std::env::var("NIX_PATH") {
         cli.settings
@@ -338,10 +355,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
     let mut eval_store = None;
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
-        let mut val = |name: &str| {
-            it.next()
-                .ok_or_else(|| format!("{name} requires an argument"))
-        };
+        let mut val = |name: &str| it.next().ok_or_else(|| installable::no_value(name));
         match a.as_str() {
             // The command of `nix-shell` is one argument.
             "--command" | "--run" if cli.rest.first().is_some_and(|c| c == "__nix-shell") => {
@@ -457,6 +471,23 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             },
         }
     }
+    flake_config::apply(&mut cli.settings)?;
+    for (name, feature) in FEATURE_SETTINGS {
+        let s = &cli.settings;
+        let applies = s.experimental_features.contains(feature) || from_files.contains(&name);
+        if s.given.contains(name) && !applies {
+            eprintln!(
+                "warning: Ignoring setting '{name}' because experimental feature '{feature}' is not enabled"
+            );
+        }
+    }
+    let plugins = cli.settings.build.text("plugin-files");
+    if !plugins.is_empty() {
+        eprintln!(
+            "warning: the plugins of 'plugin-files' are made for Nix and are not loaded: {plugins}"
+        );
+    }
+    cranix_core::nar::use_case_hack(cli.settings.build.on("use-case-hack"));
     // After what `-I` gives.
     for e in cli
         .settings
@@ -480,6 +511,11 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         get("fsync-store-paths") == "true",
         get("fsync-metadata") == "true",
     );
+    // `nix build` and its like obey it, but not a run that builds nothing.
+    let old = |c: &String| c.starts_with("__") || c == "--legacy-file" || c == "--realise";
+    if get("print-missing") == "false" && !cli.rest.iter().any(|a| old(a) || a == "--dry-run") {
+        HIDE_MISSING.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let log = get("json-log-path");
     if !log.is_empty() {
         progress::open_log(&log);
@@ -519,6 +555,12 @@ fn is_dummy(cli: &Cli) -> bool {
 
 /// Opens the local store without substituters.
 fn open_local_store(cli: &Cli) -> Result<Store, String> {
+    let store = find_local_store(cli)?;
+    store.set_policy(cranix_store::policy::Policy::of(&cli.settings));
+    Ok(store)
+}
+
+fn find_local_store(cli: &Cli) -> Result<Store, String> {
     if let Some(u) = &cli.remote {
         return remote::eval_store(u);
     }
@@ -789,14 +831,13 @@ pub fn note_coverage() {
         unsafe extern "C" {
             fn __llvm_profile_write_file() -> libc::c_int;
         }
-        // SAFETY: the runtime of an instrumented program has the function.
-        unsafe { __llvm_profile_write_file() };
+        // Threads that end the program at the same time write once.
+        static WRITTEN: std::sync::Once = std::sync::Once::new();
+        WRITTEN.call_once(|| {
+            // SAFETY: the runtime of an instrumented program has the function.
+            unsafe { __llvm_profile_write_file() };
+        });
     }
-}
-
-/// Records the activity a Ctrl-C stops.
-pub fn set_waiting_activity(id: u64) {
-    WAITING.store(id, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Raises the soft limit of open files to the hard one, as Nix 2.34 does:
@@ -827,6 +868,8 @@ fn main() -> ExitCode {
     }
     // SAFETY: no thread has started.
     unsafe { nix_shell_cmd::set_marker(&argv) };
+    // SAFETY: no thread has started.
+    unsafe { flake_config::take() };
     end_with_closed_output();
     cranix_fetchers::print_messages_with(progress::message);
     cranix_store::unpack_channel::unpack_with(|archive, dest| {
@@ -903,8 +946,12 @@ fn run() -> Result<(), String> {
     if let Some(name) = multicall::called_as(&argv0) {
         multicall::set_program(name);
         let quiet = |a: &String| a == "-Q" || a == "--no-build-output";
-        if name != "nix" && !argv.iter().any(quiet) {
+        // The daemon leaves to its clients what they show.
+        if !matches!(name, "nix" | "nix-daemon") && !argv.iter().any(quiet) {
             cranix_store::activity::show_plain_logs();
+        }
+        if name == "nix" {
+            cranix_store::activity::hide_resolved();
         }
         match multicall::plan(name, &argv, &multicall::Env::current())? {
             multicall::Plan::Cranix(a) => argv = a,
@@ -923,6 +970,10 @@ fn run() -> Result<(), String> {
 /// Runs cranix's own command line `argv`, without the name of the program.
 fn run_command(argv: Vec<String>) -> Result<(), String> {
     let program = multicall::program().map_or("cranix", |_| "nix");
+    cranix_store::failure::AS_NIX.store(
+        multicall::program().is_some() || std::env::var_os(multicall::WORDS).is_some(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let _ = cranix_store::failure::LOG_COMMAND.set(format!("{program} log"));
     let cli = parse_cli(argv)?;
     let Some(cmd) = cli.rest.first().cloned() else {
@@ -1136,6 +1187,14 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
     Ok(t)
 }
 
+/// `builtins.currentSystem`: `eval-system`, or else the system of the builds.
+pub(crate) fn eval_system(cli: &Cli) -> String {
+    match cli.settings.build.text("eval-system") {
+        "" => cli.system().to_string(),
+        s => s.to_string(),
+    }
+}
+
 fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     let mut search_path = cli.search.clone();
     let store = open_eval_store(cli)?;
@@ -1145,9 +1204,9 @@ fn new_eval(cli: &Cli) -> Result<Rc<Eval>, String> {
     }
     let opts = Options {
         search_path,
-        system: cli.system().to_string(),
+        system: eval_system(cli),
         pure,
-        trace_verbose: false,
+        trace_verbose: cli.settings.build.on("trace-verbose"),
         experimental_features: cli.settings.experimental_features.clone(),
         resolve_search: Some(Box::new(flake_cmd::resolve_search_entry)),
         deprecations: deprecations(&cli.settings),
@@ -1172,6 +1231,7 @@ pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> 
 /// Applies the settings for importing from derivations and for what may be
 /// read to `ev`.
 fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    let _ = ev.realiser.set(Box::new(remote::Builds::new(cli.clone())));
     ev.read_only.set(is_dummy(cli));
     ev.allow_ifd
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
@@ -1287,7 +1347,13 @@ fn build_options(cli: &Cli) -> BuildOptions {
 }
 
 /// Prints Nix's summary of what a build will do.
+/// Set where `print-missing` is false.
+static HIDE_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn print_missing(sd: &StoreDir, m: &cranix_store::Missing, build_order: &[StorePath]) {
+    if HIDE_MISSING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     for line in m.summary(sd, build_order) {
         progress::info(&line);
     }
@@ -1836,7 +1902,10 @@ fn check_reproducible(
     let mut failures = Vec::new();
     for d in drvs.iter().filter(|d| seen.insert((*d).clone())) {
         for diff in store.check_derivation(d, opts)? {
-            failures.push(diff.message(&store.dir, d));
+            failures.push(match multicall::program() {
+                Some(_) => diff.short_message(&store.dir, d),
+                None => diff.message(&store.dir, d),
+            });
         }
     }
     if failures.is_empty() {
@@ -1992,12 +2061,7 @@ fn derivation_from_json(
             .ok_or_else(|| json_type_error(&outputs, "object"))?;
         // The outputs, by the keys each kind has.
         let check_algo = |algo: &str| -> Result<(), String> {
-            if cranix_core::hash::HashAlgo::parse(algo).is_none() {
-                return Err(format!(
-                    "unknown hash algorithm '{algo}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-                ));
-            }
-            Ok(())
+            cranix_core::hash::HashAlgo::parse(algo).map(|_| ())
         };
         for (name, o) in outputs {
             let oo = o.as_object().ok_or_else(|| json_type_error(o, "object"))?;
@@ -2309,8 +2373,40 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     }
     let ev = new_eval(cli)?;
     let mut wanted: Vec<(StorePath, String)> = Vec::new();
+    let mut opaque = BTreeSet::new();
     let mut eval_args = Vec::new();
-    for a in rest {
+    let mut rest = rest.to_vec();
+    let mut as_json = false;
+    // The installables of Nix, which `--file` of cranix's own form takes too.
+    if multicall::program().is_some() || rest.iter().any(|a| a == "-f" || a == "--file") {
+        let source = installable::take_source(&mut rest)?;
+        rest.retain(|a| {
+            as_json |= a == "--json";
+            a != "--json"
+        });
+        let mut specs = installable::only_specs(std::mem::take(&mut rest))?;
+        if specs.is_empty() {
+            specs.push(if source.is_value() { "" } else { "." }.into());
+        }
+        let dir = ev.store.dir.clone();
+        let mut same = Some(ev.clone());
+        for item in installable::items_of(cli, &source, &specs, &dir, &mut same)?.concat() {
+            match item {
+                installable::Item::Path(p, _) => {
+                    opaque.insert(p);
+                }
+                installable::Item::Built(d, Some(outs)) => {
+                    wanted.extend(outs.into_iter().map(|o| (d.clone(), o)));
+                }
+                installable::Item::Built(d, None) => {
+                    let outs = ev.store.read_derivation(&d)?.outputs.into_keys();
+                    wanted.extend(outs.map(|o| (d.clone(), o)));
+                }
+            }
+        }
+    }
+    let by_nix = !wanted.is_empty() || !opaque.is_empty();
+    for a in &rest {
         match a.split_once('^') {
             Some((d, outs)) => {
                 let p = ev.store.dir.parse(d)?;
@@ -2330,7 +2426,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
         }
     }
     let t = parse_target(&eval_args, &[])?;
-    if wanted.is_empty() || t.file.is_some() || t.expr.is_some() {
+    if !by_nix && (wanted.is_empty() || t.file.is_some() || t.expr.is_some()) {
         let r = eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, cli, &v, &mut wanted));
         r.map_err(|e| e.to_string())?;
     }
@@ -2349,7 +2445,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
                 let r = s.realise(&ev.store, &outputs, &build_options(cli))?;
                 // A daemon keeps the build trace in the store it serves,
                 // which evaluation here does not hold.
-                trace.trace = Store::trace_store(&Store::open_at_dir(&s.store_dir()?)?)?;
+                trace.trace = Store::trace_store(&s.store_dir()?)?;
                 r
             }
             None => ev.store.realise_outputs(&outputs, &build_options(cli))?,
@@ -2359,7 +2455,6 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     };
     // What the store holds of the build: its trace, or what it built.
     let built_paths = (!built.is_empty()).then_some(&built);
-    let mut opaque = BTreeSet::new();
     if ca {
         for (d, o) in &wanted {
             // The trace is what the command reports, so it is asked for
@@ -2397,7 +2492,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
         }
     }
     let mut out = std::io::stdout().lock();
-    let json_out = t.flags.contains("--json");
+    let json_out = as_json || t.flags.contains("--json");
     if !ca {
         let mut json = Vec::new();
         for (d, o) in &wanted {
@@ -2592,10 +2687,17 @@ fn parse_ingestion(cli: &Cli, m: Option<&String>) -> Result<FileIngestion, Strin
 fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     let format = |f: Option<&String>| match f.map(String::as_str) {
         Some("base16") => Ok(Encoding::Base16),
-        Some("nix32" | "base32") => Ok(Encoding::Nix32),
+        Some("nix32") => Ok(Encoding::Nix32),
+        Some("base32") => {
+            cranix_fetchers::warn("\"base32\" is a deprecated alias for hash format \"nix32\".");
+            Ok(Encoding::Nix32)
+        }
         Some("base64") => Ok(Encoding::Base64),
         Some("sri") => Ok(Encoding::Sri),
-        _ => Err("a hash format is base16, nix32, base64 or sri".to_string()),
+        Some(f) => Err(format!(
+            "unknown hash format '{f}', expect 'base16', 'base32', 'base64', or 'sri'"
+        )),
+        None => Err("a hash format is base16, nix32, base64 or sri".to_string()),
     };
     let mut algo = None;
     let mut ingestion = FileIngestion::Recursive;
@@ -2608,7 +2710,7 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--type" | "--algo" | "--hash-algo" => {
                 let name = it.next().ok_or(format!("{a} requires an argument"))?;
-                algo = Some(HashAlgo::parse(name).ok_or("unknown hash type")?);
+                algo = Some(HashAlgo::parse(name)?);
             }
             "--mode" => ingestion = parse_ingestion(cli, it.next())?,
             "--base16" => enc = Encoding::Base16,
@@ -2626,6 +2728,7 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut mode = mode.as_str();
     // The conversions by the names before `convert`.
     if let Some(to @ ("base16" | "base32" | "base64" | "sri")) = mode.strip_prefix("to-") {
+        let to = if to == "base32" { "nix32" } else { to };
         enc = format(Some(&to.to_string()))?;
         mode = "convert";
     }
@@ -2775,16 +2878,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         }
         return Ok(());
     }
-    if args.first().map(String::as_str) == Some("ensure")
-        && let Some(u) = &cli.remote
-    {
-        // On the daemon's store: the local one is only for evaluation.
-        let paths = args[1..]
-            .iter()
-            .map(|a| parse_store_path(&u.store_dir(), a));
-        let paths = paths.collect::<Result<Vec<_>, _>>()?;
-        return remote::Session::open(u)?.ensure(&paths);
-    }
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
     }
@@ -2840,7 +2933,8 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             // Substitutes the paths that are not valid yet, as
             // `nix-store --realise` does for paths that are no derivations.
             let paths = args[1..].iter().map(parse);
-            return store.ensure_paths(&paths.collect::<Result<Vec<_>, _>>()?);
+            let paths = paths.collect::<Result<Vec<_>, _>>()?;
+            return remote::fetch(&store, cli, &paths, None).map(|_| ());
         }
         Some("read-log") => {
             // The log of the derivation, or of the path's deriver.
@@ -2849,13 +2943,13 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                 let drv = if p.name().ends_with(".drv") {
                     p
                 } else {
-                    store
-                        .query_info(&p)?
-                        .and_then(|i| i.deriver)
-                        .ok_or_else(|| format!("path '{a}' has no deriver"))?
+                    store.query_info(&p)?.and_then(|i| i.deriver).unwrap_or(p)
                 };
                 let text = logs_cmd::local_log(&store, &drv).ok_or_else(|| {
-                    format!("build log of '{}' is not available", store.dir.print(&drv))
+                    format!(
+                        "build log of derivation '{}' is not available",
+                        store.dir.print(&drv)
+                    )
                 })?;
                 out.write_all(&text).map_err(|e| e.to_string())?;
             }
@@ -2863,16 +2957,23 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         }
         Some("add") => {
             let mut mode = FileIngestion::Recursive;
+            let mut text = false;
             let mut algo = HashAlgo::Sha256;
             let mut name_opt = None;
             let mut paths = Vec::new();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--mode" => mode = parse_ingestion(cli, it.next())?,
+                    "--mode" => {
+                        let m = it.next();
+                        text = m.is_some_and(|m| m == "text");
+                        if !text {
+                            mode = parse_ingestion(cli, m)?;
+                        }
+                    }
                     "--hash-algo" => {
-                        algo = HashAlgo::parse(it.next().ok_or("--hash-algo requires an argument")?)
-                            .ok_or("unknown hash algorithm")?
+                        algo =
+                            HashAlgo::parse(it.next().ok_or("--hash-algo requires an argument")?)?
                     }
                     "-n" | "--name" => {
                         name_opt = Some(it.next().ok_or("--name requires an argument")?.clone())
@@ -2892,7 +2993,23 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or("source".into())
                 });
-                let sp = store.add_fixed(path, &name, mode, algo)?;
+                let flat = text || mode == FileIngestion::Flat;
+                if flat && !path.is_file() {
+                    return Err(format!("'{p}' is not a regular file"));
+                }
+                let sp = match text {
+                    true => {
+                        if algo != HashAlgo::Sha256 {
+                            return Err(format!(
+                                "text-ingestion requires the hash algorithm sha256, not {algo}"
+                            ));
+                        }
+                        let text =
+                            std::fs::read(path).map_err(|e| format!("reading '{p}': {e}"))?;
+                        store.add_text(&name, &text, &BTreeSet::new())?
+                    }
+                    false => store.add_fixed(path, &name, mode, algo)?,
+                };
                 // With a daemon store the path belongs in the daemon's.
                 if let Some(u) = &cli.remote {
                     remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;
@@ -3145,6 +3262,12 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
             .collect::<Result<_, _>>()?,
         false => of.paths(cli)?.1.into_iter().collect(),
     };
+    // What is asked for with its references has to be there.
+    let mut view = installable::View::open(cli)?;
+    if recursive && let Some(p) = view.missing(&roots)? {
+        return Err(format!("path '{}' is not valid", dir.print(&p)));
+    }
+    drop(view);
     let requested = match recursive {
         true => target.closed_over(roots, false)?,
         false => roots,
@@ -3281,8 +3404,19 @@ fn parse_store_path(dir: &cranix_core::StoreDir, s: &str) -> Result<StorePath, S
     };
     match dir.to_store_path(&target) {
         Some((p, _)) => Ok(p),
+        None if s.starts_with('/') => Err(format!("path '{s}' is not in the Nix store")),
         None => StorePath::from_base_name(&target),
     }
+}
+
+/// Whether this user may add and remove entries of `dir`.
+fn is_writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `dir` is a string that ends with a zero byte.
+    unsafe { libc::access(dir.as_ptr(), libc::W_OK) == 0 }
 }
 
 /// `nix store roots-daemon`: serves the runtime roots of the local store
@@ -3657,7 +3791,7 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
         if default_socket {
             "daemon".to_string()
         } else {
-            u.to_string()
+            u.with_params()
         }
     } else {
         let store = open_local_store(cli)?;
@@ -3673,7 +3807,10 @@ fn cmd_store_info(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resul
         version = Some(multicall::NIX_VERSION.to_string());
         trusted = Some(true);
         match cli.store.as_ref().and_then(|s| s.to_str()) {
-            Some(s) => local_url::parse(s)?.map_or("local".into(), |p| local_url::print(&p)),
+            Some(s) if local_url::name(s) != "local" => {
+                local_url::parse(s)?.map_or("local".into(), |p| local_url::print(&p))
+            }
+            Some(_) => "local".to_string(),
             None => "local".to_string(),
         }
     };

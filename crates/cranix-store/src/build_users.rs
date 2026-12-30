@@ -69,10 +69,15 @@ fn group_members(group: &str) -> Result<(u32, Vec<Account>)> {
     }
     let mut names = Vec::new();
     let mut p = gr.gr_mem;
-    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf.
+    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf. macOS
+    // puts it at any address, so its elements are read as unaligned.
     unsafe {
-        while !p.is_null() && !(*p).is_null() {
-            names.push(CStr::from_ptr(*p).to_string_lossy().into_owned());
+        while !p.is_null() && !p.read_unaligned().is_null() {
+            names.push(
+                CStr::from_ptr(p.read_unaligned())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
             p = p.add(1);
         }
     }
@@ -641,5 +646,82 @@ mod tests {
         }
         below.unwrap();
         above.unwrap();
+    }
+
+    /// The locks of users and slots, without the rights of root.
+    #[test]
+    fn users_and_slots_are_locked() {
+        let pool = std::env::temp_dir().join(format!("cranix-pool-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&pool);
+        fs::create_dir_all(&pool).unwrap();
+        let named = |name: &str, uid| Account {
+            name: name.into(),
+            uid,
+            gid: 1,
+        };
+        let e = group_members("no-such-group").err().unwrap();
+        assert!(e.contains("does not exist"), "{e}");
+        assert!(group_members("a\0b").is_err());
+        // SAFETY: getgrgid returns null or a group that lives until the next
+        // call, and getegid cannot fail.
+        let group = unsafe {
+            let g = libc::getgrgid(libc::getegid());
+            match g.is_null() {
+                true => return eprintln!("skipping: the own group has no name"),
+                false => CStr::from_ptr((*g).gr_name).to_string_lossy().into_owned(),
+            }
+        };
+        // SAFETY: getegid cannot fail.
+        let gid = unsafe { libc::getegid() };
+        assert_eq!(group_members(&group).unwrap().0, gid);
+        assert_eq!(account("root".into()).unwrap().uid, 0);
+        assert!(account("no-such-user".into()).is_none());
+
+        let members = [named("one", 70001), named("two", 70002)];
+        let one = try_lock(&pool, 5, &members).unwrap().unwrap();
+        let two = try_lock(&pool, 5, &members).unwrap().unwrap();
+        assert_eq!((one.uid, one.gid, two.uid), (70001, 5, 70002));
+        assert!(try_lock(&pool, 5, &members).unwrap().is_none());
+        // A process that another test starts has the lock until its exec.
+        fn again<T>(lock: impl Fn() -> Result<Option<T>>) -> Result<T> {
+            loop {
+                match lock()? {
+                    Some(t) => return Ok(t),
+                    None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        }
+        drop(one);
+        let one = again(|| try_lock(&pool, 5, &members)).unwrap();
+        assert_eq!(one.uid, 70001);
+        // SAFETY: geteuid cannot fail.
+        let own = [named("self", unsafe { libc::geteuid() })];
+        let e = try_lock(&pool, 5, &own).unwrap_err();
+        assert!(e.contains("must not be the user"), "{e}");
+
+        let mut opts = BuildOptions {
+            start_id: 800_000_000,
+            id_count: MAX_IDS_PER_BUILD,
+            build_users_group: group,
+            ..Default::default()
+        };
+        let slot = try_lock_slot(&pool, &opts, 1, true).unwrap().unwrap();
+        assert_eq!(
+            (slot.uid, slot.gid, slot.count),
+            (800_000_000, 800_000_000, 1)
+        );
+        assert!(try_lock_slot(&pool, &opts, 1, true).unwrap().is_none());
+        drop(slot);
+        let slot = again(|| try_lock_slot(&pool, &opts, 1, false)).unwrap();
+        assert_eq!(slot.gid, gid);
+        drop(slot);
+        // The first uid belongs to the user of the test.
+        // SAFETY: geteuid cannot fail.
+        opts.start_id = unsafe { libc::geteuid() }.max(1);
+        let e = again(|| try_lock_slot(&pool, &opts, 1, true))
+            .err()
+            .unwrap();
+        assert!(e.contains("clashes with the existing user account"), "{e}");
+        fs::remove_dir_all(&pool).unwrap();
     }
 }

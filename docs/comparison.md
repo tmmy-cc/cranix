@@ -210,7 +210,7 @@ Nix's single-process, single-machine shape:
   Nix release cranix follows. `nix-channel`, `nix-collect-garbage -d`,
   `nix-shell` with packages or a file, `nix-store --realise` of a
   derivation and `nix repl` work, and `tests/commands.py` compares the
-  output and exit status of over 300 command lines with those of Nix.
+  output and exit status of over 1,600 command lines with those of Nix.
   `--debugger` works as in Nix. `cranix-installer upgrade` takes the place of `nix upgrade-nix`.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or

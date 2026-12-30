@@ -50,8 +50,7 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
             let [algo, hash, name] = &args[..] else {
                 return Err(usage("'--print-fixed-path' requires three arguments"));
             };
-            let algo =
-                HashAlgo::parse(algo).ok_or_else(|| format!("unknown hash algorithm '{algo}'"))?;
+            let algo = HashAlgo::parse(algo)?;
             let hash = Hash::parse(hash, Some(algo))?;
             let dir = View::open(cli)?.dir().clone();
             let p = dir.make_fixed_output_path(method, &hash, name, &BTreeSet::new(), false)?;
@@ -133,7 +132,7 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
             let wanted = Default::default();
             let missing = match &cli.remote {
                 Some(u) => remote::Session::open(u)?.missing(None, &wanted, &paths)?,
-                None => store.query_missing(&wanted, &paths, cli.settings.substitute),
+                None => store.query_missing(&wanted, &paths, cli.settings.build.substitution())?,
             };
             for p in &missing.unknown {
                 println!("{}", store.dir.print(p));

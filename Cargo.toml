@@ -17,6 +17,7 @@ cranix-fetchers = { path = "crates/cranix-fetchers" }
 cranix-sbom = { path = "crates/cranix-sbom" }
 sha2 = "0.11"
 sha1 = "0.11"
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 md-5 = "0.11"
 regex = "1"
 serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }

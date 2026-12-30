@@ -1,6 +1,7 @@
 //! Daemon-related commands: `cranix daemon`, building through a daemon store
 //! (`--store daemon|unix://…|ssh-ng://…`) and the `builders` setting.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::remote_store::RemoteStore;
 use cranix_daemon::server::{Daemon, DaemonConfig};
+use cranix_eval::eval::{Outputs, Realiser};
 use cranix_store::Store;
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::Settings;
@@ -20,6 +22,14 @@ use cranix_store::wanted::Wanted;
 
 /// Installs remote builders from `spec` into `opts`.
 pub fn configure_builders(opts: &mut BuildOptions, spec: &str) -> Result<(), String> {
+    match opts.accepted.get("build-hook").map(String::as_str) {
+        // Without a hook Nix builds everything here.
+        Some("") => return Ok(()),
+        Some(hook) if !hook.contains("__build-remote") => cranix_fetchers::warn(
+            "Ignoring setting 'build-hook': cranix itself builds on the machines of 'builders'",
+        ),
+        _ => {}
+    }
     let machines = cranix_daemon::machines::parse(spec, &opts.system)?;
     if machines.is_empty() {
         return Ok(());
@@ -147,6 +157,8 @@ pub struct Session {
     conn: Box<dyn RemoteStore>,
     /// Whether the store is a daemon of this machine.
     local: bool,
+    /// Whether the daemon has the settings of the command already.
+    configured: bool,
 }
 
 impl Session {
@@ -154,6 +166,7 @@ impl Session {
         Ok(Session {
             conn: cranix_daemon::remote_store::open(uri)?,
             local: matches!(uri.kind, UriKind::Unix(_) | UriKind::Program(_)),
+            configured: false,
         })
     }
 
@@ -209,7 +222,19 @@ impl Session {
         eval: &Store,
         wanted: &Wanted,
         opts: &BuildOptions,
-    ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
+    ) -> Result<Outputs, String> {
+        self.realise_with(eval, wanted, opts, true)
+    }
+
+    /// A connection on which the settings of a command apply.
+    fn with_settings(uri: &StoreUri, cli: &crate::Cli) -> Result<Session, String> {
+        let mut s = Session::open(uri)?;
+        s.set_options(&crate::build_options(cli))?;
+        s.configured = true;
+        Ok(s)
+    }
+
+    fn set_options(&mut self, opts: &BuildOptions) -> Result<(), String> {
         let c = &mut self.conn;
         if let Some(l) = &opts.logger {
             l.show_output(opts.print_logs);
@@ -238,15 +263,28 @@ impl Session {
             copts.use_substitutes = opts.substitute;
             copts.overrides = opts.overrides.clone();
         }
-        c.set_options(&copts)?;
+        c.set_options(&copts)
+    }
 
+    fn realise_with(
+        &mut self,
+        eval: &Store,
+        wanted: &Wanted,
+        opts: &BuildOptions,
+        show_missing: bool,
+    ) -> Result<Outputs, String> {
+        if !self.configured {
+            self.set_options(opts)?;
+        }
         self.copy_closure(eval, &drvs(wanted))?;
         let c = &mut self.conn;
 
         let targets = targets(wanted);
-        let m = c.query_missing(&targets)?;
-        let order = eval.build_order(&m);
-        crate::print_missing(c.store_dir(), &m, &order);
+        if show_missing {
+            let m = c.query_missing(&targets)?;
+            let order = eval.build_order(&m);
+            crate::print_missing(c.store_dir(), &m, &order);
+        }
         let store_dir = c.store_dir().clone();
         let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
@@ -322,6 +360,11 @@ impl Session {
             true => Ok(()),
             false => Err(failed.join("\n")),
         }
+    }
+
+    /// Whether the store is a daemon of this machine.
+    pub fn is_local(&self) -> bool {
+        self.local
     }
 
     /// The store directory the daemon serves.
@@ -412,11 +455,6 @@ impl Session {
         self.conn.query_all_valid_paths()
     }
 
-    /// Whether the store is a daemon of this machine.
-    pub fn is_local(&self) -> bool {
-        self.local
-    }
-
     /// Has the daemon repair what was changed of the closures of `paths`.
     pub fn repair(&mut self, paths: &[StorePath]) -> Result<(), String> {
         let targets: Vec<DerivedPath> = paths.iter().cloned().map(DerivedPath::Opaque).collect();
@@ -494,18 +532,160 @@ impl Session {
         if targets.is_empty() {
             return Ok(());
         }
-        for (_, res) in self.conn.build_paths(&targets)? {
-            if !res.status.success() {
-                return Err(res.error_msg);
+        let mut failed = Vec::new();
+        let mut results = self.conn.build_paths(&targets)?;
+        // The order of Nix, which goes by the names.
+        results.sort_by_key(|(t, _)| match t {
+            DerivedPath::Opaque(p) => p.name().to_string(),
+            DerivedPath::Built { drv, .. } => drv.name().to_string(),
+        });
+        for (p, res) in results {
+            if let DerivedPath::Opaque(p) = p
+                && !res.status.success()
+            {
+                let shown = self.conn.store_dir().print(&p);
+                failed.push((shown, Some(required(res.error_msg))));
             }
         }
-        Ok(())
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(cranix_store::failure::report(failed, &|t| eprintln!("{t}"))),
+        }
     }
 
     pub fn add_indirect_root(&mut self, link: &std::path::Path) -> Result<(), String> {
         let abs = std::path::absolute(link)
             .map_err(|e| format!("resolving '{}': {e}", link.display()))?;
         self.conn.add_indirect_root(&abs.to_string_lossy())
+    }
+}
+
+/// Makes `paths`, which nothing builds, valid and says what that takes, in
+/// `store` or that of the daemon. `session` is a connection to the daemon
+/// if there is one already, and so is what this returns.
+pub fn fetch(
+    store: &Store,
+    cli: &crate::Cli,
+    paths: &[StorePath],
+    session: Option<Session>,
+) -> Result<Option<Session>, String> {
+    let none = Wanted::default();
+    let show = |m: cranix_store::Missing| crate::print_missing(&store.dir, &m, &[]);
+    let Some(uri) = &cli.remote else {
+        let substitution = crate::build_options(cli).substitution();
+        show(store.query_missing(&none, paths, substitution)?);
+        store.ensure_paths(paths)?;
+        return Ok(None);
+    };
+    let mut s = match session {
+        Some(s) => s,
+        None => Session::with_settings(uri, cli)?,
+    };
+    show(s.missing(None, &none, paths)?);
+    s.ensure(paths)?;
+    Ok(Some(s))
+}
+
+/// The error `e` for a path that has to be there, as Nix words it.
+fn required(e: String) -> String {
+    match e.strip_suffix(" does not exist and cannot be created") {
+        Some(path) => {
+            let nix = format!("{path} is required, but there is no substituter that can build it");
+            cranix_store::failure::either(&e, &nix)
+        }
+        None => e,
+    }
+}
+
+/// Makes what evaluation reads with the settings and on the store of a
+/// command.
+pub struct Builds {
+    cli: crate::Cli,
+    /// The connection to the daemon, which keeps what was made from being
+    /// collected while the evaluation reads it.
+    session: RefCell<Option<Session>>,
+}
+
+impl Builds {
+    pub fn new(cli: crate::Cli) -> Builds {
+        Builds {
+            cli,
+            session: RefCell::default(),
+        }
+    }
+
+    /// Calls `f` with the connection to the daemon at `uri`.
+    fn with<T>(
+        &self,
+        uri: &StoreUri,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut kept = self.session.borrow_mut();
+        let session = match &mut *kept {
+            Some(s) => s,
+            None => kept.insert(Session::with_settings(uri, &self.cli)?),
+        };
+        let r = f(session);
+        // A build that failed leaves a connection that works.
+        if r.is_err() && session.query_valid_paths(&BTreeSet::new()).is_err() {
+            *kept = None;
+        }
+        r
+    }
+
+    /// Copies those of `paths` that `store` cannot read from the daemon.
+    fn fetch<'a>(
+        &self,
+        store: &Store,
+        uri: &StoreUri,
+        paths: impl Iterator<Item = &'a StorePath>,
+    ) -> Result<(), String> {
+        let missing: Vec<StorePath> = paths.filter(|p| !store.is_readable(p)).cloned().collect();
+        match missing.is_empty() {
+            true => Ok(()),
+            false => crate::copy_cmd::copy_from_ssh(store, &missing, uri, None),
+        }
+    }
+}
+
+impl Realiser for Builds {
+    fn realise(&self, store: &Store, wanted: &Wanted) -> Result<Outputs, String> {
+        let mut opts = crate::build_options(&self.cli);
+        let Some(uri) = &self.cli.remote else {
+            configure_builders(&mut opts, &self.cli.settings.builders)?;
+            return store.realise_outputs(wanted, &opts);
+        };
+        let built = self.with(uri, |s| s.realise_with(store, wanted, &opts, false))?;
+        self.fetch(store, uri, built.values().flat_map(|o| o.values()))?;
+        Ok(built)
+    }
+
+    fn closure(&self, p: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+        let mut found = BTreeSet::from([p.clone()]);
+        let Some(uri) = &self.cli.remote else {
+            return Ok(found);
+        };
+        self.with(uri, |s| {
+            let mut todo = vec![p.clone()];
+            while let Some(p) = todo.pop() {
+                let info = s.query_path_info(&p)?;
+                for r in info.into_iter().flat_map(|i| i.references) {
+                    if found.insert(r.clone()) {
+                        todo.push(r);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    fn ensure(&self, store: &Store, p: &StorePath) -> Result<(), String> {
+        let Some(uri) = &self.cli.remote else {
+            return store.ensure_path(p);
+        };
+        self.with(uri, |s| s.ensure(std::slice::from_ref(p)))?;
+        self.fetch(store, uri, std::iter::once(p))
     }
 }
 

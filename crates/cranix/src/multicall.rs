@@ -123,6 +123,10 @@ pub fn called_as(argv0: &str) -> Option<&'static str> {
 
 static PROGRAM: OnceLock<&str> = OnceLock::new();
 
+/// Set for the parts of a command of Nix that cranix runs on their own,
+/// whose errors have Nix's words too.
+pub const WORDS: &str = "CRANIX_WORDS";
+
 /// Notes that cranix runs as `name`, one of [`NAMES`].
 pub fn set_program(name: &'static str) {
     let _ = PROGRAM.set(name);
@@ -257,7 +261,13 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             .filter(|v| crate::local_url::is_local(v));
         // Like Nix, a user other than root (`nix.sshServe`'s nix-ssh) talks
         // to the running daemon instead of opening the store itself.
+        // One that is named is opened, as any other command opens it.
+        let (named, args) = match args.iter().any(|a| a == "--store") {
+            true => store_args(name, args, env),
+            false => (Vec::new(), args.to_vec()),
+        };
         if local.is_none()
+            && named.is_empty()
             && args.iter().any(|a| a == "--stdio")
             && !env.is_root
             && env.daemon_socket
@@ -272,8 +282,11 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             "daemon".into(),
             "--socket".into(),
         ];
+        if !named.is_empty() {
+            v.splice(..2, named);
+        }
         v.push(socket);
-        v.extend(args.iter().cloned());
+        v.extend(args);
         return Ok(Plan::Cranix(v));
     }
     let args = match name {
@@ -432,7 +445,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     "--delete-older-than" => {
                         older_than = Some(
                             it.next()
-                                .ok_or("--delete-older-than requires an argument")?,
+                                .ok_or("'--delete-older-than' requires an argument")?,
                         )
                     }
                     "--max-freed" => {
@@ -545,7 +558,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     v.extend(["--set".to_string(), t]);
                     Ok(cranix(v))
                 }
-                _ => Err("nix-env --set requires a path".into()),
+                _ => Err("--set requires exactly one derivation".into()),
             }
         }
         "nix-channel" => {
@@ -649,7 +662,8 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
                     Some(a) if !a.starts_with('-') => {
                         format!("'{a}' is not a recognised command")
                     }
-                    _ => "'nix derivation' requires a sub-command.".into(),
+                    _ => "nix derivation requires a sub-command. Available\nsub-commands:\n\n  \u{b7} add\n  \u{b7} show"
+                        .into(),
                 });
             }
             "path-info" => rename(&mut args, &["store", "path-info"], 1),
@@ -976,7 +990,8 @@ fn nix_shell(store: &[String], args: Vec<String>) -> Result<Plan, String> {
 
 /// Runs cranix with `args` and returns its standard output.
 fn capture(args: &[String]) -> Result<String, String> {
-    let (status, out) = cranix_store::interrupt::output_of(self_cmd()?.args(args))?;
+    let (status, out) =
+        cranix_store::interrupt::output_of(self_cmd()?.args(args).env(WORDS, "nix"))?;
     if !status.success() {
         return Err(format!("'cranix {}' failed", args.join(" ")));
     }
@@ -986,7 +1001,8 @@ fn capture(args: &[String]) -> Result<String, String> {
 /// [`capture`] for work this command cannot do without: where cranix failed
 /// and said why, this ends with the same exit status.
 fn capture_or_end(args: &[String]) -> Result<String, String> {
-    let (status, out) = cranix_store::interrupt::output_of(self_cmd()?.args(args))?;
+    let (status, out) =
+        cranix_store::interrupt::output_of(self_cmd()?.args(args).env(WORDS, "nix"))?;
     if status.success() {
         return Ok(String::from_utf8_lossy(&out).trim().to_string());
     }
@@ -1044,20 +1060,21 @@ pub fn run_cranix(args: &[String]) -> Result<(), String> {
     crate::run_command(args.to_vec())
 }
 
-/// The profiles `nix-collect-garbage -d` prunes: the user's and, for root,
-/// every profile in Nix's state directory.
+/// The profiles `nix-collect-garbage -d` prunes: those in the user's
+/// directory and in that of Nix that this user can change.
 fn gc_profiles() -> Vec<PathBuf> {
     let state = crate::profiles::nix_state_dir();
-    let mut dirs = vec![cranix_store::dirs::nix_state().join("profiles")];
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
-        dirs.push(state.join("profiles"));
-    }
+    let mut dirs = vec![
+        cranix_store::dirs::nix_state().join("profiles"),
+        state.join("profiles"),
+    ];
+    dirs.dedup();
     let mut out = Vec::new();
     while let Some(d) = dirs.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
+        let writable = crate::is_writable(&d);
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
@@ -1066,7 +1083,10 @@ fn gc_profiles() -> Vec<PathBuf> {
             };
             if md.is_dir() {
                 dirs.push(p);
-            } else if md.file_type().is_symlink() && !name.ends_with("-link") {
+            } else if writable
+                && !name.ends_with("-link")
+                && std::fs::read_link(&p).is_ok_and(|t| t.to_string_lossy().contains("link"))
+            {
                 out.push(p);
             }
         }
@@ -1182,8 +1202,9 @@ pub fn run_native(n: Native) -> Result<(), String> {
                         }
                     }
                 } else {
-                    let age = profiles::parse_older_than(d)?;
                     for p in gc_profiles() {
+                        eprintln!("removing old generations of profile {}", p.display());
+                        let age = profiles::parse_older_than(d)?;
                         if let Err(e) = profiles::delete_generations_older_than(&p, age, dry) {
                             eprintln!("warning: {}: {e}", p.display());
                         }
@@ -1502,7 +1523,7 @@ mod tests {
         );
         assert_eq!(
             plan("nix", &s(&["eval", "--store", "/t"]), &e),
-            cranix(&["--store", "local?root=/t", "eval"])
+            cranix(&["--store", "local?root=/t&", "eval"])
         );
     }
 

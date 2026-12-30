@@ -608,6 +608,7 @@ fn recent_signatures(log: &Path) -> VecDeque<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cranix_core::signing::SecretKey;
 
     #[test]
     fn parses_fingerprints() {
@@ -625,5 +626,111 @@ mod tests {
         );
         assert!(Fingerprint::parse("2;a;b;c;d").is_err());
         assert!(Fingerprint::parse("1;/nix/store/x;sha1:abc;1;").is_err());
+    }
+
+    /// A signer that trusts the provenance of one builder, with its log.
+    fn server(tag: &str, builder: &SecretKey) -> (Server, PathBuf) {
+        let tmp = std::env::temp_dir().join(format!("cranix-signer-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let mut files = Vec::new();
+        for name in ["one", "two"] {
+            let file = tmp.join(name);
+            fs::write(&file, SecretKey::generate(name).unwrap().to_string()).unwrap();
+            files.push(file.to_str().unwrap().to_string());
+        }
+        let settings = Settings {
+            signer_trusted_builders: vec![builder.to_public().to_string()],
+            signer_allow: vec!["raw".into()],
+            signer_rate_limit: 4,
+            ..Default::default()
+        };
+        let log = tmp.join("log/audit");
+        (Server::new(&settings, log, &files).unwrap(), tmp)
+    }
+
+    #[test]
+    fn provenance_vouches_for_its_path_alone() {
+        let builder = SecretKey::generate("builder").unwrap();
+        let (server, tmp) = server("provenance", &builder);
+        let path = "/nix/store/9l3rahv16sipckaksiw988lxyfcihql9-hello";
+        let hash = Hash::sha256(b"nar");
+        let fp = format!("1;{path};{hash};3;");
+        let envelope = |key: &SecretKey, ty: &str, name: &str, digest: &str| {
+            let statement = serde_json::json!({
+                "subject": [{ "name": name, "digest": { "sha256": digest } }],
+            });
+            let key: SignerRef = Arc::new(key.clone());
+            let e = dsse::sign(ty, statement.to_string().as_bytes(), &[key]).unwrap();
+            e.to_string().into_bytes()
+        };
+        let digest = hash.to_base16();
+        let in_toto = dsse::IN_TOTO_PAYLOAD_TYPE;
+        let check = |e: &[u8]| server.check_path(&fp, "", e);
+
+        let good = envelope(&builder, in_toto, path, &digest);
+        assert_eq!(check(&good).unwrap(), "provenance signed by builder");
+        let refused = |e: &[u8], why: &str| {
+            let got = check(e).unwrap_err();
+            assert!(got.contains(why), "{got}");
+        };
+        let another = SecretKey::generate("builder").unwrap();
+        refused(&envelope(&another, in_toto, path, &digest), "provenance: ");
+        refused(
+            &envelope(&builder, "text/plain", path, &digest),
+            "payload type",
+        );
+        let other = "provenance is about another path or NAR";
+        refused(&envelope(&builder, in_toto, "/nix/store/x", &digest), other);
+        refused(&envelope(&builder, in_toto, path, &"0".repeat(64)), other);
+        refused(b"{", "provenance is not JSON");
+        refused(b"", "no NAR source and no provenance");
+
+        // One path that is refused keeps the batch from being signed.
+        let item = |e: Vec<u8>| (fp.clone(), String::new(), e);
+        let batch = [item(good.clone()), item(Vec::new())];
+        assert!(server.sign_paths("peer", "one", &batch).is_err());
+        assert_eq!(
+            server.sign_paths("peer", "one", &batch[..1]).unwrap().len(),
+            1
+        );
+        let log = fs::read_to_string(tmp.join("log/audit")).unwrap();
+        assert!(log.contains("another path of the batch was refused"));
+        assert_eq!(log.matches("\"decision\":\"signed\"").count(), 1);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn data_is_signed_by_kind_and_within_the_limit() {
+        let (server, tmp) = server("data", &SecretKey::generate("builder").unwrap());
+        let sign = |key: &str, kind: &str, n: usize| {
+            server.sign_data("peer", key, kind, &vec![b"data".to_vec(); n])
+        };
+        assert_eq!(sign("two", "raw", 3).unwrap().len(), 3);
+        for (key, kind, n, why) in [
+            ("one", "dsse", 1, "does not sign 'dsse'"),
+            ("one", "raw", 2, "rate limit of 4"),
+            ("", "raw", 1, "several keys (one, two)"),
+            ("three", "raw", 1, "no key 'three'"),
+        ] {
+            let e = sign(key, kind, n).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_signer_needs_keys_and_something_to_check() {
+        let log = std::env::temp_dir().join("cranix-signer-none");
+        let new = |s: Settings, keys: &[String]| Server::new(&s, log.clone(), keys).err().unwrap();
+        assert!(new(Settings::default(), &[]).contains("no keys"));
+        let run = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            cmd_signer(&Settings::default(), log.clone(), &args).unwrap_err()
+        };
+        assert!(run(&[]).starts_with("usage"));
+        assert!(run(&["serve"]).starts_with("usage"));
+        assert!(run(&["serve", "--stdio", "--socket", "x"]).starts_with("usage"));
+        assert!(run(&["serve", "--nope"]).contains("unknown argument '--nope'"));
     }
 }

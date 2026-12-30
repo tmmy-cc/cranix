@@ -107,11 +107,16 @@ fn protocol(v: u64) -> String {
 /// `config check`: looks for problems of the installation.
 pub fn cmd_config_check(cli: &Cli) -> Result<(), String> {
     let mut good = true;
+    let as_nix = crate::multicall::program().is_some();
     let mut served = proto::PROTOCOL_VERSION;
     let (url, local, store_dir, trusted) = if let Some(u) = crate::store_url(cli) {
         let cache = crate::open_cache(&u, &cli.settings)?;
         let dir = cache.info()?.store_dir;
         let shown = cranix_store::binary_cache::redact_url(&u);
+        if as_nix {
+            // Nix compares the version of the daemon protocol with none.
+            served = 0;
+        }
         (shown, false, dir, u.starts_with("file://").then_some(true))
     } else if let Some(u) = &cli.remote {
         let mut trusted = None;
@@ -122,7 +127,11 @@ pub fn cmd_config_check(cli: &Cli) -> Result<(), String> {
             trusted = c.trusted;
         }
         let local = matches!(u.kind, UriKind::Unix(_) | UriKind::Program(_));
-        (u.to_string(), local, dir.as_str().to_string(), trusted)
+        let shown = match &u.kind {
+            UriKind::Unix(p) if *p == cranix_daemon::client::default_socket() => "daemon".into(),
+            _ => u.to_string(),
+        };
+        (shown, local, dir.as_str().to_string(), trusted)
     } else {
         let dir = crate::open_local_store(cli)?.dir.as_str().to_string();
         ("local".to_string(), true, dir, Some(true))
@@ -151,6 +160,19 @@ pub fn cmd_config_check(cli: &Cli) -> Result<(), String> {
     }
     good &= match served == proto::PROTOCOL_VERSION {
         true => verdict(true, "Client protocol matches store protocol."),
+        false if as_nix => verdict(
+            false,
+            &format!(
+                "Warning: protocol version of this client does not match the store.\n\
+                 While this is not necessarily a problem it's recommended to keep the client in\n\
+                 sync with the daemon.\n\nClient protocol: {}\nStore protocol: {}\n\n",
+                protocol(proto::PROTOCOL_VERSION),
+                match served {
+                    0 => "unknown".into(),
+                    v => protocol(v),
+                }
+            ),
+        ),
         false => verdict(
             false,
             &format!(
