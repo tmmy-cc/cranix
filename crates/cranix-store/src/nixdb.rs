@@ -7,7 +7,7 @@
 //! open (Nix takes it exclusively only to migrate the schema), and writes
 //! go through SQLite's write-ahead log in immediate transactions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -108,6 +108,23 @@ pub(crate) struct Row {
 /// This process's temporary roots file and the roots written to it.
 type TempRoots = Option<(fs::File, BTreeSet<StorePath>)>;
 
+/// The temporary roots of this process for the store with its state in
+/// `state`. Every handle on a store shares them, as the file is named by
+/// the process.
+fn temp_roots_of(state: &Path) -> Arc<Mutex<TempRoots>> {
+    type All = HashMap<PathBuf, std::sync::Weak<Mutex<TempRoots>>>;
+    static ALL: OnceLock<Mutex<All>> = OnceLock::new();
+    let key = fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
+    let mut all = ALL.get_or_init(Default::default).lock().unwrap();
+    all.retain(|_, r| r.strong_count() > 0);
+    if let Some(r) = all.get(&key).and_then(|r| r.upgrade()) {
+        return r;
+    }
+    let new = Arc::new(Mutex::new(None));
+    all.insert(key, Arc::downgrade(&new));
+    new
+}
+
 pub(crate) struct NixDb {
     /// The store this database belongs to, for the derivations the build
     /// trace entries name.
@@ -120,7 +137,7 @@ pub(crate) struct NixDb {
     _big_lock: Option<fs::File>,
     /// `temproots/<pid>`, locked while this process lives, and the paths
     /// written to it, once a path has been rooted.
-    temp_roots: Mutex<TempRoots>,
+    temp_roots: Arc<Mutex<TempRoots>>,
 }
 
 impl std::fmt::Debug for NixDb {
@@ -330,7 +347,7 @@ impl NixDb {
             dir: dir.clone(),
             conn: cached(conn),
             _big_lock: Some(big_lock),
-            temp_roots: Mutex::new(None),
+            temp_roots: temp_roots_of(db_dir.parent().unwrap_or(db_dir)),
         })
     }
 
@@ -352,7 +369,7 @@ impl NixDb {
             dir: dir.clone(),
             conn: cached(conn),
             _big_lock: None,
-            temp_roots: Mutex::new(None),
+            temp_roots: temp_roots_of(state),
         })
     }
 
@@ -402,11 +419,11 @@ impl NixDb {
     ) -> NixDb {
         NixDb {
             store: OnceLock::new(),
+            temp_roots: temp_roots_of(&state),
             state,
             dir,
             conn: cached(conn),
             _big_lock: big_lock,
-            temp_roots: Mutex::new(None),
         }
     }
 
@@ -1077,11 +1094,26 @@ impl NixDb {
 
     /// Keeps `p` from being collected while this process lives.
     pub fn add_temp_root(&self, p: &StorePath) -> Result<()> {
+        self.add_temp_roots([p])
+    }
+
+    /// Keeps `paths` from being collected while this process lives. A path
+    /// that is valid after this stays so.
+    pub fn add_temp_roots<'a>(&self, paths: impl IntoIterator<Item = &'a StorePath>) -> Result<()> {
         let mut guard = self.temp_roots_file()?;
-        if guard.as_ref().is_some_and(|(_, done)| done.contains(p)) {
+        let (f, done) = guard.as_mut().expect("temporary roots file is open");
+        let new: BTreeSet<&StorePath> = paths.into_iter().filter(|p| !done.contains(*p)).collect();
+        if new.is_empty() {
             return Ok(());
         }
-        let printed = self.dir.print(p);
+        // The file comes first: a collection that starts from now on reads
+        // the roots there, and one that runs is told of them below.
+        let text: String = new
+            .iter()
+            .map(|p| format!("{}\0", self.dir.print(p)))
+            .collect();
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("recording temporary root: {e}"))?;
         let gc_lock = Self::open_lock_file(&self.state.join("gc.lock"))?;
         loop {
             if flock(&gc_lock, libc::LOCK_SH | libc::LOCK_NB).is_ok() {
@@ -1097,8 +1129,12 @@ impl NixDb {
                 let told = s
                     .set_read_timeout(Some(GC_ANSWER_TIMEOUT))
                     .and_then(|()| s.set_write_timeout(Some(GC_ANSWER_TIMEOUT)))
-                    .and_then(|()| s.write_all(format!("{printed}\n").as_bytes()))
-                    .and_then(|()| s.read_exact(&mut [0u8; 1]));
+                    .and_then(|()| {
+                        new.iter().try_for_each(|p| {
+                            s.write_all(format!("{}\n", self.dir.print(p)).as_bytes())?;
+                            s.read_exact(&mut [0u8; 1])
+                        })
+                    });
                 if told.is_ok() {
                     break;
                 }
@@ -1107,11 +1143,14 @@ impl NixDb {
             // finished, or did not answer.
             std::thread::sleep(Duration::from_millis(10));
         }
-        let (f, done) = guard.as_mut().expect("temporary roots file is open");
-        f.write_all(format!("{printed}\0").as_bytes())
-            .map_err(|e| format!("recording temporary root: {e}"))?;
-        done.insert(p.clone());
+        done.extend(new.into_iter().cloned());
         Ok(())
+    }
+
+    /// The temporary roots of this process.
+    pub(crate) fn own_temp_roots(&self) -> BTreeSet<StorePath> {
+        let guard = self.temp_roots.lock().unwrap();
+        guard.as_ref().map(|r| r.1.clone()).unwrap_or_default()
     }
 
     /// Stops rooting `paths`, or every path when `None`. The file is
@@ -1151,8 +1190,8 @@ impl NixDb {
 
     /// The temporary roots of other live processes. Files of processes
     /// that died are removed, as Nix's `findTempRoots`. This process's own
-    /// roots do not count: cranix guards its own work with the store lock
-    /// and, in the daemon, with the clients' roots.
+    /// roots do not count: a collection that is asked for runs apart from
+    /// its builds, and the daemon passes the roots of its clients.
     fn temp_roots(&self) -> Result<BTreeSet<StorePath>> {
         let mut out = BTreeSet::new();
         let dir = self.state.join("temproots");

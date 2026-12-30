@@ -120,14 +120,9 @@ pub struct Store {
     pub dir: StoreDir,
     real: PathBuf,
     state: PathBuf,
-    /// Shared `flock` on `state/gc.lock`, held for the handle's lifetime so
-    /// garbage collection can tell the store is in use.
-    lock: Arc<fs::File>,
-    /// Serialises this process's builds against its own collector. The
-    /// `flock` above cannot: a process may upgrade a lock it already holds
-    /// from shared to exclusive, which succeeds and then excludes only other
-    /// processes, so a daemon's collector and its builds would run at once
-    /// and the collector could remove a path a build had just registered.
+    /// Serialises this process's builds against its own collector, which
+    /// takes no notice of this process's temporary roots. Other processes
+    /// are kept apart by theirs.
     gc_excl: Arc<std::sync::RwLock<()>>,
     /// Binary caches consulted for missing paths; none by default.
     subst: substitute::Substituters,
@@ -380,14 +375,6 @@ impl Store {
         state: PathBuf,
         nix_state: &Path,
     ) -> Result<Store> {
-        let lock_path = state.join("gc.lock");
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .map_err(io_err(format!("opening '{}'", lock_path.display())))?;
-        flock(&lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         let nix = nixdb::NixDb::open(nix_state, &dir)?;
         let nix_gcroots = Some(nix.state().join("gcroots"));
         let nix = Arc::new(nix);
@@ -395,7 +382,6 @@ impl Store {
             dir,
             real,
             state,
-            lock: Arc::new(lock),
             gc_excl: Arc::new(std::sync::RwLock::new(())),
             subst: Default::default(),
             drv_hashes: Default::default(),
@@ -415,7 +401,7 @@ impl Store {
 
     /// Holds off this process's collector for as long as the guard lives, so
     /// a build's paths cannot be removed between registering them and
-    /// returning. Other processes are excluded by the `gc.lock` flock.
+    /// returning. Those of other processes read the temporary roots.
     pub(crate) fn gc_shared(&self) -> std::sync::RwLockReadGuard<'_, ()> {
         self.gc_excl
             .read()
@@ -446,7 +432,6 @@ impl Store {
             dir: self.dir.clone(),
             real: self.real.clone(),
             state: self.state.clone(),
-            lock: Arc::clone(&self.lock),
             gc_excl: Arc::clone(&self.gc_excl),
             subst: Default::default(),
             drv_hashes: Arc::clone(&self.drv_hashes),
@@ -477,7 +462,6 @@ impl Store {
             dir,
             real: std::env::temp_dir(),
             state,
-            lock: Arc::new(std::fs::File::open("/dev/null").expect("opening /dev/null")),
             gc_excl: Arc::new(std::sync::RwLock::new(())),
             subst: Default::default(),
             drv_hashes: Default::default(),
@@ -710,6 +694,18 @@ impl Store {
         self.nix().add_temp_root(p)
     }
 
+    /// [`Store::add_temp_root`] for all of `paths` at once.
+    pub fn add_temp_roots<'a>(&self, paths: impl IntoIterator<Item = &'a StorePath>) -> Result<()> {
+        self.nix().add_temp_roots(paths)
+    }
+
+    /// Whether `p` is valid, and stays so while this process lives.
+    pub fn hold(&self, p: &StorePath) -> bool {
+        // Somebody who may only read the store cannot root anything.
+        let _ = self.add_temp_root(p);
+        self.is_valid(p)
+    }
+
     /// Undoes [`Store::add_temp_root`] for `paths`, or for every path
     /// when `None`, once nothing in this process works on them.
     pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
@@ -814,7 +810,7 @@ impl Store {
         let missing: Vec<StorePath> = info
             .references
             .iter()
-            .filter(|r| **r != info.path && !self.is_valid(r))
+            .filter(|r| **r != info.path && !self.hold(r))
             .cloned()
             .collect();
         if missing.is_empty() {
@@ -827,7 +823,7 @@ impl Store {
         for root in missing {
             let mut stack = vec![(root, false)];
             while let Some((p, expanded)) = stack.pop() {
-                if done.contains(&p) || self.is_valid(&p) {
+                if done.contains(&p) || self.hold(&p) {
                     continue;
                 }
                 let Some(row) = host.query(&p)? else {
@@ -1391,8 +1387,7 @@ impl Store {
 
     /// Deletes every object not reachable from a GC root. Returns the
     /// deleted paths and the bytes freed (as NAR size).
-    /// Fails while another process has the store open, since its new paths
-    /// may not be rooted yet.
+    /// What other processes use stays, as they record it as temporary roots.
     pub fn collect_garbage(&self, dry_run: bool) -> Result<(Vec<StorePath>, u64)> {
         self.collect(
             match dry_run {
@@ -1410,8 +1405,6 @@ impl Store {
         action: gc_roots::GcAction,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
-        flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
-            .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
         let none = BTreeSet::new();
         let mut r = self.gc_locked(action, &none, &none, max_freed);
         // The files of `.links` that nothing links to any more go too.
@@ -1421,7 +1414,6 @@ impl Store {
         {
             *freed += more;
         }
-        flock(&self.lock, libc::LOCK_SH).map_err(io_err("locking the store"))?;
         r
     }
 

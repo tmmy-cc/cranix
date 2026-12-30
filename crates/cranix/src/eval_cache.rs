@@ -122,7 +122,7 @@ pub fn drvs_valid(ev: &Eval, s: &str) -> bool {
         let p = &tail[..end];
         if p.ends_with(".drv") {
             match ev.store.dir.parse(p) {
-                Ok(sp) if ev.store.is_valid(&sp) => {}
+                Ok(sp) if ev.store.hold(&sp) => {}
                 _ => return false,
             }
         }

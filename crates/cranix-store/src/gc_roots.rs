@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use cranix_core::StorePath;
 
-use crate::{Result, Store, flock, fsutil};
+use crate::{Result, Store, fsutil};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GcAction {
@@ -62,22 +62,14 @@ impl Store {
         );
         // Held until this function returns: builds of this process take it
         // shared, so a collector cannot remove a path they are about to
-        // register. The `flock` alone does not do that, since a process may
-        // upgrade a lock it already holds.
-        let _excl = if deleting {
-            flock(&self.lock, libc::LOCK_EX | libc::LOCK_NB)
-                .map_err(|_| "another cranix process is using the store; run garbage collection when it has finished".to_string())?;
-            match self.gc_excl.write() {
-                Ok(g) => Some(g),
-                Err(_) => {
-                    // Give the store's own lock back before leaving, or
-                    // this process holds an exclusive lock it never drops.
-                    let _ = flock(&self.lock, libc::LOCK_SH);
-                    return Err("the store's collector lock is poisoned".to_string());
-                }
-            }
-        } else {
-            None
+        // register. What other processes use are temporary roots.
+        let _excl = match deleting {
+            true => Some(
+                self.gc_excl
+                    .write()
+                    .map_err(|_| "the store's collector lock is poisoned".to_string())?,
+            ),
+            false => None,
         };
         let mut r = self.gc_locked(action, specific, extra_roots, max_freed);
         // As Nix does, after a collection that deletes: the files of
@@ -89,9 +81,6 @@ impl Store {
             && let Ok(more) = self.remove_unused_links()
         {
             *freed += more;
-        }
-        if deleting {
-            flock(&self.lock, libc::LOCK_SH).map_err(|e| format!("locking the store: {e}"))?;
         }
         // Nix's `ReturnDead` reports no bytes freed.
         r.map(|(paths, freed)| {
@@ -271,11 +260,10 @@ impl Store {
         // A full collection also removes what the store directory holds
         // that no row describes: leftovers of builds and imports that were
         // cut short, and downloads of closures that were never completed.
-        // Other cranix processes are shut out while collecting. Nix
-        // processes are respected as Nix does: roots count by their hash
-        // part, whatever suffix the entry has, an entry with a lock file
-        // beside it is being written, and the roots are read again right
-        // before each removal.
+        // Other processes are respected as Nix does: roots count by their
+        // hash part, whatever suffix the entry has, an entry with a lock
+        // file beside it is being written, and the roots are read again
+        // right before each removal.
         if matches!(action, GcAction::DeleteDead | GcAction::ReturnDead) {
             let valid: BTreeSet<StorePath> = self.valid_paths()?.into_iter().collect();
             let hash_parts = |set: &BTreeSet<StorePath>| -> BTreeSet<String> {

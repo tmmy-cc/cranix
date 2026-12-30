@@ -1698,13 +1698,13 @@ fn add_value_to_store(
         ),
         None => None,
     };
+    if let Some(e) = &expected
+        && !ev.read_only.get()
+    {
+        ev.store.add_temp_root(e).or_else(err)?;
+    }
     let sp = match &expected {
-        Some(e) if ev.store.is_valid(e) => {
-            if !ev.read_only.get() {
-                ev.store.add_temp_root(e).or_else(err)?;
-            }
-            e.clone()
-        }
+        Some(e) if ev.store.is_valid(e) => e.clone(),
         _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
     };
     ev.allow(&sp);

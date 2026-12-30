@@ -574,6 +574,7 @@ fn copy_between_local_stores(
     src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     dst.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     let closure = src.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
+    dst.add_temp_roots(&closure)?;
     let missing = closure.iter().filter(|p| !dst.is_valid(p)).cloned();
     let missing: Vec<StorePath> = missing.collect();
     eprintln!("copying {} paths...", missing.len());

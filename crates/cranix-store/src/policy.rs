@@ -166,8 +166,12 @@ impl Store {
         let wanted = policy.max_free - free;
         eprintln!("running auto-GC to free {wanted} bytes");
         let none = BTreeSet::new();
-        // The paths that builds of this process use are temporary roots.
-        let done = self.gc_locked(GcAction::DeleteDead, &none, &none, wanted);
+        // The paths that builds of this process use stay.
+        let own = match self.unrestrained_gc {
+            true => BTreeSet::new(),
+            false => self.nix().own_temp_roots(),
+        };
+        let done = self.gc_locked(GcAction::DeleteDead, &none, &own, wanted);
         match done {
             Ok((paths, freed)) => {
                 for p in &paths {

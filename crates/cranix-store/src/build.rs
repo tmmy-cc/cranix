@@ -617,7 +617,10 @@ impl Store {
         for name in wanted.of(drv_path, d) {
             let present = match &d.outputs[name].path {
                 Some(p) => self.is_valid(p),
-                None => self.query_output_realisation(drv_path, name)?.is_some(),
+                None => match self.query_output_realisation(drv_path, name)? {
+                    Some(r) => self.hold(&r.out_path),
+                    None => false,
+                },
             };
             if !present {
                 return Ok(true);
@@ -716,6 +719,14 @@ impl Store {
                     if !loaded.contains_key(p) {
                         loaded.insert(p.clone(), self.read_derivation(p)?);
                     }
+                }
+                // What is valid from here on stays until the build is done.
+                let _ = self.add_temp_roots(frontier.iter().flat_map(|p| {
+                    let d = &loaded[p];
+                    let outputs = d.outputs.values().filter_map(|o| o.path.as_ref());
+                    outputs.chain(&d.input_srcs).chain([p])
+                }));
+                for p in &frontier {
                     self.check_wanted(&wanted, p, &loaded[p])?;
                     if !no_subst.contains(p) && substitution.of(&loaded[p]) {
                         missing.extend(
