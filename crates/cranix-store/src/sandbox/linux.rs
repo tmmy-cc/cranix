@@ -373,7 +373,7 @@ impl Chroot {
         args: &[String],
         join: Option<std::os::fd::RawFd>,
     ) -> Command {
-        let mut c = Command::new(builder);
+        let mut c = super::command_named(builder);
         c.args(args);
         super::set_cgroup(&mut c, join);
         let plan = self.plan.clone();

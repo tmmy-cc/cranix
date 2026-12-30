@@ -146,3 +146,8 @@ done
 for f in --no-gc-warning -kK -KQ --no-location --raw --json --xml '-kj 1'; do
   s "nix-instantiate walk.nix -A dup $f"
 done
+# The name a builder is started by.
+cat > zero.nix <<X
+derivation { name = "zero"; system = "$SYS"; builder = "/bin/sh"; args = [ "-c" "echo \$0; echo > \$out" ]; }
+X
+r nix-build zero.nix --no-out-link
