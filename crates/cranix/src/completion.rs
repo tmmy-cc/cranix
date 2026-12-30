@@ -1520,6 +1520,12 @@ pub const COMMANDS: &[Cmd] = &[
                         &[Any],
                         "the OSV ecosystems to download, separated by commas"
                     ),
+                    o!(
+                        &["--no-kev"],
+                        &[],
+                        "do not download the known exploited vulnerabilities"
+                    ),
+                    o!(&["--no-epss"], &[], "do not download the EPSS scores"),
                 ],
                 None
             ),
@@ -1540,6 +1546,16 @@ pub const COMMANDS: &[Cmd] = &[
                         &["--nvd"],
                         &[File],
                         "import an NVD JSON feed, optionally gzip-compressed"
+                    ),
+                    o!(
+                        &["--kev"],
+                        &[File],
+                        "import CISA's catalogue of known exploited vulnerabilities"
+                    ),
+                    o!(
+                        &["--epss"],
+                        &[File],
+                        "import EPSS scores as CSV, optionally gzip-compressed"
                     )
                 ],
                 None
@@ -1561,8 +1577,15 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             o!(
                 &["--fail-on"],
-                &[OneOf(&["any", "low", "medium", "high", "critical"])],
-                "exit with status 2 on a finding of this severity or higher"
+                &[OneOf(&[
+                    "any",
+                    "low",
+                    "medium",
+                    "high",
+                    "critical",
+                    "exploited"
+                ])],
+                "exit with status 2 on a finding of this severity or higher, or one known to be exploited"
             ),
             o!(
                 &["--max-db-age"],
@@ -2613,6 +2636,10 @@ mod tests {
             "--no-nvd",
             "--nvd-years",
             "--ecosystems",
+            "--no-kev",
+            "--no-epss",
+            "--kev",
+            "--epss",
             "--all-systems",
             "--legacy",
             "--no-build",

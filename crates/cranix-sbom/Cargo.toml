@@ -9,6 +9,7 @@ license.workspace = true
 cranix-core.workspace = true
 cranix-store.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
+regex.workspace = true
 serde = "1"
 serde_json.workspace = true
 flate2 = "1"

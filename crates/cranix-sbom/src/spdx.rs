@@ -114,6 +114,16 @@ fn package(c: &Component, extracted: &mut BTreeMap<String, String>) -> Value {
             .iter()
             .map(|u| format!("binary without a list of its linked code: {u}")),
     );
+    notes.extend(c.patches.iter().map(|p| {
+        let mut n = format!("patch: {}", p.name);
+        if let Some(u) = &p.url {
+            n += &format!(" from {u}");
+        }
+        if !p.cves.is_empty() {
+            n += &format!(", fixes {}", p.cves.join(", "));
+        }
+        n
+    }));
     if !notes.is_empty() {
         m.insert("comment".into(), notes.join("\n").into());
     }

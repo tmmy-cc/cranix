@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::binaries::Embedded;
+use crate::patches::Patch;
 use crate::{Component, License, Sbom, content_uuid};
 
 fn prop(name: &str, value: &str) -> Value {
@@ -54,6 +55,71 @@ fn embedded(parent: &str, e: &Embedded) -> Value {
     Value::Object(m)
 }
 
+/// The property that names a patch with a part of a fix.
+const PARTIAL: &str = "cranix:partial-patch";
+
+/// Where a patch is from. One of nixpkgs itself has no address but its file
+/// name.
+fn patch_url(p: &Patch) -> String {
+    p.url.clone().unwrap_or_else(|| crate::purl_escape(&p.name))
+}
+
+/// A patch, as the `pedigree` of a component has them.
+fn patch(p: &Patch) -> Value {
+    let url = patch_url(p);
+    let mut m = json!({
+        "type": if p.url.is_some() { "backport" } else { "unofficial" },
+        "diff": { "url": url },
+    });
+    if !p.cves.is_empty() {
+        m["resolves"] = p
+            .cves
+            .iter()
+            .map(|c| {
+                json!({
+                    "type": "security",
+                    "id": c,
+                    "source": { "name": "NVD", "url": format!("https://nvd.nist.gov/vuln/detail/{c}") },
+                })
+            })
+            .collect();
+    }
+    m
+}
+
+/// The patches in the `pedigree` of a component.
+pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
+    let partial: Vec<&str> = c["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"] == PARTIAL)
+        .filter_map(|p| p["value"].as_str())
+        .collect();
+    c["pedigree"]["patches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let at = p["diff"]["url"].as_str().unwrap_or("").to_string();
+            let name = at.rsplit('/').next().unwrap_or("").to_string();
+            Patch {
+                partial: partial.contains(&at.as_str()),
+                name,
+                url: at.contains("://").then_some(at),
+                hash: None,
+                cves: p["resolves"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["type"] == "security")
+                    .filter_map(|r| r["id"].as_str().map(str::to_string))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 fn component(c: &Component, kind: &str) -> Value {
     let mut m = Map::new();
     m.insert("type".into(), kind.into());
@@ -94,12 +160,26 @@ fn component(c: &Component, kind: &str) -> Value {
     if !refs.is_empty() {
         m.insert("externalReferences".into(), refs.into());
     }
+    if !c.patches.is_empty() {
+        let patches: Vec<Value> = c.patches.iter().map(patch).collect();
+        m.insert("pedigree".into(), json!({ "patches": patches }));
+    }
     let mut props: Vec<Value> = c.paths.iter().map(|p| prop("nix:store_path", p)).collect();
     props.extend(
         c.purls
             .iter()
             .filter(|p| Some(p.as_str()) != main)
             .map(|p| prop("cranix:purl", p)),
+    );
+    props.extend(c.patches.iter().filter_map(|p| {
+        let (algo, hash) = p.hash.as_ref()?;
+        Some(prop("cranix:patch", &format!("{algo}:{hash} {}", p.name)))
+    }));
+    props.extend(
+        c.patches
+            .iter()
+            .filter(|p| p.partial)
+            .map(|p| prop(PARTIAL, &patch_url(p))),
     );
     props.extend(c.unlisted.iter().map(|u| prop("cranix:unlisted-binary", u)));
     if !props.is_empty() {
@@ -185,6 +265,7 @@ pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Dependencies)> {
                 .map(|p| vec![p.to_string()])
                 .unwrap_or_default(),
             cpe: v["cpe"].as_str().unwrap_or("").to_string(),
+            patches: read_patches(v),
             ..Default::default()
         })
     };

@@ -477,3 +477,198 @@ fn the_kernel_has_its_own_records() {
         ])
     );
 }
+
+/// Patches clear what they fix, and the exploited findings come first.
+#[test]
+fn patches_and_exploitation() {
+    let env = Env::new("patches");
+    let fix = "0e1dce62e27f79be9d6552487787a19b7f95cfbf";
+    let nvd = |id: &str, score: f64, tags: &[&str]| {
+        json!({ "cve": {
+            "id": id,
+            "metrics": { "cvssMetricV31": [{ "cvssData": { "baseScore": score } }] },
+            "references": [{ "url": format!("https://github.com/a/unzip/commit/{fix}"), "tags": tags }],
+            "configurations": [{ "nodes": [{ "cpeMatch": [{
+                "vulnerable": true, "criteria": "cpe:2.3:a:a:unzip:6.0:*:*:*:*:*:*:*",
+            }] }] }]
+        }})
+    };
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            nvd("CVE-2022-0001", 9.8, &[]),
+            nvd("CVE-2022-0002", 9.8, &["Patch"]),
+            nvd("CVE-2022-0003", 9.8, &["Third Party Advisory"]),
+            nvd("CVE-2022-0004", 5.0, &[]),
+            nvd("CVE-2022-0005", 7.0, &[]),
+        ]}),
+    );
+    let patch = |url: &str, cves: &[&str]| {
+        let resolves: Vec<_> = cves
+            .iter()
+            .map(|c| json!({ "type": "security", "id": c }))
+            .collect();
+        json!({ "type": "backport", "diff": { "url": url }, "resolves": resolves })
+    };
+    env.write(
+        "sbom.cdx.json",
+        &json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "components": [{
+                "type": "library", "bom-ref": "u", "name": "unzip", "version": "6.0", "purl": "pkg:nix/unzip@6.0",
+                "pedigree": { "patches": [
+                    patch("CVE-2022-0001.patch", &["CVE-2022-0001"]),
+                    patch(&format!("https://github.com/a/unzip/commit/{fix}.patch"), &[]),
+                ]}
+            }],
+        }),
+    );
+    env.import();
+    let (code, _, err) = env.scan(&["--fail-on", "exploited"]);
+    assert_eq!(code, 3, "{err}");
+
+    env.write(
+        "kev.json",
+        &json!({ "vulnerabilities": [
+            { "cveID": "CVE-2022-0004", "dateAdded": "2022-03-01", "dueDate": "2022-03-22", "knownRansomwareCampaignUse": "Known" }
+        ]}),
+    );
+    fs::write(
+        env.root.join("epss.csv"),
+        "#model_version:v1\ncve,epss,percentile\nCVE-2022-0003,0.001,0.1\nCVE-2022-0005,0.25,0.9\n",
+    )
+    .unwrap();
+    let import = |epss: &str| {
+        env.run(&[
+            "vuln-db",
+            "import",
+            "--db",
+            &env.path("db"),
+            "--nvd",
+            &env.path("nvd.json"),
+            "--kev",
+            &env.path("kev.json"),
+            "--epss",
+            &env.path(epss),
+        ])
+    };
+    assert_eq!(import("nvd.json").0, 1);
+    let (code, _, err) = import("epss.csv");
+    assert_eq!(code, 0, "{err}");
+    let report = env.path("report.json");
+    let (code, out, err) = env.scan(&["--fail-on", "exploited", "--report", &report]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("2 fixed by a patch") && err.contains("1 failing"),
+        "{err}"
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[0],
+        "CVE-2022-0004 medium 5.0 unzip 6.0 (unassessed, nvd:unzip, known to be exploited since 2022-03-01)"
+    );
+    assert_eq!(
+        lines[1],
+        "CVE-2022-0005 high 7.0 unzip 6.0 (unassessed, nvd:unzip, EPSS 25.0 %)"
+    );
+    assert!(lines[2].starts_with("CVE-2022-0003 critical"), "{out}");
+    let r: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(
+        r["fixedByPatch"],
+        json!([
+            { "id": "CVE-2022-0001", "name": "unzip", "version": "6.0", "patches": ["CVE-2022-0001.patch"] },
+            { "id": "CVE-2022-0002", "name": "unzip", "version": "6.0",
+              "patches": [format!("https://github.com/a/unzip/commit/{fix}.patch")] },
+        ])
+    );
+    assert_eq!(r["findings"][0]["exploited"]["ransomware"], true);
+    assert_eq!(r["findings"][1]["epss"]["percentile"], 0.9);
+}
+
+/// A part of a fix clears nothing, and a statement keeps what a patch clears.
+#[test]
+fn incomplete_patches_clear_nothing() {
+    let env = Env::new("partial");
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let at = |c: &str| format!("https://github.com/a/unzip/commit/{c}");
+    let nvd = |id: &str, commits: &[&str]| {
+        let refs: Vec<_> = commits
+            .iter()
+            .map(|c| json!({ "url": at(c), "tags": ["Patch"] }))
+            .collect();
+        json!({ "cve": {
+            "id": id, "metrics": {}, "references": refs,
+            "configurations": [{ "nodes": [{ "cpeMatch": [{
+                "vulnerable": true, "criteria": "cpe:2.3:a:a:unzip:6.0:*:*:*:*:*:*:*",
+            }] }] }]
+        }})
+    };
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            nvd("CVE-2022-0001", &[&a]),
+            nvd("CVE-2022-0002", &[&a, &b]),
+            nvd("CVE-2022-0003", &[]),
+        ]}),
+    );
+    env.write(
+        "osv/multi.json",
+        &json!({
+            "id": "GHSA-multi", "aliases": ["CVE-2021-1000", "CVE-2021-1001"],
+            "affected": [{ "package": { "ecosystem": "PyPI", "name": "multi" }, "versions": ["1.0"] }]
+        }),
+    );
+    let named = |c: &str| json!({ "diff": { "url": format!("{c}.patch") }, "resolves": [{ "type": "security", "id": c }] });
+    let scan = |unzip: &[&str], partial: bool, multi: &[&str], extra: &[&str]| -> Vec<String> {
+        let commits: Vec<_> = unzip
+            .iter()
+            .map(|c| json!({ "diff": { "url": at(c) } }))
+            .collect();
+        let mut patches = commits;
+        patches.push(named("CVE-2022-0003"));
+        let props = match partial {
+            true => json!([{ "name": "cranix:partial-patch", "value": at(unzip[0]) }]),
+            false => json!([]),
+        };
+        let multi: Vec<_> = multi.iter().map(|c| named(c)).collect();
+        env.write(
+            "sbom.cdx.json",
+            &json!({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "components": [
+                    { "bom-ref": "u", "name": "unzip", "version": "6.0", "purl": "pkg:nix/unzip@6.0",
+                      "properties": props, "pedigree": { "patches": patches } },
+                    { "bom-ref": "m", "name": "multi", "version": "1.0", "purl": "pkg:pypi/multi@1.0",
+                      "pedigree": { "patches": multi } },
+                ],
+            }),
+        );
+        let (_, out, _) = env.scan(extra);
+        out.lines()
+            .map(|l| l.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    env.import();
+    assert_eq!(
+        scan(&[&a], false, &["CVE-2021-1000"], &[]),
+        ["CVE-2022-0002", "GHSA-multi"]
+    );
+    assert!(scan(&[&a, &b], false, &["CVE-2021-1000", "CVE-2021-1001"], &[]).is_empty());
+    assert_eq!(
+        scan(&[&a, &b], true, &["CVE-2021-1000", "CVE-2021-1001"], &[]),
+        ["CVE-2022-0001", "CVE-2022-0002"]
+    );
+    env.write(
+        "vex.json",
+        &json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{ "vulnerability": { "name": "CVE-2022-0003" }, "products": ["pkg:nix/unzip"], "status": "affected" }]
+        }),
+    );
+    let vex = env.path("vex.json");
+    let all = ["CVE-2021-1000", "CVE-2021-1001"];
+    assert_eq!(
+        scan(&[&a, &b], false, &all, &["--vex", &vex]),
+        ["CVE-2022-0003"]
+    );
+}

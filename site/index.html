@@ -396,9 +396,9 @@
                     </ul>
                     <h3>Target version</h3>
                     <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
-                    <h3>What doesn’t, yet</h3>
+                    <h3>What cranix leaves out</h3>
                     <ul>
-                        <li>Plugins: the libraries in <code>plugin-files</code> are made for Nix’s own evaluator. cranix names them and does not load them.</li>
+                        <li>Plugins: the libraries in <code>plugin-files</code> are made for Nix’s own evaluator. They depend on its internal C++ interfaces, so cranix names them and does not load them.</li>
                     </ul>
                     <p>Found a difference from Nix 2.35.6? That’s a bug: please <a href="https://github.com/tmmy-cc/cranix/issues">open an issue</a>.</p>
                 </div>
