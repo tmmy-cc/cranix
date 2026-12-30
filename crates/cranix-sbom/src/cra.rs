@@ -318,7 +318,7 @@ pub enum News {
     /// It was known before, and now is known to be exploited.
     Exploited,
     New,
-    /// It is more severe than before, or an assessment of it is gone.
+    /// It is more severe than before, or it was assessed or gone in between.
     Raised,
 }
 
@@ -327,7 +327,7 @@ impl News {
         match self {
             News::Exploited => "now known to be exploited",
             News::New => "new",
-            News::Raised => "more severe or no longer assessed",
+            News::Raised => "more severe, or open again",
         }
     }
 
@@ -373,6 +373,27 @@ pub fn news(state: &mut State, release: &Release, f: &Finding, now: i64) -> Opti
         };
     }
     out
+}
+
+/// Notes in `state` which known findings of `release` are not among the
+/// `open` ones, so that they are news when they return.
+pub fn note_closed(state: &mut State, release: &Release, open: &[Finding]) {
+    let open: BTreeSet<(&str, String)> = open
+        .iter()
+        .flat_map(|f| parts(f).into_iter().map(|p| (f.id.as_str(), p)))
+        .collect();
+    let of = state.entry(release.dir.clone()).or_default();
+    for (id, known) in &release.findings {
+        for (part, seen) in known {
+            let of = of.entry(id.clone()).or_default();
+            of.entry(part.clone()).or_insert_with(|| seen.clone());
+        }
+    }
+    for (id, known) in of {
+        for (part, seen) in known {
+            seen.assessed |= !open.contains(&(id.as_str(), part.clone()));
+        }
+    }
 }
 
 /// How a vulnerability affects a release.
@@ -622,7 +643,10 @@ impl Case<'_> {
                     plain(&r.version),
                     &rfc3339(r.released)[..10]
                 ),
-                None => format!("No kept release of {} is without it. ", plain(product)),
+                None => format!(
+                    "No release of {} that was kept after the affected ones is without it. ",
+                    plain(product)
+                ),
             };
         }
         update += &todo(match update.is_empty() {
@@ -770,7 +794,19 @@ mod tests {
         assert_eq!(news(&mut state, &new, &f, 10), None);
         f.status = None;
         assert_eq!(news(&mut state, &new, &f, 11), Some(News::Raised));
+        note_closed(&mut state, &new, std::slice::from_ref(&f));
         assert_eq!(news(&mut state, &new, &f, 12), None);
+        // An assessment closes it for a while.
+        for r in [&new, &old] {
+            note_closed(&mut state, r, &[]);
+            assert_eq!(news(&mut state, r, &f, 13), Some(News::Raised));
+        }
+        let mut fresh = State::new();
+        note_closed(&mut fresh, &old, &[]);
+        assert_eq!(
+            news(&mut fresh, &old, &finding(false), 14),
+            Some(News::Raised)
+        );
         assert!(read_state(&json!({ "version": 9 })).is_err());
     }
 
@@ -828,7 +864,7 @@ mod tests {
         assert_eq!(later(&case), None);
         assert!(
             case.markdown()
-                .contains("No kept release of p is without it.")
+                .contains("No release of p that was kept after the affected ones is without it.")
         );
     }
 

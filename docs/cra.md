@@ -58,7 +58,8 @@ of `--vex`. `cra watch` names a finding when
 
 * a component has it for the first time,
 * it becomes known to be exploited, or
-* it becomes more severe, or loses its assessment.
+* it becomes more severe, or is open again after an assessment or a scan that
+  did not find it.
 
 `watch.json` in the directory notes what was seen; `--dry-run` leaves it as it
 is. The exit status is 2 when news reaches `--fail-on`, and also for each

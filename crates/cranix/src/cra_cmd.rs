@@ -305,10 +305,14 @@ fn collect(
     for st in serde_json::Deserializer::from_slice(&read(&path)?).into_iter::<Value>() {
         let st = st.map_err(|e| format!("parsing '{}': {e}", path.display()))?;
         let drv = &st["predicate"]["buildDefinition"]["externalParameters"]["derivation"];
-        if !targets.iter().any(|t| *drv == t.bom_ref.as_str()) {
+        let out = st["subject"][0]["name"].as_str().unwrap_or_default();
+        // The store may know another derivation of the same output, and the
+        // SBOM has no component for a package without a version.
+        let listed = |t: &Target| *drv == t.bom_ref.as_str() || t.paths.iter().any(|p| p == out);
+        if root["bom-ref"] != "root" && !targets.iter().any(listed) {
             return Err("cra release: the package changed while its documents were made".into());
         }
-        built.extend(st["subject"][0]["name"].as_str().map(str::to_string));
+        built.insert(out.to_string());
     }
 
     let sources = match w.sources.is_empty() {
@@ -479,6 +483,7 @@ fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
     let (mut open, mut skipped) = (0, Vec::new());
     for r in &releases {
         let (_, mut o) = scan(&scanner, &top, r, &more)?;
+        cra::note_closed(&mut state, r, &o.findings);
         // The duty to report an exploited vulnerability does not name the
         // support period.
         if !all && !r.supported(now()) {

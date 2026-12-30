@@ -318,7 +318,7 @@ fn news_and_drafts() {
         "first noted the exploitation",
         "the first later release without the finding; check it",
         "The scan does not find it in Gate way 1.2",
-        "No kept release of gateway is without it.",
+        "No release of gateway that was kept after the affected ones is without it.",
         "CVE-2026-1 reads too much",
         "critical (CVSS 9.8)",
         "exploited since 2026-10-01",
@@ -409,6 +409,33 @@ fn the_kept_evidence_counts_later() {
     fs::remove_file(&sources).unwrap();
     let vex = env.json("kept/gateway-1.1/not-compiled.vex.json");
     assert_eq!(vex["statements"].as_array().unwrap().len(), 1);
+
+    // A package without a version takes the one that is given.
+    let expr = r#"derivation {
+      name = "tool"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo > $out" ];
+    }"#;
+    let other = env.path("other");
+    env.ok(&[
+        "cra",
+        "release",
+        "--expr",
+        expr,
+        "-o",
+        &other,
+        "--db",
+        &db,
+        "--product",
+        "tool",
+        "--product-version",
+        "1.4",
+    ]);
+    let m = env.json("other/tool-1.4/release.json");
+    assert!(
+        m["predicate"]["outputs"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("-tool")
+    );
 
     // It was known at the first release, and no code of the second has it.
     let (code, out, err) = env.watch(&[]);
