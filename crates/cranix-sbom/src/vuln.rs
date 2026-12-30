@@ -33,6 +33,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::affected::{Affected, Code, Dismissed, Source};
 use crate::patches::Patch;
 
 /// Compares versions: runs of digits numerically, other runs as text, a
@@ -441,6 +442,7 @@ impl DbWriter {
              CREATE TABLE advisories (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
              CREATE TABLE kev (cve TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE epss (cve TEXT PRIMARY KEY, score REAL NOT NULL, percentile REAL NOT NULL) WITHOUT ROWID;
+             CREATE TABLE files (cve TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE affected (key TEXT NOT NULL, advisory INTEGER NOT NULL, data TEXT NOT NULL);
              BEGIN;",
         )
@@ -507,9 +509,46 @@ impl Drop for DbWriter {
     }
 }
 
-/// The commits that `urls` show.
-fn commits<'a>(urls: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
-    urls.filter_map(crate::patches::commit).collect()
+/// The commits that `urls` show, and the addresses of the patches of these
+/// and of pull requests.
+fn commits<'a>(
+    urls: impl Iterator<Item = &'a str>,
+) -> (BTreeSet<String>, BTreeMap<String, String>) {
+    let mut out: (BTreeSet<String>, BTreeMap<String, String>) = Default::default();
+    for u in urls {
+        if let Some(c) = crate::patches::commit(u) {
+            out.1
+                .extend(crate::patches::patch_url(u).map(|p| (c.clone(), p)));
+            out.0.insert(c);
+        } else {
+            out.1.extend(crate::patches::pull_request(u));
+        }
+    }
+    out
+}
+
+/// The affected functions that a crates.io or Go advisory names, and the
+/// affected packages of Go.
+fn code(a: &Value) -> (Option<BTreeSet<&str>>, BTreeSet<String>) {
+    let list = |v: &Value| -> Vec<String> {
+        let names = v.as_array().into_iter().flatten();
+        names
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect()
+    };
+    let specific = &a["ecosystem_specific"];
+    let mut routines: BTreeSet<String> = list(&specific["affects"]["functions"])
+        .into_iter()
+        .collect();
+    let Some(imports) = specific["imports"].as_array().filter(|i| !i.is_empty()) else {
+        return (None, routines);
+    };
+    for i in imports {
+        let path = i["path"].as_str().unwrap_or("?");
+        routines.extend(list(&i["symbols"]).iter().map(|s| format!("{path}.{s}")));
+    }
+    let paths: Option<BTreeSet<&str>> = imports.iter().map(|i| i["path"].as_str()).collect();
+    (paths, routines)
 }
 
 /// The severity of an OSV record: the highest CVSS 3 base score among its
@@ -566,12 +605,17 @@ impl DbWriter {
                 .filter(|g| g["type"] != "GIT")
                 .map(|g| g["events"].clone())
                 .collect();
-            affected.push((
-                format!("osv:{eco}/{name}"),
-                json!({ "ranges": ranges, "versions": a["versions"] }),
-            ));
+            let mut data = json!({ "ranges": ranges, "versions": a["versions"] });
+            let (packages, routines) = code(a);
+            if let Some(p) = packages {
+                data["packages"] = json!(p);
+            }
+            if !routines.is_empty() {
+                data["routines"] = json!(routines);
+            }
+            affected.push((format!("osv:{eco}/{name}"), data));
         }
-        let mut fixes = commits(
+        let (mut fixes, mut patches) = commits(
             r["references"]
                 .as_array()
                 .into_iter()
@@ -579,19 +623,27 @@ impl DbWriter {
                 .filter(|l| l["type"] == "FIX")
                 .filter_map(|l| l["url"].as_str()),
         );
-        fixes.extend(
-            r["affected"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|a| a["ranges"].as_array().into_iter().flatten())
-                .filter(|g| g["type"] == "GIT")
-                .flat_map(|g| g["events"].as_array().into_iter().flatten())
-                .filter_map(|e| e["fixed"].as_str())
-                .map(str::to_lowercase),
-        );
+        let ranges = r["affected"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|a| a["ranges"].as_array().into_iter().flatten());
+        for g in ranges.filter(|g| g["type"] == "GIT") {
+            let repo = g["repo"].as_str().unwrap_or_default();
+            for e in g["events"].as_array().into_iter().flatten() {
+                let Some(c) = e["fixed"].as_str().map(str::to_lowercase) else {
+                    continue;
+                };
+                let url = crate::patches::commit_url(repo, &c);
+                if let Some(p) = url.and_then(|u| crate::patches::patch_url(&u)) {
+                    patches.entry(c.clone()).or_insert(p);
+                }
+                fixes.insert(c);
+            }
+        }
         let advisory = json!({
             "fixes": fixes,
+            "patches": patches,
             "id": r["id"],
             "aliases": r["aliases"],
             "summary": r["summary"],
@@ -664,7 +716,7 @@ impl DbWriter {
             let tags = l["tags"].as_array().into_iter().flatten();
             tags.into_iter().any(|t| t == "Patch")
         };
-        let fixes = commits(
+        let (fixes, patches) = commits(
             cve["references"]
                 .as_array()
                 .into_iter()
@@ -674,6 +726,7 @@ impl DbWriter {
         );
         let advisory = json!({
             "fixes": fixes,
+            "patches": patches,
             "id": id,
             "severity": sev.name(),
             "score": score,
@@ -684,6 +737,46 @@ impl DbWriter {
 }
 
 impl DbWriter {
+    /// Adds the files that a record of the CVE List (`CVE_RECORD`) names. A
+    /// record with a product whose files it does not name says nothing.
+    pub fn add_cve_record(&self, r: &Value) -> Result<()> {
+        let Some(id) = r["cveMetadata"]["cveId"].as_str() else {
+            return Ok(());
+        };
+        let affected = r["containers"]["cna"]["affected"].as_array();
+        let mut files = Vec::new();
+        let mut routines = BTreeSet::new();
+        for a in affected.into_iter().flatten() {
+            match a["programFiles"].as_array().filter(|f| !f.is_empty()) {
+                Some(f) => files.extend(f.iter().map(|f| f.as_str().unwrap_or("?"))),
+                None => return Ok(()),
+            }
+            let names = a["programRoutines"].as_array().into_iter().flatten();
+            routines.extend(names.filter_map(|n| n["name"].as_str()));
+        }
+        let Some(files) = crate::affected::code_files(files.into_iter()) else {
+            return Ok(());
+        };
+        let data = json!({ "files": files, "routines": routines }).to_string();
+        self.db
+            .prepare_cached("INSERT OR REPLACE INTO files VALUES (?, ?)")
+            .and_then(|mut q| q.execute([id, &data]))
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Adds the records in `records`, JSON documents one after another.
+    /// Returns how many there were.
+    pub fn add_cve_list(&self, records: impl Read) -> Result<u64> {
+        let mut n = 0;
+        for r in serde_json::Deserializer::from_reader(records).into_iter::<Value>() {
+            let r = r.map_err(|e| e.to_string())?;
+            self.add_cve_record(&r)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// Adds CISA's catalogue of known exploited vulnerabilities.
     pub fn add_kev(&self, catalogue: &Value) -> Result<()> {
         let list = catalogue["vulnerabilities"]
@@ -795,6 +888,8 @@ pub struct Db {
     /// Whether it has the catalogue of known exploited vulnerabilities.
     pub has_kev: bool,
     has_epss: bool,
+    /// Whether it has files that records of the CVE List name.
+    pub has_files: bool,
     path: PathBuf,
     db: rusqlite::Connection,
 }
@@ -822,6 +917,7 @@ impl Db {
             updated: 0,
             has_kev: false,
             has_epss: false,
+            has_files: false,
             path,
             db,
         };
@@ -840,16 +936,17 @@ impl Db {
         number("SELECT count(*) FROM (SELECT 1 FROM advisories LIMIT 1)")?;
         number("SELECT count(*) FROM (SELECT 1 FROM affected LIMIT 1)")?;
         let updated = number("SELECT updated FROM meta")?;
-        // A database of an earlier version has no such tables.
+        // A database of an earlier version lacks some tables.
         let has = |t: &str| {
-            let n = number(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('kev', 'epss')",
-            )?;
+            let n = number(&format!(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '{t}'"
+            ))?;
             Ok::<bool, String>(
-                n == 2 && number(&format!("SELECT count(*) FROM (SELECT 1 FROM {t} LIMIT 1)"))? > 0,
+                n == 1 && number(&format!("SELECT count(*) FROM (SELECT 1 FROM {t} LIMIT 1)"))? > 0,
             )
         };
-        let (has_kev, has_epss) = (has("kev")?, has("epss")?);
+        let (has_kev, has_epss, has_files) = (has("kev")?, has("epss")?, has("files")?);
+        db.has_files = has_files;
         (db.updated, db.has_kev, db.has_epss) = (updated, has_kev, has_epss);
         Ok(db)
     }
@@ -883,6 +980,41 @@ impl Db {
                     f.epss = epss;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Adds the files that the CVE records of a finding name. Each of its
+    /// CVEs must have such a record.
+    fn files(&self, f: &mut Finding) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        if !self.has_files || f.affected.is_some() {
+            return Ok(());
+        }
+        let mut files = BTreeSet::new();
+        let names: BTreeSet<&String> = std::iter::once(&f.id).chain(&f.aliases).collect();
+        for cve in names.into_iter().filter(|i| i.starts_with("CVE-")) {
+            let data: Option<String> = self
+                .db
+                .prepare_cached("SELECT data FROM files WHERE cve = ?")
+                .and_then(|mut q| q.query_row([cve], |r| r.get(0)).optional())
+                .map_err(|e| unusable(&self.path, e))?;
+            let Some(data) = data else { return Ok(()) };
+            let data: Value = serde_json::from_str(&data).map_err(|e| unusable(&self.path, e))?;
+            let list = |k: &str| {
+                let names = data[k].as_array().into_iter().flatten();
+                names
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            };
+            files.extend(list("files"));
+            f.routines.extend(list("routines"));
+        }
+        if !files.is_empty() {
+            f.affected = Some(Affected {
+                code: Code::Files(files),
+                source: Source::CveRecord,
+            });
         }
         Ok(())
     }
@@ -1010,6 +1142,8 @@ pub struct Target {
     pub purls: Vec<String>,
     pub cpe: Option<String>,
     pub patches: Vec<Patch>,
+    /// The store paths of its outputs.
+    pub paths: Vec<String>,
 }
 
 impl Target {
@@ -1075,6 +1209,13 @@ pub fn targets(doc: &Value) -> Result<Vec<Target>> {
                 purls,
                 cpe: c["cpe"].as_str().map(str::to_string),
                 patches: crate::cyclonedx::read_patches(c),
+                paths: c["properties"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["name"] == "nix:store_path")
+                    .filter_map(|p| p["value"].as_str().map(str::to_string))
+                    .collect(),
             });
         }
         for n in c["components"].as_array().into_iter().flatten() {
@@ -1110,6 +1251,12 @@ pub struct Finding {
     pub exploited: Option<Value>,
     /// The EPSS score and its percentile.
     pub epss: Option<(f64, f64)>,
+    /// The code that the vulnerability is in, where that is known.
+    pub affected: Option<Affected>,
+    /// The functions that an advisory names.
+    pub routines: BTreeSet<String>,
+    /// The commits that fix it, with the addresses of their patches.
+    pub fixes: BTreeMap<String, Option<String>>,
 }
 
 /// A vulnerability that a patch of a component fixes.
@@ -1242,6 +1389,42 @@ pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
     Ok(targets.iter().any(kernel) && db.entries(KERNEL)?.is_empty())
 }
 
+/// Gives the advisories of a Go module that name no packages, as those of
+/// GitHub, the packages that Go's own advisory on the same vulnerability
+/// names.
+fn share_packages(entries: &mut [Value], module: &str) {
+    let ids = |e: &Value| -> Vec<String> {
+        let aliases = e["aliases"].as_array().into_iter().flatten();
+        std::iter::once(&e["id"])
+            .chain(aliases)
+            .filter_map(|i| i.as_str().map(str::to_string))
+            .collect()
+    };
+    let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for e in entries.iter() {
+        let Some(p) = e["packages"].as_array() else {
+            continue;
+        };
+        for id in ids(e) {
+            let p = p.iter().filter_map(|p| p.as_str().map(str::to_string));
+            known.entry(id).or_default().extend(p);
+        }
+    }
+    for e in entries {
+        e["module"] = module.into();
+        if e["packages"].is_null() {
+            let shared: BTreeSet<&String> = ids(e)
+                .iter()
+                .filter_map(|i| known.get(i))
+                .flatten()
+                .collect();
+            if !shared.is_empty() {
+                e["packages"] = json!(shared);
+            }
+        }
+    }
+}
+
 /// Matches `targets` against `db`. The findings that are known to be
 /// exploited come first, then those with the highest EPSS and CVSS scores.
 /// A vulnerability that `statements` have as affected or under investigation
@@ -1304,6 +1487,26 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             justification: None,
             exploited: None,
             epss: None,
+            affected: match (e["module"].as_str(), e["packages"].as_array()) {
+                (Some(module), Some(p)) => Some(Affected {
+                    code: Code::Packages {
+                        module: module.to_string(),
+                        packages: p
+                            .iter()
+                            .filter_map(|p| p.as_str().map(str::to_string))
+                            .collect(),
+                    },
+                    source: Source::Advisory,
+                }),
+                _ => None,
+            },
+            routines: e["routines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.as_str().map(str::to_string))
+                .collect(),
+            fixes: crate::affected::fixes(e),
         });
         if !f.components.iter().any(|(r, _, _)| *r == t.bom_ref) {
             f.components.push((t.bom_ref.clone(), t.name.clone(), purl));
@@ -1325,7 +1528,11 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                 name
             };
             let key = format!("{eco}/{name}");
-            for e in &db.entries(&format!("osv:{key}"))? {
+            let mut entries = db.entries(&format!("osv:{key}"))?;
+            if eco == "Go" {
+                share_packages(&mut entries, &name);
+            }
+            for e in &entries {
                 if osv_matches(e, &version) {
                     add(
                         e["id"].as_str().unwrap_or("?").to_string(),
@@ -1414,6 +1621,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
     for f in &mut out {
         f.components.sort();
         db.exploitation(f)?;
+        db.files(f)?;
     }
     out.sort_by(|a, b| {
         let epss = |f: &Finding| f.epss.map_or(-1.0, |e| e.0);
@@ -1540,7 +1748,7 @@ fn names(id: &str, bom_ref: &str, purl: Option<&str>) -> bool {
 }
 
 /// The last statement on a vulnerability that goes by `ids`, for a component.
-fn assessment<'a>(
+pub(crate) fn assessment<'a>(
     statements: &'a [Statement],
     ids: &BTreeSet<String>,
     bom_ref: &str,
@@ -1590,8 +1798,25 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
 }
 
 /// The report of the remaining findings.
-pub fn report(db: &Db, findings: &[Finding], scan: &Scan, suppressed: usize) -> Value {
+pub fn report(
+    db: &Db,
+    findings: &[Finding],
+    scan: &Scan,
+    suppressed: usize,
+    dismissed: &[Dismissed],
+) -> Value {
     json!({
+        "withoutFiles": findings.iter().filter(|f| f.affected.is_none()).count(),
+        "notCompiled": dismissed.iter().map(|d| json!({
+            "id": d.id,
+            "aliases": d.aliases,
+            "bom-ref": d.bom_ref,
+            "name": d.name,
+            "version": d.version,
+            "affected": d.affected.json(),
+            "notCompiled": d.not_compiled,
+            "derivation": d.derivation,
+        })).collect::<Vec<_>>(),
         "database": { "updated": db.updated },
         "suppressed": suppressed,
         "fixedInSeries": scan.cleared.iter().map(|c| json!({
@@ -1618,6 +1843,8 @@ pub fn report(db: &Db, findings: &[Finding], scan: &Scan, suppressed: usize) -> 
             "version": f.version,
             "status": f.status.clone().unwrap_or_else(|| "unassessed".into()),
             "justification": f.justification,
+            "affected": f.affected.as_ref().map(Affected::json),
+            "routines": f.routines,
             "components": f.components.iter().map(|(r, n, p)| json!({ "bom-ref": r, "name": n, "purl": p })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
