@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use cranix_core::StorePath;
 use cranix_sbom::{compiled, dsse};
@@ -97,6 +98,7 @@ type Statements = Vec<(Option<StorePath>, Value)>;
 
 /// The statement about each derivation that `args` name.
 fn records(cli: &Cli, mut args: Vec<String>, rebuild: bool) -> Result<Statements, String> {
+    let start = SystemTime::now();
     if rebuild {
         self::rebuild(cli, &args)?;
     }
@@ -129,8 +131,30 @@ fn records(cli: &Cli, mut args: Vec<String>, rebuild: bool) -> Result<Statements
     let mut out = Vec::new();
     let mut missing = BTreeSet::new();
     for drv in drvs {
-        match record(cli, &drv)? {
-            Some(r) => {
+        let found = record(cli, &drv)?;
+        // Outputs with other contents, as from a cache, came from another
+        // build.
+        let mut same = true;
+        for o in found
+            .iter()
+            .flat_map(|(r, _)| r["outputs"].as_object())
+            .flatten()
+        {
+            let p = dir.parse(o.1["path"].as_str().unwrap_or_default())?;
+            if let Some(e) = view.info(&p)? {
+                same &= o.1["narSha256"] == e.info.nar_hash.to_base16();
+            }
+        }
+        match found.filter(|_| same) {
+            // The record of the build that made the outputs stays when a
+            // rebuild differs.
+            Some((r, time)) if rebuild && !r["rebuild"].is_null() && time < start => {
+                return Err(format!(
+                    "the rebuild of '{}' was not recorded",
+                    dir.print(&drv)
+                ));
+            }
+            Some((r, _)) => {
                 if r["rebuild"]["identical"] == false {
                     crate::progress::info(&format!(
                         "warning: the rebuild of '{}' that was recorded differs from the store in: {}",
@@ -162,17 +186,28 @@ fn list(v: &Value) -> String {
     names.join(", ")
 }
 
+/// A record, and when it was written.
+type Record = (Value, SystemTime);
+
+fn load(path: &Path) -> Result<Option<Record>, String> {
+    let Some(r) = sources::load(path)? else {
+        return Ok(None);
+    };
+    let time = std::fs::metadata(path).and_then(|m| m.modified());
+    Ok(Some((r, time.unwrap_or(SystemTime::UNIX_EPOCH))))
+}
+
 /// The record of the build of `drv` in the store that `cli` names.
-fn record(cli: &Cli, drv: &StorePath) -> Result<Option<Value>, String> {
+fn record(cli: &Cli, drv: &StorePath) -> Result<Option<Record>, String> {
     let Some(u) = &cli.remote else {
         let store = crate::open_local_store(cli)?;
-        if let Some(r) = sources::load(&store.sources_path(drv))? {
+        if let Some(r) = load(&store.sources_path(drv))? {
             return Ok(Some(r));
         }
         // The one that was built of a derivation with inputs that are
         // addressed by their contents.
         return match store.resolved_derivation(drv) {
-            Ok((_, p)) if p != *drv => sources::load(&store.sources_path(&p)),
+            Ok((_, p)) if p != *drv => load(&store.sources_path(&p)),
             _ => Ok(None),
         };
     };
@@ -187,7 +222,7 @@ fn record(cli: &Cli, drv: &StorePath) -> Result<Option<Value>, String> {
     let top = Path::new(dir.as_str()).parent().unwrap_or(Path::new("/"));
     // The second is that of a daemon for `local?state=…`.
     for d in ["var/cranix/sources", "var/nix/cranix/sources"] {
-        if let Some(r) = sources::load(&top.join(d).join(sources::sources_file(drv)))? {
+        if let Some(r) = load(&top.join(d).join(sources::sources_file(drv)))? {
             return Ok(Some(r));
         }
     }

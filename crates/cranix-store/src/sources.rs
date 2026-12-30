@@ -6,7 +6,7 @@
 //! derivation in `sources` below the state directory. The format is
 //! described in `docs/compiled-sources.md`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -85,9 +85,8 @@ const DRIVERS: &[&str] = &[
     "gnatbind", "gnatmake", "go",
 ];
 
-/// Programs that read source files to search, compare or patch them, or to
-/// see whether they changed. What they read reaches no compiler by way of
-/// their output.
+/// Programs that read source files to see whether they changed or what they
+/// are, and write none of their contents.
 const TOOLS: &[&str] = &[
     "b2sum",
     "cargo",
@@ -95,21 +94,10 @@ const TOOLS: &[&str] = &[
     "cksum",
     "cmp",
     "ctags",
-    "diff",
-    "egrep",
-    "fgrep",
     "file",
     "find",
-    "git",
-    "gmake",
-    "grep",
     "ls",
-    "make",
     "md5sum",
-    "ninja",
-    "patch",
-    "rg",
-    "samu",
     "sha1sum",
     "sha256sum",
     "sha512sum",
@@ -179,6 +167,36 @@ pub fn role(exe: &str, comm: &str) -> Role {
     }
 }
 
+/// Whether the program `name` with `args` is a search that prints names or
+/// counts, and none of the text it finds.
+pub fn only_names(name: &str, args: &[&str]) -> bool {
+    if !matches!(name, "grep" | "egrep" | "fgrep" | "rg") {
+        return false;
+    }
+    let mut it = args.iter().copied();
+    while let Some(a) = it.next() {
+        match a.strip_prefix('-') {
+            Some("-") => return false,
+            Some(
+                "-files-with-matches" | "-files-without-match" | "-quiet" | "-silent" | "-count",
+            ) => return true,
+            Some(long) if long.starts_with('-') => {}
+            Some(short) => {
+                // The rest of an option with a value is its value.
+                let flags = short.split(|c| "efmABCdD".contains(c)).next();
+                if flags.is_some_and(|f| f.contains(['l', 'L', 'q', 'c'])) {
+                    return true;
+                }
+                if short.ends_with(|c| "efmABCdD".contains(c)) {
+                    it.next();
+                }
+            }
+            None => {}
+        }
+    }
+    false
+}
+
 /// Whether the name of `path` is one of a language that is compiled.
 fn is_compiled_language(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -201,9 +219,18 @@ fn stable(path: &str) -> String {
     out
 }
 
+/// What tells one state of a file from another: its device, inode, size and
+/// modification time. A file keeps them when it is renamed or linked.
+type Id = (u64, u64, u64, i64, i64);
+
+fn id_of(m: &fs::Metadata) -> Id {
+    (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec())
+}
+
 struct Compiled {
-    hash: Hash,
-    size: u64,
+    /// The hashes and sizes of the contents that compilers read, the first
+    /// ones first.
+    contents: Vec<(Hash, u64)>,
     by: BTreeSet<String>,
 }
 
@@ -216,6 +243,9 @@ struct State {
     /// The files that compilers and their drivers wrote. They come from
     /// files that a compiler read.
     made: HashSet<String>,
+    /// The paths under which compilers and other programs read each file.
+    compiled_ids: HashMap<Id, String>,
+    read_ids: HashMap<Id, String>,
     /// Why the record has a gap.
     error: Option<String>,
 }
@@ -265,60 +295,64 @@ impl Recorder {
         }
     }
 
-    /// A program opened `path`, a resolved path, for reading. `open` opens
-    /// the file.
+    /// A program opened `path`, a resolved path of a file with `metadata`,
+    /// for reading. `open` opens the file.
     pub fn read(
         &self,
         role: &Role,
         path: &str,
+        metadata: &fs::Metadata,
         open: impl FnOnce() -> std::io::Result<File>,
     ) -> Result<()> {
+        let id = id_of(metadata);
+        let mut s = self.state.lock().unwrap();
         match role {
-            Role::Tool | Role::Driver(_) => Ok(()),
+            Role::Tool | Role::Driver(_) => {}
             Role::Other(name) => {
                 if self.within(path).is_some() && is_compiled_language(path) {
-                    let mut s = self.state.lock().unwrap();
-                    let by = s.read.entry(self.key(path)).or_default();
+                    let key = self.key(path);
+                    s.read_ids.entry(id).or_insert_with(|| key.clone());
+                    let by = s.read.entry(key).or_default();
                     if !by.contains(name) {
                         by.insert(name.clone());
                     }
                 }
-                Ok(())
             }
             Role::Compiler(name) => {
                 if ["/proc/", "/sys/", "/dev/", "/etc/"]
                     .iter()
                     .any(|d| path.starts_with(d))
+                    || s.made.contains(path)
                 {
                     return Ok(());
                 }
                 let key = self.key(path);
+                if s.compiled_ids.get(&id) == Some(&key)
+                    && let Some(c) = s.compiled.get_mut(&key)
                 {
-                    let mut s = self.state.lock().unwrap();
-                    if s.made.contains(path) {
-                        return Ok(());
+                    if !c.by.contains(name) {
+                        c.by.insert(name.clone());
                     }
-                    if let Some(c) = s.compiled.get_mut(&key) {
-                        if !c.by.contains(name) {
-                            c.by.insert(name.clone());
-                        }
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
+                drop(s);
                 let read = open().and_then(|f| read_source(f, is_compiled_language(path)));
                 let read = read.map_err(|e| format!("reading '{path}': {e}"))?;
-                if let Some((hash, size)) = read {
+                if let Some(content) = read {
                     let mut s = self.state.lock().unwrap();
+                    s.compiled_ids.insert(id, key.clone());
                     let c = s.compiled.entry(key).or_insert_with(|| Compiled {
-                        hash,
-                        size,
+                        contents: Vec::new(),
                         by: BTreeSet::new(),
                     });
+                    if !c.contents.contains(&content) {
+                        c.contents.push(content);
+                    }
                     c.by.insert(name.clone());
                 }
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// The record of a build that ended and left its files in `top`.
@@ -338,11 +372,13 @@ impl Recorder {
         // A copy of a compiled file is compiled as well.
         let mut by_size: BTreeMap<u64, BTreeMap<String, &str>> = BTreeMap::new();
         for (path, c) in &s.compiled {
-            by_size
-                .entry(c.size)
-                .or_default()
-                .entry(c.hash.to_base16())
-                .or_insert(path);
+            for (hash, size) in &c.contents {
+                by_size
+                    .entry(*size)
+                    .or_default()
+                    .entry(hash.to_base16())
+                    .or_insert(path);
+            }
         }
         let mut copies = BTreeMap::new();
         let mut unread = Vec::new();
@@ -366,25 +402,36 @@ impl Recorder {
                 if s.compiled.contains_key(&key) || s.made.contains(&full) {
                     continue;
                 }
-                let size = e.metadata().map_err(err)?.len();
-                if let Some(same) = by_size.get(&size) {
+                let metadata = e.metadata().map_err(err)?;
+                let id = id_of(&metadata);
+                let same_file = s.compiled_ids.get(&id);
+                let same_size = by_size.get(&metadata.len());
+                if same_file.is_some() || same_size.is_some() {
                     let hash = File::open(&path).and_then(|f| read_source(f, true));
                     let hash = hash.map_err(|e| format!("reading '{}': {e}", path.display()))?;
                     let hash = hash.map(|(h, _)| h.to_base16()).unwrap_or_default();
-                    if let Some(other) = same.get(&hash) {
+                    let same = same_size.and_then(|s| s.get(&hash).copied());
+                    if let Some(other) = same.or(same_file.map(String::as_str)) {
                         copies.insert(key, (hash, other.to_string()));
                         continue;
                     }
                 }
-                if !s.read.contains_key(&key) {
-                    unread.push(key);
+                if s.read.contains_key(&key) {
+                    continue;
+                }
+                // It had another name when a program read it.
+                match s.read_ids.get(&id).and_then(|p| s.read.get(p)).cloned() {
+                    Some(by) => {
+                        s.read.insert(key, by);
+                    }
+                    None => unread.push(key),
                 }
             }
         }
         unread.sort();
         let mut compiled: BTreeMap<&str, Value> = BTreeMap::new();
         for (path, c) in &s.compiled {
-            let v = json!({ "path": path, "sha256": c.hash.to_base16(), "by": c.by });
+            let v = json!({ "path": path, "sha256": c.contents[0].0.to_base16(), "by": c.by });
             compiled.insert(path, v);
         }
         for (path, (hash, other)) in &copies {
@@ -468,6 +515,16 @@ impl Store {
                 json!({ "path": self.dir.print(p), "narSha256": hash }),
             );
         }
+        let path = self.sources_path(drv_path);
+        // The record of the build that made the outputs says more of them
+        // than a rebuild with another result.
+        if matches!(origin, Origin::Rebuild(d) if !d.is_empty())
+            && let Ok(Some(old)) = load(&path)
+            && old["rebuild"].is_null()
+            && old["outputs"] == json!(outs)
+        {
+            return Ok(());
+        }
         let mut doc = json!({
             "version": VERSION,
             "derivation": self.dir.print(drv_path),
@@ -481,7 +538,6 @@ impl Store {
         if let Origin::Rebuild(differ) = origin {
             doc["rebuild"] = json!({ "identical": differ.is_empty(), "differing": differ });
         }
-        let path = self.sources_path(drv_path);
         let err = |e: std::io::Error| format!("writing '{}': {e}", path.display());
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir).map_err(err)?;
@@ -555,7 +611,7 @@ mod tests {
             ("/usr/bin/qemu-aarch64", "cc1plus", compiler("cc1plus")),
             ("/s/bin/python3.13", "python", other("python3.13")),
             ("/s/bin/gnugrep (deleted)", "", other("gnugrep")),
-            ("/s/bin/grep (deleted)", "", Role::Tool),
+            ("/s/bin/wc (deleted)", "", Role::Tool),
         ] {
             assert_eq!(role(exe, comm), want, "{exe}");
         }
@@ -574,6 +630,9 @@ mod tests {
             ("src/filtered.c", "int filtered;"),
             ("src/searched.c", "int searched;"),
             ("src/a.py", "a = 1"),
+            ("src/v1.c", "variant 1"),
+            ("src/v2.c", "variant 2"),
+            ("src/old.c", "read, then renamed"),
             ("cc12.s", "nop"),
             ("a.o", "\0"),
             (".config/x", "settings"),
@@ -584,8 +643,9 @@ mod tests {
         }
         let r = Recorder::new("/build");
         let read = |role: &Role, f: &str| {
-            r.read(role, &format!("/build/{f}"), || File::open(top.join(f)))
-                .unwrap()
+            let file = || File::open(top.join(f));
+            let m = file().unwrap().metadata().unwrap();
+            r.read(role, &format!("/build/{f}"), &m, file).unwrap()
         };
         let cc1 = Role::Compiler("cc1".into());
         read(&Role::Other("bash".into()), "src/a.c");
@@ -602,20 +662,36 @@ mod tests {
         fs::write(top.join("params.12"), "-c").unwrap();
         read(&cc1, "params.12");
         fs::remove_file(top.join("params.12")).unwrap();
+        // Each variant is compiled under one name.
+        for v in ["src/v1.c", "src/v2.c"] {
+            let _ = fs::remove_file(top.join("src/impl.c"));
+            fs::hard_link(top.join(v), top.join("src/impl.c")).unwrap();
+            read(&cc1, "src/impl.c");
+        }
+        read(&Role::Other("sed".into()), "src/old.c");
+        fs::rename(top.join("src/old.c"), top.join("src/new.c")).unwrap();
         let rec = r.finish(&top).unwrap();
         let hash = Hash::sha256(b"int a;").to_base16();
         let data = Hash::sha256(b"data").to_base16();
+        let variant = |n| Hash::sha256(format!("variant {n}").as_bytes()).to_base16();
         assert_eq!(
             rec.compiled,
             [
                 json!({ "path": "src/a.c", "sha256": hash, "by": ["cc1", "clang"] }),
                 json!({ "path": "src/data", "sha256": data, "by": ["cc1"] }),
+                json!({ "path": "src/impl.c", "sha256": variant(1), "by": ["cc1"] }),
                 json!({ "path": "src/sub/a.c", "sha256": hash, "sameAs": "src/a.c" }),
+                json!({ "path": "src/v1.c", "sha256": variant(1), "sameAs": "src/impl.c" }),
+                json!({ "path": "src/v2.c", "sha256": variant(2), "sameAs": "src/impl.c" }),
             ]
         );
         assert_eq!(
             rec.read,
-            [json!({ "path": "src/filtered.c", "by": ["sed"] })]
+            [
+                json!({ "path": "src/filtered.c", "by": ["sed"] }),
+                json!({ "path": "src/new.c", "by": ["sed"] }),
+                json!({ "path": "src/old.c", "by": ["sed"] }),
+            ]
         );
         assert_eq!(rec.unread, ["src/b.c", "src/searched.c"]);
         fs::remove_dir_all(&top).unwrap();
@@ -623,6 +699,26 @@ mod tests {
         let r = Recorder::new("/build");
         r.gap("lost".into());
         assert_eq!(r.finish(&top).unwrap_err(), "lost");
+    }
+
+    #[test]
+    fn searches_for_names_give_out_no_text() {
+        let names = |args: &str| only_names("grep", &args.split(' ').collect::<Vec<_>>());
+        for a in ["-rl x .", "-q x f", "-r --count x", "-i -e x -L f"] {
+            assert!(names(a), "{a}");
+        }
+        for a in [
+            "x f",
+            "-h x f",
+            "-el f",
+            "-e -l f",
+            "-A1 x f",
+            "-- -l f",
+            "--color x",
+        ] {
+            assert!(!names(a), "{a}");
+        }
+        assert!(!only_names("sed", &["-l"]));
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! Reports the files that the programs of a build open to a
 //! [`Recorder`], with seccomp's user notifications: a filter stops each
 //! system call that opens a file until this process has looked at the
-//! path and told the kernel to go on. Builders see nothing of it, and
-//! their own use of `ptrace` works.
+//! path and told the kernel to go on. Builders can use `ptrace` as usual.
+//! `io_uring`, whose files the filter would miss, looks as if the kernel
+//! had none of it, and a second filter that notifies is refused, since a
+//! process has one at most.
 //!
 //! This is evidence of what a build does, and confines nothing: a program
 //! that means to hide what it reads can, by changing the path in its
@@ -20,9 +22,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::linux::{self, Ins, Target};
 use crate::Result;
-use crate::sources::{Recorder, Role, is_multiplexer, role};
+use crate::sources::{Recorder, Role, is_multiplexer, only_names, role};
 
 const SECCOMP_RET_USER_NOTIF: u32 = 0x7fc0_0000;
+
+/// `io_uring_setup` has one number in all ABIs.
+const IO_URING_SETUP: u32 = 425;
 
 /// The system calls of an ABI that open files: `open`, `openat`, `openat2`
 /// and `creat`.
@@ -80,14 +85,31 @@ fn program(abis: &[Opens]) -> Vec<libc::sock_filter> {
     const JEQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const ALLOW: usize = 0;
     const NOTIFY: usize = 1;
+    const ABSENT: usize = 2;
     let mut p = vec![Ins::Load(4)];
     for (i, a) in abis.iter().enumerate() {
-        p.push(Ins::Jump(JEQ, a.arch, Target::Label(2 + i), Target::Next));
+        p.push(Ins::Jump(JEQ, a.arch, Target::Label(3 + i), Target::Next));
     }
     p.push(Ins::Ret(linux::SECCOMP_RET_ALLOW));
+    const JGE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
     for (i, a) in abis.iter().enumerate() {
-        p.push(Ins::Label(2 + i));
+        p.push(Ins::Label(3 + i));
         p.push(Ins::Load(0));
+        // The numbers of x32 start there.
+        if a.arch == linux::AUDIT_ARCH_X86_64 {
+            p.push(Ins::Jump(
+                JGE,
+                linux::X32_SYSCALL_BIT,
+                Target::Label(ABSENT),
+                Target::Next,
+            ));
+        }
+        p.push(Ins::Jump(
+            JEQ,
+            IO_URING_SETUP,
+            Target::Label(ABSENT),
+            Target::Next,
+        ));
         for nr in [a.open, Some(a.openat), Some(a.openat2), a.creat]
             .into_iter()
             .flatten()
@@ -100,6 +122,8 @@ fn program(abis: &[Opens]) -> Vec<libc::sock_filter> {
     p.push(Ins::Ret(linux::SECCOMP_RET_ALLOW));
     p.push(Ins::Label(NOTIFY));
     p.push(Ins::Ret(SECCOMP_RET_USER_NOTIF));
+    p.push(Ins::Label(ABSENT));
+    p.push(Ins::Ret(linux::SECCOMP_RET_ERRNO | libc::ENOSYS as u32));
     linux::assemble(&p)
 }
 
@@ -189,11 +213,12 @@ impl Watch {
         Ok(Watch { ours, theirs })
     }
 
-    /// The listener of the builder, once it runs.
-    pub fn listener(self) -> Result<Listener> {
+    /// The listener of the builder, once it runs. The builder runs as usual
+    /// after [`NoListener::Refused`], and can open no file after
+    /// [`NoListener::Lost`].
+    pub fn listener(self) -> std::result::Result<Listener, NoListener> {
         drop(self.theirs);
-        let fd = receive_fd(self.ours.as_raw_fd())
-            .map_err(|e| format!("asking the kernel for the files that the build opens: {e}"))?;
+        let fd = receive_fd(self.ours.as_raw_fd())?;
         // Wakes the thread that answers on the processor of the builder,
         // since Linux 6.6.
         const SYNC_WAKE_UP: u64 = 1;
@@ -211,6 +236,22 @@ impl Watch {
             turn: Mutex::new(()),
             stopping: AtomicBool::new(false),
         })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum NoListener {
+    Refused(io::Error),
+    Lost(io::Error),
+}
+
+impl std::fmt::Display for NoListener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (NoListener::Refused(e) | NoListener::Lost(e)) = self;
+        write!(
+            f,
+            "asking the kernel for the files that the build opens: {e}"
+        )
     }
 }
 
@@ -281,7 +322,7 @@ fn announce(program: &[libc::sock_filter], to: RawFd, no_new_privs: bool) -> io:
     Ok(())
 }
 
-fn receive_fd(from: RawFd) -> io::Result<OwnedFd> {
+fn receive_fd(from: RawFd) -> std::result::Result<OwnedFd, NoListener> {
     let mut byte = 0u8;
     let mut iov = libc::iovec {
         iov_base: (&raw mut byte).cast(),
@@ -296,12 +337,24 @@ fn receive_fd(from: RawFd) -> io::Result<OwnedFd> {
         msg.msg_iovlen = 1;
         msg.msg_control = control.0.as_mut_ptr().cast();
         msg.msg_controllen = control.0.len() as _;
-        if libc::recvmsg(from, &mut msg, libc::MSG_CMSG_CLOEXEC) < 0 {
-            return Err(io::Error::last_os_error());
+        let n = loop {
+            let n = libc::recvmsg(from, &mut msg, libc::MSG_CMSG_CLOEXEC);
+            let e = io::Error::last_os_error();
+            match n {
+                n if n >= 0 => break n,
+                _ if e.kind() == io::ErrorKind::Interrupted => {}
+                _ => return Err(NoListener::Lost(e)),
+            }
+        };
+        if n == 1 && byte != 0 {
+            let why = io::Error::from_raw_os_error(byte.into());
+            return Err(NoListener::Refused(why));
         }
         let c = libc::CMSG_FIRSTHDR(&msg);
         if c.is_null() || (*c).cmsg_type != libc::SCM_RIGHTS {
-            return Err(io::Error::from_raw_os_error(byte.into()));
+            // As with too many open files.
+            let why = io::Error::other("the descriptor got lost");
+            return Err(NoListener::Lost(why));
         }
         let fd = libc::CMSG_DATA(c).cast::<RawFd>().read_unaligned();
         Ok(OwnedFd::from_raw_fd(fd))
@@ -311,6 +364,19 @@ fn receive_fd(from: RawFd) -> io::Result<OwnedFd> {
 /// Opens `path` as a process whose root directory is `root` sees it,
 /// without access to its contents.
 fn resolve(root: &File, path: &Path) -> io::Result<File> {
+    // The kernel gives up on a path with `..` when anything on the machine
+    // is renamed or mounted meanwhile.
+    for _ in 0..10_000 {
+        match resolve_once(root, path) {
+            Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => std::thread::yield_now(),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            r => return r,
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::EAGAIN))
+}
+
+fn resolve_once(root: &File, path: &Path) -> io::Result<File> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `open_how` is a plain structure that zeroes are valid for,
     // and the path outlives the call.
@@ -439,7 +505,16 @@ impl Listener {
             true => fs::read_to_string(proc.join("comm")).unwrap_or_default(),
             false => String::new(),
         };
-        let role = role(&exe, comm.trim_end());
+        let mut role = role(&exe, comm.trim_end());
+        if let Role::Other(name) = &role
+            && let Ok(args) = fs::read(proc.join("cmdline"))
+        {
+            let args = String::from_utf8_lossy(&args);
+            let args: Vec<&str> = args.split('\0').skip(1).collect();
+            if only_names(name, &args) {
+                role = Role::Tool;
+            }
+        }
         if role == Role::Tool {
             return;
         }
@@ -461,8 +536,12 @@ impl Listener {
         if flags & (libc::O_PATH | libc::O_DIRECTORY) != 0 {
             return;
         }
-        let writes = flags & libc::O_ACCMODE != libc::O_RDONLY;
-        // Editors in place read what they write, so that both count.
+        // What is opened for both and kept is read.
+        let writes = match flags & libc::O_ACCMODE {
+            libc::O_RDONLY => false,
+            libc::O_RDWR => flags & (libc::O_CREAT | libc::O_TRUNC) != 0,
+            _ => true,
+        };
         if writes && !matches!(role, Role::Compiler(_) | Role::Driver(_)) {
             return;
         }
@@ -472,13 +551,22 @@ impl Listener {
         if path.as_os_str().is_empty() {
             return;
         }
+        // The links of a process have paths from the root of this one.
+        let top = match fs::read_link(proc.join("root")) {
+            Ok(t) => t,
+            Err(e) => return gap("root directory", e),
+        };
         if path.is_relative() {
             let dir = match call.dir {
                 None => proc.join("cwd"),
                 Some(fd) => proc.join("fd").join(fd.to_string()),
             };
             match fs::read_link(dir) {
-                Ok(d) => path = d.join(path),
+                Ok(d) => {
+                    path = Path::new("/")
+                        .join(d.strip_prefix(&top).unwrap_or(&d))
+                        .join(path)
+                }
                 Err(e) => return gap("directory", e),
             }
         }
@@ -497,15 +585,18 @@ impl Listener {
         };
         match real(&path) {
             Ok((file, real)) => {
-                let is_file = file.metadata().is_ok_and(|m| m.is_file());
-                if !is_file || !self.waits(n.id) {
+                let metadata = match file.metadata() {
+                    Ok(m) => m,
+                    Err(e) => return gap("files", e),
+                };
+                if !metadata.is_file() || !self.waits(n.id) {
                     return;
                 }
                 let real = real.to_string_lossy();
                 if writes {
                     return to.wrote(&role, &real);
                 }
-                let r = to.read(&role, &real, || File::open(path_of(&file)));
+                let r = to.read(&role, &real, &metadata, || File::open(path_of(&file)));
                 if let Err(e) = r {
                     // The builder may not be allowed to read it either.
                     let denied = file
@@ -525,7 +616,21 @@ impl Listener {
                     to.wrote(&role, &dir.join(name).to_string_lossy());
                 }
             }
-            Err(_) => {}
+            // The call fails for the same reason. A link in `/proc` to an
+            // open file, as `/dev/stdin` is, leads to one that was noted
+            // when it was opened.
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(
+                        libc::ENOENT
+                            | libc::ENOTDIR
+                            | libc::EACCES
+                            | libc::ELOOP
+                            | libc::ENAMETOOLONG
+                    )
+                ) => {}
+            Err(e) => gap("files", e),
         }
     }
 }

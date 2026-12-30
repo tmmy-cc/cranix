@@ -15,6 +15,10 @@ seccomp user notification, since Linux 5.6) until cranix has noted the path
 and the program. This works on x86_64, aarch64 and riscv64, with and without
 the sandbox. A build that cannot be recorded runs as usual, with a warning.
 
+While a build is recorded, `io_uring` looks as if the kernel had none, since it
+opens files in a way that cannot be watched. A build that installs a notifying
+seccomp filter itself, as the tests of container tools may, is refused that.
+
 ```console
 $ cranix compiled-sources .#app                  # what builds here have recorded
 $ cranix compiled-sources .#app --rebuild        # build again and record it
@@ -26,7 +30,8 @@ $ cranix compiled-sources --debug-info $(cranix build .#app.debug)
 `--rebuild` is for paths that came from a cache: it fetches them, builds the
 derivation again and compares the outputs. The record says whether they are
 identical. When they differ, it is evidence for the rebuild, and for the paths
-in the store only as far as the difference allows.
+in the store only as far as the difference allows. A record of the build that
+made the outputs is kept over one of a rebuild that differs.
 
 `--debug-info` needs no build. It reads the source files that the debug
 information (DWARF) of ELF files names, which nixpkgs puts in the output
@@ -45,9 +50,9 @@ A program that opens a file is one of these:
   and `iasl`. The files that it reads are compiled. Files that a compiler made
   itself, such as the assembler code that GCC hands to `as`, do not count, and
   neither do binary files.
-* a **tool** that only searches, compares or patches files, such as `grep`,
-  `find`, `patch` and `make`. What it reads does not count.
-* **any other program**, such as `cat`, `sed`, `python` or `java`. It may hand
+* a **tool** that writes none of what it reads, such as `find`, `wc`,
+  `sha256sum`, or `grep` with `-l` or `-q`. What it reads does not count.
+* **any other program**, such as `cat`, `sed`, `patch` or `python`. It may hand
   what it reads to a compiler in another form, so these files are listed apart
   as `readByOthers`.
 
@@ -73,7 +78,7 @@ are the ELF files, with the SHA-256 of their contents.
 | `system` | The derivation's `system`. |
 | `outputs` | The store path (`path`) and NAR digest (`narSha256`) of each output. |
 | `rebuild` | Only for a rebuild of outputs that were there: `identical`, and the names of the outputs in `differing`. |
-| `compiled` | The compiled files: `path`; `sha256` of the contents the first time a compiler read them; `by`, the compilers. A file that no compiler read, but that has the contents of one that was, has the path of that one in `sameAs`. |
+| `compiled` | The compiled files: `path`; `sha256` of the contents the first time a compiler read them; `by`, the compilers. A file that no compiler read under this name, but that is a link to or a copy of one that was, has the path of that one in `sameAs`. |
 | `readByOthers` | Files of compiled languages that only other programs read: `path`, and the programs in `by`. |
 | `notCompiled` | The paths of the files of compiled languages that were in the build directory at the end of the build and that no program but a tool read. |
 

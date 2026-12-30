@@ -154,8 +154,12 @@ pub fn source_files(data: &[u8]) -> Result<BTreeSet<String>> {
         let unit = dwarf.unit(header).map_err(text)?;
         let dir = unit.comp_dir.as_ref().map(string).transpose()?;
         let dir = dir.unwrap_or_default();
-        if let Some(n) = &unit.name {
-            out.extend(source_name(&[&dir, &string(n)?]));
+        // Go names a unit after its package.
+        if let Some(n) = &unit.name
+            && let n = string(n)?
+            && n.contains('.')
+        {
+            out.extend(source_name(&[&dir, &n]));
         }
         let Some(lines) = &unit.line_program else {
             continue;
@@ -197,7 +201,7 @@ fn source_name(parts: &[&str]) -> Option<String> {
         }
     }
     let name = out.last()?;
-    if name.starts_with('<') || name.ends_with('>') {
+    if name.starts_with('<') || name.ends_with('>') || *name == "?" {
         return None;
     }
     let path = format!("/{}", out.join("/"));
@@ -226,6 +230,7 @@ mod tests {
                 Some("p/src/main.rs"),
             ),
             (&["/build/x", "<built-in>"], None),
+            (&["/build/x", "?"], None),
             (&["", "", ""], None),
         ] {
             assert_eq!(source_name(parts).as_deref(), want, "{parts:?}");

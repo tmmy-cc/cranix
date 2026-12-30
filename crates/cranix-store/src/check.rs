@@ -230,6 +230,8 @@ impl Store {
                 drv_path, &drv, &inputs, &outs, &rebuilt, &opts, &log, &rewrites,
             )
         };
+        // The outputs that a repair leaves although the rebuild differs.
+        let mut left: Vec<&str> = Vec::new();
         let diffs = built.and_then(|()| {
             let mut diffs = Vec::new();
             let mut infos = Vec::new();
@@ -262,6 +264,8 @@ impl Store {
                         let there = Store::nar_hash(&registered).ok().map(|(h, _)| h);
                         if there.is_none() || there != want {
                             damaged.push((infos.len(), real, want.as_ref() != Some(&got)));
+                        } else if want.as_ref() != Some(&got) {
+                            left.push(name.as_str());
                         }
                     }
                     infos.push(PathInfo {
@@ -326,7 +330,8 @@ impl Store {
             .iter()
             .map(|(n, p)| ((*n).clone(), p.clone()))
             .collect();
-        let differ: Vec<&str> = diffs.iter().map(|d| d.output.as_str()).collect();
+        let mut differ = left;
+        differ.extend(diffs.iter().map(|d| d.output.as_str()));
         self.write_recording(drv_path, &drv, &outs, Origin::Rebuild(&differ), &opts);
         // Nix runs the hook for a check build too, once nothing differs.
         if diffs.is_empty() {

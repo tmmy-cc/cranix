@@ -944,7 +944,7 @@ const AUDIT_ARCH_MIPSEL64N32: u32 = 0xE000_0008;
 const AUDIT_ARCH_MIPSEL: u32 = 0x4000_0008;
 const AUDIT_ARCH_LOONGARCH64: u32 = 0xC000_0102;
 /// Set in the numbers of x32 system calls, which share x86_64's arch.
-const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+pub(super) const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 const X86_64: Abi = Abi {
     arch: AUDIT_ARCH_X86_64,
@@ -1065,7 +1065,7 @@ const LOONGARCH64: Abi = Abi {
 };
 
 pub(super) const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+pub(super) const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {

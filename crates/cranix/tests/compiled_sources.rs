@@ -14,14 +14,14 @@ const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
 /// The shell stands in for a compiler under the name of one.
 const EXPR: &str = r#"
 { result ? "done" }: derivation {
+  PATH = builtins.getEnv "PATH" + ":/bin:/usr/bin";
   name = "demo"; system = builtins.currentSystem; builder = "/bin/sh";
   outputs = [ "out" "doc" ];
   args = [ "-ec" ''
-    PATH=/bin:/usr/bin
     echo ${result} > $out; echo doc > $doc
     # macOS runs no copies of its programs.
     [ -e /proc ] || exit 0
-    mkdir src; cp "$(readlink -f /bin/sh)" cc1
+    mkdir src; cp "$(readlink -f "$(command -v bash)")" cc1
     for f in used unused filtered copied; do echo "$f" > src/$f.c; done
     cp src/used.c src/same.c
     ln -s used.c src/link.c
@@ -174,6 +174,7 @@ fn a_rebuild_records_and_compares() {
     assert_eq!(paths(&st["predicate"]["compiled"]).len(), 3);
 
     let changing = format!("import {nix} {{ result = \"$$ $(date +%N)\"; }}");
+    e.run(&["build", "--no-link", "--impure", "--expr", &changing]);
     let (text, err) = e.run(&[
         "compiled-sources",
         "--expr",

@@ -323,8 +323,12 @@ fn verify_one(
     {
         return Err(format!("the statement is about {}", names.join(", ")));
     }
+    let note = match st["predicate"]["rebuild"]["identical"] == false {
+        true if is_compiled => " (about a rebuild with other outputs)",
+        _ => "",
+    };
     Ok(format!(
-        "{}: signed by {}",
+        "{}: signed by {}{note}",
         names.join(", "),
         v.keys.join(", ")
     ))

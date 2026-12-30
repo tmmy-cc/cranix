@@ -2362,7 +2362,10 @@ impl Store {
                 Some((l, Recorder::new(&dir)))
             }
             Err(e) => {
-                opts.message(&not_recorded(&e));
+                opts.message(&not_recorded(&e.to_string()));
+                if let sandbox::watch::NoListener::Lost(_) = e {
+                    kill_group(pgid);
+                }
                 None
             }
         });
