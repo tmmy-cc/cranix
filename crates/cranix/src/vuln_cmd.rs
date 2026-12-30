@@ -299,6 +299,11 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             ),
         );
     }
+    if vuln::lacks_kernel_records(&db, &targets).unwrap_or_else(|e| exit(3, &e)) {
+        eprintln!(
+            "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
+        );
+    }
     let (found, cleared) = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
     let (findings, suppressed) = vuln::apply_vex(found, &statements);
     if let Some(f) = &report_file {

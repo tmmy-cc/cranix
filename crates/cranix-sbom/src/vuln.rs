@@ -924,26 +924,96 @@ fn series(v: &str) -> Vec<u32> {
     parts
 }
 
-/// The version in the series of `version` that fixed `entry`, if `version`
-/// has it. A series that the entry does not name is not known to be fixed:
-/// OSV leaves out the ranges that end with a release of the mainline.
-fn fixed_in_series(entry: &Value, version: &str) -> Option<String> {
-    if osv_matches(entry, version) {
+/// A kernel version with the zero that OSV writes in some places only: it
+/// ends one range with `6.18` and starts the next with `6.18.0`.
+fn kernel_version(v: &str) -> String {
+    let release = release_part(v);
+    match release.split('.').count() == series(v).len() {
+        true => format!("{release}.0"),
+        false => release.to_string(),
+    }
+}
+
+/// The records of the kernel, by CVE, with versions as [`kernel_version`]
+/// writes them.
+fn kernel_records(db: &Db) -> Result<BTreeMap<String, Vec<Value>>> {
+    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for mut e in db.entries(KERNEL)? {
+        let Some(id) = e["id"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let ranges = e["ranges"].as_array_mut().into_iter().flatten();
+        for event in ranges.flat_map(|r| r.as_array_mut().into_iter().flatten()) {
+            for v in event
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|o| o.values_mut())
+            {
+                if let Some(padded) = v.as_str().filter(|v| *v != "0").map(kernel_version) {
+                    *v = padded.into();
+                }
+            }
+        }
+        out.entry(id).or_default().push(e);
+    }
+    Ok(out)
+}
+
+/// The version in the series of `version` that fixed a CVE with `records`,
+/// if `version` has it. A series that they do not name is not known to be
+/// fixed: OSV leaves out the ranges that end with a release of the mainline.
+/// A fix in `X.Y.0` ends the range of the series before. A release candidate
+/// may come before the fix.
+fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
+    let release = kernel_version(version);
+    let candidate = matches!(suffix(after_release(version)), Some((Suffix::Candidate, _)));
+    if candidate || records.iter().any(|e| osv_matches(e, &release)) {
         return None;
     }
-    entry["ranges"]
-        .as_array()?
+    let first = series(version).len();
+    records
         .iter()
+        .flat_map(|e| e["ranges"].as_array().into_iter().flatten())
         .flat_map(|r| r.as_array().into_iter().flatten())
         .filter_map(|e| e["fixed"].as_str())
-        .find(|f| series(f) == series(version) && compare_versions(version, f) != Ordering::Less)
+        .find(|f| {
+            series(f) == series(version)
+                && f.split('.').nth(first) != Some("0")
+                && compare_versions(&release, f) != Ordering::Less
+        })
         .map(str::to_string)
+}
+
+/// The vendor, if one is known, and the product by which the NVD knows a
+/// component.
+fn cpe_product(t: &Target) -> (Option<String>, String) {
+    let (vendor, product) = match t.cpe.as_deref().map(|c| c.split(':').collect::<Vec<_>>()) {
+        Some(f) if f.len() > 4 => (
+            Some(f[3].to_string()).filter(|v| v != "*"),
+            f[4].replace('\\', "").to_lowercase(),
+        ),
+        _ => (None, t.name.to_lowercase()),
+    };
+    // The modules of a kernel are named `linux` and have no vendor. The
+    // products of that name in the NVD are distributions.
+    match (vendor, product.as_str()) {
+        (None, "linux") => (Some("linux".to_string()), "linux_kernel".to_string()),
+        (vendor, _) => (vendor, product),
+    }
+}
+
+/// Whether `targets` have a kernel and `db` has no records of its
+/// developers.
+pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
+    let kernel = |t: &Target| !t.version.is_empty() && cpe_product(t).1 == "linux_kernel";
+    Ok(targets.iter().any(kernel) && db.entries(KERNEL)?.is_empty())
 }
 
 /// Matches `targets` against `db`. Returns the findings and the CVEs of the
 /// kernel that its stable series has fixed.
 pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)> {
-    let mut kernel: Option<Vec<Value>> = None;
+    let mut kernel: Option<BTreeMap<String, Vec<Value>>> = None;
+    let none = BTreeMap::new();
     let mut cleared = BTreeSet::new();
     let mut by_key: BTreeMap<(String, String, String), Finding> = BTreeMap::new();
     let mut add = |id: String,
@@ -1010,31 +1080,15 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)>
         if ecosystem_matched || t.version.is_empty() {
             continue;
         }
-        let (vendor, product) = match t.cpe.as_deref().map(|c| c.split(':').collect::<Vec<_>>()) {
-            Some(f) if f.len() > 4 => (
-                Some(f[3].to_string()).filter(|v| v != "*"),
-                f[4].replace('\\', "").to_lowercase(),
-            ),
-            _ => (None, t.name.to_lowercase()),
-        };
-        // The modules of a kernel are named `linux` and have no vendor. The
-        // products of that name in the NVD are distributions.
-        let (vendor, product) = match (vendor, product.as_str()) {
-            (None, "linux") => (Some("linux".to_string()), "linux_kernel".to_string()),
-            other => (other.0, product),
-        };
+        let (vendor, product) = cpe_product(t);
         let release = release_part(&t.version);
-        let own: &[Value] = match product == "linux_kernel" && !release.is_empty() {
+        let own = match product == "linux_kernel" && !release.is_empty() {
             true => match &mut kernel {
-                Some(k) => k,
-                none => none.insert(db.entries(KERNEL)?),
+                Some(k) => &*k,
+                empty => &*empty.insert(kernel_records(db)?),
             },
-            false => &[],
+            false => &none,
         };
-        let own: BTreeMap<&str, &Value> = own
-            .iter()
-            .filter_map(|e| Some((e["id"].as_str()?, e)))
-            .collect();
         let mut found = BTreeSet::new();
         let purl = t
             .purls
@@ -1060,7 +1114,7 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)>
                 }
                 if nvd_matches(e, &t.version) {
                     let id = e["id"].as_str().unwrap_or("?");
-                    if let Some(fixed) = own.get(id).and_then(|o| fixed_in_series(o, release)) {
+                    if let Some(fixed) = own.get(id).and_then(|o| fixed_in_series(o, &t.version)) {
                         cleared.insert(Cleared {
                             id: id.to_string(),
                             version: release.to_string(),
@@ -1080,16 +1134,11 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)>
                 }
             }
         }
-        for (id, e) in own {
-            if !found.contains(id) && osv_matches(e, release) {
-                add(
-                    id.to_string(),
-                    e,
-                    KERNEL.to_string(),
-                    release,
-                    t,
-                    purl.clone(),
-                );
+        let version = kernel_version(&t.version);
+        for (id, records) in own {
+            let e = records.iter().find(|e| osv_matches(e, &version));
+            if let Some(e) = e.filter(|_| !found.contains(id)) {
+                add(id.clone(), e, KERNEL.to_string(), release, t, purl.clone());
             }
         }
     }
@@ -1377,17 +1426,25 @@ mod tests {
         assert_eq!(series("6.18.70"), series("6.18"));
         assert_ne!(series("6.18.70"), series("6.1.70"));
         assert_ne!(series("2.6.32.5"), series("2.6.33"));
-        let e = json!({ "ranges": [
-            [{ "introduced": "5.15.0" }, { "fixed": "6.12.92" }],
-            [{ "introduced": "6.13.0" }, { "fixed": "6.18.34" }],
-        ]});
+        assert_eq!(kernel_version("6.18"), "6.18.0");
+        assert_eq!(kernel_version("6.18-rc3"), "6.18.0");
+        assert_eq!(kernel_version("6.18.70-modules"), "6.18.70");
+        assert_eq!(kernel_version("2.6.32"), "2.6.32.0");
+        // CVE-2025-71299, padded as `kernel_records` does.
+        let e = [json!({ "ranges": [
+            [{ "introduced": "6.17.11" }, { "fixed": "6.18.0" }],
+            [{ "introduced": "6.18.0" }, { "fixed": "6.18.16" }],
+            [{ "introduced": "6.19.0" }, { "fixed": "6.19.6" }],
+        ]})];
         let fixed = |v: &str| fixed_in_series(&e, v);
-        assert_eq!(fixed("6.18.70").as_deref(), Some("6.18.34"));
-        assert_eq!(fixed("6.18.34").as_deref(), Some("6.18.34"));
-        assert_eq!(fixed("6.18.33"), None);
-        // OSV says nothing of these series.
-        assert_eq!(fixed("6.19.3"), None);
-        assert_eq!(fixed("5.10.1"), None);
+        assert_eq!(fixed("6.18.70").as_deref(), Some("6.18.16"));
+        assert_eq!(fixed("6.18.16").as_deref(), Some("6.18.16"));
+        for v in ["6.18", "6.18-rc3", "6.18.15", "6.12.90", "7.0.1"] {
+            assert_eq!(fixed(v), None, "{v}");
+        }
+        // The end of the range before says nothing of the series itself.
+        let e = [json!({ "ranges": [[{ "introduced": "6.17.11" }, { "fixed": "6.18.0" }]] })];
+        assert_eq!(fixed_in_series(&e, "6.18.5"), None);
     }
 
     #[test]

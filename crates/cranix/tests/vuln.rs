@@ -409,6 +409,7 @@ fn the_kernel_has_its_own_records() {
         &json!({ "vulnerabilities": [
             nvd("CVE-2025-1", "5.15", "6.19.6", kernel),
             nvd("CVE-2025-2", "2.6.35", "6.19", kernel),
+            nvd("CVE-2025-5", "6.17.11", "6.19.6", kernel),
             nvd("CVE-2025-3", "5.0", "7.0", "cpe:2.3:o:redhat:linux:*:*:*:*:*:*:*:*"),
         ]}),
     );
@@ -424,6 +425,7 @@ fn the_kernel_has_its_own_records() {
         env.write(&format!("osv/{id}.json"), &record);
     };
     osv("CVE-2025-1", &[("6.13.0", "6.18.34"), ("6.19.0", "6.19.6")]);
+    osv("CVE-2025-5", &[("6.17.11", "6.18"), ("6.18.0", "6.18.16")]);
     osv("CVE-2025-2", &[("6.7.0", "6.12.114")]);
     osv("CVE-2025-4", &[("6.13.0", "6.18.80")]);
     let comp = |version: &str, cpe: &str| {
@@ -436,6 +438,7 @@ fn the_kernel_has_its_own_records() {
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "components": [
                 comp("6.18.70", "cpe:2.3:o:linux:linux_kernel:6.18.70:*:*:*:*:*:*:*"),
+                comp("6.18", "cpe:2.3:o:linux:linux_kernel:6.18:*:*:*:*:*:*:*"),
                 comp("6.18.70-modules", "cpe:2.3:a:*:linux:6.18.70-modules:*:*:*:*:*:*:*"),
             ],
         }),
@@ -451,22 +454,26 @@ fn the_kernel_has_its_own_records() {
         .iter()
         .map(|f| {
             let n = f["components"].as_array().unwrap().len();
-            (
-                f["id"].as_str().unwrap(),
-                f["matchedBy"].as_str().unwrap(),
-                n,
-            )
+            let s = |k: &str| f[k].as_str().unwrap();
+            (s("id"), s("version"), s("matchedBy"), n)
         })
         .collect();
     assert_eq!(
         found,
         [
-            ("CVE-2025-2", "nvd:linux_kernel", 2),
-            ("CVE-2025-4", "osv:Linux/Kernel", 2),
+            ("CVE-2025-1", "6.18", "nvd:linux_kernel", 1),
+            ("CVE-2025-2", "6.18", "nvd:linux_kernel", 1),
+            ("CVE-2025-2", "6.18.70", "nvd:linux_kernel", 2),
+            ("CVE-2025-4", "6.18", "osv:Linux/Kernel", 1),
+            ("CVE-2025-4", "6.18.70", "osv:Linux/Kernel", 2),
+            ("CVE-2025-5", "6.18", "nvd:linux_kernel", 1),
         ]
     );
     assert_eq!(
         r["fixedInSeries"],
-        json!([{ "id": "CVE-2025-1", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" }])
+        json!([
+            { "id": "CVE-2025-1", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" },
+            { "id": "CVE-2025-5", "version": "6.18.70", "fixed": "6.18.16", "source": "osv:Linux/Kernel" },
+        ])
     );
 }
