@@ -14,6 +14,8 @@ same. The kernel stops each system call of the build that opens a file (a
 seccomp user notification, since Linux 5.6) until cranix has noted the path
 and the program. This works on x86_64, aarch64 and riscv64, with and without
 the sandbox. A build that cannot be recorded runs as usual, with a warning.
+Only when cranix runs out of file descriptors as the build starts, the build
+fails.
 
 While a build is recorded, `io_uring` looks as if the kernel had none, since it
 opens files in a way that cannot be watched. A build that installs a notifying

@@ -170,7 +170,7 @@ pub fn role(exe: &str, comm: &str) -> Role {
 /// Whether the program `name` with `args` is a search that prints names or
 /// counts, and none of the text it finds.
 pub fn only_names(name: &str, args: &[&str]) -> bool {
-    if !matches!(name, "grep" | "egrep" | "fgrep" | "rg") {
+    if !matches!(name, "grep" | "egrep" | "fgrep") {
         return false;
     }
     let mut it = args.iter().copied();
@@ -380,6 +380,15 @@ impl Recorder {
                     .or_insert(path);
             }
         }
+        // A file that was renamed may have another time since.
+        let still = |ids: &HashMap<Id, String>| -> BTreeMap<_, String> {
+            let ids = ids.iter().map(|(id, p)| ((id.0, id.1, id.2), p.clone()));
+            let mut sorted: Vec<_> = ids.collect();
+            sorted.sort_by(|a, b| b.cmp(a));
+            sorted.into_iter().collect()
+        };
+        let compiled_files = still(&s.compiled_ids);
+        let read_files = still(&s.read_ids);
         let mut copies = BTreeMap::new();
         let mut unread = Vec::new();
         let mut todo = vec![top.to_path_buf()];
@@ -403,8 +412,8 @@ impl Recorder {
                     continue;
                 }
                 let metadata = e.metadata().map_err(err)?;
-                let id = id_of(&metadata);
-                let same_file = s.compiled_ids.get(&id);
+                let id = (metadata.dev(), metadata.ino(), metadata.size());
+                let same_file = compiled_files.get(&id);
                 let same_size = by_size.get(&metadata.len());
                 if same_file.is_some() || same_size.is_some() {
                     let hash = File::open(&path).and_then(|f| read_source(f, true));
@@ -420,7 +429,7 @@ impl Recorder {
                     continue;
                 }
                 // It had another name when a program read it.
-                match s.read_ids.get(&id).and_then(|p| s.read.get(p)).cloned() {
+                match read_files.get(&id).and_then(|p| s.read.get(p)).cloned() {
                     Some(by) => {
                         s.read.insert(key, by);
                     }
@@ -670,6 +679,9 @@ mod tests {
         }
         read(&Role::Other("sed".into()), "src/old.c");
         fs::rename(top.join("src/old.c"), top.join("src/new.c")).unwrap();
+        let new = File::options().write(true).open(top.join("src/new.c"));
+        let epoch = std::time::SystemTime::UNIX_EPOCH;
+        new.unwrap().set_modified(epoch).unwrap();
         let rec = r.finish(&top).unwrap();
         let hash = Hash::sha256(b"int a;").to_base16();
         let data = Hash::sha256(b"data").to_base16();
@@ -718,7 +730,7 @@ mod tests {
         ] {
             assert!(!names(a), "{a}");
         }
-        assert!(!only_names("sed", &["-l"]));
+        assert!(!only_names("rg", &["-tc", "x"]));
     }
 
     #[test]

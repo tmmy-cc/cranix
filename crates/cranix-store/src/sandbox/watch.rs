@@ -536,10 +536,10 @@ impl Listener {
         if flags & (libc::O_PATH | libc::O_DIRECTORY) != 0 {
             return;
         }
-        // What is opened for both and kept is read.
+        // A file that is opened for both and was there is read.
         let writes = match flags & libc::O_ACCMODE {
             libc::O_RDONLY => false,
-            libc::O_RDWR => flags & (libc::O_CREAT | libc::O_TRUNC) != 0,
+            libc::O_RDWR => flags & (libc::O_EXCL | libc::O_TRUNC) != 0,
             _ => true,
         };
         if writes && !matches!(role, Role::Compiler(_) | Role::Driver(_)) {
@@ -608,7 +608,9 @@ impl Listener {
                 }
             }
             // The call creates the file.
-            Err(_) if writes => {
+            Err(e)
+                if writes || flags & libc::O_CREAT != 0 && e.kind() == io::ErrorKind::NotFound =>
+            {
                 if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
                     && let Ok((_, dir)) = real(dir)
                     && self.waits(n.id)
@@ -627,6 +629,7 @@ impl Listener {
                             | libc::ENOTDIR
                             | libc::EACCES
                             | libc::ELOOP
+                            | libc::EXDEV
                             | libc::ENAMETOOLONG
                     )
                 ) => {}
@@ -676,7 +679,7 @@ mod tests {
         let mut cmd = Command::new("/bin/sh");
         cmd.current_dir(&top).args([
             "-c",
-            "read x < a.c; cd sub; read x < ../link; cat ../c.c; :",
+            "read x < a.c; cd sub; read x < ../link; cat ../c.c; cat /dev/stdin < b.c; :",
         ]);
         let w = Watch::install(&mut cmd, true).unwrap();
         let mut child = cmd.spawn().unwrap();
