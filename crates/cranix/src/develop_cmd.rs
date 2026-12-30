@@ -183,7 +183,7 @@ fn code(
                 );
                 continue;
             }
-            eprintln!("redirecting '{from}' to '{dir}'");
+            eprintln!("redirecting '{from}' to '\"{dir}\"'");
             rewrites.push((from, dir.to_string()));
         }
     }

@@ -201,11 +201,11 @@ pub fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
             match verdict {
                 Verdict::Intact => {}
                 Verdict::Missing => {
-                    eprintln!("path '{shown}' is missing from the store");
+                    problem!("path '{shown}' is missing from the store");
                     status |= 4;
                 }
                 Verdict::Modified { expected, got } => {
-                    eprintln!(
+                    problem!(
                         "path '{shown}' was modified! expected hash '{}', got '{}'",
                         hash(&expected),
                         hash(&got)
@@ -257,7 +257,7 @@ pub fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
                 }
             }
             if !trusted && count < needed.max(1) {
-                eprintln!("path '{}' is untrusted", dir.print(p));
+                problem!("path '{}' is untrusted", dir.print(p));
                 status |= 2;
             }
         }
@@ -483,7 +483,7 @@ pub fn cmd_make_content_addressed(
     let store = crate::open_local_store(&work)?;
     let done = store.make_content_addressed(&roots, |old, new| {
         if let Some(new) = new {
-            eprintln!("rewriting '{}' to '{}'", dir.print(old), dir.print(new));
+            notice!("rewriting '{}' to '{}'", dir.print(old), dir.print(new));
         }
     })?;
     if tmp.is_some() {
@@ -504,7 +504,7 @@ pub fn cmd_make_content_addressed(
         return Ok(());
     }
     for (o, n) in done.iter().filter(|(o, _)| roots.contains(*o)) {
-        eprintln!("rewrote '{}' to '{}'", dir.print(o), dir.print(n));
+        notice!("rewrote '{}' to '{}'", dir.print(o), dir.print(n));
     }
     Ok(())
 }

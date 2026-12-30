@@ -1165,7 +1165,7 @@ impl Store {
         let mut replay = filter.is_some().then_some(&mut replay as nar::Filter<'_>);
         let large = self.policy().large;
         if large > 0 && nar_size >= large {
-            eprintln!(
+            crate::note!(
                 "warning: copied large path '{}' to the store ({})",
                 src.display(),
                 optimise::show_bytes(nar_size)

@@ -136,7 +136,7 @@ pub(crate) fn readable<T>(path: &Path, r: io::Result<T>) -> Result<Option<T>> {
         Ok(v) => Ok(Some(v)),
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
         Err(e) if e.kind() == PermissionDenied => {
-            eprintln!("cannot read potential root '{}'", path.display());
+            crate::note!("cannot read potential root '{}'", path.display());
             Ok(None)
         }
         Err(e) => Err(cannot_read(path, &e)),

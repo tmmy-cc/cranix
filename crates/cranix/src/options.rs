@@ -119,6 +119,22 @@ impl Command {
             || own.is_none() && NIX.lines().any(|l| l.starts_with(&below))
     }
 
+    /// The names of the subcommands in Nix.
+    fn subcommands(&self) -> impl Iterator<Item = &'static str> {
+        let above = match self.path.as_str() {
+            "" => String::new(),
+            p => format!("{p}/"),
+        };
+        let mut last = "";
+        NIX.lines()
+            .filter(|l| !l.starts_with(['#', '*']))
+            .filter_map(move |l| {
+                let below = l.split(' ').next()?.strip_prefix(&above)?;
+                let name = below.split('/').next()?;
+                (std::mem::replace(&mut last, name) != name).then_some(name)
+            })
+    }
+
     /// The number of values of the option `a`, if the command takes it.
     fn arity(&self, a: &str, as_nix: bool) -> Option<usize> {
         let nix = self.nix.and_then(|o| arity(o, a));
@@ -229,7 +245,10 @@ pub fn tidy(args: Vec<String>, as_nix: bool) -> Result<Vec<String>, String> {
                 } else if !command.is_group() {
                     open = false;
                 } else if as_nix {
-                    return Err(wrong(true, format!("'{a}' is not a recognised command")));
+                    let hint = cranix_eval::error::did_you_mean(&a, command.subcommands());
+                    let hint = hint.map_or(String::new(), |h| format!("\n{h}"));
+                    let message = format!("'{a}' is not a recognised command{hint}");
+                    return Err(wrong(true, message));
                 } else {
                     return Ok(args);
                 }

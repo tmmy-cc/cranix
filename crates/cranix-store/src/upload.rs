@@ -331,7 +331,7 @@ impl<'a> Uploads<'a> {
             let copy = Act::start(
                 self.logger.as_ref(),
                 act::COPY_PATH,
-                &format!("copying path '{path}' to '{to}'..."),
+                &format!("copying path '{path}' to '{to}'"),
                 &[path.as_str().into(), "local".into(), to.as_str().into()],
                 0,
             );

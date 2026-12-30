@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,7 +16,6 @@ use cranix_eval::flake::{self, FlakeRef, LockFlags, LockedFlake, flakeref};
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, EvalError, Options, R, Value};
 use cranix_fetchers::Attr;
-use cranix_store::activity::lvl;
 use cranix_store::build::BuildOptions;
 use cranix_store::cancel::Failures;
 use cranix_store::wanted::Wanted;
@@ -314,6 +312,7 @@ pub fn lock_installable(ev: &Eval, flags: &FlakeFlags, spec: &str) -> R<Installa
 /// Evaluates the installable's attribute, trying Nix's default attribute
 /// paths and prefixes for `kind`.
 pub fn eval_locked(ev: &Eval, cli: &Cli, inst: &Installable, kind: Kind) -> R<Selected> {
+    crate::progress::evaluation(&format!("{}#{}", inst.flake_ref, inst.frag));
     let outputs = flake::call_flake(ev, &inst.locked)?;
     let candidates = candidates(cli, inst, kind);
     for c in &candidates {
@@ -452,7 +451,7 @@ pub fn realise_opt(
     let mut built = Outputs::new();
     if !missing.is_empty() {
         if tells {
-            announce(ev, cli, &missing)?;
+            announce(ev, cli, &missing, crate::print_missing)?;
         }
         built = build_with(ev, cli, &missing.iter().collect(), opts)?;
     }
@@ -469,19 +468,29 @@ pub fn realise_opt(
     drvs.iter().zip(paths).map(path).collect()
 }
 
-/// Tells what building `drvs` will build and fetch.
-pub fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<(), String> {
+/// Tells what building `drvs` will build and fetch, with `print`.
+pub fn announce(
+    ev: &Eval,
+    cli: &Cli,
+    drvs: &[(StorePath, String)],
+    print: fn(&cranix_core::StoreDir, &cranix_store::Missing, &[StorePath]),
+) -> Result<(), String> {
     let mut wanted = cranix_store::wanted::Wanted::default();
     for (d, o) in drvs {
         wanted.add(d, Some(&BTreeSet::from([o.clone()])));
     }
     match &cli.remote {
-        Some(u) => crate::remote::Session::open(u)?.show_missing(&ev.store, &wanted),
+        Some(u) => {
+            let mut s = crate::remote::Session::open(u)?;
+            let m = s.missing(Some(&ev.store), &wanted, &[])?;
+            print(&ev.store.dir, &m, &ev.store.build_order(&m));
+            Ok(())
+        }
         None => {
             let m = ev
                 .store
                 .query_missing(&wanted, &[], cli.settings.build.substitution())?;
-            crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
+            print(&ev.store.dir, &m, &ev.store.build_order(&m));
             Ok(())
         }
     }
@@ -738,7 +747,7 @@ fn prefetch_inputs(
         // A relative path is part of its parent's source.
         && l.locked.input.relative_path().is_none()
     {
-        crate::progress::step(&format!("fetching '{}'", l.locked));
+        let _act = crate::progress::step(&format!("fetching '{}'", l.locked));
         if let Err(e) = l.locked.fetch_tree(&ev.store) {
             eprintln!("{}", cranix_store::failure::shown(&e));
             ok = false;
@@ -870,9 +879,7 @@ impl Show<'_> {
     /// leaves the tree printed so far, as in Nix.
     fn line(&mut self, s: String) {
         if !self.json {
-            let mut o = std::io::stdout().lock();
-            let _ = writeln!(o, "{s}");
-            let _ = o.flush();
+            println!("{s}");
         }
     }
 
@@ -1033,6 +1040,7 @@ impl Show<'_> {
         header: &str,
         next: &str,
     ) -> R<serde_json::Value> {
+        let _act = crate::progress::evaluating(path);
         let mut j = serde_json::Map::new();
         let r = self.visit_inner(v, path, header, next, &mut j);
         let r = match r {
@@ -1298,7 +1306,7 @@ fn check_flake(
                 found: Checked::default(),
             };
             let before = cranix_fetchers::messages();
-            crate::progress::step("evaluating flake");
+            let _act = crate::progress::step("evaluating flake");
             let found = checker.run(&flake::call_flake(ev, &lf)?)?;
             // What the evaluation itself printed has to appear every time.
             let silent = cranix_fetchers::messages() - before == found.warnings.len();
@@ -1368,9 +1376,7 @@ fn check_flake(
     if failed {
         return err("some errors were encountered during the evaluation");
     }
-    if !cli.quiet {
-        crate::progress::message(lvl::NOTICE, "all checks passed!");
-    }
+    crate::progress::info("\x1b[32;1mall checks passed!\x1b[0m");
     if !found.omitted.is_empty() {
         let omitted: Vec<&str> = found.omitted.iter().map(String::as_str).collect();
         cranix_fetchers::warn(format!(
@@ -1489,9 +1495,9 @@ fn copy_template(src: &Path, shown: &str, dst: &Path, done: &mut Copied) -> Resu
                 false => std::fs::read(&from).ok() == std::fs::read(&to).ok(),
             };
             if same {
-                eprintln!("skipping identical file: {shown}");
+                notice!("skipping identical file: {shown}");
             } else {
-                eprintln!(
+                problem!(
                     "refusing to overwrite existing file \"{}\"\n please merge it manually with '{shown}'",
                     to.display()
                 );
@@ -1512,7 +1518,7 @@ fn copy_template(src: &Path, shown: &str, dst: &Path, done: &mut Copied) -> Resu
                 .and_then(|_| std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode)))
                 .map_err(|e| failed(&to, e))?;
         }
-        eprintln!("wrote: \"{}\"", to.display());
+        notice!("wrote: \"{}\"", to.display());
         done.written.push(to.display().to_string());
     }
     Ok(())
@@ -1637,7 +1643,7 @@ pub fn cmd_flake(
                         }),
                     );
                 } else {
-                    eprintln!("Downloaded '{locked}' to '{printed}' (hash '{hash}').");
+                    notice!("Downloaded '{locked}' to '{printed}' (hash '{hash}').");
                 }
                 if let Some(link) = link {
                     link_result(&ev, &link, &printed).or_else(err)?;
@@ -1856,7 +1862,7 @@ pub fn cmd_flake(
                 copy_template(&ev.store.resolve(&src), &src, Path::new(&dest), &mut done)
                     .or_else(err)?;
                 if let Some(m) = ta.get_str("welcomeText") {
-                    eprintln!("{}", ev.force_text(&m)?);
+                    notice!("{}", ev.force_text(&m)?);
                 }
                 if std::path::Path::new(&dest).join(".git").exists() && !done.written.is_empty() {
                     let _ = std::process::Command::new("git")
@@ -2018,9 +2024,9 @@ impl EnvFlags {
                 let n = value()?;
                 let v = value()?;
                 if self.set.contains_key(&n) {
-                    return Err(format!(
+                    return Err(crate::wrong_usage(format!(
                         "Duplicate definition of environment variable '{n}' with '--set-env-var' is ambiguous"
-                    ));
+                    )));
                 }
                 self.set.insert(n, v);
             }
@@ -2032,7 +2038,9 @@ impl EnvFlags {
     /// Makes the options hold for the programs that are started.
     fn apply(self) -> Result<(), String> {
         if self.ignore && !self.unset.is_empty() {
-            return Err("--unset-env-var does not make sense with --ignore-env".into());
+            return Err(crate::wrong_usage(
+                "--unset-env-var does not make sense with --ignore-env",
+            ));
         }
         if !self.ignore && !self.keep.is_empty() {
             return Err("--keep-env-var does not make sense without --ignore-env".into());
@@ -2065,6 +2073,7 @@ pub fn run_and_wait(
     args: &[String],
     env: &BTreeMap<String, String>,
 ) -> Result<(), String> {
+    crate::progress::rest();
     let status = program(prog, args, env)
         .status()
         .map_err(|e| format!("unable to execute '{prog}': {e}"))?;
@@ -2083,6 +2092,7 @@ pub fn run_and_wait(
 pub fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     crate::note_coverage();
+    crate::progress::rest();
     let e = program(prog, args, env).exec();
     Err(format!("unable to execute '{prog}': {e}"))
 }
@@ -2169,7 +2179,9 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
     match after.split_first() {
         Some((a, after)) if a != "--" => {
             if after.is_empty() {
-                return Err("--command requires at least one argument".into());
+                return Err(crate::wrong_usage(
+                    "--command requires at least one argument",
+                ));
             }
             // `--` ends the options of cranix only before the command.
             r.command = Some(after.to_vec());
@@ -2197,7 +2209,9 @@ fn run_args(cmd: &str, args: &[String]) -> Result<RunArgs, String> {
         r.specs.push(".".into());
     }
     if r.command.is_some() && r.phase.is_some() {
-        return Err("you cannot use both '--command' and '--phase'".into());
+        return Err(crate::wrong_usage(
+            "you cannot use both '--command' and '--phase'",
+        ));
     }
     env.apply()?;
     Ok(r)

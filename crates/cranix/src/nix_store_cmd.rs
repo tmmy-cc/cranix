@@ -190,7 +190,7 @@ fn verify_path(cli: &Cli, args: &[String]) -> Result<(), String> {
         objects.dump(&p, &mut sink)?;
         let got = sink.finish().0;
         if got != expected {
-            eprintln!(
+            problem!(
                 "path '{}' was modified! expected hash '{}', got '{}'",
                 view.dir().print(&p),
                 shown(&expected),

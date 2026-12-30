@@ -22,6 +22,8 @@ names the Nix release it is compatible with.
 - `--offline`, which leaves out substituters and uses fetched flakes however old they are
 - `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
 - `nix profile add` takes outputs (`pkg^dev`, `pkg^*`), `profile upgrade` and `remove` take `--regex` and `--all`, and `nix-env -u` takes `--lt`, `--leq`, `--eq` and `--always`
+- As `cranix` and `cx`, a live tree of the builds on a terminal, with their output, downloads, uploads and a summary at the end. Evaluation errors show the steps that matter, the source and a hint; `--show-trace` shows every step
+- The progress bar of Nix, and `--log-format raw`, `raw-with-logs`, `bar` and `bar-with-logs`
 - `log-lines` sets how much of the log the message of a failed build has
 - The settings of Nix that cranix read without acting on them: `keep-derivations`, `keep-outputs`, `min-free`, `max-free`, `auto-optimise-store`, `gc-reserved-space`, `pre-build-hook`, `diff-hook`, `hashed-mirrors`, `impure-env`, `always-allow-substitutes`, `builders-use-substitutes`, `eval-system`, `trace-verbose`, `print-missing`, `warn-large-path-threshold`, `warn-short-path-literals`, `use-case-hack`, `sync-before-registering` and `require-drop-supplementary-groups`
 - The settings in the `nixConfig` of a flake apply when they are accepted, and cranix names those that are not
@@ -34,6 +36,8 @@ names the Nix release it is compatible with.
 
 ### Changed
 
+- The output depends on the name of the command. As `nix`, `nix-build`, `nix-store` and the other names of Nix it has the messages, colours and progress of Nix 2.35.6, on a terminal and in a pipe
+- Wrong command lines name the command that helps, and a misspelled command gets a suggestion
 - A failed build is reported as Nix reports it: the reason, the output paths, the end of the log and the command that shows all of it. Each build that this kept from starting says how many of its dependencies failed
 - `nix-build`, `nix-instantiate` and `nix build -f` take derivations out of nested sets with `recurseForDerivations`, and say where a function that lacks an argument is
 - `nix … --expr` evaluates purely unless `--impure` is given, as in Nix
@@ -47,6 +51,7 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- A collection that is killed no longer leaves half-deleted paths that count as valid
 - Expressions that read what a derivation builds (import from derivation) work through a daemon, which makes the build; evaluation stopped with `cannot build in this store`. The settings for builds apply to these builds
 - The error of a build that failed in a daemon started as `nix-daemon` has the end of the log and the command that shows all of it
 - `max-build-log-size` ends a build whose log is longer

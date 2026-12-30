@@ -205,7 +205,7 @@ fn build_on(
     let sd = &store.dir;
     let fail = Failure::Machine;
     let uri = m.store_uri().map_err(fail)?;
-    log.info(&format!("building '{}' on '{}'", sd.print(drv_path), m.uri));
+    log.on_machine(&sd.print(drv_path), &m.uri);
     let cancel = opts.cancel.as_deref();
     let mut conn = crate::remote_store::open_until(&uri, cancel).map_err(fail)?;
     let link = conn.link();

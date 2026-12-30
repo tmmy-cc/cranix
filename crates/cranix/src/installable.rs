@@ -134,7 +134,7 @@ pub fn value_of(
 }
 
 pub fn unknown_flag(a: &str) -> String {
-    format!("unrecognised flag '{a}'{}", crate::try_help())
+    format!("unrecognised flag '{a}'")
 }
 
 /// What an installable stands for.
@@ -628,7 +628,7 @@ impl View {
             // What the daemon was just given.
             self.known.clear();
             let order = self.sorted(&m.build)?;
-            crate::print_missing(&self.dir, &m, &order);
+            crate::print_plan(&self.dir, &m, &order);
             return Ok(());
         }
         let store = self.local.as_ref().or(ev);
@@ -646,7 +646,7 @@ impl View {
             Some(s) => s.build_order(&m),
             None => m.build.iter().cloned().collect(),
         };
-        crate::print_missing(&self.dir, &m, &order);
+        crate::print_plan(&self.dir, &m, &order);
         Ok(())
     }
 

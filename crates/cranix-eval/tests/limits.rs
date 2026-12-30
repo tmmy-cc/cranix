@@ -38,7 +38,7 @@ fn step_limit_stops_evaluation() {
         ev.render_error(
             &e,
             &cranix_eval::RenderOptions {
-                plain: false,
+                plain: true,
                 show_trace: false,
                 color: false
             }

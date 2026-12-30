@@ -485,7 +485,8 @@ SHOW_FLAGS = [[], ["--all-systems"], ["--legacy"], ["--legacy", "--all-systems"]
 def compare_show(label, ref, flags, cwd):
     for f in flags:
         n = subprocess.run(["nix", "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
-        o = subprocess.run([cranix, "flake", "show", ref] + f, capture_output=True, text=True, cwd=cwd)
+        # As `nix`, which has the errors of Nix.
+        o = subprocess.run(["nix", "flake", "show", ref] + f, executable=cranix, capture_output=True, text=True, cwd=cwd)
         # Nix's evaluation cache keeps it from repeating evaluation warnings,
         # and it reports unpacking a tarball, or substituting its source, the
         # first time it fetches one; cranix then finds the source valid.

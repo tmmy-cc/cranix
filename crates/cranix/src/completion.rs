@@ -108,7 +108,14 @@ macro_rules! group {
 
 use Arg::*;
 
-const LOG_FORMATS: &[&str] = &["raw", "tree", "internal-json"];
+const LOG_FORMATS: &[&str] = &[
+    "tree",
+    "raw",
+    "raw-with-logs",
+    "bar",
+    "bar-with-logs",
+    "internal-json",
+];
 const SYSTEMS: &[&str] = &[
     "x86_64-linux",
     "aarch64-linux",
@@ -181,7 +188,7 @@ pub const GLOBAL_OPTS: &[Opt] = &[
     o!(
         &["--log-format"],
         &[OneOf(LOG_FORMATS)],
-        "how builds report progress: raw lines, a live tree on a terminal, or Nix's internal-json activity messages"
+        "how builds report progress: a live tree, raw lines, the bar of Nix, or Nix's internal-json activity messages"
     ),
     o!(
         &["--option"],

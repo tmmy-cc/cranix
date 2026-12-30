@@ -129,6 +129,7 @@ fn trusted(name: &str, value: &str) -> Result<bool, String> {
 }
 
 fn asked(question: &str) -> bool {
+    let _pause = cranix_store::activity::pause();
     eprint!("{question} ");
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);

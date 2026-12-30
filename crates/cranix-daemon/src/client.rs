@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
-use cranix_store::activity::{act, build_name};
+use cranix_store::activity::{act, build_name, res};
 use cranix_store::cancel::Cancel;
 use cranix_store::realisation::Realisation as StoreRealisation;
 use cranix_store::{Missing, PathInfo, Registered};
@@ -973,7 +973,7 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
         let s = s.strip_suffix('\n').unwrap_or(s);
         match &log.sink {
             Some(f) => f(s),
-            None => eprintln!("{}{s}", log.prefix),
+            None => cranix_store::note!("{}{s}", log.prefix),
         }
     };
     if let Some(l) = &log.activities {
@@ -998,9 +998,8 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                     names.insert(id, build_name(drv).to_string());
                 }
                 let _parent = r.read_u64().map_err(&e)?;
-                let shown = cranix_store::activity::shows(ty);
-                if level <= 3 && shown && !text.is_empty() && log.sink.is_none() {
-                    print(&text);
+                if level <= 3 && !text.is_empty() && log.sink.is_none() {
+                    print(&format!("{text}..."));
                 }
             }
             proto::STDERR_STOP_ACTIVITY => {
@@ -1010,6 +1009,13 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                 let id = r.read_u64().map_err(&e)?;
                 let ty = r.read_u64().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
+                // As in the log of a build on this machine.
+                if ty == res::SET_PHASE
+                    && let (Some(f), Some(Field::Str(phase))) = (&log.sink, fields.first())
+                {
+                    let phase = serde_json::Value::from(phase.as_str());
+                    f(&format!(r#"@nix {{"action":"setPhase","phase":{phase}}}"#));
+                }
                 if ty == proto::RES_BUILD_LOG_LINE
                     && (log.build_logs || log.sink.is_some())
                     && let Some(Field::Str(s)) = fields.first()
@@ -1037,9 +1043,6 @@ fn forward_stderr(
     l: &dyn cranix_store::build::BuildLogger,
 ) -> Result<()> {
     let e = ioe("reading from the daemon");
-    // Activities above the info level (queries, downloads of metadata)
-    // are left out with their results, as Nix does by default.
-    let mut hidden = std::collections::HashSet::new();
     loop {
         match r.read_u64().map_err(&e)? {
             proto::STDERR_LAST => return Ok(()),
@@ -1055,25 +1058,17 @@ fn forward_stderr(
                 let text = r.read_string().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
                 let parent = r.read_u64().map_err(&e)?;
-                if level > cranix_store::activity::lvl::INFO || hidden.contains(&parent) {
-                    hidden.insert(id);
-                } else {
-                    l.start_activity(id, ty, &text, &fields, parent);
-                }
+                l.start_activity(id, level, ty, &text, &fields, parent);
             }
             proto::STDERR_STOP_ACTIVITY => {
                 let id = r.read_u64().map_err(&e)?;
-                if !hidden.remove(&id) {
-                    l.stop(id);
-                }
+                l.stop(id);
             }
             proto::STDERR_RESULT => {
                 let id = r.read_u64().map_err(&e)?;
                 let ty = r.read_u64().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
-                if !hidden.contains(&id) {
-                    l.result(id, ty, &fields);
-                }
+                l.result(id, ty, &fields);
             }
             proto::STDERR_READ | proto::STDERR_WRITE => {
                 return Err("the daemon asked for an unsupported legacy data transfer".into());
@@ -1101,6 +1096,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_phases_of_a_remote_build_get_to_its_log() {
+        let mut sent = Vec::new();
+        for (ty, text) in [
+            (res::SET_PHASE, "build \"it\""),
+            (res::BUILD_LOG_LINE, "hi"),
+        ] {
+            sent.write_u64(proto::STDERR_RESULT).unwrap();
+            sent.write_u64(1).unwrap();
+            sent.write_u64(ty).unwrap();
+            proto::write_fields(&mut sent, &[Field::Str(text.into())]).unwrap();
+        }
+        sent.write_u64(proto::STDERR_LAST).unwrap();
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = lines.clone();
+        let log = LogOptions {
+            sink: Some(Arc::new(move |l: &str| {
+                kept.lock().unwrap().push(l.to_string())
+            })),
+            ..LogOptions::default()
+        };
+        process_stderr(&mut sent.as_slice(), proto::PROTOCOL_VERSION, &log).unwrap();
+        let phase = r#"@nix {"action":"setPhase","phase":"build \"it\""}"#;
+        assert_eq!(*lines.lock().unwrap(), [phase, "hi"]);
+    }
 
     #[test]
     fn parse_uris() {

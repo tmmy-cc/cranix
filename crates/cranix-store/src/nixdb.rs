@@ -139,7 +139,7 @@ impl Drop for Holder {
     fn drop(&mut self) {
         let paths = self.paths.get_mut().unwrap_or_else(|p| p.into_inner());
         if let Err(e) = self.db.release_holder(paths) {
-            eprintln!("warning: {e}");
+            crate::note!("warning: {e}");
         }
     }
 }
@@ -1310,7 +1310,7 @@ impl NixDb {
         if flock(&lock, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
             return Ok(());
         }
-        eprintln!("waiting for the big garbage collector lock...");
+        crate::note!("waiting for the big garbage collector lock...");
         flock(&lock, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", lock_path.display()))
     }
 
@@ -1322,7 +1322,7 @@ impl NixDb {
         if flock(&lock, libc::LOCK_SH | libc::LOCK_NB).is_ok() {
             return Ok(lock);
         }
-        eprintln!("waiting for the big garbage collector lock...");
+        crate::note!("waiting for the big garbage collector lock...");
         flock(&lock, libc::LOCK_SH)
             .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
         Ok(lock)
@@ -2047,7 +2047,8 @@ mod tests {
         flock(&gc, libc::LOCK_EX).unwrap();
         store.release_temp_roots().unwrap();
         assert!(read().contains(b.base_name()));
-        drop(gc);
+        // A program that another test starts may still have the file open.
+        flock(&gc, libc::LOCK_UN).unwrap();
         store.release_temp_roots().unwrap();
         assert_eq!(read(), "");
         let _ = fs::remove_dir_all(&tmp);
@@ -2064,7 +2065,13 @@ mod tests {
         store.release_temp_roots().unwrap();
         let state = tmp.join("var/nix");
         let db = NixDb::open(&state, &store.dir).unwrap();
-        let gc = db.start_gc().unwrap().unwrap();
+        // A program that another test starts may have the lock for a moment.
+        let gc = loop {
+            match db.start_gc().unwrap() {
+                Some(gc) => break gc,
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
         assert!(db.start_gc().unwrap().is_none());
         assert!(gc.roots().is_empty());
         db.add_temp_roots([&a], None).unwrap();

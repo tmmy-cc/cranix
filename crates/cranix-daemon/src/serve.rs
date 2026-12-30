@@ -271,7 +271,7 @@ impl ServeConnection {
                     let l = log.lock().unwrap().clone();
                     match &l.sink {
                         Some(f) => f(&line),
-                        None => eprintln!("{}{line}", l.prefix),
+                        None => cranix_store::note!("{}{line}", l.prefix),
                     }
                 }
             });
@@ -685,7 +685,7 @@ struct StderrLogger;
 
 impl cranix_store::build::BuildLogger for StderrLogger {
     fn start(&self, _id: u64, _drv_path: &str, text: &str) {
-        eprintln!("{text}");
+        eprintln!("{text}...");
     }
     fn line(&self, _id: u64, line: &str) {
         eprintln!("{line}");

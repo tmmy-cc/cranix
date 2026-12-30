@@ -309,7 +309,7 @@ pub static PRIMOPS: &[PrimOp] = &[
             .ok_or(())
             .or_else(|_| err("convertHash: missing 'hash'"))?;
         let algo = match get("hashAlgo")? {
-            Some(a) => Some(HashAlgo::parse(&a).or_else(err)?),
+            Some(a) => Some(parse_algo(&a)?),
             None => None,
         };
         let fmt = get("toHashFormat")?
@@ -1390,7 +1390,12 @@ pub fn corepkg(name: &str) -> Option<&'static str> {
 }
 
 fn parse_algo(s: &str) -> R<HashAlgo> {
-    HashAlgo::parse(s).or_else(|e| crate::error::err_kind(ErrKind::Usage, e))
+    // Nix knows the name of an algorithm that is off.
+    let kind = match s {
+        "blake3" => ErrKind::Other,
+        _ => ErrKind::Usage,
+    };
+    HashAlgo::parse(s).or_else(|e| crate::error::err_kind(kind, e))
 }
 
 fn encode_hash(h: &Hash, fmt: &str) -> R<String> {
@@ -1402,7 +1407,11 @@ fn encode_hash(h: &Hash, fmt: &str) -> R<String> {
         "nix32" | "base32" => h.encode(Encoding::Nix32, false),
         "base64" => h.encode(Encoding::Base64, false),
         "sri" => h.to_sri(),
-        f => return err(format!("unknown hash format '{f}'")),
+        f => {
+            let message =
+                format!("unknown hash format '{f}', expect 'base16', 'base32', 'base64', or 'sri'");
+            return crate::error::err_kind(ErrKind::Usage, message);
+        }
     })
 }
 
@@ -1537,6 +1546,7 @@ fn realise_for_import(
                 system: ev.opts.system.clone(),
                 ca_derivations: features.contains("ca-derivations"),
                 impure_derivations: features.contains("impure-derivations"),
+                logger: cranix_store::activity::logger(),
                 ..Default::default()
             };
             ev.store.realise_outputs(&wanted, &opts)

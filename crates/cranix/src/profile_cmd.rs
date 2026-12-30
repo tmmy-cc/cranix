@@ -486,7 +486,7 @@ impl Common {
 /// The names of the packages that `matchers` select.
 fn matching(m: &Manifest, matchers: &[Matcher]) -> Result<BTreeSet<String>, String> {
     if matchers.is_empty() {
-        return Err("No packages specified.".into());
+        return Err(crate::wrong_usage("No packages specified."));
     }
     if matchers.len() > 1 && matchers.iter().any(|m| matches!(m, Matcher::All)) {
         return Err("--all cannot be used with package names or regular expressions.".into());
@@ -528,7 +528,7 @@ fn remove(cli: &Cli, ev: &Eval, c: &mut Common, names: &[String]) -> Result<(), 
     }
     for name in &names {
         if let Some(e) = m.elements.remove(name) {
-            eprintln!("removing '{}'", e.identifier());
+            notice!("removing '{}'", e.identifier());
         }
     }
     eprintln!(
@@ -661,7 +661,7 @@ pub fn cmd_profile(
         let mut number = || {
             let v = val()?;
             v.parse::<i64>()
-                .map_err(|_| format!("'{v}' is not an integer"))
+                .map_err(|_| crate::wrong_usage(format!("'{v}' is not an integer")))
         };
         match a.as_str() {
             "--profile" => c.profile = PathBuf::from(val()?),
@@ -679,7 +679,9 @@ pub fn cmd_profile(
             "--priority" => c.priority = Some(number()?),
             "--to" => {
                 let v = val()?;
-                let n = v.parse().map_err(|_| format!("'{v}' is not an integer"))?;
+                let n = v
+                    .parse()
+                    .map_err(|_| crate::wrong_usage(format!("'{v}' is not an integer")))?;
                 c.to = Some(n);
             }
             "--older-than" => c.older_than = Some(val()?),

@@ -164,7 +164,8 @@ for side in local daemon; do
     crash copy 1.5 copy --to "file://$tmp/out-cache" "$built"
 
     # Garbage: everything just built and substituted is unrooted.
-    crash gc 1 store gc
+    # Short, as removing the files takes a fraction of a second.
+    crash gc 0.2 store gc
     [ -z "$(cx store ls)" ] || fail "garbage left after gc through $side: $(cx store ls; ls -l "$s/var/nix/temproots"; ps -ax -o pid,ppid,command | grep -F "$tmp" | grep -v grep | cut -c1-150)"
   done
 done

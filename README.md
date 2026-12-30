@@ -705,14 +705,23 @@ target/release/cranix --store ~/cranix-store build tests/build.nix -j 8 -L
 target/release/cranix build --expr '(import <nixpkgs> {}).hello' -I nixpkgs=/path/to/nixpkgs
 ```
 
-`--log-format` chooses how a build reports. `raw`, the default, prints
-lines. `tree` is opt-in and draws nix-output-monitor's display natively,
-with no other tool: the dependency graph with inputs above what needs them
+What a command prints depends on the name it runs as. As `nix`,
+`nix-build`, `nix-store` and the other names of Nix it prints what Nix
+2.35.6 prints: the same messages, colours and one-line progress bar on a
+terminal, and the same lines elsewhere. As `cranix` or `cx` it draws a live
+tree of the builds on a terminal and prints lines elsewhere, and an
+evaluation error shows the steps that matter, the source and a hint
+(`--show-trace` shows every step).
+
+`--log-format` chooses how a build reports, under every name: `raw`,
+`raw-with-logs`, `bar`, `bar-with-logs`, `internal-json` or `tree`. `tree`
+draws the display of nix-output-monitor natively, with no other tool: the dependency graph with inputs above what needs them
 (`⏵` running with a spinner, its phase, its time and the last lines of
 its log, `✔` done, `⚠` failed with the tail of its log, `⏸` waiting for
 N inputs, `↓` downloads with size and rate), other transfers, and a
 table of builds, downloads and uploads per host with a `∑` row and the
-time taken. `tree` prints raw lines when stderr is not a
+time taken. When the command ends, the last tree stays with a line that
+says what was built or failed. `tree` prints raw lines when stderr is not a
 terminal, when `NO_COLOR` is set, or when the terminal is smaller than 40
 × 8. `internal-json` writes Nix's `@nix` activity messages (`start`,
 `result`, `stop`, `msg`, with Nix's field names and activity types), so
@@ -1138,6 +1147,11 @@ set to a non-empty value.
   daemon forwards the same activities, and that `tree` falls back to raw
   lines off a terminal. The tree itself is tested by rendering a recorded
   stream at a fixed size against `crates/cranix/tests/progress/frames.golden`.
+* `tests/terminal.py` runs `cranix` on a pseudo terminal and checks the
+  frames of the tree, its summary, a failed build and an evaluation error,
+  and that pipes, `NO_COLOR` and dumb terminals get plain lines. What the
+  names of Nix show on a terminal is compared with Nix by
+  `tests/commands/terminal.sh`.
 * `tests/nix-db.sh` shares a scratch Nix store and its database between
   cranix and Nix: paths each adds or builds are valid in the other,
   `nix-store --verify --check-contents` passes after cranix builds, either

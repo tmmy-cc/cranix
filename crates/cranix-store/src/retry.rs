@@ -214,7 +214,7 @@ impl Retry {
                 .as_deref()
                 .and_then(|v| parse_retry_after(v, unix_now()));
             let ms = self.delay_after(attempt, failure.status, after, random_up_to);
-            eprintln!(
+            crate::note!(
                 "warning: {msg}; retrying in {ms} ms (attempt {attempt}/{})",
                 self.attempts
             );

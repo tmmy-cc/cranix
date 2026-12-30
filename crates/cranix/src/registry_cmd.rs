@@ -67,7 +67,7 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
         // Every registry, then the flag registry, in Nix's order.
         "list" => {
             if let Some(a) = positional.first() {
-                return Err(format!("unexpected argument '{a}'{}", crate::try_help()));
+                return Err(crate::wrong_usage(format!("unexpected argument '{a}'")));
             }
             let store = crate::open_store(cli)?;
             registry_argument(&registry_file(registry.as_deref())?)?;

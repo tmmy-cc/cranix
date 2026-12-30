@@ -231,7 +231,7 @@ fn parse_path(
         };
         if is_flake {
             let md = std::fs::symlink_metadata(&path)
-                .map_err(|e| format!("getting status of '{path}': {e}"))?;
+                .map_err(|e| format!("getting status of \"{path}\": {e}"))?;
             if !md.is_dir() {
                 if path.ends_with("/flake.nix") {
                     let d = dir_of(&path);
@@ -241,12 +241,12 @@ fn parse_path(
                     path = d;
                 } else {
                     return Err(format!(
-                        "path '{path}' is not a flake (because it's not a directory)"
+                        "path \"{path}\" is not a flake (because it's not a directory)"
                     ));
                 }
             }
             if !allow_missing && !exists(&format!("{path}/flake.nix")) {
-                eprintln!("path '{path}' does not contain a 'flake.nix', searching up");
+                cranix_store::note!("path \"{path}\" does not contain a 'flake.nix', searching up");
                 let mut found = false;
                 while path != "/" {
                     if exists(&format!("{path}/flake.nix")) {

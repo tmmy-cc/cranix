@@ -682,7 +682,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         let mut val = || {
             it.next()
                 .cloned()
-                .ok_or_else(|| format!("'{a}' requires an argument"))
+                .ok_or_else(|| crate::wrong_usage(format!("'{a}' requires an argument")))
         };
         let common = [
             "-p",
@@ -700,7 +700,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             .find(|(_, names)| names.contains(&a.as_str()));
         if let Some((name, _)) = operation {
             if op.is_some_and(|op| op != *name) {
-                return Err("only one operation may be specified".into());
+                return Err(crate::wrong_usage("only one operation may be specified"));
             }
             op = Some(name);
             continue;
@@ -770,7 +770,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     if o.file.is_none() {
         o.file = Some(defexpr.to_string_lossy().into_owned());
     }
-    let op = op.ok_or("no operation specified")?;
+    let op = op.ok_or_else(|| crate::wrong_usage("no operation specified"))?;
     if let Some(f) = given.iter().find(|f| !takes(op, f)) {
         return Err(format!("unknown flag '{f}'"));
     }
@@ -794,7 +794,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             let [e] = <[Elem; 1]>::try_from(resolve(cli, &ev, &o, &rest)?)
                 .map_err(|_| "--set requires exactly one derivation")?;
             if o.dry_run {
-                return crate::flake_cmd::announce(&ev, cli, &wanted(&ev, &[e]));
+                return crate::flake_cmd::announce(&ev, cli, &wanted(&ev, &[e]), crate::print_plan);
             }
             realise(cli, &ev, std::slice::from_ref(&e))?;
             profiles::set_generation(cli, &ev.store, &profile, &e.out_path)?;
@@ -837,7 +837,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         "set-flag" => {
             let [flag, value, names @ ..] = rest.as_slice() else {
-                return Err("not enough arguments to '--set-flag'".into());
+                return Err(crate::wrong_usage("not enough arguments to '--set-flag'"));
             };
             let sel: Vec<Selector> = names.iter().map(|s| Selector::parse(s)).collect();
             changing(&profile, |before| {
@@ -951,7 +951,7 @@ fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<
                 .iter()
                 .map(|a| {
                     a.parse()
-                        .map_err(|_| format!("invalid generation number '{a}'"))
+                        .map_err(|_| crate::wrong_usage(format!("invalid generation number '{a}'")))
                 })
                 .collect::<Result<_, String>>()?;
             profiles::delete_generations(profile, &numbers, dry_run)
@@ -1287,7 +1287,8 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
             }
         }
         if o.dry_run {
-            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new)).map(|()| true);
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new), crate::print_plan)
+                .map(|()| true);
         }
         realise(cli, ev, &new)?;
         create_user_env(cli, ev, &o.profile, &elems, before)
@@ -1349,7 +1350,8 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
             }
         }
         if o.dry_run {
-            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed)).map(|()| true);
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed), crate::print_plan)
+                .map(|()| true);
         }
         realise(cli, ev, &changed)?;
         create_user_env(cli, ev, &o.profile, &elems, before)

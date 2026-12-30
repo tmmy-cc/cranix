@@ -16,9 +16,50 @@ use cranix_store::Store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::gc_roots::GcAction;
+use cranix_store::optimise;
 use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{Substituters, open_cache};
 use cranix_store::wanted::Wanted;
+
+/// Prints on stdout, where a live display on the terminal makes room.
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        $crate::progress::give_way();
+        std::print!($($arg)*)
+    }};
+}
+
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        $crate::progress::give_way();
+        std::println!($($arg)*)
+    }};
+}
+
+/// Prints a message, at the level its first word tells.
+macro_rules! eprintln {
+    () => {
+        $crate::progress::note("")
+    };
+    ($($arg:tt)*) => {
+        $crate::progress::note(&format!($($arg)*))
+    };
+}
+
+/// Prints a message that Nix prints in a terminal too.
+macro_rules! notice {
+    ($($arg:tt)*) => {
+        $crate::progress::message(cranix_store::activity::lvl::NOTICE, &format!($($arg)*))
+    };
+}
+
+/// Prints a problem that does not end the command. Nix prints it on a terminal
+/// too.
+macro_rules! problem {
+    ($($arg:tt)*) => {
+        $crate::progress::message(cranix_store::activity::lvl::ERROR, &format!($($arg)*))
+    };
+}
 
 mod build_cmd;
 mod bundle_cmd;
@@ -204,9 +245,10 @@ global options:
                     commands); --ignore-try leaves out errors that tryEval catches
   --pretty, --no-pretty   print JSON indented on a terminal (the default there), or on one line
   --offline         use no substituters, and fetched flakes however old they are
-  --log-format raw|tree|internal-json
-                    build output: plain lines (default), a live progress tree
-                    (falls back to raw off a terminal or with NO_COLOR), or
+  --log-format tree|raw|raw-with-logs|bar|bar-with-logs|internal-json
+                    build output: a live tree (default on a terminal; plain
+                    lines off it or with NO_COLOR), plain lines, the bar of
+                    Nix (the default of the 'nix' name), or
                     Nix's `@nix` activity messages, e.g. for `nom --json`
   --option NAME VALUE   set a setting; every setting NAME also has the flags
                     --NAME VALUE, --extra-NAME VALUE (lists) or --NAME/--no-NAME
@@ -459,7 +501,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             f if f.starts_with("-j") && f[2..].starts_with(|c: char| c.is_ascii_digit()) => {
                 cli.settings.set("max-jobs", &f[2..])?
             }
-            // Nix's verbosity flags; cranix has one log level.
+            // `progress::set_verbosity` heeds these.
             "--quiet" => cli.quiet = true,
             "--verbose" => {}
             f if f
@@ -839,6 +881,7 @@ fn on_interrupt(sig: libc::c_int, noted: u8) {
 
 /// Ends the program as it is, without waiting for its threads.
 fn leave() -> ! {
+    progress::restore_terminal();
     note_coverage();
     // SAFETY: _exit has no preconditions.
     unsafe { libc::_exit(1) }
@@ -892,7 +935,7 @@ fn main() -> ExitCode {
     // SAFETY: no thread has started.
     unsafe { flake_config::take() };
     end_with_closed_output();
-    cranix_fetchers::print_messages_with(progress::message);
+    progress::install();
     cranix_store::unpack_channel::unpack_with(|archive, dest| {
         cranix_fetchers::tar::unpack(archive, dest).map(|_| ())
     });
@@ -914,13 +957,55 @@ fn main() -> ExitCode {
         },
         Ok(Err(e)) => {
             let text = cranix_store::failure::shown(&e);
-            let text = without_codes(&text);
+            let text = with_help(without_codes(&text));
             progress::finish(Some(&text));
             ExitCode::from(cranix_store::failure::status())
         }
         Err(_) => ExitCode::from(101),
     }
 }
+
+/// `text` with how to get help, if it is about how the command line is
+/// written.
+fn with_help(text: String) -> String {
+    let message = text.strip_prefix("error: ").unwrap_or(&text);
+    let first = message.lines().next().unwrap_or_default();
+    let is_usage = USAGE_ERRORS.iter().any(|w| first.starts_with(w))
+        || message
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains(BAD_METHOD))
+        || first.starts_with("query type '") && first.ends_with("' conflicts with earlier flag")
+        || first.starts_with('\'') && first.ends_with("' requires an argument")
+        || first.starts_with("flag '") && first.contains(" argument(s), but only ")
+        || first.ends_with("' is not a recognised command")
+        || first.contains(" requires a sub-command.")
+        || first == MORE_ARGUMENTS;
+    if !is_usage || text.contains("\nTry '") || text.contains("\n       Try '") {
+        return text;
+    }
+    wrong_usage(text)
+}
+
+/// How the errors about command lines begin.
+const USAGE_ERRORS: [&str; 10] = [
+    "unrecognised flag '",
+    "unexpected argument '",
+    "'--file' and '--expr' are exclusive",
+    "'--profile' requires that the arguments produce",
+    "--attr-path(-P) only works with --available",
+    "option --max-freed cannot be combined with",
+    "invalid unit specifier '",
+    "unknown hash format '",
+    "unknown hash algorithm '",
+    "Cannot use output path of floating content-addressing derivation",
+];
+
+/// What an error says of a way to hash files that there is not.
+const BAD_METHOD: &str = "Unknown file ingestion method '";
+
+/// The error for a command line that ends too early.
+const MORE_ARGUMENTS: &str = "more arguments are required";
 
 /// `text` without the numbers of the errors of the system, which their names
 /// follow already: `No such file or directory (os error 2)`.
@@ -964,15 +1049,23 @@ fn run() -> Result<(), String> {
     } else {
         argv.remove(0)
     };
-    if let Some(name) = multicall::called_as(&argv0) {
+    // A program of a Nix name starts itself as cranix.
+    if argv.len() > 1 && argv[0] == multicall::CALLED_AS {
+        if let Some(name) = multicall::called_as(&argv[1]) {
+            multicall::set_program(name);
+        }
+        argv.drain(..2);
+    }
+    let name = multicall::called_as(&argv0);
+    if let Some(name) = name {
         multicall::set_program(name);
+    }
+    progress::set_verbosity(&argv);
+    if let Some(name) = name {
         let quiet = |a: &String| a == "-Q" || a == "--no-build-output";
         // The daemon leaves to its clients what they show.
         if !matches!(name, "nix" | "nix-daemon") && !argv.iter().any(quiet) {
             cranix_store::activity::show_plain_logs();
-        }
-        if name == "nix" {
-            cranix_store::activity::hide_resolved();
         }
         match multicall::plan(name, &argv, &multicall::Env::current())? {
             multicall::Plan::Cranix(a) => argv = a,
@@ -984,7 +1077,8 @@ fn run() -> Result<(), String> {
             }
             multicall::Plan::Native(n) => return multicall::run_native(n),
         }
-    } else if std::env::var_os(multicall::WORDS).is_none() {
+    } else if multicall::program().is_none() && std::env::var_os(multicall::WORDS).is_none() {
+        // What cranix starts itself has the words of its own commands.
         argv = options::tidy(argv, false)?;
     }
     run_command(argv)
@@ -1086,7 +1180,7 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
             print!("{}", include_str!("language.json"));
             Ok(())
         }
-        c => Err(format!("unknown command '{c}'\n{USAGE}")),
+        c => Err(unknown_command(c)),
     }
 }
 
@@ -1197,11 +1291,17 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
     while let Some(a) = it.next() {
         match a.as_str() {
             "--expr" | "-E" => {
-                t.expr = Some(it.next().ok_or("'--expr' requires an argument")?.clone())
+                t.expr = Some(
+                    it.next()
+                        .ok_or(wrong_usage("'--expr' requires an argument"))?
+                        .clone(),
+                )
             }
-            "-A" | "--attr" => t
-                .attrs
-                .push(it.next().ok_or("'-A' requires an argument")?.clone()),
+            "-A" | "--attr" => t.attrs.push(
+                it.next()
+                    .ok_or(wrong_usage("'-A' requires an argument"))?
+                    .clone(),
+            ),
             f if value_flags.contains(&f) => t.opts.push((
                 f.to_string(),
                 it.next()
@@ -1294,6 +1394,13 @@ pub(crate) fn start_eval_profiler(ev: &Eval, cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
+fn unknown_command(name: &str) -> String {
+    let known = completion::COMMANDS.iter().map(|c| c.name);
+    let hint = cranix_eval::error::did_you_mean(name, known);
+    let hint = hint.map_or(String::new(), |h| format!("\n{h}"));
+    wrong_usage(format!("'{name}' is not a recognised command{hint}"))
+}
+
 /// Whether `NO_COLOR` is set to a non-empty value (<https://no-color.org>).
 pub fn no_color() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
@@ -1355,41 +1462,46 @@ pub(crate) fn literal_lints(
 /// Renders an evaluation error for stderr, in colour when stderr is a
 /// terminal and `NO_COLOR` is unset.
 pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> String {
-    use std::io::IsTerminal;
-    let color = std::io::stderr().is_terminal() && !no_color();
     let text = ev.render_error(
         e,
         &RenderOptions {
             show_trace: cli.show_trace,
-            color,
+            color: progress::is_terminal(),
             plain: multicall::program().is_some(),
         },
     );
     match e.kind {
-        cranix_eval::error::ErrKind::Usage => {
-            usage_error(multicall::program().unwrap_or("cranix"), text)
-        }
+        cranix_eval::error::ErrKind::Usage => wrong_usage(text),
         _ => text,
     }
 }
 
 fn build_options(cli: &Cli) -> BuildOptions {
     let mut opts = cli.settings.build_options();
-    opts.logger = progress::logger();
+    opts.logger = Some(progress::logger());
     opts.print_logs |= cli.print_logs;
     opts
 }
 
-/// Prints Nix's summary of what a build will do.
 /// Set where `print-missing` is false.
 static HIDE_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Prints Nix's summary of what a build will do.
 pub(crate) fn print_missing(sd: &StoreDir, m: &cranix_store::Missing, build_order: &[StorePath]) {
-    if HIDE_MISSING.load(std::sync::atomic::Ordering::Relaxed) {
+    // The tree shows what is built and fetched.
+    let hidden = HIDE_MISSING.load(std::sync::atomic::Ordering::Relaxed);
+    if hidden || progress::shows_graph() {
         return;
     }
     for line in m.summary(sd, build_order) {
         progress::info(&line);
+    }
+}
+
+/// [`print_missing`] for `--dry-run`, which has no other result.
+pub(crate) fn print_plan(sd: &StoreDir, m: &cranix_store::Missing, build_order: &[StorePath]) {
+    for line in m.summary(sd, build_order) {
+        progress::message(cranix_store::activity::lvl::ERROR, &line);
     }
 }
 
@@ -1422,11 +1534,11 @@ fn show_graph(store: &Store, drvs: &[StorePath]) {
         inputs.insert(name, ins.iter().map(|i| store.dir.print(i)).collect());
         todo.extend(ins);
     }
-    progress::set_graph(
-        drvs.iter().map(|d| store.dir.print(d)).collect(),
+    progress::set_graph(progress::Graph {
+        roots: drvs.iter().map(|d| store.dir.print(d)).collect(),
         inputs,
         outputs,
-    );
+    });
 }
 
 fn cwd() -> String {
@@ -1469,10 +1581,9 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     select_attr(ev, cli, v, path)
 }
 
-/// Where a wrong command line of `cranix` says to look; `nix` does not.
-pub(crate) fn try_help() -> String {
-    let program = multicall::program().unwrap_or("cranix");
-    format!("\nTry '{program} --help' for more information.")
+/// [`usage_error`] for the name this runs as.
+pub(crate) fn wrong_usage(message: impl std::fmt::Display) -> String {
+    usage_error(multicall::program().unwrap_or("cranix"), message)
 }
 
 /// `message` about a wrong command line of `program`, with where to read how
@@ -1579,6 +1690,12 @@ fn select_attr_at(
 
 /// The values of several `-A` attributes of the target, in order.
 fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> {
+    // The progress bar of Nix has nothing for this.
+    if multicall::program().is_none() {
+        let attrs = t.attrs.iter().map(String::as_str);
+        let what: Vec<&str> = t.file.as_deref().into_iter().chain(attrs).collect();
+        progress::evaluation(&what.join(" "));
+    }
     let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => import_file(ev, f)?,
@@ -1932,6 +2049,9 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
             o => format!("{l}!{o}\n"),
         });
         let text: String = lines.collect();
+        if root.is_none() && !drvs.is_empty() && multicall::program() == Some("nix-instantiate") {
+            multicall::warn_without_root();
+        }
         print!("{text}");
         return Ok(());
     }
@@ -3145,10 +3265,10 @@ fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String>
             }
             "--print-roots" | "--print-live" | "--print-dead" => print = Some(a.as_str()),
             f if f.starts_with('-') => {
-                return Err(format!("unrecognised flag '{f}'{}", try_help()));
+                return Err(format!("unrecognised flag '{f}'"));
             }
             f => {
-                return Err(format!("unexpected argument '{f}'{}", try_help()));
+                return Err(format!("unexpected argument '{f}'"));
             }
         }
     }
@@ -3159,9 +3279,8 @@ fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String>
         );
     }
     if dry && max.is_some() {
-        return Err(format!(
-            "options --max and --dry-run cannot be combined{}",
-            try_help()
+        return Err(wrong_usage(
+            "options --max and --dry-run cannot be combined",
         ));
     }
     match print {
@@ -3200,10 +3319,10 @@ fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String>
             let max = max.unwrap_or(u64::MAX);
             let (dead, freed) = collect_garbage(cli, store, GcAction::DeleteDead, max)?;
             // After the paths, as Nix prints it.
-            eprintln!(
-                "note: hard linking is currently saving {}",
-                cranix_store::optimise::show_bytes(store.hard_link_savings())
-            );
+            print_savings(match &cli.remote {
+                Some(uri) => optimise::hard_link_savings(Path::new(uri.store_dir().as_str())),
+                None => store.hard_link_savings(),
+            });
             println!(
                 "{} store paths deleted, {} freed",
                 dead.len(),
@@ -3288,6 +3407,13 @@ fn collect_garbage(
         progress_deleted(&paths, freed, max_freed);
     }
     Ok((paths, freed))
+}
+
+/// Says what hard links save, which is less than nothing where the directory
+/// of links takes more.
+fn print_savings(bytes: i64) {
+    let saved = optimise::show_signed_bytes(bytes);
+    eprintln!("note: hard linking is currently saving {saved}");
 }
 
 /// The paths a collection deleted, as Nix prints them, and whether it
@@ -3381,7 +3507,10 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
         eprintln!("deleting '{p}'");
     }
     eprintln!("deleting unused links...");
-    eprintln!("note: hard linking is currently saving 0.0 KiB");
+    print_savings(match &target {
+        Collected::Local(s) => s.hard_link_savings(),
+        Collected::Daemon(_, dir) => optimise::hard_link_savings(Path::new(dir.as_str())),
+    });
     println!(
         "{} store paths deleted, {} freed",
         dead.len(),
@@ -3486,7 +3615,15 @@ fn parse_store_path(dir: &cranix_core::StoreDir, s: &str) -> Result<StorePath, S
     };
     match dir.to_store_path(&target) {
         Some((p, _)) => Ok(p),
-        None if s.starts_with('/') => Err(format!("path '{s}' is not in the Nix store")),
+        // The commands of Nix that take store paths alone.
+        None if multicall::program().is_some_and(|p| p.starts_with("nix-")) => {
+            let path = Path::new(&cwd()).join(s);
+            Err(format!("path {path:?} is not in the Nix store"))
+        }
+        None if s.starts_with('/') => Err(match multicall::program() {
+            Some(_) => format!("path \"{s}\" is not in the Nix store"),
+            None => format!("path '{s}' is not in the Nix store"),
+        }),
         None => StorePath::from_base_name(&target),
     }
 }

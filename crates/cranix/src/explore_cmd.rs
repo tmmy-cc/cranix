@@ -296,7 +296,7 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     progress::close();
     if !graph.contains_key(&to) {
-        eprintln!(
+        problem!(
             "'{}' does not depend on '{}'",
             installable::what(cli, &source, package),
             installable::what(cli, &source, dependency)
@@ -380,6 +380,7 @@ impl Search<'_> {
 
     /// Looks at `v`, the attribute `path`. `first` is the one searched.
     fn visit(&mut self, v: &(impl Force + ?Sized), path: &[String], first: bool) -> R<()> {
+        let _act = crate::progress::evaluating(path);
         match self.look(v, path, first) {
             // Many packages of Nixpkgs do not evaluate.
             Err(_) if path.first().is_some_and(|p| p == "legacyPackages") => Ok(()),
@@ -484,10 +485,9 @@ pub fn cmd_search(cli: &Cli, args: &[String], pretty: &JsonPretty) -> Result<(),
     let spec = specs.next().ok_or("more arguments are required")?;
     let wanted: Vec<String> = specs.collect();
     if wanted.is_empty() {
-        return Err(
-            "Must provide at least one regex! To match all packages, use 'nix search <installable> ^'."
-                .into(),
-        );
+        return Err(crate::wrong_usage(
+            "Must provide at least one regex! To match all packages, use 'nix search <installable> ^'.",
+        ));
     }
     let compile = |all: Vec<String>| -> Result<Vec<Regex>, String> {
         all.iter()

@@ -175,8 +175,16 @@ pub struct Session {
 
 impl Session {
     pub fn open(uri: &StoreUri) -> Result<Session, String> {
+        // SSH may ask for a password.
+        let ssh = matches!(uri.kind, UriKind::SshNg { .. });
+        let _pause = ssh.then(cranix_store::activity::pause);
+        let mut conn = cranix_daemon::remote_store::open(uri)?;
+        conn.set_log(LogOptions {
+            activities: cranix_store::activity::logger(),
+            ..Default::default()
+        });
         Ok(Session {
-            conn: cranix_daemon::remote_store::open(uri)?,
+            conn,
             local: matches!(uri.kind, UriKind::Unix(_) | UriKind::Program(_)),
             configured: false,
         })
@@ -186,7 +194,7 @@ impl Session {
     /// building the outputs `wanted` on the daemon would do.
     pub fn show_missing(&mut self, eval: &Store, wanted: &Wanted) -> Result<(), String> {
         let m = self.missing(Some(eval), wanted, &[])?;
-        crate::print_missing(self.conn.store_dir(), &m, &eval.build_order(&m));
+        crate::print_plan(self.conn.store_dir(), &m, &eval.build_order(&m));
         Ok(())
     }
 
@@ -484,8 +492,16 @@ impl Session {
 
     /// Has the daemon check its store; whether errors are left.
     pub fn verify_store(&mut self, contents: bool, repair: bool) -> Result<bool, String> {
+        let (logs, logger) = (
+            cranix_store::activity::shows_plain_logs(),
+            cranix_store::activity::logger(),
+        );
+        if let Some(l) = &logger {
+            l.show_output(logs);
+        }
         self.conn.set_log(LogOptions {
-            build_logs: cranix_store::activity::shows_plain_logs(),
+            build_logs: logs,
+            activities: logger,
             ..Default::default()
         });
         self.conn.verify_store(contents, repair)

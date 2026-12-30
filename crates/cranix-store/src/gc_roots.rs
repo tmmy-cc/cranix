@@ -132,10 +132,7 @@ impl Store {
             self.gc_in(session.as_ref(), action, specific, extra_roots, max_freed)?;
         // As Nix does, after a collection that deletes: the files of
         // `.links` that nothing links to any more.
-        if matches!(
-            action,
-            GcAction::DeleteDead | GcAction::DeleteSpecific | GcAction::DeleteDespiteRoots
-        ) {
+        if !matches!(action, GcAction::ReturnLive | GcAction::ReturnDead) {
             freed += self.remove_unused_links().unwrap_or(0);
         }
         Ok(Some((paths, freed)))
@@ -264,31 +261,26 @@ impl Store {
                 if !self.is_valid(&p) {
                     continue;
                 }
-                // Remove the file before the row. A build can register this
-                // path again between the two: with the row deleted first, its
-                // write would land and then be undone by the removal below,
-                // leaving a row with no file. This way the worst case is a
-                // file with no row, which the next collection removes.
+                // The row goes before the files, as in Nix: a collector that
+                // is killed in between leaves files that the next collection
+                // removes. Who needs the path meanwhile roots it first, and
+                // waits for the end of the removal.
                 if let Some(s) = session
                     && !s.begin_removal(p.hash_part())
                 {
                     continue;
                 }
-                let deleted = fsutil::remove_all(&self.real_path(&p));
-                let ignored = self.ignore_delete_failure && deleted.is_err();
-                let removed = match &deleted {
-                    // What is left of the path is no longer valid.
-                    Err(e) if ignored => {
-                        eprintln!("warning: ignoring: {e}");
-                        self.unregister(&p)
-                    }
-                    _ => deleted.and_then(|()| self.unregister(&p)),
-                };
+                let deleted = self
+                    .unregister(&p)
+                    .map(|()| fsutil::remove_all(&self.real_path(&p)));
                 if let Some(s) = session {
                     s.end_removal();
                 }
-                removed?;
-                if ignored {
+                if let Err(e) = deleted? {
+                    if !self.ignore_delete_failure {
+                        return Err(e);
+                    }
+                    crate::note!("warning: ignoring: {e}");
                     continue;
                 }
             }

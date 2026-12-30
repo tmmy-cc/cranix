@@ -311,7 +311,7 @@ pub fn cmd_nar(args: &[String]) -> Result<(), String> {
     let open = |nar: &String| {
         std::fs::File::open(nar)
             .map(std::io::BufReader::new)
-            .map_err(|e| format!("opening NAR file '{nar}': {e}"))
+            .map_err(|e| format!("opening NAR file \"{nar}\": {e}"))
     };
     match sub {
         "dump" | "pack" | "dump-path" => {
