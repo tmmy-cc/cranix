@@ -100,7 +100,10 @@ fn registry_checks_its_arguments() {
         (&["remove"], "more arguments are required"),
         (&["remove", "a", "b"], "unexpected argument 'b'"),
         (&["polish"], "unknown registry subcommand 'polish'"),
-        (&["list", "--registry"], "--registry requires an argument"),
+        (
+            &["list", "--registry"],
+            "flag '--registry' requires 1 argument(s)",
+        ),
         (&[], "usage: cranix registry"),
     ] {
         let e = s.run(&[&["registry"][..], args].concat()).unwrap_err();

@@ -25,6 +25,11 @@ names the Nix release it is compatible with.
 - `log-lines` sets how much of the log the message of a failed build has
 - The settings of Nix that cranix read without acting on them: `keep-derivations`, `keep-outputs`, `min-free`, `max-free`, `auto-optimise-store`, `gc-reserved-space`, `pre-build-hook`, `diff-hook`, `hashed-mirrors`, `impure-env`, `always-allow-substitutes`, `builders-use-substitutes`, `eval-system`, `trace-verbose`, `print-missing`, `warn-large-path-threshold`, `warn-short-path-literals`, `use-case-hack`, `sync-before-registering` and `require-drop-supplementary-groups`
 - The settings in the `nixConfig` of a flake apply when they are accepted, and cranix names those that are not
+- `nix upgrade-nix`, also as `cranix upgrade-nix`, which installs the release of Nix that nixpkgs names into the profile of Nix. It warns that this release takes the place of cranix
+- A collection runs while other processes, such as a daemon, have the store open. What they use is kept
+- `--dry-run` for `store add`, `add-path` and `add-file`; `--stdin` for `profile add` and `repl`; `--all`, `--recursive` and `--derivation` for `store repair` and `store build-trace info`; `--derivation` for `why-depends`; installables for `store diff-closures`; `--expr` and `--file` for `formatter build`; `--default-trust` and `--process-ops` for the daemon, and the remaining options of each command of Nix
+- The old names of commands, such as `nix cat-store` and `nix doctor`
+- `-L` shows the build logs of `run`, `shell`, `develop` and `flake check` too
 - BLAKE3 hashes, with the experimental feature `blake3-hashes`, and `store add --mode text`
 
 ### Changed
@@ -58,6 +63,7 @@ names the Nix release it is compatible with.
 - `ssh-ng://` stores with `remote-store` find their paths, and `copy --from` fails for a path that the other store lacks
 - `nix-collect-garbage -d` also prunes the profiles in the state directory of Nix that the user can change
 - `nix-build`, `nix-instantiate` and `build -f` refuse options they do not know
+- Every command refuses an option it does not know, and says so before it does anything. `flake init --bogus` wrote its files, and `eval`, `registry add` and most `flake` commands ran
 - Changes to a profile that are made at the same time all count
 - A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends
 - `NIX_STORE_DIR` applies to daemons and to `local?root=…` stores

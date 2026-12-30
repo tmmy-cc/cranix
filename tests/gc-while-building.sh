@@ -1,7 +1,8 @@
 #!/bin/sh
-# Collects garbage through the daemon over and over while clients build
-# chains of derivations through it: no input or output of a running build
-# may go, so every build succeeds and reads what its inputs wrote.
+# Collects garbage through the daemon and directly, over and over, while
+# clients build chains of derivations through the daemon and others build
+# without it: no input or output of a running build may go, so every build
+# succeeds and reads what its inputs wrote.
 #
 #   tests/gc-while-building.sh [ROUNDS]  (from the repository root)
 #
@@ -46,7 +47,9 @@ while [ ! -S "$tmp/d.sock" ]; do
 done
 
 # Collects until told to stop.
-( while [ ! -e "$tmp/stop" ]; do dx store gc > /dev/null 2>> "$tmp/gc.err" || echo failed >> "$tmp/gc.failed"; done ) &
+( while [ ! -e "$tmp/stop" ]; do
+  for via in dx cx; do $via store gc > /dev/null 2>> "$tmp/gc.err" || echo failed >> "$tmp/gc.failed"; done
+done ) &
 collector=$!
 
 # Each step reads every file of the step before it, after a pause in
@@ -67,7 +70,9 @@ let
   first = sh "first-$r-$b" "mkdir \$out; read l < \${./src-$r-$b}; i=0; while [ \$i -lt 20 ]; do echo \$l > \$out/f\$i; i=\$((i+1)); done";
 in step "s3" (step "s2" (step "s1" first))
 NIX
-    dx build -o "$tmp/result-$r-$b" "$tmp/chain-$r-$b.nix" > "$tmp/out-$r-$b" 2> "$tmp/err-$r-$b" &
+    via=dx
+    [ $((b % 2)) = 0 ] || via=cx
+    $via build -o "$tmp/result-$r-$b" "$tmp/chain-$r-$b.nix" > "$tmp/out-$r-$b" 2> "$tmp/err-$r-$b" &
     pids="$pids $!"
   done
   b=0

@@ -7,7 +7,7 @@
 //! open (Nix takes it exclusively only to migrate the schema), and writes
 //! go through SQLite's write-ahead log in immediate transactions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -105,8 +105,61 @@ pub(crate) struct Row {
     pub sigs: Vec<String>,
 }
 
+/// The temporary roots of this process with the number of their holders,
+/// [`FOREVER`] for those that stay while the process lives.
+type Rooted = BTreeMap<StorePath, usize>;
+const FOREVER: usize = usize::MAX;
+
 /// This process's temporary roots file and the roots written to it.
-type TempRoots = Option<(fs::File, BTreeSet<StorePath>)>;
+type TempRoots = Option<(fs::File, Rooted)>;
+
+/// The temporary roots of one user of the store, as a client of the daemon
+/// is one, which end with it.
+pub(crate) struct Holder {
+    db: Arc<NixDb>,
+    paths: Mutex<BTreeSet<StorePath>>,
+}
+
+impl Holder {
+    pub(crate) fn new(db: Arc<NixDb>) -> Holder {
+        Holder {
+            db,
+            paths: Default::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Holder").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let paths = self.paths.get_mut().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = self.db.release_holder(paths) {
+            eprintln!("warning: {e}");
+        }
+    }
+}
+
+/// The temporary roots of this process for the store with its state in
+/// `state`. Every handle on a store shares them, as the file is named by
+/// the process.
+fn temp_roots_of(state: &Path) -> Arc<Mutex<TempRoots>> {
+    type All = HashMap<PathBuf, std::sync::Weak<Mutex<TempRoots>>>;
+    static ALL: OnceLock<Mutex<All>> = OnceLock::new();
+    let key = fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
+    let mut all = ALL.get_or_init(Default::default).lock().unwrap();
+    all.retain(|_, r| r.strong_count() > 0);
+    if let Some(r) = all.get(&key).and_then(|r| r.upgrade()) {
+        return r;
+    }
+    let new = Arc::new(Mutex::new(None));
+    all.insert(key, Arc::downgrade(&new));
+    new
+}
 
 pub(crate) struct NixDb {
     /// The store this database belongs to, for the derivations the build
@@ -120,7 +173,7 @@ pub(crate) struct NixDb {
     _big_lock: Option<fs::File>,
     /// `temproots/<pid>`, locked while this process lives, and the paths
     /// written to it, once a path has been rooted.
-    temp_roots: Mutex<TempRoots>,
+    temp_roots: Arc<Mutex<TempRoots>>,
 }
 
 impl std::fmt::Debug for NixDb {
@@ -330,7 +383,7 @@ impl NixDb {
             dir: dir.clone(),
             conn: cached(conn),
             _big_lock: Some(big_lock),
-            temp_roots: Mutex::new(None),
+            temp_roots: temp_roots_of(db_dir.parent().unwrap_or(db_dir)),
         })
     }
 
@@ -352,7 +405,7 @@ impl NixDb {
             dir: dir.clone(),
             conn: cached(conn),
             _big_lock: None,
-            temp_roots: Mutex::new(None),
+            temp_roots: temp_roots_of(state),
         })
     }
 
@@ -402,11 +455,11 @@ impl NixDb {
     ) -> NixDb {
         NixDb {
             store: OnceLock::new(),
+            temp_roots: temp_roots_of(&state),
             state,
             dir,
             conn: cached(conn),
             _big_lock: big_lock,
-            temp_roots: Mutex::new(None),
         }
     }
 
@@ -1067,7 +1120,7 @@ impl NixDb {
                 // A collector that removed the file before we locked it
                 // wrote to it; try again.
                 if f.metadata().map(|m| m.len()).unwrap_or(1) == 0 {
-                    *guard = Some((f, BTreeSet::new()));
+                    *guard = Some((f, Rooted::new()));
                     break;
                 }
             }
@@ -1075,13 +1128,45 @@ impl NixDb {
         Ok(guard)
     }
 
-    /// Keeps `p` from being collected while this process lives.
-    pub fn add_temp_root(&self, p: &StorePath) -> Result<()> {
+    /// Keeps `paths` from being collected while `holder` or else this
+    /// process lives. A path that is valid after this stays so.
+    pub fn add_temp_roots<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a StorePath>,
+        holder: Option<&Holder>,
+    ) -> Result<()> {
         let mut guard = self.temp_roots_file()?;
-        if guard.as_ref().is_some_and(|(_, done)| done.contains(p)) {
+        let (f, done) = guard.as_mut().expect("temporary roots file is open");
+        let paths: BTreeSet<&StorePath> = paths.into_iter().collect();
+        let count = |done: &mut Rooted| {
+            let Some(h) = holder else {
+                return done.extend(paths.iter().map(|p| ((*p).clone(), FOREVER)));
+            };
+            let mut held = h.paths.lock().unwrap();
+            for p in &paths {
+                if held.insert((*p).clone()) {
+                    let n = done.entry((*p).clone()).or_default();
+                    *n = n.saturating_add(1);
+                }
+            }
+        };
+        let new: BTreeSet<&StorePath> = paths
+            .iter()
+            .copied()
+            .filter(|p| !done.contains_key(*p))
+            .collect();
+        if new.is_empty() {
+            count(done);
             return Ok(());
         }
-        let printed = self.dir.print(p);
+        // The file comes first: a collection that starts from now on reads
+        // the roots there, and one that runs is told of them below.
+        let text: String = new
+            .iter()
+            .map(|p| format!("{}\0", self.dir.print(p)))
+            .collect();
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("recording temporary root: {e}"))?;
         let gc_lock = Self::open_lock_file(&self.state.join("gc.lock"))?;
         loop {
             if flock(&gc_lock, libc::LOCK_SH | libc::LOCK_NB).is_ok() {
@@ -1097,8 +1182,12 @@ impl NixDb {
                 let told = s
                     .set_read_timeout(Some(GC_ANSWER_TIMEOUT))
                     .and_then(|()| s.set_write_timeout(Some(GC_ANSWER_TIMEOUT)))
-                    .and_then(|()| s.write_all(format!("{printed}\n").as_bytes()))
-                    .and_then(|()| s.read_exact(&mut [0u8; 1]));
+                    .and_then(|()| {
+                        new.iter().try_for_each(|p| {
+                            s.write_all(format!("{}\n", self.dir.print(p)).as_bytes())?;
+                            s.read_exact(&mut [0u8; 1])
+                        })
+                    });
                 if told.is_ok() {
                     break;
                 }
@@ -1107,35 +1196,60 @@ impl NixDb {
             // finished, or did not answer.
             std::thread::sleep(Duration::from_millis(10));
         }
-        let (f, done) = guard.as_mut().expect("temporary roots file is open");
-        f.write_all(format!("{printed}\0").as_bytes())
-            .map_err(|e| format!("recording temporary root: {e}"))?;
-        done.insert(p.clone());
+        count(done);
         Ok(())
     }
 
-    /// Stops rooting `paths`, or every path when `None`. The file is
-    /// rewritten in place while holding `gc.lock` shared, so no collector
-    /// reads it half written; while one runs, nothing is dropped.
-    pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
+    /// The temporary roots of this process.
+    pub(crate) fn own_temp_roots(&self) -> BTreeSet<StorePath> {
+        let guard = self.temp_roots.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|r| r.1.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Stops rooting every path.
+    pub(crate) fn release_temp_roots(&self) -> Result<()> {
+        self.drop_temp_roots(|done| done.clear())
+    }
+
+    /// Takes back what `holder` rooted. What others need stays.
+    fn release_holder(&self, holder: &BTreeSet<StorePath>) -> Result<()> {
+        self.drop_temp_roots(|done| {
+            for p in holder {
+                match done.get_mut(p) {
+                    Some(&mut FOREVER) | None => {}
+                    Some(1) => {
+                        done.remove(p);
+                    }
+                    Some(n) => *n -= 1,
+                }
+            }
+        })
+    }
+
+    /// Lets `release` remove roots. The file is rewritten in place while
+    /// holding `gc.lock` shared, so no collector reads it half written;
+    /// while one runs, nothing is dropped.
+    fn drop_temp_roots(&self, release: impl FnOnce(&mut Rooted)) -> Result<()> {
         use std::io::{Seek, SeekFrom};
         let mut guard = self.temp_roots.lock().unwrap();
         let Some((f, done)) = guard.as_mut() else {
             return Ok(());
         };
         let before = done.len();
-        match paths {
-            Some(ps) => done.retain(|p| !ps.contains(p)),
-            None => done.clear(),
-        }
-        if done.len() == before {
+        release(done);
+        // What was dropped while a collection ran may still be in the file.
+        let stale = done.is_empty() && f.metadata().is_ok_and(|m| m.len() > 0);
+        if done.len() == before && !stale {
             return Ok(());
         }
         let gc_lock = Self::open_lock_file(&self.state.join("gc.lock"))?;
         if flock(&gc_lock, libc::LOCK_SH | libc::LOCK_NB).is_err() {
             return Ok(());
         }
-        let text: String = done.iter().fold(String::new(), |mut s, p| {
+        let text: String = done.keys().fold(String::new(), |mut s, p| {
             s.push_str(&self.dir.print(p));
             s.push('\0');
             s
@@ -1151,8 +1265,8 @@ impl NixDb {
 
     /// The temporary roots of other live processes. Files of processes
     /// that died are removed, as Nix's `findTempRoots`. This process's own
-    /// roots do not count: cranix guards its own work with the store lock
-    /// and, in the daemon, with the clients' roots.
+    /// roots do not count: a collection that is asked for runs apart from
+    /// its builds, and the daemon passes the roots of its clients.
     fn temp_roots(&self) -> Result<BTreeSet<StorePath>> {
         let mut out = BTreeSet::new();
         let dir = self.state.join("temproots");
@@ -1189,13 +1303,41 @@ impl NixDb {
         Ok(out)
     }
 
-    /// Takes Nix's GC lock and listens for the roots that clients add
-    /// while the collection runs.
-    pub fn start_gc(&self) -> Result<GcSession> {
+    /// Waits until a collection can start.
+    pub(crate) fn await_gc(&self) -> Result<()> {
         let lock_path = self.state.join("gc.lock");
         let lock = Self::open_lock_file(&lock_path)?;
-        flock(&lock, libc::LOCK_EX)
+        if flock(&lock, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
+            return Ok(());
+        }
+        eprintln!("waiting for the big garbage collector lock...");
+        flock(&lock, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", lock_path.display()))
+    }
+
+    /// Waits for a running collection, and keeps others from starting until
+    /// the file is closed.
+    pub(crate) fn hold_off_gc(&self) -> Result<fs::File> {
+        let lock_path = self.state.join("gc.lock");
+        let lock = Self::open_lock_file(&lock_path)?;
+        if flock(&lock, libc::LOCK_SH | libc::LOCK_NB).is_ok() {
+            return Ok(lock);
+        }
+        eprintln!("waiting for the big garbage collector lock...");
+        flock(&lock, libc::LOCK_SH)
             .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+        Ok(lock)
+    }
+
+    /// Takes Nix's GC lock and listens for the roots that clients add
+    /// while the collection runs. `None` while another process collects or
+    /// holds collections off.
+    pub fn start_gc(&self) -> Result<Option<GcSession>> {
+        let lock_path = self.state.join("gc.lock");
+        let lock = Self::open_lock_file(&lock_path)?;
+        match flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            r => r.map_err(|e| format!("locking '{}': {e}", lock_path.display()))?,
+        }
         let sock_dir = self.state.join("gc-socket");
         fs::create_dir_all(&sock_dir)
             .map_err(|e| format!("creating '{}': {e}", sock_dir.display()))?;
@@ -1219,14 +1361,14 @@ impl NixDb {
         };
         // Roots recorded before the lock was taken.
         roots.lock().unwrap().extend(self.temp_roots()?);
-        Ok(GcSession {
+        Ok(Some(GcSession {
             _lock: lock,
             sock,
             roots,
             pending,
             stop,
             thread: Some(thread),
-        })
+        }))
     }
 }
 
@@ -1883,7 +2025,16 @@ mod tests {
             .join(std::process::id().to_string());
         let read = || fs::read_to_string(&file).unwrap();
         assert!(read().contains(a.base_name()) && read().contains(b.base_name()));
-        store.release_temp_roots(Some(&[a.clone()].into())).unwrap();
+        store.release_temp_roots().unwrap();
+        store.add_temp_root(&b).unwrap();
+        // A path stays as long as one of its holders.
+        let (one, two) = (store.holding(), store.holding());
+        for s in [&one, &one, &two] {
+            s.add_temp_roots([&a, &b]).unwrap();
+        }
+        drop(one);
+        assert!(read().contains(a.base_name()));
+        drop(two);
         assert_eq!(read(), format!("{}\0", store.dir.print(&b)));
         // Rooting again appends after the kept roots.
         store.add_temp_root(&a).unwrap();
@@ -1894,11 +2045,10 @@ mod tests {
         // Nothing is dropped while a collector holds the GC lock.
         let gc = NixDb::open_lock_file(&tmp.join("var/nix/gc.lock")).unwrap();
         flock(&gc, libc::LOCK_EX).unwrap();
-        store.release_temp_roots(None).unwrap();
+        store.release_temp_roots().unwrap();
         assert!(read().contains(b.base_name()));
         drop(gc);
-        store.add_temp_root(&a).unwrap();
-        store.release_temp_roots(None).unwrap();
+        store.release_temp_roots().unwrap();
         assert_eq!(read(), "");
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1911,19 +2061,20 @@ mod tests {
         let none = BTreeSet::new();
         let path = |n: &str| store.add_text(n, n.as_bytes(), &none).unwrap();
         let (a, b) = (path("a"), path("b"));
-        store.release_temp_roots(None).unwrap();
+        store.release_temp_roots().unwrap();
         let state = tmp.join("var/nix");
         let db = NixDb::open(&state, &store.dir).unwrap();
-        let gc = db.start_gc().unwrap();
+        let gc = db.start_gc().unwrap().unwrap();
+        assert!(db.start_gc().unwrap().is_none());
         assert!(gc.roots().is_empty());
-        db.add_temp_root(&a).unwrap();
+        db.add_temp_roots([&a], None).unwrap();
         assert_eq!(gc.roots(), [a.clone()].into());
         assert!(!gc.begin_removal(a.hash_part()));
         assert!(gc.begin_removal(b.hash_part()));
         let ended = AtomicBool::new(false);
         std::thread::scope(|s| {
             s.spawn(|| {
-                db.add_temp_root(&b).unwrap();
+                db.add_temp_roots([&b], None).unwrap();
                 assert!(ended.load(Ordering::SeqCst));
             });
             while !gc.roots().contains(&b) {
@@ -1935,7 +2086,7 @@ mod tests {
         });
         assert!(format!("{db:?}").contains("state"));
         drop(gc);
-        db.release_temp_roots(None).unwrap();
+        db.release_temp_roots().unwrap();
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -11,6 +11,7 @@ use cranix_eval::{Eval, Value};
 
 use crate::Cli;
 use crate::flake_cmd::{self, FlakeFlags};
+use crate::installable::{self, Source};
 use crate::profiles::absolute;
 
 /// `nix fmt` and `nix formatter …`: `build` builds and links the program,
@@ -30,7 +31,8 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
         }
     };
     let mut args = rest.to_vec();
-    let flags = take_formatter_flags(&mut args)?;
+    let source = take_formatter_flags(&mut args)?;
+    let flags = &source.flags;
     let (mine, extra): (Vec<String>, Vec<String>) = match args.iter().position(|a| a == "--") {
         Some(i) => (args[..i].to_vec(), args[i + 1..].to_vec()),
         None => (args.clone(), Vec::new()),
@@ -68,7 +70,16 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
     };
     let ev = flake_cmd::new_eval(cli, flags.impure)?;
     (|| -> Result<(), String> {
-        let formatter = select_formatter(&ev, cli, &flags, &flake)?;
+        let formatter = if source.is_value() {
+            let v = source.select(&ev, cli, &mut None, ".");
+            let v = v.map_err(|e| crate::render_error(&ev, cli, &e))?;
+            if sub == "run" {
+                return Err("the formatter that runs is that of a flake".into());
+            }
+            v
+        } else {
+            select_formatter(&ev, cli, flags, &flake)?
+        };
         let drvs = flake_cmd::drvs_of(&ev, cli, &formatter).map_err(|e| e.to_string())?;
         let outs = flake_cmd::realise(&ev, cli, &drvs)?;
         if let Some(o) = outs.first() {
@@ -115,7 +126,7 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
 
 /// The flake options of the formatter commands; `--json`, the out-link
 /// options and the arguments after `--` stay for the command.
-fn take_formatter_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
+fn take_formatter_flags(args: &mut Vec<String>) -> Result<Source, String> {
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let after = args.split_off(end);
     // The flake options only; everything else (targets, --json, the
@@ -125,16 +136,20 @@ fn take_formatter_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
     while let Some(a) = it.next() {
         let takes_value = matches!(
             a.as_str(),
-            "--update-input"
+            "-f" | "--file"
+                | "--expr"
+                | "--update-input"
                 | "--override-input"
                 | "--override-flake"
                 | "--reference-lock-file"
                 | "--output-lock-file"
         );
+        let two = matches!(a.as_str(), "--override-input" | "--override-flake");
         if takes_value {
             flake.push(a);
-            if let Some(v) = it.next() {
-                flake.push(v);
+            flake.extend(it.next());
+            if two {
+                flake.extend(it.next());
             }
         } else if matches!(
             a.as_str(),
@@ -151,7 +166,7 @@ fn take_formatter_flags(args: &mut Vec<String>) -> Result<FlakeFlags, String> {
             args.push(a);
         }
     }
-    let flags = flake_cmd::take_flake_flags(&mut flake)?;
+    let flags = installable::take_source(&mut flake)?;
     args.extend(after);
     Ok(flags)
 }

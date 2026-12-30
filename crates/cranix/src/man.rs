@@ -117,6 +117,10 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     ("edit", "open the file that defines a package in an editor"),
     ("bundle", "make an app run outside of the store"),
+    (
+        "upgrade-nix",
+        "install the latest release of Nix into its profile",
+    ),
     ("help", "show the manual page of a command"),
     ("help-stores", "describe the kinds of stores"),
     (

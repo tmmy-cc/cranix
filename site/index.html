@@ -391,16 +391,14 @@
                         <li>Builds with sandboxes on Linux and macOS, build users, and remote builders over <code>ssh-ng://</code> and <code>ssh://</code>.</li>
                         <li><code>nix-env</code> and <code>nix profile</code>, sharing profiles with Nix; <code>nix-shell</code>, <code>nix develop</code>, <code>nix repl</code>; shell completion for bash, zsh and fish.</li>
                         <li>Error messages in Nix 2.35.6’s format, with source positions, traces and hints, and the <code>--debugger</code>.</li>
-                        <li>Over 1,600 command lines of <code>nix</code> and the <code>nix-*</code> commands print what Nix prints and exit with its status. Every change is tested against Nix this way.</li>
+                        <li>Over 2,100 command lines of <code>nix</code> and the <code>nix-*</code> commands print what Nix prints and exit with its status. Every change is tested against Nix this way.</li>
                         <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix or Lix in place.</li>
                     </ul>
                     <h3>Target version</h3>
                     <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
                     <h3>What doesn’t, yet</h3>
                     <ul>
-                        <li><code>nix upgrade-nix</code>: <code>cranix-installer upgrade</code> does its work.</li>
-                        <li>Collecting garbage directly in a store while a cranix daemon has it open. Through the daemon, which is what commands use by default, it works.</li>
-                        <li>Some rarely used options. An option that is missing ends with an error.</li>
+                        <li>Plugins: the libraries in <code>plugin-files</code> are made for Nix’s own evaluator. cranix names them and does not load them.</li>
                     </ul>
                     <p>Found a difference from Nix 2.35.6? That’s a bug: please <a href="https://github.com/tmmy-cc/cranix/issues">open an issue</a>.</p>
                 </div>
@@ -663,6 +661,7 @@
                         <li><a href="man/cranix-store-serve.1.html"><code>cranix-store-serve(1)</code></a> serve the store to ssh:// clients</li>
                         <li><a href="man/cranix-store-sign.1.html"><code>cranix-store-sign(1)</code></a> add signatures to local store paths with key files, PKCS#11 keys or a remote signer</li>
                         <li><a href="man/cranix-store-verify.1.html"><code>cranix-store-verify(1)</code></a> check that store paths are there and have not been modified</li>
+                        <li><a href="man/cranix-upgrade-nix.1.html"><code>cranix-upgrade-nix(1)</code></a> install the latest release of Nix into its profile</li>
                         <li><a href="man/cranix-vuln-db.1.html"><code>cranix-vuln-db(1)</code></a> maintain the vulnerability database</li>
                         <li><a href="man/cranix-vuln-db-import.1.html"><code>cranix-vuln-db-import(1)</code></a> import OSV or NVD data into the vulnerability database</li>
                         <li><a href="man/cranix-vuln-db-update.1.html"><code>cranix-vuln-db-update(1)</code></a> download the vulnerability database</li>

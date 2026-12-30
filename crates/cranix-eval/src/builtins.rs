@@ -1004,6 +1004,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.store.dir.print(&sp);
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
+        if !ev.read_only.get() {
+            ev.store.hold(&sp);
+        }
         if !ev.read_only.get() && !ev.store.is_readable(&sp) {
             match ev.realiser.get() {
                 Some(r) => r.ensure(&ev.store, &sp),
@@ -1698,13 +1701,13 @@ fn add_value_to_store(
         ),
         None => None,
     };
+    if let Some(e) = &expected
+        && !ev.read_only.get()
+    {
+        ev.store.add_temp_root(e).or_else(err)?;
+    }
     let sp = match &expected {
-        Some(e) if ev.store.is_valid(e) => {
-            if !ev.read_only.get() {
-                ev.store.add_temp_root(e).or_else(err)?;
-            }
-            e.clone()
-        }
+        Some(e) if ev.store.is_valid(e) => e.clone(),
         _ => copy_value_to_store(ev, &p, name, filter, method, &refs)?,
     };
     ev.allow(&sp);

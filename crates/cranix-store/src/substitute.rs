@@ -246,14 +246,14 @@ impl Store {
                 c.with_narinfo_cache(disk)
             })
             .collect();
-        self.subst = s;
+        self.subst = Arc::new(s);
     }
 
     /// A handle on the same store that substitutes from `s`. It shares
     /// the database, locks and signing keys with this one.
     pub fn with_substituters(&self, s: Substituters) -> Store {
         let mut store = self.handle();
-        store.subst = Substituters::default();
+        store.subst = Default::default();
         store.set_substituters(s);
         store
     }
@@ -625,6 +625,9 @@ impl Store {
         paths: &[StorePath],
         logger: Option<&Arc<dyn BuildLogger>>,
     ) -> Result<BTreeSet<StorePath>> {
+        // The paths that are valid already stay, as do the references of
+        // the ones that are fetched.
+        let _ = self.add_temp_roots(paths);
         let requested: Vec<StorePath> = paths
             .iter()
             .filter(|p| !self.is_valid(p))
@@ -647,6 +650,7 @@ impl Store {
                 }
                 match self.lookup(&p) {
                     Some(x) => {
+                        self.add_temp_roots(&x.1.references)?;
                         for r in &x.1.references {
                             if *r != p && !self.is_valid(r) && !plan.contains_key(r) {
                                 next.insert(r.clone());
@@ -797,7 +801,7 @@ impl Store {
         p: &StorePath,
         logger: Option<&Arc<dyn BuildLogger>>,
     ) -> Result<()> {
-        if self.is_valid(p)
+        if self.hold(p)
             || self
                 .substitute_paths_logged(std::slice::from_ref(p), logger)?
                 .is_empty()

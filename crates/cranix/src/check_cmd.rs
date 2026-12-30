@@ -6,16 +6,18 @@ use std::path::{Component, Path, PathBuf};
 use cranix_daemon::client::{Connection, UriKind};
 use cranix_daemon::proto;
 
-use crate::{Cli, installable, progress, remote};
+use crate::store_paths::Operands;
+use crate::{Cli, progress, remote};
 
 /// `store repair INSTALLABLE...`: fetches or builds again what was changed
 /// of the paths.
 pub fn cmd_repair(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
-    let source = installable::take_source(&mut args)?;
-    let specs = installable::only_specs(args)?;
-    let (mut view, items) = installable::resolve(cli, &source, specs)?;
-    for p in view.outputs(&items)? {
+    let mut operands = Operands::new(&mut args, false)?;
+    for a in args {
+        operands.accept(&a)?;
+    }
+    for p in operands.paths(cli)?.1 {
         repair_path(cli, &p)?;
     }
     progress::close();

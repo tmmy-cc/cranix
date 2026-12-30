@@ -10,7 +10,7 @@ use cranix_eval::{Eval, R, Value};
 use regex::{Regex, RegexBuilder};
 
 use crate::flake_cmd::{self, Kind};
-use crate::installable::{self, View};
+use crate::installable::{self, Source, View};
 use crate::objects::Objects;
 use crate::profiles::DrvName;
 use crate::{Cli, JsonPretty, progress};
@@ -212,6 +212,44 @@ fn hits_below(
     Ok(())
 }
 
+/// The one path among `paths`, which `spec` stands for.
+fn single(
+    cli: &Cli,
+    source: &Source,
+    mut paths: BTreeSet<StorePath>,
+    spec: &str,
+) -> Result<StorePath, String> {
+    match (paths.pop_first(), paths) {
+        (Some(p), rest) if rest.is_empty() => Ok(p),
+        _ => Err(format!(
+            "argument '{}' should evaluate to one store path",
+            installable::what(cli, source, spec)
+        )),
+    }
+}
+
+/// The store path that the installable `spec` stands for, which is built,
+/// or its derivation.
+pub fn made(
+    cli: &Cli,
+    source: &Source,
+    spec: &String,
+    derivation: bool,
+) -> Result<StorePath, String> {
+    let spec = std::slice::from_ref(spec);
+    let paths = if derivation {
+        let (mut view, items) = installable::resolve(cli, source, spec.to_vec())?;
+        view.derivers(&items)?
+    } else {
+        let ev = installable::eval_for(cli, source)?;
+        flake_cmd::realise_installables(&ev, cli, source, spec)?
+            .iter()
+            .map(|p| ev.store.dir.parse(p))
+            .collect::<Result<_, _>>()?
+    };
+    single(cli, source, paths, &spec[0])
+}
+
 /// `why-depends PACKAGE DEPENDENCY`: the ways by which the closure of one
 /// path comes to another.
 pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -219,10 +257,12 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
     let source = installable::take_source(&mut args)?;
     let mut all = false;
     let mut precise = false;
+    let mut derivation = false;
     args.retain(|a| {
         all |= a == "-a" || a == "--all";
         precise |= a == "--precise";
-        !matches!(a.as_str(), "-a" | "--all" | "--precise")
+        derivation |= a == "--derivation";
+        !matches!(a.as_str(), "-a" | "--all" | "--precise" | "--derivation")
     });
     let specs = installable::only_specs(args)?;
     let [package, dependency] = &specs[..] else {
@@ -231,24 +271,15 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
             None => "more arguments are required".into(),
         });
     };
-    let single = |mut paths: BTreeSet<StorePath>, spec: &str| match (paths.pop_first(), paths) {
-        (Some(p), rest) if rest.is_empty() => Ok(p),
-        _ => Err(format!(
-            "argument '{}' should evaluate to one store path",
-            installable::what(cli, &source, spec)
-        )),
-    };
-    let ev = installable::eval_for(cli, &source)?;
-    let from = flake_cmd::realise_installables(&ev, cli, &source, std::slice::from_ref(package))?;
-    let from = from
-        .iter()
-        .map(|p| ev.store.dir.parse(p))
-        .collect::<Result<_, _>>()?;
-    let from = single(from, package)?;
+    let from = made(cli, &source, package, derivation)?;
     let mut view = View::open(cli)?;
     // The dependency need not be there.
     let (mut deps, items) = installable::resolve(cli, &source, vec![dependency.clone()])?;
-    let to = single(deps.outputs(&items)?, dependency)?;
+    let to = match derivation {
+        true => deps.derivers(&items)?,
+        false => deps.outputs(&items)?,
+    };
+    let to = single(cli, &source, to, dependency)?;
     if crate::parse_store_path(view.dir(), dependency).is_ok() {
         view.missing([&to])?;
     }

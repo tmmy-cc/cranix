@@ -195,6 +195,8 @@ struct Conn<'d> {
     /// The store with the substituters the client chose, when they differ
     /// from the daemon's.
     chosen: Option<Store>,
+    /// The daemon's store, with the temporary roots of this connection.
+    base: Arc<Store>,
 }
 
 /// The build mode of `--check` and `--rebuild`.
@@ -437,10 +439,12 @@ impl Daemon {
             },
             substitute: true,
             chosen: None,
+            base: Arc::new(self.store.holding()),
         };
         // An entry per connection, so the daemon knows when none is left.
         self.temp_roots.lock().unwrap().entry(id).or_default();
         let res = c.run();
+        drop(c);
         self.release_client_roots(id);
         match res {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
@@ -449,21 +453,15 @@ impl Daemon {
         }
     }
 
-    /// Forgets the temporary roots of client `id`. On a store with Nix's
-    /// database the daemon's own roots file drops the paths no other
-    /// client holds, and everything once the last client is gone (the
-    /// store roots what it writes for any client, not only these paths).
+    /// Forgets the temporary roots of client `id`. Those in the daemon's
+    /// file ended with the client's handle on the store; once the last
+    /// client is gone, none are left.
     fn release_client_roots(&self, id: u64) {
         let mut roots = self.temp_roots.lock().unwrap();
-        let mine = roots.remove(&id).unwrap_or_default();
-        let r = if roots.is_empty() {
-            self.store.release_temp_roots(None)
-        } else {
-            let held: BTreeSet<StorePath> = roots.values().flatten().cloned().collect();
-            self.store
-                .release_temp_roots(Some(&mine.difference(&held).cloned().collect()))
-        };
-        if let Err(e) = r {
+        roots.remove(&id);
+        if roots.is_empty()
+            && let Err(e) = self.store.release_temp_roots()
+        {
             eprintln!("warning: {e}");
         }
     }
@@ -485,7 +483,7 @@ impl<'d> Conn<'d> {
     }
 
     fn store(&self) -> &Store {
-        self.chosen.as_ref().unwrap_or(&self.d.store)
+        self.chosen.as_ref().unwrap_or(&self.base)
     }
 
     fn add_temp_root(&self, p: &StorePath) {
@@ -497,7 +495,7 @@ impl<'d> Conn<'d> {
             .or_default()
             .insert(p.clone());
         // Nix's collector sees it as well, on a store with Nix's database.
-        if let Err(e) = self.d.store.add_temp_root(p) {
+        if let Err(e) = self.base.add_temp_root(p) {
             eprintln!("warning: {e}");
         }
     }
@@ -1432,6 +1430,7 @@ impl<'d> Conn<'d> {
             d: self.d,
             trusted: self.trusted,
             id: self.id,
+            base: Arc::clone(&self.base),
         }
     }
 
@@ -1474,6 +1473,22 @@ impl<'d> Conn<'d> {
             5 => GcAction::DeleteDeadWithinWithReferrers,
             a => return Err(format!("invalid garbage collector action {a}")),
         };
+        loop {
+            if let Some(r) = self.try_collect(action, specific.clone(), referrers, max_freed)? {
+                return Ok(r);
+            }
+            // Other clients go on while another process collects.
+            self.store().await_gc()?;
+        }
+    }
+
+    fn try_collect(
+        &self,
+        action: GcAction,
+        specific: Option<BTreeSet<StorePath>>,
+        referrers: bool,
+        max_freed: u64,
+    ) -> Result<Option<(Vec<StorePath>, u64)>> {
         let _g = self.d.gc.write().unwrap();
         let roots = self.d.all_temp_roots();
         let s = self.store();
@@ -1491,17 +1506,19 @@ impl<'d> Conn<'d> {
                         }
                     }
                 }
-                let (dead, _) =
-                    s.collect_garbage_with(GcAction::ReturnDead, &BTreeSet::new(), &roots, 0)?;
+                let none = BTreeSet::new();
+                let Some((dead, _)) = s.try_collect(GcAction::ReturnDead, &none, &roots, 0)? else {
+                    return Ok(None);
+                };
                 let dead: BTreeSet<StorePath> =
                     dead.into_iter().filter(|p| paths.contains(p)).collect();
                 if dead.is_empty() {
-                    return Ok((Vec::new(), 0));
+                    return Ok(Some((Vec::new(), 0)));
                 }
-                s.collect_garbage_with(GcAction::DeleteSpecific, &dead, &roots, max_freed)
+                s.try_collect(GcAction::DeleteSpecific, &dead, &roots, max_freed)
             }
             (action, specific) => {
-                s.collect_garbage_with(action, &specific.unwrap_or_default(), &roots, max_freed)
+                s.try_collect(action, &specific.unwrap_or_default(), &roots, max_freed)
             }
         }
     }
@@ -1534,6 +1551,9 @@ impl<'d> Conn<'d> {
     /// Substitutes the invalid ones among `paths`, with progress sent to
     /// the client, and roots them for this connection.
     fn substitute(&self, paths: &[StorePath]) -> Result<()> {
+        for p in paths {
+            self.add_temp_root(p);
+        }
         let missing: Vec<StorePath> = paths
             .iter()
             .filter(|p| !self.store().is_valid(p))
@@ -1599,7 +1619,7 @@ impl<'d> Conn<'d> {
         }
         settings.set("substituters", &urls.join(" "))?;
         let caches = Substituters::from_settings(&settings)?;
-        self.chosen = Some(self.d.store.with_substituters(caches));
+        self.chosen = Some(self.base.with_substituters(caches));
         Ok(())
     }
 
@@ -1718,7 +1738,7 @@ impl<'d> Conn<'d> {
             };
             for o in d.outputs.values() {
                 if let Some(p) = &o.path {
-                    self.d.store.add_temp_root(p).ok();
+                    self.base.add_temp_root(p).ok();
                 }
             }
         }
@@ -1753,7 +1773,7 @@ impl<'d> Conn<'d> {
             };
             for (name, p) in outs {
                 if outputs.as_ref().is_none_or(|o| o.contains(name)) {
-                    let _ = self.d.store.add_temp_root(p);
+                    let _ = self.base.add_temp_root(p);
                 }
             }
         }
@@ -2121,6 +2141,7 @@ struct ImportCtx<'d> {
     d: &'d Daemon,
     trusted: bool,
     id: u64,
+    base: Arc<Store>,
 }
 
 impl ImportCtx<'_> {
@@ -2134,7 +2155,7 @@ impl ImportCtx<'_> {
         check_sigs: bool,
         nar: &mut dyn Read,
     ) -> Result<()> {
-        let s = &self.d.store;
+        let s = &self.base;
         let settings = &self.d.config.settings;
         let check = settings.require_sigs && (check_sigs || !self.trusted);
         if check && !info.is_trusted(&s.dir, &self.d.keys, &reg.sigs) {
@@ -2166,7 +2187,7 @@ pub fn build_basic_result(
 ) -> BuildResult {
     let valid = s
         .output_paths(drv_path, drv)
-        .is_ok_and(|o| o.values().all(|p| s.is_valid(p)));
+        .is_ok_and(|o| o.values().all(|p| s.hold(p)));
     let start = now();
     let (mut res, outputs) = if valid {
         (

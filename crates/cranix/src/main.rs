@@ -49,6 +49,7 @@ mod nix_shell_cmd;
 mod nix_store_cmd;
 mod nswrapper;
 mod objects;
+mod options;
 mod parse_cmd;
 mod path_info;
 mod prefetch_cmd;
@@ -64,6 +65,7 @@ mod sbom_cmd;
 mod signer_cmd;
 mod source_archive_cmd;
 mod store_paths;
+mod upgrade_cmd;
 mod vuln_cmd;
 
 #[cfg(not(feature = "dhat-heap"))]
@@ -96,7 +98,7 @@ commands:
   print-dev-env [--json] [INSTALLABLE]           print that environment as shell code (direnv's `use flake`) or as JSON
   fmt [ARGS...] [-- FLAGS...]                    run the flake's formatter (formatter run)
   formatter build|run [ARGS...]                  build the flake's formatter, or run it
-  repl [FILE | FLAKE]                            read expressions and print their values
+  repl [--stdin] [FILE | FLAKE]                  read expressions and print their values
   flake metadata|show|lock|update|init|new [FLAKE] [--json]
   flake check [--no-build] [--all-systems] [--keep-going] [--print-out-paths] [-o LINK] [FLAKE]   check the outputs of a flake and build its checks
   flake archive [--json] [--to URL] [--dry-run] [--no-check-sigs] [FLAKE]   fetch a flake and its inputs, or copy them to a store
@@ -114,27 +116,28 @@ commands:
   nar pack | dump PATH > out.nar | nar restore DEST < in.nar
   nar ls [-R | --recursive] [-l | --long] [-d | --directory] [--json] NAR PATH | nar cat NAR PATH   look into a NAR
   log INSTALLABLE...   print the build logs, from here or a cache
-  why-depends [-a | --all] [--precise] PACKAGE DEPENDENCY   show how one package comes to need another
+  why-depends [-a | --all] [--precise] [--derivation] PACKAGE DEPENDENCY   show how one package comes to need another
   search [--json] [-e | --exclude REGEX] INSTALLABLE REGEX...   find packages by name and description
   edit [INSTALLABLE]   open the file that defines a package in $EDITOR
-  bundle [--bundler FLAKE] [-o | --out-link LINK] [INSTALLABLE]   make an app run outside of the store
+  upgrade-nix [--dry-run] [-p | --profile PATH] [--nix-store-paths-url URL]   install the latest release of Nix into its profile
+  bundle [-B | --bundler FLAKE] [-o | --out-link LINK] [INSTALLABLE]   make an app run outside of the store
   help [COMMAND...] | help-stores   show the manual page of a command, or the kinds of stores
-  store add [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
+  store add [--dry-run] [--mode nar|flat|git] [--hash-algo ALGO] [-n|--name NAME] PATH
   store closure PATH... | gc [--dry-run | --max N | --print-roots | --print-live | --print-dead] | ls
   store info [--json] [--paths]   the URL, version and trust of the store (`ping` is the old name)
   store cat PATH   print a file of the store
   store ls [-R | --recursive] [-l | --long] [-d | --directory] [--json] PATH   list the files of a store path
-  store repair INSTALLABLE...   fetch or build changed paths again
+  store repair [-r] [--all | --stdin] [--derivation] [INSTALLABLE...]   fetch or build changed paths again
   store copy-log [--from URL] [--to URL] INSTALLABLE...   copy build logs between stores
   store make-content-addressed [--json] [--from URL] [--to URL] [-r] [--all | --stdin] [INSTALLABLE...]   rewrite the closure to content-addressed form
   store verify [-r] [--all] [--no-contents] [--check-contents] [--no-trust] [-n | --sigs-needed N] [-s | --substituter URL] [INSTALLABLE...]   check that paths are unchanged and signed by trusted keys; without paths, that the whole store is unchanged
   store optimise   hard-link identical files of the store
   store copy-sigs (-s | --substituter) URL [-r] [--all] [INSTALLABLE...]   add the signatures other stores have
-  store diff-closures BEFORE AFTER   the packages and versions that differ between two closures
+  store diff-closures [--derivation] BEFORE AFTER   the packages and versions that differ between two closures
   store prefetch-file [--json] [--name NAME] [--executable | --unpack] [--expected-hash HASH] [--hash-type ALGO] URL   download a file into the store
   store dump-path INSTALLABLE   print the NAR of a store path
   store path-from-hash-part HASH   print the valid path with that hash part
-  store add-path | add-file [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
+  store add-path | add-file [--dry-run] [-n|--name NAME] PATH   old names of store add (add-file: --mode flat)
   store delete [-r] [--skip-alive | --skip-live] [--also-referrers] [--ignore-liveness] [--all | --stdin] [INSTALLABLE...]
   store path-info [-f FILE | --expr E] [--json [--json-format N]] [-r] [-s | --size] [-S | --closure-size] [-h | --human-readable] [--sigs] [--derivation] [--all | --stdin] [INSTALLABLE...]
   store sign (-k KEY | --signer URL) [-r] [--all | --stdin] [INSTALLABLE...]   add signatures to paths;
@@ -173,13 +176,13 @@ commands:
              [--meta] [-A ATTR] [--system-filter SYSTEM]
         | --rollback | --list-generations | --switch-generation N | -S | --switch-profile PATH | --delete-generations old|Nd|+N|N...
                                                  manage a profile with manifest.nix, as nix-env does
-  profile add INSTALLABLE... [--priority N] | remove|upgrade NAME... | --regex REGEX | --all
+  profile add [--stdin] INSTALLABLE... [--priority N] | remove|upgrade NAME... | --regex REGEX | --all
         | list|rollback|history|diff-closures|wipe-history [--profile PATH]
                                                  manage a profile with manifest.json, as nix profile does
   store load-db < REGINFO | store dump-db [PATH...]   read or write path registrations in
                                                  Nix's format (nix-store --load-db/--dump-db)
   show-config, --version                        as in Nix
-  daemon [--daemon] [--stdio] [--socket|--socket-path PATH] [--force-trusted|--force-untrusted]
+  daemon [--daemon] [--stdio] [--socket|--socket-path PATH] [--force-trusted|--force-untrusted|--default-trust] [--process-ops]
                                                  serve the store to Nix clients
 
 global options:
@@ -238,6 +241,8 @@ struct Cli {
     debugger: bool,
     /// Leaves out what is no warning or error.
     quiet: bool,
+    /// Shows what builders print.
+    print_logs: bool,
     /// The configuration files, the environment and the command line's
     /// settings, in that order of precedence.
     settings: Settings,
@@ -250,6 +255,8 @@ enum ArgVal {
     Str(String),
     /// An expression, with the directory that its paths are relative to.
     ExprAt(String, String),
+    /// The text of a file.
+    File(String),
 }
 
 fn parse_search(s: &str) -> Option<(String, String)> {
@@ -334,6 +341,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
         show_trace: false,
         debugger: false,
         quiet: false,
+        print_logs: false,
         settings: Settings::load()?,
         rest: Vec::new(),
     };
@@ -398,8 +406,7 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             "--arg-from-file" => {
                 let n = val("--arg-from-file")?;
                 let f = val("--arg-from-file")?;
-                let s = std::fs::read_to_string(&f).map_err(|e| format!("reading '{f}': {e}"))?;
-                cli.args.push((n, ArgVal::Str(s)));
+                cli.args.push((n, ArgVal::File(f)));
             }
             "--arg-from-stdin" => {
                 let n = val("--arg-from-stdin")?;
@@ -433,7 +440,21 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
                     }
                 }
             }
+            "--refresh" => {
+                for name in [
+                    "tarball-ttl",
+                    "narinfo-cache-negative-ttl",
+                    "narinfo-cache-positive-ttl",
+                ] {
+                    cli.settings.set(name, "0")?;
+                }
+            }
+            "-L" | "--print-build-logs" => cli.print_logs = true,
             "--relaxed-sandbox" => cli.settings.set("sandbox", "relaxed")?,
+            "-j" => {
+                let v = val("-j")?;
+                cli.settings.set("max-jobs", &v)?;
+            }
             // `-j4`, the short form of `--max-jobs 4`.
             f if f.starts_with("-j") && f[2..].starts_with(|c: char| c.is_ascii_digit()) => {
                 cli.settings.set("max-jobs", &f[2..])?
@@ -963,6 +984,8 @@ fn run() -> Result<(), String> {
             }
             multicall::Plan::Native(n) => return multicall::run_native(n),
         }
+    } else if std::env::var_os(multicall::WORDS).is_none() {
+        argv = options::tidy(argv, false)?;
     }
     run_command(argv)
 }
@@ -1012,6 +1035,7 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "why-depends" => explore_cmd::cmd_why_depends(&cli, &args),
         "search" => explore_cmd::cmd_search(&cli, &args, json),
         "edit" => explore_cmd::cmd_edit(&cli, &args),
+        "upgrade-nix" => upgrade_cmd::cmd_upgrade_nix(&cli, &args),
         "bundle" => bundle_cmd::cmd_bundle(&cli, &args),
         "help" => man::cmd_help(&args),
         "help-stores" => {
@@ -1118,13 +1142,22 @@ fn take_json_pretty(args: &mut Vec<String>, cmd: &str) -> bool {
             | "man"
             | "copy"
             | "print-dev-env"
+            | "derivation"
     );
+    // Nix has the options for commands that print none too.
+    let ignored = !cmd.starts_with("nix-") && !cmd.starts_with("--") && !cmd.starts_with("__");
     let mut pretty = std::io::stdout().is_terminal();
     let mut keep = Vec::new();
-    for a in std::mem::take(args) {
+    let mut it = std::mem::take(args).into_iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
-            "--pretty" if prints_json => pretty = true,
-            "--no-pretty" if prints_json => pretty = false,
+            // What follows belongs to another program.
+            "--" | "-c" | "--command" => {
+                keep.push(a);
+                keep.extend(it.by_ref());
+            }
+            "--pretty" if prints_json || ignored => pretty = true,
+            "--no-pretty" if prints_json || ignored => pretty = false,
             _ => keep.push(a),
         }
     }
@@ -1343,6 +1376,7 @@ pub(crate) fn render_error(ev: &Eval, cli: &Cli, e: &cranix_eval::EvalError) -> 
 fn build_options(cli: &Cli) -> BuildOptions {
     let mut opts = cli.settings.build_options();
     opts.logger = progress::logger();
+    opts.print_logs |= cli.print_logs;
     opts
 }
 
@@ -1436,11 +1470,9 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
 }
 
 /// Where a wrong command line of `cranix` says to look; `nix` does not.
-pub(crate) fn try_help() -> &'static str {
-    match multicall::program() {
-        Some(_) => "",
-        None => "\nTry 'cranix --help' for more information.",
-    }
+pub(crate) fn try_help() -> String {
+    let program = multicall::program().unwrap_or("cranix");
+    format!("\nTry '{program} --help' for more information.")
 }
 
 /// `message` about a wrong command line of `program`, with where to read how
@@ -1608,12 +1640,27 @@ https://nix.dev/manual/nix/stable/language/syntax.html#functions."
         let val = match a {
             ArgVal::Expr(e) => ev.eval_string(e, &cwd())?,
             ArgVal::Str(s) => Value::str(s.as_str()),
+            ArgVal::File(f) => Value::str(argument_file(f)?),
             ArgVal::ExprAt(e, base) => ev.eval_string(e, base)?,
         };
         entries.push((Sym::new(name), val));
     }
     let r = ev.call(&v, Value::attrs(Attrs::from_unsorted(entries)))?;
     ev.force(&r)
+}
+
+/// Fails if a file of `--arg-from-file` cannot be read.
+fn check_argument_files(cli: &Cli) -> cranix_eval::R<()> {
+    cli.args.iter().try_for_each(|(_, a)| match a {
+        ArgVal::File(f) => argument_file(f).map(drop),
+        _ => Ok(()),
+    })
+}
+
+/// The text of the file that `--arg-from-file` names.
+fn argument_file(f: &str) -> cranix_eval::R<String> {
+    std::fs::read_to_string(f)
+        .or_else(|e| cranix_eval::eval::err(format!("opening file \"{f}\": {e}")))
 }
 
 /// The derivations named by a value, with the output each one selects.
@@ -2377,6 +2424,10 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     let mut eval_args = Vec::new();
     let mut rest = rest.to_vec();
     let mut as_json = false;
+    // Whether the paths are known without a look at the build trace.
+    let mut chosen = false;
+    // Whether the closures are meant.
+    let mut recursive = false;
     // The installables of Nix, which `--file` of cranix's own form takes too.
     if multicall::program().is_some() || rest.iter().any(|a| a == "-f" || a == "--file") {
         let source = installable::take_source(&mut rest)?;
@@ -2384,13 +2435,23 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
             as_json |= a == "--json";
             a != "--json"
         });
-        let mut specs = installable::only_specs(std::mem::take(&mut rest))?;
-        if specs.is_empty() {
-            specs.push(if source.is_value() { "" } else { "." }.into());
+        let mut operands = store_paths::Operands::of(source);
+        for a in std::mem::take(&mut rest) {
+            operands.accept(&a)?;
         }
+        operands.complete()?;
         let dir = ev.store.dir.clone();
         let mut same = Some(ev.clone());
-        for item in installable::items_of(cli, &source, &specs, &dir, &mut same)?.concat() {
+        let (source, specs) = (&operands.source, &operands.specs);
+        let items = installable::items_of(cli, source, specs, &dir, &mut same)?.concat();
+        if operands.all {
+            opaque = installable::View::open(cli)?.all()?;
+        } else if operands.derivation {
+            opaque = installable::View::open(cli)?.derivers(&items)?;
+        }
+        recursive = operands.recursive;
+        chosen = operands.all || operands.derivation;
+        for item in items.into_iter().filter(|_| !chosen) {
             match item {
                 installable::Item::Path(p, _) => {
                     opaque.insert(p);
@@ -2405,7 +2466,10 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
             }
         }
     }
-    let by_nix = !wanted.is_empty() || !opaque.is_empty();
+    if multicall::program().is_some() {
+        cli.settings.require_feature("ca-derivations")?;
+    }
+    let by_nix = chosen || !wanted.is_empty() || !opaque.is_empty();
     for a in &rest {
         match a.split_once('^') {
             Some((d, outs)) => {
@@ -2490,6 +2554,9 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
             }
             opaque.insert(path);
         }
+    }
+    if recursive {
+        opaque = installable::View::open(cli)?.closure(opaque)?;
     }
     let mut out = std::io::stdout().lock();
     let json_out = as_json || t.flags.contains("--json");
@@ -2708,6 +2775,7 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--" => pos.extend(it.by_ref().cloned()),
             "--type" | "--algo" | "--hash-algo" => {
                 let name = it.next().ok_or(format!("{a} requires an argument"))?;
                 algo = Some(HashAlgo::parse(name)?);
@@ -2728,12 +2796,18 @@ fn cmd_hash(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut mode = mode.as_str();
     // The conversions by the names before `convert`.
     if let Some(to @ ("base16" | "base32" | "base64" | "sri")) = mode.strip_prefix("to-") {
+        // `nix-hash` has these conversions too.
+        if matches!(multicall::program(), None | Some("nix")) {
+            cranix_fetchers::warn(
+                "The old format conversion subcommands of `nix hash` were deprecated in favor of `nix hash convert`.",
+            );
+        }
         let to = if to == "base32" { "nix32" } else { to };
         enc = format(Some(&to.to_string()))?;
         mode = "convert";
     }
     let of = algo.unwrap_or(HashAlgo::Sha256);
-    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("opening file \"{p}\": {e}"));
     for it in items {
         let h = match mode {
             "path" => match ingestion {
@@ -2960,6 +3034,7 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             let mut text = false;
             let mut algo = HashAlgo::Sha256;
             let mut name_opt = None;
+            let mut dry_run = false;
             let mut paths = Vec::new();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
@@ -2978,6 +3053,7 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                     "-n" | "--name" => {
                         name_opt = Some(it.next().ok_or("--name requires an argument")?.clone())
                     }
+                    "--dry-run" => dry_run = true,
                     p => paths.push(p.to_string()),
                 }
             }
@@ -3006,12 +3082,18 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                         }
                         let text =
                             std::fs::read(path).map_err(|e| format!("reading '{p}': {e}"))?;
-                        store.add_text(&name, &text, &BTreeSet::new())?
+                        if dry_run {
+                            let hash = Hash::sha256(&text);
+                            store.dir.make_text_path(&name, &hash, &BTreeSet::new())?
+                        } else {
+                            store.add_text(&name, &text, &BTreeSet::new())?
+                        }
                     }
+                    false if dry_run => store.path_of_fixed(path, &name, mode, algo)?,
                     false => store.add_fixed(path, &name, mode, algo)?,
                 };
                 // With a daemon store the path belongs in the daemon's.
-                if let Some(u) = &cli.remote {
+                if let Some(u) = cli.remote.as_ref().filter(|_| !dry_run) {
                     remote::Session::open(u)?.copy_closure(&store, std::slice::from_ref(&sp))?;
                 }
                 writeln!(out, "{}", store.dir.print(&sp)).ok();
@@ -3565,36 +3647,27 @@ fn render_size(value: i64) -> String {
 /// `store diff-closures BEFORE AFTER`: the packages and versions that
 /// differ between two closures, and size changes of 8 KiB or more.
 fn cmd_diff_closures(cli: &Cli, args: &[String]) -> Result<(), String> {
-    let [before, after] = args else {
-        return Err(match args.len() {
+    let mut args = args.to_vec();
+    let source = installable::take_source(&mut args)?;
+    let given = args.len();
+    args.retain(|a| a != "--derivation");
+    let derivation = args.len() < given;
+    let specs = installable::only_specs(args)?;
+    let [before, after] = &specs[..] else {
+        return Err(match specs.len() {
             0 | 1 => "more arguments are required".to_string(),
-            _ => format!("unexpected argument '{}'", args[2]),
+            _ => format!("unexpected argument '{}'", specs[2]),
         });
     };
-    let packages = |arg: &String| -> Result<_, String> {
-        match &cli.remote {
-            Some(u) => {
-                let mut sess = remote::Session::open(u)?;
-                let dir = sess.store_dir()?;
-                let root = parse_store_path(&dir, arg)?;
-                let mut lookup = |p: &StorePath| {
-                    Ok(sess
-                        .query_path_info(p)?
-                        .map(|i| (i.references.iter().cloned().collect(), i.nar_size)))
-                };
-                closure_packages(&mut lookup, &dir, &root)
-            }
-            None => {
-                let store = open_local_store(cli)?;
-                let root = parse_store_path(&store.dir, arg)?;
-                let mut lookup = |p: &StorePath| {
-                    Ok(store
-                        .query_info(p)?
-                        .map(|i| (i.references.iter().cloned().collect(), i.nar_size)))
-                };
-                closure_packages(&mut lookup, &store.dir, &root)
-            }
-        }
+    let packages = |spec: &String| -> Result<_, String> {
+        let root = explore_cmd::made(cli, &source, spec, derivation)?;
+        let mut view = installable::View::open(cli)?;
+        let dir = view.dir().clone();
+        let mut lookup = |p: &StorePath| {
+            let found = view.info(p)?;
+            Ok(found.map(|e| (e.info.references.iter().cloned().collect(), e.info.nar_size)))
+        };
+        closure_packages(&mut lookup, &dir, &root)
     };
     let before = packages(before)?;
     let after = packages(after)?;
@@ -3986,6 +4059,10 @@ fn cmd_key(settings: &Settings, args: &[String]) -> Result<(), String> {
                          | key convert-secret-to-public [--pkcs11 URI] < KEY | key convert-public-to-pem < PUBKEY";
     match args.first().map(String::as_str) {
         Some("generate-secret") => match &args[1..] {
+            [] if multicall::program().is_some() => Err(usage_error(
+                "nix",
+                "required argument '--key-name' is missing",
+            )),
             [f, n] if f == "--key-name" => {
                 println!("{}", SecretKey::generate(n)?);
                 Ok(())

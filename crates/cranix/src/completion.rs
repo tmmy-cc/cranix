@@ -607,7 +607,8 @@ pub const COMMANDS: &[Cmd] = &[
                 &["--expr"],
                 &[Any],
                 "load the attributes of the expression into the scope"
-            )
+            ),
+            STDIN
         ],
         Some(Installable)
     ),
@@ -877,6 +878,7 @@ pub const COMMANDS: &[Cmd] = &[
         &[
             INSTALLABLE_FILE,
             INSTALLABLE_EXPR,
+            DERIVATION,
             o!(
                 &["-a", "--all"],
                 &[],
@@ -909,13 +911,30 @@ pub const COMMANDS: &[Cmd] = &[
         &[INSTALLABLE_FILE, INSTALLABLE_EXPR],
         Some(Installable)
     ),
+    c!(
+        "upgrade-nix",
+        &[
+            o!(&["--dry-run"], &[], "print the version and install nothing"),
+            o!(
+                &["-p", "--profile"],
+                &[File],
+                "the profile to upgrade, default the one that nix-env is in"
+            ),
+            o!(
+                &["--nix-store-paths-url"],
+                &[Any],
+                "the file that names the store path of the release for each system"
+            )
+        ],
+        None
+    ),
     fc!(
         "bundle",
         &[
             INSTALLABLE_FILE,
             INSTALLABLE_EXPR,
             o!(
-                &["--bundler"],
+                &["-B", "--bundler"],
                 &[Installable],
                 "the flake with the bundler, default github:NixOS/bundlers"
             ),
@@ -931,11 +950,15 @@ pub const COMMANDS: &[Cmd] = &[
     c!("help-stores", &[], None),
     c!(
         "fmt",
-        &[o!(
-            &["--json"],
-            &[],
-            "accepted for Nix; the formatter's output goes to standard output"
-        )],
+        &[
+            o!(
+                &["--json"],
+                &[],
+                "accepted for Nix; the formatter's output goes to standard output"
+            ),
+            INSTALLABLE_FILE,
+            INSTALLABLE_EXPR
+        ],
         Some(Any)
     ),
     group!(
@@ -972,7 +995,7 @@ pub const COMMANDS: &[Cmd] = &[
         "registry",
         &[
             c!("add", &[REGISTRY], Some(Any)),
-            c!("list", &[], None),
+            c!("list", &[REGISTRY], None),
             c!("remove", &[REGISTRY], Some(Any)),
             c!("pin", &[REGISTRY], Some(Any)),
             c!("resolve", &[], Some(Any)),
@@ -984,6 +1007,7 @@ pub const COMMANDS: &[Cmd] = &[
             c!(
                 "add",
                 &[
+                    o!(&["--dry-run"], &[], "print the path and write nothing"),
                     o!(
                         &["--mode"],
                         &[OneOf(&["nar", "flat", "git"])],
@@ -1048,7 +1072,11 @@ pub const COMMANDS: &[Cmd] = &[
                 Some(Installable)
             ),
             c!("optimise", &[], None),
-            c!("diff-closures", &[], Some(File)),
+            fc!(
+                "diff-closures",
+                &[INSTALLABLE_FILE, INSTALLABLE_EXPR, DERIVATION],
+                Some(Installable)
+            ),
             fc!(
                 "copy-sigs",
                 &[
@@ -1222,7 +1250,14 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             fc!(
                 "repair",
-                &[INSTALLABLE_FILE, INSTALLABLE_EXPR, STDIN],
+                &[
+                    INSTALLABLE_FILE,
+                    INSTALLABLE_EXPR,
+                    DERIVATION,
+                    RECURSIVE,
+                    ALL,
+                    STDIN
+                ],
                 Some(Installable)
             ),
             fc!(
@@ -1600,6 +1635,16 @@ pub const COMMANDS: &[Cmd] = &[
                 "serve on the Unix socket at PATH"
             ),
             o!(&["--force-trusted"], &[], "trust every client"),
+            o!(
+                &["--default-trust"],
+                &[],
+                "trust the clients that trusted-users names, as by default"
+            ),
+            o!(
+                &["--process-ops"],
+                &[],
+                "accepted for Nix; every operation is carried out here"
+            ),
             o!(&["--force-untrusted"], &[], "trust no client")
         ],
         None
@@ -1767,6 +1812,7 @@ pub const COMMANDS: &[Cmd] = &[
             fc!(
                 "add",
                 &[
+                    STDIN,
                     PROFILE,
                     PRIORITY,
                     o!(
@@ -1949,7 +1995,7 @@ fn setting_flags() -> Vec<String> {
 }
 
 /// The number of values a setting flag takes, if `flag` is one.
-fn setting_flag_arity(flag: &str) -> Option<usize> {
+pub fn setting_flag_arity(flag: &str) -> Option<usize> {
     let n = flag.strip_prefix("--")?;
     for n in [
         n,
@@ -2085,7 +2131,13 @@ fn opt_lists<'a>(chain: &[&'a Cmd]) -> Vec<&'a [Opt]> {
     v
 }
 
-fn find_opt<'a>(chain: &[&'a Cmd], w: &str) -> Option<&'a Opt> {
+/// The command `word` below the last of `chain`.
+pub fn command(chain: &[&'static Cmd], word: &str) -> Option<&'static Cmd> {
+    let subs = chain.last().map_or(COMMANDS, |c| c.subs);
+    subs.iter().find(|c| c.name == word)
+}
+
+pub fn find_opt<'a>(chain: &[&'a Cmd], w: &str) -> Option<&'a Opt> {
     opt_lists(chain)
         .into_iter()
         .flatten()
@@ -2237,6 +2289,7 @@ fn completion_cli(before: &[String]) -> Option<crate::Cli> {
         show_trace: false,
         debugger: false,
         quiet: false,
+        print_logs: false,
         settings,
         rest: Vec::new(),
     })

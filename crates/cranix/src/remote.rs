@@ -86,6 +86,18 @@ pub fn use_eval_store(cli: &mut crate::Cli, named: &str) -> Result<(), String> {
 /// directory.
 pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
     let sd = uri.store_dir();
+    if sd == StoreDir::default() && matches!(uri.kind, UriKind::Unix(_)) {
+        // What is read from the daemon's store it has to keep.
+        let (uri, conn) = (uri.clone(), std::sync::Mutex::new(None));
+        cranix_store::set_host_roots(move |p| {
+            let mut conn = conn.lock().unwrap();
+            // Without a daemon there is nobody to ask, now or later.
+            let open = conn.get_or_insert_with(|| cranix_daemon::remote_store::open(&uri).ok());
+            if open.as_mut().is_some_and(|c| c.add_temp_root(p).is_err()) {
+                *open = None;
+            }
+        });
+    }
     if let Some(named) = uri.params.get(EVAL_STORE) {
         let store = match crate::local_url::parse(named)? {
             Some(params) => crate::local_url::open(&params)?,
@@ -726,7 +738,18 @@ pub fn cmd_daemon(store: Store, args: &[String], settings: &Settings) -> Result<
     let mut socket = store.state_dir().join("daemon-socket/socket");
     let mut force: Option<bool> = None;
     let mut it = args.iter();
+    let feature = |name: &str| match crate::multicall::program() {
+        Some(_) => settings.require_feature(name),
+        None => Ok(()),
+    };
+    let mut named = false;
     while let Some(a) = it.next() {
+        if matches!(
+            a.as_str(),
+            "--force-trusted" | "--force-untrusted" | "--default-trust"
+        ) {
+            feature("daemon-trust-override")?;
+        }
         let mut val = || {
             it.next()
                 .cloned()
@@ -737,12 +760,24 @@ pub fn cmd_daemon(store: Store, args: &[String], settings: &Settings) -> Result<
             // nix-daemon's flag for serving the socket, which is the default here.
             "--daemon" => {}
             // `--socket-path` is Nix 2.35's name for it.
-            "--socket" | "--socket-path" => socket = PathBuf::from(val()?),
+            "--socket" | "--socket-path" => {
+                socket = PathBuf::from(val()?);
+                named = a == "--socket-path";
+            }
+            "--default-trust" => force = None,
+            // Every operation is carried out here.
+            "--process-ops" => feature("mounted-ssh-store")?,
             "--force-trusted" => force = Some(true),
             "--force-untrusted" => force = Some(false),
             "-j" => config.build.jobs = val()?.parse().map_err(|_| "invalid -j value")?,
             a => return Err(format!("unknown daemon option '{a}'")),
         }
+    }
+    if stdio && named {
+        return Err(crate::usage_error(
+            crate::multicall::program().unwrap_or("cranix"),
+            "'--stdio' and '--socket-path' are incompatible",
+        ));
     }
     match force {
         Some(true) => config.trusted_users = vec!["*".into()],

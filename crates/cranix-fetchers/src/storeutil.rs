@@ -49,7 +49,7 @@ pub fn host_path(store: &Store, p: &StorePath) -> Option<PathBuf> {
 /// Whether `p` can be read: valid in this store, or present in the
 /// host store at the same logical location.
 pub fn is_available(store: &Store, p: &StorePath) -> bool {
-    store.is_valid(p) || host_path(store, p).is_some()
+    store.hold(p) || host_path(store, p).is_some()
 }
 
 /// The real location of an available path.
