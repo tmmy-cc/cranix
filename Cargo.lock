@@ -253,6 +253,7 @@ dependencies = [
  "cranix-core",
  "cranix-store",
  "flate2",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

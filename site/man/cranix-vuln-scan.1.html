@@ -50,7 +50,8 @@
         <p class="Pp">Check an SBOM against the vulnerability database.</p>
         <p class="Pp">The SBOM is checked against the database that vuln-db update
             downloads. The exit status is 2 when a finding reaches the --fail-on
-            severity and 3 when the database is older than --max-db-age.</p>
+            severity, or is known to be exploited with --fail-on exploited, and 3 when
+            the database is older than --max-db-age.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
@@ -62,8 +63,9 @@
             <i>PATH</i></a></dt>
           <dd>A VEX document whose statements suppress findings.</dd>
           <dt id="fail"><a class="permalink" href="#fail"><b>--fail-on</b>
-            <i>any|low|medium|high|critical</i></a></dt>
-          <dd>Exit with status 2 on a finding of this severity or higher.</dd>
+            <i>any|low|medium|high|critical|exploited</i></a></dt>
+          <dd>Exit with status 2 on a finding of this severity or higher, or one known
+              to be exploited.</dd>
           <dt id="max"><a class="permalink" href="#max"><b>--max-db-age</b>
             <i>VALUE</i></a></dt>
           <dd>Exit with status 3 if the database is older than this, such as 7d.</dd>

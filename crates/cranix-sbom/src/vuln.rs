@@ -7,6 +7,10 @@
 //! - `advisories`: the parts of an advisory that its packages share, as JSON;
 //! - `affected`: the affected versions by `osv:<ecosystem>/<package>` or
 //!   `nvd:<CPE product>`, as JSON;
+//! - `kev`: the entries of CISA's catalogue of known exploited
+//!   vulnerabilities by CVE, as JSON;
+//! - `epss`: the probability by CVE that it is exploited in the next 30
+//!   days, and its percentile;
 //! - `meta`: the time of the update in seconds and the sources, as JSON.
 //!
 //! Ecosystem packages (`pkg:pypi`, `pkg:cargo`, `pkg:npm`, `pkg:golang`)
@@ -16,7 +20,8 @@
 //! version. For the Linux kernel, whose developers assign its CVEs, OSV has
 //! their records: these add the CVEs that the NVD has not analysed, and
 //! clear those that the stable series fixed after the NVD looked. Findings of one vulnerability for components that map to the
-//! same product and version are one finding. OpenVEX statements assess
+//! same product and version are one finding. A patch of the component that
+//! fixes a vulnerability clears it. OpenVEX statements assess
 //! findings: `not_affected` and `fixed` remove them.
 
 use std::cmp::Ordering;
@@ -28,6 +33,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::patches::Patch;
 
 /// Compares versions: runs of digits numerically, other runs as text, a
 /// leading `v` ignored. A version that continues with letters after
@@ -199,24 +205,48 @@ impl Severity {
     }
 }
 
-/// The `--fail-on` threshold: findings at or above it fail the scan.
-/// Findings without a score fail at every threshold.
+/// The `--fail-on` threshold: findings at or above its severity fail the
+/// scan, and with `exploited` those that are known to be exploited. Findings
+/// without a score fail at every severity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Threshold(Severity);
+pub struct Threshold {
+    severity: Option<Severity>,
+    pub exploited: bool,
+}
 
 impl Threshold {
     pub fn parse(s: &str) -> Result<Threshold> {
-        match s {
-            "any" => Ok(Threshold(Severity::None)),
-            "low" | "medium" | "high" | "critical" => Ok(Threshold(Severity::from_name(s))),
-            _ => Err(format!(
-                "--fail-on takes any, low, medium, high or critical, not '{s}'"
-            )),
+        let mut out = Threshold {
+            severity: None,
+            exploited: false,
+        };
+        for word in s.split(',') {
+            let severity = match word {
+                "exploited" => {
+                    out.exploited = true;
+                    continue;
+                }
+                "any" => Severity::None,
+                "low" | "medium" | "high" | "critical" => Severity::from_name(word),
+                _ => {
+                    return Err(format!(
+                        "--fail-on takes any, low, medium, high, critical or exploited, not '{word}'"
+                    ));
+                }
+            };
+            if out.severity.is_some() {
+                return Err("--fail-on takes one severity".into());
+            }
+            out.severity = Some(severity);
         }
+        Ok(out)
     }
 
-    pub fn fails(self, s: Severity) -> bool {
-        s == Severity::Unknown || s >= self.0
+    pub fn fails(self, s: Severity, exploited: bool) -> bool {
+        self.exploited && exploited
+            || self
+                .severity
+                .is_some_and(|t| s == Severity::Unknown || s >= t)
     }
 }
 
@@ -409,6 +439,8 @@ impl DbWriter {
              PRAGMA synchronous = OFF;
              CREATE TABLE meta (updated INTEGER NOT NULL, sources TEXT NOT NULL);
              CREATE TABLE advisories (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE kev (cve TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE epss (cve TEXT PRIMARY KEY, score REAL NOT NULL, percentile REAL NOT NULL) WITHOUT ROWID;
              CREATE TABLE affected (key TEXT NOT NULL, advisory INTEGER NOT NULL, data TEXT NOT NULL);
              BEGIN;",
         )
@@ -475,6 +507,11 @@ impl Drop for DbWriter {
     }
 }
 
+/// The commits that `urls` show.
+fn commits<'a>(urls: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    urls.filter_map(crate::patches::commit).collect()
+}
+
 /// The severity of an OSV record: the highest CVSS 3 base score among its
 /// `severity` entries, else `database_specific.severity`.
 fn osv_severity(r: &Value) -> (Severity, Option<f64>) {
@@ -534,7 +571,27 @@ impl DbWriter {
                 json!({ "ranges": ranges, "versions": a["versions"] }),
             ));
         }
+        let mut fixes = commits(
+            r["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|l| l["type"] == "FIX")
+                .filter_map(|l| l["url"].as_str()),
+        );
+        fixes.extend(
+            r["affected"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|a| a["ranges"].as_array().into_iter().flatten())
+                .filter(|g| g["type"] == "GIT")
+                .flat_map(|g| g["events"].as_array().into_iter().flatten())
+                .filter_map(|e| e["fixed"].as_str())
+                .map(str::to_lowercase),
+        );
         let advisory = json!({
+            "fixes": fixes,
             "id": r["id"],
             "aliases": r["aliases"],
             "summary": r["summary"],
@@ -603,13 +660,84 @@ impl DbWriter {
                 }),
             ));
         }
+        let is_patch = |l: &Value| {
+            let tags = l["tags"].as_array().into_iter().flatten();
+            tags.into_iter().any(|t| t == "Patch")
+        };
+        let fixes = commits(
+            cve["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|l| is_patch(l))
+                .filter_map(|l| l["url"].as_str()),
+        );
         let advisory = json!({
+            "fixes": fixes,
             "id": id,
             "severity": sev.name(),
             "score": score,
             "summary": summary,
         });
         self.add(&advisory, &affected)
+    }
+}
+
+impl DbWriter {
+    /// Adds CISA's catalogue of known exploited vulnerabilities.
+    pub fn add_kev(&self, catalogue: &Value) -> Result<()> {
+        let list = catalogue["vulnerabilities"]
+            .as_array()
+            .filter(|l| !l.is_empty())
+            .ok_or("not a catalogue of known exploited vulnerabilities")?;
+        let mut q = self
+            .db
+            .prepare_cached("INSERT OR REPLACE INTO kev VALUES (?, ?)")
+            .map_err(sql)?;
+        for v in list {
+            let Some(cve) = v["cveID"].as_str() else {
+                continue;
+            };
+            let data = json!({
+                "dateAdded": v["dateAdded"],
+                "dueDate": v["dueDate"],
+                "ransomware": v["knownRansomwareCampaignUse"] == "Known",
+            });
+            q.execute((cve, data.to_string())).map_err(sql)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the EPSS scores of a CSV file with the columns `cve`, `epss`
+    /// and `percentile`.
+    pub fn add_epss(&self, csv: impl std::io::BufRead) -> Result<()> {
+        let mut q = self
+            .db
+            .prepare_cached("INSERT OR REPLACE INTO epss VALUES (?, ?, ?)")
+            .map_err(sql)?;
+        let mut any = false;
+        for l in csv.lines() {
+            let l = l.map_err(|e| e.to_string())?;
+            if l.starts_with('#') || l.starts_with("cve,") || l.trim().is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = l.trim().split(',').collect();
+            let row = match f[..] {
+                [cve, score, percentile] => score
+                    .parse::<f64>()
+                    .ok()
+                    .zip(percentile.parse::<f64>().ok())
+                    .map(|(s, p)| (cve, s, p)),
+                _ => None,
+            };
+            let row = row.ok_or_else(|| format!("not a line of EPSS scores: '{l}'"))?;
+            q.execute(row).map_err(sql)?;
+            any = true;
+        }
+        match any {
+            true => Ok(()),
+            false => Err("no EPSS scores".into()),
+        }
     }
 }
 
@@ -664,6 +792,9 @@ impl<'de> Visitor<'de> for Records<'_> {
 
 pub struct Db {
     pub updated: i64,
+    /// Whether it has the catalogue of known exploited vulnerabilities.
+    pub has_kev: bool,
+    has_epss: bool,
     path: PathBuf,
     db: rusqlite::Connection,
 }
@@ -689,6 +820,8 @@ impl Db {
         .map_err(|e| unusable(&path, e))?;
         let mut db = Db {
             updated: 0,
+            has_kev: false,
+            has_epss: false,
             path,
             db,
         };
@@ -706,8 +839,52 @@ impl Db {
         }
         number("SELECT count(*) FROM (SELECT 1 FROM advisories LIMIT 1)")?;
         number("SELECT count(*) FROM (SELECT 1 FROM affected LIMIT 1)")?;
-        db.updated = number("SELECT updated FROM meta")?;
+        let updated = number("SELECT updated FROM meta")?;
+        // A database of an earlier version has no such tables.
+        let has = |t: &str| {
+            let n = number(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('kev', 'epss')",
+            )?;
+            Ok::<bool, String>(
+                n == 2 && number(&format!("SELECT count(*) FROM (SELECT 1 FROM {t} LIMIT 1)"))? > 0,
+            )
+        };
+        let (has_kev, has_epss) = (has("kev")?, has("epss")?);
+        (db.updated, db.has_kev, db.has_epss) = (updated, has_kev, has_epss);
         Ok(db)
+    }
+
+    /// Adds what is known of the exploitation of a finding, by the CVEs it
+    /// goes by.
+    fn exploitation(&self, f: &mut Finding) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        for cve in std::iter::once(&f.id).chain(&f.aliases) {
+            if self.has_kev && f.exploited.is_none() {
+                let data: Option<String> = self
+                    .db
+                    .prepare_cached("SELECT data FROM kev WHERE cve = ?")
+                    .and_then(|mut q| q.query_row([cve], |r| r.get(0)).optional())
+                    .map_err(|e| unusable(&self.path, e))?;
+                f.exploited = data
+                    .map(|d| serde_json::from_str(&d))
+                    .transpose()
+                    .map_err(|e| unusable(&self.path, e))?;
+            }
+            if self.has_epss {
+                let epss: Option<(f64, f64)> = self
+                    .db
+                    .prepare_cached("SELECT score, percentile FROM epss WHERE cve = ?")
+                    .and_then(|mut q| {
+                        q.query_row([cve], |r| Ok((r.get(0)?, r.get(1)?)))
+                            .optional()
+                    })
+                    .map_err(|e| unusable(&self.path, e))?;
+                if epss.is_some_and(|(s, _)| f.epss.is_none_or(|(t, _)| s > t)) {
+                    f.epss = epss;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What is known of `key`, in the order of the published data. Each
@@ -832,6 +1009,27 @@ pub struct Target {
     pub version: String,
     pub purls: Vec<String>,
     pub cpe: Option<String>,
+    pub patches: Vec<Patch>,
+}
+
+impl Target {
+    /// The patch that fixes the vulnerability of `entry`, which goes by
+    /// `ids`.
+    fn fix(&self, entry: &Value, ids: &BTreeSet<String>) -> Option<&Patch> {
+        let commits: BTreeSet<&str> = entry["fixes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        self.patches.iter().find(|p| {
+            p.cves.iter().any(|c| ids.contains(c))
+                || p.url
+                    .as_deref()
+                    .and_then(crate::patches::commit)
+                    .is_some_and(|c| commits.contains(c.as_str()))
+        })
+    }
 }
 
 /// The components of a CycloneDX document, nested ones included, with the
@@ -865,6 +1063,7 @@ pub fn targets(doc: &Value) -> Result<Vec<Target>> {
                 version: c["version"].as_str().unwrap_or("").to_string(),
                 purls,
                 cpe: c["cpe"].as_str().map(str::to_string),
+                patches: crate::cyclonedx::read_patches(c),
             });
         }
         for n in c["components"].as_array().into_iter().flatten() {
@@ -896,6 +1095,28 @@ pub struct Finding {
     /// The VEX status, or `None` while nobody assessed it.
     pub status: Option<String>,
     pub justification: Option<String>,
+    /// The entry in CISA's catalogue of known exploited vulnerabilities.
+    pub exploited: Option<Value>,
+    /// The EPSS score and its percentile.
+    pub epss: Option<(f64, f64)>,
+}
+
+/// A vulnerability that a patch of a component fixes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Patched {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The address or the file name of the patch.
+    pub patch: String,
+}
+
+/// What a scan finds, and what it clears.
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    pub findings: Vec<Finding>,
+    pub cleared: Vec<Cleared>,
+    pub patched: Vec<Patched>,
 }
 
 /// A CVE that the NVD has for the version, and that the kernel developers
@@ -1010,9 +1231,10 @@ pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
     Ok(targets.iter().any(kernel) && db.entries(KERNEL)?.is_empty())
 }
 
-/// Matches `targets` against `db`. Returns the findings and the CVEs of the
-/// kernel that its stable series has fixed.
-pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)> {
+/// Matches `targets` against `db`. The findings that are known to be
+/// exploited come first, then those with the highest EPSS and CVSS scores.
+pub fn scan(db: &Db, targets: &[Target]) -> Result<Scan> {
+    let mut patched = BTreeSet::new();
     let mut kernel: Option<BTreeMap<String, Vec<Value>>> = None;
     let none = BTreeMap::new();
     let mut cleared = BTreeSet::new();
@@ -1023,6 +1245,23 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)>
                    version: &str,
                    t: &Target,
                    purl: Option<String>| {
+        let mut ids: BTreeSet<String> = BTreeSet::from([id.clone()]);
+        ids.extend(
+            e["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(str::to_string)),
+        );
+        if let Some(p) = t.fix(e, &ids) {
+            patched.insert(Patched {
+                id,
+                name: t.name.clone(),
+                version: version.to_string(),
+                patch: p.url.clone().unwrap_or_else(|| p.name.clone()),
+            });
+            return;
+        }
         let key = (id.clone(), matched.clone(), version.to_string());
         let f = by_key.entry(key).or_insert_with(|| Finding {
             id,
@@ -1042,6 +1281,8 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)>
             components: Vec::new(),
             status: None,
             justification: None,
+            exploited: None,
+            epss: None,
         });
         if !f.components.iter().any(|(r, _, _)| *r == t.bom_ref) {
             f.components.push((t.bom_ref.clone(), t.name.clone(), purl));
@@ -1146,8 +1387,22 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)>
     let mut out: Vec<Finding> = by_key.into_values().collect();
     for f in &mut out {
         f.components.sort();
+        db.exploitation(f)?;
     }
-    Ok((out, cleared.into_iter().collect()))
+    out.sort_by(|a, b| {
+        let epss = |f: &Finding| f.epss.map_or(-1.0, |e| e.0);
+        b.exploited
+            .is_some()
+            .cmp(&a.exploited.is_some())
+            .then(epss(b).total_cmp(&epss(a)))
+            .then(b.score.unwrap_or(-1.0).total_cmp(&a.score.unwrap_or(-1.0)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(Scan {
+        findings: out,
+        cleared: cleared.into_iter().collect(),
+        patched: patched.into_iter().collect(),
+    })
 }
 
 // ---- OpenVEX ----
@@ -1301,15 +1556,21 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
 }
 
 /// The report of the remaining findings.
-pub fn report(db: &Db, findings: &[Finding], cleared: &[Cleared], suppressed: usize) -> Value {
+pub fn report(db: &Db, findings: &[Finding], scan: &Scan, suppressed: usize) -> Value {
     json!({
         "database": { "updated": db.updated },
         "suppressed": suppressed,
-        "fixedInSeries": cleared.iter().map(|c| json!({
+        "fixedInSeries": scan.cleared.iter().map(|c| json!({
             "id": c.id,
             "version": c.version,
             "fixed": c.fixed,
             "source": KERNEL,
+        })).collect::<Vec<_>>(),
+        "fixedByPatch": scan.patched.iter().map(|p| json!({
+            "id": p.id,
+            "name": p.name,
+            "version": p.version,
+            "patch": p.patch,
         })).collect::<Vec<_>>(),
         "findings": findings.iter().map(|f| json!({
             "id": f.id,
@@ -1317,6 +1578,8 @@ pub fn report(db: &Db, findings: &[Finding], cleared: &[Cleared], suppressed: us
             "summary": f.summary,
             "severity": f.severity.name(),
             "score": f.score,
+            "exploited": f.exploited,
+            "epss": f.epss.map(|(score, percentile)| json!({ "score": score, "percentile": percentile })),
             "matchedBy": f.matched,
             "version": f.version,
             "status": f.status.clone().unwrap_or_else(|| "unassessed".into()),
@@ -1359,15 +1622,29 @@ mod tests {
             Some(1.8)
         );
         assert_eq!(cvss3_score("CVSS:2.0/AV:N"), None);
-        assert!(Threshold::parse("high").unwrap().fails(Severity::Critical));
-        assert!(!Threshold::parse("high").unwrap().fails(Severity::Medium));
+        assert!(
+            Threshold::parse("high")
+                .unwrap()
+                .fails(Severity::Critical, false)
+        );
+        assert!(
+            !Threshold::parse("high")
+                .unwrap()
+                .fails(Severity::Medium, false)
+        );
         assert!(
             Threshold::parse("critical")
                 .unwrap()
-                .fails(Severity::Unknown)
+                .fails(Severity::Unknown, false)
         );
-        assert!(Threshold::parse("any").unwrap().fails(Severity::Low));
+        assert!(Threshold::parse("any").unwrap().fails(Severity::Low, false));
         assert!(Threshold::parse("nope").is_err());
+        assert!(Threshold::parse("low,high").is_err());
+        let t = Threshold::parse("exploited").unwrap();
+        assert!(t.fails(Severity::Low, true) && !t.fails(Severity::Critical, false));
+        let t = Threshold::parse("high,exploited").unwrap();
+        assert!(t.fails(Severity::Low, true) && t.fails(Severity::High, false));
+        assert!(!t.fails(Severity::Medium, false));
     }
 
     #[test]

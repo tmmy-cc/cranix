@@ -444,16 +444,19 @@ SBOM from `cranix sbom` against a local database of OSV advisories and NVD
 CVEs and fails while a finding that nobody assessed remains:
 
 ```sh
-cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, Linux) and the NVD feeds
+cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, Linux) the NVD feeds, KEV and EPSS
 cranix sbom .#app -o app.cdx.json
-cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age 7d --report findings.json
+cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --max-db-age 7d --report findings.json
 ```
 
 * The database lives in `~/.cache/cranix/vulndb` (`--db DIR`) as an SQLite
   file with the time of the update. `vuln-db update` downloads the OSV
   dumps of `--ecosystems` and the NVD 2.0 feeds of `--nvd-years` (or
-  `--no-nvd`); `vuln-db import --osv FILE|DIR|ZIP --nvd FEED.json[.gz]`
-  builds one from files already at hand, such as a mirror.
+  `--no-nvd`), CISA's catalogue of known exploited vulnerabilities (KEV,
+  `--no-kev`) and the EPSS scores (`--no-epss`), which estimate the
+  probability that a CVE is exploited in the next 30 days. `vuln-db import
+  --osv FILE|DIR|ZIP --nvd FEED.json[.gz] --kev FILE.json --epss
+  FILE.csv[.gz]` builds one from files already at hand, such as a mirror.
 * Ecosystem packages (`pkg:pypi`, `pkg:cargo`, `pkg:npm`, `pkg:golang`, also
   the crates and Go modules nested in a package) are matched against the
   OSV advisories of their ecosystem, by `introduced`/`fixed`/`last_affected`
@@ -468,6 +471,17 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age
   stable series of the kernel is no finding: the report lists it under
   `fixedInSeries` with the version that has the fix. Where OSV does not
   name the series, the range of the NVD decides.
+* A patch of the package clears the vulnerabilities that it fixes. The SBOM
+  has the patches of each derivation (`pedigree.patches` in CycloneDX, with
+  their SHA-256 in `cranix:patch` properties). A patch fixes a CVE when its
+  file name or address names it, or when its address shows a commit that the
+  advisory has as a fix. A reverted patch and one for tests or a regression
+  fix nothing. The report lists each cleared vulnerability with its patch
+  under `fixedByPatch`; an OpenVEX statement is needed for a CVE that only
+  the text of a patch mentions.
+* The findings that are known to be exploited come first, then those with
+  the highest EPSS and CVSS scores. The report has both as `exploited` and
+  `epss`.
 * A vulnerability appears once per product and version, listing every
   component that maps to it.
 * `--vex FILE` (repeatable) reads OpenVEX 0.2.0 documents. A statement names
@@ -477,7 +491,9 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age
   the finding; `affected` and `under_investigation` keep it in the report
   as assessed. Later statements win.
 * Exit codes: 0 when no unassessed finding of at least `--fail-on` severity
-  (`any`, the default, `low`, `medium`, `high`, `critical`) remains, 2 when
+  (`any`, the default, `low`, `medium`, `high`, `critical`) remains, or with
+  `exploited` none that is known to be exploited (`high,exploited` checks
+  both), 2 when
   one does, 3 when the database is missing, broken or older than
   `--max-db-age` (`7d`, `12h`; without it, a database older than a week
   gives a warning), 64 for wrong arguments. Findings without a score count at every
@@ -491,9 +507,7 @@ the NVD product (`python3` against `python`, `gtk3` against
 `gtk+`) misses CVEs, and a name shared by unrelated software can match
 CVEs of the other one; a CPE in `meta.identifiers.cpe` with its vendor
 makes the match exact. Versions are compared by their release part and
-an upstream patch release such as `p2` of `1.9.17p2`, so the patches of a
-distribution are invisible: a package patched against a CVE still matches
-until a VEX statement says `fixed`.
+an upstream patch release such as `p2` of `1.9.17p2`.
 NVD ranges written for another versioning scheme compare loosely.
 
 **Example.** [`examples/nixos`](examples/nixos) is a small NixOS system on

@@ -388,7 +388,7 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "vuln-scan",
         &[
-            "The SBOM is checked against the database that vuln-db update downloads. The exit status is 2 when a finding reaches the --fail-on severity and 3 when the database is older than --max-db-age.",
+            "The SBOM is checked against the database that vuln-db update downloads. The exit status is 2 when a finding reaches the --fail-on severity, or is known to be exploited with --fail-on exploited, and 3 when the database is older than --max-db-age.",
         ],
     ),
     (

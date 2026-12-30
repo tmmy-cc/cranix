@@ -12,6 +12,7 @@ pub mod binaries;
 pub mod cyclonedx;
 pub mod dsse;
 pub mod lock;
+pub mod patches;
 pub mod provenance;
 pub mod release;
 pub mod spdx;
@@ -64,6 +65,7 @@ pub struct Component {
     /// The store paths of its outputs.
     pub paths: Vec<String>,
     pub sources: Vec<Source>,
+    pub patches: Vec<patches::Patch>,
     /// Modules and crates linked into its binaries.
     pub embedded: Vec<Embedded>,
     /// Executables with statically linked code and no list of it,
@@ -207,10 +209,9 @@ fn ecosystem_purls(drv: &Derivation, name: &str, version: &str) -> Vec<String> {
 
 /// The downloads of `drv`: fixed-output inputs named by `src` or `srcs`.
 fn sources(store: &Store, drv: &Derivation) -> Vec<Source> {
-    let named: BTreeSet<&str> = ["src", "srcs"]
+    let named: BTreeSet<String> = ["src", "srcs"]
         .iter()
-        .filter_map(|k| drv.env.get(*k))
-        .flat_map(|v| v.split_whitespace())
+        .flat_map(|k| patches::attr(drv, k))
         .collect();
     let mut out = BTreeSet::new();
     for d in drv.input_drvs.keys() {
@@ -222,15 +223,10 @@ fn sources(store: &Store, drv: &Derivation) -> Vec<Source> {
         }
         let o = &i.outputs["out"];
         let Some(p) = &o.path else { continue };
-        if !named.contains(store.dir.print(p).as_str()) {
+        if !named.contains(&store.dir.print(p)) {
             continue;
         }
-        let url = ["url", "urls"]
-            .iter()
-            .filter_map(|k| i.env.get(*k))
-            .flat_map(|v| v.split_whitespace())
-            .next()
-            .map(str::to_string);
+        let url = patches::url(&i);
         // A flat hash is the hash of the downloaded file.
         let algo = o.hash_algo.as_str();
         let hash = (!algo.starts_with("r:") && !o.hash.is_empty()).then(|| {
@@ -631,6 +627,7 @@ pub fn collect(
                 purls,
                 meta: m,
                 sources: sources(store, &drv),
+                patches: patches::of(store, &drv),
                 embedded: {
                     let mut e = from_derivations(store, &d, &drv);
                     if opts.scan_sources {
@@ -784,6 +781,7 @@ pub fn collect_build_time(
                 .filter_map(|o| o.path.as_ref().map(|p| store.dir.print(p)))
                 .collect(),
             sources: sources(store, drv),
+            patches: patches::of(store, drv),
             embedded: from_derivations(store, d, drv),
             ..Default::default()
         };

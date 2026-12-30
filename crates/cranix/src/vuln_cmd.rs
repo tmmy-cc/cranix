@@ -1,8 +1,8 @@
 //! `vuln-db` keeps the vulnerability database up to date; `vuln-scan`
 //! checks a CycloneDX SBOM against it, with OpenVEX assessments.
 //!
-//! `vuln-scan` exits with 0 when no unassessed finding of at least
-//! `--fail-on` severity remains, 2 when one does, 3 when the database is
+//! `vuln-scan` exits with 0 when no unassessed finding that `--fail-on`
+//! names remains, 2 when one does, 3 when the database is
 //! missing, broken or older than `--max-db-age`, and 64 for wrong arguments.
 
 use std::io::BufReader;
@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::Cli;
 
-const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd]
-       cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]...";
-const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]... [--fail-on any|low|medium|high|critical]
+const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss]
+       cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]... [--kev FILE.json] [--epss FILE.csv[.gz]]";
+const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]... [--fail-on any|low|medium|high|critical|exploited]
                         [--max-db-age DURATION] [--report FILE]";
 
 /// Ends the process with `code` after printing `msg`.
@@ -105,16 +105,38 @@ fn add_osv_files(db: &DbWriter, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Adds an NVD 2.0 feed, gzip-compressed or not.
-fn add_nvd(db: &DbWriter, path: &Path) -> Result<(), String> {
+/// Opens a file, gzip-compressed or not.
+fn open(path: &Path) -> Result<Box<dyn std::io::BufRead>, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("reading '{}': {e}", path.display()))?;
-    if path.extension().is_some_and(|e| e == "gz") {
-        db.add_nvd(BufReader::new(flate2::read::GzDecoder::new(f)))
-    } else {
-        db.add_nvd(BufReader::new(f))
-    }
-    .map_err(|e| format!("parsing '{}': {e}", path.display()))
+    Ok(match path.extension().is_some_and(|e| e == "gz") {
+        true => Box::new(BufReader::new(flate2::read::GzDecoder::new(f))),
+        false => Box::new(BufReader::new(f)),
+    })
 }
+
+/// Adds an NVD 2.0 feed.
+fn add_nvd(db: &DbWriter, path: &Path) -> Result<(), String> {
+    db.add_nvd(open(path)?)
+        .map_err(|e| format!("parsing '{}': {e}", path.display()))
+}
+
+/// Adds the catalogue of known exploited vulnerabilities.
+fn add_kev(db: &DbWriter, path: &Path) -> Result<(), String> {
+    serde_json::from_reader(open(path)?)
+        .map_err(|e| e.to_string())
+        .and_then(|v: Value| db.add_kev(&v))
+        .map_err(|e| format!("parsing '{}': {e}", path.display()))
+}
+
+/// Adds EPSS scores.
+fn add_epss(db: &DbWriter, path: &Path) -> Result<(), String> {
+    db.add_epss(open(path)?)
+        .map_err(|e| format!("parsing '{}': {e}", path.display()))
+}
+
+const KEV_URL: &str =
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+const EPSS_URL: &str = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz";
 
 fn download(http: &HttpClient, url: &str, dest: &Path) -> Result<(), String> {
     eprintln!("downloading '{url}'...");
@@ -137,6 +159,8 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut years = Some((2002, this_year));
     let mut osv_in = Vec::new();
     let mut nvd_in = Vec::new();
+    let (mut kev, mut epss) = (true, true);
+    let (mut kev_in, mut epss_in) = (None, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut value = |f: &str| {
@@ -161,6 +185,10 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                 ));
             }
             "--no-nvd" => years = None,
+            "--no-kev" => kev = false,
+            "--no-epss" => epss = false,
+            "--kev" => kev_in = Some(PathBuf::from(value("--kev")?)),
+            "--epss" => epss_in = Some(PathBuf::from(value("--epss")?)),
             "--osv" => osv_in.push(PathBuf::from(value("--osv")?)),
             "--nvd" => nvd_in.push(PathBuf::from(value("--nvd")?)),
             f => return Err(format!("vuln-db: unknown argument '{f}'\n{DB_USAGE}")),
@@ -199,6 +227,18 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                     }
                     sources.push(format!("nvd:{a}-{b}"));
                 }
+                if kev {
+                    let f = tmp.join("kev.json");
+                    download(&http, KEV_URL, &f)?;
+                    add_kev(&out, &f)?;
+                    sources.push("kev".into());
+                }
+                if epss {
+                    let f = tmp.join("epss.csv.gz");
+                    download(&http, EPSS_URL, &f)?;
+                    add_epss(&out, &f)?;
+                    sources.push("epss".into());
+                }
                 Ok::<(), String>(())
             })();
             let _ = std::fs::remove_dir_all(&tmp);
@@ -212,6 +252,14 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
             for p in &nvd_in {
                 add_nvd(&out, p)?;
                 sources.push(format!("nvd:{}", p.display()));
+            }
+            if let Some(p) = &kev_in {
+                add_kev(&out, p)?;
+                sources.push(format!("kev:{}", p.display()));
+            }
+            if let Some(p) = &epss_in {
+                add_epss(&out, p)?;
+                sources.push(format!("epss:{}", p.display()));
             }
         }
     }
@@ -304,13 +352,19 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
         );
     }
-    let (found, cleared) = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
+    if fail_on.exploited && !db.has_kev {
+        exit(
+            3,
+            "the vulnerability database lacks the known exploited vulnerabilities, which --fail-on exploited needs; run 'cranix vuln-db update'",
+        );
+    }
+    let mut scan = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
+    let found = std::mem::take(&mut scan.findings);
     let (findings, suppressed) = vuln::apply_vex(found, &statements);
     if let Some(f) = &report_file {
-        let text =
-            serde_json::to_string_pretty(&vuln::report(&db, &findings, &cleared, suppressed))
-                .unwrap()
-                + "\n";
+        let text = serde_json::to_string_pretty(&vuln::report(&db, &findings, &scan, suppressed))
+            .unwrap()
+            + "\n";
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
     let mut failing = 0;
@@ -318,24 +372,34 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
         let names: Vec<&str> = f.components.iter().map(|c| c.1.as_str()).collect();
         let status = f.status.as_deref().unwrap_or("unassessed");
         let score = f.score.map(|s| format!(" {s:.1}")).unwrap_or_default();
+        let exploited = match f.exploited.as_ref().map(|e| e["dateAdded"].as_str()) {
+            Some(Some(date)) => format!(", known to be exploited since {date}"),
+            Some(None) => ", known to be exploited".to_string(),
+            None => String::new(),
+        };
+        let epss = f
+            .epss
+            .map(|(s, _)| format!(", EPSS {:.1} %", s * 100.0))
+            .unwrap_or_default();
         println!(
-            "{} {}{score} {} {} ({status}, {})",
+            "{} {}{score} {} {} ({status}, {}{exploited}{epss})",
             f.id,
             f.severity.name(),
             names.join(", "),
             f.version,
             f.matched
         );
-        if f.status.is_none() && fail_on.fails(f.severity) {
+        if f.status.is_none() && fail_on.fails(f.severity, f.exploited.is_some()) {
             failing += 1;
         }
     }
     eprintln!(
-        "{} components, {} findings, {} assessed as not affected or fixed, {} fixed in the stable series of the kernel, {failing} failing",
+        "{} components, {} findings, {} assessed as not affected or fixed, {} fixed by a patch, {} fixed in the stable series of the kernel, {failing} failing",
         targets.len(),
         findings.len(),
         suppressed,
-        cleared.len()
+        scan.patched.len(),
+        scan.cleared.len()
     );
     if failing > 0 {
         exit(2, "");
