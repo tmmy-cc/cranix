@@ -52,6 +52,31 @@ impl Store {
         extra_roots: &BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
+        loop {
+            if let Some(r) = self.try_collect(action, specific, extra_roots, max_freed)? {
+                return Ok(r);
+            }
+            self.await_gc()?;
+        }
+    }
+
+    /// Waits until no other process collects or holds collections off.
+    pub fn await_gc(&self) -> Result<()> {
+        self.nix().await_gc()?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        Ok(())
+    }
+
+    /// [`Store::collect_garbage_with`], or `None` at once while another
+    /// process collects or holds collections off, so that nobody waits for
+    /// it with locks that builds need.
+    pub fn try_collect(
+        &self,
+        action: GcAction,
+        specific: &BTreeSet<StorePath>,
+        extra_roots: &BTreeSet<StorePath>,
+        max_freed: u64,
+    ) -> Result<Option<(Vec<StorePath>, u64)>> {
         let deleting = matches!(
             action,
             GcAction::DeleteDead
@@ -71,19 +96,9 @@ impl Store {
             ),
             false => None,
         };
-        let mut r = self.gc_locked(action, specific, &|| extra_roots.clone(), max_freed);
-        // As Nix does, after a collection that deletes: the files of
-        // `.links` that nothing links to any more.
-        if matches!(
-            action,
-            GcAction::DeleteDead | GcAction::DeleteSpecific | GcAction::DeleteDespiteRoots
-        ) && let Ok((_, freed)) = &mut r
-            && let Ok(more) = self.remove_unused_links()
-        {
-            *freed += more;
-        }
+        let r = self.gc_locked(action, specific, &|| extra_roots.clone(), max_freed)?;
         // Nix's `ReturnDead` reports no bytes freed.
-        r.map(|(paths, freed)| {
+        Ok(r.map(|(paths, freed)| {
             (
                 paths,
                 if action == GcAction::ReturnDead {
@@ -92,15 +107,43 @@ impl Store {
                     freed
                 },
             )
-        })
+        }))
     }
 
     /// The collection itself; for `ReturnDead` the bytes are those that
     /// deleting would free. On a store with Nix's database it holds Nix's
     /// GC lock, so Nix clients report new temporary roots, which keep their
-    /// closures alive.
+    /// closures alive. `None` while another process has that lock.
     pub(crate) fn gc_locked(
         &self,
+        action: GcAction,
+        specific: &BTreeSet<StorePath>,
+        extra_roots: &dyn Fn() -> BTreeSet<StorePath>,
+        max_freed: u64,
+    ) -> Result<Option<(Vec<StorePath>, u64)>> {
+        let session = match self.unrestrained_gc {
+            true => None,
+            false => match self.nix().start_gc()? {
+                None => return Ok(None),
+                some => some,
+            },
+        };
+        let (paths, mut freed) =
+            self.gc_in(session.as_ref(), action, specific, extra_roots, max_freed)?;
+        // As Nix does, after a collection that deletes: the files of
+        // `.links` that nothing links to any more.
+        if matches!(
+            action,
+            GcAction::DeleteDead | GcAction::DeleteSpecific | GcAction::DeleteDespiteRoots
+        ) {
+            freed += self.remove_unused_links().unwrap_or(0);
+        }
+        Ok(Some((paths, freed)))
+    }
+
+    fn gc_in(
+        &self,
+        session: Option<&crate::nixdb::GcSession>,
         action: GcAction,
         specific: &BTreeSet<StorePath>,
         extra_roots: &dyn Fn() -> BTreeSet<StorePath>,
@@ -114,11 +157,6 @@ impl Store {
         if deleting {
             self.free_reserve();
         }
-        let session = if self.unrestrained_gc {
-            None
-        } else {
-            Some(self.nix().start_gc()?)
-        };
         // The paths that running builds and clients use stay in any case.
         let mut roots = match action {
             GcAction::DeleteDespiteRoots => BTreeSet::new(),
@@ -212,7 +250,7 @@ impl Store {
             if action != GcAction::ReturnDead && freed > max_freed {
                 break;
             }
-            if let Some(s) = &session {
+            if let Some(s) = session {
                 let r = s.roots();
                 if r.len() != late.0 {
                     late = (r.len(), closure(r)?);
@@ -231,7 +269,7 @@ impl Store {
                 // write would land and then be undone by the removal below,
                 // leaving a row with no file. This way the worst case is a
                 // file with no row, which the next collection removes.
-                if let Some(s) = &session
+                if let Some(s) = session
                     && !s.begin_removal(p.hash_part())
                 {
                     continue;
@@ -246,7 +284,7 @@ impl Store {
                     }
                     _ => deleted.and_then(|()| self.unregister(&p)),
                 };
-                if let Some(s) = &session {
+                if let Some(s) = session {
                     s.end_removal();
                 }
                 removed?;
@@ -301,13 +339,13 @@ impl Store {
                 if action == GcAction::DeleteDead {
                     // Clients that root the path meanwhile wait for the
                     // removal, so none writes it as it goes.
-                    if let Some(s) = &session
+                    if let Some(s) = session
                         && !s.begin_removal(p.hash_part())
                     {
                         continue;
                     }
                     let removed = fsutil::remove_all(&real);
-                    if let Some(s) = &session {
+                    if let Some(s) = session {
                         s.end_removal();
                     }
                     // A leftover that cannot be removed is no reason to

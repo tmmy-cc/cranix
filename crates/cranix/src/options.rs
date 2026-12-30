@@ -122,8 +122,7 @@ impl Command {
     /// The number of values of the option `a`, if the command takes it.
     fn arity(&self, a: &str, as_nix: bool) -> Option<usize> {
         let nix = self.nix.and_then(|o| arity(o, a));
-        nix.or_else(|| arity(options_of("*")?, a))
-            .or_else(|| completion::setting_flag_arity(a))
+        nix.or_else(|| global_arity(a))
             .or_else(|| {
                 // What is one command's stands behind it in Nix.
                 let taken = !as_nix || !self.path.is_empty();
@@ -164,6 +163,24 @@ fn wrong(as_nix: bool, message: impl std::fmt::Display) -> String {
     crate::usage_error(if as_nix { "nix" } else { "cranix" }, message)
 }
 
+/// The number of values of the option `a` of every command.
+pub fn global_arity(a: &str) -> Option<usize> {
+    arity(options_of("*")?, a).or_else(|| completion::setting_flag_arity(a))
+}
+
+/// The line of the command `name` that reads all of `rest` itself.
+fn untouched(
+    mut out: Vec<String>,
+    name: String,
+    early: Vec<String>,
+    rest: VecDeque<String>,
+) -> Vec<String> {
+    out.push(name);
+    out.extend(early);
+    out.extend(rest);
+    out
+}
+
 /// Checks the options of the command line `args`, writes it the way the
 /// commands read it, and leaves out what has no effect. A command line
 /// whose command is in no table comes back as it is.
@@ -187,7 +204,7 @@ pub fn tidy(args: Vec<String>, as_nix: bool) -> Result<Vec<String>, String> {
             // Alone it is `nix-env` for cranix.
             let env = a == "env" && todo.front().is_none_or(|w| w != "shell");
             if env && command.path.is_empty() && !as_nix {
-                return Ok(args);
+                return Ok(untouched(out, a, early, todo));
             }
             if open {
                 let first = command.path.is_empty();
@@ -207,7 +224,7 @@ pub fn tidy(args: Vec<String>, as_nix: bool) -> Result<Vec<String>, String> {
                     if command.nix.is_none() && !command.is_group() {
                         // The commands that only cranix has check their
                         // arguments themselves.
-                        return Ok(args);
+                        return Ok(untouched(out, a, early, todo));
                     }
                 } else if !command.is_group() {
                     open = false;
@@ -347,6 +364,8 @@ mod tests {
         let env = "--pure nix-env -q --system";
         assert_eq!(line(env, false).unwrap(), env);
         assert_eq!(line("env -q", false).unwrap(), "env -q");
+        let given = line("--debug -Lv --pretty show-derivation x", false);
+        assert_eq!(given.unwrap(), "-L -v show-derivation --pretty x");
         let old = "eval --instantiate --strict x";
         assert_eq!(line(old, false).unwrap(), old);
     }

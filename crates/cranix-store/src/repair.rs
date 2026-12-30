@@ -130,10 +130,11 @@ impl Store {
         report("reading the Nix store...");
         // No collection starts meanwhile. A repair may have to collect, so
         // that everything is rooted for it.
+        let rooted = self.holding();
         let _held = match repair {
             None => self.nix().hold_off_gc().ok(),
             Some(_) => {
-                let _ = self.add_temp_roots(&self.valid_paths()?);
+                let _ = rooted.add_temp_roots(&self.valid_paths()?);
                 None
             }
         };
@@ -233,7 +234,11 @@ impl Store {
         for link in links {
             crate::interrupt::check()?;
             let name = link.file_name().unwrap_or_default().to_string_lossy();
-            let (hash, _) = Store::nar_hash(&link)?;
+            let (hash, _) = match Store::nar_hash(&link) {
+                // Nothing linked to it any more.
+                Err(_) if link.symlink_metadata().is_err() => continue,
+                r => r?,
+            };
             if hash.to_nix32() == name {
                 continue;
             }

@@ -125,7 +125,7 @@ pub struct Store {
     /// are kept apart by theirs.
     gc_excl: Arc<std::sync::RwLock<()>>,
     /// Binary caches consulted for missing paths; none by default.
-    subst: substitute::Substituters,
+    subst: Arc<substitute::Substituters>,
     /// `hashDerivationModulo` of `.drv` files, which content-addressed
     /// builds need to name realisations.
     /// The hash modulo of each derivation, by its path and the store
@@ -154,6 +154,19 @@ pub struct Store {
     unrestrained_gc: bool,
     policy: Arc<Mutex<policy::Policy>>,
     auto_gc: Arc<policy::AutoGc>,
+    /// Whose temporary roots this handle adds; those of the process if
+    /// nobody's.
+    holder: Option<Arc<nixdb::Holder>>,
+}
+
+/// Roots a path in the store of the host.
+type HostRoots = Box<dyn Fn(&StorePath) + Send + Sync>;
+static HOST_ROOTS: std::sync::OnceLock<HostRoots> = std::sync::OnceLock::new();
+
+/// Lets `root` keep the paths that are read from the store of the host, which
+/// a chroot store has no roots in. The first one stays.
+pub fn set_host_roots(root: impl Fn(&StorePath) + Send + Sync + 'static) {
+    let _ = HOST_ROOTS.set(Box::new(root));
 }
 
 /// The Nix database of a store. The handle the database itself keeps on its
@@ -394,6 +407,7 @@ impl Store {
             unrestrained_gc: false,
             policy: Default::default(),
             auto_gc: Default::default(),
+            holder: None,
         };
         nix.attach(&store);
         Ok(store)
@@ -422,7 +436,18 @@ impl Store {
     pub(crate) fn borrowed_handle(&self) -> Store {
         let mut h = self.handle();
         h.nix = NixRef::Borrowed(Arc::downgrade(&self.nix()));
+        h.holder = None;
         h
+    }
+
+    /// A handle on the same store whose temporary roots end with it and the
+    /// handles made from it.
+    pub fn holding(&self) -> Store {
+        Store {
+            subst: Arc::clone(&self.subst),
+            holder: Some(Arc::new(nixdb::Holder::new(self.nix()))),
+            ..self.handle()
+        }
     }
 
     /// A handle on the same store: what signing keys, substituters and the
@@ -444,6 +469,7 @@ impl Store {
             unrestrained_gc: self.unrestrained_gc,
             policy: Arc::clone(&self.policy),
             auto_gc: Arc::clone(&self.auto_gc),
+            holder: self.holder.clone(),
         }
     }
 
@@ -474,6 +500,7 @@ impl Store {
             unrestrained_gc: false,
             policy: Default::default(),
             auto_gc: Default::default(),
+            holder: None,
         };
         db.attach(&store);
         store
@@ -691,25 +718,33 @@ impl Store {
     /// Keeps `p` from being collected by Nix while this handle lives,
     /// before it is created or used.
     pub fn add_temp_root(&self, p: &StorePath) -> Result<()> {
-        self.nix().add_temp_root(p)
+        self.add_temp_roots([p])
     }
 
     /// [`Store::add_temp_root`] for all of `paths` at once.
     pub fn add_temp_roots<'a>(&self, paths: impl IntoIterator<Item = &'a StorePath>) -> Result<()> {
-        self.nix().add_temp_roots(paths)
+        self.nix().add_temp_roots(paths, self.holder.as_deref())
     }
 
-    /// Whether `p` is valid, and stays so while this process lives.
+    /// Whether `p` is valid, and stays so while this process lives. The
+    /// store of the host keeps it if it is only there.
     pub fn hold(&self, p: &StorePath) -> bool {
         // Somebody who may only read the store cannot root anything.
         let _ = self.add_temp_root(p);
-        self.is_valid(p)
+        let valid = self.is_valid(p);
+        if !valid
+            && let Some(root) = HOST_ROOTS.get()
+            && self.is_readable(p)
+        {
+            root(p);
+        }
+        valid
     }
 
-    /// Undoes [`Store::add_temp_root`] for `paths`, or for every path
-    /// when `None`, once nothing in this process works on them.
-    pub fn release_temp_roots(&self, paths: Option<&BTreeSet<StorePath>>) -> Result<()> {
-        self.nix().release_temp_roots(paths)
+    /// Undoes [`Store::add_temp_root`] for every path, once nothing in
+    /// this process works on them.
+    pub fn release_temp_roots(&self) -> Result<()> {
+        self.nix().release_temp_roots()
     }
 
     pub fn query_info(&self, p: &StorePath) -> Result<Option<PathInfo>> {
@@ -786,7 +821,7 @@ impl Store {
 
     /// [`Store::register_as`] for a path whose contents have been checked.
     pub(crate) fn register_checked(&self, info: &PathInfo, reg: &Registered) -> Result<()> {
-        self.nix().add_temp_root(&info.path)?;
+        self.add_temp_root(&info.path)?;
         self.import_host_references(info)?;
         self.before_registering(&info.path);
         fsutil::sync_path(&self.real_path(&info.path))?;
@@ -1427,15 +1462,12 @@ impl Store {
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
         let none = BTreeSet::new();
-        let mut r = self.gc_locked(action, &none, &BTreeSet::new, max_freed);
-        // The files of `.links` that nothing links to any more go too.
-        if action == gc_roots::GcAction::DeleteDead
-            && let Ok((_, freed)) = &mut r
-            && let Ok(more) = self.remove_unused_links()
-        {
-            *freed += more;
+        loop {
+            if let Some(r) = self.gc_locked(action, &none, &BTreeSet::new, max_freed)? {
+                return Ok(r);
+            }
+            self.await_gc()?;
         }
-        r
     }
 
     pub fn verify(&self, p: &StorePath) -> Result<bool> {
@@ -1491,9 +1523,10 @@ impl Store {
         paths: &[StorePath],
         check_contents: bool,
     ) -> Result<Vec<(StorePath, Verdict)>> {
+        let held = self.holding();
         if check_contents {
             // A collection leaves them alone while they are read.
-            let _ = self.add_temp_roots(paths);
+            let _ = held.add_temp_roots(paths);
         }
         let mut todo = Vec::new();
         for p in paths {

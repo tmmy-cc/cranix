@@ -593,20 +593,13 @@ fn lookup_files(args: Vec<String>) -> Vec<String> {
 /// The first argument of `nix` that is no option or option value.
 fn first_word(args: &[String]) -> Option<usize> {
     let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        match a.as_str() {
-            "--option" | "--arg" | "--argstr" => i += 3,
-            "-I"
-            | "--store"
-            | "--log-format"
-            | "--builders"
-            | "--system"
-            | "--extra-experimental-features"
-            | "--experimental-features" => i += 2,
-            _ if a.starts_with('-') => i += 1,
+    while let Some(a) = args.get(i) {
+        i += match a.as_str() {
+            "--option" | "--arg" | "--argstr" => 3,
+            "-I" | "--store" | "--system" => 2,
+            _ if a.starts_with('-') => 1 + crate::options::global_arity(a).unwrap_or(0),
             _ => return Some(i),
-        }
+        };
     }
     None
 }

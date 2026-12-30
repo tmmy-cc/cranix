@@ -171,16 +171,25 @@ impl Store {
             true => BTreeSet::new(),
             false => self.nix().own_temp_roots(),
         };
-        let done = self.gc_locked(GcAction::DeleteDead, &none, &own, wanted);
+        // Builds wait here, so that a process that collects or holds
+        // collections off for long is left alone until the next check.
+        let mut done = Ok(None);
+        for _ in 0..20 {
+            done = self.gc_locked(GcAction::DeleteDead, &none, &own, wanted);
+            if !matches!(done, Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         match done {
-            Ok((paths, freed)) => {
+            Ok(None) => return,
+            Ok(Some((paths, freed))) => {
                 for p in &paths {
                     eprintln!("deleting '{}'", self.dir.print(p));
                 }
                 if freed > wanted {
                     eprintln!("deleted more than {wanted} bytes; stopping");
                 }
-                let _ = self.remove_unused_links();
             }
             Err(e) => eprintln!("error (ignored): {e}"),
         }

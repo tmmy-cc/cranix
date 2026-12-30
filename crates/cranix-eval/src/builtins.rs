@@ -1004,6 +1004,9 @@ pub static PRIMOPS: &[PrimOp] = &[
         let s = ev.store.dir.print(&sp);
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
+        if !ev.read_only.get() {
+            ev.store.hold(&sp);
+        }
         if !ev.read_only.get() && !ev.store.is_readable(&sp) {
             match ev.realiser.get() {
                 Some(r) => r.ensure(&ev.store, &sp),

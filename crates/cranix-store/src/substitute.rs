@@ -246,14 +246,14 @@ impl Store {
                 c.with_narinfo_cache(disk)
             })
             .collect();
-        self.subst = s;
+        self.subst = Arc::new(s);
     }
 
     /// A handle on the same store that substitutes from `s`. It shares
     /// the database, locks and signing keys with this one.
     pub fn with_substituters(&self, s: Substituters) -> Store {
         let mut store = self.handle();
-        store.subst = Substituters::default();
+        store.subst = Default::default();
         store.set_substituters(s);
         store
     }

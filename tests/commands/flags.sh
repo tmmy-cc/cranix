@@ -68,6 +68,8 @@ r nix --debug --refresh --print-build-logs eval --expr 1
 r nix -L eval -Lv --expr 1
 r nix eval --repair --expr 1
 r nix -j 4 eval -j2 --expr 1
+r nix -j4 hash file file
+r nix --cores 2 path-info /nix/store/none
 r nix hash file -j 1 file
 r nix path-info --repair $A
 r nix path-info --pretty $A

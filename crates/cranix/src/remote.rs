@@ -86,6 +86,18 @@ pub fn use_eval_store(cli: &mut crate::Cli, named: &str) -> Result<(), String> {
 /// directory.
 pub fn eval_store(uri: &StoreUri) -> Result<Store, String> {
     let sd = uri.store_dir();
+    if sd == StoreDir::default() && matches!(uri.kind, UriKind::Unix(_)) {
+        // What is read from the daemon's store it has to keep.
+        let (uri, conn) = (uri.clone(), std::sync::Mutex::new(None));
+        cranix_store::set_host_roots(move |p| {
+            let mut conn = conn.lock().unwrap();
+            // Without a daemon there is nobody to ask, now or later.
+            let open = conn.get_or_insert_with(|| cranix_daemon::remote_store::open(&uri).ok());
+            if open.as_mut().is_some_and(|c| c.add_temp_root(p).is_err()) {
+                *open = None;
+            }
+        });
+    }
     if let Some(named) = uri.params.get(EVAL_STORE) {
         let store = match crate::local_url::parse(named)? {
             Some(params) => crate::local_url::open(&params)?,
