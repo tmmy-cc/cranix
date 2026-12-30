@@ -244,6 +244,20 @@ const ABOUT: &[(&str, &str)] = &[
         "vuln-scan",
         "check an SBOM against the vulnerability database",
     ),
+    ("cra", "support the duties of the EU Cyber Resilience Act"),
+    (
+        "cra release",
+        "keep the evidence of a release for the technical documentation",
+    ),
+    ("cra watch", "scan the kept releases and tell what is new"),
+    (
+        "cra report",
+        "draft the notifications about an exploited vulnerability",
+    ),
+    (
+        "cra verify",
+        "check the signature and files of kept releases",
+    ),
     ("key", "create signing keys"),
     (
         "key generate-secret",
@@ -391,6 +405,25 @@ const DETAILS: &[(&str, &[&str])] = &[
         "sbom",
         &[
             "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX or SPDX format, on standard output or in the file of --output.",
+        ],
+    ),
+    (
+        "cra release",
+        &[
+            "The SBOM, the provenance, the lists of compiled source files, the assessments of --vex and the scan go to a directory named after the product and its version in the directory of --output, with a statement that names each file and its hash. Nothing is kept, and the exit status is 2, while a finding that nobody assessed reaches --fail-on, which is any finding by default.",
+            "The files are evidence. They are no statement of conformity.",
+        ],
+    ),
+    (
+        "cra watch",
+        &[
+            "Each release in the directory is scanned with its own evidence and assessments. A finding is news when a component has it for the first time, when it becomes known to be exploited, and when it becomes more severe or is open again after an assessment; watch.json in the directory notes what was seen. The exit status is 2 when news reaches --fail-on or is known to be exploited. After the end of support only exploited vulnerabilities are news, unless --all is given.",
+        ],
+    ),
+    (
+        "cra report",
+        &[
+            "The first argument is a vulnerability, the second the directory of the releases. The drafts follow Article 14 of Regulation (EU) 2024/2847: early warning within 24 hours and notification within 72 hours of becoming aware that the vulnerability is exploited, final report within 14 days of a fix. A person has to complete, check and submit them.",
         ],
     ),
     (

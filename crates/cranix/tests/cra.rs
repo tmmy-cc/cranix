@@ -1,0 +1,450 @@
+//! `cranix cra`: releases are kept with their evidence once every finding
+//! is assessed, are scanned again for what is new, and give the drafts of
+//! the notifications about an exploited vulnerability.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+const CRANIX: &str = env!("CARGO_BIN_EXE_cranix");
+
+struct Env {
+    root: PathBuf,
+}
+
+impl Env {
+    fn new(name: &str) -> Env {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("cranix-cra-{name}-{}", std::process::id()));
+        remove(&root);
+        fs::create_dir_all(&root).unwrap();
+        let env = Env { root };
+        let key = env.ok(&["key", "generate-secret", "--key-name", "test-1"]);
+        fs::write(env.root.join("key.sec"), key).unwrap();
+        env
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.root.join(name).to_string_lossy().into_owned()
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let o = Command::new(CRANIX)
+            .env("XDG_DATA_HOME", self.root.join("data"))
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
+            .env("NIX_CONF_DIR", self.root.join("etc"))
+            .env_remove("NIX_CONFIG")
+            .env_remove("CRANIX_CONFIG")
+            .env_remove("NIX_REMOTE")
+            .arg("--store")
+            .arg(self.root.join("store"))
+            .args(["--option", "substituters", ""])
+            .args(["--option", "secret-key-files", &self.path("key.sec")])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            text(o.stdout),
+            text(o.stderr),
+        )
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, out, err) = self.run(args);
+        assert_eq!(code, 0, "cranix {args:?} failed:\n{out}\n{err}");
+        out
+    }
+
+    /// A database with these CVEs of openssl, and those known to be
+    /// exploited.
+    fn db(&self, cves: &[&str], exploited: &[&str]) {
+        let nvd: Vec<Value> = cves
+            .iter()
+            .map(|id| {
+                json!({ "cve": {
+                    "id": id,
+                    "descriptions": [{ "lang": "en", "value": format!("{id} reads too much") }],
+                    "metrics": { "cvssMetricV31": [{ "cvssData": { "baseScore": 9.8 } }] },
+                    "configurations": [{ "nodes": [{ "cpeMatch": [{
+                        "vulnerable": true,
+                        "criteria": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
+                        "versionEndExcluding": "3.0.14",
+                    }] }] }]
+                }})
+            })
+            .collect();
+        let kev: Vec<Value> = exploited
+            .iter()
+            .chain(&["CVE-1999-1"])
+            .map(|id| json!({ "cveID": id, "dateAdded": "2026-10-01", "dueDate": "2026-10-20" }))
+            .collect();
+        let write = |f: &str, v: Value| fs::write(self.root.join(f), v.to_string()).unwrap();
+        write("nvd.json", json!({ "vulnerabilities": nvd }));
+        write(
+            "kev.json",
+            json!({ "catalogVersion": "1", "vulnerabilities": kev }),
+        );
+        let _ = fs::remove_dir_all(self.root.join("db"));
+        let (db, nvd, kev) = (
+            self.path("db"),
+            self.path("nvd.json"),
+            self.path("kev.json"),
+        );
+        self.ok(&[
+            "vuln-db", "import", "--db", &db, "--nvd", &nvd, "--kev", &kev,
+        ]);
+    }
+
+    fn release(&self, openssl: &str, version: &str, more: &[&str]) -> (i32, String, String) {
+        let expr = format!(
+            r#"let
+              sh = name: text: derivation {{
+                inherit name; system = builtins.currentSystem; builder = "/bin/sh";
+                args = [ "-c" text ];
+              }};
+              dep = sh "openssl-{openssl}" "echo openssl > $out";
+            in sh "gateway-{version}" "echo ${{dep}} > $out""#
+        );
+        let (kept, db) = (self.path("kept"), self.path("db"));
+        let mut a = vec!["cra", "release", "--expr", &expr, "-o", &kept, "--db", &db];
+        a.extend(more);
+        self.run(&a)
+    }
+
+    fn watch(&self, more: &[&str]) -> (i32, String, String) {
+        let (kept, db) = (self.path("kept"), self.path("db"));
+        let mut a = vec!["cra", "watch", &kept, "--db", &db];
+        a.extend(more);
+        self.run(&a)
+    }
+
+    fn json(&self, name: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.root.join(name)).unwrap()).unwrap()
+    }
+
+    fn kept(&self) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(self.root.join("kept"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        remove(&self.root);
+    }
+}
+
+fn remove(p: &std::path::Path) {
+    let _ = Command::new("/bin/chmod")
+        .args(["-R", "u+w"])
+        .arg(p)
+        .status();
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn a_release_is_kept_once_its_findings_are_assessed() {
+    let env = Env::new("release");
+    env.db(&["CVE-2026-1"], &[]);
+    let (code, out, err) = env.release("3.0.13", "1.0", &[]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        out.contains("CVE-2026-1") && err.contains("nothing was released"),
+        "{out}{err}"
+    );
+    assert!(env.kept().is_empty(), "{:?}", env.kept());
+
+    // The assessment names the product by the identifier of the SBOM.
+    let vex = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0", "@id": "x", "author": "a",
+        "timestamp": "2026-12-30T00:00:00Z", "version": 1,
+        "statements": [{
+            "vulnerability": { "name": "CVE-2026-1" },
+            "products": [{ "@id": "pkg:nix/openssl@3.0.13" }],
+            "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path",
+        }],
+    });
+    fs::write(env.root.join("vex.json"), vex.to_string()).unwrap();
+    let vex = env.path("vex.json");
+    let args = [
+        "--vex",
+        &vex,
+        "--sign",
+        "--source-archive",
+        "--support-until",
+        "2031-12-31",
+    ];
+    let (code, _, err) = env.release("3.0.13", "1.0", &args);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(env.kept(), ["gateway-1.0"]);
+    let m = env.json("kept/gateway-1.0/release.json");
+    let files: Vec<&str> = m["subject"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "provenance.json",
+            "sbom.cdx.json",
+            "scan.json",
+            "sources.tar.gz",
+            "vex/01.json"
+        ]
+    );
+    let p = &m["predicate"];
+    assert_eq!(p["product"], "gateway");
+    assert_eq!(p["productVersion"], "1.0");
+    assert_eq!(p["supportUntil"], "2031-12-31");
+    assert_eq!(p["findings"], json!([]));
+    assert!(
+        p["outputs"][0].as_str().unwrap().ends_with("gateway-1.0"),
+        "{p}"
+    );
+
+    // The assessment that was kept still counts, and the release stays.
+    let (code, out, err) = env.watch(&[]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    let (code, _, err) = env.release("3.0.13", "1.0", &args);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("there already"), "{err}");
+    assert_eq!(env.kept(), ["gateway-1.0", "watch.json"]);
+
+    let dir = env.path("kept/gateway-1.0");
+    let (code, _, err) = env.run(&["cra", "verify", &dir]);
+    assert_eq!(code, 1, "{err}");
+    let o = Command::new(CRANIX)
+        .args(["key", "convert-secret-to-public"])
+        .stdin(fs::File::open(env.root.join("key.sec")).unwrap())
+        .output()
+        .unwrap();
+    let key = String::from_utf8(o.stdout).unwrap();
+    let verify = ["cra", "verify", &dir, "--public-key", key.trim()];
+    assert!(env.ok(&verify).contains("signed by test-1"));
+    fs::write(env.root.join("kept/gateway-1.0/scan.json"), "{}").unwrap();
+    let (code, _, err) = env.run(&verify);
+    assert_eq!(code, 1);
+    assert!(err.contains("'scan.json' has changed"), "{err}");
+    fs::write(env.root.join("kept/gateway-1.0/sbom.cdx.json"), "{}").unwrap();
+    let (code, _, err) = env.watch(&[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("has changed since the release"), "{err}");
+}
+
+#[test]
+fn news_and_drafts() {
+    let env = Env::new("watch");
+    env.db(&[], &[]);
+    let r = env.release("3.0.13", "1.0", &["--support-until", "2001-01-01"]);
+    assert_eq!(r.0, 0, "{}", r.2);
+    let r = env.release(
+        "3.0.13",
+        "1.1",
+        &["--product", "Gate way", "--product-version", "1.1"],
+    );
+    assert_eq!(r.0, 0, "{}", r.2);
+    let (code, out, _) = env.watch(&[]);
+    assert_eq!((code, out.as_str()), (0, ""));
+
+    env.db(&["CVE-2026-1"], &[]);
+    let (code, out, err) = env.watch(&["--dry-run"]);
+    assert_eq!(code, 2, "{err}");
+    let news = env.path("news.json");
+    let (code, again, err) = env.watch(&["--report", &news]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(out, again);
+    assert!(
+        out.starts_with("new: CVE-2026-1 critical 9.8 openssl 3.0.13"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Gate way 1.1: openssl 3.0.13") && !out.contains("gateway 1.0"),
+        "{out}"
+    );
+    assert!(
+        err.contains("only exploited vulnerabilities count: gateway 1.0"),
+        "{err}"
+    );
+    let n = env.json("news.json");
+    assert_eq!(n["news"][0]["id"], "CVE-2026-1");
+    assert_eq!(n["news"][0]["releases"][0]["version"], "1.1");
+    assert_eq!(env.watch(&[]).0, 0);
+
+    // It is news again once it is exploited, for those who ask only for that.
+    env.db(&["CVE-2026-1"], &["CVE-2026-1"]);
+    // A plan to fix it does not answer that.
+    let vex = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2026-1" },
+            "products": [{ "@id": "pkg:nix/openssl@3.0.13" }],
+            "status": "affected", "action_statement": "update",
+        }],
+    });
+    fs::write(env.root.join("plan.json"), vex.to_string()).unwrap();
+    let plan = env.path("plan.json");
+    let (code, out, err) = env.watch(&["--fail-on", "critical", "--vex", &plan]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        out.starts_with("now known to be exploited: CVE-2026-1"),
+        "{out}"
+    );
+    assert_eq!(env.watch(&["--fail-on", "exploited", "--vex", &plan]).0, 0);
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let r = env.release(
+        "3.0.14",
+        "1.2",
+        &["--product", "Gate way", "--product-version", "1.2"],
+    );
+    assert_eq!(r.0, 0, "{}", r.2);
+    let (kept, db) = (env.path("kept"), env.path("db"));
+    let mut args = vec!["cra", "report", "cve-2026-1", &kept, "--db", &db];
+    let text = env.ok(&args);
+    for want in [
+        "first noted the exploitation",
+        "the first later release without the finding; check it",
+        "The scan does not find it in Gate way 1.2",
+        "No release of gateway that was kept after the affected ones is without it.",
+        "CVE-2026-1 reads too much",
+        "critical (CVSS 9.8)",
+        "exploited since 2026-10-01",
+        "**affected** (openssl 3.0.13)",
+        "not found by the scan",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    args.extend([
+        "--json",
+        "--aware",
+        "2026-10-01T10:00:00+02:00",
+        "--fix-available",
+        "2026-10-02",
+    ]);
+    let v: Value = serde_json::from_str(&env.ok(&args)).unwrap();
+    assert_eq!(
+        v["deadlines"],
+        json!({
+            "earlyWarning": "2026-10-02T08:00:00Z",
+            "notification": "2026-10-04T08:00:00Z",
+            "finalReport": "2026-10-16T00:00:00Z",
+        })
+    );
+    let status: Vec<&Value> = v["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["status"])
+        .collect();
+    assert_eq!(status, ["affected", "affected", "not_found"]);
+
+    let unknown = env.ok(&["cra", "report", "CVE-2026-9", &kept, "--db", &db]);
+    assert!(
+        unknown.contains("[TO FILL IN: affected products"),
+        "{unknown}"
+    );
+
+    args.extend(["--aware", "yesterday"]);
+    assert!(env.run(&args).2.contains("is no time"));
+    let (code, _, err) = env.run(&["cra", "watch", &kept, "--db", &env.path("none")]);
+    assert_eq!(code, 3, "{err}");
+}
+
+#[test]
+fn the_kept_evidence_counts_later() {
+    let env = Env::new("evidence");
+    env.db(&["CVE-2026-1"], &[]);
+    let record = json!({
+        "dataType": "CVE_RECORD", "cveMetadata": { "cveId": "CVE-2026-1" },
+        "containers": { "cna": { "affected": [{ "programFiles": ["ssl/off.c"] }] } },
+    });
+    fs::write(env.root.join("cves.json"), record.to_string()).unwrap();
+    let (db, nvd) = (env.path("db"), env.path("nvd.json"));
+    let (kev, cves) = (env.path("kev.json"), env.path("cves.json"));
+    env.ok(&[
+        "vuln-db",
+        "import",
+        "--db",
+        &db,
+        "--kev",
+        &kev,
+        "--nvd",
+        &nvd,
+        "--cve-list",
+        &cves,
+    ]);
+    let r = env.release("3.0.13", "1.0", &["--fail-on", "exploited"]);
+    assert_eq!(r.0, 0, "{}", r.2);
+    let m = env.json("kept/gateway-1.0/release.json");
+    assert_eq!(m["predicate"]["findings"][0]["id"], "CVE-2026-1");
+    let sbom = env.json("kept/gateway-1.0/sbom.cdx.json");
+    let parts = sbom["components"].as_array().unwrap();
+    let dep = parts.iter().find(|c| c["name"] == "openssl").unwrap();
+    let statement = json!({
+        "predicateType": "https://cranix.cc/compiled-sources/v1",
+        "predicate": {
+            "version": 1, "evidence": "opened-files", "derivation": dep["bom-ref"], "outputs": {},
+            "compiled": [{ "path": "openssl/ssl/on.c" }], "readByOthers": [],
+            "notCompiled": ["openssl/ssl/off.c"],
+        }
+    });
+    fs::write(env.root.join("sources.json"), statement.to_string()).unwrap();
+    let sources = env.path("sources.json");
+    let r = env.release("3.0.13", "1.1", &["--sources", &sources]);
+    assert_eq!(r.0, 0, "{}{}", r.1, r.2);
+    assert!(r.2.contains("0 open findings, 1 dismissed"), "{}", r.2);
+    fs::remove_file(&sources).unwrap();
+    let vex = env.json("kept/gateway-1.1/not-compiled.vex.json");
+    assert_eq!(vex["statements"].as_array().unwrap().len(), 1);
+
+    // A package without a version takes the one that is given.
+    let expr = r#"derivation {
+      name = "tool"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo > $out" ];
+    }"#;
+    let other = env.path("other");
+    env.ok(&[
+        "cra",
+        "release",
+        "--expr",
+        expr,
+        "-o",
+        &other,
+        "--db",
+        &db,
+        "--product",
+        "tool",
+        "--product-version",
+        "1.4",
+    ]);
+    let m = env.json("other/tool-1.4/release.json");
+    assert!(
+        m["predicate"]["outputs"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("-tool")
+    );
+
+    // It was known at the first release, and no code of the second has it.
+    let (code, out, err) = env.watch(&[]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    let kept = env.path("kept");
+    let v = env.ok(&["cra", "report", "CVE-2026-1", &kept, "--db", &db, "--json"]);
+    let v: Value = serde_json::from_str(&v).unwrap();
+    assert_eq!(v["releases"][0]["status"], "affected");
+    assert_eq!(v["releases"][1]["status"], "not_affected");
+    let why = v["releases"][1]["reason"].as_str().unwrap();
+    assert!(why.contains("no compiler read openssl/ssl/off.c"), "{why}");
+}

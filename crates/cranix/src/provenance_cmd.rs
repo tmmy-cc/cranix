@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::{
     Cli, build_options, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error,
+    sbom_cmd,
 };
 
 const USAGE: &str = "usage: cranix provenance [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o FILE] [--sign] [--to URL]
@@ -55,6 +56,8 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
         None => eval_target(&ev, cli, &t),
     }
     .map_err(|e| render_error(&ev, cli, &e))?;
+    // A NixOS configuration stands for its system.
+    let (value, _) = sbom_cmd::nixos_parts(&ev, &value).unwrap_or((value, Vec::new()));
     let mut drvs = Vec::new();
     collect_drvs(&ev, cli, &value, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
     if drvs.is_empty() {
@@ -85,7 +88,21 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
         if !seen.insert(d.clone()) {
             continue;
         }
-        for (_, p, st) in provenance::statements(&ev.store, d, &opts)? {
+        let statements = provenance::statements(&ev.store, d, &opts)?;
+        let outputs = ev.store.output_paths(d, &ev.store.read_derivation(d)?)?;
+        let missing: Vec<&str> = outputs
+            .iter()
+            .filter(|(_, p)| !statements.iter().any(|s| s.1 == **p))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "warning: '{}' has outputs that are not in the store and have no provenance: {}",
+                ev.store.dir.print(d),
+                missing.join(", ")
+            );
+        }
+        for (_, p, st) in statements {
             let payload = serde_json::to_string(&st).unwrap();
             let line = if keys.is_empty() {
                 payload
@@ -122,7 +139,7 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
 }
 
-fn read_key(s: &str) -> Result<PublicKey, String> {
+pub(crate) fn read_key(s: &str) -> Result<PublicKey, String> {
     let text = match std::fs::read_to_string(s) {
         Ok(t) => t,
         Err(_) => s.to_string(),

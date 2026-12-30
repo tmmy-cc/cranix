@@ -197,6 +197,64 @@ fn load(path: &Path) -> Result<Option<Record>, String> {
     Ok(Some((r, time.unwrap_or(SystemTime::UNIX_EPOCH))))
 }
 
+/// The directories with the records of builds in the store that `cli` names.
+pub fn record_dirs(cli: &Cli) -> Result<Vec<PathBuf>, String> {
+    let dirs = match &cli.remote {
+        None => vec![crate::open_local_store(cli)?.sources_dir()],
+        Some(u) => {
+            let mut sess = remote::Session::open(u)?;
+            match sess.is_local() {
+                true => local_dirs(sess.store_dir()?.as_str()),
+                false => Vec::new(),
+            }
+        }
+    };
+    Ok(dirs.into_iter().filter(|d| d.is_dir()).collect())
+}
+
+/// Whether the store that `cli` names has the outputs that the statement
+/// `st` is about, and not others at their paths. A statement without outputs
+/// is about files.
+pub fn is_about_store(cli: &Cli, st: &Value) -> Result<bool, String> {
+    let Some(outputs) = st["predicate"]["outputs"]
+        .as_object()
+        .filter(|o| !o.is_empty())
+    else {
+        return Ok(true);
+    };
+    let mut sess = cli.remote.as_ref().map(remote::Session::open).transpose()?;
+    let store = match &sess {
+        None => Some(crate::open_local_store(cli)?),
+        Some(_) => None,
+    };
+    let mut same = false;
+    for o in outputs.values() {
+        let path = o["path"].as_str().unwrap_or_default();
+        let hash = match (&store, &mut sess) {
+            (Some(s), _) => s.query_info(&s.dir.parse(path)?)?.map(|i| i.nar_hash),
+            (_, Some(r)) => {
+                let p = r.store_dir()?.parse(path)?;
+                r.query_path_info(&p)?.map(|i| i.nar_hash)
+            }
+            _ => None,
+        };
+        match hash {
+            Some(h) if o["narSha256"] != h.to_base16() => return Ok(false),
+            Some(_) => same = true,
+            None => {}
+        }
+    }
+    Ok(same)
+}
+
+/// Where a daemon for the store at `dir` keeps records. The second is that of
+/// a daemon for `local?state=…`.
+fn local_dirs(dir: &str) -> Vec<PathBuf> {
+    let top = Path::new(dir).parent().unwrap_or(Path::new("/"));
+    let dirs = ["var/cranix/sources", "var/nix/cranix/sources"];
+    dirs.iter().map(|d| top.join(d)).collect()
+}
+
 /// The record of the build of `drv` in the store that `cli` names.
 fn record(cli: &Cli, drv: &StorePath) -> Result<Option<Record>, String> {
     let Some(u) = &cli.remote else {
@@ -219,10 +277,8 @@ fn record(cli: &Cli, drv: &StorePath) -> Result<Option<Record>, String> {
         );
     }
     let dir = sess.store_dir()?;
-    let top = Path::new(dir.as_str()).parent().unwrap_or(Path::new("/"));
-    // The second is that of a daemon for `local?state=…`.
-    for d in ["var/cranix/sources", "var/nix/cranix/sources"] {
-        if let Some(r) = load(&top.join(d).join(sources::sources_file(drv)))? {
+    for d in local_dirs(dir.as_str()) {
+        if let Some(r) = load(&d.join(sources::sources_file(drv)))? {
             return Ok(Some(r));
         }
     }

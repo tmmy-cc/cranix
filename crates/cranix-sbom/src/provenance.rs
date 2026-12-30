@@ -86,8 +86,8 @@ fn internal_parameters(drv: &Derivation, opts: &BuildOptions) -> Value {
     v
 }
 
-/// One statement per output of `drv_path`, in output name order. Outputs
-/// must be valid in `store`.
+/// One statement per output of `drv_path` that is valid in `store`, in
+/// output name order. At least one has to be.
 pub fn statements(
     store: &Store,
     drv_path: &StorePath,
@@ -122,12 +122,10 @@ pub fn statements(
     let paths = store.output_paths(drv_path, &drv)?;
     let mut out = Vec::new();
     for (name, p) in paths {
-        let d = digest(store, &p)?.ok_or_else(|| {
-            format!(
-                "output '{}' of '{drv_s}' is not valid; build it first",
-                store.dir.print(&p)
-            )
-        })?;
+        // A cache gives only the outputs that somebody asked for.
+        let Some(d) = digest(store, &p)? else {
+            continue;
+        };
         let st = json!({
             "_type": STATEMENT_TYPE,
             "subject": [{ "name": store.dir.print(&p), "digest": d }],
@@ -145,6 +143,9 @@ pub fn statements(
             },
         });
         out.push((name, p, st));
+    }
+    if out.is_empty() {
+        return Err(format!("no output of '{drv_s}' is valid; build it first"));
     }
     Ok(out)
 }

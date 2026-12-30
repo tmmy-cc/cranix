@@ -229,6 +229,9 @@ Nix's single-process, single-machine shape:
   has no SBOM command.
 * `cranix vuln-scan` checks such an SBOM against OSV and NVD data cached
   locally, with OpenVEX assessments and exit codes for CI.
+* `cranix cra` keeps the evidence of a release, scans the kept releases for
+  what is new and drafts the notifications that the EU Cyber Resilience Act
+  asks for.
 * `cranix provenance` writes deterministic in-toto statements with SLSA
   Provenance v1 predicates for the outputs of a build (derivation, inputs by
   NAR hash, builder, sandbox settings, time limits), signs them as DSSE

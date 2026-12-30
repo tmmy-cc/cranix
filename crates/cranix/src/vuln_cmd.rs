@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use cranix_sbom::affected::{self, Evidence};
+use cranix_sbom::affected::{self, Dismissed, Evidence};
 use cranix_sbom::compiled;
-use cranix_sbom::vuln::{self, Db, DbWriter, Target, Threshold};
+use cranix_sbom::vuln::{self, Db, DbWriter, Finding, Scan, Statement, Target, Threshold};
 use cranix_store::http::HttpClient;
 use cranix_store::sources;
 use serde_json::Value;
@@ -25,19 +25,19 @@ const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]..
                         [--sources FILE|DIR]... [--fetch-fixes] [--write-vex FILE]";
 
 /// Ends the process with `code` after printing `msg`.
-fn exit(code: i32, msg: &str) -> ! {
+pub(crate) fn exit(code: i32, msg: &str) -> ! {
     if !msg.is_empty() {
         eprintln!("{msg}");
     }
     std::process::exit(code)
 }
 
-fn default_db() -> PathBuf {
+pub(crate) fn default_db() -> PathBuf {
     let base = cranix_store::dirs::cache().unwrap_or_else(|| ".cache/cranix".into());
     base.join("vulndb")
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -45,7 +45,7 @@ fn now() -> i64 {
 }
 
 /// Seconds of `30d`, `12h`, `45m` or a plain number of seconds.
-fn parse_duration(s: &str) -> Option<i64> {
+pub(crate) fn parse_duration(s: &str) -> Option<i64> {
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
     let n: i64 = n.parse().ok()?;
     Some(
@@ -210,12 +210,15 @@ fn cve_list_url(http: &HttpClient) -> Result<String, String> {
 }
 
 /// What the statements and records in `paths` tell of builds of `targets`.
-/// A directory is one with the records of builds.
-fn read_evidence(paths: &[PathBuf], targets: &[Target]) -> Result<Vec<Evidence>, String> {
+/// A directory is one with the records of builds. The statements come along.
+pub(crate) fn read_evidence(
+    paths: &[PathBuf],
+    targets: &[Target],
+) -> Result<Vec<(Evidence, Value)>, String> {
     let mut out = Vec::new();
-    let mut add = |path: &Path, st: Result<Value, String>| match st.and_then(|s| Evidence::read(&s))
-    {
-        Ok(e) if targets.iter().any(|t| e.is_about(t)) => out.push(e),
+    let read = |st: Result<Value, String>| st.and_then(|s| Ok((Evidence::read(&s)?, s)));
+    let mut add = |path: &Path, st: Result<Value, String>| match read(st) {
+        Ok(e) if targets.iter().any(|t| e.0.is_about(t)) => out.push(e),
         Ok(_) => {}
         Err(e) => eprintln!("warning: '{}' dismisses no findings: {e}", path.display()),
     };
@@ -445,6 +448,119 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens the database in `dir`, which must not be older than `max_age`, and
+/// must know the exploited vulnerabilities if `exploited`.
+pub(crate) fn open_db(dir: &Path, max_age: Option<i64>, exploited: bool) -> Result<Db, String> {
+    let db = Db::open(dir)?;
+    let age = now() - db.updated;
+    if max_age.is_none() && age > 7 * 86400 {
+        eprintln!(
+            "warning: the vulnerability database is {} days old; run 'cranix vuln-db update'",
+            age / 86400
+        );
+    }
+    if max_age.is_some_and(|max| age > max) {
+        return Err(format!(
+            "the vulnerability database '{}' is {} hours old, more than --max-db-age allows; run 'cranix vuln-db update'",
+            dir.display(),
+            age / 3600
+        ));
+    }
+    if exploited && !db.has_kev {
+        return Err(
+            "the vulnerability database lacks the known exploited vulnerabilities, which --fail-on exploited needs; run 'cranix vuln-db update'".into(),
+        );
+    }
+    Ok(db)
+}
+
+/// What a scan leaves open, and what it clears.
+pub(crate) struct Outcome {
+    pub findings: Vec<Finding>,
+    /// The findings that people assessed as not affected or fixed, with
+    /// their aliases.
+    pub assessed: BTreeMap<String, Vec<String>>,
+    pub suppressed: usize,
+    pub dismissed: Vec<Dismissed>,
+    pub scan: Scan,
+}
+
+/// Scans with a database, and downloads fixes with `http`.
+pub(crate) struct Scanner<'a> {
+    pub db: &'a Db,
+    pub dir: &'a Path,
+    pub http: Option<HttpClient>,
+}
+
+impl Scanner<'_> {
+    pub fn run(
+        &self,
+        targets: &[Target],
+        statements: &[Statement],
+        evidence: &[Evidence],
+    ) -> Result<Outcome, String> {
+        if vuln::lacks_kernel_records(self.db, targets)? {
+            eprintln!(
+                "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
+            );
+        }
+        let mut scan = vuln::scan(self.db, targets, statements)?;
+        let found = std::mem::take(&mut scan.findings);
+        let known = found.iter().map(|f| (f.id.clone(), f.aliases.clone()));
+        let mut assessed: BTreeMap<String, Vec<String>> = known.collect();
+        let (mut findings, suppressed) = vuln::apply_vex(found, statements);
+        for f in &findings {
+            assessed.remove(&f.id);
+        }
+        let fixes_dir = self.dir.join("fixes");
+        let dismissed = affected::dismiss(&mut findings, targets, statements, evidence, |fixes| {
+            fixed_files(self.http.as_ref()?, &fixes_dir, fixes)
+        });
+        Ok(Outcome {
+            findings,
+            assessed,
+            suppressed,
+            dismissed,
+            scan,
+        })
+    }
+
+    pub fn report(&self, o: &Outcome) -> String {
+        let v = vuln::report(self.db, &o.findings, &o.scan, o.suppressed, &o.dismissed);
+        serde_json::to_string_pretty(&v).unwrap() + "\n"
+    }
+}
+
+/// The client for the patches of `--fetch-fixes`. A patch that somebody
+/// changed on the way could hide a vulnerability.
+pub(crate) fn fixes_client(cli: &Cli) -> HttpClient {
+    cranix_store::substitute::http_client(&cli.settings).redirects_with_tls()
+}
+
+/// A finding on one line.
+pub(crate) fn describe(f: &Finding) -> String {
+    let names: Vec<&str> = f.components.iter().map(|c| c.1.as_str()).collect();
+    let status = f.status.as_deref().unwrap_or("unassessed");
+    let score = f.score.map(|s| format!(" {s:.1}")).unwrap_or_default();
+    let exploited = match f.exploited.as_ref().map(|e| e["dateAdded"].as_str()) {
+        Some(Some(date)) => format!(", known to be exploited since {date}"),
+        Some(None) => ", known to be exploited".to_string(),
+        None => String::new(),
+    };
+    let epss = f
+        .epss
+        .map(|(s, _)| format!(", EPSS {:.1} %", s * 100.0))
+        .unwrap_or_default();
+    format!(
+        "{} {}{score} {} {} ({status}, {}{exploited}{epss})",
+        f.id,
+        f.severity.name(),
+        names.join(", "),
+        f.version,
+        f.matched
+    )
+}
+
 pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
     let usage = |m: String| -> ! { exit(64, &format!("{m}\n{SCAN_USAGE}")) };
     let mut db_dir = default_db();
@@ -508,41 +624,9 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
                 .unwrap_or_else(|e| usage(format!("'{}': {e}", v.display()))),
         );
     }
-    let db = Db::open(&db_dir).unwrap_or_else(|e| exit(3, &e));
-    let age = now() - db.updated;
-    if max_age.is_none() && age > 7 * 86400 {
-        eprintln!(
-            "warning: the vulnerability database is {} days old; run 'cranix vuln-db update'",
-            age / 86400
-        );
-    }
-    if let Some(max) = max_age
-        && age > max
-    {
-        exit(
-            3,
-            &format!(
-                "the vulnerability database '{}' is {} hours old, more than --max-db-age allows; run 'cranix vuln-db update'",
-                db_dir.display(),
-                age / 3600
-            ),
-        );
-    }
-    if vuln::lacks_kernel_records(&db, &targets).unwrap_or_else(|e| exit(3, &e)) {
-        eprintln!(
-            "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
-        );
-    }
-    if fail_on.exploited && !db.has_kev {
-        exit(
-            3,
-            "the vulnerability database lacks the known exploited vulnerabilities, which --fail-on exploited needs; run 'cranix vuln-db update'",
-        );
-    }
-    let mut scan = vuln::scan(&db, &targets, &statements).unwrap_or_else(|e| exit(3, &e));
-    let found = std::mem::take(&mut scan.findings);
-    let (mut findings, suppressed) = vuln::apply_vex(found, &statements);
+    let db = open_db(&db_dir, max_age, fail_on.exploited).unwrap_or_else(|e| exit(3, &e));
     let evidence = read_evidence(&source_files, &targets).unwrap_or_else(|e| usage(e));
+    let evidence: Vec<Evidence> = evidence.into_iter().map(|e| e.0).collect();
     if !source_files.is_empty() && evidence.is_empty() {
         eprintln!("warning: --sources has no evidence about a package in the SBOM");
     }
@@ -551,48 +635,26 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
             "warning: the vulnerability database lacks the files that CVE records name; run 'cranix vuln-db update --cve-list'"
         );
     }
-    // A patch that somebody changed on the way could hide a vulnerability.
-    let http = fetch_fixes
-        .then(|| cranix_store::substitute::http_client(&cli.settings).redirects_with_tls());
-    let fixes_dir = db_dir.join("fixes");
-    let dismissed = affected::dismiss(&mut findings, &targets, &statements, &evidence, |fixes| {
-        let http = http.as_ref()?;
-        fixed_files(http, &fixes_dir, fixes)
-    });
+    let scanner = Scanner {
+        db: &db,
+        dir: &db_dir,
+        http: fetch_fixes.then(|| fixes_client(cli)),
+    };
+    let o = scanner
+        .run(&targets, &statements, &evidence)
+        .unwrap_or_else(|e| exit(3, &e));
     if let Some(f) = &write_vex {
-        let text = serde_json::to_string_pretty(&affected::vex(&dismissed, now())).unwrap() + "\n";
+        let text =
+            serde_json::to_string_pretty(&affected::vex(&o.dismissed, now())).unwrap() + "\n";
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
     if let Some(f) = &report_file {
-        let text = serde_json::to_string_pretty(&vuln::report(
-            &db, &findings, &scan, suppressed, &dismissed,
-        ))
-        .unwrap()
-            + "\n";
+        let text = scanner.report(&o);
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
     let mut failing = 0;
-    for f in &findings {
-        let names: Vec<&str> = f.components.iter().map(|c| c.1.as_str()).collect();
-        let status = f.status.as_deref().unwrap_or("unassessed");
-        let score = f.score.map(|s| format!(" {s:.1}")).unwrap_or_default();
-        let exploited = match f.exploited.as_ref().map(|e| e["dateAdded"].as_str()) {
-            Some(Some(date)) => format!(", known to be exploited since {date}"),
-            Some(None) => ", known to be exploited".to_string(),
-            None => String::new(),
-        };
-        let epss = f
-            .epss
-            .map(|(s, _)| format!(", EPSS {:.1} %", s * 100.0))
-            .unwrap_or_default();
-        println!(
-            "{} {}{score} {} {} ({status}, {}{exploited}{epss})",
-            f.id,
-            f.severity.name(),
-            names.join(", "),
-            f.version,
-            f.matched
-        );
+    for f in &o.findings {
+        println!("{}", describe(f));
         if f.status.is_none() && fail_on.fails(f.severity, f.exploited.is_some()) {
             failing += 1;
         }
@@ -600,16 +662,16 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
     eprintln!(
         "{} components, {} findings, {} assessed as not affected or fixed, {} fixed by a patch, {} fixed in the stable series of the kernel, {failing} failing",
         targets.len(),
-        findings.len(),
-        suppressed,
-        scan.patched.len(),
-        scan.cleared.len()
+        o.findings.len(),
+        o.suppressed,
+        o.scan.patched.len(),
+        o.scan.cleared.len()
     );
     if !source_files.is_empty() {
         eprintln!(
             "{} dismissed, since no compiler read their code; the affected files of {} findings are not known",
-            dismissed.len(),
-            findings.iter().filter(|f| f.affected.is_none()).count()
+            o.dismissed.len(),
+            o.findings.iter().filter(|f| f.affected.is_none()).count()
         );
     }
     if failing > 0 {

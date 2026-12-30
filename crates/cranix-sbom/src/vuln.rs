@@ -1264,6 +1264,7 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Patched {
     pub id: String,
+    pub aliases: Vec<String>,
     pub name: String,
     pub version: String,
     /// The addresses or the file names of the patches.
@@ -1477,6 +1478,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
         let fix = t.fix(e, &ids);
         if !fix.is_empty() && !kept(&ids, t, purl.as_deref()) {
             patched.insert(Patched {
+                aliases: ids.iter().filter(|i| **i != id).cloned().collect(),
                 id,
                 name: t.name.clone(),
                 version: version.to_string(),

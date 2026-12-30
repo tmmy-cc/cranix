@@ -192,7 +192,7 @@ fn attr(ev: &Eval, v: &Value, path: &[&str]) -> Option<Value> {
 
 /// For a NixOS configuration (`config.system.build.toplevel`): the
 /// toplevel and the package lists whose metadata the toplevel lacks.
-fn nixos_parts(ev: &Eval, v: &Value) -> Option<(Value, Vec<Value>)> {
+pub(crate) fn nixos_parts(ev: &Eval, v: &Value) -> Option<(Value, Vec<Value>)> {
     let top = attr(ev, v, &["config", "system", "build", "toplevel"])?;
     let mut extra = Vec::new();
     for p in [

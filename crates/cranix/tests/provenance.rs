@@ -114,6 +114,20 @@ fn statements_describe_each_output() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(sts.len(), 2);
+    // A NixOS configuration stands for its system.
+    let system = format!("{{ config.system.build.toplevel = {EXPR}; }}");
+    assert_eq!(env.run(&["provenance", "--expr", &system]), text);
+    // A cache may have given one of the outputs only.
+    env.run(&[
+        "store",
+        "delete",
+        sts[0]["subject"][0]["name"].as_str().unwrap(),
+    ]);
+    let left = env.run(&["provenance", "--expr", EXPR]);
+    assert_eq!(
+        left.lines().collect::<Vec<_>>(),
+        [text.lines().nth(1).unwrap()]
+    );
     for (st, out) in sts.iter().zip(["doc", "out"]) {
         assert_eq!(st["_type"], "https://in-toto.io/Statement/v1");
         assert_eq!(st["predicateType"], "https://slsa.dev/provenance/v1");
