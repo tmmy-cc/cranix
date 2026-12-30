@@ -120,12 +120,17 @@ pub fn derivation_strict(ev: &Eval, arg: &Value) -> R<Value> {
 }
 
 /// How the hash of an output is made, by its `outputHashMode`.
-fn hash_prefix(ev: &Eval, mode: &str) -> R<&'static str> {
+fn hash_prefix(ev: &Eval, name: &str, mode: &str) -> R<&'static str> {
     Ok(match mode {
         "flat" => "",
         "recursive" | "nar" => "r:",
         "text" => {
-            ev.opts.require_feature("dynamic-derivations")?;
+            let f = "dynamic-derivations";
+            if ev.opts.require_feature(f).is_err() {
+                return err(format!(
+                    "experimental Nix feature '{f}' is disabled (text-hashed derivation '{name}', outputHashMode = \"text\"); add '--extra-experimental-features {f}' to enable it"
+                ));
+            }
             "text:"
         }
         "git" => {
@@ -216,7 +221,9 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 "system" => drv.platform = ev.force_plain_str(v)?,
                 "outputHash" => output_hash = Some(ev.force_plain_str(v)?),
                 "outputHashAlgo" => output_hash_algo = Some(ev.force_plain_str(v)?),
-                "outputHashMode" => hash_mode = Some(hash_prefix(ev, &ev.force_plain_str(v)?)?),
+                "outputHashMode" => {
+                    hash_mode = Some(hash_prefix(ev, name, &ev.force_plain_str(v)?)?)
+                }
                 "outputs" => {
                     let l = ev.force_list(v)?;
                     outputs =
@@ -239,7 +246,7 @@ fn derivation_inner(ev: &Eval, attrs: &Attrs, name: &str) -> R<Value> {
                 "system" => drv.platform = s.clone(),
                 "outputHash" => output_hash = Some(s.clone()),
                 "outputHashAlgo" => output_hash_algo = Some(s.clone()),
-                "outputHashMode" => hash_mode = Some(hash_prefix(ev, &s)?),
+                "outputHashMode" => hash_mode = Some(hash_prefix(ev, name, &s)?),
                 "outputs" => {
                     outputs = parse_outputs(s.split_whitespace().map(String::from).collect())?
                 }

@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cranix_core::{DrvHash, FileIngestion, StorePath};
 use cranix_store::Store;
+use cranix_store::wanted::Wanted;
 
 use crate::ast::{BinOp, Pos};
 use crate::compile::{AttrsDef, Compiler, Expr, Key, LambdaDef};
@@ -56,6 +57,18 @@ pub struct Options {
     pub literal_lints: BTreeMap<crate::parser::LiteralLint, Lint>,
     /// The `max-call-depth` setting, which bounds function calls.
     pub max_call_depth: usize,
+}
+
+/// The output paths of derivations.
+pub type Outputs = BTreeMap<StorePath, BTreeMap<String, StorePath>>;
+
+/// What makes the store paths that evaluation reads.
+pub trait Realiser {
+    /// Builds the outputs `wanted` of derivations in `store`, where they can
+    /// be read afterwards.
+    fn realise(&self, store: &Store, wanted: &Wanted) -> Result<Outputs, String>;
+    /// Makes `p` readable in `store`.
+    fn ensure(&self, store: &Store, p: &StorePath) -> Result<(), String>;
 }
 
 /// How a deprecated construct is reported.
@@ -121,6 +134,8 @@ pub(crate) fn source_dir(path: &str) -> &str {
 
 pub struct Eval {
     pub store: Store,
+    /// Builds in place of `store`, once it is set.
+    pub realiser: OnceCell<Box<dyn Realiser>>,
     pub opts: Options,
     pub files: RefCell<Vec<(String, Source)>>,
     /// Where the lines of a file start, by its number, once a position in it
@@ -185,6 +200,7 @@ impl Eval {
         let (names, values) = crate::builtins::globals(&opts);
         let ev = Rc::new(Eval {
             store,
+            realiser: OnceCell::new(),
             opts,
             files: RefCell::new(Vec::new()),
             line_starts: RefCell::default(),

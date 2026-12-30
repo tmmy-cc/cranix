@@ -12,6 +12,7 @@ use std::sync::Arc;
 use cranix_core::{Derivation, StoreDir, StorePath};
 use cranix_store::activity::{act, build_name};
 use cranix_store::cancel::Cancel;
+use cranix_store::realisation::Realisation as StoreRealisation;
 use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::proto::{self, BuildResult, DerivedPath, Field, Op, minor};
@@ -822,6 +823,22 @@ impl Connection {
         Ok(out)
     }
 
+    /// `RegisterDrvOutput`, for a daemon that names derivations by their
+    /// path.
+    pub fn register_realisation(&mut self, r: &StoreRealisation) -> Result<()> {
+        if !proto::has(self.version, proto::FEATURE_REALISATION_WITH_PATH) {
+            return Ok(());
+        }
+        self.simple(Op::RegisterDrvOutput, |w, sd| {
+            proto::write_path(w, sd, &r.id.drv_path)?;
+            w.write_str(&r.id.output)?;
+            let mut real = proto::Realisation::new(r.id.output.clone(), r.out_path.clone());
+            real.signatures = r.signatures.clone();
+            real.write_unkeyed(w, sd)
+        })?;
+        Ok(())
+    }
+
     /// Adds signatures to a valid path; trusted clients only.
     pub fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<()> {
         let r = self.simple(Op::AddSignatures, |w, sd| {
@@ -981,7 +998,8 @@ fn process_stderr(r: &mut (impl Read + ?Sized), version: u64, log: &LogOptions) 
                     names.insert(id, build_name(drv).to_string());
                 }
                 let _parent = r.read_u64().map_err(&e)?;
-                if level <= 3 && !text.is_empty() && log.sink.is_none() {
+                let shown = cranix_store::activity::shows(ty);
+                if level <= 3 && shown && !text.is_empty() && log.sink.is_none() {
                     print(&text);
                 }
             }

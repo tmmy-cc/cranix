@@ -14,7 +14,7 @@ use cranix_eval::flake::flakeref;
 use cranix_eval::value::CtxElem;
 use cranix_eval::{Eval, R, Value, print};
 use cranix_store::binary_cache::BinaryCache;
-use cranix_store::realisation::DrvOutput;
+use cranix_store::realisation::{DrvOutput, Realisation};
 use cranix_store::wanted::Wanted;
 use cranix_store::{Missing, PathInfo, Registered, Store};
 
@@ -534,6 +534,27 @@ impl View {
             &resolved.references(),
         )?;
         self.realised(&drv, output)
+    }
+
+    /// What the store knows of the builds that made `paths`. A daemon of
+    /// this machine keeps that in a database that can be read.
+    pub fn realisations(
+        &mut self,
+        paths: &BTreeSet<StorePath>,
+    ) -> Result<Vec<Realisation>, String> {
+        if let Some(s) = &mut self.daemon {
+            if !s.is_local() {
+                return Ok(Vec::new());
+            }
+            return match Store::trace_store(&Store::open_at_dir(&s.store_dir()?)?)? {
+                Some(s) => s.realisations_of(paths),
+                None => Ok(Vec::new()),
+            };
+        }
+        match (&self.cache, &self.local) {
+            (None, Some(s)) => s.realisations_of(paths),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// The path that output `output` of `drv` was built to.

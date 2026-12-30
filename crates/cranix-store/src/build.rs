@@ -780,6 +780,17 @@ impl Store {
             }
         };
 
+        for p in &needed {
+            let d = &loaded[p];
+            if d.is_impure() || d.is_fixed_output() {
+                continue;
+            }
+            for i in d.input_drvs.keys() {
+                if loaded.get(i).is_some_and(|i| i.is_impure()) {
+                    return Err(self.depends_on_impure(p, i));
+                }
+            }
+        }
         if !needed.is_empty() {
             // Sources the builds need may be in a cache too.
             let srcs: Vec<StorePath> = needed
@@ -812,6 +823,14 @@ impl Store {
             out.insert(p.clone(), m);
         }
         Ok(out)
+    }
+
+    pub(crate) fn depends_on_impure(&self, drv: &StorePath, input: &StorePath) -> String {
+        format!(
+            "pure derivation '{}' depends on impure derivation '{}'",
+            self.dir.print(drv),
+            self.dir.print(input)
+        )
     }
 
     fn cannot_build(&self) -> String {

@@ -42,6 +42,12 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- Expressions that read what a derivation builds (import from derivation) work through a daemon, which makes the build; evaluation stopped with `cannot build in this store`. The settings for builds apply to these builds
+- The error of a build that failed in a daemon started as `nix-daemon` has the end of the log and the command that shows all of it
+- `max-build-log-size` ends a build whose log is longer
+- A wrong `exportReferencesGraph` is an error before anything is built, and an unknown builtin builder is a failed build
+- `build --rebuild` checks derivations with content-addressed outputs, `copy` takes the records of their builds along, and `store build-trace info` takes installables
+- Lines typed ahead in `cranix repl` are no longer lost
 - URLs and headers that hold passwords or tokens are no longer among the arguments of `curl`, which every user of the machine can read
 - A collection keeps the derivations of live paths, as `keep-derivations` is on by default in Nix
 - Derivations with `allowSubstitutes = false` are built here even if a cache has their outputs

@@ -16,7 +16,8 @@ r nix build -f d.nix b --print-out-paths --no-link
 B=$(nix path-info -f d.nix b) A=$(nix path-info -f d.nix a)
 break_it() { chmod u+w $B; echo x >> $B; }
 r nix log $B
-s 'nix build -f d.nix f 2>/dev/null'
+r nix build -f d.nix f
+r nix-build d.nix -A f --no-out-link
 s 'nix-store -r --check $(nix path-info --derivation -f d.nix b) 2>/dev/null'
 break_it
 r nix-store --verify --check-contents

@@ -109,9 +109,12 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
             None => false,
         })
     };
-    let both = from.is_some() && to.is_some() && (elsewhere(&from)? || elsewhere(&to)?);
+    let whole = filter.is_empty() && !dry_run && to_nars.is_none();
+    let both = from.is_some() && to.is_some() && (elsewhere(&from)? || elsewhere(&to)?)
+        // The daemon has the paths.
+        || from.is_none() && to.is_some() && cli.remote.is_some() && whole;
     if both || of.all || of.derivation || !of.recursive || substitute {
-        if !filter.is_empty() || dry_run || to_nars.is_some() {
+        if !whole {
             return Err(format!(
                 "copy: filters, --dry-run and --to-nars apply to whole closures of this store\n{USAGE}"
             ));
@@ -470,6 +473,14 @@ pub fn between(
             }
         }
     }
+    // What the builds of these paths made follows them.
+    for r in view.realisations(&wanted)? {
+        match &mut to {
+            Dest::Local(s) => s.register_realisation(&r)?,
+            Dest::Remote(s) => s.register_realisation(&r)?,
+            Dest::Cache(c, signers) => c.add_realisation(&r, signers)?,
+        }
+    }
     Ok(())
 }
 
@@ -490,7 +501,8 @@ fn copy_between_local_stores(
     src.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     dst.set_substituters(Substituters::new(Vec::new(), Vec::new(), false, 1));
     let closure = src.closure(roots.iter().cloned().collect::<BTreeSet<_>>())?;
-    let missing: Vec<StorePath> = closure.into_iter().filter(|p| !dst.is_valid(p)).collect();
+    let missing = closure.iter().filter(|p| !dst.is_valid(p)).cloned();
+    let missing: Vec<StorePath> = missing.collect();
     eprintln!("copying {} paths...", missing.len());
     // References come before the paths that refer to them.
     for (info, reg) in src.infos_to_send(&missing.iter().cloned().collect())? {
@@ -517,6 +529,9 @@ fn copy_between_local_stores(
             |w| nar::dump(&files, w).map_err(|e| e.to_string()),
             |nar| dst.import_from(&info, &reg, nar),
         )?;
+    }
+    for r in src.realisations_of(&closure)? {
+        dst.register_realisation(&r)?;
     }
     links.make(cli, &dst, tops)
 }

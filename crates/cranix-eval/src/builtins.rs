@@ -1005,7 +1005,11 @@ pub static PRIMOPS: &[PrimOp] = &[
         // Like Nix, fetch the path from a substituter when it is missing;
         // paths in the host's store at the same location count as present.
         if !ev.read_only.get() && !ev.store.is_readable(&sp) {
-            ev.store.ensure_path(&sp).or_else(err)?;
+            match ev.realiser.get() {
+                Some(r) => r.ensure(&ev.store, &sp),
+                None => ev.store.ensure_path(&sp),
+            }
+            .or_else(err)?;
         }
         ctx.insert(CtxElem::Opaque(s.as_str().into()));
         Ok(Value::str_ctx(s, ctx))
@@ -1521,16 +1525,24 @@ fn realise_for_import(
             "built '{first}' during evaluation due to an import from derivation"
         ));
     }
-    let opts = cranix_store::build::BuildOptions {
-        system: ev.opts.system.clone(),
-        ca_derivations: ev.opts.experimental_features.contains("ca-derivations"),
-        impure_derivations: ev.opts.experimental_features.contains("impure-derivations"),
-        ..Default::default()
+    let wanted = outputs.iter().collect();
+    let built = match ev.realiser.get() {
+        Some(r) => r.realise(&ev.store, &wanted),
+        None => {
+            let features = &ev.opts.experimental_features;
+            let opts = cranix_store::build::BuildOptions {
+                system: ev.opts.system.clone(),
+                ca_derivations: features.contains("ca-derivations"),
+                impure_derivations: features.contains("impure-derivations"),
+                ..Default::default()
+            };
+            ev.store.realise_outputs(&wanted, &opts)
+        }
     };
-    let built = ev
-        .store
-        .realise_outputs(&outputs.iter().collect(), &opts)
-        .or_else(|e| err(format!("building for import from derivation: {e}")))?;
+    let built = built.or_else(|e| {
+        let own = format!("building for import from derivation: {e}");
+        err(cranix_store::failure::either(&own, &e))
+    })?;
     // Outputs of content-addressed derivations appear as placeholders
     // until they are built.
     let mut rewrites = std::collections::BTreeMap::new();

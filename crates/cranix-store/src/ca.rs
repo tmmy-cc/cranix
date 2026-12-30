@@ -12,6 +12,7 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use cranix_core::store_path::output_path_name;
 use cranix_core::{Derivation, FileIngestion, StorePath, nar};
 
+use crate::activity::{Act, act};
 use crate::build::{BuildOptions, Built};
 use crate::output_checks::OutputChecks;
 use crate::realisation::{DrvOutput, Realisation};
@@ -116,11 +117,7 @@ impl Store {
                 None => self.read_derivation(d)?,
             };
             if dd.is_impure() && !drv.is_impure() {
-                return Err(format!(
-                    "pure derivation '{}' depends on impure derivation '{}'",
-                    self.dir.print(drv_path),
-                    self.dir.print(d)
-                ));
+                return Err(self.depends_on_impure(drv_path, d));
             }
             let done = built.lock().unwrap().get(d).cloned();
             for o in outs {
@@ -150,11 +147,14 @@ impl Store {
             text.as_bytes(),
             &resolved.references(),
         )?;
-        opts.message(&format!(
-            "resolved derivation: '{}' -> '{}'",
-            self.dir.print(drv_path),
-            self.dir.print(&resolved_path)
-        ));
+        let (from, to) = (self.dir.print(drv_path), self.dir.print(&resolved_path));
+        let _waiting = Act::start(
+            opts.logger.as_ref(),
+            act::BUILD_WAITING,
+            &format!("resolved derivation: '{from}' -> '{to}'..."),
+            &[from.as_str().into(), to.as_str().into()],
+            0,
+        );
         // The resolved derivation is valid before the build registers its
         // outputs, as in Nix.
         if !drv.is_impure() && !self.is_valid(&resolved_path) {

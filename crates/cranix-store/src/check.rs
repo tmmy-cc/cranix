@@ -84,12 +84,37 @@ impl Store {
         opts: &BuildOptions,
         repair: bool,
     ) -> Result<Vec<OutputDiff>> {
-        let drv = self.read_derivation(drv_path)?;
+        let mut drv = self.read_derivation(drv_path)?;
+        let mut drv_path = drv_path;
         let drv_s = self.dir.print(drv_path);
+        let not_built = |n: &str| {
+            crate::failure::either(
+                &format!("cannot check '{drv_s}': its output '{n}' is not valid; build it first"),
+                &format!(
+                    "some outputs of '{drv_s}' are not valid, so checking is not possible\n\
+                     Hint: --rebuild and --check error if the derivation was not previously built and cannot be substituted.\n      \
+                     Remove it to perform a fresh build, or use --repair to rewrite missing or corrupted builds in the store."
+                ),
+            )
+        };
+        // What such a derivation resolves to is what was built.
+        let resolved;
         if drv.has_unknown_outputs() {
-            return Err(format!(
-                "cannot check '{drv_s}': the paths of its outputs depend on their contents"
-            ));
+            if repair || drv.is_impure() {
+                return Err(format!(
+                    "cannot check '{drv_s}': the paths of its outputs depend on their contents"
+                ));
+            }
+            let r = self.resolved_derivation(drv_path);
+            let (mut d, p) = r.map_err(|_| not_built("out"))?;
+            for (n, o) in &mut d.outputs {
+                if o.path.is_none() {
+                    let made = self.query_output_realisation(&p, n)?;
+                    o.path = Some(made.ok_or_else(|| not_built(n))?.out_path);
+                }
+            }
+            (drv, resolved) = (d, p);
+            drv_path = &resolved;
         }
         let mut outputs: Vec<(&String, StorePath)> = Vec::new();
         for (n, o) in &drv.outputs {
@@ -99,9 +124,7 @@ impl Store {
                 .ok_or_else(|| format!("output '{n}' of '{drv_s}' has no path"))?;
             // A repair makes the outputs that are missing too.
             if !repair && !self.is_valid(&p) {
-                return Err(format!(
-                    "cannot check '{drv_s}': its output '{n}' is not valid; build it first"
-                ));
+                return Err(not_built(n));
             }
             outputs.push((n, p));
         }

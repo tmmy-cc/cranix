@@ -40,6 +40,14 @@ pub fn status() -> u8 {
 /// Whether errors have the words of Nix also where cranix says more.
 pub static AS_NIX: AtomicBool = AtomicBool::new(false);
 
+/// `own`, or what Nix says instead under its names.
+pub fn either(own: &str, nix: &str) -> String {
+    match AS_NIX.load(Ordering::Relaxed) {
+        true => nix.into(),
+        false => own.into(),
+    }
+}
+
 /// The program that shows the log of a derivation, if it is not `nix log`.
 pub static LOG_COMMAND: OnceLock<String> = OnceLock::new();
 

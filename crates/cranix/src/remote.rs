@@ -13,6 +13,7 @@ use cranix_daemon::proto::DerivedPath;
 use cranix_daemon::remote_build::RemoteBuilders;
 use cranix_daemon::remote_store::RemoteStore;
 use cranix_daemon::server::{Daemon, DaemonConfig};
+use cranix_eval::eval::{Outputs, Realiser};
 use cranix_store::Store;
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::settings::Settings;
@@ -217,7 +218,17 @@ impl Session {
         eval: &Store,
         wanted: &Wanted,
         opts: &BuildOptions,
-    ) -> Result<BTreeMap<StorePath, BTreeMap<String, StorePath>>, String> {
+    ) -> Result<Outputs, String> {
+        self.realise_with(eval, wanted, opts, true)
+    }
+
+    fn realise_with(
+        &mut self,
+        eval: &Store,
+        wanted: &Wanted,
+        opts: &BuildOptions,
+        show_missing: bool,
+    ) -> Result<Outputs, String> {
         let c = &mut self.conn;
         if let Some(l) = &opts.logger {
             l.show_output(opts.print_logs);
@@ -252,9 +263,11 @@ impl Session {
         let c = &mut self.conn;
 
         let targets = targets(wanted);
-        let m = c.query_missing(&targets)?;
-        let order = eval.build_order(&m);
-        crate::print_missing(c.store_dir(), &m, &order);
+        if show_missing {
+            let m = c.query_missing(&targets)?;
+            let order = eval.build_order(&m);
+            crate::print_missing(c.store_dir(), &m, &order);
+        }
         let store_dir = c.store_dir().clone();
         let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
@@ -330,6 +343,11 @@ impl Session {
             true => Ok(()),
             false => Err(failed.join("\n")),
         }
+    }
+
+    /// Whether the store is a daemon of this machine.
+    pub fn is_local(&self) -> bool {
+        self.local
     }
 
     /// The store directory the daemon serves.
@@ -418,11 +436,6 @@ impl Session {
 
     pub fn query_all_valid_paths(&mut self) -> Result<BTreeSet<StorePath>, String> {
         self.conn.query_all_valid_paths()
-    }
-
-    /// Whether the store is a daemon of this machine.
-    pub fn is_local(&self) -> bool {
-        self.local
     }
 
     /// Has the daemon repair what was changed of the closures of `paths`.
@@ -514,6 +527,59 @@ impl Session {
         let abs = std::path::absolute(link)
             .map_err(|e| format!("resolving '{}': {e}", link.display()))?;
         self.conn.add_indirect_root(&abs.to_string_lossy())
+    }
+}
+
+/// Makes what evaluation reads with the settings and on the store of a
+/// command.
+pub struct Builds(pub crate::Cli);
+
+impl Builds {
+    /// Copies those of `paths` that `store` cannot read from the daemon.
+    fn fetch<'a>(
+        &self,
+        store: &Store,
+        uri: &StoreUri,
+        paths: impl Iterator<Item = &'a StorePath>,
+    ) -> Result<(), String> {
+        let missing: Vec<StorePath> = paths.filter(|p| !store.is_readable(p)).cloned().collect();
+        match missing.is_empty() {
+            true => Ok(()),
+            false => crate::copy_cmd::copy_from_ssh(store, &missing, uri, None),
+        }
+    }
+}
+
+impl Realiser for Builds {
+    fn realise(&self, store: &Store, wanted: &Wanted) -> Result<Outputs, String> {
+        let mut opts = crate::build_options(&self.0);
+        let Some(uri) = &self.0.remote else {
+            configure_builders(&mut opts, &self.0.settings.builders)?;
+            return store.realise_outputs(wanted, &opts);
+        };
+        let built = Session::open(uri)?.realise_with(store, wanted, &opts, false)?;
+        self.fetch(store, uri, built.values().flat_map(|o| o.values()))?;
+        Ok(built)
+    }
+
+    fn ensure(&self, store: &Store, p: &StorePath) -> Result<(), String> {
+        let missing = |e: String| {
+            let shown = store.dir.print(p);
+            let nix = format!(
+                "path '{shown}' is required, but there is no substituter that can build it"
+            );
+            match e.ends_with("does not exist and cannot be created") {
+                true => cranix_store::failure::either(&e, &nix),
+                false => e,
+            }
+        };
+        let Some(uri) = &self.0.remote else {
+            return store.ensure_path(p).map_err(missing);
+        };
+        Session::open(uri)?
+            .ensure(std::slice::from_ref(p))
+            .map_err(missing)?;
+        self.fetch(store, uri, std::iter::once(p))
     }
 }
 

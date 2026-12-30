@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use cranix_core::{Derivation, StoreDir, StorePath};
 use cranix_store::cancel::Cancel;
+use cranix_store::realisation::Realisation;
 use cranix_store::{Missing, PathInfo, Registered};
 
 use crate::client::{ClientOptions, Connection, LogOptions, StoreUri, UriKind};
@@ -121,6 +122,10 @@ pub trait RemoteStore: Send {
         _outputs: &[String],
     ) -> Result<Vec<(String, crate::proto::Realisation)>> {
         Ok(Vec::new())
+    }
+    /// Tells the store what a build made, where the protocol can.
+    fn register_realisation(&mut self, _r: &Realisation) -> Result<()> {
+        Ok(())
     }
     /// What building `targets` would do, where the protocol can say.
     fn query_missing(&mut self, _targets: &[DerivedPath]) -> Result<Missing> {
@@ -278,6 +283,9 @@ impl RemoteStore for Connection {
         outputs: &[String],
     ) -> Result<Vec<(String, crate::proto::Realisation)>> {
         Connection::query_realisations(self, drv, outputs)
+    }
+    fn register_realisation(&mut self, r: &Realisation) -> Result<()> {
+        Connection::register_realisation(self, r)
     }
     fn add_indirect_root(&mut self, link: &str) -> Result<()> {
         Connection::add_indirect_root(self, link)

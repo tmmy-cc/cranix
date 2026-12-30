@@ -18,6 +18,7 @@ pub mod act {
     pub const BUILDS: u64 = 104;
     pub const BUILD: u64 = 105;
     pub const SUBSTITUTE: u64 = 108;
+    pub const BUILD_WAITING: u64 = 111;
 }
 
 /// Result types, numbered as in Nix.
@@ -74,6 +75,18 @@ pub fn shows_plain_logs() -> bool {
     PLAIN_LOGS.load(Ordering::Relaxed)
 }
 
+static HIDE_RESOLVED: AtomicBool = AtomicBool::new(false);
+
+/// Leaves out what derivations resolve to, as `nix` does.
+pub fn hide_resolved() {
+    HIDE_RESOLVED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the text of activities of the type `ty` is shown.
+pub fn shows(ty: u64) -> bool {
+    ty != act::BUILD_WAITING || !HIDE_RESOLVED.load(Ordering::Relaxed)
+}
+
 /// How a line of the output of the build `name` is shown.
 pub fn log_line(name: &str, line: &str) -> String {
     match shows_plain_logs() {
@@ -117,7 +130,7 @@ impl Act {
         let id = next_id();
         match logger {
             Some(l) => l.start_activity(id, ty, text, fields, parent),
-            None if !text.is_empty() => eprintln!("{text}"),
+            None if !text.is_empty() && shows(ty) => eprintln!("{text}"),
             None => {}
         }
         Act {

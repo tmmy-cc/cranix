@@ -932,8 +932,12 @@ fn run() -> Result<(), String> {
     if let Some(name) = multicall::called_as(&argv0) {
         multicall::set_program(name);
         let quiet = |a: &String| a == "-Q" || a == "--no-build-output";
-        if name != "nix" && !argv.iter().any(quiet) {
+        // The daemon leaves to its clients what they show.
+        if !matches!(name, "nix" | "nix-daemon") && !argv.iter().any(quiet) {
             cranix_store::activity::show_plain_logs();
+        }
+        if name == "nix" {
+            cranix_store::activity::hide_resolved();
         }
         match multicall::plan(name, &argv, &multicall::Env::current())? {
             multicall::Plan::Cranix(a) => argv = a,
@@ -1213,6 +1217,7 @@ pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> 
 /// Applies the settings for importing from derivations and for what may be
 /// read to `ev`.
 fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
+    let _ = ev.realiser.set(Box::new(remote::Builds(cli.clone())));
     ev.read_only.set(is_dummy(cli));
     ev.allow_ifd
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
@@ -2354,8 +2359,40 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     }
     let ev = new_eval(cli)?;
     let mut wanted: Vec<(StorePath, String)> = Vec::new();
+    let mut opaque = BTreeSet::new();
     let mut eval_args = Vec::new();
-    for a in rest {
+    let mut rest = rest.to_vec();
+    let mut as_json = false;
+    // The installables of Nix, which `--file` of cranix's own form takes too.
+    if multicall::program().is_some() || rest.iter().any(|a| a == "-f" || a == "--file") {
+        let source = installable::take_source(&mut rest)?;
+        rest.retain(|a| {
+            as_json |= a == "--json";
+            a != "--json"
+        });
+        let mut specs = installable::only_specs(std::mem::take(&mut rest))?;
+        if specs.is_empty() {
+            specs.push(if source.is_value() { "" } else { "." }.into());
+        }
+        let dir = ev.store.dir.clone();
+        let mut same = Some(ev.clone());
+        for item in installable::items_of(cli, &source, &specs, &dir, &mut same)?.concat() {
+            match item {
+                installable::Item::Path(p, _) => {
+                    opaque.insert(p);
+                }
+                installable::Item::Built(d, Some(outs)) => {
+                    wanted.extend(outs.into_iter().map(|o| (d.clone(), o)));
+                }
+                installable::Item::Built(d, None) => {
+                    let outs = ev.store.read_derivation(&d)?.outputs.into_keys();
+                    wanted.extend(outs.map(|o| (d.clone(), o)));
+                }
+            }
+        }
+    }
+    let by_nix = !wanted.is_empty() || !opaque.is_empty();
+    for a in &rest {
         match a.split_once('^') {
             Some((d, outs)) => {
                 let p = ev.store.dir.parse(d)?;
@@ -2375,7 +2412,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
         }
     }
     let t = parse_target(&eval_args, &[])?;
-    if wanted.is_empty() || t.file.is_some() || t.expr.is_some() {
+    if !by_nix && (wanted.is_empty() || t.file.is_some() || t.expr.is_some()) {
         let r = eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, cli, &v, &mut wanted));
         r.map_err(|e| e.to_string())?;
     }
@@ -2404,7 +2441,6 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     };
     // What the store holds of the build: its trace, or what it built.
     let built_paths = (!built.is_empty()).then_some(&built);
-    let mut opaque = BTreeSet::new();
     if ca {
         for (d, o) in &wanted {
             // The trace is what the command reports, so it is asked for
@@ -2442,7 +2478,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
         }
     }
     let mut out = std::io::stdout().lock();
-    let json_out = t.flags.contains("--json");
+    let json_out = as_json || t.flags.contains("--json");
     if !ca {
         let mut json = Vec::new();
         for (d, o) in &wanted {
