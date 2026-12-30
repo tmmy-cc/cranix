@@ -7,6 +7,12 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+cranix 0.4.0 targets Nix 2.35.6, as 0.3.1 does. It has every command and
+option of that release. Command lines that cranix used to take although Nix
+refuses them are errors now.
+
 ### Added
 
 - `nix search`, `nix log`, `nix why-depends`, `nix edit`, `nix bundle` and `nix help`, also as `cranix …`
@@ -52,6 +58,7 @@ names the Nix release it is compatible with.
 ### Fixed
 
 - A collection that is killed no longer leaves half-deleted paths that count as valid
+- `nix-store --register-validity` and `--load-db` keep a collection from removing the files they register
 - Expressions that read what a derivation builds (import from derivation) work through a daemon, which makes the build; evaluation stopped with `cannot build in this store`. The settings for builds apply to these builds
 - The error of a build that failed in a daemon started as `nix-daemon` has the end of the log and the command that shows all of it
 - `max-build-log-size` ends a build whose log is longer
@@ -485,7 +492,8 @@ to 1.37, and it reads and writes Nix's store database.
 - Profile environments built by a Nix daemon now get a `manifest.json`
   (#25).
 
-[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/tmmy-cc/cranix/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/tmmy-cc/cranix/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/tmmy-cc/cranix/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tmmy-cc/cranix/compare/v0.1.0...v0.2.0
