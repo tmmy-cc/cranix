@@ -1,6 +1,6 @@
-//! `store optimise`: identical regular files of the store become one file
-//! with several hard links, kept under `.links` in the store directory as
-//! Nix does.
+//! `store optimise`: identical files of the store, and on Linux identical
+//! symlinks, become one file with several hard links, kept under `.links` in
+//! the store directory as Nix does.
 
 use std::collections::HashSet;
 use std::fs;
@@ -110,7 +110,8 @@ fn optimise_tree(
         }
         return Ok(changed);
     }
-    if !md.file_type().is_file() {
+    let symlink = cfg!(target_os = "linux") && md.file_type().is_symlink();
+    if !md.file_type().is_file() && !symlink {
         return Ok(false);
     }
     // Files below `.app/Contents` cannot be linked on macOS.
@@ -120,7 +121,7 @@ fn optimise_tree(
     if md.nlink() > 1 && known.contains(&md.ino()) {
         return Ok(false);
     }
-    if md.mode() & 0o222 != 0 {
+    if !symlink && md.mode() & 0o222 != 0 {
         eprintln!(
             "warning: skipping suspicious writable file '{}'",
             path.display()
@@ -140,7 +141,7 @@ fn optimise_tree(
         Err(e) if skippable(&e) => return Ok(false),
         Err(e) => return Err(err(e)),
     }
-    let lmd = match fs::metadata(&link) {
+    let lmd = match fs::symlink_metadata(&link) {
         Ok(lmd) => lmd,
         // Another thread is replacing a corrupted link.
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -215,7 +216,7 @@ impl Store {
         let mut freed = 0;
         for e in dir.flatten() {
             let Ok(md) = e.metadata() else { continue };
-            if md.is_file() && md.nlink() == 1 && fs::remove_file(e.path()).is_ok() {
+            if !md.is_dir() && md.nlink() == 1 && fs::remove_file(e.path()).is_ok() {
                 freed += md.blocks() * 512;
             }
         }
@@ -249,6 +250,30 @@ pub fn show_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As in Nix, which links them where `ln` can.
+    #[test]
+    fn symlinks_are_linked_on_linux() {
+        let d = std::env::temp_dir().join(format!("cranix-optimise-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (tree, links) = (d.join("tree"), d.join(".links"));
+        fs::create_dir_all(&tree).unwrap();
+        fs::create_dir(&links).unwrap();
+        let names = ["one", "two", "three"].map(|n| tree.join(n));
+        for n in &names {
+            std::os::unix::fs::symlink("nowhere", n).unwrap();
+        }
+        let mut total = Optimised::default();
+        optimise_tree(&tree, &links, &HashSet::new(), &mut total).unwrap();
+        let expected = if cfg!(target_os = "linux") { 2 } else { 0 };
+        assert_eq!(total.files, expected);
+        for n in &names {
+            assert_eq!(fs::read_link(n).unwrap(), Path::new("nowhere"));
+            let links = fs::symlink_metadata(n).unwrap().nlink();
+            assert_eq!(links, if expected == 0 { 1 } else { 4 });
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn sizes_are_in_the_unit_nix_uses() {
