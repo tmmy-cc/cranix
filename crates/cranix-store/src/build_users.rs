@@ -682,8 +682,18 @@ mod tests {
         let two = try_lock(&pool, 5, &members).unwrap().unwrap();
         assert_eq!((one.uid, one.gid, two.uid), (70001, 5, 70002));
         assert!(try_lock(&pool, 5, &members).unwrap().is_none());
+        // A process that another test starts has the lock until its exec.
+        fn again<T>(lock: impl Fn() -> Result<Option<T>>) -> Result<T> {
+            loop {
+                match lock()? {
+                    Some(t) => return Ok(t),
+                    None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        }
         drop(one);
-        assert_eq!(try_lock(&pool, 5, &members).unwrap().unwrap().uid, 70001);
+        let one = again(|| try_lock(&pool, 5, &members)).unwrap();
+        assert_eq!(one.uid, 70001);
         // SAFETY: geteuid cannot fail.
         let own = [named("self", unsafe { libc::geteuid() })];
         let e = try_lock(&pool, 5, &own).unwrap_err();
@@ -702,13 +712,15 @@ mod tests {
         );
         assert!(try_lock_slot(&pool, &opts, 1, true).unwrap().is_none());
         drop(slot);
-        let slot = try_lock_slot(&pool, &opts, 1, false).unwrap().unwrap();
+        let slot = again(|| try_lock_slot(&pool, &opts, 1, false)).unwrap();
         assert_eq!(slot.gid, gid);
         drop(slot);
         // The first uid belongs to the user of the test.
         // SAFETY: geteuid cannot fail.
         opts.start_id = unsafe { libc::geteuid() }.max(1);
-        let e = try_lock_slot(&pool, &opts, 1, true).unwrap_err();
+        let e = again(|| try_lock_slot(&pool, &opts, 1, true))
+            .err()
+            .unwrap();
         assert!(e.contains("clashes with the existing user account"), "{e}");
         fs::remove_dir_all(&pool).unwrap();
     }
