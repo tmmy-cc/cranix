@@ -46,6 +46,10 @@ impl Env {
         let null = std::ptr::null_mut();
         // SAFETY: the pointers are to live values, or null where that is
         // allowed.
+        #[allow(
+            clippy::unnecessary_mut_passed,
+            reason = "only macOS asks for mutable pointers"
+        )]
         let r = unsafe { libc::openpty(&mut ours, &mut theirs, null, null.cast(), &mut size) };
         assert_eq!(r, 0);
         // SAFETY: openpty made both descriptors for this function.
@@ -97,9 +101,12 @@ impl Env {
         let mut next = talk.next();
         loop {
             if let Some((before, answer)) = next {
-                let text = String::from_utf8_lossy(&shown[from..]).into_owned();
-                if text.contains(before) {
-                    from = shown.len();
+                let before = before.as_bytes();
+                let at = shown[from..]
+                    .windows(before.len())
+                    .position(|w| w == before);
+                if let Some(at) = at {
+                    from += at + before.len();
                     input.write_all(answer.as_bytes()).unwrap();
                     next = talk.next();
                     continue;
@@ -203,7 +210,9 @@ fn a_session_of_repl() {
         ("m23\x1b", "\x1b[A\r"),
         ("m23\x1b", "throw \"oops\"\r"),
         ("error:", ":doc map\r"),
-        ("list", "\x04"),
+        ("is evaluated.", ""),
+        // The end of the input counts once the line is read again.
+        ("nix-repl> \x1b[K", "\x04"),
     ];
     let (ok, text) = env.run(&["repl"], &talk);
     assert!(ok, "{text}");
