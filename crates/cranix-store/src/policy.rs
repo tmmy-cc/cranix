@@ -164,7 +164,7 @@ impl Store {
             return;
         }
         let wanted = policy.max_free - free;
-        eprintln!("running auto-GC to free {wanted} bytes");
+        crate::note!("running auto-GC to free {wanted} bytes");
         let none = BTreeSet::new();
         // The paths that builds of this process use stay.
         let own = || match self.unrestrained_gc {
@@ -185,13 +185,13 @@ impl Store {
             Ok(None) => return,
             Ok(Some((paths, freed))) => {
                 for p in &paths {
-                    eprintln!("deleting '{}'", self.dir.print(p));
+                    crate::note!("deleting '{}'", self.dir.print(p));
                 }
                 if freed > wanted {
-                    eprintln!("deleted more than {wanted} bytes; stopping");
+                    crate::note!("deleted more than {wanted} bytes; stopping");
                 }
             }
-            Err(e) => eprintln!("error (ignored): {e}"),
+            Err(e) => crate::note!("error (ignored): {e}"),
         }
         *state = (Some(Instant::now()), self.free_space());
     }
@@ -220,7 +220,7 @@ impl Store {
         if policy.auto_optimise
             && let Err(e) = self.optimise_path(path)
         {
-            eprintln!("warning: {e}");
+            crate::note!("warning: {e}");
         }
         if policy.sync {
             // SAFETY: sync has no preconditions.

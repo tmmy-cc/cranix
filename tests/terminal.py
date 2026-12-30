@@ -17,6 +17,8 @@ import struct
 import subprocess
 import tempfile
 import termios
+import threading
+import time
 
 here = os.path.dirname(os.path.abspath(__file__))
 cranix = os.path.abspath(os.environ.get("CRANIX", os.path.join(here, "..", "target", "release", "cranix")))
@@ -33,6 +35,7 @@ in rec {
   fails = mk "fails-1.0" "echo oops; exit 3" { };
   dependent = mk "dependent-1.0" "echo no > $out" { inherit fails; };
   typo = top.nam;
+  tool = mk "tool-1.0" "echo 'Running phase: x\x1b[77Ay'; sleep 0.5; /bin/mkdir -p $out/bin; echo '#!/bin/sh' > $out/bin/tool-1.0; echo 'echo ran the tool' >> $out/bin/tool-1.0; /bin/chmod +x $out/bin/tool-1.0" { };
 }
 """
 
@@ -69,12 +72,15 @@ class Screen:
         self.frames.append("\n".join(self.rows))
 
 
-def on_terminal(env, *args):
-    """The screen after cranix ran on one, and what was sent to it."""
+def on_terminal(env, *args, typed=None):
+    """The screen after cranix ran on one, and what was sent to it. The lines
+    `typed` are typed with a second before each."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
-    p = subprocess.Popen([cranix, *args], env=env, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+    p = subprocess.Popen([cranix, *args], env=env, stdin=slave if typed else subprocess.DEVNULL, stdout=slave, stderr=slave)
     os.close(slave)
+    if typed:
+        threading.Thread(target=lambda: [(time.sleep(1.5), os.write(master, f"{t}\r".encode())) for t in typed]).start()
     screen, sent, rest = Screen(), "", b""
     while True:
         try:
@@ -89,6 +95,8 @@ def on_terminal(env, *args):
         text, rest = rest[:whole].decode(), rest[whole:]
         sent += text
         screen.feed(text)
+    sent += rest.decode()
+    screen.feed(rest.decode())
     os.close(master)
     p.wait(timeout=60)
     return screen, sent
@@ -121,7 +129,8 @@ def run(tmp):
         "NIX_USER_CONF_FILES": "",
         "NIX_CONFIG": "substituters =\nbuilders =\nsandbox = false\nbuild-users-group =",
     }
-    args = ["--store", os.path.join(tmp, "store"), "build", file, "--no-link", "-A"]
+    store = os.path.join(tmp, "store")
+    args = ["--store", store, "build", file, "--no-link", "-A"]
 
     screen, sent = on_terminal(env, *args, "top")
     end = "\n".join(screen.rows)
@@ -140,6 +149,16 @@ def run(tmp):
     screen, sent = on_terminal(env, *args, "typo")
     end = "\n".join(screen.rows)
     check("the error has no hint", end.startswith("error: attribute 'nam' missing\n  at ") and "\nhint: Did you mean" in end, end)
+
+    screen, sent = on_terminal(env, "--store", store, "shell", "-f", file, "tool", "--command", "tool-1.0")
+    end = "\n".join(screen.rows)
+    check("the program starts on the tree", re.search(r"Finished at .*\nran the tool\n", end), end)
+    check("the program has no cursor", sent.rfind("\x1b[?25h") > sent.rfind("\x1b[?25l"), sent)
+    check("a build moves the cursor", "\x1b[77A" not in sent, sent)
+
+    _, sent = on_terminal(env, "--store", store, "repl", "--file", file, typed=[":b tool // { name = \"tool-2.0\"; }", ":b low", ":q"])
+    after = sent[sent.rfind("nix-repl> ") :]
+    check("the tree is drawn over the prompt", "Dependency Graph" not in after and "nix-repl> " in sent, sent)
 
     plain = [
         ("off a terminal", lambda: subprocess.run([cranix, *args, "dependent"], env=env, capture_output=True, text=True).stderr),

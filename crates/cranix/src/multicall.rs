@@ -1158,7 +1158,11 @@ fn proxy_stdio(socket: &Path) -> Result<(), String> {
     }
 }
 
+/// Says that nothing keeps the result, unless `--no-gc-warning` is given.
 pub fn warn_without_root() {
+    if std::env::args().any(|a| a == "--no-gc-warning") {
+        return;
+    }
     eprintln!(
         "warning: you did not specify '--add-root'; the result might be removed by the garbage collector"
     );

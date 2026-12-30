@@ -296,7 +296,7 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     progress::close();
     if !graph.contains_key(&to) {
-        eprintln!(
+        problem!(
             "'{}' does not depend on '{}'",
             installable::what(cli, &source, package),
             installable::what(cli, &source, dependency)

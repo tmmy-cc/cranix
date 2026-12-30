@@ -106,11 +106,14 @@ pub fn clean(s: &str, color: bool, limit: usize) -> String {
                     break;
                 }
             },
-            '\r' | '\x07' => {}
             '\n' => {
                 out.push(c);
                 used = 0;
             }
+            // Terminals ignore it, and Nix prints it.
+            '\0' => out.push(c),
+            // Some move the cursor, and one begins a sequence.
+            c if c.is_control() => {}
             _ => {
                 used += columns(c);
                 if used > limit {
@@ -128,8 +131,10 @@ pub fn plain(s: &str) -> String {
     clean(s, false, usize::MAX)
 }
 
-/// `s` in at most `limit` columns, with an ellipsis where it was cut.
+/// `s` on one line in at most `limit` columns, with an ellipsis where it was
+/// cut.
 pub fn fit(s: &str, limit: usize) -> String {
+    let s = &clean(&s.replace('\n', " "), true, usize::MAX);
     if width(s) <= limit {
         return s.to_string();
     }
@@ -232,6 +237,7 @@ mod tests {
         assert_eq!(width("⏳ 1s"), 5);
         assert_eq!(fit("abcdef", 4), "abc…");
         assert_eq!(fit("abcd", 4), "abcd");
+        assert_eq!(fit("a\x1b[5Ab\x0b\u{9b}2Jc\nd", 9), "ab2Jc d");
     }
 
     #[test]

@@ -1036,9 +1036,6 @@ fn forward_stderr(
     l: &dyn cranix_store::build::BuildLogger,
 ) -> Result<()> {
     let e = ioe("reading from the daemon");
-    // Activities above the info level (queries, downloads of metadata)
-    // are left out with their results, as Nix does by default.
-    let mut hidden = std::collections::HashSet::new();
     loop {
         match r.read_u64().map_err(&e)? {
             proto::STDERR_LAST => return Ok(()),
@@ -1054,25 +1051,17 @@ fn forward_stderr(
                 let text = r.read_string().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
                 let parent = r.read_u64().map_err(&e)?;
-                if level > cranix_store::activity::lvl::INFO || hidden.contains(&parent) {
-                    hidden.insert(id);
-                } else {
-                    l.start_activity(id, level, ty, &text, &fields, parent);
-                }
+                l.start_activity(id, level, ty, &text, &fields, parent);
             }
             proto::STDERR_STOP_ACTIVITY => {
                 let id = r.read_u64().map_err(&e)?;
-                if !hidden.remove(&id) {
-                    l.stop(id);
-                }
+                l.stop(id);
             }
             proto::STDERR_RESULT => {
                 let id = r.read_u64().map_err(&e)?;
                 let ty = r.read_u64().map_err(&e)?;
                 let fields = proto::read_fields(r).map_err(&e)?;
-                if !hidden.contains(&id) {
-                    l.result(id, ty, &fields);
-                }
+                l.result(id, ty, &fields);
             }
             proto::STDERR_READ | proto::STDERR_WRITE => {
                 return Err("the daemon asked for an unsupported legacy data transfer".into());

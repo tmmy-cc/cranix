@@ -47,12 +47,12 @@ s() { echo "--- $1"; (eval "$1") 2>&1; echo "status $?"; }
 
 REPLACE = [
     (r"\x1b\[[0-9;]*m", ""),
-    # Their order is that of the hashes in their names.
-    (r"(?<=build of ).*'.*(?= failed)", lambda m: ", ".join(sorted(re.findall("'[^']*'", m[0])))),
     (r"^cranix debugger, compatible with Nix 2\.35$", "Nix 2.35.6 debugger"),
     (r"^cranix repl, compatible with Nix 2\.35$", "Nix 2.35.6"),
     (r"narHash=sha256-[0-9A-Za-z%/+=]+", "narHash=X"),
     (r"[0-9a-df-np-sv-z]{32}(?=-|\b)", "H"),
+    # Their order is that of the hashes in their names.
+    (r"(?<=build of ).*'.*(?= failed)", lambda m: ", ".join(sorted(re.findall("'[^']*'", m[0])))),
     (r"(sha256|sha1|sha512|md5)[:-][0-9A-Za-z+/=]+", r"\1:X"),
     (r"/[^ ']*/(?:cra)?nix-(shell|develop|channels)[-.][-.0-9a-zA-Z]*", "TMP"),
     (r"\b[0-9.]+ [KMG]iB freed", "SIZE freed"),

@@ -150,7 +150,7 @@ impl Store {
         let _waiting = Act::start(
             opts.logger.as_ref(),
             act::BUILD_WAITING,
-            &format!("resolved derivation: '{from}' -> '{to}'..."),
+            &format!("resolved derivation: '{from}' -> '{to}'"),
             &[from.as_str().into(), to.as_str().into()],
             0,
         );

@@ -822,7 +822,7 @@ impl Store {
             .collect();
         match failed.is_empty() {
             true => Ok(()),
-            false => Err(crate::failure::report(failed, &|t| eprintln!("{t}"))),
+            false => Err(crate::failure::report(failed, &|t| crate::note!("{t}"))),
         }
     }
 

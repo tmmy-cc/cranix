@@ -794,7 +794,7 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             let [e] = <[Elem; 1]>::try_from(resolve(cli, &ev, &o, &rest)?)
                 .map_err(|_| "--set requires exactly one derivation")?;
             if o.dry_run {
-                return crate::flake_cmd::announce(&ev, cli, &wanted(&ev, &[e]));
+                return crate::flake_cmd::announce(&ev, cli, &wanted(&ev, &[e]), crate::print_plan);
             }
             realise(cli, &ev, std::slice::from_ref(&e))?;
             profiles::set_generation(cli, &ev.store, &profile, &e.out_path)?;
@@ -1287,7 +1287,8 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
             }
         }
         if o.dry_run {
-            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new)).map(|()| true);
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new), crate::print_plan)
+                .map(|()| true);
         }
         realise(cli, ev, &new)?;
         create_user_env(cli, ev, &o.profile, &elems, before)
@@ -1349,7 +1350,8 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
             }
         }
         if o.dry_run {
-            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed)).map(|()| true);
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed), crate::print_plan)
+                .map(|()| true);
         }
         realise(cli, ev, &changed)?;
         create_user_env(cli, ev, &o.profile, &elems, before)

@@ -661,7 +661,7 @@ pub fn cmd_profile(
         let mut number = || {
             let v = val()?;
             v.parse::<i64>()
-                .map_err(|_| format!("'{v}' is not an integer"))
+                .map_err(|_| crate::wrong_usage(format!("'{v}' is not an integer")))
         };
         match a.as_str() {
             "--profile" => c.profile = PathBuf::from(val()?),
@@ -679,7 +679,9 @@ pub fn cmd_profile(
             "--priority" => c.priority = Some(number()?),
             "--to" => {
                 let v = val()?;
-                let n = v.parse().map_err(|_| format!("'{v}' is not an integer"))?;
+                let n = v
+                    .parse()
+                    .map_err(|_| crate::wrong_usage(format!("'{v}' is not an integer")))?;
                 c.to = Some(n);
             }
             "--older-than" => c.older_than = Some(val()?),

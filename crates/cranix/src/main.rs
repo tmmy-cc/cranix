@@ -52,6 +52,14 @@ macro_rules! notice {
     };
 }
 
+/// Prints a problem that does not end the command. Nix prints it on a terminal
+/// too.
+macro_rules! problem {
+    ($($arg:tt)*) => {
+        $crate::progress::message(cranix_store::activity::lvl::ERROR, &format!($($arg)*))
+    };
+}
+
 mod build_cmd;
 mod bundle_cmd;
 mod cache_serve;
@@ -961,9 +969,13 @@ fn main() -> ExitCode {
 fn with_help(text: String) -> String {
     let message = text.strip_prefix("error: ").unwrap_or(&text);
     let first = message.lines().next().unwrap_or_default();
-    let is_usage = ["unrecognised flag '", "unexpected argument '"]
-        .iter()
-        .any(|w| first.starts_with(w))
+    let is_usage = USAGE_ERRORS.iter().any(|w| first.starts_with(w))
+        || message
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains(BAD_METHOD))
+        || first.starts_with("query type '") && first.ends_with("' conflicts with earlier flag")
+        || first.starts_with('\'') && first.ends_with("' requires an argument")
         || first.starts_with("flag '") && first.contains(" argument(s), but only ")
         || first.ends_with("' is not a recognised command")
         || first.contains(" requires a sub-command.")
@@ -973,6 +985,23 @@ fn with_help(text: String) -> String {
     }
     wrong_usage(text)
 }
+
+/// How the errors about command lines begin.
+const USAGE_ERRORS: [&str; 10] = [
+    "unrecognised flag '",
+    "unexpected argument '",
+    "'--file' and '--expr' are exclusive",
+    "'--profile' requires that the arguments produce",
+    "--attr-path(-P) only works with --available",
+    "option --max-freed cannot be combined with",
+    "invalid unit specifier '",
+    "unknown hash format '",
+    "unknown hash algorithm '",
+    "Cannot use output path of floating content-addressing derivation",
+];
+
+/// What an error says of a way to hash files that there is not.
+const BAD_METHOD: &str = "Unknown file ingestion method '";
 
 /// The error for a command line that ends too early.
 const MORE_ARGUMENTS: &str = "more arguments are required";
@@ -1550,7 +1579,6 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     select_attr(ev, cli, v, path)
 }
 
-/// Where a wrong command line of `cranix` says to look; `nix` does not.
 /// [`usage_error`] for the name this runs as.
 pub(crate) fn wrong_usage(message: impl std::fmt::Display) -> String {
     usage_error(multicall::program().unwrap_or("cranix"), message)
@@ -1661,11 +1689,11 @@ fn select_attr_at(
 /// The values of several `-A` attributes of the target, in order.
 fn eval_targets(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Vec<Value>> {
     // The progress bar of Nix has nothing for this.
-    let _act = multicall::program().is_none().then(|| {
+    if multicall::program().is_none() {
         let attrs = t.attrs.iter().map(String::as_str);
         let what: Vec<&str> = t.file.as_deref().into_iter().chain(attrs).collect();
-        progress::evaluation(&what.join(" "))
-    });
+        progress::evaluation(&what.join(" "));
+    }
     let v = match (&t.expr, &t.file) {
         (Some(e), _) => ev.eval_string(e, &cwd())?,
         (None, Some(f)) => import_file(ev, f)?,

@@ -723,7 +723,7 @@ impl Settings {
             "deprecation-errors" => set_list(&mut self.deprecation_errors, extra, value),
             // The old name of one of the lints.
             "warn-short-path-literals" => {
-                eprintln!(
+                crate::note!(
                     "warning: 'warn-short-path-literals' is deprecated, use 'lint-short-path-literals = warn' instead"
                 );
                 let v = if parse_bool(name, value)? {

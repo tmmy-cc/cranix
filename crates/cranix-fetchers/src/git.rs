@@ -371,7 +371,10 @@ fn from_commit(store: &Store, info: &RepoInfo, mut input: Input) -> Result<(Tree
             args.extend(["--", info.url.as_str(), refspec.as_str()]);
             let text = format!("fetching Git repository '{}'", info.url);
             crate::say(crate::LEVEL_TALKATIVE, &text);
-            let fetched = git(&repo_dir, &args);
+            let fetched = {
+                let _pause = cranix_store::activity::pause();
+                git(&repo_dir, &args)
+            };
             cranix_store::interrupt::check()?;
             if let Err(e) = fetched {
                 if !local_ref.exists() {

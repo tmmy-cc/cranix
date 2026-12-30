@@ -97,6 +97,30 @@ pub fn set_logger(logger: Arc<dyn BuildLogger>) {
     let _ = LOGGER.set(logger);
 }
 
+/// What was given to [`set_logger`].
+pub fn logger() -> Option<Arc<dyn BuildLogger>> {
+    LOGGER.get().cloned()
+}
+
+/// Keeps a live display off the terminal until it is dropped, for a program
+/// that may ask for a password there.
+pub struct Pause(());
+
+pub fn pause() -> Pause {
+    if let Some(l) = LOGGER.get() {
+        l.pause(true);
+    }
+    Pause(())
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        if let Some(l) = LOGGER.get() {
+            l.pause(false);
+        }
+    }
+}
+
 /// Prints `text`, a message of `level`, where the program shows messages.
 pub fn say(level: u64, text: &str) {
     match LOGGER.get() {
@@ -153,10 +177,11 @@ pub fn log_line(name: &str, line: &str) -> String {
     }
 }
 
-/// A fresh activity id, unique within this process.
+/// A fresh activity id. As in Nix it has the process in its upper half, so
+/// that the activities of a daemon have others.
 pub fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    u64::from(std::process::id()) << 32 | NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The build activity running here, which a Ctrl-C stops; 0 when none is.

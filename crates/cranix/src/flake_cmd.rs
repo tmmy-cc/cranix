@@ -312,7 +312,7 @@ pub fn lock_installable(ev: &Eval, flags: &FlakeFlags, spec: &str) -> R<Installa
 /// Evaluates the installable's attribute, trying Nix's default attribute
 /// paths and prefixes for `kind`.
 pub fn eval_locked(ev: &Eval, cli: &Cli, inst: &Installable, kind: Kind) -> R<Selected> {
-    let _act = crate::progress::evaluation(&format!("{}#{}", inst.flake_ref, inst.frag));
+    crate::progress::evaluation(&format!("{}#{}", inst.flake_ref, inst.frag));
     let outputs = flake::call_flake(ev, &inst.locked)?;
     let candidates = candidates(cli, inst, kind);
     for c in &candidates {
@@ -451,7 +451,7 @@ pub fn realise_opt(
     let mut built = Outputs::new();
     if !missing.is_empty() {
         if tells {
-            announce(ev, cli, &missing)?;
+            announce(ev, cli, &missing, crate::print_missing)?;
         }
         built = build_with(ev, cli, &missing.iter().collect(), opts)?;
     }
@@ -468,19 +468,29 @@ pub fn realise_opt(
     drvs.iter().zip(paths).map(path).collect()
 }
 
-/// Tells what building `drvs` will build and fetch.
-pub fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<(), String> {
+/// Tells what building `drvs` will build and fetch, with `print`.
+pub fn announce(
+    ev: &Eval,
+    cli: &Cli,
+    drvs: &[(StorePath, String)],
+    print: fn(&cranix_core::StoreDir, &cranix_store::Missing, &[StorePath]),
+) -> Result<(), String> {
     let mut wanted = cranix_store::wanted::Wanted::default();
     for (d, o) in drvs {
         wanted.add(d, Some(&BTreeSet::from([o.clone()])));
     }
     match &cli.remote {
-        Some(u) => crate::remote::Session::open(u)?.show_missing(&ev.store, &wanted),
+        Some(u) => {
+            let mut s = crate::remote::Session::open(u)?;
+            let m = s.missing(Some(&ev.store), &wanted, &[])?;
+            print(&ev.store.dir, &m, &ev.store.build_order(&m));
+            Ok(())
+        }
         None => {
             let m = ev
                 .store
                 .query_missing(&wanted, &[], cli.settings.build.substitution())?;
-            crate::print_plan(&ev.store.dir, &m, &ev.store.build_order(&m));
+            print(&ev.store.dir, &m, &ev.store.build_order(&m));
             Ok(())
         }
     }
@@ -1487,7 +1497,7 @@ fn copy_template(src: &Path, shown: &str, dst: &Path, done: &mut Copied) -> Resu
             if same {
                 notice!("skipping identical file: {shown}");
             } else {
-                eprintln!(
+                problem!(
                     "refusing to overwrite existing file \"{}\"\n please merge it manually with '{shown}'",
                     to.display()
                 );
@@ -2063,6 +2073,7 @@ pub fn run_and_wait(
     args: &[String],
     env: &BTreeMap<String, String>,
 ) -> Result<(), String> {
+    crate::progress::rest();
     let status = program(prog, args, env)
         .status()
         .map_err(|e| format!("unable to execute '{prog}': {e}"))?;
@@ -2081,6 +2092,7 @@ pub fn run_and_wait(
 pub fn exec(prog: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     crate::note_coverage();
+    crate::progress::rest();
     let e = program(prog, args, env).exec();
     Err(format!("unable to execute '{prog}': {e}"))
 }

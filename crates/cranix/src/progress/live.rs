@@ -33,6 +33,10 @@ struct Screen<D> {
     shown: Vec<String>,
     /// The thread that draws waits for an event.
     waits: bool,
+    /// Something else writes to the terminal until the next activity.
+    gives_way: bool,
+    /// How many programs use the terminal now.
+    paused: usize,
     done: bool,
 }
 
@@ -70,14 +74,18 @@ fn hide_cursor() -> &'static str {
 }
 
 /// The text that replaces the frame `old`, at whose end the cursor is, with
-/// the lines `above`, which stay, and the frame `new`.
-fn replace(old: &[String], above: &str, new: &[String]) -> String {
+/// the lines `above`, which stay, and the frame `new`, on a terminal of
+/// `columns`.
+fn replace(old: &[String], above: &str, new: &[String], columns: usize) -> String {
     let mut out = String::from("\r");
-    if new.is_empty() && old.len() == 1 {
+    // A line takes more rows once the terminal has become narrower.
+    let rows = |l: &String| super::paint::width(l).div_ceil(columns).max(1);
+    let old: usize = old.iter().map(rows).sum();
+    if new.is_empty() && old == 1 {
         out.push_str("\x1b[K");
     }
-    if old.len() > 1 {
-        out.push_str(&format!("\x1b[{}A", old.len() - 1));
+    if old > 1 {
+        out.push_str(&format!("\x1b[{}A", old - 1));
     }
     for line in above.lines() {
         out.push_str(&format!("{line}\x1b[0m\x1b[K\n"));
@@ -90,8 +98,8 @@ fn replace(old: &[String], above: &str, new: &[String]) -> String {
     }
     // Rows of the old frame that nothing took the place of.
     if new.is_empty() {
-        out.push_str(if old.len() > 1 { "\x1b[J" } else { "" });
-    } else if above.lines().count() + new.len() < old.len() {
+        out.push_str(if old > 1 { "\x1b[J" } else { "" });
+    } else if above.lines().count() + new.len() < old {
         out.push_str("\n\x1b[J\x1b[A");
         // Back to the end of the last line.
         let width = new.last().map_or(0, |l| super::paint::width(l));
@@ -106,11 +114,12 @@ impl<D: Display> Shared<D> {
     }
 
     fn draw(&self, g: &mut Screen<D>) {
-        let frame = g.display.frame(size(), self.now());
+        let size = size();
+        let frame = g.display.frame(size, self.now());
         if frame == g.shown {
             return;
         }
-        let mut out = replace(&g.shown, "", &frame);
+        let mut out = replace(&g.shown, "", &frame, size.0);
         match frame.is_empty() {
             true => {
                 write_stderr(&out);
@@ -127,16 +136,20 @@ impl<D: Display> Shared<D> {
     /// Takes the display off the screen, until it is drawn again.
     fn clear(&self, g: &mut Screen<D>) {
         if !g.shown.is_empty() {
-            write_stderr(&replace(&g.shown, "", &[]));
+            write_stderr(&replace(&g.shown, "", &[], size().0));
             g.shown.clear();
+            show_cursor();
         }
     }
 
     fn run(&self) {
         let mut g = self.screen.lock().unwrap();
         while !g.done {
-            self.draw(&mut g);
-            if g.shown.is_empty() && g.display.is_idle() {
+            let off = g.gives_way || g.paused > 0;
+            if !off {
+                self.draw(&mut g);
+            }
+            if off || g.shown.is_empty() && g.display.is_idle() {
                 g.waits = true;
                 g = self.wake.wait(g).unwrap();
                 g.waits = false;
@@ -158,6 +171,8 @@ impl<D: Display> Live<D> {
                 display,
                 shown: Vec::new(),
                 waits: false,
+                gives_way: false,
+                paused: 0,
                 done: false,
             }),
             wake: Condvar::new(),
@@ -192,10 +207,13 @@ impl<D: Display> Sink for Live<D> {
         if let Some(l) = line.filter(|_| g.display.prints(&e)) {
             // An empty message is an empty line.
             let l = if l.is_empty() { "\n".into() } else { l };
-            write_stderr(&replace(&g.shown, &l, &g.shown));
+            write_stderr(&replace(&g.shown, &l, &g.shown, size().0));
+        }
+        if matches!(e, Event::Start { .. } | Event::Result { .. }) {
+            g.gives_way = false;
         }
         g.display.apply(e, self.shared.now());
-        if g.waits {
+        if g.waits && !g.gives_way && g.paused == 0 {
             self.shared.wake.notify_all();
         }
     }
@@ -214,7 +232,20 @@ impl<D: Display> Sink for Live<D> {
     }
 
     fn give_way(&self) {
-        self.shared.clear(&mut self.screen());
+        let mut g = self.screen();
+        g.gives_way = true;
+        self.shared.clear(&mut g);
+    }
+
+    fn pause(&self, on: bool) {
+        let mut g = self.screen();
+        if on {
+            g.paused += 1;
+            self.shared.clear(&mut g);
+        } else {
+            g.paused = g.paused.saturating_sub(1);
+            self.shared.wake.notify_all();
+        }
     }
 
     fn close(&self) {
@@ -228,7 +259,7 @@ impl<D: Display> Sink for Live<D> {
             let last = g.display.last_frame(size(), self.shared.now());
             if !last.is_empty() {
                 let last = last.join("\n");
-                write_stderr(&replace(&g.shown, &last, &[]));
+                write_stderr(&replace(&g.shown, &last, &[], size().0));
                 g.shown.clear();
             }
             self.shared.clear(&mut g);
@@ -244,6 +275,13 @@ impl<D: Display> Sink for Live<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrower_terminals_wrap_the_old_frame() {
+        let old = ["x".repeat(25), "y".into()];
+        let out = replace(&old, "", &["z".into()], 10);
+        assert!(out.starts_with("\r\x1b[3Az"), "{out:?}");
+    }
 
     /// The rows of a terminal after it was sent `text`.
     fn rows(text: &str) -> Vec<String> {
@@ -308,7 +346,7 @@ mod tests {
         let mut above = Vec::new();
         for (n, new) in frames.iter().enumerate() {
             let line = format!("line {n}");
-            text += &replace(&old, &line, new);
+            text += &replace(&old, &line, new, 80);
             above.push(line);
             let want: Vec<String> = above.iter().chain(new).cloned().collect();
             let mut got = rows(&doubled(&text));

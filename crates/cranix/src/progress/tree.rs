@@ -32,6 +32,7 @@ struct Activity {
     start: f64,
     end: Option<f64>,
     failed: bool,
+    cancelled: bool,
     lines: VecDeque<String>,
     done: u64,
     expected: u64,
@@ -151,6 +152,7 @@ impl State {
                     start: now,
                     end: None,
                     failed: false,
+                    cancelled: false,
                     lines: VecDeque::new(),
                     done: 0,
                     expected: 0,
@@ -217,6 +219,11 @@ impl State {
                     a.failed = true;
                 }
             }
+            Event::Cancelled { id } => {
+                if let Some(a) = self.acts.get_mut(&id) {
+                    a.cancelled = true;
+                }
+            }
             Event::Msg { .. } | Event::Info { .. } => {}
         }
     }
@@ -259,7 +266,7 @@ impl State {
     /// Whether `drv` is finished: built or downloaded.
     fn finished(&self, drv: &str) -> bool {
         match self.node(drv) {
-            Some(Node::Build(a)) => !a.running() && !a.failed,
+            Some(Node::Build(a)) => !a.running() && !a.failed && !a.cancelled,
             Some(Node::Download(a)) => !a.running(),
             _ => false,
         }
@@ -341,6 +348,11 @@ impl State {
                 let took = time('⏱', a.end.unwrap_or(now) - a.start);
                 let head = paint(RED, &format!("⚠ {name} failed{}", a.phase_suffix()));
                 (format!("{head} after {took}"), Some(a))
+            }
+            Some(Node::Build(a)) if a.cancelled => {
+                let took = time('⏱', a.end.unwrap_or(now) - a.start);
+                let head = paint(BLUE, &format!("⏹ {name}"));
+                (format!("{head} stopped after {took}"), None)
             }
             Some(Node::Build(a)) if a.running() => {
                 let head = paint(YELLOW, &format!("⏵ {name}"));
@@ -452,6 +464,7 @@ impl State {
                     let r = hosts.entry(host(a.str_field(1))).or_default();
                     match (a.running(), a.failed) {
                         (_, true) => r.failed += 1,
+                        _ if a.cancelled => r.wait += 1,
                         (true, _) => r.run += 1,
                         _ => r.done += 1,
                     }
@@ -488,6 +501,7 @@ impl State {
             sum.run += r.run;
             sum.done += r.done;
             sum.failed += r.failed;
+            sum.wait += r.wait;
             sum.down_run += r.down_run;
             sum.down_done += r.down_done;
             sum.up_run += r.up_run;
@@ -819,6 +833,20 @@ mod tests {
             fields: vec![format!("/nix/store/h-{name}.drv").as_str().into()],
             parent: 0,
         }
+    }
+
+    #[test]
+    fn cancelled_builds_are_not_done() {
+        let mut st = State::default();
+        st.apply(build(1, "one"), 0.0);
+        st.apply(build(2, "two"), 0.0);
+        st.apply(Event::Failed { id: 1 }, 0.4);
+        st.apply(Event::Stop { id: 1 }, 0.4);
+        st.apply(Event::Cancelled { id: 2 }, 0.5);
+        st.apply(Event::Stop { id: 2 }, 0.5);
+        let f = st.render(60, 16, 1.0, false).join("\n");
+        assert!(f.contains("⏹ two stopped after ⏱ 0.5s"), "{f}");
+        assert!(f.contains("∑ ⏵ 0  ✔ 0  ⚠ 1  ⏸ 1"), "{f}");
     }
 
     #[test]

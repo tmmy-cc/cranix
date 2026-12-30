@@ -17,6 +17,9 @@ pub struct Lines {
     pub color: bool,
     /// Whether the output of builds is always shown.
     logs: bool,
+    /// Whether it is shown what builds wait for, and what derivations
+    /// resolve to.
+    pub waiting: bool,
     show_output: AtomicBool,
     state: Mutex<State>,
 }
@@ -39,6 +42,7 @@ impl Lines {
             nix,
             color,
             logs,
+            waiting: true,
             show_output: logs.into(),
             state: Mutex::default(),
         }
@@ -85,7 +89,8 @@ impl Lines {
                         count = st.builds.map(|(_, all)| (st.started, all));
                     }
                 }
-                if text.is_empty() || !shown(*level) || *ty == act::BUILD_WAITING {
+                let hidden = *ty == act::BUILD_WAITING && !self.waiting;
+                if text.is_empty() || hidden || !shown(*level) {
                     return None;
                 }
                 Some(match count {
@@ -143,7 +148,7 @@ impl Lines {
             Event::Machine { drv, machine, .. } => {
                 shown(lvl::INFO).then(|| format!("building '{drv}' on '{machine}'..."))
             }
-            Event::Failed { .. } => None,
+            Event::Failed { .. } | Event::Cancelled { .. } => None,
         }
     }
 

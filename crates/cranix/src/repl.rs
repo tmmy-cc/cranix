@@ -225,6 +225,7 @@ impl Repl<'_> {
                     false => "        > ",
                 };
                 let mut complete = |before: &str| completions(&self.ev, &self.scope, before);
+                crate::progress::rest();
                 match editor.read_line(prompt, &mut complete) {
                     Input::Line(l) => {
                         editor.add_history(&l);
@@ -273,7 +274,7 @@ impl Repl<'_> {
                 Ok(Next::Prompt) => {}
                 Ok(Next::End(how)) => return Ok(how),
                 Err(Failure::More) => continue,
-                Err(Failure::Error(e)) => eprintln!("{e}"),
+                Err(Failure::Error(e)) => problem!("{e}"),
             }
             input.clear();
             println!();
@@ -572,7 +573,7 @@ impl Repl<'_> {
             notice!("Loading flake '{r}'...");
             if let Err(Failure::Error(e)) = self.load_flake(&r) {
                 self.flakes.push(r);
-                eprintln!("{e}");
+                problem!("{e}");
             }
         }
         Ok(())
@@ -585,7 +586,7 @@ impl Repl<'_> {
             notice!("Loading \"{path}\"...");
             if let Err(Failure::Error(e)) = self.load_file(&path) {
                 self.files.push(path);
-                eprintln!("{e}");
+                problem!("{e}");
             }
         }
         let values = self.installables.iter().map(|spec| self.installable(spec));
@@ -595,7 +596,7 @@ impl Repl<'_> {
         for (what, v) in values? {
             notice!("Loading installable '{what}'...");
             if let Err(Failure::Error(e)) = self.add_attrs(&v) {
-                eprintln!("{e}");
+                problem!("{e}");
             }
         }
         Ok(())

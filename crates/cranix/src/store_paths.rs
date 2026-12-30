@@ -201,11 +201,11 @@ pub fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
             match verdict {
                 Verdict::Intact => {}
                 Verdict::Missing => {
-                    eprintln!("path '{shown}' is missing from the store");
+                    problem!("path '{shown}' is missing from the store");
                     status |= 4;
                 }
                 Verdict::Modified { expected, got } => {
-                    eprintln!(
+                    problem!(
                         "path '{shown}' was modified! expected hash '{}', got '{}'",
                         hash(&expected),
                         hash(&got)
@@ -257,7 +257,7 @@ pub fn cmd_verify(cli: &Cli, args: &[String]) -> Result<(), String> {
                 }
             }
             if !trusted && count < needed.max(1) {
-                eprintln!("path '{}' is untrusted", dir.print(p));
+                problem!("path '{}' is untrusted", dir.print(p));
                 status |= 2;
             }
         }

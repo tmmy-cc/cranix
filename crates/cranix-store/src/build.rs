@@ -206,6 +206,10 @@ pub trait BuildLogger: Send + Sync + std::fmt::Debug {
     fn build_failed(&self, id: u64, error: &str) {
         let _ = (id, error);
     }
+    /// Another program uses the terminal from here on, or no more.
+    fn pause(&self, _on: bool) {}
+    /// The build `id` was cancelled, just before it stops.
+    fn build_cancelled(&self, _id: u64) {}
 }
 
 /// Sends `text` to `logger`, or to stderr without one.
@@ -246,7 +250,7 @@ impl BuildLog {
                 l.show_output(opts.print_logs);
                 l.start(id, drv_path, text)
             }
-            None => eprintln!("{text}..."),
+            None => crate::note!("{text}..."),
         }
         BuildLog {
             logger: opts.logger.clone(),
@@ -269,7 +273,7 @@ impl BuildLog {
             }
             Some(l) => l.line(self.id, line),
             None if line.starts_with("@nix ") => {}
-            None if self.print => eprintln!("{}", crate::activity::log_line(&self.name, line)),
+            None if self.print => crate::note!("{}", crate::activity::log_line(&self.name, line)),
             None => {}
         }
     }
@@ -277,7 +281,10 @@ impl BuildLog {
     /// Reports that the build failed with `error`.
     pub fn failed(&self, error: &str) {
         if let Some(l) = &self.logger {
-            l.build_failed(self.id, error);
+            match error {
+                CANCELLED => l.build_cancelled(self.id),
+                _ => l.build_failed(self.id, error),
+            }
         }
     }
 
@@ -1522,9 +1529,7 @@ impl Store {
             self.run_post_build_hook(drv_path, &result, opts)?;
             Ok(result)
         })();
-        if let Err(e) = &r
-            && e != CANCELLED
-        {
+        if let Err(e) = &r {
             log.failed(e);
         }
         r
@@ -2223,7 +2228,9 @@ impl Store {
                 let _ = (&out_r).read_to_end(&mut msg);
                 let _ = log.lock().unwrap().write_all(&msg);
                 let program = external.map_or(&drv.builder, |b| &b.program);
-                let line = format!("error: executing '{program}': {e}");
+                let why = e.to_string();
+                let why = why.split(" (os error").next().unwrap_or_default();
+                let line = format!("error: executing '{program}': {why}");
                 build_log.line(&line);
                 let _ = writeln!(log.lock().unwrap(), "{line}");
                 keeps();

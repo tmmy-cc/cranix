@@ -86,13 +86,17 @@ pub enum Event {
         text: String,
     },
     /// The build `id` runs on `machine`; Nix's stream has no message for
-    /// this and the next.
+    /// this and the next two.
     Machine {
         id: u64,
         drv: String,
         machine: String,
     },
     Failed {
+        id: u64,
+    },
+    /// The build was stopped because another one failed.
+    Cancelled {
         id: u64,
     },
 }
@@ -161,7 +165,7 @@ impl Event {
                 put("id", json!(id));
                 put("type", json!(res::BUILD_LOG_LINE));
             }
-            Event::Machine { .. } | Event::Failed { .. } => return None,
+            Event::Machine { .. } | Event::Failed { .. } | Event::Cancelled { .. } => return None,
         }
         serde_json::to_string(&m).ok()
     }
@@ -231,6 +235,8 @@ trait Sink: Send + Sync {
     /// Takes a live display off the terminal until the next event, so that
     /// something else can be written there.
     fn give_way(&self) {}
+    /// Keeps a live display off the terminal while a program asks there.
+    fn pause(&self, _on: bool) {}
     /// Ends a live display.
     fn close(&self) {}
     fn is_json(&self) -> bool {
@@ -324,6 +330,12 @@ impl BuildLogger for Logger {
     fn build_failed(&self, id: u64, _error: &str) {
         send(Event::Failed { id });
     }
+    fn pause(&self, on: bool) {
+        active().pause(on);
+    }
+    fn build_cancelled(&self, id: u64) {
+        send(Event::Cancelled { id });
+    }
 }
 
 /// The logger that builds report to.
@@ -374,22 +386,35 @@ fn record(e: &Event) {
 
 static ACTIVE: RwLock<Option<Arc<dyn Sink>>> = RwLock::new(None);
 
+/// The format that was asked for.
+static FORMAT: Mutex<Option<LogFormat>> = Mutex::new(None);
+
 /// What shows the events, which the first one starts.
 fn active() -> Arc<dyn Sink> {
     if let Some(a) = &*ACTIVE.read().unwrap() {
         return a.clone();
     }
     let mut a = ACTIVE.write().unwrap();
-    a.get_or_insert_with(|| open(LogFormat::default())).clone()
+    a.get_or_insert_with(|| open(FORMAT.lock().unwrap().unwrap_or(LogFormat::default())))
+        .clone()
 }
 
 fn send(e: Event) {
+    if let Event::Start { ty, .. } = &e
+        && matches!(
+            *ty,
+            act::REALISE | act::BUILDS | act::COPY_PATHS | act::BUILD
+        )
+    {
+        evaluated();
+    }
     record(&e);
     active().event(e);
 }
 
 /// Shows the events from here on in the format `fmt`.
 pub fn init(fmt: LogFormat) {
+    *FORMAT.lock().unwrap() = Some(fmt);
     let old = ACTIVE.write().unwrap().replace(open(fmt));
     if let Some(old) = old {
         old.close();
@@ -427,7 +452,12 @@ fn open(fmt: LogFormat) -> Arc<dyn Sink> {
         activity::show_plain_logs();
     }
     let logs = matches!(fmt, LogFormat::RawWithLogs | LogFormat::BarWithLogs);
-    let lines = Lines::new(nix, color, logs);
+    let mut lines = Lines::new(nix, color, logs);
+    // As in Nix, whose bar leaves it out.
+    lines.waiting = !matches!(
+        fmt,
+        LogFormat::Bar | LogFormat::BarWithLogs | LogFormat::Tree if nix || color
+    );
     let fits = |(w, h)| w >= tree::MIN_WIDTH && h >= tree::MIN_HEIGHT;
     match fmt {
         LogFormat::InternalJson => Arc::new(JsonSink),
@@ -528,11 +558,21 @@ pub fn evaluating(path: &[String]) -> Act {
     Act::at(level, None, act::UNKNOWN, &text, &[], 0)
 }
 
-/// Shows that `what` is evaluated until the result is dropped.
-#[must_use]
-pub fn evaluation(what: &str) -> Act {
+/// What [`evaluation`] shows.
+static EVALUATION: Mutex<Option<Act>> = Mutex::new(None);
+
+/// Shows that `what` is evaluated until builds or copies start, something is
+/// printed or the display ends.
+pub fn evaluation(what: &str) {
     let text = format!("evaluating derivation '{what}'");
-    Act::at(lvl::CHATTY, None, act::UNKNOWN, &text, &[], 0)
+    let act = Act::at(lvl::CHATTY, None, act::UNKNOWN, &text, &[], 0);
+    let before = EVALUATION.lock().unwrap().replace(act);
+    drop(before);
+}
+
+fn evaluated() {
+    let act = EVALUATION.lock().unwrap().take();
+    drop(act);
 }
 
 /// Prints `text`, a message of `level`, on stderr in the chosen format.
@@ -550,6 +590,7 @@ pub fn note(text: &str) {
 
 /// Makes room on the terminal for output that comes next.
 pub fn give_way() {
+    evaluated();
     if let Some(a) = &*ACTIVE.read().unwrap() {
         a.give_way();
     }
@@ -557,7 +598,17 @@ pub fn give_way() {
 
 /// Ends a live display, so that what follows on the terminal stays.
 pub fn close() {
+    evaluated();
     let active = ACTIVE.read().unwrap().clone();
+    if let Some(a) = active {
+        a.close();
+    }
+}
+
+/// Ends a live display, and has the next activity start a new one.
+pub fn rest() {
+    evaluated();
+    let active = ACTIVE.write().unwrap().take();
     if let Some(a) = active {
         a.close();
     }

@@ -78,7 +78,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
     for p in of.specs.iter().filter(|p| p.starts_with('/')) {
         if !of.source.is_value() && !p.contains(['^', '#', '?']) && !p.contains("/store/") {
             std::fs::symlink_metadata(p)
-                .map_err(|_| format!("getting status of '{p}': No such file or directory"))?;
+                .map_err(|_| format!("getting status of \"{p}\": No such file or directory"))?;
         }
     }
     let dir = open_local_store(cli)?.dir.clone();
@@ -349,7 +349,9 @@ struct Copying {
 impl Copying {
     fn start(count: usize, from: &str, to: &str, quiet: bool) -> Copying {
         let text = format!("copying {count} paths");
-        let all = (!quiet).then(|| Act::at(lvl::INFO, None, act::COPY_PATHS, &text, &[], 0));
+        // Nix is silent when there is nothing to do.
+        let shown = !quiet && (count > 0 || crate::multicall::program().is_none());
+        let all = shown.then(|| Act::at(lvl::INFO, None, act::COPY_PATHS, &text, &[], 0));
         let copying = Copying {
             all,
             count: count as u64,
@@ -542,13 +544,15 @@ pub fn between(
         (None, Some(url)) => redact_url(&url).to_string(),
         _ => String::new(),
     };
-    let copying = Copying::start(missing.len(), &from, &name, source.quiet);
     // A cache serves many paths at a time. They come with their closures.
     let at_once = match (&mut to, crate::store_url(source)) {
         (Dest::Local(s), Some(url)) if recursive => Some((s, open_cache(&url, &source.settings)?)),
         _ => None,
     };
     if let Some((store, cache)) = at_once {
+        if !source.quiet {
+            crate::progress::info(&format!("copying {} paths...", missing.len()));
+        }
         for p in &missing {
             let entry = view.valid(p)?;
             let trusted = |k: &[PublicKey]| entry.info.is_trusted(&dir, k, &entry.reg.sigs);
@@ -575,6 +579,7 @@ pub fn between(
             None => Ok(()),
         };
     }
+    let copying = Copying::start(missing.len(), &from, &name, source.quiet);
     let mut objects = Objects::open(source)?;
     if let Dest::Cache(c, signers) = &to {
         // The numbers of the paths that each one refers to, which come first.

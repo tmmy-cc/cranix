@@ -209,7 +209,7 @@ impl Bar {
                 line.push_str(&a.last_line);
             }
         }
-        paint::clean(&line, true, width)
+        paint::clean(&line.replace('\n', " "), true, width)
     }
 }
 
@@ -313,7 +313,10 @@ impl Display for Bar {
                     a.text = format!("building {name} on {on}");
                 }
             }
-            Event::Info { .. } | Event::Msg { .. } | Event::Failed { .. } => {}
+            Event::Info { .. }
+            | Event::Msg { .. }
+            | Event::Failed { .. }
+            | Event::Cancelled { .. } => {}
         }
     }
 
