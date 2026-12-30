@@ -123,6 +123,10 @@ pub fn called_as(argv0: &str) -> Option<&'static str> {
 
 static PROGRAM: OnceLock<&str> = OnceLock::new();
 
+/// Set for the parts of a command of Nix that cranix runs on their own,
+/// whose errors have Nix's words too.
+pub const WORDS: &str = "CRANIX_WORDS";
+
 /// Notes that cranix runs as `name`, one of [`NAMES`].
 pub fn set_program(name: &'static str) {
     let _ = PROGRAM.set(name);
@@ -986,7 +990,8 @@ fn nix_shell(store: &[String], args: Vec<String>) -> Result<Plan, String> {
 
 /// Runs cranix with `args` and returns its standard output.
 fn capture(args: &[String]) -> Result<String, String> {
-    let (status, out) = cranix_store::interrupt::output_of(self_cmd()?.args(args))?;
+    let (status, out) =
+        cranix_store::interrupt::output_of(self_cmd()?.args(args).env(WORDS, "nix"))?;
     if !status.success() {
         return Err(format!("'cranix {}' failed", args.join(" ")));
     }
@@ -996,7 +1001,8 @@ fn capture(args: &[String]) -> Result<String, String> {
 /// [`capture`] for work this command cannot do without: where cranix failed
 /// and said why, this ends with the same exit status.
 fn capture_or_end(args: &[String]) -> Result<String, String> {
-    let (status, out) = cranix_store::interrupt::output_of(self_cmd()?.args(args))?;
+    let (status, out) =
+        cranix_store::interrupt::output_of(self_cmd()?.args(args).env(WORDS, "nix"))?;
     if status.success() {
         return Ok(String::from_utf8_lossy(&out).trim().to_string());
     }

@@ -74,6 +74,13 @@ r nix flake lock $F --reference-lock-file $T/out.lock --output-lock-file $T/out2
 r cmp out.lock out2.lock
 r nix flake check $F --no-build
 r nix flake check path:$T/mid
+mkdir checks
+cat > checks/flake.nix <<N
+{ outputs = _: let d = n: s: a: derivation ({ name = n; system = "$SYS"; builder = "/bin/sh"; args = [ "-c" s ]; } // a); in {
+  checks.$SYS = { good = d "good" "echo no; exit 1" { }; bad = d "bad" "echo > \$out" { exportReferencesGraph = "x"; }; };
+}; }
+N
+r nix flake check path:$T/checks
 r nix flake prefetch path:$T/base
 r nix flake prefetch path:$T/base --json --out-link pre
 r cat pre/flake.nix

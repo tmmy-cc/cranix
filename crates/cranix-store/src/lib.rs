@@ -462,22 +462,11 @@ impl Store {
         }
     }
 
-    /// The store whose build trace is the one `store` writes, read without
-    /// Nix's big lock: for a daemon's store, which only root opens. `None`
-    /// unless that store keeps a build trace.
-    pub fn trace_store(store: &Store) -> Result<Option<Store>> {
-        nixdb::NixDb::trace_store(&store.dir)
-    }
-
-    /// A store whose real directory is wherever its store directory is:
-    /// for opening the store a daemon's build trace belongs to.
-    pub fn open_at_dir(dir: &StoreDir) -> Result<Store> {
-        let real = PathBuf::from(dir.as_str());
-        let root = real
-            .parent()
-            .ok_or_else(|| format!("store directory '{}' has no parent", real.display()))?;
-        let state = root.join("var/nix");
-        Store::open(dir.clone(), real, state)
+    /// The store whose build trace is the one of the store at `dir`, read
+    /// without Nix's big lock: for a daemon's store, which only root opens.
+    /// `None` unless that store keeps a build trace that can be read.
+    pub fn trace_store(dir: &StoreDir) -> Result<Option<Store>> {
+        nixdb::NixDb::trace_store(dir)
     }
 
     /// A store whose metadata comes from `db`, in `state`, for reading a

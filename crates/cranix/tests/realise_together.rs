@@ -188,7 +188,7 @@ fn plain_paths_are_fetched_together() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(
-        err.contains(&format!("path '{missing}' does not exist")),
+        err.contains(&format!("path '{missing}' is required")),
         "{err}"
     );
     assert!(Path::new(paths[0]).exists());

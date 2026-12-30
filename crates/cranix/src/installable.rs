@@ -546,10 +546,11 @@ impl View {
             if !s.is_local() {
                 return Ok(Vec::new());
             }
-            return match Store::trace_store(&Store::open_at_dir(&s.store_dir()?)?)? {
-                Some(s) => s.realisations_of(paths),
-                None => Ok(Vec::new()),
-            };
+            // Users that may not read the database do without.
+            let trace = Store::trace_store(&s.store_dir()?).ok().flatten();
+            return Ok(trace
+                .and_then(|s| s.realisations_of(paths).ok())
+                .unwrap_or_default());
         }
         match (&self.cache, &self.local) {
             (None, Some(s)) => s.realisations_of(paths),

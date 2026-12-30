@@ -60,7 +60,13 @@ fn environment(ev: &Rc<Eval>, cli: &Cli, a: &RunArgs) -> Result<Environment, Str
                     (ev.store.dir.print(p), vars, None)
                 }
                 _ => {
-                    let drv = view.derivers(&items)?;
+                    let drv = view.derivers(&items).map_err(|e| {
+                        let nix = format!("argument '{spec}' did not evaluate to a derivation");
+                        match e.ends_with("does not have a known deriver") {
+                            true => cranix_store::failure::either(&e, &nix),
+                            false => e,
+                        }
+                    })?;
                     let drv = drv.first().ok_or("the installable has no derivation")?;
                     let (path, vars) = dev_json::environment(ev, cli, drv)?;
                     (path, vars, None)

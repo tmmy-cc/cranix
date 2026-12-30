@@ -239,17 +239,13 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
         )),
     };
     let ev = installable::eval_for(cli, &source)?;
-    let mut view = View::open(cli)?;
-    if let Ok(p) = crate::parse_store_path(view.dir(), package) {
-        view.missing([&p])?;
-        view.need([&p])?;
-    }
     let from = flake_cmd::realise_installables(&ev, cli, &source, std::slice::from_ref(package))?;
     let from = from
         .iter()
         .map(|p| ev.store.dir.parse(p))
         .collect::<Result<_, _>>()?;
     let from = single(from, package)?;
+    let mut view = View::open(cli)?;
     // The dependency need not be there.
     let (mut deps, items) = installable::resolve(cli, &source, vec![dependency.clone()])?;
     let to = single(deps.outputs(&items)?, dependency)?;

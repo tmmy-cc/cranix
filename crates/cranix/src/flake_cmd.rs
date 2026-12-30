@@ -23,6 +23,7 @@ use cranix_store::cancel::Failures;
 use cranix_store::wanted::Wanted;
 
 use crate::installable::{self, Item, Source};
+use crate::remote;
 use crate::{Cli, develop_cmd};
 
 /// Options shared by commands that lock flakes.
@@ -1314,7 +1315,7 @@ fn check_flake(
         let mut drvs: Vec<StorePath> = found.checks.keys().cloned().collect();
         if !results {
             // What a cache has builds, and is not needed here.
-            drvs = to_build(ev, cli, &drvs);
+            drvs = to_build(ev, cli, &drvs).map_err(|e| laid_out(&e))?;
         }
         let failures = Arc::new(Mutex::new(Failures::default()));
         let mut opts = crate::build_options(cli);
@@ -1422,18 +1423,34 @@ pub fn place_link(link: &Path, target: &str) -> Result<(), String> {
     })
 }
 
+/// The error `text` of the store, which has what was being done above it, as
+/// one of the evaluation.
+fn laid_out(text: &str) -> Box<EvalError> {
+    let mut lines = text.lines().map(str::trim_start);
+    let doing = lines.clone().filter_map(|l| l.strip_prefix("… "));
+    let doing: Vec<&str> = doing.collect();
+    let plain = |e: &str| EvalError::new(ErrKind::Other, e);
+    let Some(why) = lines.find_map(|l| l.strip_prefix("error: ")) else {
+        return Box::new(plain(text));
+    };
+    let mut whole: R<()> = Err(Box::new(plain(why)));
+    for what in doing.iter().rev() {
+        whole = cranix_eval::error::Within::within(whole, what);
+    }
+    whole.unwrap_err()
+}
+
 /// Those of `drvs` that no store or cache has all outputs of.
-fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Vec<StorePath> {
+fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Result<Vec<StorePath>, String> {
     if cli.remote.is_some() {
-        return drvs.to_vec();
+        return Ok(drvs.to_vec());
     }
     let substitution = crate::build_options(cli).substitution();
     let missing = ev
         .store
-        .query_missing(&Wanted::all(drvs), &[], substitution)
-        .unwrap_or_default();
+        .query_missing(&Wanted::all(drvs), &[], substitution)?;
     let of = |d: &&StorePath| missing.build.contains(d);
-    drvs.iter().filter(of).cloned().collect()
+    Ok(drvs.iter().filter(of).cloned().collect())
 }
 
 /// What copying a template did.
@@ -2205,10 +2222,9 @@ pub fn cmd_run_like(
             let v = match a.source.is_value() {
                 true => a.source.select(&ev, cli, &mut None, &a.specs[0]),
                 false if installable::names_store_path(&ev.store.dir, &a.specs[0]) => {
-                    return Err(format!(
-                        "installable '{}' does not correspond to a Nix language value",
-                        a.specs[0]
-                    ));
+                    let m = "does not correspond to a Nix language value";
+                    let m = format!("installable '{}' {m}", a.specs[0]);
+                    return Err(crate::usage_error("nix", m));
                 }
                 false => {
                     eval_installable(&ev, cli, &a.source.flags, &a.specs[0], Kind::Run).map(|s| {
@@ -2386,10 +2402,7 @@ pub fn realise_items(
         }
     }
     if !missing.is_empty() {
-        match &cli.remote {
-            Some(u) => crate::remote::Session::open(u)?.ensure(&missing)?,
-            None => ev.store.ensure_paths(&missing)?,
-        }
+        remote::fetch(&ev.store, cli, &missing, None)?;
     }
     let built = realise(ev, cli, &drvs)?;
     let made = |(number, o)| match o {

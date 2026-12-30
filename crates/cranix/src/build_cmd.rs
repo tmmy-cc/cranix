@@ -363,17 +363,7 @@ fn build(
     let missing = opaque.iter().filter(|p| !ev.store.is_valid(p));
     let missing: Vec<StorePath> = missing.cloned().collect();
     if !missing.is_empty() {
-        match &cli.remote {
-            Some(u) => {
-                let mut s = match session.take() {
-                    Some(s) => s,
-                    None => remote::Session::open(u)?,
-                };
-                s.ensure(&missing)?;
-                session = Some(s);
-            }
-            None => ev.store.ensure_paths(&missing)?,
-        }
+        session = remote::fetch(&ev.store, cli, &missing, session.take())?;
     }
     if how.check {
         match &mut session {

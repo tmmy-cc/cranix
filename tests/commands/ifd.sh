@@ -16,6 +16,7 @@ in rec {
   dir = d "dir" "PATH=/bin; mkdir \$out; echo 1 > \$out/default.nix; echo x > \$out/y";
   list = builtins.readDir dir;
   number = import dir;
+  link = builtins.readFile (d "link" "/bin/ln -s \${a} \$out");
   exists = builtins.pathExists "\${dir}/y";
   hash = builtins.hashFile "sha256" "\${dir}/y";
   copy = builtins.path { path = "\${dir}/y"; name = "copy"; };
@@ -24,11 +25,11 @@ in rec {
 X
 mkdir fl
 cat > fl/flake.nix <<X
-{ outputs = _: { x = import ../c.nix; packages.$SYS = let c = import ./c.nix; in { inherit (c) b; default = c.b; }; read = (import ./c.nix).read; }; }
+{ outputs = _: { x = import ../c.nix; packages.$SYS = let c = import ./c.nix; in { inherit (c) b; default = c.b; }; inherit (import ./c.nix) read link; }; }
 X
 cp c.nix fl/
 all() {
-  for i in read text readbad onbad none list number exists hash copy gone; do
+  for i in read text readbad onbad none list number exists hash copy gone link; do
     s "nix eval --impure -f c.nix $i 2>&1 | grep -v '^ *[0-9]*|\\|^ *|'"
     s 'nix-store --gc > /dev/null 2>&1'
   done
@@ -46,6 +47,7 @@ all() {
   s 'nix-store --gc > /dev/null 2>&1'
   rm -rf $HOME/.cache
   r nix eval $T/fl#read
+  r nix eval $T/fl#link
   s "nix eval --option allow-import-from-derivation false -f c.nix read 2>&1 | tail -1"
   s 'nix-store --gc > /dev/null 2>&1'
   r nix eval --option trace-import-from-derivation true -f c.nix read

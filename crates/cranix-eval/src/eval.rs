@@ -67,6 +67,9 @@ pub trait Realiser {
     /// Builds the outputs `wanted` of derivations in `store`, where they can
     /// be read afterwards.
     fn realise(&self, store: &Store, wanted: &Wanted) -> Result<Outputs, String>;
+    /// `p` and all it refers to, for a path that is readable in `store`
+    /// and that `store` has no record of.
+    fn closure(&self, p: &StorePath) -> Result<BTreeSet<StorePath>, String>;
     /// Makes `p` readable in `store`.
     fn ensure(&self, store: &Store, p: &StorePath) -> Result<(), String>;
 }

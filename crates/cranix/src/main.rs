@@ -957,7 +957,7 @@ fn run() -> Result<(), String> {
 fn run_command(argv: Vec<String>) -> Result<(), String> {
     let program = multicall::program().map_or("cranix", |_| "nix");
     cranix_store::failure::AS_NIX.store(
-        multicall::program().is_some(),
+        multicall::program().is_some() || std::env::var_os(multicall::WORDS).is_some(),
         std::sync::atomic::Ordering::Relaxed,
     );
     let _ = cranix_store::failure::LOG_COMMAND.set(format!("{program} log"));
@@ -1217,7 +1217,7 @@ pub(crate) fn given_bool(cli: &Cli, name: &str) -> Result<Option<bool>, String> 
 /// Applies the settings for importing from derivations and for what may be
 /// read to `ev`.
 fn configure_eval(ev: &Eval, cli: &Cli) -> Result<(), String> {
-    let _ = ev.realiser.set(Box::new(remote::Builds(cli.clone())));
+    let _ = ev.realiser.set(Box::new(remote::Builds::new(cli.clone())));
     ev.read_only.set(is_dummy(cli));
     ev.allow_ifd
         .set(given_bool(cli, "allow-import-from-derivation")?.unwrap_or(true));
@@ -2431,7 +2431,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
                 let r = s.realise(&ev.store, &outputs, &build_options(cli))?;
                 // A daemon keeps the build trace in the store it serves,
                 // which evaluation here does not hold.
-                trace.trace = Store::trace_store(&Store::open_at_dir(&s.store_dir()?)?)?;
+                trace.trace = Store::trace_store(&s.store_dir()?)?;
                 r
             }
             None => ev.store.realise_outputs(&outputs, &build_options(cli))?,
@@ -2864,16 +2864,6 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
         }
         return Ok(());
     }
-    if args.first().map(String::as_str) == Some("ensure")
-        && let Some(u) = &cli.remote
-    {
-        // On the daemon's store: the local one is only for evaluation.
-        let paths = args[1..]
-            .iter()
-            .map(|a| parse_store_path(&u.store_dir(), a));
-        let paths = paths.collect::<Result<Vec<_>, _>>()?;
-        return remote::Session::open(u)?.ensure(&paths);
-    }
     if args.first().map(String::as_str) == Some("delete") {
         return cmd_store_delete(cli, &args[1..]);
     }
@@ -2929,7 +2919,8 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
             // Substitutes the paths that are not valid yet, as
             // `nix-store --realise` does for paths that are no derivations.
             let paths = args[1..].iter().map(parse);
-            return store.ensure_paths(&paths.collect::<Result<Vec<_>, _>>()?);
+            let paths = paths.collect::<Result<Vec<_>, _>>()?;
+            return remote::fetch(&store, cli, &paths, None).map(|_| ());
         }
         Some("read-log") => {
             // The log of the derivation, or of the path's deriver.

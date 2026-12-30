@@ -1248,6 +1248,7 @@ impl Store {
             log,
             stop,
             rest: 1 << 16,
+            got: |_| true,
         };
         let (log_open, log_ended) = channel::<()>();
         let (status, cancelled) = std::thread::scope(|s| {
@@ -2206,27 +2207,30 @@ impl Store {
                 // An external builder tells Nix with a line of its own that
                 // it is ready to build.
                 let mut waits_for_ready = external.is_some();
+                let mut size = 0;
                 let r = LogReader {
                     log: r,
                     stop: stop_r,
                     rest: 1 << 16,
+                    got: |n| {
+                        last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        size += n as u64;
+                        let goes_on = log_limit == 0 || size <= log_limit;
+                        if !goes_on {
+                            *stopped.lock().unwrap() = Some(Stopped::LogTooLong(log_limit));
+                            kill_group(pgid);
+                            if let Some(cg) = cg {
+                                cg.kill();
+                            }
+                        }
+                        goes_on
+                    },
                 };
-                let mut size = 0;
                 for line in BufReader::new(r).split(b'\n') {
                     let Ok(line) = line else { break };
-                    last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
                     if waits_for_ready && line.starts_with(b"\x02") {
                         waits_for_ready = false;
                         continue;
-                    }
-                    size += line.len() as u64 + 1;
-                    if log_limit > 0 && size > log_limit {
-                        *stopped.lock().unwrap() = Some(Stopped::LogTooLong(log_limit));
-                        kill_group(pgid);
-                        if let Some(cg) = cg {
-                            cg.kill();
-                        }
-                        break;
                     }
                     let mut l = log.lock().unwrap();
                     let _ = l.write_all(&line);
@@ -2452,14 +2456,17 @@ fn unpack_nar(url: &str, file: &Path, dest: &Path) -> Result<()> {
 
 /// The log pipe of a builder. It ends when every process that has it open
 /// is gone or, for a builder that was ended, when `stop` is closed.
-struct LogReader {
+struct LogReader<F> {
     log: fs::File,
     stop: fs::File,
+    /// Called with the size of each piece as it arrives. The log ends when
+    /// it returns `false`.
+    got: F,
     /// How much is still read after `stop` is closed.
     rest: usize,
 }
 
-impl Read for LogReader {
+impl<F: FnMut(usize) -> bool> Read for LogReader<F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             let poll = |f: &fs::File| libc::pollfd {
@@ -2484,7 +2491,7 @@ impl Read for LogReader {
             if stopped {
                 self.rest = self.rest.saturating_sub(n);
             }
-            return Ok(n);
+            return Ok(if (self.got)(n) { n } else { 0 });
         }
     }
 }
@@ -3259,6 +3266,7 @@ mod output_lock_tests {
             log,
             stop,
             rest: 1 << 16,
+            got: |_| true,
         };
         let mut s = String::new();
         r.read_to_string(&mut s).unwrap();

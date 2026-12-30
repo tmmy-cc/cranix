@@ -1550,10 +1550,7 @@ impl<'d> Conn<'d> {
             self.add_temp_root(p);
         }
         match failed.first() {
-            Some(p) => Err(format!(
-                "path '{}' does not exist and cannot be created",
-                self.store().dir.print(p)
-            )),
+            Some(p) => Err(self.store().cannot_create(p)),
             None => Ok(()),
         }
     }
@@ -1832,11 +1829,18 @@ impl<'d> Conn<'d> {
                     BuildStatus::Substituted
                 }),
                 DerivedPath::Opaque(p) => {
-                    let msg = all
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .unwrap_or_else(|| format!("path '{}' is not valid", s.dir.print(p)));
+                    let of_a_path = |e: &String| {
+                        let mut targets = targets.iter();
+                        targets.any(
+                            |t| matches!(t, DerivedPath::Opaque(q) if *e == s.cannot_create(q)),
+                        )
+                    };
+                    let msg = match all.as_ref().err() {
+                        // One of several is named, and none of them is there.
+                        Some(e) if of_a_path(e) => s.cannot_create(p),
+                        Some(e) => e.clone(),
+                        None => format!("path '{}' is not valid", s.dir.print(p)),
+                    };
                     BuildResult {
                         status: BuildStatus::NoSubstituters,
                         ..BuildResult::failure(msg)

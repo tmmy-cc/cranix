@@ -443,10 +443,7 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
         .cloned()
         .collect();
     if !missing.is_empty() {
-        match &cli.remote {
-            Some(u) => crate::remote::Session::open(u)?.ensure(&missing)?,
-            None => ev.store.ensure_paths(&missing)?,
-        }
+        crate::remote::fetch(&ev.store, cli, &missing, None)?;
     }
     let built = flake_cmd::realise_opt(ev, cli, &wanted, true, crate::build_options(cli))?;
     if shell_drv.is_some() {

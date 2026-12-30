@@ -69,12 +69,13 @@ impl Eval {
     pub fn allow_closure(&self, paths: impl IntoIterator<Item = StorePath>) -> R<()> {
         if self.is_restricted() {
             for p in paths {
-                self.allow(&p);
-                // A path of the host's store has no closure here.
-                if self.store.is_valid(&p) {
-                    for q in self.store.closure([p]).or_else(err)? {
-                        self.allow(&q);
-                    }
+                let closure = match (self.store.is_valid(&p), self.realiser.get()) {
+                    (true, _) => self.store.closure([p]).or_else(err)?,
+                    (false, Some(r)) => r.closure(&p).or_else(err)?,
+                    (false, None) => [p].into(),
+                };
+                for q in closure {
+                    self.allow(&q);
                 }
             }
         }

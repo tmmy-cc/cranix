@@ -32,6 +32,7 @@ in rec {
   imp = d "imp" "echo \$FROM_OUTSIDE > \$out" { impureEnvVars = [ "FROM_OUTSIDE" ]; outputHash = builtins.hashString "sha256" "here\n"; outputHashAlgo = "sha256"; outputHashMode = "flat"; };
   slow = d "slow" "echo start; /bin/sleep 30" { };
   loud = d "loud" "i=0; while [ \$i -lt 2000 ]; do echo 0123456789 0123456789; i=\$((i+1)); done; echo > \$out" { };
+  wide = d "wide" "i=0; while [ \$i -lt 2000 ]; do printf 0123456789; i=\$((i+1)); done; /bin/sleep 5; echo late >&2; echo > \$out" { };
   all = [ status nothing a ];
 }
 X
@@ -53,6 +54,7 @@ s 'FROM_OUTSIDE=here nix-build b.nix -A imp --no-out-link'
 r nix-build b.nix -A slow --no-out-link --timeout 1
 r nix-build b.nix -A slow --no-out-link --max-silent-time 1
 r nix-build b.nix -A loud --no-out-link --option max-build-log-size 10
+s 'nix-build b.nix -A wide --no-out-link --option max-build-log-size 10 2>&1 | grep -v 0123'
 s 'nix-build b.nix -A all --no-out-link -k 2>&1 | grep -v "^log\|will be built\|^error: build of" | sort'
 s 'nix-build b.nix -A dir --no-out-link -K 2>&1 | sed "s/nix-[0-9]*-[0-9]*/N/"'
 r nix-build b.nix -A a --no-out-link --max-jobs 0 --option fallback true
