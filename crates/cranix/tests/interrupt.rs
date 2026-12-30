@@ -137,6 +137,9 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 
 fn assert_interrupted(out: &Output) {
     let err = String::from_utf8_lossy(&out.stderr);
+    // A binary that counts its coverage may add a note of its own.
+    let own = |l: &&str| !l.starts_with("LLVM Profile Note");
+    let err: String = err.split_inclusive('\n').filter(own).collect();
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.ends_with("error: interrupted by the user\n"), "{err}");
     assert_eq!(err.matches("error:").count(), 1, "{err}");
