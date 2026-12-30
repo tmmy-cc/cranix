@@ -444,7 +444,7 @@ SBOM from `cranix sbom` against a local database of OSV advisories and NVD
 CVEs and fails while a finding that nobody assessed remains:
 
 ```sh
-cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go) and the NVD feeds
+cranix vuln-db update                      # OSV (PyPI, crates.io, npm, Go, Linux) and the NVD feeds
 cranix sbom .#app -o app.cdx.json
 cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age 7d --report findings.json
 ```
@@ -462,6 +462,12 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high --max-db-age
   of the component's CPE (or its name, with `-` and `_` treated alike), any
   vendor unless the SBOM's CPE names one, and the release part of the
   version (`5.2p37` is `5.2`) against the CVE's exact version or range.
+* The Linux kernel is also matched against the records of its developers,
+  who assign its CVEs (OSV's ecosystem `Linux`). They add the CVEs that the
+  NVD has not analysed. A CVE of the NVD that they say is fixed in the
+  stable series of the kernel is no finding: the report lists it under
+  `fixedInSeries` with the version that has the fix. Where OSV does not
+  name the series, the range of the NVD decides.
 * A vulnerability appears once per product and version, listing every
   component that maps to it.
 * `--vex FILE` (repeatable) reads OpenVEX 0.2.0 documents. A statement names

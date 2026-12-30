@@ -13,7 +13,9 @@
 //! are matched against the advisories of their ecosystem. Other
 //! components are matched against the NVD by CPE product (any vendor, or
 //! the vendor of a CPE the SBOM gives) and the release part of their
-//! version. Findings of one vulnerability for components that map to the
+//! version. For the Linux kernel, whose developers assign its CVEs, OSV has
+//! their records: these add the CVEs that the NVD has not analysed, and
+//! clear those that the stable series fixed after the NVD looked. Findings of one vulnerability for components that map to the
 //! same product and version are one finding. OpenVEX statements assess
 //! findings: `not_affected` and `fixed` remove them.
 
@@ -512,7 +514,7 @@ impl DbWriter {
             };
             // `Go`, `PyPI`, also `Debian:12`-like ecosystems with versions.
             let eco = eco.split(':').next().unwrap_or(eco);
-            if !matches!(eco, "PyPI" | "crates.io" | "npm" | "Go") {
+            if !matches!(eco, "PyPI" | "crates.io" | "npm" | "Go" | "Linux") {
                 continue;
             }
             let name = if eco == "PyPI" {
@@ -896,8 +898,124 @@ pub struct Finding {
     pub justification: Option<String>,
 }
 
-/// Matches `targets` against `db`.
-pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
+/// A CVE that the NVD has for the version, and that the kernel developers
+/// say its stable series has fixed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cleared {
+    pub id: String,
+    pub version: String,
+    /// The version of the series that has the fix.
+    pub fixed: String,
+}
+
+/// The key of the kernel's records in OSV.
+const KERNEL: &str = "osv:Linux/Kernel";
+
+/// The stable series of a kernel version: `6.18` of `6.18.70`, `2.6.32` of
+/// `2.6.32.71`.
+fn series(v: &str) -> Vec<u32> {
+    let parts = release_part(v).split('.').map(|p| p.parse().unwrap_or(0));
+    let mut parts: Vec<u32> = parts.collect();
+    let n = match parts.starts_with(&[2, 6]) {
+        true => 3,
+        false => 2,
+    };
+    parts.resize(n, 0);
+    parts
+}
+
+/// A kernel version with the zero that OSV writes in some places only: it
+/// ends one range with `6.18` and starts the next with `6.18.0`.
+fn kernel_version(v: &str) -> String {
+    let release = release_part(v);
+    match release.split('.').count() == series(v).len() {
+        true => format!("{release}.0"),
+        false => release.to_string(),
+    }
+}
+
+/// The records of the kernel, by CVE, with versions as [`kernel_version`]
+/// writes them.
+fn kernel_records(db: &Db) -> Result<BTreeMap<String, Vec<Value>>> {
+    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for mut e in db.entries(KERNEL)? {
+        let Some(id) = e["id"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let ranges = e["ranges"].as_array_mut().into_iter().flatten();
+        for event in ranges.flat_map(|r| r.as_array_mut().into_iter().flatten()) {
+            for v in event
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|o| o.values_mut())
+            {
+                if let Some(padded) = v.as_str().filter(|v| *v != "0").map(kernel_version) {
+                    *v = padded.into();
+                }
+            }
+        }
+        out.entry(id).or_default().push(e);
+    }
+    Ok(out)
+}
+
+/// The last version in the series of `version` that fixed a CVE with `records`,
+/// if `version` has it. A series that they do not name is not known to be
+/// fixed: OSV leaves out the ranges that end with a release of the mainline.
+/// A fix in `X.Y.0` ends the range of the series before. A release candidate
+/// may come before the fix.
+fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
+    let release = kernel_version(version);
+    let candidate = matches!(suffix(after_release(version)), Some((Suffix::Candidate, _)));
+    if candidate || records.iter().any(|e| osv_matches(e, &release)) {
+        return None;
+    }
+    let first = series(version).len();
+    records
+        .iter()
+        .flat_map(|e| e["ranges"].as_array().into_iter().flatten())
+        .flat_map(|r| r.as_array().into_iter().flatten())
+        .filter_map(|e| e["fixed"].as_str())
+        .filter(|f| {
+            series(f) == series(version)
+                && f.split('.').nth(first) != Some("0")
+                && compare_versions(&release, f) != Ordering::Less
+        })
+        .max_by(|a, b| compare_versions(a, b))
+        .map(str::to_string)
+}
+
+/// The vendor, if one is known, and the product by which the NVD knows a
+/// component.
+fn cpe_product(t: &Target) -> (Option<String>, String) {
+    let (vendor, product) = match t.cpe.as_deref().map(|c| c.split(':').collect::<Vec<_>>()) {
+        Some(f) if f.len() > 4 => (
+            Some(f[3].to_string()).filter(|v| v != "*"),
+            f[4].replace('\\', "").to_lowercase(),
+        ),
+        _ => (None, t.name.to_lowercase()),
+    };
+    // The modules of a kernel are named `linux` and have no vendor. The
+    // products of that name in the NVD are distributions.
+    match (vendor, product.as_str()) {
+        (None, "linux") => (Some("linux".to_string()), "linux_kernel".to_string()),
+        (vendor, _) => (vendor, product),
+    }
+}
+
+/// Whether `targets` have a kernel and `db` has no records of its
+/// developers.
+pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
+    let kernel = |t: &Target| !t.version.is_empty() && cpe_product(t).1 == "linux_kernel";
+    Ok(targets.iter().any(kernel) && db.entries(KERNEL)?.is_empty())
+}
+
+/// Matches `targets` against `db`. Returns the findings and the CVEs of the
+/// kernel that its stable series has fixed.
+pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)> {
+    let mut kernel: Option<BTreeMap<String, Vec<Value>>> = None;
+    let none = BTreeMap::new();
+    let mut cleared = BTreeSet::new();
     let mut by_key: BTreeMap<(String, String, String), Finding> = BTreeMap::new();
     let mut add = |id: String,
                    e: &Value,
@@ -963,13 +1081,16 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
         if ecosystem_matched || t.version.is_empty() {
             continue;
         }
-        let (vendor, product) = match t.cpe.as_deref().map(|c| c.split(':').collect::<Vec<_>>()) {
-            Some(f) if f.len() > 4 => (
-                Some(f[3].to_string()).filter(|v| v != "*"),
-                f[4].replace('\\', "").to_lowercase(),
-            ),
-            _ => (None, t.name.to_lowercase()),
+        let (vendor, product) = cpe_product(t);
+        let release = release_part(&t.version);
+        let own = match product == "linux_kernel" && !release.is_empty() {
+            true => match &mut kernel {
+                Some(k) => &*k,
+                empty => &*empty.insert(kernel_records(db)?),
+            },
+            false => &none,
         };
+        let mut found = BTreeSet::new();
         let purl = t
             .purls
             .iter()
@@ -993,8 +1114,18 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
                     continue;
                 }
                 if nvd_matches(e, &t.version) {
+                    let id = e["id"].as_str().unwrap_or("?");
+                    if let Some(fixed) = own.get(id).and_then(|o| fixed_in_series(o, &t.version)) {
+                        cleared.insert(Cleared {
+                            id: id.to_string(),
+                            version: release.to_string(),
+                            fixed,
+                        });
+                        continue;
+                    }
+                    found.insert(id.to_string());
                     add(
-                        e["id"].as_str().unwrap_or("?").to_string(),
+                        id.to_string(),
                         e,
                         format!("nvd:{product}"),
                         release_part(&t.version),
@@ -1004,12 +1135,19 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
                 }
             }
         }
+        let version = kernel_version(&t.version);
+        for (id, records) in own {
+            let e = records.iter().find(|e| osv_matches(e, &version));
+            if let Some(e) = e.filter(|_| !found.contains(id)) {
+                add(id.clone(), e, KERNEL.to_string(), release, t, purl.clone());
+            }
+        }
     }
     let mut out: Vec<Finding> = by_key.into_values().collect();
     for f in &mut out {
         f.components.sort();
     }
-    Ok(out)
+    Ok((out, cleared.into_iter().collect()))
 }
 
 // ---- OpenVEX ----
@@ -1163,10 +1301,16 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
 }
 
 /// The report of the remaining findings.
-pub fn report(db: &Db, findings: &[Finding], suppressed: usize) -> Value {
+pub fn report(db: &Db, findings: &[Finding], cleared: &[Cleared], suppressed: usize) -> Value {
     json!({
         "database": { "updated": db.updated },
         "suppressed": suppressed,
+        "fixedInSeries": cleared.iter().map(|c| json!({
+            "id": c.id,
+            "version": c.version,
+            "fixed": c.fixed,
+            "source": KERNEL,
+        })).collect::<Vec<_>>(),
         "findings": findings.iter().map(|f| json!({
             "id": f.id,
             "aliases": f.aliases,
@@ -1276,6 +1420,39 @@ mod tests {
         ] {
             assert_eq!(nvd_matches(&entry, version), matches, "{entry} {version}");
         }
+    }
+
+    #[test]
+    fn kernel_series() {
+        assert_eq!(series("6.18.70"), series("6.18"));
+        assert_ne!(series("6.18.70"), series("6.1.70"));
+        assert_ne!(series("2.6.32.5"), series("2.6.33"));
+        assert_eq!(kernel_version("6.18"), "6.18.0");
+        assert_eq!(kernel_version("6.18-rc3"), "6.18.0");
+        assert_eq!(kernel_version("6.18.70-modules"), "6.18.70");
+        assert_eq!(kernel_version("2.6.32"), "2.6.32.0");
+        // CVE-2025-71299, padded as `kernel_records` does.
+        let e = [json!({ "ranges": [
+            [{ "introduced": "6.17.11" }, { "fixed": "6.18.0" }],
+            [{ "introduced": "6.18.0" }, { "fixed": "6.18.16" }],
+            [{ "introduced": "6.19.0" }, { "fixed": "6.19.6" }],
+        ]})];
+        let fixed = |v: &str| fixed_in_series(&e, v);
+        assert_eq!(fixed("6.18.70").as_deref(), Some("6.18.16"));
+        assert_eq!(fixed("6.18.16").as_deref(), Some("6.18.16"));
+        for v in ["6.18", "6.18-rc3", "6.18.15", "6.12.90", "7.0.1"] {
+            assert_eq!(fixed(v), None, "{v}");
+        }
+        // CVE-2024-27005 came back in a later release.
+        let e = [json!({ "ranges": [
+            [{ "introduced": "5.15.0" }, { "fixed": "6.1.81" }],
+            [{ "introduced": "6.1.191" }, { "fixed": "6.1.193" }],
+        ]})];
+        assert_eq!(fixed_in_series(&e, "6.1.200").as_deref(), Some("6.1.193"));
+        assert_eq!(fixed_in_series(&e, "6.1.192"), None);
+        // The end of the range before says nothing of the series itself.
+        let e = [json!({ "ranges": [[{ "introduced": "6.17.11" }, { "fixed": "6.18.0" }]] })];
+        assert_eq!(fixed_in_series(&e, "6.18.5"), None);
     }
 
     #[test]

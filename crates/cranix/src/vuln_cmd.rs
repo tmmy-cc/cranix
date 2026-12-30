@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::Cli;
 
-const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go] [--nvd-years FIRST-LAST | --no-nvd]
+const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd]
        cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]...";
 const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]... [--fail-on any|low|medium|high|critical]
                         [--max-db-age DURATION] [--report FILE]";
@@ -130,7 +130,7 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
         return Err(DB_USAGE.into());
     };
     let mut db = default_db();
-    let mut ecosystems: Vec<String> = ["PyPI", "crates.io", "npm", "Go"]
+    let mut ecosystems: Vec<String> = ["PyPI", "crates.io", "npm", "Go", "Linux"]
         .map(String::from)
         .to_vec();
     let this_year = 1970 + now() / 31_556_952;
@@ -299,11 +299,18 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             ),
         );
     }
-    let found = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
+    if vuln::lacks_kernel_records(&db, &targets).unwrap_or_else(|e| exit(3, &e)) {
+        eprintln!(
+            "warning: the vulnerability database lacks the records of the kernel developers; run 'cranix vuln-db update'"
+        );
+    }
+    let (found, cleared) = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
     let (findings, suppressed) = vuln::apply_vex(found, &statements);
     if let Some(f) = &report_file {
         let text =
-            serde_json::to_string_pretty(&vuln::report(&db, &findings, suppressed)).unwrap() + "\n";
+            serde_json::to_string_pretty(&vuln::report(&db, &findings, &cleared, suppressed))
+                .unwrap()
+                + "\n";
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
     let mut failing = 0;
@@ -324,10 +331,11 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
         }
     }
     eprintln!(
-        "{} components, {} findings, {} assessed as not affected or fixed, {failing} failing",
+        "{} components, {} findings, {} assessed as not affected or fixed, {} fixed in the stable series of the kernel, {failing} failing",
         targets.len(),
         findings.len(),
-        suppressed
+        suppressed,
+        cleared.len()
     );
     if failing > 0 {
         exit(2, "");
