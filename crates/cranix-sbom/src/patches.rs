@@ -114,15 +114,17 @@ pub fn url(drv: &Derivation) -> Option<String> {
 /// Whether `fetchpatch` leaves out files or hunks, by the words of its
 /// `postFetch`.
 fn selects(post_fetch: &[String]) -> bool {
+    // `relative` is an option of `lsdiff`, and `includes` and `excludes` are
+    // options of the last `filterdiff`.
     let files = post_fetch
         .iter()
         .skip_while(|w| *w != "lsdiff")
         .take_while(|w| *w != "\"$out\"")
         .any(|w| w.starts_with('-'));
     files
-        || post_fetch
-            .iter()
-            .any(|w| w.starts_with("--hunks") || w.starts_with("-#"))
+        || post_fetch.iter().any(|w| {
+            matches!(w.as_str(), "-i" | "-x") || w.starts_with("--hunks") || w.starts_with("-#")
+        })
 }
 
 /// Whether `drv` applies its patches as they are.
@@ -174,7 +176,9 @@ pub fn of(store: &Store, drv: &Derivation) -> Vec<Patch> {
                 if !o.hash_algo.starts_with("r:") && !o.hash.is_empty() {
                     out.hash = Some((o.hash_algo.clone(), o.hash.clone()));
                 }
-            } else if let Ok(data) = std::fs::read(store.resolve(p)) {
+            } else if drv.input_srcs.contains(&path)
+                && let Ok(data) = std::fs::read(store.resolve(p))
+            {
                 let hash = cranix_core::hash::Hash::sha256(&data).to_base16();
                 out.hash = Some(("sha256".into(), hash));
             }
@@ -227,6 +231,14 @@ mod tests {
             "--hunks=1,2 --clean",
             1
         ))));
+        for option in ["-x 'CHANGES'", "-i 'src/*'"] {
+            let last = format!(
+                r#"{all} > "$tmpfile" filterdiff \\ -p1 \\ {option} \\ "$tmpfile" > "$out""#
+            );
+            assert!(selects(&words(&last)), "{option}");
+        }
+        let last = format!(r#"{all} > "$tmpfile" filterdiff \\ -p1 \\ \\ "$tmpfile" > "$out""#);
+        assert!(!selects(&words(&last)));
         assert!(!selects(&words("mv a b")));
     }
 

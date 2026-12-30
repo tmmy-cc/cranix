@@ -477,7 +477,8 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   when their file names or addresses name each of its CVEs, or when they
   are all the commits that it gives as fixes. A reverted patch, one part of
   a fix, and a patch for tests or a regression fix nothing
-  (`cranix:partial-patch`). The report lists each cleared vulnerability with
+  (`cranix:partial-patch`). A patch that nixpkgs names after a CVE counts as
+  its fix, also when it has only some files of a commit. The report lists each cleared vulnerability with
   its patches under `fixedByPatch`. An OpenVEX statement decides the rest:
   `fixed` clears a CVE that only the text of a patch mentions, and
   `affected` keeps one that a patch or the kernel's series would clear.
