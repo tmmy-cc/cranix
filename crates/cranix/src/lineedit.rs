@@ -62,7 +62,7 @@ impl Raw {
         raw.c_iflag &= !(libc::IXON | libc::ICRNL);
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
-        if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw) } != 0 {
+        if unsafe { libc::tcsetattr(fd, libc::TCSADRAIN, &raw) } != 0 {
             return None;
         }
         Some(Raw { fd, old })
@@ -71,7 +71,7 @@ impl Raw {
 
 impl Drop for Raw {
     fn drop(&mut self) {
-        unsafe { libc::tcsetattr(self.fd, libc::TCSAFLUSH, &self.old) };
+        unsafe { libc::tcsetattr(self.fd, libc::TCSADRAIN, &self.old) };
     }
 }
 

@@ -359,12 +359,6 @@ impl Store {
         Ok(())
     }
 
-    /// A chroot store at `root` without its lock: a process that opens the
-    /// store again, in a child of its own, takes the lock.
-    pub fn prepare_chroot(root: &Path) -> Result<()> {
-        Store::prepare(&root.join("nix/store"), &root.join("nix/var/cranix"))
-    }
-
     /// Opens a store whose directories [`prepare`](Self::prepare) made, and
     /// holds a shared lock on it until it closes.
     pub fn attach(dir: StoreDir, real: PathBuf, state: PathBuf) -> Result<Store> {

@@ -142,10 +142,11 @@ fn in_group(user: &str, primary_gid: u32, group: &str) -> bool {
         return true;
     }
     let mut p = gr.gr_mem;
-    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf.
+    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf. macOS
+    // puts it at any address, so its elements are read as unaligned.
     unsafe {
-        while !p.is_null() && !(*p).is_null() {
-            if CStr::from_ptr(*p).to_bytes() == user.as_bytes() {
+        while !p.is_null() && !p.read_unaligned().is_null() {
+            if CStr::from_ptr(p.read_unaligned()).to_bytes() == user.as_bytes() {
                 return true;
             }
             p = p.add(1);

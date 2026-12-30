@@ -283,3 +283,78 @@ in derivation {
     assert_eq!(names(&root["components"]), ["found", "left-pad"]);
     assert!(root.to_string().contains("/bin/app"), "{root}");
 }
+
+/// Packages of several languages, their downloads with each kind of hash,
+/// and two of them at once.
+#[test]
+fn packages_of_several_languages() {
+    let env = Env::new("languages");
+    // The information Go puts into a program between two marks.
+    let mut go = b"\x7fELF".to_vec();
+    go.extend([0; 200]);
+    go.extend(b"\xff Go buildinf:");
+    go.extend(b"\x30\x77\xaf\x0c\x92\x74\x08\x02\x41\xe1\xc1\x07\xe6\xd6\x18\xe6");
+    go.extend(
+        b"path\texample.org/cmd\nmod\texample.org/cmd\t(devel)\n\
+          dep\tgolang.org/x/text\tv0.3.0\th1:abc=\ndep\ta.org/old\tv1.0.0\n\
+          =>\ta.org/new\tv1.0.1\n",
+    );
+    go.extend(b"\xf9\x32\x43\x31\x86\x18\x20\x72\x00\x82\x42\x10\x41\x16\xd8\xf2");
+    fs::write(env.root.join("go"), go).unwrap();
+    fs::write(
+        env.root.join("app.nix"),
+        r#"
+let
+  drv = name: script: extra: derivation ({
+    inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ];
+  } // extra);
+  fetch = algo: drv "file-${algo}" "printf data > $out" {
+    urls = "https://example.org/${algo} https://mirror.example.org/${algo}";
+    outputHashAlgo = algo; outputHashMode = "flat"; outputHash = builtins.hashString algo "data";
+  };
+  crate = drv "crate-serde_json-1.0.120.tar.gz" "printf data > $out" {
+    outputHashAlgo = "sha256"; outputHashMode = "flat"; outputHash = builtins.hashString "sha256" "data";
+  };
+  crates = drv "cargo-vendor-dir" "echo ${crate} > $out" { };
+  helper = drv "helper" "echo ${python} > $out" { };
+  python = drv "python3-My_Tool-1.0" "echo python > $out" {
+    pname = "My_Tool"; version = "1.0"; format = "setuptools"; src = fetch "sha512";
+  };
+  node = drv "node-2.0" "echo ${helper} > $out" {
+    pname = "@scope/node"; version = "2.0"; npmDeps = "none"; srcs = [ (fetch "sha1") (fetch "md5") ];
+  };
+  rust = drv "rust-3.0" "echo rust > $out" {
+    pname = "rust"; version = "3.0"; cargoDeps = crates;
+  };
+  go = drv "go-4.0" "/bin/mkdir -p $out/bin; /bin/cat ${builtins.path { path = ./go; name = "go"; }} > $out/bin/go; /bin/chmod 755 $out/bin/go" {
+    pname = "go"; version = "4.0";
+  };
+in [ node rust go helper ]
+"#,
+    )
+    .unwrap();
+    let doc = env.sbom(&["--scan-binaries"]);
+    let text = doc.to_string();
+    for part in [
+        "pkg:pypi/my-tool@1.0",
+        "pkg:npm/%40scope/node@2.0",
+        "pkg:cargo/rust@3.0",
+        "pkg:cargo/serde_json@1.0.120",
+        "pkg:golang/example.org/cmd@4.0",
+        "pkg:golang/golang.org/x/text@v0.3.0",
+        "pkg:golang/a.org/new@v1.0.1",
+        "SHA-512",
+        "SHA-1",
+        "MD5",
+        "https://example.org/md5",
+    ] {
+        assert!(text.contains(part), "{part} is missing: {doc:#}");
+    }
+    assert_eq!(
+        names(&doc["components"]),
+        ["@scope/node", "My_Tool", "go", "rust"]
+    );
+    let built = env.sbom(&["--build-time", "--no-fetch-deps"]);
+    let kept = names(&built["components"]);
+    assert_eq!(kept, ["@scope/node", "My_Tool", "go", "rust"]);
+}

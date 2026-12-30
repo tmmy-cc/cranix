@@ -995,4 +995,48 @@ mod tests {
         assert_eq!(&u[14..15], "5");
         assert_eq!(u, content_uuid(b"x"));
     }
+
+    /// A header of a tar archive and its padded contents.
+    fn member(name: &str, prefix: &str, kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        let size = format!("{:011o}", body.len());
+        h[124..135].copy_from_slice(size.as_bytes());
+        h[156] = kind;
+        h[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+        h.extend(body);
+        h.resize(h.len().div_ceil(512) * 512, 0);
+        h
+    }
+
+    #[test]
+    fn members_of_archives() {
+        use std::io::Write;
+        let file = std::env::temp_dir().join(format!("cranix-member-{}", std::process::id()));
+        let found = |members: &[Vec<u8>]| {
+            let f = std::fs::File::create(&file).unwrap();
+            let mut gz = flate2::write::GzEncoder::new(f, Default::default());
+            gz.write_all(&members.concat()).unwrap();
+            gz.write_all(&[0; 1024]).unwrap();
+            gz.finish().unwrap();
+            tar_gz_member(&file, "Cargo.lock")
+        };
+        let text = Some("lock".to_string());
+        let dir = member("vendor/", "", b'5', b"");
+        let other = member("vendor/other", "", b'0', b"other");
+        let deep = member("vendor/a/Cargo.lock", "", b'0', b"deep");
+        let lock = member("./vendor/Cargo.lock", "", b'0', b"lock");
+        assert_eq!(found(&[dir.clone(), other, deep.clone(), lock]), text);
+        assert_eq!(found(&[dir, deep]), None);
+        // The directory is in a field of its own, or the name in a member.
+        assert_eq!(found(&[member("Cargo.lock", "vendor", 0, b"lock")]), text);
+        let long = member("././@LongLink", "", b'L', b"vendor/Cargo.lock\0");
+        assert_eq!(
+            found(&[long, member("vendor/Car", "", b'0', b"lock")]),
+            text
+        );
+        std::fs::write(&file, "no archive").unwrap();
+        assert_eq!(tar_gz_member(&file, "Cargo.lock"), None);
+        std::fs::remove_file(&file).unwrap();
+    }
 }

@@ -269,6 +269,43 @@ impl View {
             .ok_or_else(|| format!("path '{}' is not valid", self.dir.print(p)))
     }
 
+    /// Says which of `paths`, which nothing builds, are not valid. Returns
+    /// the first of them.
+    pub fn missing<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a StorePath>,
+    ) -> Result<Option<StorePath>, String> {
+        let mut missing = BTreeSet::new();
+        for p in paths {
+            if self.info(p)?.is_none() {
+                missing.insert(p.clone());
+            }
+        }
+        if !missing.is_empty() {
+            eprintln!("don't know how to build these paths:");
+        }
+        for p in &missing {
+            eprintln!("  {}", self.dir.print(p));
+        }
+        Ok(missing.pop_first())
+    }
+
+    /// Fails unless `paths`, which nothing builds, are valid.
+    pub fn need<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a StorePath>,
+    ) -> Result<(), String> {
+        for p in paths {
+            if self.info(p)?.is_none() {
+                return Err(format!(
+                    "path '{}' is required, but there is no substituter that can build it",
+                    self.dir.print(p)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Adds signatures to a valid path.
     pub fn add_signatures(&mut self, p: &StorePath, sigs: &[String]) -> Result<(), String> {
         self.known.remove(p);

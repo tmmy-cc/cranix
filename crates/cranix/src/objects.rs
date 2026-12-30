@@ -170,7 +170,7 @@ impl Ls {
             }
             Listing::Directory(_) => self.file(node, ".", out).map_err(io),
             _ => {
-                let name = at.rsplit('/').next().unwrap_or("");
+                let name = at.rsplit('/').next().unwrap_or_default();
                 self.file(node, name, out).map_err(io)
             }
         }
@@ -291,7 +291,8 @@ pub fn cmd_store_ls(cli: &Cli, args: &[String]) -> Result<(), String> {
     let object = objects.object(&sp)?;
     let top = nar::list_path(&object.files).map_err(|e| format!("reading '{shown}': {e}"))?;
     let node = find(&top, &below, &shown)?;
-    ls.print(node, path, false, &mut std::io::stdout().lock())
+    // An object that is a file has no name here.
+    ls.print(node, &below, false, &mut std::io::stdout().lock())
 }
 
 /// The store path `path` lies in, and the rest of it.

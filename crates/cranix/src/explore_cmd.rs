@@ -239,6 +239,11 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
         )),
     };
     let ev = installable::eval_for(cli, &source)?;
+    let mut view = View::open(cli)?;
+    if let Ok(p) = crate::parse_store_path(view.dir(), package) {
+        view.missing([&p])?;
+        view.need([&p])?;
+    }
     let from = flake_cmd::realise_installables(&ev, cli, &source, std::slice::from_ref(package))?;
     let from = from
         .iter()
@@ -248,8 +253,10 @@ pub fn cmd_why_depends(cli: &Cli, args: &[String]) -> Result<(), String> {
     // The dependency need not be there.
     let (mut deps, items) = installable::resolve(cli, &source, vec![dependency.clone()])?;
     let to = single(deps.outputs(&items)?, dependency)?;
+    if crate::parse_store_path(view.dir(), dependency).is_ok() {
+        view.missing([&to])?;
+    }
 
-    let mut view = View::open(cli)?;
     let mut graph: BTreeMap<StorePath, Node> = BTreeMap::new();
     let mut todo = vec![from.clone()];
     while let Some(p) = todo.pop() {

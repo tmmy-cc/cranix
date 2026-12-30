@@ -335,6 +335,7 @@ pub fn between(
     substitute: bool,
 ) -> Result<(), String> {
     let mut view = View::open(source)?;
+    view.need(paths)?;
     let mut wanted: BTreeSet<StorePath> = paths.iter().cloned().collect();
     if recursive {
         wanted = view.closure(wanted)?;

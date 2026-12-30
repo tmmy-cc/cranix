@@ -449,6 +449,7 @@ pub fn cmd_make_content_addressed(
     let (mut view, asked) = of.paths(&source)?;
     let roots: BTreeSet<StorePath> = asked.iter().cloned().collect();
     // All of them are valid before anything is written.
+    view.need(&roots)?;
     view.closure(roots.clone())?;
     let dir = view.dir().clone();
     let tmp = match local && to.is_none() {

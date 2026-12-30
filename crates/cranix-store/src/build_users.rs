@@ -69,10 +69,15 @@ fn group_members(group: &str) -> Result<(u32, Vec<Account>)> {
     }
     let mut names = Vec::new();
     let mut p = gr.gr_mem;
-    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf.
+    // SAFETY: gr_mem is a NULL-terminated array of C strings inside buf. macOS
+    // puts it at any address, so its elements are read as unaligned.
     unsafe {
-        while !p.is_null() && !(*p).is_null() {
-            names.push(CStr::from_ptr(*p).to_string_lossy().into_owned());
+        while !p.is_null() && !p.read_unaligned().is_null() {
+            names.push(
+                CStr::from_ptr(p.read_unaligned())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
             p = p.add(1);
         }
     }
@@ -641,5 +646,59 @@ mod tests {
         }
         below.unwrap();
         above.unwrap();
+    }
+
+    /// The locks of users and slots, without the rights of root.
+    #[test]
+    fn users_and_slots_are_locked() {
+        let pool = std::env::temp_dir().join(format!("cranix-pool-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&pool);
+        fs::create_dir_all(&pool).unwrap();
+        let named = |name: &str, uid| Account {
+            name: name.into(),
+            uid,
+            gid: 1,
+        };
+        let e = group_members("no-such-group").err().unwrap();
+        assert!(e.contains("does not exist"), "{e}");
+        assert!(group_members("a\0b").is_err());
+        // The group `daemon` is on every system.
+        assert_eq!(group_members("daemon").unwrap().0, 1);
+        assert_eq!(account("root".into()).unwrap().uid, 0);
+        assert!(account("no-such-user".into()).is_none());
+
+        let members = [named("one", 70001), named("two", 70002)];
+        let one = try_lock(&pool, 5, &members).unwrap().unwrap();
+        let two = try_lock(&pool, 5, &members).unwrap().unwrap();
+        assert_eq!((one.uid, one.gid, two.uid), (70001, 5, 70002));
+        assert!(try_lock(&pool, 5, &members).unwrap().is_none());
+        drop(one);
+        assert_eq!(try_lock(&pool, 5, &members).unwrap().unwrap().uid, 70001);
+        // SAFETY: geteuid cannot fail.
+        let own = [named("self", unsafe { libc::geteuid() })];
+        let e = try_lock(&pool, 5, &own).unwrap_err();
+        assert!(e.contains("must not be the user"), "{e}");
+
+        let mut opts = BuildOptions {
+            start_id: 800_000_000,
+            id_count: MAX_IDS_PER_BUILD,
+            build_users_group: "daemon".into(),
+            ..Default::default()
+        };
+        let slot = try_lock_slot(&pool, &opts, 1, true).unwrap().unwrap();
+        assert_eq!(
+            (slot.uid, slot.gid, slot.count),
+            (800_000_000, 800_000_000, 1)
+        );
+        assert!(try_lock_slot(&pool, &opts, 1, true).unwrap().is_none());
+        drop(slot);
+        let slot = try_lock_slot(&pool, &opts, 1, false).unwrap().unwrap();
+        assert_eq!(slot.gid, 1);
+        drop(slot);
+        // The first uid belongs to somebody.
+        opts.start_id = 1;
+        let e = try_lock_slot(&pool, &opts, 1, true).unwrap_err();
+        assert!(e.contains("clashes with the existing user account"), "{e}");
+        fs::remove_dir_all(&pool).unwrap();
     }
 }

@@ -826,11 +826,6 @@ pub fn note_coverage() {
     }
 }
 
-/// Records the activity a Ctrl-C stops.
-pub fn set_waiting_activity(id: u64) {
-    WAITING.store(id, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// Raises the soft limit of open files to the hard one, as Nix 2.34 does:
 /// macOS starts a shell with a low limit, which large stores exhaust.
 pub fn raise_open_file_limit() {
@@ -2903,13 +2898,13 @@ fn cmd_store(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Result<(),
                 let drv = if p.name().ends_with(".drv") {
                     p
                 } else {
-                    store
-                        .query_info(&p)?
-                        .and_then(|i| i.deriver)
-                        .ok_or_else(|| format!("path '{a}' has no deriver"))?
+                    store.query_info(&p)?.and_then(|i| i.deriver).unwrap_or(p)
                 };
                 let text = logs_cmd::local_log(&store, &drv).ok_or_else(|| {
-                    format!("build log of '{}' is not available", store.dir.print(&drv))
+                    format!(
+                        "build log of derivation '{}' is not available",
+                        store.dir.print(&drv)
+                    )
                 })?;
                 out.write_all(&text).map_err(|e| e.to_string())?;
             }
@@ -3222,6 +3217,12 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
             .collect::<Result<_, _>>()?,
         false => of.paths(cli)?.1.into_iter().collect(),
     };
+    // What is asked for with its references has to be there.
+    let mut view = installable::View::open(cli)?;
+    if recursive && let Some(p) = view.missing(&roots)? {
+        return Err(format!("path '{}' is not valid", dir.print(&p)));
+    }
+    drop(view);
     let requested = match recursive {
         true => target.closed_over(roots, false)?,
         false => roots,

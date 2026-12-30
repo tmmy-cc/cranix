@@ -186,25 +186,28 @@ pub fn cmd_query(cli: &Cli, args: &[String]) -> Result<(), String> {
             let of = subjects(&mut view)?.into_iter().collect();
             let mut edges = 0;
             print("digraph G {".into())?;
-            for (p, references) in graph(&mut view, of)? {
+            graph(&mut view, of, |view, p| {
                 print(format!(
                     "\"{p}\" [label = \"{}\", shape = box, style = filled, fillcolor = \"#ff0000\"];",
                     p.name()
                 ))?;
-                for r in references.iter().filter(|r| **r != p) {
+                let references = &view.valid(p)?.info.references;
+                for r in references.iter().filter(|r| *r != p) {
                     let colours = ["black", "red", "green", "blue", "magenta", "burlywood"];
                     let colour = colours[edges % colours.len()];
                     edges += 1;
                     print(format!("\"{r}\" -> \"{p}\" [color = \"{colour}\"];"))?;
                 }
-            }
+                Ok(())
+            })?;
             print("}".into())?;
         }
         Query::GraphMl => {
             let of = subjects(&mut view)?.into_iter().collect();
             print(GRAPHML_HEAD.into())?;
-            for (p, references) in graph(&mut view, of)? {
-                let size = view.valid(&p)?.info.nar_size;
+            graph(&mut view, of, |view, p| {
+                let entry = view.valid(p)?;
+                let (size, references) = (entry.info.nar_size, &entry.info.references);
                 let (kind, name) = match p.name().strip_suffix(".drv") {
                     Some(name) => ("derivation", name),
                     None => ("output-path", p.name()),
@@ -218,10 +221,11 @@ pub fn cmd_query(cli: &Cli, args: &[String]) -> Result<(), String> {
                     "  <node id=\"{p}\">\n    <data key=\"narSize\">{size}</data>\n    \
                      <data key=\"name\">{name}</data>\n    <data key=\"type\">{kind}</data>\n  </node>"
                 ))?;
-                for r in references.iter().filter(|r| **r != p) {
+                for r in references.iter().filter(|r| *r != p) {
                     print(format!("  <edge source=\"{p}\" target=\"{r}\"/>"))?;
                 }
-            }
+                Ok(())
+            })?;
             print("</graph>\n</graphml>".into())?;
         }
         Query::Resolve => {
@@ -366,22 +370,23 @@ fn referrers(
     Ok(seen)
 }
 
-type Nodes = Vec<(StorePath, BTreeSet<StorePath>)>;
-
-/// The closure of `todo` with the references of each path, the smallest
+/// Calls `node` with each path of the closure of `todo`, the smallest
 /// path that is known first.
-fn graph(view: &mut View, mut todo: BTreeSet<StorePath>) -> Result<Nodes, String> {
+fn graph(
+    view: &mut View,
+    mut todo: BTreeSet<StorePath>,
+    mut node: impl FnMut(&mut View, &StorePath) -> Result<(), String>,
+) -> Result<(), String> {
     let mut done: BTreeSet<StorePath> = BTreeSet::new();
-    let mut nodes = Vec::new();
     while let Some(p) = todo.pop_first() {
         if !done.insert(p.clone()) {
             continue;
         }
-        let references = view.valid(&p)?.info.references.clone();
-        todo.extend(references.iter().filter(|r| **r != p).cloned());
-        nodes.push((p, references));
+        node(view, &p)?;
+        let entry = view.valid(&p)?;
+        todo.extend(entry.info.references.iter().filter(|r| **r != p).cloned());
     }
-    Ok(nodes)
+    Ok(())
 }
 
 fn tree(
