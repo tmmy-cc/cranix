@@ -1426,13 +1426,16 @@ pub fn place_link(link: &Path, target: &str) -> Result<(), String> {
 /// The error `text` of the store, which has what was being done above it, as
 /// one of the evaluation.
 fn laid_out(text: &str) -> Box<EvalError> {
-    let mut lines = text.lines().map(str::trim_start);
-    let doing = lines.clone().filter_map(|l| l.strip_prefix("… "));
+    let doing = text
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("… "));
     let doing: Vec<&str> = doing.collect();
     let plain = |e: &str| EvalError::new(ErrKind::Other, e);
-    let Some(why) = lines.find_map(|l| l.strip_prefix("error: ")) else {
+    let Some((_, why)) = text.split_once("error: ") else {
         return Box::new(plain(text));
     };
+    // The lines after the first are indented as far.
+    let why = &why.replace("\n       ", "\n");
     let mut whole: R<()> = Err(Box::new(plain(why)));
     for what in doing.iter().rev() {
         whole = cranix_eval::error::Within::within(whole, what);

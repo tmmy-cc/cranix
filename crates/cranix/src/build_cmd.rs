@@ -340,6 +340,7 @@ fn build(
         false => None,
     };
     let mut session = None;
+    let mut announced = false;
     let mut built = BTreeMap::new();
     if !drvs.is_empty() {
         built = match (present(), &cli.remote) {
@@ -356,6 +357,7 @@ fn build(
                     .store
                     .query_missing(&wanted, &opaque, how.opts.substitution())?;
                 crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
+                announced = true;
                 ev.store.realise_outputs(&wanted, &how.opts)?
             }
         };
@@ -363,7 +365,10 @@ fn build(
     let missing = opaque.iter().filter(|p| !ev.store.is_valid(p));
     let missing: Vec<StorePath> = missing.cloned().collect();
     if !missing.is_empty() {
-        session = remote::fetch(&ev.store, cli, &missing, session.take())?;
+        match announced {
+            true => ev.store.ensure_paths(&missing)?,
+            false => session = remote::fetch(&ev.store, cli, &missing, session.take())?,
+        }
     }
     if how.check {
         match &mut session {

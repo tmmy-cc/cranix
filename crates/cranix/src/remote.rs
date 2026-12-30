@@ -157,6 +157,8 @@ pub struct Session {
     conn: Box<dyn RemoteStore>,
     /// Whether the store is a daemon of this machine.
     local: bool,
+    /// Whether the daemon has the settings of the command already.
+    configured: bool,
 }
 
 impl Session {
@@ -164,6 +166,7 @@ impl Session {
         Ok(Session {
             conn: cranix_daemon::remote_store::open(uri)?,
             local: matches!(uri.kind, UriKind::Unix(_) | UriKind::Program(_)),
+            configured: false,
         })
     }
 
@@ -223,13 +226,15 @@ impl Session {
         self.realise_with(eval, wanted, opts, true)
     }
 
-    fn realise_with(
-        &mut self,
-        eval: &Store,
-        wanted: &Wanted,
-        opts: &BuildOptions,
-        show_missing: bool,
-    ) -> Result<Outputs, String> {
+    /// A connection on which the settings of a command apply.
+    fn with_settings(uri: &StoreUri, cli: &crate::Cli) -> Result<Session, String> {
+        let mut s = Session::open(uri)?;
+        s.set_options(&crate::build_options(cli))?;
+        s.configured = true;
+        Ok(s)
+    }
+
+    fn set_options(&mut self, opts: &BuildOptions) -> Result<(), String> {
         let c = &mut self.conn;
         if let Some(l) = &opts.logger {
             l.show_output(opts.print_logs);
@@ -258,8 +263,19 @@ impl Session {
             copts.use_substitutes = opts.substitute;
             copts.overrides = opts.overrides.clone();
         }
-        c.set_options(&copts)?;
+        c.set_options(&copts)
+    }
 
+    fn realise_with(
+        &mut self,
+        eval: &Store,
+        wanted: &Wanted,
+        opts: &BuildOptions,
+        show_missing: bool,
+    ) -> Result<Outputs, String> {
+        if !self.configured {
+            self.set_options(opts)?;
+        }
         self.copy_closure(eval, &drvs(wanted))?;
         let c = &mut self.conn;
 
@@ -563,7 +579,7 @@ pub fn fetch(
     };
     let mut s = match session {
         Some(s) => s,
-        None => Session::open(uri)?,
+        None => Session::with_settings(uri, cli)?,
     };
     show(s.missing(None, &none, paths)?);
     s.ensure(paths)?;
@@ -607,7 +623,7 @@ impl Builds {
         let mut kept = self.session.borrow_mut();
         let session = match &mut *kept {
             Some(s) => s,
-            None => kept.insert(Session::open(uri)?),
+            None => kept.insert(Session::with_settings(uri, &self.cli)?),
         };
         let r = f(session);
         // A build that failed leaves a connection that works.

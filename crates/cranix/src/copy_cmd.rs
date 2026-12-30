@@ -117,6 +117,14 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         })
     };
     let whole = filter.is_empty() && !dry_run && to_nars.is_none();
+    if from.is_none() && whole && is_plain && !of.derivation {
+        let given = paths.iter().filter_map(|p| parse_store_path(&dir, p).ok());
+        let given: Vec<StorePath> = given.collect();
+        let store = crate::open_store(cli)?;
+        if cli.remote.is_some() || given.iter().any(|p| !store.is_valid(p)) {
+            crate::remote::fetch(&store, cli, &given, None)?;
+        }
+    }
     let both = from.is_some() && to.is_some() && (elsewhere(&from)? || elsewhere(&to)?)
         // The daemon has the paths.
         || from.is_none() && to.is_some() && cli.remote.is_some() && whole;
@@ -174,16 +182,6 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         .iter()
         .map(|p| parse_store_path(&store.dir, p))
         .collect::<Result<_, _>>()?;
-    if from.is_none() && cli.remote.is_none() {
-        let missing: Vec<StorePath> = roots
-            .iter()
-            .filter(|p| !store.is_valid(p))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            crate::remote::fetch(&store, cli, &missing, None)?;
-        }
-    }
     // The daemon has the paths; its store is copied from through this one.
     if from.is_none()
         && let Some(daemon) = &cli.remote
