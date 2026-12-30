@@ -71,7 +71,7 @@ impl Store {
             ),
             false => None,
         };
-        let mut r = self.gc_locked(action, specific, extra_roots, max_freed);
+        let mut r = self.gc_locked(action, specific, &|| extra_roots.clone(), max_freed);
         // As Nix does, after a collection that deletes: the files of
         // `.links` that nothing links to any more.
         if matches!(
@@ -103,7 +103,7 @@ impl Store {
         &self,
         action: GcAction,
         specific: &BTreeSet<StorePath>,
-        extra_roots: &BTreeSet<StorePath>,
+        extra_roots: &dyn Fn() -> BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
         let deleting = match action {
@@ -124,7 +124,7 @@ impl Store {
             GcAction::DeleteDespiteRoots => BTreeSet::new(),
             _ => self.roots(deleting)?,
         };
-        roots.extend(extra_roots.iter().cloned());
+        roots.extend(extra_roots());
         roots.extend(session.iter().flat_map(|s| s.roots()));
         // The settings that keep derivations and outputs are for collections
         // of the whole store.

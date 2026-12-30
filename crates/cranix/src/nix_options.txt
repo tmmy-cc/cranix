@@ -1,7 +1,7 @@
 # The commands of `nix` 2.35.6 and the options of each, with their short
 # names, aliases and the number of values. The first line has the options that
 # every command takes, besides the settings.
-* --debug --help --log-format:1 --offline|--no-net --option:2 --print-build-logs|-L --quiet --refresh --relaxed-sandbox --verbose|-v --version
+* --debug --help --log-format:1 --max-jobs|-j:1 --offline|--no-net --option:2 --print-build-logs|-L --quiet --refresh --relaxed-sandbox --verbose|-v --version
 build --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --dry-run --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-link --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --print-out-paths --profile:1 --rebuild --recreate-lock-file --reference-lock-file:1 --repair --stdin --update-input:1
 bundle --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --bundler|-B:1 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
 config

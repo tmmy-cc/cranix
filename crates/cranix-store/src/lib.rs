@@ -1427,7 +1427,7 @@ impl Store {
         max_freed: u64,
     ) -> Result<(Vec<StorePath>, u64)> {
         let none = BTreeSet::new();
-        let mut r = self.gc_locked(action, &none, &none, max_freed);
+        let mut r = self.gc_locked(action, &none, &BTreeSet::new, max_freed);
         // The files of `.links` that nothing links to any more go too.
         if action == gc_roots::GcAction::DeleteDead
             && let Ok((_, freed)) = &mut r
@@ -1491,6 +1491,10 @@ impl Store {
         paths: &[StorePath],
         check_contents: bool,
     ) -> Result<Vec<(StorePath, Verdict)>> {
+        if check_contents {
+            // A collection leaves them alone while they are read.
+            let _ = self.add_temp_roots(paths);
+        }
         let mut todo = Vec::new();
         for p in paths {
             // A path that stopped being valid meanwhile, to a collector,

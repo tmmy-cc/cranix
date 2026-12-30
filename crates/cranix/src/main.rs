@@ -451,6 +451,10 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             }
             "-L" | "--print-build-logs" => cli.print_logs = true,
             "--relaxed-sandbox" => cli.settings.set("sandbox", "relaxed")?,
+            "-j" => {
+                let v = val("-j")?;
+                cli.settings.set("max-jobs", &v)?;
+            }
             // `-j4`, the short form of `--max-jobs 4`.
             f if f.starts_with("-j") && f[2..].starts_with(|c: char| c.is_ascii_digit()) => {
                 cli.settings.set("max-jobs", &f[2..])?

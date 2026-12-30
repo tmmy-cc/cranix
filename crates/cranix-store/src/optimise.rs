@@ -46,7 +46,8 @@ impl Store {
         let optimise = |p: &StorePath| {
             let mut total = Optimised::default();
             let real = self.real_dir().join(p.to_string());
-            if fs::symlink_metadata(&real).is_err() {
+            // It may have been collected since it was listed.
+            if !self.hold(p) || fs::symlink_metadata(&real).is_err() {
                 return Ok(total);
             }
             // A path that is being written is left alone until it is done.

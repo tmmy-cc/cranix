@@ -67,6 +67,8 @@ r nix install --frob
 r nix --debug --refresh --print-build-logs eval --expr 1
 r nix -L eval -Lv --expr 1
 r nix eval --repair --expr 1
+r nix -j 4 eval -j2 --expr 1
+r nix hash file -j 1 file
 r nix path-info --repair $A
 r nix path-info --pretty $A
 r nix nar ls --json --pretty -R tree.nar /

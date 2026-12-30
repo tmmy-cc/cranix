@@ -449,21 +449,15 @@ impl Daemon {
         }
     }
 
-    /// Forgets the temporary roots of client `id`. On a store with Nix's
-    /// database the daemon's own roots file drops the paths no other
-    /// client holds, and everything once the last client is gone (the
-    /// store roots what it writes for any client, not only these paths).
+    /// Forgets the temporary roots of client `id`. The store roots what a
+    /// build or a download relies on for any client, so the daemon's file of
+    /// roots is emptied once the last client is gone.
     fn release_client_roots(&self, id: u64) {
         let mut roots = self.temp_roots.lock().unwrap();
-        let mine = roots.remove(&id).unwrap_or_default();
-        let r = if roots.is_empty() {
-            self.store.release_temp_roots(None)
-        } else {
-            let held: BTreeSet<StorePath> = roots.values().flatten().cloned().collect();
-            self.store
-                .release_temp_roots(Some(&mine.difference(&held).cloned().collect()))
-        };
-        if let Err(e) = r {
+        roots.remove(&id);
+        if roots.is_empty()
+            && let Err(e) = self.store.release_temp_roots(None)
+        {
             eprintln!("warning: {e}");
         }
     }
@@ -1534,6 +1528,9 @@ impl<'d> Conn<'d> {
     /// Substitutes the invalid ones among `paths`, with progress sent to
     /// the client, and roots them for this connection.
     fn substitute(&self, paths: &[StorePath]) -> Result<()> {
+        for p in paths {
+            self.add_temp_root(p);
+        }
         let missing: Vec<StorePath> = paths
             .iter()
             .filter(|p| !self.store().is_valid(p))
@@ -2166,7 +2163,7 @@ pub fn build_basic_result(
 ) -> BuildResult {
     let valid = s
         .output_paths(drv_path, drv)
-        .is_ok_and(|o| o.values().all(|p| s.is_valid(p)));
+        .is_ok_and(|o| o.values().all(|p| s.hold(p)));
     let start = now();
     let (mut res, outputs) = if valid {
         (

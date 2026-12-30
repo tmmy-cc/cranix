@@ -287,7 +287,7 @@ fn a_signer_needs_a_key_and_something_to_check_against() {
         ("", &["signer"], "usage: cranix signer"),
         ("", &["signer", "serve"], "usage: cranix signer"),
         ("", &["signer", "serve", "--loud"], "unknown argument"),
-        ("", &["signer", "serve", "--socket"], "requires 1 argument(s)"),
+        ("", &["signer", "serve", "--socket"], "requires an argument"),
     ] {
         let e = s.run(config, args).unwrap_err();
         assert!(e.contains(error), "{args:?}: {e}");

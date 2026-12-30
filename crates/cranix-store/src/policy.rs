@@ -167,7 +167,7 @@ impl Store {
         eprintln!("running auto-GC to free {wanted} bytes");
         let none = BTreeSet::new();
         // The paths that builds of this process use stay.
-        let own = match self.unrestrained_gc {
+        let own = || match self.unrestrained_gc {
             true => BTreeSet::new(),
             false => self.nix().own_temp_roots(),
         };

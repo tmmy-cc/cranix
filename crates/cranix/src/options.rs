@@ -130,8 +130,34 @@ impl Command {
                 let own = completion::find_opt(&self.own, a).filter(|_| taken);
                 own.map(|o| o.args.len())
             })
+            .or_else(|| {
+                let takes = !as_nix && matches!(self.path.as_str(), "eval" | "build");
+                (takes && OLD_OPTIONS.contains(&a)).then_some(0)
+            })
     }
 }
+
+/// Options of `nix-build` and `nix-instantiate` that `cranix eval` and
+/// `cranix build` take too.
+const OLD_OPTIONS: &[&str] = &[
+    "--eval",
+    "--eval-only",
+    "--fallback",
+    "--find-file",
+    "--indirect",
+    "--instantiate",
+    "--keep-failed",
+    "--keep-going",
+    "--legacy-file",
+    "--no-build-output",
+    "--no-location",
+    "--read-write-mode",
+    "--readonly-mode",
+    "--strict",
+    "-K",
+    "-Q",
+    "-k",
+];
 
 /// What is said of a wrong command line.
 fn wrong(as_nix: bool, message: impl std::fmt::Display) -> String {
@@ -158,6 +184,11 @@ pub fn tidy(args: Vec<String>, as_nix: bool) -> Result<Vec<String>, String> {
             break;
         }
         if !a.starts_with('-') || a == "-" {
+            // Alone it is `nix-env` for cranix.
+            let env = a == "env" && todo.front().is_none_or(|w| w != "shell");
+            if env && command.path.is_empty() && !as_nix {
+                return Ok(args);
+            }
             if open {
                 let first = command.path.is_empty();
                 let old = OLD_NAMES.iter().find(|(name, _)| first && *name == a);
@@ -173,6 +204,11 @@ pub fn tidy(args: Vec<String>, as_nix: bool) -> Result<Vec<String>, String> {
                 }
                 if command.enter(&a) {
                     start = out.len() + 1;
+                    if command.nix.is_none() && !command.is_group() {
+                        // The commands that only cranix has check their
+                        // arguments themselves.
+                        return Ok(args);
+                    }
                 } else if !command.is_group() {
                     open = false;
                 } else if as_nix {
@@ -189,11 +225,6 @@ pub fn tidy(args: Vec<String>, as_nix: bool) -> Result<Vec<String>, String> {
             return Ok(args);
         }
         let known = command.arity(&a, as_nix);
-        // The commands that only cranix has refuse options themselves.
-        if known.is_none() && command.nix.is_none() && command.in_own {
-            out.push(a);
-            continue;
-        }
         // `-Lv` is `-L -v`, and `-j4` is `-j 4`.
         if known.is_none() && a.len() > 2 && a[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
             let letters = &a[1..];
@@ -264,7 +295,9 @@ mod tests {
         for l in NIX.lines().filter(|l| !l.starts_with(['#', '*'])) {
             let command = l.split(' ').next().unwrap().replace('/', " ");
             assert_eq!(refusal(&format!("{command} --frob")), refused);
-            assert!(line(&format!("{command} --frob"), false).is_err());
+            // `cranix env` is `nix-env`.
+            let checked = line(&format!("{command} --frob"), false).is_err();
+            assert_eq!(checked, command != "env", "{command}");
         }
         assert_eq!(refusal("--impure eval"), "unrecognised flag '--impure'");
         assert_eq!(refusal("eval --expr=1"), "unrecognised flag '--expr=1'");
@@ -302,6 +335,7 @@ mod tests {
             "eval --no-pretty x"
         );
         assert_eq!(nix("eval --no-net -Lvv x"), "eval --offline -L -v -v x");
+        assert_eq!(nix("-j 2 eval -j4 x"), "-j 2 eval -j 4 x");
         assert_eq!(nix("build --repair -j4 x"), "build --repair -j 4 x");
         assert_eq!(nix("ls-store -lR /x"), "store ls -l -R /x");
         assert_eq!(nix("shell x -c y --frob"), "shell x -c y --frob");
@@ -310,5 +344,10 @@ mod tests {
         assert_eq!(line("__frob --x", false).unwrap(), "__frob --x");
         assert_eq!(line("--serve --write", false).unwrap(), "--serve --write");
         assert_eq!(line("vuln-scan --x", false).unwrap(), "vuln-scan --x");
+        let env = "--pure nix-env -q --system";
+        assert_eq!(line(env, false).unwrap(), env);
+        assert_eq!(line("env -q", false).unwrap(), "env -q");
+        let old = "eval --instantiate --strict x";
+        assert_eq!(line(old, false).unwrap(), old);
     }
 }

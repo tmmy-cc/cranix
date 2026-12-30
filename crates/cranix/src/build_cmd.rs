@@ -362,7 +362,7 @@ fn build(
             }
         };
     }
-    let missing = opaque.iter().filter(|p| !ev.store.is_valid(p));
+    let missing = opaque.iter().filter(|p| !ev.store.hold(p));
     let missing: Vec<StorePath> = missing.cloned().collect();
     if !missing.is_empty() {
         match announced {

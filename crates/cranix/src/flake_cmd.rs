@@ -2384,6 +2384,7 @@ pub fn realise_items(
         match i {
             Item::Path(p, _) => {
                 let s = ev.store.dir.print(&p);
+                let _ = ev.store.add_temp_root(&p);
                 if !ev.store.is_readable(&p) {
                     missing.push(p);
                 }

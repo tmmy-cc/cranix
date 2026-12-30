@@ -543,9 +543,12 @@ fn serve_loop(
         };
         match c {
             cmd::QUERY_VALID_PATHS => {
-                let _lock = r.read_bool()?;
+                let lock = r.read_bool()?;
                 let substitute = r.read_bool()?;
                 let ps = proto::read_paths(r, sd)?;
+                if lock && write {
+                    store.add_temp_roots(&ps).map_err(other)?;
+                }
                 if substitute && write {
                     let wanted: Vec<StorePath> = ps.iter().cloned().collect();
                     store.substitute_paths(&wanted).map_err(other)?;

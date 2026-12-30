@@ -121,7 +121,7 @@ pub fn cmd_copy(cli: &Cli, args: &[String]) -> Result<(), String> {
         let given = paths.iter().filter_map(|p| parse_store_path(&dir, p).ok());
         let given: Vec<StorePath> = given.collect();
         let store = crate::open_store(cli)?;
-        if cli.remote.is_some() || given.iter().any(|p| !store.is_valid(p)) {
+        if cli.remote.is_some() || given.iter().any(|p| !store.hold(p)) {
             crate::remote::fetch(&store, cli, &given, None)?;
         }
     }
@@ -400,7 +400,7 @@ pub fn between(
     let present: BTreeSet<StorePath> = match &mut to {
         Dest::Remote(r) if substitute => r.substitute_and_query(&wanted)?,
         Dest::Remote(r) => r.query_valid_paths(&wanted)?,
-        Dest::Local(s) => wanted.iter().filter(|p| s.is_valid(p)).cloned().collect(),
+        Dest::Local(s) => wanted.iter().filter(|p| s.hold(p)).cloned().collect(),
         Dest::Cache(c, _) => {
             let all: Vec<&StorePath> = wanted.iter().collect();
             let there = in_order(
@@ -812,7 +812,7 @@ pub(crate) fn copy_from_ssh(
     let mut infos: BTreeMap<StorePath, (PathInfo, Registered)> = BTreeMap::new();
     let mut todo: Vec<StorePath> = roots.to_vec();
     while let Some(p) = todo.pop() {
-        if infos.contains_key(&p) || store.is_valid(&p) {
+        if infos.contains_key(&p) || store.hold(&p) {
             continue;
         }
         let (info, reg) = remote

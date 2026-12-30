@@ -128,6 +128,15 @@ impl Store {
         report: &mut dyn FnMut(&str),
     ) -> Result<bool> {
         report("reading the Nix store...");
+        // No collection starts meanwhile. A repair may have to collect, so
+        // that everything is rooted for it.
+        let _held = match repair {
+            None => self.nix().hold_off_gc().ok(),
+            Some(_) => {
+                let _ = self.add_temp_roots(&self.valid_paths()?);
+                None
+            }
+        };
         report("checking path existence...");
         let mut left = false;
         let mut present = Vec::new();

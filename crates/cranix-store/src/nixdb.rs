@@ -1228,6 +1228,16 @@ impl NixDb {
         Ok(out)
     }
 
+    /// Waits for a running collection, and keeps others from starting until
+    /// the file is closed.
+    pub(crate) fn hold_off_gc(&self) -> Result<fs::File> {
+        let lock_path = self.state.join("gc.lock");
+        let lock = Self::open_lock_file(&lock_path)?;
+        flock(&lock, libc::LOCK_SH)
+            .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
+        Ok(lock)
+    }
+
     /// Takes Nix's GC lock and listens for the roots that clients add
     /// while the collection runs.
     pub fn start_gc(&self) -> Result<GcSession> {
