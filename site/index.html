@@ -319,7 +319,7 @@
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z" fill="none" stroke="currentColor" stroke-width="1.8"/><path class="accent" d="m8 12 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                 <h3>Build provenance</h3>
-                                <p>Signed SLSA provenance of what was built from which inputs, with which sandbox and limits, published with the binaries in your cache, and <code>build --check</code> to show that an output rebuilds the same.</p>
+                                <p>Signed SLSA provenance of what was built from which inputs, with which sandbox and limits, published with the binaries in your cache, and <code>build --check</code> to show that an output rebuilds the same. On Linux, <code>compiled-sources</code> also lists <a href="https://github.com/tmmy-cc/cranix/blob/main/docs/compiled-sources.md">which source files were compiled</a> into a package.</p>
                             </li>
                             <li class="feature reveal">
                                 <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h18v13H3zM5 4h14v3H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path class="accent" d="M10 11h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -556,6 +556,8 @@
                         <li><a href="man/cranix-bundle.1.html"><code>cranix-bundle(1)</code></a> make an app run outside of the store</li>
                         <li><a href="man/cranix-cache.1.html"><code>cranix-cache(1)</code></a> work with binary caches</li>
                         <li><a href="man/cranix-cache-serve.1.html"><code>cranix-cache-serve(1)</code></a> serve a binary cache over HTTP, optionally adding signatures</li>
+                        <li><a href="man/cranix-compiled-sources.1.html"><code>cranix-compiled-sources(1)</code></a> write the source files that builds compiled, optionally signed</li>
+                        <li><a href="man/cranix-compiled-sources-verify.1.html"><code>cranix-compiled-sources-verify(1)</code></a> check signed lists of compiled source files</li>
                         <li><a href="man/cranix-completion.1.html"><code>cranix-completion(1)</code></a> print a shell completion script</li>
                         <li><a href="man/cranix-config.1.html"><code>cranix-config(1)</code></a> inspect the settings</li>
                         <li><a href="man/cranix-config-check.1.html"><code>cranix-config-check(1)</code></a> look for problems of the installation</li>

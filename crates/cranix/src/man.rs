@@ -223,6 +223,14 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     ("provenance verify", "check signed provenance"),
     (
+        "compiled-sources",
+        "write the source files that builds compiled, optionally signed",
+    ),
+    (
+        "compiled-sources verify",
+        "check signed lists of compiled source files",
+    ),
+    (
         "source-archive",
         "bundle every source of a release with an index",
     ),

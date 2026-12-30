@@ -16,6 +16,8 @@ use crate::{Result, Store};
 mod darwin;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) mod watch;
 
 /// The `sandbox` setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

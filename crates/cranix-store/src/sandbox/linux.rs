@@ -468,7 +468,7 @@ fn fail(msg: &[u8], arg: Option<&CString>) -> io::Error {
     err
 }
 
-fn check(r: libc::c_int, msg: &[u8], arg: Option<&CString>) -> io::Result<()> {
+pub(super) fn check(r: libc::c_int, msg: &[u8], arg: Option<&CString>) -> io::Result<()> {
     if r == -1 { Err(fail(msg, arg)) } else { Ok(()) }
 }
 
@@ -916,14 +916,14 @@ struct Abi {
     xattrs: &'static [u32],
 }
 
-const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
-const AUDIT_ARCH_I386: u32 = 0x4000_0003;
-const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
-const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
+pub(super) const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
+pub(super) const AUDIT_ARCH_I386: u32 = 0x4000_0003;
+pub(super) const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
+pub(super) const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
 // EM_RISCV, EM_PPC64 and EM_PPC with the 64-bit and little-endian flags of
 // include/uapi/linux/audit.h. A 32-bit task on a powerpc64le kernel reports
 // AUDIT_ARCH_PPC (arch/powerpc/include/asm/syscall.h).
-const AUDIT_ARCH_RISCV64: u32 = 0xC000_00F3;
+pub(super) const AUDIT_ARCH_RISCV64: u32 = 0xC000_00F3;
 const AUDIT_ARCH_RISCV32: u32 = 0x4000_00F3;
 const AUDIT_ARCH_PPC64LE: u32 = 0xC000_0015;
 const AUDIT_ARCH_PPC: u32 = 0x0000_0014;
@@ -944,7 +944,7 @@ const AUDIT_ARCH_MIPSEL64N32: u32 = 0xE000_0008;
 const AUDIT_ARCH_MIPSEL: u32 = 0x4000_0008;
 const AUDIT_ARCH_LOONGARCH64: u32 = 0xC000_0102;
 /// Set in the numbers of x32 system calls, which share x86_64's arch.
-const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+pub(super) const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 const X86_64: Abi = Abi {
     arch: AUDIT_ARCH_X86_64,
@@ -1064,16 +1064,16 @@ const LOONGARCH64: Abi = Abi {
     ..AARCH64
 };
 
-const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+pub(super) const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+pub(super) const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
 
 #[derive(Clone, Copy)]
-enum Target {
+pub(super) enum Target {
     Next,
     Label(usize),
 }
 
-enum Ins {
+pub(super) enum Ins {
     Load(u32),
     Jump(u16, u32, Target, Target),
     Ret(u32),
@@ -1217,7 +1217,7 @@ impl SyscallFilter {
 /// whose system call ABIs differ in byte order and audit architecture. The
 /// MIPS release 6 architectures share the system call ABIs of the earlier
 /// releases and take their names.
-fn host_arch() -> &'static str {
+pub(super) fn host_arch() -> &'static str {
     let little = cfg!(target_endian = "little");
     match std::env::consts::ARCH {
         "powerpc64" if little => "powerpc64le",
@@ -1230,7 +1230,7 @@ fn host_arch() -> &'static str {
 }
 
 /// Resolves the labels of `p` into a BPF program.
-fn assemble(p: &[Ins]) -> Vec<libc::sock_filter> {
+pub(super) fn assemble(p: &[Ins]) -> Vec<libc::sock_filter> {
     let mut at = std::collections::HashMap::new();
     let mut n = 0;
     for i in p {

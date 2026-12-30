@@ -144,6 +144,44 @@ fn build_nix_in_sandbox() {
     assert_eq!(std::fs::read_to_string(&outs[3]).unwrap(), "hello");
 }
 
+/// The kernel reports the files that a sandboxed build opens by the paths
+/// that the builder sees.
+#[test]
+#[cfg(target_os = "linux")]
+fn sandboxed_builds_record_compiled_sources() {
+    let store = TempStore::new("record");
+    let expr = r#"derivation {
+      name = "record"; system = builtins.currentSystem; builder = "/bin/sh";
+      args = [ "-ec" ''
+        export PATH=/bin:/usr/bin
+        echo > $out
+        mkdir x; cd x; echo a > a.c; echo b > b.c
+        cp "$(readlink -f "$(command -v bash)")" ../cc1 || exit 0
+        ../cc1 -c 'read x < ../x/a.c'
+      '' ];
+    }"#;
+    let mut args = vec!["--expr", expr, "--option", "sandbox-paths", sandbox_paths()];
+    args.extend(SANDBOX);
+    args.extend(["--option", "record-sources", "true"]);
+    let o = build(&store, &args);
+    if !sandbox_works(&o) {
+        return;
+    }
+    outputs(&o);
+    let o = Command::new(CRANIX)
+        .arg("--store")
+        .arg(&store.0)
+        .args(["compiled-sources", "--expr", expr])
+        .env("NIX_CONF_DIR", store.0.join("no-conf"))
+        .output()
+        .unwrap();
+    let st: serde_json::Value =
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", stderr(&o)));
+    let p = &st["predicate"];
+    assert_eq!(p["compiled"][0]["path"], "x/a.c", "{p}");
+    assert_eq!(p["notCompiled"], serde_json::json!(["x/b.c"]));
+}
+
 fn probe_args<'a>(secret: &'a str, port: &'a str, tag: &'a str, attr: &'a str) -> Vec<&'a str> {
     vec![
         "tests/sandbox.nix",

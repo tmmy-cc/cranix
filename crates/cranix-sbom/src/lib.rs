@@ -9,6 +9,7 @@
 //! [`cyclonedx`] and [`spdx`] write the result; both are deterministic.
 
 pub mod binaries;
+pub mod compiled;
 pub mod cyclonedx;
 pub mod dsse;
 pub mod lock;

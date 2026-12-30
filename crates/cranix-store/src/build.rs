@@ -25,6 +25,9 @@ use crate::failure;
 use crate::nar_import::PathLock;
 use crate::output_checks::{OutputChecks, PLAIN_LIMITS, exported_paths, wrong_type};
 use crate::sandbox::{self, Sandbox, SandboxMode};
+#[cfg(target_os = "linux")]
+use crate::sources::Recorder;
+use crate::sources::{Origin, Recording};
 use crate::upload::Uploads;
 use crate::wanted::Wanted;
 use crate::{PathInfo, Result, Store, canonicalise, fsutil, refs};
@@ -111,6 +114,9 @@ pub struct BuildOptions {
     /// CPU time of the builds run with these options, by derivation, when
     /// they ran in a cgroup.
     pub cpu_times: Arc<Mutex<HashMap<StorePath, CpuTimes>>>,
+    /// What the builds run with these options did with source files, by
+    /// derivation, until it is written; only with `record-sources`.
+    pub recordings: Arc<Mutex<HashMap<StorePath, Recording>>>,
     /// Seconds a build may run; 0 for no limit.
     pub timeout: u64,
     /// Seconds a build may go without output; 0 for no limit.
@@ -400,6 +406,7 @@ impl Default for BuildOptions {
             cgroups_feature: false,
             impure_env_feature: false,
             cpu_times: Arc::default(),
+            recordings: Arc::default(),
             timeout: 0,
             max_silent_time: 0,
             hook: None,
@@ -575,6 +582,10 @@ impl BuildOptions {
         }
         Ok(true)
     }
+}
+
+fn not_recorded(why: &str) -> String {
+    format!("warning: the compiled source files are not recorded: {why}")
 }
 
 /// The integer that the kernel has under `name`.
@@ -1526,6 +1537,7 @@ impl Store {
                     .collect()
             };
             realised(&result)?;
+            self.write_recording(drv_path, drv, &result, Origin::Build, opts);
             self.run_post_build_hook(drv_path, &result, opts)?;
             Ok(result)
         })();
@@ -2205,6 +2217,9 @@ impl Store {
                 Ok(())
             });
         }
+        // Installed last: the kernel stops the builder at the first file it
+        // opens from here on.
+        let watch = self.watch(&mut cmd, opts, external.is_some());
         if let Some(u) = user {
             // The build directory, with the files written above, belongs
             // to the build user.
@@ -2335,9 +2350,34 @@ impl Store {
                 };
             }
         };
+        #[cfg(target_os = "linux")]
+        let watch = watch.and_then(|w| match w.listener() {
+            Ok(l) => {
+                // Opened files have their real path.
+                let real = match tmp == top_s {
+                    true => fs::canonicalize(top).ok(),
+                    false => None,
+                };
+                let dir = real.map_or(tmp.clone(), |p| p.to_string_lossy().into_owned());
+                Some((l, Recorder::new(&dir)))
+            }
+            Err(e) => {
+                opts.message(&not_recorded(&e.to_string()));
+                if let sandbox::watch::NoListener::Lost(_) = e {
+                    kill_group(pgid);
+                }
+                None
+            }
+        });
         let status = std::thread::scope(|s| {
             s.spawn(pump(out_r));
             s.spawn(watchdog);
+            #[cfg(target_os = "linux")]
+            if let Some((l, to)) = &watch {
+                for _ in 0..opts.cores.clamp(1, 8) {
+                    s.spawn(|| l.serve(to));
+                }
+            }
             // As in Nix, the build lasts until every process that has its log
             // open is gone, also those the builder leaves behind. The builder
             // is reaped last, so that its process group exists until then.
@@ -2373,6 +2413,10 @@ impl Store {
             });
             *finished.lock().unwrap() = true;
             finished_cv.notify_all();
+            #[cfg(target_os = "linux")]
+            if let Some((l, _)) = &watch {
+                l.stop();
+            }
             r
         })
         .map_err(|e| format!("waiting for builder: {e}"))?;
@@ -2401,7 +2445,70 @@ impl Store {
             keeps();
             return Err(self.builder_failed(drv_path, drv, opts, &how_it_ended(status)));
         }
+        #[cfg(target_os = "linux")]
+        if let Some((_, to)) = watch {
+            match to.finish(top) {
+                Ok(r) => {
+                    opts.recordings.lock().unwrap().insert(drv_path.clone(), r);
+                }
+                Err(e) => opts.message(&not_recorded(&e)),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _: Option<std::convert::Infallible> = watch;
         sb.collect_outputs(self, outputs, dests)
+    }
+
+    /// Lets this process see the files that `cmd` opens, with
+    /// `record-sources`. A build that cannot be watched runs as usual.
+    #[cfg(target_os = "linux")]
+    fn watch(
+        &self,
+        cmd: &mut std::process::Command,
+        opts: &BuildOptions,
+        external: bool,
+    ) -> Option<sandbox::watch::Watch> {
+        if !opts.on("record-sources") {
+            return None;
+        }
+        if external {
+            opts.message(&not_recorded("an external builder runs the build"));
+            return None;
+        }
+        let no_new_privs = !opts.allow_new_privileges;
+        let w = sandbox::watch::Watch::install(cmd, no_new_privs);
+        w.map_err(|e| opts.message(&not_recorded(&e))).ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn watch(
+        &self,
+        _: &mut std::process::Command,
+        opts: &BuildOptions,
+        _: bool,
+    ) -> Option<std::convert::Infallible> {
+        if opts.on("record-sources") {
+            opts.message(&not_recorded("this needs a build on Linux"));
+        }
+        None
+    }
+
+    /// Writes what the build of `drv_path` did with source files, if it was
+    /// recorded. The outputs are good without it.
+    pub(crate) fn write_recording(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        outputs: &BTreeMap<String, StorePath>,
+        origin: Origin,
+        opts: &BuildOptions,
+    ) {
+        let r = opts.recordings.lock().unwrap().remove(drv_path);
+        if let Some(r) = r
+            && let Err(e) = self.keep_recording(drv_path, drv, outputs, origin, r)
+        {
+            opts.message(&not_recorded(&e));
+        }
     }
 
     pub(crate) fn builtin_fetchurl(
