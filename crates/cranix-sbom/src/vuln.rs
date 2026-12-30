@@ -1013,22 +1013,33 @@ pub struct Target {
 }
 
 impl Target {
-    /// The patch that fixes the vulnerability of `entry`, which goes by
-    /// `ids`.
-    fn fix(&self, entry: &Value, ids: &BTreeSet<String>) -> Option<&Patch> {
-        let commits: BTreeSet<&str> = entry["fixes"]
+    /// The patches that fix the vulnerability of `entry`, which goes by
+    /// `ids`: they name each of its CVEs, or are all the commits that the
+    /// advisory gives. An advisory gives several commits for a fix in parts
+    /// and for one fix on several branches, and does not say which.
+    fn fix(&self, entry: &Value, ids: &BTreeSet<String>) -> Vec<&Patch> {
+        let cves: BTreeSet<&String> = ids.iter().filter(|i| i.starts_with("CVE-")).collect();
+        let named = |c: &&String| self.patches.iter().any(|p| p.cves.contains(*c));
+        if !cves.is_empty() && cves.iter().all(named) {
+            let names = |p: &&Patch| p.cves.iter().any(|c| cves.contains(c));
+            return self.patches.iter().filter(names).collect();
+        }
+        let commit = |p: &Patch| {
+            let url = p.url.as_deref().filter(|_| !p.partial)?;
+            crate::patches::commit(url)
+        };
+        let fixes: BTreeSet<&str> = entry["fixes"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        self.patches.iter().find(|p| {
-            p.cves.iter().any(|c| ids.contains(c))
-                || p.url
-                    .as_deref()
-                    .and_then(crate::patches::commit)
-                    .is_some_and(|c| commits.contains(c.as_str()))
-        })
+        let applied: BTreeSet<String> = self.patches.iter().filter_map(commit).collect();
+        if fixes.is_empty() || !fixes.iter().all(|f| applied.contains(*f)) {
+            return Vec::new();
+        }
+        let is_fix = |p: &&Patch| commit(p).is_some_and(|c| fixes.contains(c.as_str()));
+        self.patches.iter().filter(is_fix).collect()
     }
 }
 
@@ -1107,8 +1118,8 @@ pub struct Patched {
     pub id: String,
     pub name: String,
     pub version: String,
-    /// The address or the file name of the patch.
-    pub patch: String,
+    /// The addresses or the file names of the patches.
+    pub patches: Vec<String>,
 }
 
 /// What a scan finds, and what it clears.
@@ -1233,7 +1244,13 @@ pub fn lacks_kernel_records(db: &Db, targets: &[Target]) -> Result<bool> {
 
 /// Matches `targets` against `db`. The findings that are known to be
 /// exploited come first, then those with the highest EPSS and CVSS scores.
-pub fn scan(db: &Db, targets: &[Target]) -> Result<Scan> {
+/// A vulnerability that `statements` have as affected or under investigation
+/// is a finding, whatever the patches and the kernel developers say.
+pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Scan> {
+    let kept = |ids: &BTreeSet<String>, t: &Target, purl: Option<&str>| {
+        assessment(statements, ids, &t.bom_ref, purl)
+            .is_some_and(|s| s.status == "affected" || s.status == "under_investigation")
+    };
     let mut patched = BTreeSet::new();
     let mut kernel: Option<BTreeMap<String, Vec<Value>>> = None;
     let none = BTreeMap::new();
@@ -1253,12 +1270,16 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Scan> {
                 .flatten()
                 .filter_map(|a| a.as_str().map(str::to_string)),
         );
-        if let Some(p) = t.fix(e, &ids) {
+        let fix = t.fix(e, &ids);
+        if !fix.is_empty() && !kept(&ids, t, purl.as_deref()) {
             patched.insert(Patched {
                 id,
                 name: t.name.clone(),
                 version: version.to_string(),
-                patch: p.url.clone().unwrap_or_else(|| p.name.clone()),
+                patches: fix
+                    .iter()
+                    .map(|p| p.url.clone().unwrap_or_else(|| p.name.clone()))
+                    .collect(),
             });
             return;
         }
@@ -1356,7 +1377,12 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Scan> {
                 }
                 if nvd_matches(e, &t.version) {
                     let id = e["id"].as_str().unwrap_or("?");
-                    if let Some(fixed) = own.get(id).and_then(|o| fixed_in_series(o, &t.version)) {
+                    let ids = BTreeSet::from([id.to_string()]);
+                    if let Some(fixed) = own
+                        .get(id)
+                        .and_then(|o| fixed_in_series(o, &t.version))
+                        .filter(|_| !kept(&ids, t, purl.as_deref()))
+                    {
                         cleared.insert(Cleared {
                             id: id.to_string(),
                             version: release.to_string(),
@@ -1513,6 +1539,19 @@ fn names(id: &str, bom_ref: &str, purl: Option<&str>) -> bool {
         && a.2.as_ref().is_none_or(|v| Some(v) == b.2.as_ref())
 }
 
+/// The last statement on a vulnerability that goes by `ids`, for a component.
+fn assessment<'a>(
+    statements: &'a [Statement],
+    ids: &BTreeSet<String>,
+    bom_ref: &str,
+    purl: Option<&str>,
+) -> Option<&'a Statement> {
+    statements
+        .iter()
+        .filter(|s| s.vulnerability.iter().any(|v| ids.contains(v)))
+        .rfind(|s| s.products.iter().any(|p| names(p, bom_ref, purl)))
+}
+
 /// Applies `statements` to `findings`; later statements win. Returns the
 /// findings that remain: those not assessed `not_affected` or `fixed` for
 /// every one of their components.
@@ -1520,16 +1559,11 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
     let mut remaining = Vec::new();
     let mut suppressed = 0;
     for mut f in findings {
-        let ids: BTreeSet<&str> = std::iter::once(f.id.as_str())
-            .chain(f.aliases.iter().map(String::as_str))
-            .collect();
+        let ids: BTreeSet<String> = std::iter::once(&f.id).chain(&f.aliases).cloned().collect();
         let mut open = Vec::new();
         let mut status: Option<(String, Option<String>)> = None;
         for c in &f.components {
-            let st = statements
-                .iter()
-                .filter(|s| s.vulnerability.iter().any(|v| ids.contains(v.as_str())))
-                .rfind(|s| s.products.iter().any(|p| names(p, &c.0, c.2.as_deref())));
+            let st = assessment(statements, &ids, &c.0, c.2.as_deref());
             match st {
                 Some(s) if s.status == "not_affected" || s.status == "fixed" => {}
                 Some(s) => {
@@ -1570,7 +1604,7 @@ pub fn report(db: &Db, findings: &[Finding], scan: &Scan, suppressed: usize) -> 
             "id": p.id,
             "name": p.name,
             "version": p.version,
-            "patch": p.patch,
+            "patches": p.patches,
         })).collect::<Vec<_>>(),
         "findings": findings.iter().map(|f| json!({
             "id": f.id,

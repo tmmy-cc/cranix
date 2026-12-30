@@ -9,7 +9,7 @@ names the Nix release it is compatible with.
 
 ### Added
 
-- The SBOM of a package has its patches with their addresses and SHA-256, and `vuln-scan` clears the vulnerabilities that a patch fixes, by the CVE in its name or by the commit that the advisory gives. The report lists them under `fixedByPatch`
+- The SBOM of a package has its patches with their addresses and hashes, and `vuln-scan` clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under `fixedByPatch`
 - `vuln-db update` downloads CISA's catalogue of known exploited vulnerabilities and the EPSS scores. `vuln-scan` shows both and puts the findings that matter most first, and `--fail-on exploited`, also as `--fail-on high,exploited`, fails on a known exploited vulnerability
 
 ### Fixed

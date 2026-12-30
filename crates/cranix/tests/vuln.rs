@@ -576,11 +576,99 @@ fn patches_and_exploitation() {
     assert_eq!(
         r["fixedByPatch"],
         json!([
-            { "id": "CVE-2022-0001", "name": "unzip", "version": "6.0", "patch": "CVE-2022-0001.patch" },
+            { "id": "CVE-2022-0001", "name": "unzip", "version": "6.0", "patches": ["CVE-2022-0001.patch"] },
             { "id": "CVE-2022-0002", "name": "unzip", "version": "6.0",
-              "patch": format!("https://github.com/a/unzip/commit/{fix}.patch") },
+              "patches": [format!("https://github.com/a/unzip/commit/{fix}.patch")] },
         ])
     );
     assert_eq!(r["findings"][0]["exploited"]["ransomware"], true);
     assert_eq!(r["findings"][1]["epss"]["percentile"], 0.9);
+}
+
+/// A part of a fix clears nothing, and a statement keeps what a patch clears.
+#[test]
+fn incomplete_patches_clear_nothing() {
+    let env = Env::new("partial");
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let at = |c: &str| format!("https://github.com/a/unzip/commit/{c}");
+    let nvd = |id: &str, commits: &[&str]| {
+        let refs: Vec<_> = commits
+            .iter()
+            .map(|c| json!({ "url": at(c), "tags": ["Patch"] }))
+            .collect();
+        json!({ "cve": {
+            "id": id, "metrics": {}, "references": refs,
+            "configurations": [{ "nodes": [{ "cpeMatch": [{
+                "vulnerable": true, "criteria": "cpe:2.3:a:a:unzip:6.0:*:*:*:*:*:*:*",
+            }] }] }]
+        }})
+    };
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            nvd("CVE-2022-0001", &[&a]),
+            nvd("CVE-2022-0002", &[&a, &b]),
+            nvd("CVE-2022-0003", &[]),
+        ]}),
+    );
+    env.write(
+        "osv/multi.json",
+        &json!({
+            "id": "GHSA-multi", "aliases": ["CVE-2021-1000", "CVE-2021-1001"],
+            "affected": [{ "package": { "ecosystem": "PyPI", "name": "multi" }, "versions": ["1.0"] }]
+        }),
+    );
+    let named = |c: &str| json!({ "diff": { "url": format!("{c}.patch") }, "resolves": [{ "type": "security", "id": c }] });
+    let scan = |unzip: &[&str], partial: bool, multi: &[&str], extra: &[&str]| -> Vec<String> {
+        let commits: Vec<_> = unzip
+            .iter()
+            .map(|c| json!({ "diff": { "url": at(c) } }))
+            .collect();
+        let mut patches = commits;
+        patches.push(named("CVE-2022-0003"));
+        let props = match partial {
+            true => json!([{ "name": "cranix:partial-patch", "value": at(unzip[0]) }]),
+            false => json!([]),
+        };
+        let multi: Vec<_> = multi.iter().map(|c| named(c)).collect();
+        env.write(
+            "sbom.cdx.json",
+            &json!({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "components": [
+                    { "bom-ref": "u", "name": "unzip", "version": "6.0", "purl": "pkg:nix/unzip@6.0",
+                      "properties": props, "pedigree": { "patches": patches } },
+                    { "bom-ref": "m", "name": "multi", "version": "1.0", "purl": "pkg:pypi/multi@1.0",
+                      "pedigree": { "patches": multi } },
+                ],
+            }),
+        );
+        let (_, out, _) = env.scan(extra);
+        out.lines()
+            .map(|l| l.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    env.import();
+    assert_eq!(
+        scan(&[&a], false, &["CVE-2021-1000"], &[]),
+        ["CVE-2022-0002", "GHSA-multi"]
+    );
+    assert!(scan(&[&a, &b], false, &["CVE-2021-1000", "CVE-2021-1001"], &[]).is_empty());
+    assert_eq!(
+        scan(&[&a, &b], true, &["CVE-2021-1000", "CVE-2021-1001"], &[]),
+        ["CVE-2022-0001", "CVE-2022-0002"]
+    );
+    env.write(
+        "vex.json",
+        &json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{ "vulnerability": { "name": "CVE-2022-0003" }, "products": ["pkg:nix/unzip"], "status": "affected" }]
+        }),
+    );
+    let vex = env.path("vex.json");
+    let all = ["CVE-2021-1000", "CVE-2021-1001"];
+    assert_eq!(
+        scan(&[&a, &b], false, &all, &["--vex", &vex]),
+        ["CVE-2022-0003"]
+    );
 }

@@ -473,12 +473,14 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   name the series, the range of the NVD decides.
 * A patch of the package clears the vulnerabilities that it fixes. The SBOM
   has the patches of each derivation (`pedigree.patches` in CycloneDX, with
-  their SHA-256 in `cranix:patch` properties). A patch fixes a CVE when its
-  file name or address names it, or when its address shows a commit that the
-  advisory has as a fix. A reverted patch and one for tests or a regression
-  fix nothing. The report lists each cleared vulnerability with its patch
-  under `fixedByPatch`; an OpenVEX statement is needed for a CVE that only
-  the text of a patch mentions.
+  their hashes in `cranix:patch` properties). The patches fix an advisory
+  when their file names or addresses name each of its CVEs, or when they
+  are all the commits that it gives as fixes. A reverted patch, one part of
+  a fix, and a patch for tests or a regression fix nothing
+  (`cranix:partial-patch`). The report lists each cleared vulnerability with
+  its patches under `fixedByPatch`. An OpenVEX statement decides the rest:
+  `fixed` clears a CVE that only the text of a patch mentions, and
+  `affected` keeps one that a patch or the kernel's series would clear.
 * The findings that are known to be exploited come first, then those with
   the highest EPSS and CVSS scores. The report has both as `exploited` and
   `epss`.

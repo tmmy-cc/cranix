@@ -2,7 +2,8 @@
 //!
 //! A patch fixes a CVE when its name or address has the CVE's name, or when
 //! its address is a commit that the advisory gives as the fix. Patches that
-//! only touch tests, and patches that take a commit back, fix none.
+//! only touch tests, that are one part of a fix, and that take a commit back,
+//! fix none.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,10 +17,14 @@ pub struct Patch {
     pub name: String,
     /// Where it was downloaded from.
     pub url: Option<String>,
-    /// The SHA-256 of the file, in hexadecimal.
-    pub sha256: Option<String>,
+    /// The algorithm and the hexadecimal digest of the file, such as
+    /// `("sha256", …)`.
+    pub hash: Option<(String, String)>,
     /// The CVEs that its name or address has.
     pub cves: Vec<String>,
+    /// Whether it has only a part of the commit at its address, or its name
+    /// says that it is no complete fix.
+    pub partial: bool,
 }
 
 /// The CVEs that `text` names, in upper case.
@@ -41,7 +46,19 @@ fn no_fix(name: &str) -> bool {
         .any(|w| {
             matches!(
                 w,
-                "revert" | "reverts" | "reverted" | "regression" | "test" | "tests"
+                "revert"
+                    | "reverts"
+                    | "reverted"
+                    | "backout"
+                    | "regression"
+                    | "test"
+                    | "tests"
+                    | "testsuite"
+                    | "part"
+                    | "partial"
+                    | "prereq"
+                    | "prerequisite"
+                    | "prerequisites"
             )
         })
 }
@@ -94,10 +111,37 @@ pub fn url(drv: &Derivation) -> Option<String> {
         .find(|u| !u.is_empty())
 }
 
+/// Whether `fetchpatch` leaves out files or hunks, by the words of its
+/// `postFetch`.
+fn selects(post_fetch: &[String]) -> bool {
+    let files = post_fetch
+        .iter()
+        .skip_while(|w| *w != "lsdiff")
+        .take_while(|w| *w != "\"$out\"")
+        .any(|w| w.starts_with('-'));
+    files
+        || post_fetch
+            .iter()
+            .any(|w| w.starts_with("--hunks") || w.starts_with("-#"))
+}
+
+/// Whether `drv` applies its patches as they are.
+fn applies(drv: &Derivation) -> bool {
+    let set = |v: &Value| !matches!(v, Value::Null | Value::Bool(false)) && *v != "";
+    let skipped = drv.env.get("dontPatch").is_some_and(|v| !v.is_empty())
+        || drv
+            .env
+            .get("__json")
+            .and_then(|j| serde_json::from_str::<Value>(j).ok())
+            .is_some_and(|j| set(&j["dontPatch"]));
+    let reverse = |f: &String| f == "-R" || f == "--reverse";
+    !skipped && !attr(drv, "patchFlags").iter().any(reverse)
+}
+
 /// The `patches` of `drv` in order.
 pub fn of(store: &Store, drv: &Derivation) -> Vec<Patch> {
     let paths = attr(drv, "patches");
-    if paths.is_empty() {
+    if paths.is_empty() || !applies(drv) {
         return Vec::new();
     }
     let mut downloads: BTreeMap<String, Derivation> = BTreeMap::new();
@@ -120,21 +164,23 @@ pub fn of(store: &Store, drv: &Derivation) -> Vec<Patch> {
             let mut taken_back = false;
             if let Some(d) = downloads.get(p) {
                 // `fetchpatch` with `revert = true` turns the patch around.
-                taken_back = attr(d, "postFetch")
+                let post = attr(d, "postFetch");
+                taken_back = post
                     .windows(3)
                     .any(|w| w == ["interdiff", "\"$out\"", "/dev/null"]);
+                out.partial = selects(&post);
                 out.url = url(d).filter(|_| !taken_back);
                 let o = &d.outputs["out"];
-                if o.hash_algo == "sha256" && !o.hash.is_empty() {
-                    out.sha256 = Some(o.hash.clone());
+                if !o.hash_algo.starts_with("r:") && !o.hash.is_empty() {
+                    out.hash = Some((o.hash_algo.clone(), o.hash.clone()));
                 }
+            } else if let Ok(data) = std::fs::read(store.resolve(p)) {
+                let hash = cranix_core::hash::Hash::sha256(&data).to_base16();
+                out.hash = Some(("sha256".into(), hash));
             }
-            if out.sha256.is_none()
-                && let Ok(data) = std::fs::read(store.resolve(p))
-            {
-                out.sha256 = Some(cranix_core::hash::Hash::sha256(&data).to_base16());
-            }
-            if !taken_back && !no_fix(&out.name) {
+            if no_fix(&out.name) {
+                out.partial = true;
+            } else if !taken_back {
                 out.cves = cves(&format!(
                     "{} {}",
                     out.name,
@@ -160,7 +206,28 @@ mod tests {
         );
         assert!(cves("CVE-2022-12.patch").is_empty());
         assert!(no_fix("revert-CVE-2022-0529.patch") && no_fix("CVE-2022-0529_tests.patch"));
+        assert!(
+            no_fix("CVE-2023-25826.prerequisite.0.patch") && no_fix("CVE-2021-27815-part-1.patch")
+        );
         assert!(!no_fix("CVE-2022-0529-latest.patch"));
+    }
+
+    #[test]
+    fn selections() {
+        let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let all = r#"lsdiff \ \ "$out" \ | xargs -I{} filterdiff \ --include={} \ --clean "$out""#;
+        assert!(!selects(&words(all)));
+        assert!(selects(&words(&all.replacen(
+            "lsdiff",
+            "lsdiff -p1 -i include/'*'",
+            1
+        ))));
+        assert!(selects(&words(&all.replacen(
+            "--clean",
+            "--hunks=1,2 --clean",
+            1
+        ))));
+        assert!(!selects(&words("mv a b")));
     }
 
     #[test]

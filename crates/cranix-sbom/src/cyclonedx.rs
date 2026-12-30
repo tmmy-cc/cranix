@@ -55,10 +55,18 @@ fn embedded(parent: &str, e: &Embedded) -> Value {
     Value::Object(m)
 }
 
+/// The property that names a patch with a part of a fix.
+const PARTIAL: &str = "cranix:partial-patch";
+
+/// Where a patch is from. One of nixpkgs itself has no address but its file
+/// name.
+fn patch_url(p: &Patch) -> String {
+    p.url.clone().unwrap_or_else(|| crate::purl_escape(&p.name))
+}
+
 /// A patch, as the `pedigree` of a component has them.
 fn patch(p: &Patch) -> Value {
-    // A patch of nixpkgs itself has no address but its file name.
-    let url = p.url.clone().unwrap_or_else(|| crate::purl_escape(&p.name));
+    let url = patch_url(p);
     let mut m = json!({
         "type": if p.url.is_some() { "backport" } else { "unofficial" },
         "diff": { "url": url },
@@ -81,6 +89,13 @@ fn patch(p: &Patch) -> Value {
 
 /// The patches in the `pedigree` of a component.
 pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
+    let partial: Vec<&str> = c["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"] == PARTIAL)
+        .filter_map(|p| p["value"].as_str())
+        .collect();
     c["pedigree"]["patches"]
         .as_array()
         .into_iter()
@@ -89,9 +104,10 @@ pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
             let at = p["diff"]["url"].as_str().unwrap_or("").to_string();
             let name = at.rsplit('/').next().unwrap_or("").to_string();
             Patch {
+                partial: partial.contains(&at.as_str()),
                 name,
                 url: at.contains("://").then_some(at),
-                sha256: None,
+                hash: None,
                 cves: p["resolves"]
                     .as_array()
                     .into_iter()
@@ -156,9 +172,15 @@ fn component(c: &Component, kind: &str) -> Value {
             .map(|p| prop("cranix:purl", p)),
     );
     props.extend(c.patches.iter().filter_map(|p| {
-        let hash = p.sha256.as_ref()?;
-        Some(prop("cranix:patch", &format!("sha256:{hash} {}", p.name)))
+        let (algo, hash) = p.hash.as_ref()?;
+        Some(prop("cranix:patch", &format!("{algo}:{hash} {}", p.name)))
     }));
+    props.extend(
+        c.patches
+            .iter()
+            .filter(|p| p.partial)
+            .map(|p| prop(PARTIAL, &patch_url(p))),
+    );
     props.extend(c.unlisted.iter().map(|u| prop("cranix:unlisted-binary", u)));
     if !props.is_empty() {
         m.insert("properties".into(), props.into());

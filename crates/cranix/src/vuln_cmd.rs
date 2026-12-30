@@ -358,7 +358,7 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
             "the vulnerability database lacks the known exploited vulnerabilities, which --fail-on exploited needs; run 'cranix vuln-db update'",
         );
     }
-    let mut scan = vuln::scan(&db, &targets).unwrap_or_else(|e| exit(3, &e));
+    let mut scan = vuln::scan(&db, &targets, &statements).unwrap_or_else(|e| exit(3, &e));
     let found = std::mem::take(&mut scan.findings);
     let (findings, suppressed) = vuln::apply_vex(found, &statements);
     if let Some(f) = &report_file {
