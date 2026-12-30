@@ -91,7 +91,8 @@ fn versions_and_sizes_differ_as_nix_prints_them() {
         .unwrap();
     assert!(!o.status.success());
     assert!(
-        String::from_utf8_lossy(&o.stderr).contains("is required, but there is no substituter")
+        String::from_utf8_lossy(&o.stderr).contains("does not exist and cannot be created"),
+        "{o:?}"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

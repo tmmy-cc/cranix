@@ -50,6 +50,7 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
                         .to_string(),
                 )
             }
+            "--" => positional.extend(it.by_ref().cloned()),
             a if a.starts_with('-') => {}
             a => positional.push(a.to_string()),
         }
@@ -65,6 +66,9 @@ pub fn cmd_registry(cli: &crate::Cli, args: &[String]) -> Result<(), String> {
     match sub {
         // Every registry, then the flag registry, in Nix's order.
         "list" => {
+            if let Some(a) = positional.first() {
+                return Err(format!("unexpected argument '{a}'{}", crate::try_help()));
+            }
             let store = crate::open_store(cli)?;
             registry_argument(&registry_file(registry.as_deref())?)?;
             let regs = registries(&store);

@@ -34,13 +34,21 @@ impl Operands {
     /// Takes the options that name a [`Source`] from `args`.
     pub fn new(args: &mut Vec<String>, recursive: bool) -> Result<Operands, String> {
         Ok(Operands {
-            source: installable::take_source(args)?,
-            specs: Vec::new(),
             recursive,
+            ..Operands::of(installable::take_source(args)?)
+        })
+    }
+
+    /// No operands yet, which are taken from `source`.
+    pub fn of(source: Source) -> Operands {
+        Operands {
+            source,
+            specs: Vec::new(),
+            recursive: false,
             all: false,
             derivation: false,
             stdin: false,
-        })
+        }
     }
 
     /// Takes one argument that no option of the command itself is.

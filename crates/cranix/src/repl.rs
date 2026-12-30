@@ -175,6 +175,11 @@ fn stopped(ev: &Rc<Eval>, cli: &Cli, stop: Stop) -> Resume {
 pub fn cmd_repl(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let source = crate::installable::take_source(&mut args)?;
+    let given = args.len();
+    args.retain(|a| a != "--stdin");
+    if args.len() < given {
+        args.extend(crate::installable::from_stdin()?);
+    }
     if let Some(a) = args.iter().find(|a| a.starts_with('-')) {
         return Err(format!("nix repl: unknown option '{a}'"));
     }

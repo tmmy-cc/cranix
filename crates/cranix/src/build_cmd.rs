@@ -57,7 +57,7 @@ pub fn cmd_build(cli: &Cli, args: &[String]) -> Result<(), String> {
     let realises = args.first().is_some_and(|a| a == "--realise");
     if realises {
         args.remove(0);
-        if args.iter().any(|a| a == "-L") {
+        if cli.print_logs {
             cranix_store::activity::show_plain_logs();
         }
     }
@@ -267,7 +267,7 @@ pub fn build_file(
     if let Some(v) = value(&["--cores"]) {
         opts.cores = v.parse().map_err(|_| "invalid --cores value")?;
     }
-    opts.print_logs = flag(&["-L", "--print-build-logs"]);
+    opts.print_logs = cli.print_logs || flag(&["-L", "--print-build-logs"]);
     opts.keep_failed |= flag(&["-K", "--keep-failed"]);
     opts.keep_going |= flag(&["-k", "--keep-going"]);
     let link = value(&["-o", "--out-link"]).map_or("result", |l| l);

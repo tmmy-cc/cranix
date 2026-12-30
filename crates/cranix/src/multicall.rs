@@ -632,7 +632,8 @@ fn is_pure_expression(args: &[String]) -> Result<bool, String> {
     Ok(command != Some("repl") && has(&["--expr"]) && !given)
 }
 
-fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
+fn nix(store: &[String], args: Vec<String>) -> Result<Plan, String> {
+    let mut args = crate::options::tidy(args, true)?;
     if is_pure_expression(&args)? {
         args.insert(0, "--pure".into());
     }
@@ -641,18 +642,9 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
             args.splice(i..i + drop, to.iter().map(|x| x.to_string()));
         };
         match args[i].as_str() {
-            "upgrade-nix" => {
-                return Err(unsupported(
-                    "nix upgrade-nix",
-                    "use 'cranix-installer upgrade'",
-                ));
-            }
             // `env shell` is `shell`.
             "env" if args.get(i + 1).is_some_and(|a| a == "shell") => {
                 rename(&mut args, &["shell"], 2)
-            }
-            c @ "store-delete" => {
-                return Err(unsupported(&format!("nix {c}"), ""));
             }
             // `derivation show` and `derivation add` are cranix's own.
             "derivation" if matches!(args.get(i + 1).map(String::as_str), Some("show" | "add")) => {
@@ -1556,11 +1548,6 @@ mod tests {
                 "-r",
                 "/p"
             ])
-        );
-        assert!(
-            plan_of("nix", &["upgrade-nix"])
-                .unwrap_err()
-                .contains("cranix-installer upgrade")
         );
         // `nix registry` and `nix formatter` are cranix's own commands.
         assert_eq!(

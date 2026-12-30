@@ -206,6 +206,7 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
     let ev = crate::new_eval(cli)?;
     ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
+        crate::check_argument_files(cli)?;
         let v = source.value(&ev)?;
         let (v, at) = crate::select_attr_at(&ev, cli, v, path)?;
         output.text(&ev, &v, at)

@@ -384,11 +384,8 @@ fn add(
     ev: &Rc<Eval>,
     source: &installable::Source,
     c: &Common,
-    mut specs: Vec<String>,
+    specs: Vec<String>,
 ) -> Result<(), String> {
-    if specs.is_empty() {
-        specs.push(".".into());
-    }
     let mut m = Manifest::read(ev, &c.profile)?;
     let mut groups = Vec::new();
     let mut sources = Vec::new();
@@ -613,7 +610,7 @@ struct Common {
 
 /// The sub-commands, with the options of each beside `--profile`.
 const COMMANDS: &[(&str, &[&str])] = &[
-    ("add", &["--priority"]),
+    ("add", &["--priority", "--stdin"]),
     ("diff-closures", &[]),
     ("history", &[]),
     ("list", &["--json"]),
@@ -654,6 +651,7 @@ pub fn cmd_profile(
     let source = installable::take_source(&mut args)?;
     let mut c = Common::default();
     let mut rest = Vec::new();
+    let mut stdin = false;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -676,6 +674,7 @@ pub fn cmd_profile(
                 return Err(installable::unknown_flag(f));
             }
             "--dry-run" => c.dry_run = true,
+            "--stdin" => stdin = true,
             "--json" => c.json = true,
             "--priority" => c.priority = Some(number()?),
             "--to" => {
@@ -692,6 +691,11 @@ pub fn cmd_profile(
             }
             _ => rest.push(a),
         }
+    }
+    if stdin {
+        rest.extend(installable::from_stdin()?);
+    } else if sub == "add" && rest.is_empty() {
+        rest.push(".".into());
     }
     if !matches!(sub, "add" | "remove" | "upgrade")
         && let Some(a) = rest.first()

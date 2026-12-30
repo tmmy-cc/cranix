@@ -2967,7 +2967,7 @@ fn check_features(drv: &Derivation, opts: &BuildOptions) -> Result<()> {
     }
 }
 
-fn disabled_feature(f: &str) -> String {
+pub fn disabled_feature(f: &str) -> String {
     format!(
         "experimental Nix feature '{f}' is disabled; add '--extra-experimental-features {f}' to enable it"
     )

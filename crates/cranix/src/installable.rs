@@ -947,6 +947,7 @@ impl Source {
         top: &mut Option<Value>,
         path: &str,
     ) -> R<(Value, Option<Pos>)> {
+        crate::check_argument_files(cli)?;
         let v = match top {
             Some(v) => v.clone(),
             None => source_value(ev, self)?,

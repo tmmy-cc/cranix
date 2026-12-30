@@ -1262,6 +1262,28 @@ impl Store {
         if algo == HashAlgo::Sha256 && method != FileIngestion::Git {
             return self.add_path(src, name, method, None);
         }
+        let info = self.fixed_info(src, name, method, algo)?;
+        self.add_computed(src, info, How::Copy(method), &mut None)
+    }
+
+    /// The path that [`Store::add_fixed`] gives `src`, which is not copied.
+    pub fn path_of_fixed(
+        &self,
+        src: &Path,
+        name: &str,
+        method: FileIngestion,
+        algo: HashAlgo,
+    ) -> Result<StorePath> {
+        Ok(self.fixed_info(src, name, method, algo)?.path)
+    }
+
+    fn fixed_info(
+        &self,
+        src: &Path,
+        name: &str,
+        method: FileIngestion,
+        algo: HashAlgo,
+    ) -> Result<PathInfo> {
         let reading = || io_err(format!("reading '{}'", src.display()));
         let mut nar = HashSink::new(HashAlgo::Sha256);
         let (kind, h) = match method {
@@ -1287,15 +1309,14 @@ impl Store {
             .dir
             .make_fixed_output_path(method, &h, name, &BTreeSet::new(), false)?;
         let (nar_hash, nar_size) = nar.finish();
-        let info = PathInfo {
+        Ok(PathInfo {
             path,
             nar_hash,
             nar_size,
             references: BTreeSet::new(),
             deriver: None,
             ca: Some(format!("fixed:{kind}{}:{}", h.algo, h.to_nix32())),
-        };
-        self.add_computed(src, info, How::Copy(method), &mut None)
+        })
     }
 
     /// All paths reachable from `roots` through references.

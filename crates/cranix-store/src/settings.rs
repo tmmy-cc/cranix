@@ -645,6 +645,14 @@ fn warn_unknown(name: &str) {
 }
 
 impl Settings {
+    /// Fails unless the experimental feature `name` is enabled.
+    pub fn require_feature(&self, name: &str) -> Result<()> {
+        match self.experimental_features.contains(name) {
+            true => Ok(()),
+            false => Err(crate::build::disabled_feature(name)),
+        }
+    }
+
     /// The kind of the setting `name` (without an `extra-` prefix), if Nix
     /// or cranix knows it.
     pub fn kind(name: &str) -> Option<Kind> {

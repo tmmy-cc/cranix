@@ -1,0 +1,100 @@
+# The commands of `nix` 2.35.6 and the options of each, with their short
+# names, aliases and the number of values. The first line has the options that
+# every command takes, besides the settings.
+* --debug --help --log-format:1 --offline|--no-net --option:2 --print-build-logs|-L --quiet --refresh --relaxed-sandbox --verbose|-v --version
+build --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --dry-run --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-link --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --print-out-paths --profile:1 --rebuild --recreate-lock-file --reference-lock-file:1 --repair --stdin --update-input:1
+bundle --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --bundler|-B:1 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+config
+config/check
+config/show --json --no-pretty --pretty
+copy --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --from:1 --impure --include|-I:1 --inputs-from:1 --no-check-sigs --no-recursive --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --profile:1 --recreate-lock-file --reference-lock-file:1 --repair --stdin --substitute-on-destination|-s --to:1 --update-input:1
+daemon --default-trust --force-trusted --force-untrusted --process-ops --socket-path:1 --stdio
+derivation
+derivation/add --dry-run
+derivation/show --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --update-input:1
+develop --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --build --check --command|-c:* --commit-lock-file --configure --debugger --eval-store:1 --expr:1 --file|-f:1 --ignore-env|-i|--ignore-environment --impure --include|-I:1 --inputs-from:1 --install --installcheck --keep-env-var|-k|--keep:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --phase:1 --profile:1 --recreate-lock-file --redirect:2 --reference-lock-file:1 --repair --set-env-var|-s:2 --unpack --unset-env-var|-u|--unset:1 --update-input:1
+edit --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+env
+env/shell --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --command|-c:* --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --ignore-env|-i|--ignore-environment --impure --include|-I:1 --inputs-from:1 --keep-env-var|-k|--keep:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --set-env-var|-s:2 --stdin --unset-env-var|-u|--unset:1 --update-input:1
+eval --apply:1 --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --raw --read-only --recreate-lock-file --reference-lock-file:1 --repair --update-input:1 --write-to:1
+flake
+flake/archive --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --dry-run --eval-store:1 --impure --include|-I:1 --inputs-from:1 --json --no-check-sigs --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --to:1 --update-input:1
+flake/check --all-systems --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --no-build --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --print-out-paths --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/clone --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --dest|-f:1 --eval-store:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/info --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/init --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --debugger --eval-store:1 --impure --include|-I:1 --override-flake:2 --repair --template|-t:1
+flake/lock --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/metadata --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/new --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --debugger --eval-store:1 --impure --include|-I:1 --override-flake:2 --repair --template|-t:1
+flake/prefetch --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/prefetch-inputs --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/show --all-systems --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --impure --include|-I:1 --inputs-from:1 --json --legacy --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+flake/update --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --flake:1 --impure --include|-I:1 --inputs-from:1 --no-registries --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+fmt --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+formatter
+formatter/build --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-link --no-registries --no-update-lock-file --no-write-lock-file --out-link|-o:1 --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+formatter/run --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+hash
+hash/convert --from:1 --hash-algo:1 --to:1
+hash/file --base16 --base32 --base64 --sri --type:1
+hash/path --algo:1 --base16 --base32 --base64 --format:1 --mode:1 --sri --type:1
+hash/to-base16 --type:1
+hash/to-base32 --type:1
+hash/to-base64 --type:1
+hash/to-sri --type:1
+help
+help-stores
+key
+key/convert-secret-to-public
+key/generate-secret --key-name:1
+log --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+nar
+nar/cat
+nar/dump-path
+nar/ls --directory|-d --json --long|-l --no-pretty --pretty --recursive|-R
+nar/pack
+path-info --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --closure-size|-S --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --human-readable|-h --impure --include|-I:1 --inputs-from:1 --json --json-format:1 --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --sigs --size|-s --stdin --update-input:1
+print-dev-env --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --profile:1 --recreate-lock-file --redirect:2 --reference-lock-file:1 --repair --update-input:1
+profile
+profile/add --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --priority:1 --profile:1 --recreate-lock-file --reference-lock-file:1 --repair --stdin --update-input:1
+profile/diff-closures --profile:1
+profile/history --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --debugger --eval-store:1 --impure --include|-I:1 --override-flake:2 --profile:1 --repair
+profile/list --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --debugger --eval-store:1 --impure --include|-I:1 --json --no-pretty --override-flake:2 --pretty --profile:1 --repair
+profile/remove --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --debugger --eval-store:1 --impure --include|-I:1 --override-flake:2 --profile:1 --regex:1 --repair
+profile/rollback --dry-run --profile:1 --to:1
+profile/upgrade --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --dry-run --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --profile:1 --recreate-lock-file --reference-lock-file:1 --regex:1 --repair --update-input:1
+profile/wipe-history --dry-run --older-than:1 --profile:1
+registry
+registry/add --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --eval-store:1 --impure --include|-I:1 --override-flake:2 --registry:1 --repair
+registry/list
+registry/pin --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --debugger --eval-store:1 --impure --include|-I:1 --override-flake:2 --registry:1 --repair
+registry/remove --registry:1
+registry/resolve
+repl --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --stdin --update-input:1
+run --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --ignore-env|-i|--ignore-environment --impure --include|-I:1 --inputs-from:1 --keep-env-var|-k|--keep:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --set-env-var|-s:2 --unset-env-var|-u|--unset:1 --update-input:1
+search --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --exclude|-e:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+store
+store/add --dry-run --hash-algo:1 --mode:1 --name|-n:1
+store/add-file --dry-run --hash-algo:1 --mode:1 --name|-n:1
+store/add-path --dry-run --hash-algo:1 --mode:1 --name|-n:1
+store/build-trace
+store/build-trace/info --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --update-input:1
+store/cat
+store/copy-log --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --eval-store:1 --expr:1 --file|-f:1 --from:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --stdin --to:1 --update-input:1
+store/copy-sigs --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --substituter|-s:1 --update-input:1
+store/delete --all --also-referrers --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --ignore-liveness --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --skip-alive|--skip-live --stdin --update-input:1
+store/diff-closures --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --reference-lock-file:1 --repair --update-input:1
+store/dump-path --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --update-input:1
+store/gc --dry-run --max:1
+store/info --json --no-pretty --pretty
+store/ls --directory|-d --json --long|-l --no-pretty --pretty --recursive|-R
+store/make-content-addressed --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --from:1 --impure --include|-I:1 --inputs-from:1 --json --no-pretty --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --pretty --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --to:1 --update-input:1
+store/optimise
+store/path-from-hash-part
+store/prefetch-file --executable --expected-hash:1 --hash-type:1 --json --name:1 --no-pretty --pretty --unpack
+store/repair --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --update-input:1
+store/roots-daemon
+store/sign --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --key-file|-k:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --stdin --update-input:1
+store/verify --all --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-contents --no-registries --no-trust --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --recreate-lock-file --recursive|-r --reference-lock-file:1 --repair --sigs-needed|-n:1 --stdin --substituter|-s:1 --update-input:1
+upgrade-nix --dry-run --nix-store-paths-url:1 --profile|-p:1
+why-depends --all|-a --arg:2 --arg-from-file:2 --arg-from-stdin:1 --argstr:2 --commit-lock-file --debugger --derivation --eval-store:1 --expr:1 --file|-f:1 --impure --include|-I:1 --inputs-from:1 --no-registries --no-update-lock-file --no-write-lock-file --output-lock-file:1 --override-flake:2 --override-input:2 --precise --recreate-lock-file --reference-lock-file:1 --repair --update-input:1

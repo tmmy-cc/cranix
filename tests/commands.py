@@ -64,7 +64,7 @@ REPLACE = [
 ]
 # Lines that only one of them prints, or in words of its own.
 SKIP = re.compile(
-    r".*CFPropertyListCreateFromXMLData|evaluating '|Try 'nix|removing stale link|note: hard linking|checking path '|got build log|"
+    r".*CFPropertyListCreateFromXMLData|evaluating (file )?'|Try 'nix|removing stale link|note: hard linking|checking path '|got build log|"
     r"copying \d+ paths|warning: flake '.*' is not locked|warning: you did not specify '--add-root'|"
     r"waiting for|unpacking '|removing stale temporary roots|(deleting|finding) (specified|unused|garbage)|"
     r"(declare -x )?(__CF_USER_TEXT_ENCODING|BASH|LINENO|NIX_ATTRS_\w+|PATH|TOOL|LLVM_PROFILE_FILE|__LLVM_PROFILE_RT_INIT_ONCE|NIX_SSL_CERT_FILE)='?"

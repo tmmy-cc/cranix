@@ -20,7 +20,7 @@ pub fn cmd_bundle(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--bundler" => bundler = it.next().ok_or_else(|| installable::no_value(&a))?,
+            "-B" | "--bundler" => bundler = it.next().ok_or_else(|| installable::no_value(&a))?,
             "-o" | "--out-link" => link = Some(it.next().ok_or_else(|| installable::no_value(&a))?),
             _ => rest.push(a),
         }
