@@ -959,7 +959,7 @@ fn kernel_records(db: &Db) -> Result<BTreeMap<String, Vec<Value>>> {
     Ok(out)
 }
 
-/// The version in the series of `version` that fixed a CVE with `records`,
+/// The last version in the series of `version` that fixed a CVE with `records`,
 /// if `version` has it. A series that they do not name is not known to be
 /// fixed: OSV leaves out the ranges that end with a release of the mainline.
 /// A fix in `X.Y.0` ends the range of the series before. A release candidate
@@ -976,11 +976,12 @@ fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
         .flat_map(|e| e["ranges"].as_array().into_iter().flatten())
         .flat_map(|r| r.as_array().into_iter().flatten())
         .filter_map(|e| e["fixed"].as_str())
-        .find(|f| {
+        .filter(|f| {
             series(f) == series(version)
                 && f.split('.').nth(first) != Some("0")
                 && compare_versions(&release, f) != Ordering::Less
         })
+        .max_by(|a, b| compare_versions(a, b))
         .map(str::to_string)
 }
 
@@ -1442,6 +1443,13 @@ mod tests {
         for v in ["6.18", "6.18-rc3", "6.18.15", "6.12.90", "7.0.1"] {
             assert_eq!(fixed(v), None, "{v}");
         }
+        // CVE-2024-27005 came back in a later release.
+        let e = [json!({ "ranges": [
+            [{ "introduced": "5.15.0" }, { "fixed": "6.1.81" }],
+            [{ "introduced": "6.1.191" }, { "fixed": "6.1.193" }],
+        ]})];
+        assert_eq!(fixed_in_series(&e, "6.1.200").as_deref(), Some("6.1.193"));
+        assert_eq!(fixed_in_series(&e, "6.1.192"), None);
         // The end of the range before says nothing of the series itself.
         let e = [json!({ "ranges": [[{ "introduced": "6.17.11" }, { "fixed": "6.18.0" }]] })];
         assert_eq!(fixed_in_series(&e, "6.18.5"), None);
