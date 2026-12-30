@@ -43,6 +43,62 @@ Records are kept in `sources` in cranix's state directory
 (`/nix/var/cranix/sources`), one file per derivation. A build on a remote
 machine is recorded there, if that machine runs cranix with the setting.
 
+## Dismissing CVEs
+
+```console
+$ cranix vuln-db update --cve-list
+$ cranix sbom .#system -o system.cdx.json
+$ cranix vuln-scan system.cdx.json --sources /nix/var/cranix/sources --fetch-fixes --write-vex not-compiled.vex.json
+```
+
+`--sources` takes a file with statements of `cranix compiled-sources`, or a
+directory with records, and can be given more than once. `vuln-scan` believes
+them, so check a signed statement with `cranix compiled-sources verify` first.
+Evidence counts for the component that the same derivation built, or that has
+one of its outputs. A scan does not see the store, so it cannot tell when such a
+path came from a cache after it was built here with other contents;
+`cranix compiled-sources` compares the hashes.
+
+The affected code of a finding is known from one of these:
+
+* **CVE records** that name files, such as those of the kernel. `vuln-db update
+  --cve-list` downloads the CVE List for them (700 MB), and `vuln-db import
+  --cve-list` reads a copy.
+* **Go's advisories**, which name packages. They also count for the advisories
+  of GitHub on the same vulnerability.
+* **The commits and pull requests that fix the vulnerability**, where the record
+  names no files. `--fetch-fixes` downloads their patches from GitHub, GitLab,
+  cgit and gitweb, and keeps the names of the files beside the database. When
+  one of the references that a record marks as a patch leads to none, the files
+  are not known. The
+  report marks these files as derived (`fixing-commits`): a fix may touch other
+  files than the vulnerable ones.
+
+A finding is dismissed when the evidence lists every affected file under
+`notCompiled`. Documentation among the files is left out, and so are the tests
+of a fix that the evidence does not have. The finding stays when
+
+* a compiler or another program read one of the files, headers included,
+* one of the files is not in the evidence, as when it was renamed or is a script,
+* the affected files are not known,
+* another advisory on the same vulnerability stays, or
+* a person assessed it as `affected` or `under_investigation` with `--vex`.
+
+A Go package was not compiled when no compiler read a file in its directory,
+while files of the standard library and of the same module were read. A module in
+the source tree has its packages by their path in the module. Findings
+in crates and other packages nested in a component stay.
+
+Debug information does not tell which files were left out, and neither does the
+record of a rebuild with other outputs, so they dismiss nothing.
+
+`--write-vex` writes the dismissed findings as OpenVEX with the status
+`not_affected`, the justification `vulnerable_code_not_present`, and the files
+and the derivation in `impact_statement`. The products are the `bom-ref`s of the
+SBOM, which name the derivation: another build of the same version may compile
+more. In the report they are under `notCompiled`, and `withoutFiles` counts the
+findings whose affected files are not known.
+
 ## What counts
 
 A program that opens a file is one of these:

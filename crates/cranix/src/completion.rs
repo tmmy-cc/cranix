@@ -1572,6 +1572,11 @@ pub const COMMANDS: &[Cmd] = &[
                         "do not download the known exploited vulnerabilities"
                     ),
                     o!(&["--no-epss"], &[], "do not download the EPSS scores"),
+                    o!(
+                        &["--cve-list"],
+                        &[],
+                        "also download the CVE List (700 MB), whose records name affected files"
+                    ),
                 ],
                 None
             ),
@@ -1602,6 +1607,11 @@ pub const COMMANDS: &[Cmd] = &[
                         &["--epss"],
                         &[File],
                         "import EPSS scores as CSV, optionally gzip-compressed"
+                    ),
+                    o!(
+                        &["--cve-list"],
+                        &[File],
+                        "import the affected files from the archive of the CVE List or a file with CVE records"
                     )
                 ],
                 None
@@ -1639,6 +1649,21 @@ pub const COMMANDS: &[Cmd] = &[
                 "exit with status 3 if the database is older than this, such as 7d"
             ),
             o!(&["--report", "-o"], &[File], "write the report to PATH"),
+            o!(
+                &["--sources"],
+                &[File],
+                "dismiss findings in files that were not compiled, by a statement of compiled-sources or a directory of records"
+            ),
+            o!(
+                &["--fetch-fixes"],
+                &[],
+                "download the commits that fix a vulnerability, to learn the affected files"
+            ),
+            o!(
+                &["--write-vex"],
+                &[File],
+                "write the dismissed findings to PATH as OpenVEX"
+            ),
         ],
         Some(File),
     ),

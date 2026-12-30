@@ -12,6 +12,7 @@ names the Nix release it is compatible with.
 - The SBOM of a package has its patches with their addresses and hashes, and `vuln-scan` clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under `fixedByPatch`
 - `vuln-db update` downloads CISA's catalogue of known exploited vulnerabilities and the EPSS scores. `vuln-scan` shows both and puts the findings that matter most first, and `--fail-on exploited`, also as `--fail-on high,exploited`, fails on a known exploited vulnerability
 - With the new setting `record-sources`, builds on Linux record which source files their compilers read, and which ones in the source tree none did. `cranix compiled-sources` writes the lists, which can be signed and uploaded to a cache. `--rebuild` makes them for packages that came from a cache, and `--debug-info` reads them from debug information
+- `vuln-scan --sources` dismisses the findings in code that no compiler read, by what `cranix compiled-sources` or a directory of records tells of the builds. `--write-vex` writes these assessments as OpenVEX, and the report has them under `notCompiled` with the files they rest on. The affected files come from CVE records (`vuln-db update --cve-list`), the affected packages from Go's advisories, and with `--fetch-fixes` the rest from the commits that fix a vulnerability
 
 ### Fixed
 

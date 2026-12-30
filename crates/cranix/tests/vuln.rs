@@ -104,8 +104,10 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let path = std::env::var("PATH").unwrap_or_default();
         let o = Command::new(CRANIX)
             .args(args)
+            .env("PATH", format!("{}:{path}", self.path("bin")))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .output()
             .unwrap();
@@ -671,4 +673,257 @@ fn incomplete_patches_clear_nothing() {
         scan(&[&a, &b], false, &all, &["--vex", &vex]),
         ["CVE-2022-0003"]
     );
+}
+
+/// Findings in code that no compiler read are dismissed, by the files of CVE
+/// records and of fixing commits, and by the packages of Go advisories.
+#[test]
+fn code_that_was_not_compiled() {
+    let env = Env::new("sources");
+    // A server for the patches of commits, which counts what it answers.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("https://{}", l.local_addr().unwrap());
+    // Patches are downloaded with TLS, which this server does not speak. curl
+    // reads the address from its standard input.
+    fs::create_dir_all(env.path("bin")).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nsed 's|https://127.0.0.1|http://127.0.0.1|' | curl \"$@\"\n"
+    );
+    fs::write(env.path("bin/curl"), script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(env.path("bin/curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for mut s in l.incoming().flatten() {
+            let mut head = String::new();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            while r.read_line(&mut head).unwrap_or(0) > 2 {}
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (status, body) = match head.contains(&"a".repeat(40)) {
+                true => ("200 OK", "diff --git a/lib/off.c b/lib/off.c\n"),
+                false => ("404 Not Found", "diff --git a/lib/off.c b/lib/off.c\n"),
+            };
+            let n = body.len();
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status}\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
+            );
+        }
+    });
+    let cve = |id: &str, commit: Option<char>| {
+        let commit = commit.map(|c| {
+            let c = c.to_string().repeat(40);
+            json!({ "url": format!("{base}/cgit/p.git/commit/?id={c}"), "tags": ["Patch"] })
+        });
+        json!({ "cve": {
+            "id": id,
+            "references": commit.into_iter().collect::<Vec<_>>(),
+            "configurations": [{ "nodes": [{ "cpeMatch": [{ "vulnerable": true, "criteria": "cpe:2.3:a:v:prog:1.0:*:*:*:*:*:*:*" }] }] }]
+        }})
+    };
+    // One of its two fixes cannot be read.
+    let mut unreadable = cve("CVE-2025-0007", Some('a'));
+    unreadable["cve"]["references"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "url": "https://example.org/merge_requests/1", "tags": ["Patch"] }));
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            cve("CVE-2025-0001", None), cve("CVE-2025-0002", None), cve("CVE-2025-0003", None),
+            cve("CVE-2025-0004", Some('a')), cve("CVE-2025-0005", Some('b')), cve("CVE-2025-0006", None),
+            unreadable,
+        ]}),
+    );
+    let record = |id: &str, affected: serde_json::Value| json!({ "dataType": "CVE_RECORD", "cveMetadata": { "cveId": id }, "containers": { "cna": { "affected": affected } } });
+    let records = [
+        record(
+            "CVE-2025-0001",
+            json!([{ "programFiles": ["drivers/off.c"], "programRoutines": [{ "name": "off_probe" }] }]),
+        ),
+        record(
+            "CVE-2025-0002",
+            json!([{ "programFiles": ["drivers/off.c", "main.c"] }]),
+        ),
+        record(
+            "CVE-2025-0003",
+            json!([{ "programFiles": ["drivers/off.c"] }, { "product": "p" }]),
+        ),
+        record(
+            "CVE-2025-0006",
+            json!([{ "programFiles": ["drivers/off.c"] }]),
+        ),
+    ];
+    fs::write(
+        env.path("cves.json"),
+        records.map(|r| r.to_string()).join("\n"),
+    )
+    .unwrap();
+    let go = |id: &str, aliases: &[&str], specific: serde_json::Value| {
+        env.write(
+            &format!("osv/{id}.json"),
+            &json!({ "id": id, "aliases": aliases, "affected": [{
+                "package": { "ecosystem": "Go", "name": "example.org/m" }, "ecosystem_specific": specific,
+                "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "0" }] }]
+            }]}),
+        );
+    };
+    let import = |p: &str| json!({ "imports": [{ "path": p, "symbols": ["F"] }] });
+    go(
+        "GO-2025-1",
+        &["CVE-2025-1111"],
+        import("example.org/m/unused"),
+    );
+    go("GHSA-cccc", &["CVE-2025-1111"], json!(null));
+    go("GO-2025-2", &[], import("example.org/m/used"));
+    // Go says of one vulnerability that a package has it, and then that the
+    // whole module does.
+    go(
+        "GO-2025-3",
+        &["CVE-2025-3333"],
+        import("example.org/m/unused"),
+    );
+    go("GO-2025-4", &["CVE-2025-3333"], json!(null));
+    go("GHSA-dddd", &["CVE-2025-3333"], json!(null));
+    let drv = "/nix/store/p-prog-1.0.drv";
+    let module = "pkg:golang/example.org/m@v1.0.0";
+    env.write(
+        "sbom.cdx.json",
+        &json!({ "bomFormat": "CycloneDX", "components": [{
+            "bom-ref": drv, "name": "prog", "version": "1.0", "purl": "pkg:nix/prog@1.0",
+            "components": [{ "bom-ref": format!("{drv}#{module}"), "name": "example.org/m", "version": "v1.0.0", "purl": module }]
+        }]}),
+    );
+    let mut statement = json!({
+        "predicateType": "https://cranix.cc/compiled-sources/v1",
+        "predicate": {
+            "version": 1, "evidence": "opened-files", "derivation": drv, "outputs": {},
+            "compiled": [
+                { "path": "prog/main.c" },
+                { "path": "/nix/store/g/src/runtime/a.go" },
+                { "path": "/nix/store/g/src/internal/cpu/a.go" },
+                { "path": "prog/vendor/example.org/m/used/a.go" },
+            ],
+            "readByOthers": [],
+            "notCompiled": ["prog/drivers/off.c", "prog/lib/off.c"],
+        }
+    });
+    env.write("sources.json", &statement);
+    let import = |extra: &[&str]| {
+        let paths = [env.path("db"), env.path("osv"), env.path("nvd.json")];
+        let mut a = vec![
+            "vuln-db", "import", "--db", &paths[0], "--osv", &paths[1], "--nvd", &paths[2],
+        ];
+        a.extend(extra);
+        let (code, _, err) = env.run(&a);
+        assert_eq!(code, 0, "{err}");
+    };
+    let sources = env.path("sources.json");
+    import(&[]);
+    let (_, _, err) = env.scan(&["--sources", &sources]);
+    assert!(err.contains("vuln-db update --cve-list"), "{err}");
+    import(&["--cve-list", &env.path("cves.json")]);
+
+    let all = env.scan(&[]).1;
+    assert_eq!(ids(&all).len(), 13, "{all}");
+    // A person's assessment stands.
+    env.write(
+        "people.json",
+        &json!({ "@context": "https://openvex.dev/ns/v0.2.0", "statements": [
+            { "vulnerability": { "name": "CVE-2025-0006" }, "products": [{ "@id": drv }], "status": "affected" }
+        ]}),
+    );
+    let (people, vex, report) = (
+        env.path("people.json"),
+        env.path("vex.json"),
+        env.path("report.json"),
+    );
+    let args = [
+        "--sources",
+        &sources,
+        "--fetch-fixes",
+        "--vex",
+        &people,
+        "--write-vex",
+        &vex,
+        "--report",
+        &report,
+    ];
+    let (code, out, err) = env.scan(&args);
+    assert_eq!(code, 2, "{err}");
+    let left = [
+        "CVE-2025-0002",
+        "CVE-2025-0003",
+        "CVE-2025-0005",
+        "CVE-2025-0006",
+        "CVE-2025-0007",
+        "GHSA-dddd",
+        "GO-2025-2",
+        "GO-2025-3",
+        "GO-2025-4",
+    ];
+    let mut found = ids(&out);
+    found.sort();
+    assert_eq!(found, left, "{err}");
+    assert!(err.contains("4 dismissed"), "{err}");
+    let read = |p: &str| {
+        serde_json::from_str::<serde_json::Value>(&fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let r = read(&report);
+    assert_eq!(r["withoutFiles"], 5);
+    let by = |id: &str| {
+        r["notCompiled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        by("CVE-2025-0001")["affected"],
+        json!({ "source": "cve-record", "files": ["drivers/off.c"] })
+    );
+    assert_eq!(
+        by("CVE-2025-0001")["notCompiled"],
+        json!(["prog/drivers/off.c"])
+    );
+    assert_eq!(by("CVE-2025-0004")["affected"]["source"], "fixing-commits");
+    assert_eq!(
+        by("GHSA-cccc")["affected"],
+        json!({ "source": "advisory", "packages": ["example.org/m/unused"] })
+    );
+    let used = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "GO-2025-2")
+        .unwrap();
+    assert_eq!(used["routines"], json!(["example.org/m/used.F"]));
+
+    // The document says the same to a scan without evidence.
+    let v = read(&vex);
+    assert_eq!(
+        v["statements"][0]["justification"],
+        "vulnerable_code_not_present"
+    );
+    let (_, out, err) = env.scan(&["--vex", &vex]);
+    let mut found = ids(&out);
+    found.sort();
+    assert_eq!(found, left, "{err}");
+    // A commit is downloaded once, and a failed download is tried again.
+    let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+    env.scan(&args);
+    let after = asked.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(after - before, 1);
+
+    statement["predicate"]["rebuild"] = json!({ "identical": false });
+    env.write("sources.json", &statement);
+    let (_, out, err) = env.scan(&["--sources", &sources]);
+    assert_eq!(ids(&out).len(), 13);
+    assert!(err.contains("rebuild with other outputs"), "{err}");
+    assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }

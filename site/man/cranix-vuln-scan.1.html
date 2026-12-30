@@ -52,6 +52,9 @@
             downloads. The exit status is 2 when a finding reaches the --fail-on
             severity, or is known to be exploited with --fail-on exploited, and 3 when
             the database is older than --max-db-age.</p>
+        <p class="Pp">With --sources, findings in code that no compiler read are
+            dismissed. A finding stays when a compiler or another program read one of
+            the affected files, or when the evidence does not know one of them.</p>
         </section>
         <section class="Sh">
         <h1 class="Sh" id="OPTIONS"><a class="permalink" href="#OPTIONS">OPTIONS</a></h1>
@@ -72,6 +75,16 @@
           <dt id="report"><a class="permalink" href="#report"><b>--report</b>, <b>-o</b>
             <i>PATH</i></a></dt>
           <dd>Write the report to PATH.</dd>
+          <dt id="sources"><a class="permalink" href="#sources"><b>--sources</b>
+            <i>PATH</i></a></dt>
+          <dd>Dismiss findings in files that were not compiled, by a statement of
+              compiled-sources or a directory of records.</dd>
+          <dt id="fetch"><a class="permalink" href="#fetch"><b>--fetch-fixes</b></a></dt>
+          <dd>Download the commits that fix a vulnerability, to learn the affected
+              files.</dd>
+          <dt id="write"><a class="permalink" href="#write"><b>--write-vex</b>
+            <i>PATH</i></a></dt>
+          <dd>Write the dismissed findings to PATH as OpenVEX.</dd>
         </dl>
         </section>
         <section class="Sh">

@@ -206,8 +206,9 @@ commands:
   compiled-sources verify [FILE | --from URL PATH...] [--public-key KEY]   check signed lists
   source-archive [FILE | --expr E | INSTALLABLE] [-A ATTR] (-o DIR | --tarball FILE | --to URL)
         [--drvs] [--no-fetch] [--exclude-host GLOB] ...   bundle every source of a release with an index
-  vuln-db update [--db DIR] | vuln-db import [--osv FILE] [--nvd FEED]   vulnerability database
+  vuln-db update [--db DIR] [--cve-list] | vuln-db import [--osv FILE] [--nvd FEED]   vulnerability database
   vuln-scan SBOM [--vex FILE] [--fail-on LEVEL] [--max-db-age 7d] [--report FILE]
+            [--sources FILE|DIR] [--fetch-fixes] [--write-vex FILE]
                                                  check an SBOM; exits 2 on findings, 3 on an old database
   key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY
   key convert-public-to-pem < PUBKEY              a public key for cosign verify --key
@@ -1146,7 +1147,7 @@ fn run_command(argv: Vec<String>) -> Result<(), String> {
         "compiled-sources" => compiled_cmd::cmd_compiled_sources(&cli, &args),
         "source-archive" => source_archive_cmd::cmd_source_archive(&cli, &args),
         "vuln-db" => vuln_cmd::cmd_vuln_db(&cli, &args),
-        "vuln-scan" => vuln_cmd::cmd_vuln_scan(&args),
+        "vuln-scan" => vuln_cmd::cmd_vuln_scan(&cli, &args),
         "cache" => cache_serve::cmd_cache(&cli.settings, &args),
         "signer" => signer_cmd::cmd_signer(
             &cli.settings,

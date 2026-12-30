@@ -82,6 +82,73 @@ pub fn commit(url: &str) -> Option<String> {
     Some(re.captures(url)?[1].to_lowercase())
 }
 
+/// The address of a commit in the repository at `repo`, for the hosts whose
+/// addresses are known.
+pub fn commit_url(repo: &str, commit: &str) -> Option<String> {
+    let repo = repo.trim_end_matches('/');
+    let host = repo.strip_prefix("https://")?.split('/').next()?;
+    if host == "git.kernel.org" {
+        return Some(format!("{repo}/commit/?id={commit}"));
+    }
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if host == "github.com" {
+        Some(format!("{repo}/commit/{commit}"))
+    } else if host.starts_with("gitlab.") {
+        Some(format!("{repo}/-/commit/{commit}"))
+    } else {
+        None
+    }
+}
+
+/// The address of the patch of the pull request on GitHub that `url` shows.
+pub fn pull_request(url: &str) -> Option<String> {
+    let path = url.strip_prefix("https://github.com/")?;
+    let path = path.split(['?', '#']).next()?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let [owner, repo, "pull", n, ..] = parts[..] else {
+        return None;
+    };
+    n.parse::<u64>().ok()?;
+    Some(format!("https://github.com/{owner}/{repo}/pull/{n}.patch"))
+}
+
+/// The address of the patch of the commit that `url` shows, with TLS: a patch
+/// that somebody changed on the way could hide a vulnerability.
+pub fn patch_url(url: &str) -> Option<String> {
+    let commit = commit(url)?;
+    let url = url.split('#').next()?;
+    let (scheme, rest) = url.split_once("://")?;
+    if !matches!(scheme, "https" | "http") {
+        return None;
+    }
+    let base = |mark: &str| rest.split_once(mark).map(|(b, _)| b);
+    if let Some(b) = rest.strip_prefix("git.kernel.org/").and(base("/c/")) {
+        // `git.kernel.org/stable/c/…` and `git.kernel.org/linus/c/…`.
+        let repo = match b {
+            "git.kernel.org/stable" => "stable/linux.git",
+            "git.kernel.org/linus" => "torvalds/linux.git",
+            _ => return None,
+        };
+        return Some(format!(
+            "https://git.kernel.org/pub/scm/linux/kernel/git/{repo}/patch/?id={commit}"
+        ));
+    }
+    if let Some(b) = base("/-/commit/") {
+        return Some(format!("https://{b}/-/commit/{commit}.patch"));
+    }
+    if rest.starts_with("github.com/") {
+        // A commit of a pull request is one of the repository.
+        let repo: Vec<&str> = rest.split('/').take(3).collect();
+        return Some(format!("https://{}/commit/{commit}.patch", repo.join("/")));
+    }
+    let shown = base("/commit/?").or(base("/commit?")).or(base("/patch/?"));
+    if let Some(b) = shown {
+        return Some(format!("https://{b}/patch/?id={commit}"));
+    }
+    let b = base("a=commit").or(base("a=patch"))?;
+    Some(format!("https://{b}a=patch;h={commit}"))
+}
+
 /// The words of an attribute of `drv`, from its environment or its structured
 /// attributes.
 pub fn attr(drv: &Derivation, name: &str) -> Vec<String> {
@@ -201,6 +268,66 @@ mod tests {
     use super::*;
 
     const A: &str = "0e1dce62e27f79be9d6552487787a19b7f95cfbf";
+
+    #[test]
+    fn addresses_of_patches() {
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        for (url, want) in [
+            (
+                "https://github.com/o/r/commit/C",
+                "https://github.com/o/r/commit/C.patch",
+            ),
+            (
+                "https://github.com/o/r/pull/7/commits/C",
+                "https://github.com/o/r/commit/C.patch",
+            ),
+            (
+                "https://gitlab.gnome.org/G/x/-/commit/C",
+                "https://gitlab.gnome.org/G/x/-/commit/C.patch",
+            ),
+            (
+                "https://git.kernel.org/stable/c/C",
+                "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/patch/?id=C",
+            ),
+            (
+                "https://git.example.org/cgit/x.git/commit/?h=v1&id=C",
+                "https://git.example.org/cgit/x.git/patch/?id=C",
+            ),
+            (
+                "https://git.example.org/gitweb/?p=x.git;a=commitdiff;h=C",
+                "https://git.example.org/gitweb/?p=x.git;a=patch;h=C",
+            ),
+        ] {
+            let got = patch_url(&url.replace('C', c));
+            assert_eq!(got, Some(want.replace('C', c)), "{url}");
+        }
+        assert_eq!(patch_url("https://github.com/o/r/pull/7"), None);
+        for url in [
+            "https://github.com/o/r/pull/7",
+            "https://github.com/o/r/pull/7/files#x",
+        ] {
+            let patch = "https://github.com/o/r/pull/7.patch".to_string();
+            assert_eq!(pull_request(url), Some(patch));
+        }
+        assert_eq!(pull_request("https://github.com/o/r/issues/7"), None);
+        for (repo, want) in [
+            (
+                "https://github.com/o/r.git",
+                Some("https://github.com/o/r/commit/c"),
+            ),
+            (
+                "https://gitlab.com/o/r",
+                Some("https://gitlab.com/o/r/-/commit/c"),
+            ),
+            (
+                "https://git.kernel.org/x/linux.git",
+                Some("https://git.kernel.org/x/linux.git/commit/?id=c"),
+            ),
+            ("https://example.org/r.git", None),
+        ] {
+            assert_eq!(commit_url(repo, "c").as_deref(), want);
+        }
+    }
 
     #[test]
     fn names() {

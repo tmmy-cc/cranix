@@ -5,19 +5,24 @@
 //! names remains, 2 when one does, 3 when the database is
 //! missing, broken or older than `--max-db-age`, and 64 for wrong arguments.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use cranix_sbom::vuln::{self, Db, DbWriter, Threshold};
+use cranix_sbom::affected::{self, Evidence};
+use cranix_sbom::compiled;
+use cranix_sbom::vuln::{self, Db, DbWriter, Target, Threshold};
 use cranix_store::http::HttpClient;
+use cranix_store::sources;
 use serde_json::Value;
 
 use crate::Cli;
 
-const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss]
-       cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]... [--kev FILE.json] [--epss FILE.csv[.gz]]";
+const DB_USAGE: &str = "usage: cranix vuln-db update [--db DIR] [--ecosystems PyPI,crates.io,npm,Go,Linux] [--nvd-years FIRST-LAST | --no-nvd] [--no-kev] [--no-epss] [--cve-list]
+       cranix vuln-db import [--db DIR] [--osv FILE|DIR]... [--nvd FEED.json[.gz]]... [--kev FILE.json] [--epss FILE.csv[.gz]] [--cve-list FILE]";
 const SCAN_USAGE: &str = "usage: cranix vuln-scan SBOM [--db DIR] [--vex FILE]... [--fail-on any|low|medium|high|critical|exploited]
-                        [--max-db-age DURATION] [--report FILE]";
+                        [--max-db-age DURATION] [--report FILE]
+                        [--sources FILE|DIR]... [--fetch-fixes] [--write-vex FILE]";
 
 /// Ends the process with `code` after printing `msg`.
 fn exit(code: i32, msg: &str) -> ! {
@@ -134,6 +139,156 @@ fn add_epss(db: &DbWriter, path: &Path) -> Result<(), String> {
         .map_err(|e| format!("parsing '{}': {e}", path.display()))
 }
 
+/// Runs unzip with `args` and gives what it prints to `read`.
+fn unzip<T>(
+    path: &Path,
+    args: &[&str],
+    read: impl FnOnce(BufReader<std::process::ChildStdout>) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut child = std::process::Command::new("unzip")
+        .arg("-p")
+        .arg(path)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("running unzip: {e}"))?;
+    let r = read(BufReader::new(child.stdout.take().unwrap()));
+    let status = child.wait().map_err(|e| format!("running unzip: {e}"))?;
+    let r = r.map_err(|e| format!("reading '{}': {e}", path.display()))?;
+    match status.success() {
+        true => Ok(r),
+        false => Err(format!("unpacking '{}' failed", path.display())),
+    }
+}
+
+/// Adds the files that the records of the CVE List name, from its archive,
+/// which has another archive in it, or from a file with records.
+fn add_cve_list(db: &DbWriter, path: &Path, tmp: &Path) -> Result<(), String> {
+    if path.extension().is_none_or(|e| e != "zip") {
+        return db
+            .add_cve_list(open(path)?)
+            .map(|_| ())
+            .map_err(|e| format!("parsing '{}': {e}", path.display()));
+    }
+    std::fs::create_dir_all(tmp).map_err(|e| format!("creating '{}': {e}", tmp.display()))?;
+    let inner = tmp.join("cves.zip");
+    let r = unzip(path, &["cves.zip"], |mut out| {
+        let mut f = std::fs::File::create(&inner).map_err(|e| e.to_string())?;
+        std::io::copy(&mut out, &mut f).map_err(|e| e.to_string())
+    })
+    .and_then(|_| unzip(&inner, &["*/CVE-*.json"], |out| db.add_cve_list(out)));
+    let _ = std::fs::remove_file(&inner);
+    match r? {
+        0 => Err(format!("'{}' has no CVE records", path.display())),
+        _ => Ok(()),
+    }
+}
+
+const CVE_LIST_URL: &str = "https://api.github.com/repos/CVEProject/cvelistV5/releases/latest";
+
+/// The body of `url`, which must exist.
+fn fetch(http: &HttpClient, url: &str) -> Result<Vec<u8>, String> {
+    let r = http.get(url)?;
+    match r.status {
+        200 => r.decoded(url),
+        s => Err(format!("downloading '{url}': HTTP status {s}")),
+    }
+}
+
+/// The address of the last archive with the whole CVE List.
+fn cve_list_url(http: &HttpClient) -> Result<String, String> {
+    let release: Value = serde_json::from_slice(&fetch(http, CVE_LIST_URL)?)
+        .map_err(|e| format!("parsing the answer of '{CVE_LIST_URL}': {e}"))?;
+    release["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["browser_download_url"].as_str())
+        .find(|u| u.ends_with("_all_CVEs_at_midnight.zip.zip"))
+        .map(str::to_string)
+        .ok_or_else(|| format!("'{CVE_LIST_URL}' names no archive with all CVEs"))
+}
+
+/// What the statements and records in `paths` tell of builds of `targets`.
+/// A directory is one with the records of builds.
+fn read_evidence(paths: &[PathBuf], targets: &[Target]) -> Result<Vec<Evidence>, String> {
+    let mut out = Vec::new();
+    let mut add = |path: &Path, st: Result<Value, String>| match st.and_then(|s| Evidence::read(&s))
+    {
+        Ok(e) if targets.iter().any(|t| e.is_about(t)) => out.push(e),
+        Ok(_) => {}
+        Err(e) => eprintln!("warning: '{}' dismisses no findings: {e}", path.display()),
+    };
+    for p in paths {
+        let err = |e: std::io::Error| format!("reading '{}': {e}", p.display());
+        if !p.is_dir() {
+            let text = std::fs::read_to_string(p).map_err(err)?;
+            for st in serde_json::Deserializer::from_str(&text).into_iter::<Value>() {
+                add(
+                    p,
+                    Ok(st.map_err(|e| format!("parsing '{}': {e}", p.display()))?),
+                );
+            }
+            continue;
+        }
+        let mut files = Vec::new();
+        for e in std::fs::read_dir(p).map_err(err)? {
+            files.push(e.map_err(err)?.path());
+        }
+        files.retain(|f| f.to_string_lossy().ends_with(".drv.json.zst"));
+        files.sort();
+        for f in files {
+            if let Some(record) = sources::load(&f)? {
+                add(&f, compiled::of_record(record));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The files that the commits in `fixes` change, by the address of their
+/// patches. `dir` keeps the names, since a commit never changes.
+fn fixed_files(
+    http: &HttpClient,
+    dir: &Path,
+    fixes: &BTreeMap<String, Option<String>>,
+) -> Option<BTreeSet<String>> {
+    let mut files = BTreeSet::new();
+    if fixes.values().any(Option::is_none) {
+        return None;
+    }
+    for (commit, url) in fixes {
+        // More commits may come to a pull request.
+        let is_commit = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+        let kept = dir.join(format!("{commit}.json"));
+        let known = is_commit.then(|| std::fs::read(&kept).ok()).flatten();
+        if let Some(names) = known.and_then(|t| serde_json::from_slice::<Vec<String>>(&t).ok()) {
+            files.extend(names);
+            continue;
+        }
+        let url = url.as_deref()?;
+        let patch = match fetch(http, url) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("warning: {e}");
+                return None;
+            }
+        };
+        let names = affected::patched_files(&String::from_utf8_lossy(&patch))?;
+        if !is_commit {
+            files.extend(names);
+            continue;
+        }
+        // Without the file the next scan downloads the patch again.
+        let tmp = dir.join(format!(".{commit}.{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&tmp, serde_json::json!(names).to_string()))
+            .and_then(|()| std::fs::rename(&tmp, &kept));
+        files.extend(names);
+    }
+    affected::code_files(files.iter().map(String::as_str))
+}
+
 const KEV_URL: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const EPSS_URL: &str = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz";
@@ -161,6 +316,7 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut nvd_in = Vec::new();
     let (mut kev, mut epss) = (true, true);
     let (mut kev_in, mut epss_in) = (None, None);
+    let (mut cve_list, mut cve_list_in) = (false, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut value = |f: &str| {
@@ -187,6 +343,8 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--no-nvd" => years = None,
             "--no-kev" => kev = false,
             "--no-epss" => epss = false,
+            "--cve-list" if sub == "update" => cve_list = true,
+            "--cve-list" => cve_list_in = Some(PathBuf::from(value("--cve-list")?)),
             "--kev" => kev_in = Some(PathBuf::from(value("--kev")?)),
             "--epss" => epss_in = Some(PathBuf::from(value("--epss")?)),
             "--osv" => osv_in.push(PathBuf::from(value("--osv")?)),
@@ -239,6 +397,12 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                     add_epss(&out, &f)?;
                     sources.push("epss".into());
                 }
+                if cve_list {
+                    let f = tmp.join("cves.zip.zip");
+                    download(&http, &cve_list_url(&http)?, &f)?;
+                    add_cve_list(&out, &f, &tmp)?;
+                    sources.push("cve-list".into());
+                }
                 Ok::<(), String>(())
             })();
             let _ = std::fs::remove_dir_all(&tmp);
@@ -261,6 +425,14 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
                 add_epss(&out, p)?;
                 sources.push(format!("epss:{}", p.display()));
             }
+            if let Some(p) = &cve_list_in {
+                // Others can write to the directory for temporary files.
+                let tmp = db.join(format!(".cves-{}", std::process::id()));
+                let r = add_cve_list(&out, p, &tmp);
+                let _ = std::fs::remove_dir_all(&tmp);
+                r?;
+                sources.push(format!("cve-list:{}", p.display()));
+            }
         }
     }
     let (osv, nvd) = out.finish(&sources, now())?;
@@ -273,7 +445,7 @@ pub fn cmd_vuln_db(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
+pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
     let usage = |m: String| -> ! { exit(64, &format!("{m}\n{SCAN_USAGE}")) };
     let mut db_dir = default_db();
     let mut vex = Vec::new();
@@ -281,6 +453,9 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
     let mut max_age: Option<i64> = None;
     let mut report_file: Option<PathBuf> = None;
     let mut sbom: Option<PathBuf> = None;
+    let mut source_files = Vec::new();
+    let mut fetch_fixes = false;
+    let mut write_vex: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |f: &str| {
@@ -303,6 +478,9 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
                 }));
             }
             "--report" => report_file = Some(value("--report").into()),
+            "--sources" => source_files.push(PathBuf::from(value("--sources"))),
+            "--fetch-fixes" => fetch_fixes = true,
+            "--write-vex" => write_vex = Some(value("--write-vex").into()),
             f if f.starts_with('-') => usage(format!("vuln-scan: unknown flag '{f}'")),
             p if sbom.is_none() => sbom = Some(p.into()),
             _ => usage("vuln-scan takes one SBOM".into()),
@@ -311,6 +489,9 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
     let Some(sbom) = sbom else {
         usage("vuln-scan needs an SBOM".into())
     };
+    if source_files.is_empty() && (fetch_fixes || write_vex.is_some()) {
+        usage("--fetch-fixes and --write-vex need --sources".into());
+    }
     let read_json = |p: &Path| -> Value {
         let t = std::fs::read_to_string(p)
             .unwrap_or_else(|e| usage(format!("reading '{}': {e}", p.display())));
@@ -360,10 +541,33 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
     }
     let mut scan = vuln::scan(&db, &targets, &statements).unwrap_or_else(|e| exit(3, &e));
     let found = std::mem::take(&mut scan.findings);
-    let (findings, suppressed) = vuln::apply_vex(found, &statements);
+    let (mut findings, suppressed) = vuln::apply_vex(found, &statements);
+    let evidence = read_evidence(&source_files, &targets).unwrap_or_else(|e| usage(e));
+    if !source_files.is_empty() && evidence.is_empty() {
+        eprintln!("warning: --sources has no evidence about a package in the SBOM");
+    }
+    if !source_files.is_empty() && !db.has_files && !fetch_fixes {
+        eprintln!(
+            "warning: the vulnerability database lacks the files that CVE records name; run 'cranix vuln-db update --cve-list'"
+        );
+    }
+    // A patch that somebody changed on the way could hide a vulnerability.
+    let http = fetch_fixes
+        .then(|| cranix_store::substitute::http_client(&cli.settings).redirects_with_tls());
+    let fixes_dir = db_dir.join("fixes");
+    let dismissed = affected::dismiss(&mut findings, &targets, &statements, &evidence, |fixes| {
+        let http = http.as_ref()?;
+        fixed_files(http, &fixes_dir, fixes)
+    });
+    if let Some(f) = &write_vex {
+        let text = serde_json::to_string_pretty(&affected::vex(&dismissed, now())).unwrap() + "\n";
+        std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
+    }
     if let Some(f) = &report_file {
-        let text = serde_json::to_string_pretty(&vuln::report(&db, &findings, &scan, suppressed))
-            .unwrap()
+        let text = serde_json::to_string_pretty(&vuln::report(
+            &db, &findings, &scan, suppressed, &dismissed,
+        ))
+        .unwrap()
             + "\n";
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
@@ -401,6 +605,13 @@ pub fn cmd_vuln_scan(args: &[String]) -> Result<(), String> {
         scan.patched.len(),
         scan.cleared.len()
     );
+    if !source_files.is_empty() {
+        eprintln!(
+            "{} dismissed, since no compiler read their code; the affected files of {} findings are not known",
+            dismissed.len(),
+            findings.iter().filter(|f| f.affected.is_none()).count()
+        );
+    }
     if failing > 0 {
         exit(2, "");
     }

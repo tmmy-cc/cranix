@@ -397,6 +397,7 @@ const DETAILS: &[(&str, &[&str])] = &[
         "vuln-scan",
         &[
             "The SBOM is checked against the database that vuln-db update downloads. The exit status is 2 when a finding reaches the --fail-on severity, or is known to be exploited with --fail-on exploited, and 3 when the database is older than --max-db-age.",
+            "With --sources, findings in code that no compiler read are dismissed. A finding stays when a compiler or another program read one of the affected files, or when the evidence does not know one of them.",
         ],
     ),
     (

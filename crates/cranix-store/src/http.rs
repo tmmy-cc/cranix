@@ -34,6 +34,7 @@ pub struct HttpClient {
     form: Option<String>,
     /// Whether redirects are answers for the caller.
     keeps_redirects: bool,
+    redirects_with_tls: bool,
 }
 
 /// The status and body of a request made with others.
@@ -242,6 +243,12 @@ impl HttpClient {
         self
     }
 
+    /// Follows redirects only to addresses with TLS.
+    pub fn redirects_with_tls(mut self) -> HttpClient {
+        self.redirects_with_tls = true;
+        self
+    }
+
     pub fn timeout(mut self, d: Duration) -> HttpClient {
         self.timeout = Some(d);
         self
@@ -252,6 +259,9 @@ impl HttpClient {
         let mut c = String::from("silent\nshow-error\n");
         if !self.keeps_redirects {
             c.push_str("location\n");
+        }
+        if self.redirects_with_tls {
+            c.push_str("proto-redir = \"=https\"\n");
         }
         if let Some(t) = self.timeout {
             c.push_str(&format!("max-time = {:.3}\n", t.as_secs_f64()));

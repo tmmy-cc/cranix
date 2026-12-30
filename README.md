@@ -471,6 +471,10 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   stable series of the kernel is no finding: the report lists it under
   `fixedInSeries` with the version that has the fix. Where OSV does not
   name the series, the range of the NVD decides.
+* Findings in code that the build did not compile are dismissed with
+  `--sources`, by the records of [compiled source
+  files](docs/compiled-sources.md#dismissing-cves), and written as OpenVEX with
+  `--write-vex`.
 * A patch of the package clears the vulnerabilities that it fixes. The SBOM
   has the patches of each derivation (`pedigree.patches` in CycloneDX, with
   their hashes in `cranix:patch` properties). The patches fix an advisory
