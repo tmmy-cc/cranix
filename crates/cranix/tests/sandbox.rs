@@ -175,7 +175,8 @@ fn sandboxed_builds_record_compiled_sources() {
         .env("NIX_CONF_DIR", store.0.join("no-conf"))
         .output()
         .unwrap();
-    let st: serde_json::Value = serde_json::from_slice(&o.stdout).expect(&stderr(&o));
+    let st: serde_json::Value =
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", stderr(&o)));
     let p = &st["predicate"];
     assert_eq!(p["compiled"][0]["path"], "x/a.c", "{p}");
     assert_eq!(p["notCompiled"], serde_json::json!(["x/b.c"]));
