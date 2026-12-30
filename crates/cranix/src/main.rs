@@ -4103,7 +4103,8 @@ fn register_validity(
             references.insert(store.dir.parse(next("reference")?)?);
         }
         let path = store.dir.parse(path)?;
-        if reregister || !store.is_valid(&path) {
+        // From here on a collection leaves the files alone.
+        if !store.hold(&path) || reregister {
             if canonicalise {
                 cranix_store::canonicalise(&store.real_path(&path))?;
             }
