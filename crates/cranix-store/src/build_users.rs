@@ -662,8 +662,18 @@ mod tests {
         let e = group_members("no-such-group").err().unwrap();
         assert!(e.contains("does not exist"), "{e}");
         assert!(group_members("a\0b").is_err());
-        // The group `daemon` is on every system.
-        assert_eq!(group_members("daemon").unwrap().0, 1);
+        // SAFETY: getgrgid returns null or a group that lives until the next
+        // call, and getegid cannot fail.
+        let group = unsafe {
+            let g = libc::getgrgid(libc::getegid());
+            match g.is_null() {
+                true => return eprintln!("skipping: the own group has no name"),
+                false => CStr::from_ptr((*g).gr_name).to_string_lossy().into_owned(),
+            }
+        };
+        // SAFETY: getegid cannot fail.
+        let gid = unsafe { libc::getegid() };
+        assert_eq!(group_members(&group).unwrap().0, gid);
         assert_eq!(account("root".into()).unwrap().uid, 0);
         assert!(account("no-such-user".into()).is_none());
 
@@ -682,7 +692,7 @@ mod tests {
         let mut opts = BuildOptions {
             start_id: 800_000_000,
             id_count: MAX_IDS_PER_BUILD,
-            build_users_group: "daemon".into(),
+            build_users_group: group,
             ..Default::default()
         };
         let slot = try_lock_slot(&pool, &opts, 1, true).unwrap().unwrap();
@@ -693,10 +703,11 @@ mod tests {
         assert!(try_lock_slot(&pool, &opts, 1, true).unwrap().is_none());
         drop(slot);
         let slot = try_lock_slot(&pool, &opts, 1, false).unwrap().unwrap();
-        assert_eq!(slot.gid, 1);
+        assert_eq!(slot.gid, gid);
         drop(slot);
-        // The first uid belongs to somebody.
-        opts.start_id = 1;
+        // The first uid belongs to the user of the test.
+        // SAFETY: geteuid cannot fail.
+        opts.start_id = unsafe { libc::geteuid() }.max(1);
         let e = try_lock_slot(&pool, &opts, 1, true).unwrap_err();
         assert!(e.contains("clashes with the existing user account"), "{e}");
         fs::remove_dir_all(&pool).unwrap();

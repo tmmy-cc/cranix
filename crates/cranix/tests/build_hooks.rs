@@ -102,7 +102,9 @@ fn the_pre_build_hook_adds_paths() {
     let sandbox = [&sandbox[..], &["--option", "sandbox-paths", paths]].concat();
     let script = format!("read -r x < {} || true; echo $x > $out", extra.display());
     let (ok, err) = env.build("echo > $out", &sandbox);
-    if !ok && err.contains("does not support the kernel features") {
+    // macOS has no sandbox inside of another one.
+    let none = ["does not support the kernel features", "sandbox_apply:"];
+    if !ok && none.iter().any(|e| err.contains(e)) {
         eprintln!("skipping: this system cannot sandbox builds");
         return;
     }
