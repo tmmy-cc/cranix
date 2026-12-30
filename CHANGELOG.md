@@ -51,6 +51,7 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- A collection that is killed no longer leaves half-deleted paths that count as valid
 - Expressions that read what a derivation builds (import from derivation) work through a daemon, which makes the build; evaluation stopped with `cannot build in this store`. The settings for builds apply to these builds
 - The error of a build that failed in a daemon started as `nix-daemon` has the end of the log and the command that shows all of it
 - `max-build-log-size` ends a build whose log is longer
