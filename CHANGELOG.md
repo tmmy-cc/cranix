@@ -7,6 +7,10 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Fixed
+
+- `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
+
 ## [0.4.0] - 2026-12-30
 
 cranix 0.4.0 targets Nix 2.35.6, as 0.3.1 does. It has every command and

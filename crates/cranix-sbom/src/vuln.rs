@@ -13,7 +13,9 @@
 //! are matched against the advisories of their ecosystem. Other
 //! components are matched against the NVD by CPE product (any vendor, or
 //! the vendor of a CPE the SBOM gives) and the release part of their
-//! version. Findings of one vulnerability for components that map to the
+//! version. For the Linux kernel, whose developers assign its CVEs, OSV has
+//! their records: these add the CVEs that the NVD has not analysed, and
+//! clear those that the stable series fixed after the NVD looked. Findings of one vulnerability for components that map to the
 //! same product and version are one finding. OpenVEX statements assess
 //! findings: `not_affected` and `fixed` remove them.
 
@@ -512,7 +514,7 @@ impl DbWriter {
             };
             // `Go`, `PyPI`, also `Debian:12`-like ecosystems with versions.
             let eco = eco.split(':').next().unwrap_or(eco);
-            if !matches!(eco, "PyPI" | "crates.io" | "npm" | "Go") {
+            if !matches!(eco, "PyPI" | "crates.io" | "npm" | "Go" | "Linux") {
                 continue;
             }
             let name = if eco == "PyPI" {
@@ -896,8 +898,53 @@ pub struct Finding {
     pub justification: Option<String>,
 }
 
-/// Matches `targets` against `db`.
-pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
+/// A CVE that the NVD has for the version, and that the kernel developers
+/// say its stable series has fixed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cleared {
+    pub id: String,
+    pub version: String,
+    /// The version of the series that has the fix.
+    pub fixed: String,
+}
+
+/// The key of the kernel's records in OSV.
+const KERNEL: &str = "osv:Linux/Kernel";
+
+/// The stable series of a kernel version: `6.18` of `6.18.70`, `2.6.32` of
+/// `2.6.32.71`.
+fn series(v: &str) -> Vec<u32> {
+    let parts = release_part(v).split('.').map(|p| p.parse().unwrap_or(0));
+    let mut parts: Vec<u32> = parts.collect();
+    let n = match parts.starts_with(&[2, 6]) {
+        true => 3,
+        false => 2,
+    };
+    parts.resize(n, 0);
+    parts
+}
+
+/// The version in the series of `version` that fixed `entry`, if `version`
+/// has it. A series that the entry does not name is not known to be fixed:
+/// OSV leaves out the ranges that end with a release of the mainline.
+fn fixed_in_series(entry: &Value, version: &str) -> Option<String> {
+    if osv_matches(entry, version) {
+        return None;
+    }
+    entry["ranges"]
+        .as_array()?
+        .iter()
+        .flat_map(|r| r.as_array().into_iter().flatten())
+        .filter_map(|e| e["fixed"].as_str())
+        .find(|f| series(f) == series(version) && compare_versions(version, f) != Ordering::Less)
+        .map(str::to_string)
+}
+
+/// Matches `targets` against `db`. Returns the findings and the CVEs of the
+/// kernel that its stable series has fixed.
+pub fn scan(db: &Db, targets: &[Target]) -> Result<(Vec<Finding>, Vec<Cleared>)> {
+    let mut kernel: Option<Vec<Value>> = None;
+    let mut cleared = BTreeSet::new();
     let mut by_key: BTreeMap<(String, String, String), Finding> = BTreeMap::new();
     let mut add = |id: String,
                    e: &Value,
@@ -970,6 +1017,25 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
             ),
             _ => (None, t.name.to_lowercase()),
         };
+        // The modules of a kernel are named `linux` and have no vendor. The
+        // products of that name in the NVD are distributions.
+        let (vendor, product) = match (vendor, product.as_str()) {
+            (None, "linux") => (Some("linux".to_string()), "linux_kernel".to_string()),
+            other => (other.0, product),
+        };
+        let release = release_part(&t.version);
+        let own: &[Value] = match product == "linux_kernel" && !release.is_empty() {
+            true => match &mut kernel {
+                Some(k) => k,
+                none => none.insert(db.entries(KERNEL)?),
+            },
+            false => &[],
+        };
+        let own: BTreeMap<&str, &Value> = own
+            .iter()
+            .filter_map(|e| Some((e["id"].as_str()?, e)))
+            .collect();
+        let mut found = BTreeSet::new();
         let purl = t
             .purls
             .iter()
@@ -993,8 +1059,18 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
                     continue;
                 }
                 if nvd_matches(e, &t.version) {
+                    let id = e["id"].as_str().unwrap_or("?");
+                    if let Some(fixed) = own.get(id).and_then(|o| fixed_in_series(o, release)) {
+                        cleared.insert(Cleared {
+                            id: id.to_string(),
+                            version: release.to_string(),
+                            fixed,
+                        });
+                        continue;
+                    }
+                    found.insert(id.to_string());
                     add(
-                        e["id"].as_str().unwrap_or("?").to_string(),
+                        id.to_string(),
                         e,
                         format!("nvd:{product}"),
                         release_part(&t.version),
@@ -1004,12 +1080,24 @@ pub fn scan(db: &Db, targets: &[Target]) -> Result<Vec<Finding>> {
                 }
             }
         }
+        for (id, e) in own {
+            if !found.contains(id) && osv_matches(e, release) {
+                add(
+                    id.to_string(),
+                    e,
+                    KERNEL.to_string(),
+                    release,
+                    t,
+                    purl.clone(),
+                );
+            }
+        }
     }
     let mut out: Vec<Finding> = by_key.into_values().collect();
     for f in &mut out {
         f.components.sort();
     }
-    Ok(out)
+    Ok((out, cleared.into_iter().collect()))
 }
 
 // ---- OpenVEX ----
@@ -1163,10 +1251,16 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
 }
 
 /// The report of the remaining findings.
-pub fn report(db: &Db, findings: &[Finding], suppressed: usize) -> Value {
+pub fn report(db: &Db, findings: &[Finding], cleared: &[Cleared], suppressed: usize) -> Value {
     json!({
         "database": { "updated": db.updated },
         "suppressed": suppressed,
+        "fixedInSeries": cleared.iter().map(|c| json!({
+            "id": c.id,
+            "version": c.version,
+            "fixed": c.fixed,
+            "source": KERNEL,
+        })).collect::<Vec<_>>(),
         "findings": findings.iter().map(|f| json!({
             "id": f.id,
             "aliases": f.aliases,
@@ -1276,6 +1370,24 @@ mod tests {
         ] {
             assert_eq!(nvd_matches(&entry, version), matches, "{entry} {version}");
         }
+    }
+
+    #[test]
+    fn kernel_series() {
+        assert_eq!(series("6.18.70"), series("6.18"));
+        assert_ne!(series("6.18.70"), series("6.1.70"));
+        assert_ne!(series("2.6.32.5"), series("2.6.33"));
+        let e = json!({ "ranges": [
+            [{ "introduced": "5.15.0" }, { "fixed": "6.12.92" }],
+            [{ "introduced": "6.13.0" }, { "fixed": "6.18.34" }],
+        ]});
+        let fixed = |v: &str| fixed_in_series(&e, v);
+        assert_eq!(fixed("6.18.70").as_deref(), Some("6.18.34"));
+        assert_eq!(fixed("6.18.34").as_deref(), Some("6.18.34"));
+        assert_eq!(fixed("6.18.33"), None);
+        // OSV says nothing of these series.
+        assert_eq!(fixed("6.19.3"), None);
+        assert_eq!(fixed("5.10.1"), None);
     }
 
     #[test]

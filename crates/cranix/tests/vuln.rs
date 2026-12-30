@@ -387,3 +387,86 @@ fn updates_replace_complete_databases() {
         }
     }
 }
+
+/// The records of the kernel developers clear what the stable series has
+/// fixed, add what the NVD lacks, and leave a series that they do not name.
+#[test]
+fn the_kernel_has_its_own_records() {
+    let env = Env::new("kernel");
+    let nvd = |id: &str, start: &str, end: &str, criteria: &str| {
+        json!({ "cve": {
+            "id": id,
+            "metrics": {},
+            "configurations": [{ "nodes": [{ "cpeMatch": [{
+                "vulnerable": true, "criteria": criteria,
+                "versionStartIncluding": start, "versionEndExcluding": end,
+            }] }] }]
+        }})
+    };
+    let kernel = "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*";
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            nvd("CVE-2025-1", "5.15", "6.19.6", kernel),
+            nvd("CVE-2025-2", "2.6.35", "6.19", kernel),
+            nvd("CVE-2025-3", "5.0", "7.0", "cpe:2.3:o:redhat:linux:*:*:*:*:*:*:*:*"),
+        ]}),
+    );
+    let osv = |id: &str, ranges: &[(&str, &str)]| {
+        let ranges: Vec<_> = ranges
+            .iter()
+            .map(|(i, f)| json!({ "type": "ECOSYSTEM", "events": [{ "introduced": i }, { "fixed": f }] }))
+            .collect();
+        let record = json!({
+            "id": id,
+            "affected": [{ "package": { "ecosystem": "Linux", "name": "Kernel" }, "ranges": ranges }]
+        });
+        env.write(&format!("osv/{id}.json"), &record);
+    };
+    osv("CVE-2025-1", &[("6.13.0", "6.18.34"), ("6.19.0", "6.19.6")]);
+    osv("CVE-2025-2", &[("6.7.0", "6.12.114")]);
+    osv("CVE-2025-4", &[("6.13.0", "6.18.80")]);
+    let comp = |version: &str, cpe: &str| {
+        json!({ "type": "library", "bom-ref": version, "name": "linux", "version": version,
+                "purl": format!("pkg:nix/linux@{version}"), "cpe": cpe })
+    };
+    env.write(
+        "sbom.cdx.json",
+        &json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "components": [
+                comp("6.18.70", "cpe:2.3:o:linux:linux_kernel:6.18.70:*:*:*:*:*:*:*"),
+                comp("6.18.70-modules", "cpe:2.3:a:*:linux:6.18.70-modules:*:*:*:*:*:*:*"),
+            ],
+        }),
+    );
+    env.import();
+    let report = env.path("report.json");
+    let (code, _, err) = env.scan(&["--report", &report]);
+    assert_eq!(code, 2, "{err}");
+    let r: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    let found: Vec<_> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let n = f["components"].as_array().unwrap().len();
+            (
+                f["id"].as_str().unwrap(),
+                f["matchedBy"].as_str().unwrap(),
+                n,
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("CVE-2025-2", "nvd:linux_kernel", 2),
+            ("CVE-2025-4", "osv:Linux/Kernel", 2),
+        ]
+    );
+    assert_eq!(
+        r["fixedInSeries"],
+        json!([{ "id": "CVE-2025-1", "version": "6.18.70", "fixed": "6.18.34", "source": "osv:Linux/Kernel" }])
+    );
+}
