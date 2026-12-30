@@ -517,6 +517,22 @@ makes the match exact. Versions are compared by their release part and
 an upstream patch release such as `p2` of `1.9.17p2`.
 NVD ranges written for another versioning scheme compare loosely.
 
+**EU Cyber Resilience Act.** `cranix cra` supports the duties of a
+manufacturer that concern vulnerabilities and their documentation:
+
+```sh
+cranix cra release .#app -o releases --support-until 2031-12-31 --vex release.vex.json --sign
+cranix cra watch releases                  # what is new in the releases that are still supported
+cranix cra report CVE-2026-1234 releases --aware 2026-12-30T14:05:00+01:00 -o CVE-2026-1234.md
+```
+
+`release` keeps the SBOM, provenance, compiled source files, assessments and
+scan in one directory with a signed list of the files, and keeps nothing
+while a finding is not assessed. `report` drafts the early warning, the
+notification and the final report with the affected releases and the
+deadlines. A person decides and submits. [docs/cra.md](docs/cra.md) tells
+which requirement each part supports and what stays with the manufacturer.
+
 **Example.** [`examples/nixos`](examples/nixos) is a small NixOS system on
 `nixos-26.11` with a lock file of its own. The weekly workflow
 [`example-sbom.yml`](.github/workflows/example-sbom.yml) updates it, runs
@@ -611,6 +627,8 @@ cranix compiled-sources --debug-info $(cranix build .#app.debug)
 * `--rebuild` records packages that came from a cache by building them again,
   and says whether the outputs are identical. `--debug-info` reads the source
   files from DWARF debug information instead.
+* [docs/cra.md](docs/cra.md) maps `cranix cra` to the articles of the EU Cyber
+  Resilience Act.
 * [docs/compiled-sources.md](docs/compiled-sources.md) describes what counts as
   compiled, and the format.
 
@@ -804,7 +822,7 @@ Commands: `eval` (`--json`, `--raw`, `--lazy`), `instantiate`, `build`
 `--upload-jobs`, `--upload-required`), `provenance` and `provenance verify`,
 `compiled-sources` (`--rebuild`, `--debug-info`) and `compiled-sources verify`,
 `source-archive` (`-o`, `--tarball`, `--to`, `--drvs`, `--no-fetch` and the
-filters of `copy`),
+filters of `copy`), `cra release`, `cra watch`, `cra report` and `cra verify`,
 `show-derivation`,
 `realisation info`,
 `hash path|file|convert`, `nar dump|restore`, and

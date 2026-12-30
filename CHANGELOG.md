@@ -13,9 +13,12 @@ names the Nix release it is compatible with.
 - `vuln-db update` downloads CISA's catalogue of known exploited vulnerabilities and the EPSS scores. `vuln-scan` shows both and puts the findings that matter most first, and `--fail-on exploited`, also as `--fail-on high,exploited`, fails on a known exploited vulnerability
 - With the new setting `record-sources`, builds on Linux record which source files their compilers read, and which ones in the source tree none did. `cranix compiled-sources` writes the lists, which can be signed and uploaded to a cache. `--rebuild` makes them for packages that came from a cache, and `--debug-info` reads them from debug information
 - `vuln-scan --sources` dismisses the findings in code that no compiler read, by what `cranix compiled-sources` or a directory of records tells of the builds. `--write-vex` writes these assessments as OpenVEX, and the report has them under `notCompiled` with the files they rest on. The affected files come from CVE records (`vuln-db update --cve-list`), the affected packages from Go's advisories, and with `--fetch-fixes` the rest from the commits that fix a vulnerability
+- `cranix cra` supports duties that the EU Cyber Resilience Act gives to manufacturers. `cra release` keeps the SBOM, provenance, compiled source files, assessments and scan of a release in one signed directory, `cra watch` scans the kept releases and tells what is new, `cra report` drafts the notifications about an exploited vulnerability with their deadlines, and `cra verify` checks a kept release. `docs/cra.md` tells which requirement each part supports and what stays with the manufacturer
 
 ### Fixed
 
+- `cranix provenance` describes the outputs that are in the store, where it used to fail when a cache gave only some of them
+- `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
 - `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
 

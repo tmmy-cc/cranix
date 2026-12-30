@@ -2,7 +2,7 @@
 
 `cranix provenance` writes an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
 with a [SLSA Provenance v1](https://slsa.dev/spec/v1.0/provenance) predicate
-for each output of a derivation. This page describes the build type those
+for each output of a derivation that is in the store. This page describes the build type those
 statements name.
 
 ## Build type

@@ -1618,6 +1618,162 @@ pub const COMMANDS: &[Cmd] = &[
             ),
         ],
     ),
+    group!(
+        "cra",
+        &[
+            c!(
+                "release",
+                &[
+                    o!(
+                        &["-o", "--output"],
+                        &[File],
+                        "the directory of the kept releases"
+                    ),
+                    o!(&["--product"], &[Any], "the name of the product"),
+                    o!(&["--product-version"], &[Any], "the version of the product"),
+                    o!(
+                        &["--support-until"],
+                        &[Any],
+                        "the last day of the support period, such as 2031-12-31"
+                    ),
+                    o!(
+                        &["--sources"],
+                        &[File],
+                        "the builds' compiled source files, as a statement of compiled-sources or a directory of records"
+                    ),
+                    o!(&["--source-archive"], &[], "keep the sources as well"),
+                    o!(
+                        &["--sign"],
+                        &[],
+                        "sign the release with the keys of secret-key-files"
+                    ),
+                    o!(
+                        &["--scan-binaries"],
+                        &[],
+                        "list what Go and Rust binaries record"
+                    ),
+                    o!(
+                        &["--scan-sources"],
+                        &[],
+                        "list the dependencies in lock files of the sources"
+                    ),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                    o!(
+                        &["--fail-on"],
+                        &[OneOf(&[
+                            "any",
+                            "low",
+                            "medium",
+                            "high",
+                            "critical",
+                            "exploited"
+                        ])],
+                        "exit with status 2 on a finding of this severity or higher, or one known to be exploited"
+                    ),
+                ],
+                Some(Installable)
+            ),
+            c!(
+                "watch",
+                &[
+                    o!(
+                        &["--all"],
+                        &[],
+                        "scan the releases that are no longer supported as well"
+                    ),
+                    o!(&["--dry-run"], &[], "do not note what was seen"),
+                    o!(&["--report"], &[File], "write what is new to PATH as JSON"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                    o!(
+                        &["--fail-on"],
+                        &[OneOf(&[
+                            "any",
+                            "low",
+                            "medium",
+                            "high",
+                            "critical",
+                            "exploited"
+                        ])],
+                        "exit with status 2 on a finding of this severity or higher, or one known to be exploited"
+                    ),
+                ],
+                Some(File)
+            ),
+            c!(
+                "report",
+                &[
+                    o!(
+                        &["--aware"],
+                        &[Any],
+                        "when you became aware of the exploitation, such as 2026-12-30T14:05:00+01:00"
+                    ),
+                    o!(
+                        &["--fix-available"],
+                        &[Any],
+                        "when a fix or mitigation was available"
+                    ),
+                    o!(&["--json"], &[], "write the facts as JSON"),
+                    o!(&["-o", "--output"], &[File], "write to PATH"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                ],
+                Some(Any)
+            ),
+            c!(
+                "verify",
+                &[o!(
+                    &["--public-key"],
+                    &[Any],
+                    "a public key or a file with one, to trust as well"
+                )],
+                Some(File)
+            ),
+        ],
+    ),
     c!(
         "vuln-scan",
         &[

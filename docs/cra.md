@@ -1,0 +1,115 @@
+# The EU Cyber Resilience Act
+
+[Regulation (EU) 2024/2847](https://eur-lex.europa.eu/eli/reg/2024/2847/oj)
+gives duties to the manufacturers of products with digital elements. The duty
+to report (Article 14) applies since 11 September 2026, also to products that
+were on the market before. The rest applies from 11 December 2027.
+
+`cranix cra` gives evidence and drafts for some of these duties. Its output is
+no statement of conformity and no legal advice, and it submits nothing.
+
+## Keeping a release
+
+```console
+$ cranix vuln-db update --cve-list
+$ cranix cra release .#app -o releases --support-until 2031-12-31 --vex release.vex.json --sign
+kept app 1.4 in 'releases/app-1.4': 0 open findings, 12 dismissed since their code was not compiled
+```
+
+The directory of a release has:
+
+| File | Content |
+|---|---|
+| `sbom.cdx.json` | The SBOM in CycloneDX format, as of `cranix sbom` |
+| `provenance.json` | What each output was built from, as of `cranix provenance` |
+| `compiled-sources.json` | Which source files the compilers read, if the builds were [recorded](compiled-sources.md) |
+| `vex/01.json`, … | The assessments given with `--vex` |
+| `scan.json` | The report of the scan |
+| `not-compiled.vex.json` | The vulnerabilities in code that was not compiled, as OpenVEX |
+| `sources.tar.gz` | The sources, with `--source-archive` |
+| `release.json` | An in-toto statement with the hash of each file, the product, its version, the end of support and the open findings |
+| `release.dsse.json` | The same statement, signed with the keys of `secret-key-files`, with `--sign` |
+
+* The name and the version come from the package. `--product` and
+  `--product-version` give others.
+* Nothing is kept and the exit status is 2 while a finding that nobody has
+  assessed reaches `--fail-on`, by default any. An assessment is an OpenVEX or
+  CycloneDX statement given with `--vex`.
+* The records of builds come from the local store. `--sources` names a file or
+  a directory with others.
+* A release is kept as it was: a second one of the same name is refused.
+* `cranix cra verify releases/app-1.4 --public-key KEY` checks the signature
+  and the files. The other commands check the hashes of the files that they
+  read against `release.json`, and do not check the signature.
+
+## Watching the releases
+
+```console
+$ cranix vuln-db update --cve-list
+$ cranix cra watch releases --max-db-age 1d --report news.json
+new: CVE-2026-1234 critical 9.8 openssl 3.0.13 (unassessed, cpe:2.3:a:openssl:openssl, known to be exploited since 2026-12-29)
+  app 1.4: openssl 3.0.13
+  'cranix cra report CVE-2026-1234 releases' drafts the notifications
+```
+
+Each release is scanned with its own evidence and assessments, and with those
+of `--vex`. A finding is news once per release, and again when it becomes known
+to be exploited. `watch.json` in the directory notes what was seen;
+`--dry-run` leaves it as it is. The exit status is 2 when news reaches
+`--fail-on`, so that a daily job can alert. Releases whose support has ended
+are left out, unless `--all` is given.
+
+"Known to be exploited" means that CISA's catalogue lists it. The duty to
+report begins when the manufacturer becomes aware of an exploitation in any
+way, for example from a customer.
+
+## Drafting the notifications
+
+```console
+$ cranix cra report CVE-2026-1234 releases --aware 2026-12-30T14:05:00+01:00 -o CVE-2026-1234.md
+CVE-2026-1234 affects 1 of 2 kept releases; a person has to check and submit the drafts
+```
+
+The draft has the affected releases, the releases that fix it, the severity and
+the description, a section for each notification, and marks what a person has to
+fill in. `--json` gives the facts for another program.
+
+| Notification | Due | Counts from |
+|---|---|---|
+| Early warning | 24 hours | becoming aware of the exploitation, `--aware` |
+| Vulnerability notification | 72 hours | becoming aware of the exploitation, `--aware` |
+| Final report | 14 days | a corrective or mitigating measure being available, `--fix-available` |
+
+Without `--aware`, the time is when `cra watch` first saw the exploitation.
+Without `--fix-available`, it is that of the first kept release after the
+affected ones that does not have the vulnerability. The draft says so in both
+cases: check them. All of these are latest times, since each notification is
+due without undue delay.
+
+"Not found by the scan" says only that the database does not match the
+vulnerability to the release. A vulnerability in your own code is in no
+database, so that the draft names no affected release for it.
+
+The notifications go to the CSIRT designated as coordinator and to ENISA,
+through the single reporting platform.
+
+## What supports which requirement
+
+| Requirement | Support | Left to the manufacturer |
+|---|---|---|
+| Art. 13(5), due diligence for components of third parties | SBOM, scan and provenance of each release | Choosing and judging the components |
+| Art. 13(6), reporting and remediating vulnerabilities of components | `cra watch` names the component | Telling its maintainers and sharing the fix |
+| Art. 13(7), documenting vulnerabilities | Kept scans and assessments, `watch.json` | The risk assessment and its updates |
+| Art. 13(8), handling vulnerabilities in the support period | `cra watch` until `--support-until` | Determining the support period, at least five years unless the product is in use for less |
+| Art. 13(9), keeping security updates available for 10 years or the support period, whichever is longer | `--source-archive`, binary caches | Keeping them available |
+| Art. 13(13), keeping the technical documentation as long | One signed directory per release | Archiving it |
+| Art. 14(1) and (2), notifying exploited vulnerabilities | `cra report` drafts them with their deadlines | Deciding, completing and submitting |
+| Art. 14(3) and (4), notifying severe incidents | None | All |
+| Art. 14(8), informing users | A section of the draft | Informing them |
+| Annex I Part I (2)(a), no known exploitable vulnerabilities | `cra release` stops at findings that nobody assessed | The assessments, and vulnerabilities that no database has |
+| Annex I Part I, the other requirements | None | All |
+| Annex I Part II (1), identifying components and vulnerabilities, SBOM | SBOM and scan | Components that Nix does not build, such as firmware blobs without a version |
+| Annex I Part II (2) to (8), remediation, tests, disclosure, a policy, a contact address and updates | The assessments as OpenVEX can go with an advisory | All else |
+| Annex VII 2(b) and 8, SBOM in the technical documentation | `sbom.cdx.json` | The policy, the contact address and the distribution of updates |
+| Annex VII 2(c), production and monitoring | Provenance, compiled source files, `watch.json` | Describing and validating the processes |
+| Annex VII, the other parts | None | All, among them the risk assessment, test reports and the EU declaration of conformity |

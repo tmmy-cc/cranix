@@ -81,6 +81,8 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
         None => eval_target(&ev, cli, &t),
     }
     .map_err(|e| render_error(&ev, cli, &e))?;
+    // A NixOS configuration stands for its system.
+    let (value, _) = sbom_cmd::nixos_parts(&ev, &value).unwrap_or((value, Vec::new()));
     let mut drvs = Vec::new();
     collect_drvs(&ev, cli, &value, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
     if drvs.is_empty() {

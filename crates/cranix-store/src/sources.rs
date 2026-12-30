@@ -502,7 +502,12 @@ pub enum Origin<'a> {
 impl Store {
     /// The file with the source files that the build of `drv` compiled.
     pub fn sources_path(&self, drv: &StorePath) -> PathBuf {
-        self.state.join("sources").join(sources_file(drv))
+        self.sources_dir().join(sources_file(drv))
+    }
+
+    /// The directory with the records of builds.
+    pub fn sources_dir(&self) -> PathBuf {
+        self.state.join("sources")
     }
 
     /// Keeps `recording` as the one of `drv_path`.
