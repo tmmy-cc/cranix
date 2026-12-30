@@ -46,7 +46,6 @@ s() { echo "--- $1"; (eval "$1") 2>&1; echo "status $?"; }
 """
 
 REPLACE = [
-    (r"\x1b\[[0-9;]*m", ""),
     (r"^cranix debugger, compatible with Nix 2\.35$", "Nix 2.35.6 debugger"),
     (r"^cranix repl, compatible with Nix 2\.35$", "Nix 2.35.6"),
     (r"narHash=sha256-[0-9A-Za-z%/+=]+", "narHash=X"),
@@ -73,6 +72,8 @@ REPLACE = [
 # Lines that only one of them prints, or in words of its own.
 SKIP = re.compile(
     r".*CFPropertyListCreateFromXMLData|removing stale (link|temporary roots)|"
+    # A file inside of Nix.
+    r"evaluating file '«nix-internal»/|"
     # What the fetchers say.
     r"warning: flake '.*' is not locked|unpacking '|"
     r"(declare -x )?(__CF_USER_TEXT_ENCODING|BASH|LINENO|NIX_ATTRS_\w+|PATH|TOOL|LLVM_PROFILE_FILE|__LLVM_PROFILE_RT_INIT_ONCE|NIX_SSL_CERT_FILE)='?"
@@ -189,6 +190,8 @@ def run(tool, name, tmp):
     else:
         p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, **options)
         out = p.stdout.decode(errors="replace")
+    # A colour may begin in the middle of a path.
+    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
     for path, name in ((f"{nix}/store", "STORE"), (os.path.join(root, "work"), "WORK"), (home, "HOME"), (root, "ROOT")):
         out = out.replace(path, name)
     cases = [["(start)"]]

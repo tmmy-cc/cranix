@@ -132,10 +132,7 @@ impl Store {
             self.gc_in(session.as_ref(), action, specific, extra_roots, max_freed)?;
         // As Nix does, after a collection that deletes: the files of
         // `.links` that nothing links to any more.
-        if matches!(
-            action,
-            GcAction::DeleteDead | GcAction::DeleteSpecific | GcAction::DeleteDespiteRoots
-        ) {
+        if !matches!(action, GcAction::ReturnLive | GcAction::ReturnDead) {
             freed += self.remove_unused_links().unwrap_or(0);
         }
         Ok(Some((paths, freed)))

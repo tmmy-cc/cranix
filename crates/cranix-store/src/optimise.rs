@@ -212,6 +212,8 @@ impl Store {
     /// returns the bytes this frees.
     pub fn remove_unused_links(&self) -> Result<u64> {
         let links = self.real_dir().join(".links");
+        // Nix makes it with the store, and counts its size.
+        let _ = fs::create_dir(&links);
         let Ok(dir) = fs::read_dir(&links) else {
             return Ok(0);
         };
@@ -226,15 +228,30 @@ impl Store {
     }
 
     /// The bytes that the hard links of `.links` save.
-    pub fn hard_link_savings(&self) -> u64 {
-        let Ok(dir) = fs::read_dir(self.real_dir().join(".links")) else {
-            return 0;
-        };
-        dir.flatten()
-            .filter_map(|e| e.metadata().ok())
-            .map(|m| m.len() * m.nlink().saturating_sub(2))
-            .sum()
+    pub fn hard_link_savings(&self) -> i64 {
+        hard_link_savings(self.real_dir())
     }
+}
+
+/// The bytes that the hard links of `.links` in the store at `dir` save,
+/// less those that `.links` takes, as in Nix.
+pub fn hard_link_savings(dir: &Path) -> i64 {
+    let links = dir.join(".links");
+    let (Ok(files), Ok(own)) = (fs::read_dir(&links), fs::metadata(&links)) else {
+        return 0;
+    };
+    let saved: u64 = files
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len() * m.nlink().saturating_sub(2))
+        .sum();
+    saved as i64 - (own.blocks() * 512) as i64
+}
+
+/// [`show_bytes`] of a number that may be negative.
+pub fn show_signed_bytes(bytes: i64) -> String {
+    let sign = if bytes < 0 { "-" } else { "" };
+    format!("{sign}{}", show_bytes(bytes.unsigned_abs()))
 }
 
 /// A size as Nix 2.35 prints it for `store optimise`: in KiB, MiB or GiB.
@@ -252,6 +269,23 @@ pub fn show_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn savings_count_the_directory_of_links() {
+        let d = std::env::temp_dir().join(format!("cranix-savings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(".links")).unwrap();
+        fs::write(d.join(".links/x"), [0; 5000]).unwrap();
+        for n in ["a", "b", "c"] {
+            fs::hard_link(d.join(".links/x"), d.join(n)).unwrap();
+        }
+        let own = fs::metadata(d.join(".links")).unwrap().blocks() * 512;
+        assert_eq!(hard_link_savings(&d), 10000 - own as i64);
+        assert_eq!(hard_link_savings(&d.join("none")), 0);
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(show_signed_bytes(-4096), "-4.0 KiB");
+        assert_eq!(show_signed_bytes(0), "0.0 KiB");
+    }
 
     /// As in Nix, which links them where `ln` can.
     #[test]

@@ -139,7 +139,7 @@ impl Drop for Holder {
     fn drop(&mut self) {
         let paths = self.paths.get_mut().unwrap_or_else(|p| p.into_inner());
         if let Err(e) = self.db.release_holder(paths) {
-            eprintln!("warning: {e}");
+            crate::note!("warning: {e}");
         }
     }
 }
@@ -1310,7 +1310,7 @@ impl NixDb {
         if flock(&lock, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
             return Ok(());
         }
-        eprintln!("waiting for the big garbage collector lock...");
+        crate::note!("waiting for the big garbage collector lock...");
         flock(&lock, libc::LOCK_EX).map_err(|e| format!("locking '{}': {e}", lock_path.display()))
     }
 
@@ -1322,7 +1322,7 @@ impl NixDb {
         if flock(&lock, libc::LOCK_SH | libc::LOCK_NB).is_ok() {
             return Ok(lock);
         }
-        eprintln!("waiting for the big garbage collector lock...");
+        crate::note!("waiting for the big garbage collector lock...");
         flock(&lock, libc::LOCK_SH)
             .map_err(|e| format!("locking '{}': {e}", lock_path.display()))?;
         Ok(lock)

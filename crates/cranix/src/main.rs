@@ -16,6 +16,7 @@ use cranix_store::Store;
 use cranix_store::binary_cache::{read_signers, redact_url};
 use cranix_store::build::{BuildOptions, default_root};
 use cranix_store::gc_roots::GcAction;
+use cranix_store::optimise;
 use cranix_store::settings::{Kind, Settings};
 use cranix_store::substitute::{Substituters, open_cache};
 use cranix_store::wanted::Wanted;
@@ -1076,7 +1077,8 @@ fn run() -> Result<(), String> {
             }
             multicall::Plan::Native(n) => return multicall::run_native(n),
         }
-    } else if std::env::var_os(multicall::WORDS).is_none() {
+    } else if multicall::program().is_none() && std::env::var_os(multicall::WORDS).is_none() {
+        // What cranix starts itself has the words of its own commands.
         argv = options::tidy(argv, false)?;
     }
     run_command(argv)
@@ -3317,10 +3319,10 @@ fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String>
             let max = max.unwrap_or(u64::MAX);
             let (dead, freed) = collect_garbage(cli, store, GcAction::DeleteDead, max)?;
             // After the paths, as Nix prints it.
-            eprintln!(
-                "note: hard linking is currently saving {}",
-                cranix_store::optimise::show_bytes(store.hard_link_savings())
-            );
+            print_savings(match &cli.remote {
+                Some(uri) => optimise::hard_link_savings(Path::new(uri.store_dir().as_str())),
+                None => store.hard_link_savings(),
+            });
             println!(
                 "{} store paths deleted, {} freed",
                 dead.len(),
@@ -3405,6 +3407,13 @@ fn collect_garbage(
         progress_deleted(&paths, freed, max_freed);
     }
     Ok((paths, freed))
+}
+
+/// Says what hard links save, which is less than nothing where the directory
+/// of links takes more.
+fn print_savings(bytes: i64) {
+    let saved = optimise::show_signed_bytes(bytes);
+    eprintln!("note: hard linking is currently saving {saved}");
 }
 
 /// The paths a collection deleted, as Nix prints them, and whether it
@@ -3498,7 +3507,10 @@ fn cmd_store_delete(cli: &Cli, args: &[String]) -> Result<(), String> {
         eprintln!("deleting '{p}'");
     }
     eprintln!("deleting unused links...");
-    eprintln!("note: hard linking is currently saving 0.0 KiB");
+    print_savings(match &target {
+        Collected::Local(s) => s.hard_link_savings(),
+        Collected::Daemon(_, dir) => optimise::hard_link_savings(Path::new(dir.as_str())),
+    });
     println!(
         "{} store paths deleted, {} freed",
         dead.len(),
@@ -3608,7 +3620,10 @@ fn parse_store_path(dir: &cranix_core::StoreDir, s: &str) -> Result<StorePath, S
             let path = Path::new(&cwd()).join(s);
             Err(format!("path {path:?} is not in the Nix store"))
         }
-        None if s.starts_with('/') => Err(format!("path '{s}' is not in the Nix store")),
+        None if s.starts_with('/') => Err(match multicall::program() {
+            Some(_) => format!("path \"{s}\" is not in the Nix store"),
+            None => format!("path '{s}' is not in the Nix store"),
+        }),
         None => StorePath::from_base_name(&target),
     }
 }

@@ -188,7 +188,7 @@ fn latest(cli: &Cli, url: &str) -> Result<(StorePath, String), String> {
         })
         .map_err(|e| crate::render_error(&ev, cli, &e))?;
     if !path.starts_with(&format!("{}/", ev.store.dir.as_str())) {
-        return Err(format!("path '{path}' is not in the Nix store"));
+        return Err(format!("path \"{path}\" is not in the Nix store"));
     }
     Ok((ev.store.dir.parse(&path)?, path))
 }
