@@ -3245,9 +3245,13 @@ mod output_lock_tests {
         let mut fds = [0; 2];
         // SAFETY: `fds` has room for both descriptors.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // The shell keeps its own descriptors from 10 on.
+        // SAFETY: duplicates a descriptor that the test owns.
+        let high = unsafe { libc::fcntl(fds[1], libc::F_DUPFD, 100) };
+        assert!(high >= 100);
         let run = |sweep: bool| {
             let mut c = std::process::Command::new("/bin/sh");
-            c.args(["-c", &format!("true 2>/dev/null >&{}", fds[1])]);
+            c.args(["-c", &format!("true 2>/dev/null >&{high}")]);
             if sweep {
                 // SAFETY: close_on_exec makes system calls only.
                 unsafe {
@@ -3261,8 +3265,9 @@ mod output_lock_tests {
         };
         assert!(run(false));
         assert!(!run(true));
-        // SAFETY: the test owns both descriptors.
+        // SAFETY: the test owns the descriptors.
         unsafe {
+            libc::close(high);
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
