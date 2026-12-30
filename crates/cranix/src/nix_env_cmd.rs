@@ -359,6 +359,20 @@ fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval
     })
 }
 
+/// The file that `p` leads to, if there is one. On macOS the lookup fails
+/// with `EINVAL` when a link is replaced meanwhile, and is repeated.
+fn resolved(p: &Path) -> Result<Option<PathBuf>, String> {
+    let mut left = 100;
+    loop {
+        match std::fs::canonicalize(p) {
+            Ok(p) => return Ok(Some(p)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && left > 0 => left -= 1,
+            Err(e) => return Err(format!("resolving '{}': {e}", p.display())),
+        }
+    }
+}
+
 /// The elements of the profile's current generation.
 pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
     if profile.join("manifest.json").exists() {
@@ -368,11 +382,9 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
         ));
     }
     let manifest = profile.join("manifest.nix");
-    if !manifest.exists() {
+    let Some(target) = resolved(&manifest)? else {
         return Ok(Vec::new());
-    }
-    let target = std::fs::canonicalize(&manifest)
-        .map_err(|e| format!("resolving '{}': {e}", manifest.display()))?;
+    };
     let r = (|| -> cranix_eval::R<Vec<Elem>> {
         let target = target.to_string_lossy();
         ev.allow_file(&target);
