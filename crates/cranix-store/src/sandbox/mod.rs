@@ -348,6 +348,14 @@ pub(crate) enum Sandbox {
     Linux(linux::Chroot),
 }
 
+/// A command that runs `builder`, which gets its file name as `$0`.
+fn command_named(builder: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new(builder);
+    c.arg0(builder.rsplit('/').next().unwrap_or(builder));
+    c
+}
+
 impl Sandbox {
     /// Sets up the sandbox for a build whose temporary directory is `top`.
     pub fn prepare(
@@ -486,7 +494,7 @@ impl Sandbox {
     ) -> Command {
         match self {
             Sandbox::None => {
-                let mut c = Command::new(builder);
+                let mut c = command_named(builder);
                 set_cgroup(&mut c, join);
                 c.args(args).current_dir(top);
                 c
@@ -499,7 +507,7 @@ impl Sandbox {
     fn command_for(&self, builder: &str, args: &[String], top: &Path) -> Command {
         match self {
             Sandbox::None => {
-                let mut c = Command::new(builder);
+                let mut c = command_named(builder);
                 c.args(args).current_dir(top);
                 c
             }

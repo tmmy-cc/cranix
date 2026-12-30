@@ -48,9 +48,7 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
             // The formatter's output goes to standard output either way.
             "--json" => {}
             f if f.starts_with('-') => {
-                return Err(format!(
-                    "unrecognised flag '{f}'\nTry 'cranix --help' for more information."
-                ));
+                return Err(format!("unrecognised flag '{f}'{}", crate::try_help()));
             }
             a => targets.push(a.to_string()),
         }
@@ -71,7 +69,7 @@ pub fn cmd_formatter(cli: &Cli, args: &[String], fmt: bool) -> Result<(), String
     let ev = flake_cmd::new_eval(cli, flags.impure)?;
     (|| -> Result<(), String> {
         let formatter = select_formatter(&ev, cli, &flags, &flake)?;
-        let drvs = flake_cmd::drvs_of(&ev, &formatter).map_err(|e| e.to_string())?;
+        let drvs = flake_cmd::drvs_of(&ev, cli, &formatter).map_err(|e| e.to_string())?;
         let outs = flake_cmd::realise(&ev, cli, &drvs)?;
         if let Some(o) = outs.first() {
             // Only a warning: the formatter may be a portable program.

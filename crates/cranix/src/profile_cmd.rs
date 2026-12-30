@@ -3,21 +3,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::LazyLock;
 
 use cranix_core::StorePath;
-use cranix_eval::Eval;
+use cranix_eval::flake::flakeref::{self, FlakeRef};
+use cranix_eval::{Eval, Value};
+use cranix_store::buildenv::Package;
+use regex::Regex;
 use serde_json::{Value as J, json};
 
 use crate::flake_cmd::{self, FlakeFlags};
-use crate::profiles::{self, DrvName};
-use crate::{Cli, cwd, render_error};
+use crate::installable::{self, Item, Outputs};
+use crate::profiles::{self, DrvName, EnvError};
+use crate::{Cli, render_error};
 
 const USAGE: &str = "\
 usage: cranix profile COMMAND [--profile PATH] ...
 commands:
-  install INSTALLABLE... [--priority N]   flake references, store paths, or -f FILE ATTR / --expr E ATTR
+  add INSTALLABLE... [--priority N]   flake references, store paths, or -f FILE ATTR / --expr E ATTR
   remove NAME|PATH... | --all | --regex RE
-  upgrade NAME... | --all
+  upgrade NAME|PATH... | --all | --regex RE [--dry-run]
   list [--json]
   rollback [--to N] [--dry-run]
   history
@@ -30,7 +36,67 @@ pub struct Source {
     pub original_url: String,
     pub url: String,
     pub attr_path: String,
+    /// `null`, or the names after `^`.
     pub outputs: J,
+}
+
+impl Source {
+    /// The outputs, as they are written after an attribute path.
+    fn outputs_spec(&self) -> String {
+        match &self.outputs {
+            J::Array(a) => {
+                let names: Vec<&str> = a.iter().filter_map(J::as_str).collect();
+                format!("^{}", names.join(","))
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// The outputs that installing this again takes.
+    fn outputs(&self) -> Outputs {
+        let names = self.outputs.as_array()?.iter().filter_map(J::as_str);
+        let names: BTreeSet<String> = names.map(String::from).collect();
+        Some((!names.contains("*")).then_some(names))
+    }
+
+    fn flake_ref(url: &str) -> Option<FlakeRef> {
+        flakeref::parse(url, None, true, true).ok()
+    }
+
+    /// The name Nix takes from the URL: that of the attribute, else that of
+    /// the repository or directory.
+    fn name(&self) -> Option<String> {
+        static ATTR: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^((?:[a-zA-Z0-9_-]+\.)*)([a-zA-Z0-9_-]+)$").unwrap());
+        let is_name = |s: &&str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        };
+        let (url, query) = match self.original_url.split_once('?') {
+            Some((u, q)) => (u, q),
+            None => (self.original_url.as_str(), ""),
+        };
+        if let Some(dir) = query.split('&').find_map(|q| q.strip_prefix("dir=")) {
+            return Some(cranix_fetchers::url::percent_decode(dir).unwrap_or_else(|_| dir.into()));
+        }
+        if let Some(c) = ATTR.captures(&self.attr_path)
+            && &c[1] != "defaultPackage."
+            && &c[2] != "default"
+        {
+            return Some(c[2].to_string());
+        }
+        let (scheme, path) = url.split_once(':')?;
+        let mut parts = path.split('/');
+        if matches!(scheme, "github" | "gitlab" | "sourcehut") {
+            let owner = parts.next().filter(is_name);
+            if let (Some(_), Some(repo)) = (owner, parts.next().filter(is_name)) {
+                return Some(repo.to_string());
+            }
+        }
+        let (_, last) = path.rsplit_once('/')?;
+        Some(last).filter(is_name).map(String::from)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -45,7 +111,7 @@ impl Element {
     /// Nix's identifier: the source, or the names of the store paths.
     fn identifier(&self) -> String {
         match &self.source {
-            Some(s) => format!("{}#{}", s.original_url, s.attr_path),
+            Some(s) => format!("{}#{}{}", s.original_url, s.attr_path, s.outputs_spec()),
             None => {
                 let names: BTreeSet<String> = self
                     .store_paths
@@ -57,20 +123,17 @@ impl Element {
         }
     }
 
-    /// The name an element gets in the manifest: the last component of
-    /// its attribute path, else its identifier.
     fn default_name(&self) -> String {
-        if let Some(s) = &self.source {
-            let last = s.attr_path.rsplit('.').next().unwrap_or("");
-            if !last.is_empty() && last != "default" {
-                return last.to_string();
-            }
-            let base = s.original_url.split(['?', '#']).next().unwrap_or("");
-            if let Some(n) = base.rsplit(['/', ':']).find(|c| !c.is_empty()) {
-                return n.to_string();
-            }
+        let name = self.source.as_ref().and_then(Source::name);
+        name.unwrap_or_else(|| self.identifier())
+    }
+
+    /// What installs the element.
+    fn installables(&self) -> String {
+        match &self.source {
+            Some(_) => self.identifier(),
+            None => Vec::from_iter(self.store_paths.iter().cloned()).join(" "),
         }
-        self.identifier()
     }
 
     fn versions(&self) -> BTreeSet<String> {
@@ -87,7 +150,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    fn add(&mut self, e: Element) -> String {
+    fn add(&mut self, e: Element) {
         let name = e.default_name();
         let mut final_name = name.clone();
         let mut i = 1;
@@ -95,8 +158,7 @@ impl Manifest {
             final_name = format!("{name}-{i}");
             i += 1;
         }
-        self.elements.insert(final_name.clone(), e);
-        final_name
+        self.elements.insert(final_name, e);
     }
 
     fn parse_element(v: &J, version: u64) -> Result<Element, String> {
@@ -166,7 +228,7 @@ impl Manifest {
         } else if profile.join("manifest.nix").exists() {
             for e in crate::nix_env_cmd::installed(ev, profile)? {
                 m.add(Element {
-                    store_paths: e.outputs.into_iter().map(|(_, p)| p).collect(),
+                    store_paths: BTreeSet::from([e.out_path]),
                     active: true,
                     priority: 5,
                     source: None,
@@ -199,170 +261,367 @@ impl Manifest {
         json!({ "elements": es, "version": 3 })
     }
 
-    /// Builds the user environment and makes it the profile's next
-    /// generation.
-    fn write(&self, cli: &Cli, ev: &Eval, profile: &Path) -> Result<(), String> {
+    /// Makes the packages the profile's next generation.
+    fn write(&self, cli: &Cli, ev: &Eval, profile: &Path) -> Result<(), EnvError> {
         let store = &ev.store;
         let mut refs = BTreeSet::new();
         let mut packages = Vec::new();
         for e in self.elements.values() {
-            refs.extend(
-                e.store_paths
-                    .iter()
-                    .filter_map(|p| store.dir.to_store_path(p))
-                    .map(|(p, _)| p),
-            );
-            packages.push((
-                e.store_paths.iter().cloned().collect(),
-                e.active,
-                e.priority,
-            ));
+            for p in &e.store_paths {
+                refs.extend(store.dir.to_store_path(p).map(|(p, _)| p));
+                packages.push(Package {
+                    path: p.clone(),
+                    active: e.active,
+                    priority: e.priority,
+                });
+            }
         }
         let json = self.to_json().to_string();
-        profiles::fetch_from_remote(cli, store, &refs)?;
-        let manifest = store.add_text("manifest.json", json.as_bytes(), &refs)?;
-        profiles::build_user_env(
-            cli,
-            ev,
-            profile,
-            "profile",
-            &packages,
-            manifest,
-            Some((&json, &refs)),
-        )?;
-        Ok(())
+        profiles::write_profile(cli, store, profile, &packages, refs, &json)
+    }
+
+    /// Explains which package of the profile has a file of a new one.
+    fn conflict(&self, a: &str, b: &str, priority: i64) -> Option<String> {
+        let of = |name: &String, e: &Element| {
+            let has = |f: &&str| e.store_paths.iter().any(|p| f.starts_with(p.as_str()));
+            let file = [a, b].into_iter().find(has)?;
+            Some((file.to_string(), name.clone(), e.installables()))
+        };
+        let (old_file, old, _) = self.elements.iter().find_map(|(n, e)| of(n, e))?;
+        let (new_file, _, new) = self.elements.iter().rev().find_map(|(n, e)| of(n, e))?;
+        let exe = crate::multicall::program().unwrap_or("cranix");
+        Some(format!(
+            "An existing package already provides the following file:
+
+  \"{old_file}\"
+
+This is the conflicting file from the new package:
+
+  \"{new_file}\"
+
+To remove the existing package:
+
+  {exe} profile remove {old}
+
+The new package can also be added next to the existing one by assigning a different priority.
+The conflicting packages have a priority of {priority}.
+To prioritise the new package:
+
+  {exe} profile add {new} --priority {}
+
+To prioritise the existing package:
+
+  {exe} profile add {new} --priority {}
+",
+            priority - 1,
+            priority + 1
+        ))
     }
 }
 
-/// The store paths to install from an evaluated installable: the outputs
-/// in `meta.outputsToInstall`, else `out` or the selected output.
-fn install_paths(
-    cli: &Cli,
-    ev: &Eval,
-    v: &cranix_eval::Value,
-) -> Result<(Vec<String>, Option<i64>), String> {
-    let mut wanted = Vec::new();
-    let mut priority = None;
-    let r = (|| -> cranix_eval::R<()> {
-        let v = ev.force(v)?;
-        let items: Vec<cranix_eval::Value> = match &v {
-            cranix_eval::Value::List(l) => l.iter().map(|x| x.get()).collect(),
-            _ => vec![v.clone()],
-        };
-        for item in items {
-            let e = crate::nix_env_cmd::elem_of(ev, &item, "")?;
-            if let Some(p) = e.meta.get("priority").and_then(J::as_i64) {
-                priority = Some(p);
-            }
-            let drv = e
-                .drv_path
-                .as_deref()
-                .and_then(|d| ev.store.dir.to_store_path(d))
-                .map(|(p, _)| p);
-            for (o, p) in &e.outputs {
-                wanted.push((drv.clone(), o.clone(), p.clone()));
-            }
-        }
-        Ok(())
-    })();
-    r.map_err(|e| render_error(ev, cli, &e))?;
-    let drvs: Vec<_> = wanted
-        .iter()
-        .filter_map(|(d, o, _)| Some((d.clone()?, o.clone())))
-        .collect();
-    if !drvs.is_empty() {
-        flake_cmd::realise(ev, cli, &drvs)?;
-    }
-    Ok((wanted.into_iter().map(|(_, _, p)| p).collect(), priority))
+/// What a flake installable is, before it is built.
+struct FlakeItem {
+    source: Source,
+    priority: Option<i64>,
+    items: Vec<Item>,
 }
 
-/// Evaluates `-f FILE ATTR` or `--expr E ATTR`.
-fn eval_file(
+/// Locks and evaluates the flake installable `spec`, of which `outputs` are
+/// wanted.
+fn flake_item(
     cli: &Cli,
     ev: &Eval,
-    file: Option<&str>,
-    expr: Option<&str>,
-    attr: &str,
-) -> Result<cranix_eval::Value, String> {
-    let r = (|| {
-        let mut v = match (expr, file) {
-            (Some(e), _) => ev.eval_string(e, &cwd())?,
-            (None, Some(f)) => crate::import_file(ev, f)?,
-            (None, None) => unreachable!(),
-        };
-        v = crate::auto_call(ev, cli, v)?;
-        for k in flake_cmd::parse_attr_path(attr) {
-            v = match ev.force_attrs(&v)?.get(&cranix_eval::value::Sym::new(&k)) {
-                Some(x) => crate::auto_call(ev, cli, x.clone())?,
-                None => {
-                    return cranix_eval::eval::err(format!(
-                        "attribute '{k}' in selection path '{attr}' not found"
-                    ));
-                }
-            };
+    flags: &FlakeFlags,
+    spec: &str,
+    outputs: &Outputs,
+) -> Result<FlakeItem, String> {
+    let r = (|| -> cranix_eval::R<_> {
+        let inst = flake_cmd::lock_installable(ev, flags, spec)?;
+        let sel = flake_cmd::eval_locked(ev, cli, &inst, flake_cmd::Kind::Build)?;
+        let mut items = Vec::new();
+        installable::flake_items(ev, spec, &sel, outputs, &mut items)?;
+        let mut priority = None;
+        if let Value::Attrs(a) = ev.force(&sel.value)?
+            && let Some(meta) = a.get_str("meta")
+            && let Some(p) = ev.force_attrs(&meta)?.get_str("priority")
+        {
+            priority = Some(ev.force_int(&p)?);
         }
-        Ok(v)
+        Ok(FlakeItem {
+            source: Source {
+                original_url: inst.flake_ref.to_string(),
+                url: inst.locked.flake.locked_ref.to_string(),
+                attr_path: sel.attr_path,
+                outputs: match outputs {
+                    None => J::Null,
+                    Some(None) => json!(["*"]),
+                    Some(Some(names)) => json!(names),
+                },
+            },
+            priority,
+            items,
+        })
     })();
     r.map_err(|e| render_error(ev, cli, &e))
 }
 
-/// A store path given on the command line, following symlinks such as
-/// `./result` into the store.
-fn store_path_arg(ev: &Eval, a: &str) -> Option<String> {
-    let p = if a.starts_with('/') {
-        PathBuf::from(a)
-    } else {
-        Path::new(&cwd()).join(a)
-    };
-    let s = p.to_string_lossy();
-    if let Some((sp, _)) = ev.store.dir.to_store_path(&s) {
-        return Some(ev.store.dir.print(&sp));
+/// The store paths of each of `groups`, which are built together.
+fn realise(cli: &Cli, ev: &Eval, groups: Vec<Vec<Item>>) -> Result<Vec<BTreeSet<String>>, String> {
+    let mut paths = vec![BTreeSet::new(); groups.len()];
+    let of: Vec<usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(n, g)| std::iter::repeat_n(n, g.len()))
+        .collect();
+    for m in flake_cmd::realise_items(ev, cli, groups.into_iter().flatten())? {
+        paths[of[m.number]].insert(m.path);
     }
-    let target = std::fs::canonicalize(&p).ok()?;
-    ev.store
-        .dir
-        .to_store_path(&target.to_string_lossy())
-        .map(|(sp, _)| ev.store.dir.print(&sp))
+    Ok(paths)
 }
 
-/// Locks and evaluates a flake installable, returning its source and
-/// store paths.
-fn flake_element(cli: &Cli, ev: &Eval, flags: &FlakeFlags, spec: &str) -> Result<Element, String> {
-    let r = (|| -> cranix_eval::R<_> {
-        let inst = flake_cmd::lock_installable(ev, flags, spec)?;
-        let sel = flake_cmd::eval_locked(ev, cli, &inst, flake_cmd::Kind::Build)?;
-        let original_url = inst.flake_ref.to_string();
-        let url = inst.locked.flake.locked_ref.to_string();
-        Ok((sel, original_url, url))
-    })();
-    let (sel, original_url, url) = r.map_err(|e| render_error(ev, cli, &e))?;
-    let (paths, priority) = install_paths(cli, ev, &sel.value)?;
-    Ok(Element {
-        store_paths: paths.into_iter().collect(),
-        active: true,
-        priority: priority.unwrap_or(5),
-        source: Some(Source {
-            original_url,
-            url,
-            attr_path: sel.attr_path,
-            outputs: J::Null,
-        }),
+fn add(
+    cli: &Cli,
+    ev: &Rc<Eval>,
+    source: &installable::Source,
+    c: &Common,
+    mut specs: Vec<String>,
+) -> Result<(), String> {
+    if specs.is_empty() {
+        specs.push(".".into());
+    }
+    let mut m = Manifest::read(ev, &c.profile)?;
+    let mut groups = Vec::new();
+    let mut sources = Vec::new();
+    for spec in &specs {
+        let (prefix, outputs) = installable::split_outputs(spec);
+        if source.is_value() || installable::names_store_path(&ev.store.dir, spec) {
+            let mut slot = Some(ev.clone());
+            let spec = std::slice::from_ref(spec);
+            let items = installable::items_of(cli, source, spec, &ev.store.dir, &mut slot)?;
+            groups.extend(items);
+            sources.push((None, None));
+            continue;
+        }
+        let i = flake_item(cli, ev, &source.flags, prefix, &outputs)?;
+        groups.push(i.items);
+        sources.push((Some(i.source), i.priority));
+    }
+    for (store_paths, (source, priority)) in realise(cli, ev, groups)?.into_iter().zip(sources) {
+        if store_paths.is_empty() {
+            continue;
+        }
+        let e = Element {
+            store_paths,
+            active: true,
+            priority: c.priority.or(priority).unwrap_or(5),
+            source,
+        };
+        let name = e.default_name();
+        let same = |old: &Element| {
+            let of = |e: &Element| {
+                let s = e.source.as_ref()?;
+                Some((s.original_url.clone(), s.attr_path.clone()))
+            };
+            old.priority == e.priority && of(old).is_some() && of(old) == of(&e)
+        };
+        if m.elements.get(&name).is_some_and(same) {
+            cranix_fetchers::warn(format!("'{name}' is already added"));
+            continue;
+        }
+        m.add(e);
+    }
+    m.write(cli, ev, &c.profile).map_err(|e| match &e {
+        EnvError::Conflict { a, b, priority } => {
+            m.conflict(a, b, *priority).unwrap_or_else(|| e.to_string())
+        }
+        EnvError::Other(e) => e.clone(),
     })
 }
 
+/// What selects packages of a profile.
+enum Matcher {
+    All,
+    Name(String),
+    Path(StorePath, String),
+    Regex(Regex, String),
+}
+
+impl Matcher {
+    fn title(&self) -> String {
+        match self {
+            Matcher::All => "--all".into(),
+            Matcher::Name(n) => format!("Package name '{n}'"),
+            Matcher::Path(p, _) => format!("Store path '{p}'"),
+            Matcher::Regex(_, r) => format!("Regex '{r}'"),
+        }
+    }
+
+    fn matches(&self, name: &str, e: &Element) -> bool {
+        match self {
+            Matcher::All => true,
+            Matcher::Name(n) => n == name,
+            Matcher::Path(_, p) => e.store_paths.contains(p),
+            Matcher::Regex(r, _) => r.is_match(&e.identifier()),
+        }
+    }
+}
+
+impl Common {
+    /// The matchers for the options and `names`.
+    fn matchers(&mut self, ev: &Eval, names: &[String]) -> Result<Vec<Matcher>, String> {
+        let mut out = std::mem::take(&mut self.matchers);
+        for a in names {
+            if let Ok(n) = a.parse::<u64>() {
+                return Err(format!(
+                    "'{} profile' no longer supports indices ('{n}')",
+                    crate::multicall::program().unwrap_or("cranix")
+                ));
+            }
+            out.push(match ev.store.dir.parse(a) {
+                Ok(p) => Matcher::Path(p, a.clone()),
+                Err(_) => Matcher::Name(a.clone()),
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// The names of the packages that `matchers` select.
+fn matching(m: &Manifest, matchers: &[Matcher]) -> Result<BTreeSet<String>, String> {
+    if matchers.is_empty() {
+        return Err("No packages specified.".into());
+    }
+    if matchers.len() > 1 && matchers.iter().any(|m| matches!(m, Matcher::All)) {
+        return Err("--all cannot be used with package names or regular expressions.".into());
+    }
+    let mut out = BTreeSet::new();
+    if m.elements.is_empty() {
+        cranix_fetchers::warn("There are no packages in the profile.");
+        return Ok(out);
+    }
+    for r in matchers {
+        let hits = m.elements.iter().filter(|(n, e)| r.matches(n, e));
+        let hits: Vec<String> = hits.map(|(n, _)| n.clone()).collect();
+        if hits.is_empty() {
+            let title = r.title();
+            cranix_fetchers::warn(format!(
+                "{title} does not match any packages in the profile."
+            ));
+        }
+        out.extend(hits);
+    }
+    Ok(out)
+}
+
+/// Says that no package was selected for what `verb` tells.
+fn nothing_to(verb: &str) {
+    let exe = crate::multicall::program().unwrap_or("cranix");
+    cranix_fetchers::warn(format!(
+        "No packages to {verb}. Use '{exe} profile list' to see the current profile."
+    ));
+}
+
+fn remove(cli: &Cli, ev: &Eval, c: &mut Common, names: &[String]) -> Result<(), String> {
+    let matchers = c.matchers(ev, names)?;
+    let mut m = Manifest::read(ev, &c.profile)?;
+    let names = matching(&m, &matchers)?;
+    if names.is_empty() {
+        nothing_to("remove");
+        return Ok(());
+    }
+    for name in &names {
+        if let Some(e) = m.elements.remove(name) {
+            eprintln!("removing '{}'", e.identifier());
+        }
+    }
+    eprintln!(
+        "removed {} packages, kept {} packages",
+        names.len(),
+        m.elements.len()
+    );
+    m.write(cli, ev, &c.profile).map_err(|e| e.to_string())
+}
+
+fn upgrade(
+    cli: &Cli,
+    ev: &Eval,
+    flags: &FlakeFlags,
+    c: &mut Common,
+    names: &[String],
+) -> Result<(), String> {
+    let matchers = c.matchers(ev, names)?;
+    let mut m = Manifest::read(ev, &c.profile)?;
+    let names = matching(&m, &matchers)?;
+    if names.is_empty() {
+        nothing_to("upgrade");
+        return Ok(());
+    }
+    let mut checked = false;
+    let (mut groups, mut changed) = (Vec::new(), Vec::new());
+    for name in names {
+        let e = &m.elements[&name];
+        let left = |why: &str| {
+            cranix_fetchers::warn(format!("Found package '{}', but {why}!", e.identifier()));
+        };
+        let Some(s) = &e.source else {
+            left("it was not added from a flake, so it can't be checked for upgrades");
+            continue;
+        };
+        if Source::flake_ref(&s.original_url).is_some_and(|r| r.input.is_locked()) {
+            left("it was added from a locked flake reference so it can't be upgraded");
+            continue;
+        }
+        checked = true;
+        let spec = format!("{}#.{}", s.original_url, s.attr_path);
+        let new = flake_item(cli, ev, flags, &spec, &s.outputs())?;
+        let locked = Source::flake_ref(&new.source.url).is_some_and(|r| r.input.is_locked());
+        if locked && new.source.url == s.url {
+            continue;
+        }
+        eprintln!(
+            "upgrading '{}' from flake '{}' to '{}'",
+            s.attr_path, s.url, new.source.url
+        );
+        groups.push(new.items);
+        changed.push((name, new.source));
+    }
+    if !checked {
+        cranix_fetchers::warn("Found some packages but none of them could be upgraded.");
+        return Ok(());
+    }
+    if c.dry_run {
+        return Ok(());
+    }
+    for (paths, (name, source)) in realise(cli, ev, groups)?.into_iter().zip(changed) {
+        if let Some(e) = m.elements.get_mut(&name) {
+            (e.store_paths, e.source) = (paths, Some(source));
+        }
+    }
+    m.write(cli, ev, &c.profile).map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
 struct Common {
     profile: PathBuf,
     dry_run: bool,
-    all: bool,
     json: bool,
     priority: Option<i64>,
-    file: Option<String>,
-    expr: Option<String>,
-    regex: Vec<String>,
+    matchers: Vec<Matcher>,
     to: Option<u64>,
     older_than: Option<String>,
-    rest: Vec<String>,
 }
+
+/// The sub-commands, with the options of each beside `--profile`.
+const COMMANDS: &[(&str, &[&str])] = &[
+    ("add", &["--priority"]),
+    ("diff-closures", &[]),
+    ("history", &[]),
+    ("list", &["--json"]),
+    ("remove", &["--all", "--regex"]),
+    ("rollback", &["--to", "--dry-run"]),
+    ("upgrade", &["--all", "--regex", "--dry-run"]),
+    ("wipe-history", &["--older-than", "--dry-run"]),
+];
 
 pub fn cmd_profile(
     cli: &Cli,
@@ -370,223 +629,113 @@ pub fn cmd_profile(
     json_pretty: &crate::JsonPretty,
 ) -> Result<(), String> {
     let Some((sub, args)) = args.split_first() else {
-        return Err(USAGE.into());
+        let names: Vec<&str> = COMMANDS.iter().map(|(n, _)| *n).collect();
+        return Err(format!(
+            "{} profile requires a sub-command. Available sub-commands:\n\n  \u{b7} {}",
+            crate::multicall::program().unwrap_or("cranix"),
+            names.join("\n  \u{b7} ")
+        ));
+    };
+    if matches!(sub.as_str(), "-h" | "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let sub = match sub.as_str() {
+        "install" => {
+            cranix_fetchers::warn("'install' is a deprecated alias for 'add'");
+            "add"
+        }
+        s => s,
+    };
+    let Some((_, options)) = COMMANDS.iter().find(|(n, _)| *n == sub) else {
+        return Err(format!("'{sub}' is not a recognised command"));
     };
     let mut args = args.to_vec();
-    let flags = flake_cmd::take_flake_flags(&mut args)?;
-    // A file is evaluated impurely, as in Nix.
-    let file = |a: &String| matches!(a.as_str(), "-f" | "--file");
-    let ev = flake_cmd::new_eval(cli, flags.impure || args.iter().any(file))?;
-    let mut c = Common {
-        profile: PathBuf::new(),
-        dry_run: false,
-        all: false,
-        json: false,
-        priority: None,
-        file: None,
-        expr: None,
-        regex: Vec::new(),
-        to: None,
-        older_than: None,
-        rest: Vec::new(),
-    };
-    let mut it = args.iter();
+    let source = installable::take_source(&mut args)?;
+    let mut c = Common::default();
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut val = || {
             it.next()
-                .cloned()
-                .ok_or_else(|| format!("{a} requires an argument"))
+                .ok_or_else(|| format!("flag '{a}' requires 1 argument(s), but only 0 were given"))
+        };
+        let mut number = || {
+            let v = val()?;
+            v.parse::<i64>()
+                .map_err(|_| format!("'{v}' is not an integer"))
         };
         match a.as_str() {
             "--profile" => c.profile = PathBuf::from(val()?),
-            "--dry-run" => c.dry_run = true,
-            "--all" => c.all = true,
-            "--json" => c.json = true,
-            "--priority" => {
-                c.priority = Some(val()?.parse().map_err(|_| "invalid --priority value")?)
-            }
-            "-f" | "--file" => c.file = Some(val()?),
-            "--expr" => c.expr = Some(val()?),
-            "--regex" => c.regex.push(val()?),
-            "--to" => c.to = Some(val()?.parse().map_err(|_| "invalid --to value")?),
-            "--older-than" => c.older_than = Some(val()?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
             }
-            _ => c.rest.push(a.clone()),
+            _ if installable::is_verbosity(&a) => {}
+            f if f.starts_with('-') && !options.contains(&f) => {
+                return Err(installable::unknown_flag(f));
+            }
+            "--dry-run" => c.dry_run = true,
+            "--json" => c.json = true,
+            "--priority" => c.priority = Some(number()?),
+            "--to" => {
+                let v = val()?;
+                let n = v.parse().map_err(|_| format!("'{v}' is not an integer"))?;
+                c.to = Some(n);
+            }
+            "--older-than" => c.older_than = Some(val()?),
+            "--all" => c.matchers.push(Matcher::All),
+            "--regex" => {
+                let r = val()?;
+                let compiled = Regex::new(&format!("(?i)^(?:{r})$")).map_err(|e| e.to_string())?;
+                c.matchers.push(Matcher::Regex(compiled, r));
+            }
+            _ => rest.push(a),
         }
+    }
+    if !matches!(sub, "add" | "remove" | "upgrade")
+        && let Some(a) = rest.first()
+    {
+        return Err(format!("unexpected argument '{a}'"));
     }
     if c.profile.as_os_str().is_empty() {
         c.profile = profiles::default_profile(&cli.settings);
     }
     c.profile = profiles::absolute(&c.profile)?;
     let profile = c.profile.clone();
-    match sub.as_str() {
-        "install" | "add" => {
-            let mut m = Manifest::read(&ev, &profile)?;
-            let mut added = Vec::new();
-            for a in &c.rest {
-                let mut e = if c.file.is_some() || c.expr.is_some() {
-                    let v = eval_file(cli, &ev, c.file.as_deref(), c.expr.as_deref(), a)?;
-                    let (paths, priority) = install_paths(cli, &ev, &v)?;
-                    Element {
-                        store_paths: paths.into_iter().collect(),
-                        active: true,
-                        priority: priority.unwrap_or(5),
-                        source: None,
-                    }
-                } else if let Some(p) = store_path_arg(&ev, a)
-                    .filter(|_| !flake_cmd::is_installable(a) || a.starts_with('/'))
-                {
-                    let paths = if p.ends_with(".drv") {
-                        let sp = ev.store.dir.parse(&p)?;
-                        let drv = ev.store.read_derivation(&sp)?;
-                        let outs: Vec<_> = drv
-                            .outputs
-                            .keys()
-                            .map(|o| (sp.clone(), o.clone()))
-                            .collect();
-                        flake_cmd::realise(&ev, cli, &outs)?
-                    } else {
-                        vec![p]
-                    };
-                    Element {
-                        store_paths: paths.into_iter().collect(),
-                        active: true,
-                        priority: 5,
-                        source: None,
-                    }
-                } else {
-                    flake_element(cli, &ev, &flags, a)?
-                };
-                if let Some(p) = c.priority {
-                    e.priority = p;
-                }
-                added.push(m.add(e));
-            }
-            if c.rest.is_empty() {
-                return Err("'profile install' requires at least one installable".into());
-            }
-            if c.dry_run {
-                return Ok(());
-            }
-            m.write(cli, &ev, &profile)
-        }
-        "remove" => {
-            let mut m = Manifest::read(&ev, &profile)?;
-            let res: Vec<regex::Regex> = c
-                .regex
-                .iter()
-                .map(|r| regex::Regex::new(&format!("^(?:{r})$")).map_err(|e| e.to_string()))
-                .collect::<Result<_, _>>()?;
-            let mut matched = BTreeSet::new();
-            let before = m.elements.len();
-            m.elements.retain(|name, e| {
-                let hit = c.all
-                    || c.rest.iter().any(|a| {
-                        let hit = a == name
-                            || store_path_arg(&ev, a).is_some_and(|p| e.store_paths.contains(&p));
-                        if hit {
-                            matched.insert(a.clone());
-                        }
-                        hit
-                    })
-                    || res.iter().any(|r| r.is_match(name));
-                if hit {
-                    eprintln!("removing '{}'", e.identifier());
-                }
-                !hit
-            });
-            let removed = before - m.elements.len();
-            for a in c.rest.iter().filter(|a| !matched.contains(*a)) {
-                cranix_fetchers::warn(format!(
-                    "'{a}' does not match any packages in '{}'",
-                    profile.display()
-                ));
-            }
-            if removed == 0 {
-                cranix_fetchers::warn("Use 'cranix profile list' to see the current profile.");
-                return Ok(());
-            }
-            if c.dry_run {
-                return Ok(());
-            }
-            m.write(cli, &ev, &profile)
-        }
-        "upgrade" => {
-            let mut m = Manifest::read(&ev, &profile)?;
-            let mut changed = false;
-            let names: Vec<String> = m.elements.keys().cloned().collect();
-            for name in names {
-                if !c.all && !c.rest.is_empty() && !c.rest.contains(&name) {
-                    continue;
-                }
-                let e = m.elements[&name].clone();
-                let Some(s) = &e.source else {
-                    if c.rest.contains(&name) {
-                        cranix_fetchers::warn(format!(
-                            "'{name}' was not installed from a flake and cannot be upgraded"
-                        ));
-                    }
-                    continue;
-                };
-                let spec = format!("{}#.{}", s.original_url, s.attr_path);
-                let new = flake_element(cli, &ev, &flags, &spec)?;
-                let new_src = new.source.clone().unwrap();
-                if new.store_paths == e.store_paths && new_src.url == s.url {
-                    continue;
-                }
-                eprintln!(
-                    "upgrading '{name}' from flake '{}' to '{}'",
-                    s.url, new_src.url
-                );
-                let mut up = e.clone();
-                up.store_paths = new.store_paths;
-                up.source = Some(Source {
-                    url: new_src.url,
-                    ..s.clone()
-                });
-                m.elements.insert(name, up);
-                changed = true;
-            }
-            if !changed || c.dry_run {
-                return Ok(());
-            }
-            m.write(cli, &ev, &profile)
-        }
+    // A file is evaluated impurely, as in Nix.
+    let impure = source.flags.impure || source.file.is_some();
+    let ev = flake_cmd::new_eval(cli, impure)?;
+    if sub == "upgrade" {
+        // What a flake is now is looked up again.
+        cranix_fetchers::set_settings(|s| s.tarball_ttl = 0);
+    }
+    match sub {
+        "add" => add(cli, &ev, &source, &c, rest),
+        "remove" => remove(cli, &ev, &mut c, &rest),
+        "upgrade" => upgrade(cli, &ev, &source.flags, &mut c, &rest),
         "list" => {
             let m = Manifest::read(&ev, &profile)?;
             if c.json {
                 crate::print_json(json_pretty, &m.to_json());
                 return Ok(());
             }
-            let mut first = true;
-            for (name, e) in &m.elements {
-                if !first {
+            for (i, (name, e)) in m.elements.iter().enumerate() {
+                if i > 0 {
                     println!();
                 }
-                first = false;
                 println!(
                     "Name:               {name}{}",
                     if e.active { "" } else { " (inactive)" }
                 );
                 if let Some(s) = &e.source {
-                    let outs = match &s.outputs {
-                        J::Array(a) => format!(
-                            "^{}",
-                            a.iter().filter_map(J::as_str).collect::<Vec<_>>().join(",")
-                        ),
-                        J::String(s) if s == "*" => "^*".into(),
-                        _ => String::new(),
-                    };
-                    println!("Flake attribute:    {}{outs}", s.attr_path);
+                    println!("Flake attribute:    {}{}", s.attr_path, s.outputs_spec());
                     println!("Original flake URL: {}", s.original_url);
                     println!("Locked flake URL:   {}", s.url);
                 }
                 println!(
                     "Store paths:        {}",
-                    e.store_paths.iter().cloned().collect::<Vec<_>>().join(" ")
+                    Vec::from_iter(e.store_paths.iter().cloned()).join(" ")
                 );
             }
             Ok(())
@@ -642,7 +791,7 @@ pub fn cmd_profile(
             ),
             None => profiles::delete_old_generations(&profile, c.dry_run),
         },
-        s => Err(format!("unknown profile command '{s}'\n{USAGE}")),
+        _ => Ok(()),
     }
 }
 
@@ -788,23 +937,12 @@ fn print_diff(prev: &Manifest, cur: &Manifest, indent: &str) {
     let names: BTreeSet<&String> = prev.elements.keys().chain(cur.elements.keys()).collect();
     let mut changes = false;
     for n in names {
-        let a = prev
-            .elements
-            .get(n)
-            .map(Element::versions)
-            .unwrap_or_default();
-        let b = cur
-            .elements
-            .get(n)
-            .map(Element::versions)
-            .unwrap_or_default();
-        let (pa, pb) = (prev.elements.contains_key(n), cur.elements.contains_key(n));
-        if pa != pb || a != b {
-            println!(
-                "{indent}{n}: {} -> {}",
-                if pa { show_versions(&a) } else { "∅".into() },
-                if pb { show_versions(&b) } else { "∅".into() }
-            );
+        let (a, b) = (prev.elements.get(n), cur.elements.get(n));
+        let Some(e) = a.or(b) else { continue };
+        let shown = |e: Option<&Element>| e.map_or("∅".into(), |e| show_versions(&e.versions()));
+        let (from, to) = (shown(a), shown(b));
+        if a.is_some() != b.is_some() || from != to {
+            println!("{indent}{}: {from} -> {to}", e.identifier());
             changes = true;
         }
     }

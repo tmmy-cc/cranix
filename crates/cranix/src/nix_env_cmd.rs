@@ -359,6 +359,20 @@ fn read_elem(ev: &Eval, v: &Value, attr_path: &str, parts: Parts) -> cranix_eval
     })
 }
 
+/// The file that `p` leads to, if there is one. On macOS the lookup fails
+/// with `EINVAL` when a link is replaced meanwhile, and is repeated.
+fn resolved(p: &Path) -> Result<Option<PathBuf>, String> {
+    let mut left = 100;
+    loop {
+        match std::fs::canonicalize(p) {
+            Ok(p) => return Ok(Some(p)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && left > 0 => left -= 1,
+            Err(e) => return Err(format!("resolving '{}': {e}", p.display())),
+        }
+    }
+}
+
 /// The elements of the profile's current generation.
 pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
     if profile.join("manifest.json").exists() {
@@ -368,11 +382,9 @@ pub fn installed(ev: &Eval, profile: &Path) -> Result<Vec<Elem>, String> {
         ));
     }
     let manifest = profile.join("manifest.nix");
-    if !manifest.exists() {
+    let Some(target) = resolved(&manifest)? else {
         return Ok(Vec::new());
-    }
-    let target = std::fs::canonicalize(&manifest)
-        .map_err(|e| format!("resolving '{}': {e}", manifest.display()))?;
+    };
     let r = (|| -> cranix_eval::R<Vec<Elem>> {
         let target = target.to_string_lossy();
         ev.allow_file(&target);
@@ -395,25 +407,42 @@ pub fn install_derivation(cli: &Cli, ev: &Eval, drv: &StorePath) -> Result<(), S
         Some(p) => profiles::absolute(&p)?,
         None => profiles::absolute(&profiles::default_env_profile(&cli.settings))?,
     };
-    let existing = installed(ev, &profile)?;
-    eprintln!("installing '{}'", elem.name);
-    realise(cli, ev, std::slice::from_ref(&elem))?;
     let name = elem.drv_name().name;
-    let mut elems = Vec::new();
-    for e in existing {
-        if e.drv_name().name == name {
-            eprintln!("replacing old '{}'", e.name);
-        } else {
-            elems.push(e);
+    changing(&profile, |before| {
+        let existing = installed(ev, &profile)?;
+        eprintln!("installing '{}'", elem.name);
+        realise(cli, ev, std::slice::from_ref(&elem))?;
+        let mut elems = vec![elem.clone()];
+        for e in existing {
+            if e.drv_name().name == name {
+                eprintln!("replacing old '{}'", e.name);
+            } else {
+                elems.push(e);
+            }
         }
-    }
-    elems.push(elem);
-    create_user_env(cli, ev, &profile, &elems)
+        create_user_env(cli, ev, &profile, &elems, before)
+    })
+}
+
+/// Runs `change`, which gets what the profile points at, until no other
+/// program changed the profile meanwhile.
+fn changing(
+    profile: &Path,
+    mut change: impl FnMut(Option<&Path>) -> Result<bool, String>,
+) -> Result<(), String> {
+    while !change(profiles::seen(profile).as_deref())? {}
+    Ok(())
 }
 
 /// Writes a user environment holding `elems` as the profile's next
-/// generation.
-pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> Result<(), String> {
+/// generation, if the profile still points at `before`.
+fn create_user_env(
+    cli: &Cli,
+    ev: &Eval,
+    profile: &Path,
+    elems: &[Elem],
+    before: Option<&Path>,
+) -> Result<bool, String> {
     let store = &ev.store;
     let mut refs = BTreeSet::new();
     let mut packages = Vec::new();
@@ -459,13 +488,12 @@ pub fn create_user_env(cli: &Cli, ev: &Eval, profile: &Path, elems: &[Elem]) -> 
         "user-environment",
         &packages,
         manifest,
-        None,
-    )?;
-    Ok(())
+        before,
+    )
 }
 
-/// Makes sure the outputs of `elems` exist, building them if needed.
-fn realise(cli: &Cli, ev: &Eval, elems: &[Elem]) -> Result<(), String> {
+/// The derivations and outputs that `elems` are made of.
+fn wanted(ev: &Eval, elems: &[Elem]) -> Vec<(StorePath, String)> {
     let mut drvs = Vec::new();
     for e in elems {
         let Some(d) = e
@@ -480,10 +508,67 @@ fn realise(cli: &Cli, ev: &Eval, elems: &[Elem]) -> Result<(), String> {
             drvs.push((d.clone(), o.clone()));
         }
     }
+    drvs
+}
+
+/// Makes sure the outputs of `elems` exist, building them if needed.
+fn realise(cli: &Cli, ev: &Eval, elems: &[Elem]) -> Result<(), String> {
+    let drvs = wanted(ev, elems);
     if !drvs.is_empty() {
-        crate::flake_cmd::realise_opt(ev, cli, &drvs, true)?;
+        crate::flake_cmd::realise_opt(ev, cli, &drvs, true, crate::build_options(cli))?;
     }
     Ok(())
+}
+
+/// Which installed versions `--upgrade` replaces.
+#[derive(Clone, Copy, PartialEq)]
+enum Upgrade {
+    Older,
+    OlderOrSame,
+    Same,
+    Any,
+}
+
+/// The options that each operation takes beside the common ones.
+fn takes(op: &str, option: &str) -> bool {
+    let source = ["-E", "--from-expression", "--from-profile", "-A", "--attr"];
+    let own: &[&str] = match op {
+        "install" => &[
+            "--preserve-installed",
+            "-P",
+            "--remove-all",
+            "-r",
+            "--priority",
+        ],
+        "upgrade" => &["--lt", "--leq", "--eq", "--always"],
+        "set" => &[],
+        "query" => {
+            return [
+                "-a",
+                "--available",
+                "--installed",
+                "-P",
+                "--attr-path",
+                "--out-path",
+                "--drv-path",
+                "--system",
+                "--description",
+                "--no-name",
+                "-c",
+                "--compare-versions",
+                "--xml",
+                "--json",
+                "--meta",
+                "-s",
+                "--status",
+                "-A",
+                "--attr",
+            ]
+            .contains(&option);
+        }
+        _ => return false,
+    };
+    own.contains(&option) || source.contains(&option)
 }
 
 struct Opts {
@@ -516,6 +601,7 @@ struct Opts {
     quiet: bool,
     /// Of what is installed.
     priority: Option<i64>,
+    upgrade: Upgrade,
 }
 
 enum From {
@@ -576,8 +662,11 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         from: From::Default,
         priority: None,
         quiet: false,
+        upgrade: Upgrade::Older,
     };
-    let mut op: Option<String> = None;
+    let mut op: Option<&str> = None;
+    // The options that only some operations take.
+    let mut given: Vec<&str> = Vec::new();
     let mut rest = Vec::new();
     // Where in `rest` the argument after the last `-A` is.
     let mut attr_at = 0;
@@ -586,8 +675,32 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         let mut val = || {
             it.next()
                 .cloned()
-                .ok_or_else(|| format!("{a} requires an argument"))
+                .ok_or_else(|| format!("'{a}' requires an argument"))
         };
+        let common = [
+            "-p",
+            "--profile",
+            "-f",
+            "--file",
+            "-b",
+            "--prebuilt-only",
+            "--system-filter",
+            "--dry-run",
+            "--quiet",
+        ];
+        let operation = OPERATIONS
+            .iter()
+            .find(|(_, names)| names.contains(&a.as_str()));
+        if let Some((name, _)) = operation {
+            if op.is_some_and(|op| op != *name) {
+                return Err("only one operation may be specified".into());
+            }
+            op = Some(name);
+            continue;
+        }
+        if a.starts_with('-') && !common.contains(&a.as_str()) {
+            given.push(a);
+        }
         match a.as_str() {
             "-p" | "--profile" => o.profile = PathBuf::from(val()?),
             "-f" | "--file" => o.file = Some(val()?),
@@ -609,40 +722,35 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--xml" => o.xml = true,
             "-r" | "--remove-all" => o.remove_all = true,
             "--preserve-installed" => o.preserve = true,
-            "--dry-run" => o.dry_run = true,
+            "--dry-run" => {
+                eprintln!("(dry run; not doing anything)");
+                o.dry_run = true;
+            }
+            "--lt" => o.upgrade = Upgrade::Older,
+            "--leq" => o.upgrade = Upgrade::OlderOrSame,
+            "--eq" => o.upgrade = Upgrade::Same,
+            "--always" => o.upgrade = Upgrade::Any,
             "--json" => o.json = true,
             "--meta" => o.meta = true,
             "-s" | "--status" => o.status = true,
-            "--set" => op = Some("set".into()),
-            "-i" | "--install" => op = Some("install".into()),
-            "-e" | "--uninstall" => op = Some("uninstall".into()),
-            "-u" | "--upgrade" => op = Some("upgrade".into()),
-            "-q" | "--query" => op = Some("query".into()),
-            "--set-flag" => op = Some("set-flag".into()),
-            "-S" | "--switch-profile" => op = Some("switch-profile".into()),
             "-E" | "--from-expression" => o.from = From::Expression,
             "--from-profile" => o.from = From::Profile(profiles::absolute(&PathBuf::from(val()?))?),
             "--priority" => {
                 let n = val()?;
                 let n = n
                     .parse()
-                    .map_err(|_| "--priority requires an integer argument");
+                    .map_err(|_| "'--priority' requires an integer argument");
                 o.priority = Some(n?);
-            }
-            "--rollback" => op = Some("rollback".into()),
-            "--list-generations" => op = Some("list-generations".into()),
-            "--delete-generations" => op = Some("delete-generations".into()),
-            "-G" | "--switch-generation" => {
-                op = Some("switch-generation".into());
-                rest.push(val()?);
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
             }
             "--quiet" => o.quiet = true,
-            f if crate::multicall::is_unused_here(f) || crate::multicall::is_verbosity(f) => {}
-            f if f.starts_with('-') => return Err(format!("unknown flag '{f}'")),
+            f if crate::multicall::is_unused_here(f) || crate::multicall::is_verbosity(f) => {
+                given.pop();
+            }
+            f if f.starts_with('-') => {}
             _ => rest.push(a.clone()),
         }
     }
@@ -655,38 +763,61 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     if o.file.is_none() {
         o.file = Some(defexpr.to_string_lossy().into_owned());
     }
-    let op = op.ok_or_else(|| format!("no operation specified\n{USAGE}"))?;
+    let op = op.ok_or("no operation specified")?;
+    if let Some(f) = given.iter().find(|f| !takes(op, f)) {
+        return Err(format!("unknown flag '{f}'"));
+    }
+    // `-P` is short for another option there.
+    if op == "install" && given.contains(&"-P") {
+        o.preserve = true;
+    }
     let profile = o.profile.clone();
     ev.read_only.set(op == "query" || crate::is_dummy(cli));
-    match op.as_str() {
+    let one = || match rest.as_slice() {
+        [a] => Ok(a.clone()),
+        _ => Err("exactly one argument expected"),
+    };
+    let none = || match rest.is_empty() {
+        true => Ok(()),
+        false => Err("no arguments expected"),
+    };
+    match op {
         "install" => install(cli, &ev, &o, &rest),
         "set" => {
             let [e] = <[Elem; 1]>::try_from(resolve(cli, &ev, &o, &rest)?)
                 .map_err(|_| "--set requires exactly one derivation")?;
-            eprintln!("installing '{}'", e.name);
             if o.dry_run {
-                return Ok(());
+                return crate::flake_cmd::announce(&ev, cli, &wanted(&ev, &[e]));
             }
             realise(cli, &ev, std::slice::from_ref(&e))?;
             profiles::set_generation(cli, &ev.store, &profile, &e.out_path)?;
             Ok(())
         }
-        "uninstall" => {
-            let sel: Vec<Selector> = rest.iter().map(|s| Selector::parse(s)).collect();
-            let mut kept = Vec::new();
-            for e in installed(&ev, &profile)? {
-                let by_path = rest.iter().any(|r| r == &e.out_path);
-                if by_path || sel.iter().any(|s| s.matches(&e.name)) {
+        "uninstall" => changing(&profile, |before| {
+            let mut kept = installed(&ev, &profile)?;
+            for s in &rest {
+                let path = s.contains('/').then(|| elem_of_path(&ev, s)).transpose()?;
+                let by_name = Selector::parse(s);
+                let hit = |e: &Elem| match &path {
+                    Some(p) => p.out_path == e.out_path,
+                    None => by_name.matches(&e.name),
+                };
+                let (rest, gone) = split(kept, |e| !hit(e));
+                kept = rest;
+                if gone.is_empty() {
+                    cranix_fetchers::warn(format!(
+                        "selector '{s}' matched no installed derivations"
+                    ));
+                }
+                for e in gone {
                     eprintln!("uninstalling '{}'", e.name);
-                } else {
-                    kept.push(e);
                 }
             }
             if o.dry_run {
-                return Ok(());
+                return Ok(true);
             }
-            create_user_env(cli, &ev, &profile, &kept)
-        }
+            create_user_env(cli, &ev, &profile, &kept, before)
+        }),
         "upgrade" => upgrade(cli, &ev, &o, &rest),
         "query" => {
             // One attribute path, beside the names.
@@ -699,34 +830,41 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
         "set-flag" => {
             let [flag, value, names @ ..] = rest.as_slice() else {
-                return Err("--set-flag requires a flag name, a value and package names".into());
+                return Err("not enough arguments to '--set-flag'".into());
             };
             let sel: Vec<Selector> = names.iter().map(|s| Selector::parse(s)).collect();
-            let mut elems = installed(&ev, &profile)?;
-            for e in elems
-                .iter_mut()
-                .filter(|e| sel.iter().any(|s| s.matches(&e.name)))
-            {
-                // Nix stores every flag as a string.
-                e.meta.insert(flag.clone(), J::String(value.clone()));
-            }
-            create_user_env(cli, &ev, &profile, &elems)
+            changing(&profile, |before| {
+                let mut used = vec![false; sel.len()];
+                let mut elems = installed(&ev, &profile)?;
+                for e in &mut elems {
+                    let Some(n) = sel.iter().position(|s| s.matches(&e.name)) else {
+                        continue;
+                    };
+                    used[n] = true;
+                    eprintln!("setting flag on '{}'", e.name);
+                    // Nix stores every flag as a string.
+                    e.meta.insert(flag.clone(), J::String(value.clone()));
+                }
+                if let Some((s, _)) = names.iter().zip(used).find(|(s, u)| !u && *s != "*") {
+                    return Err(format!("selector '{s}' matches no derivations"));
+                }
+                create_user_env(cli, &ev, &profile, &elems, before)
+            })
         }
         "switch-profile" => {
-            let [to] = rest.as_slice() else {
-                return Err("exactly one argument expected".into());
-            };
-            profiles::switch_profile(&cli.settings, &profiles::absolute(Path::new(to))?)
+            profiles::switch_profile(&cli.settings, &profiles::absolute(Path::new(&one()?))?)
         }
-        "rollback" => profiles::switch_generation(&profile, None, o.dry_run),
+        "rollback" => {
+            none()?;
+            profiles::switch_generation(&profile, None, o.dry_run)
+        }
         "switch-generation" => {
-            let n = rest
-                .first()
-                .and_then(|n| n.parse().ok())
-                .ok_or("--switch-generation requires a generation number")?;
+            let n = one()?;
+            let n = n.parse().map_err(|_| "expected a generation number")?;
             profiles::switch_generation(&profile, Some(n), o.dry_run)
         }
         "list-generations" => {
+            none()?;
             let cur = profiles::current(&profile);
             for g in profiles::generations(&profile)? {
                 println!(
@@ -747,28 +885,59 @@ pub fn cmd_nix_env(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The operations, with the options that name them.
+const OPERATIONS: &[(&str, &[&str])] = &[
+    ("install", &["-i", "--install"]),
+    ("uninstall", &["-e", "--uninstall"]),
+    ("upgrade", &["-u", "--upgrade"]),
+    ("set-flag", &["--set-flag"]),
+    ("set", &["--set"]),
+    ("query", &["-q", "--query"]),
+    ("switch-profile", &["-S", "--switch-profile"]),
+    ("switch-generation", &["-G", "--switch-generation"]),
+    ("rollback", &["--rollback"]),
+    ("list-generations", &["--list-generations"]),
+    ("delete-generations", &["--delete-generations"]),
+];
+
+/// The items that `keep` holds for, and the others. Nix moves the last ones
+/// to keep to the places of those that go, which decides the store path of
+/// the environment.
+fn split<T>(mut items: Vec<T>, keep: impl Fn(&T) -> bool) -> (Vec<T>, Vec<T>) {
+    let (mut first, mut last) = (0, items.len());
+    loop {
+        while first < last && keep(&items[first]) {
+            first += 1;
+        }
+        while first < last && !keep(&items[last - 1]) {
+            last -= 1;
+        }
+        if first >= last {
+            let gone = items.split_off(first);
+            return (items, gone);
+        }
+        items.swap(first, last - 1);
+    }
+}
+
 fn delete_generations(profile: &Path, args: &[String], dry_run: bool) -> Result<(), String> {
     match args {
         [a] if a == "old" => profiles::delete_old_generations(profile, dry_run),
-        [a] if a.ends_with('d') => profiles::delete_generations_older_than(
+        [a] if a.contains('d') => profiles::delete_generations_older_than(
             profile,
             profiles::parse_older_than(a)?,
             dry_run,
         ),
-        [a] if a.starts_with('+') => {
-            let keep: usize = a[1..]
+        [a] if a.contains('+') => {
+            if a.len() < 2 {
+                return Err(format!("invalid number of generations '{a}'"));
+            }
+            let keep: usize = a
+                .get(1..)
+                .unwrap_or_default()
                 .parse()
                 .map_err(|_| format!("invalid number of generations to keep '{a}'"))?;
-            let cur = profiles::current(profile);
-            let gens = profiles::generations(profile)?;
-            let old: BTreeSet<u64> = gens
-                .iter()
-                .rev()
-                .skip(keep)
-                .map(|g| g.number)
-                .filter(|n| Some(*n) != cur)
-                .collect();
-            profiles::delete_generations(profile, &old, dry_run)
+            profiles::keep_generations(profile, keep, dry_run)
         }
         _ => {
             let numbers = args
@@ -871,7 +1040,7 @@ struct Search<'a> {
 }
 
 /// Whether Nix looks into an attribute of this name.
-fn is_attr_name(s: &str) -> bool {
+pub(crate) fn is_attr_name(s: &str) -> bool {
     let rest = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+');
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.bytes().all(rest)
 }
@@ -909,51 +1078,8 @@ impl Search<'_> {
     /// Takes the derivations in `v`: `v` itself, the elements of a list, or
     /// the attributes of a set and of its sets with `recurseForDerivations`.
     fn walk(&mut self, v: &Value, path: &str) -> cranix_eval::R<()> {
-        let v = auto_call(self.ev, self.cli, v.clone())?;
-        if self.takes(&v, path)? {
-            return Ok(());
-        }
-        let join = |k: &str| match path {
-            "" => k.to_string(),
-            _ => format!("{path}.{k}"),
-        };
-        match &v {
-            Value::Attrs(a) => {
-                // Each expression of a `~/.nix-defexpr` directory is
-                // searched as if it were the top-level one.
-                let combined = a.get_str("_combineChannels").is_some();
-                let mut entries: Vec<_> = a.iter().map(|(k, x)| (k.clone(), x.get())).collect();
-                entries.sort_by(|x, y| x.0.as_str().cmp(y.0.as_str()));
-                for (k, x) in entries {
-                    if !is_attr_name(k.as_str()) {
-                        continue;
-                    }
-                    let path = join(k.as_str());
-                    if combined {
-                        self.walk(&x, &path)?;
-                    } else if !self.takes(&x, &path)?
-                        && let Value::Attrs(b) = self.ev.force(&x)?
-                        && let Some(r) = b.get_str("recurseForDerivations")
-                        && self.ev.force_bool(&r)?
-                    {
-                        self.walk(&x, &path)?;
-                    }
-                }
-                Ok(())
-            }
-            Value::List(l) => {
-                for (i, x) in l.iter().enumerate() {
-                    let path = join(&i.to_string());
-                    if !self.takes(&x.get(), &path)? {
-                        self.walk(&x.get(), &path)?;
-                    }
-                }
-                Ok(())
-            }
-            _ => cranix_eval::eval::err(
-                "expression does not evaluate to a derivation (or a set or list of those)",
-            ),
-        }
+        let (ev, cli) = (self.ev, self.cli);
+        crate::walk_drvs(ev, cli, v, path, &mut |x, p| self.takes(x, p))
     }
 }
 
@@ -1137,25 +1263,26 @@ fn install(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
         }
     }
     let new_names: BTreeSet<String> = new.iter().map(|e| e.drv_name().name).collect();
-    let mut elems = Vec::new();
-    if !o.remove_all {
-        for e in installed(ev, &o.profile)? {
-            if !o.preserve && !e.keep() && new_names.contains(&e.drv_name().name) {
-                eprintln!("replacing old '{}'", e.name);
-            } else {
-                elems.push(e);
+    changing(&o.profile, |before| {
+        let mut elems = new.clone();
+        if !o.remove_all {
+            for e in installed(ev, &o.profile)? {
+                if !o.preserve && !e.keep() && new_names.contains(&e.drv_name().name) {
+                    eprintln!("replacing old '{}'", e.name);
+                } else {
+                    elems.push(e);
+                }
+            }
+            for e in new.iter().filter(|_| !o.quiet) {
+                eprintln!("installing '{}'", e.name);
             }
         }
-    }
-    for e in new.iter().filter(|_| !o.quiet) {
-        eprintln!("installing '{}'", e.name);
-    }
-    if o.dry_run {
-        return Ok(());
-    }
-    realise(cli, ev, &new)?;
-    elems.extend(new);
-    create_user_env(cli, ev, &o.profile, &elems)
+        if o.dry_run {
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &new)).map(|()| true);
+        }
+        realise(cli, ev, &new)?;
+        create_user_env(cli, ev, &o.profile, &elems, before)
+    })
 }
 
 /// Replaces the installed packages by newer ones that the arguments select,
@@ -1184,30 +1311,40 @@ fn upgrade(cli: &Cli, ev: &Eval, o: &Opts, args: &[String]) -> Result<(), String
         let own = priority_of(e.meta.get("priority")).unwrap_or(0);
         let mut best: Option<&Package> = None;
         for p in by_name.get(name).into_iter().flatten() {
-            if compare_versions(p.version(), version).is_gt()
-                && p.priority(ev)? <= own
-                && best.map_or(Ok(true), |b| p.beats(ev, b))?
-            {
+            let order = compare_versions(version, p.version());
+            let wanted = match o.upgrade {
+                Upgrade::Older => order.is_lt(),
+                Upgrade::OlderOrSame => order.is_le(),
+                Upgrade::Same => order.is_eq(),
+                Upgrade::Any => true,
+            };
+            if wanted && p.priority(ev)? <= own && best.map_or(Ok(true), |b| p.beats(ev, b))? {
                 best = Some(p);
             }
         }
         best.map(|b| b.elem(ev)).transpose()
     };
-    let mut elems = installed(ev, &o.profile)?;
-    let mut changed = Vec::new();
-    for e in elems.iter_mut().filter(|e| !e.keep()) {
-        let best = best_for(e).map_err(|e| render_error(ev, cli, &e))?;
-        if let Some(b) = best.filter(|b| b.out_path != e.out_path) {
-            eprintln!("upgrading '{}' to '{}'", e.name, b.name);
-            *e = b.clone();
-            changed.push(b);
+    changing(&o.profile, |before| {
+        let mut elems = installed(ev, &o.profile)?;
+        let mut changed = Vec::new();
+        for e in elems.iter_mut().filter(|e| !e.keep()) {
+            let best = best_for(e).map_err(|e| render_error(ev, cli, &e))?;
+            if let Some(b) = best.filter(|b| b.out_path != e.out_path) {
+                let action = match compare_versions(split_name(&e.name).1, split_name(&b.name).1) {
+                    std::cmp::Ordering::Greater => "downgrading",
+                    _ => "upgrading",
+                };
+                eprintln!("{action} '{}' to '{}'", e.name, b.name);
+                *e = b.clone();
+                changed.push(b);
+            }
         }
-    }
-    if o.dry_run || changed.is_empty() {
-        return Ok(());
-    }
-    realise(cli, ev, &changed)?;
-    create_user_env(cli, ev, &o.profile, &elems)
+        if o.dry_run {
+            return crate::flake_cmd::announce(ev, cli, &wanted(ev, &changed)).map(|()| true);
+        }
+        realise(cli, ev, &changed)?;
+        create_user_env(cli, ev, &o.profile, &elems, before)
+    })
 }
 
 /// The versions there are of each package, in the order they were found.

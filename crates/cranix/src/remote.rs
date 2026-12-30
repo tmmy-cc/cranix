@@ -247,19 +247,23 @@ impl Session {
         let m = c.query_missing(&targets)?;
         let order = eval.build_order(&m);
         crate::print_missing(c.store_dir(), &m, &order);
+        let store_dir = c.store_dir().clone();
         let results = c.build_paths(&targets)?;
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
+        let name_of = |d: &StorePath| match opts.own_results {
+            true => wanted.show(&store_dir, d),
+            false => store_dir.print(d),
+        };
         for (t, res) in results {
             let DerivedPath::Built { drv, .. } = t else {
                 continue;
             };
             if !res.status.success() {
+                errors.push((name_of(&drv), Some(res.error_msg.clone())));
                 if let Some(f) = &opts.failures {
-                    let failed = &mut f.lock().unwrap().failed;
-                    failed.insert(drv, res.error_msg.clone());
+                    f.lock().unwrap().failed.insert(drv, res.error_msg);
                 }
-                errors.push(res.error_msg);
                 continue;
             }
             let mut outs: BTreeMap<String, StorePath> = res
@@ -290,7 +294,17 @@ impl Session {
             out.insert(drv, outs);
         }
         if !errors.is_empty() {
-            return Err(errors.join("\n"));
+            // The failure kept these from being built.
+            if !opts.own_results {
+                let made = |d: &&StorePath| out.contains_key(*d);
+                for d in wanted.drvs().filter(|d| !made(d)) {
+                    let name = name_of(d);
+                    if errors.iter().all(|(n, _)| *n != name) {
+                        errors.push((name, None));
+                    }
+                }
+            }
+            return Err(cranix_store::failure::report(errors, &|t| opts.message(t)));
         }
         Ok(out)
     }

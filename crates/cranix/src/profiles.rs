@@ -11,6 +11,7 @@ use cranix_core::StorePath;
 use cranix_core::derivation::{Derivation, Output};
 use cranix_eval::Eval;
 use cranix_store::Store;
+use cranix_store::buildenv::Package;
 use cranix_store::settings::Settings;
 
 use crate::{Cli, build_options, remote};
@@ -277,12 +278,100 @@ fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
     fs::rename(&tmp, link).map_err(|e| format!("replacing '{}': {e}", link.display()))
 }
 
+/// The lock of a profile, in the file `PROFILE.lock` as Nix has it, which
+/// goes when the lock is given up.
+struct Lock {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl Lock {
+    fn of(profile: &Path) -> Result<Lock, String> {
+        let mut path = profile.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        let err = |e| format!("locking '{}': {e}", path.display());
+        loop {
+            let file = fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(err)?;
+            if file.try_lock().is_err() {
+                crate::progress::info(&format!(
+                    "waiting for lock on profile \"{}\"",
+                    profile.display()
+                ));
+                file.lock().map_err(err)?;
+            }
+            // One that has text was removed by the one who had it before.
+            if file.metadata().map_err(err)?.len() == 0 {
+                return Ok(Lock { file, path });
+            }
+        }
+    }
+
+    /// The lock for a change, which a dry run does not make.
+    fn unless(dry_run: bool, profile: &Path) -> Result<Option<Lock>, String> {
+        match dry_run || generations(profile)?.is_empty() {
+            true => Ok(None),
+            false => Lock::of(profile).map(Some),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = std::io::Write::write_all(&mut self.file, b"d");
+    }
+}
+
+/// What `profile` points at, by which a change of it shows.
+pub fn seen(profile: &Path) -> Option<PathBuf> {
+    fs::read_link(profile).ok()
+}
+
 /// Makes `out` the newest generation of `profile` (reusing the newest one
 /// when it already points there) and switches the profile to it.
 pub fn add_generation(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Result<u64, String> {
-    if let Some(dir) = profile.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))?;
+    make_parent(profile)?;
+    let _lock = Lock::of(profile)?;
+    add_locked(roots, profile, out)
+}
+
+/// [`add_generation`] if the profile still points at `before`, else false.
+fn add_to_unchanged(
+    roots: &mut Roots<'_>,
+    profile: &Path,
+    out: &str,
+    before: Option<&Path>,
+) -> Result<bool, String> {
+    make_parent(profile)?;
+    let _lock = Lock::of(profile)?;
+    if seen(profile).as_deref() != before {
+        eprintln!(
+            "profile \"{}\" changed while we were busy; restarting",
+            profile.display()
+        );
+        return Ok(false);
     }
+    add_locked(roots, profile, out)?;
+    Ok(true)
+}
+
+fn make_parent(profile: &Path) -> Result<(), String> {
+    match profile.parent() {
+        Some(dir) => {
+            fs::create_dir_all(dir).map_err(|e| format!("creating '{}': {e}", dir.display()))
+        }
+        None => Ok(()),
+    }
+}
+
+fn add_locked(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Result<u64, String> {
     let gens = generations(profile)?;
     let reuse = gens
         .last()
@@ -305,6 +394,7 @@ pub fn add_generation(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Resul
 /// Switches `profile` to generation `to`, or to the one before the current
 /// one, printing what it does as Nix does.
 pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     let gens = generations(profile)?;
     let cur = current(profile);
     let dst = match to {
@@ -313,7 +403,7 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
             .find(|g| g.number == n)
             .ok_or_else(|| format!("profile version {n} does not exist"))?,
         None => {
-            let cur = cur.ok_or("no profile version older than the current one exists")?;
+            let cur = cur.unwrap_or(0);
             gens.iter().rev().find(|g| g.number < cur).ok_or_else(|| {
                 format!("no profile version older than the current ({cur}) exists")
             })?
@@ -321,7 +411,7 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
     };
     eprintln!(
         "switching profile from version {} to {}",
-        cur.map_or("?".into(), |c| c.to_string()),
+        cur.unwrap_or(0),
         dst.number
     );
     if dry_run {
@@ -330,13 +420,7 @@ pub fn switch_generation(profile: &Path, to: Option<u64>, dry_run: bool) -> Resu
     replace_link(&dst.path, profile)
 }
 
-fn delete_generation(profile: &Path, g: &Generation, dry_run: bool) -> Result<(), String> {
-    if current(profile) == Some(g.number) {
-        return Err(format!(
-            "cannot delete current version of profile {}'",
-            profile.display()
-        ));
-    }
+fn delete_generation(g: &Generation, dry_run: bool) -> Result<(), String> {
     eprintln!(
         "{} profile version {}",
         if dry_run { "would remove" } else { "removing" },
@@ -354,23 +438,47 @@ pub fn delete_generations(
     numbers: &BTreeSet<u64>,
     dry_run: bool,
 ) -> Result<(), String> {
-    for g in generations(profile)?
-        .iter()
-        .filter(|g| numbers.contains(&g.number))
-    {
-        delete_generation(profile, g, dry_run)?;
+    let _lock = Lock::unless(dry_run, profile)?;
+    if current(profile).is_some_and(|c| numbers.contains(&c)) {
+        return Err(format!(
+            "cannot delete current version of profile \"{}\"",
+            profile.display()
+        ));
+    }
+    for g in generations(profile)? {
+        if numbers.contains(&g.number) {
+            delete_generation(&g, dry_run)?;
+        }
     }
     Ok(())
 }
 
+/// Deletes the generations before the current one but for the last ones,
+/// so that `keep` are left with it.
+pub fn keep_generations(profile: &Path, keep: usize, dry_run: bool) -> Result<(), String> {
+    if keep == 0 {
+        return Err(
+            "Must keep at least one generation, otherwise the current one would be deleted".into(),
+        );
+    }
+    let _lock = Lock::unless(dry_run, profile)?;
+    let cur = current(profile);
+    let gens = generations(profile)?;
+    let before = gens.iter().rev().skip_while(|g| Some(g.number) != cur);
+    before
+        .skip(keep)
+        .try_for_each(|g| delete_generation(g, dry_run))
+}
+
 /// Deletes every generation but the current one.
 pub fn delete_old_generations(profile: &Path, dry_run: bool) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     let cur = current(profile);
     for g in generations(profile)?
         .iter()
         .filter(|g| Some(g.number) != cur)
     {
-        delete_generation(profile, g, dry_run)?;
+        delete_generation(g, dry_run)?;
     }
     Ok(())
 }
@@ -382,6 +490,7 @@ pub fn delete_generations_older_than(
     cutoff: i64,
     dry_run: bool,
 ) -> Result<(), String> {
+    let _lock = Lock::unless(dry_run, profile)?;
     let cur = current(profile);
     let gens = generations(profile)?;
     let mut kept_one = false;
@@ -394,7 +503,7 @@ pub fn delete_generations_older_than(
             continue;
         }
         if Some(g.number) != cur {
-            delete_generation(profile, g, dry_run)?;
+            delete_generation(g, dry_run)?;
         }
     }
     Ok(())
@@ -402,13 +511,17 @@ pub fn delete_generations_older_than(
 
 /// Parses `Nd`, the `--older-than` argument, into a cutoff time.
 pub fn parse_older_than(s: &str) -> Result<i64, String> {
-    let days: i64 = s
+    let days: i32 = s
         .strip_suffix('d')
         .and_then(|d| d.parse().ok())
-        .ok_or_else(|| {
-            format!("invalid number of days specifier '{s}', expected something like '14d'")
+        .filter(|d| *d > 0)
+        .ok_or_else(|| match s.ends_with('d') {
+            true => format!("invalid number of days specifier '{s}'"),
+            false => {
+                format!("invalid number of days specifier '{s}', expected something like '14d'")
+            }
         })?;
-    Ok(now() - days * 24 * 3600)
+    Ok(now() - i64::from(days) * 24 * 3600)
 }
 
 pub fn now() -> i64 {
@@ -601,12 +714,6 @@ pub fn fetch_from_remote(
 /// Builds a user environment holding `packages` (store paths with their
 /// priorities) and `manifest`, linked as `manifest.nix`, and makes it the
 /// new generation of `profile`. Returns the environment's path.
-///
-/// With `json`, the environment is the one `nix profile` makes: the
-/// `builtin:buildenv` output with `manifest.nix` replaced by the given
-/// `manifest.json`, added as the content-addressed path `profile` that
-/// refers to `json_refs`. Nix's buildenv never links a package's
-/// `manifest.json`, so the file is added after the build, as Nix adds it.
 pub fn build_user_env(
     cli: &Cli,
     ev: &Eval,
@@ -614,8 +721,8 @@ pub fn build_user_env(
     name: &str,
     packages: &[(Vec<String>, bool, i64)],
     manifest: StorePath,
-    json: Option<(&str, &BTreeSet<StorePath>)>,
-) -> Result<String, String> {
+    before: Option<&Path>,
+) -> Result<bool, String> {
     let store = &ev.store;
     let mut drv = Derivation {
         name: name.into(),
@@ -648,7 +755,7 @@ pub fn build_user_env(
         &drv.references(),
     )?;
     let opts = build_options(cli);
-    let (built, mut session) = match &cli.remote {
+    let (built, session) = match &cli.remote {
         Some(u) => {
             let mut s = remote::Session::open(u)?;
             (
@@ -670,75 +777,76 @@ pub fn build_user_env(
         .get(&drv_path)
         .and_then(|o| o.get("out"))
         .ok_or("the user environment has no output")?;
-    let mut out = out.clone();
-    if let Some((text, refs)) = json {
-        out = add_json_manifest(store, session.as_mut(), &out, text, refs)?;
-    }
-    let out = store.dir.print(&out);
+    let out = store.dir.print(out);
     let mut roots = Roots { store, session };
-    add_generation(&mut roots, profile, &out)?;
-    Ok(out)
+    add_to_unchanged(&mut roots, profile, &out, before)
 }
 
-/// Adds the `buildenv` output `env` with `manifest.json` in place of
-/// `manifest.nix` as the path `profile`, to the local store or the daemon.
-fn add_json_manifest(
+/// Why a profile could not be made: two of its packages have the same file,
+/// or anything else.
+pub use cranix_store::buildenv::EnvError;
+
+/// Adds the environment of `packages`, which refers to `refs`, with
+/// `manifest` as its `manifest.json` to the store and makes it the new
+/// generation of `profile`.
+pub fn write_profile(
+    cli: &Cli,
     store: &Store,
-    session: Option<&mut remote::Session>,
-    env: &StorePath,
-    text: &str,
-    refs: &BTreeSet<StorePath>,
-) -> Result<StorePath, String> {
-    let mut nar = Vec::new();
-    match &session {
-        Some(_) => {}
-        None => cranix_core::nar::dump(&store.real_path(env), &mut nar)
-            .map_err(|e| format!("archiving '{}': {e}", store.dir.print(env)))?,
-    }
-    let mut session = session;
-    if let Some(s) = session.as_deref_mut() {
-        s.nar_from_path(env, &mut nar)?;
-    }
-    let tmp = std::env::temp_dir().join(format!(
-        "cranix-profile-{}-{}",
-        std::process::id(),
-        env.hash_part()
-    ));
+    profile: &Path,
+    packages: &[Package],
+    refs: BTreeSet<StorePath>,
+    manifest: &str,
+) -> Result<(), EnvError> {
+    let there: BTreeSet<StorePath> = refs
+        .iter()
+        .filter(|p| !store.is_readable(p))
+        .cloned()
+        .collect();
+    fetch_from_remote(cli, store, &there)?;
+    let tmp = std::env::temp_dir().join(format!("cranix-profile-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    let res = (|| {
-        cranix_core::nar::restore(&nar[..], &tmp)
-            .map_err(|e| format!("unpacking '{}': {e}", store.dir.print(env)))?;
-        let _ = fs::remove_file(tmp.join("manifest.nix"));
-        fs::write(tmp.join("manifest.json"), text)
-            .map_err(|e| format!("writing manifest.json: {e}"))?;
-        let mut nar = Vec::new();
-        cranix_core::nar::dump(&tmp, &mut nar)
-            .map_err(|e| format!("archiving the profile: {e}"))?;
-        Ok::<_, String>(nar)
-    })();
+    let made =
+        cranix_store::buildenv::build_env_in(store, &tmp, packages, &|w| cranix_fetchers::warn(w))
+            .and_then(|()| {
+                fs::write(tmp.join("manifest.json"), manifest)
+                    .map_err(|e| format!("writing manifest.json: {e}"))?;
+                let mut nar = Vec::new();
+                cranix_core::nar::dump(&tmp, &mut nar)
+                    .map_err(|e| format!("archiving the profile: {e}"))?;
+                Ok(nar)
+            });
     let _ = fs::remove_dir_all(&tmp);
-    let nar = res?;
+    let nar = made?;
     let nar_hash = cranix_core::hash::Hash::sha256(&nar);
     let path = store.dir.make_fixed_output_path(
         cranix_core::FileIngestion::Recursive,
         &nar_hash,
         "profile",
-        refs,
+        &refs,
         false,
     )?;
     let info = cranix_store::PathInfo {
         path: path.clone(),
         nar_hash: nar_hash.clone(),
         nar_size: nar.len() as u64,
-        references: refs.clone(),
+        references: refs,
         deriver: None,
         ca: Some(format!("fixed:r:sha256:{}", nar_hash.to_nix32())),
     };
-    match session {
+    let mut session = match &cli.remote {
+        Some(u) => Some(remote::Session::open(u)?),
+        None => None,
+    };
+    match &mut session {
         Some(s) => s.add_nar(&info, &nar)?,
         None => store.import_nar(&info, &nar[..])?,
     }
-    Ok(path)
+    add_generation(
+        &mut Roots { store, session },
+        profile,
+        &store.dir.print(&path),
+    )?;
+    Ok(())
 }
 
 /// Escapes `s` as a Nix string literal.

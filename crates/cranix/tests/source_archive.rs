@@ -189,7 +189,7 @@ fn lists_sources_and_missing_downloads() {
     assert_eq!(gone["available"], false);
     assert_eq!(gone["urls"][0], "https://example.org/gone.tar.gz");
     assert!(
-        gone["reason"].as_str().unwrap().contains("exit status"),
+        gone["reason"].as_str().unwrap().contains("exit code"),
         "{gone}"
     );
     find(&idx, "derivation", "-pkg-1.0.drv");

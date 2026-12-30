@@ -101,7 +101,7 @@ fn timestamp_fails_with_the_difference() {
     assert!(err.contains(&format!("output '{out}' of '")), "{err}");
     assert!(
         err.contains(
-            "differs from its rebuild:\n  (the output itself): contents differ at line 1\n    - "
+            "differs from its rebuild:\n         (the output itself): contents differ at line 1\n           - "
         ),
         "{err}"
     );

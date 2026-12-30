@@ -58,23 +58,61 @@ fn is_ignored(path: &Path) -> bool {
     .any(|suffix| s.ends_with(suffix))
 }
 
-struct Env {
-    priorities: BTreeMap<PathBuf, i64>,
-    /// The store directory and where its files are, if that is elsewhere.
-    /// Links name the store directory.
-    store: Option<(PathBuf, PathBuf)>,
+/// Why an environment could not be made.
+#[derive(Debug)]
+pub enum EnvError {
+    /// Two packages of one priority have the same file.
+    Conflict {
+        a: String,
+        b: String,
+        priority: i64,
+    },
+    Other(String),
 }
 
-impl Env {
-    /// Where the file that `path` leads to is.
+impl From<String> for EnvError {
+    fn from(e: String) -> EnvError {
+        EnvError::Other(e)
+    }
+}
+
+impl std::fmt::Display for EnvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EnvError::Conflict { a, b, .. } => write!(
+                f,
+                "Unable to build profile. There is a conflict for the following files:\n\n  \"{a}\"\n  \"{b}\""
+            ),
+            EnvError::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Where a path of the store can be read.
+type Place<'a> = &'a dyn Fn(&Path) -> PathBuf;
+
+struct Env<'a> {
+    priorities: BTreeMap<PathBuf, i64>,
+    /// For a store whose files are elsewhere. Links name its directory.
+    place: Option<Place<'a>>,
+    warn: &'a dyn Fn(&str),
+}
+
+impl Env<'_> {
+    fn at(&self, path: &Path) -> PathBuf {
+        self.place.map_or_else(|| path.to_path_buf(), |f| f(path))
+    }
+
+    /// Where the file that `path` leads to can be read.
     fn real(&self, path: &Path) -> PathBuf {
-        let Some((dir, real)) = &self.store else {
-            return path.to_path_buf();
-        };
-        let place = |p: &Path| match p.strip_prefix(dir) {
-            Ok(rest) => real.join(rest),
-            Err(_) => p.to_path_buf(),
-        };
+        match self.place {
+            Some(_) => self.at(&self.canon(path)),
+            None => path.to_path_buf(),
+        }
+    }
+
+    /// What `path` leads to, without links on the way.
+    fn canon(&self, path: &Path) -> PathBuf {
         // Each directory on the way can be a link that names the store.
         let mut left: Vec<PathBuf> = vec![path.to_path_buf()];
         let (mut done, mut links) = (PathBuf::new(), 0);
@@ -90,17 +128,17 @@ impl Env {
             }
             if matches!(part, Component::Normal(_))
                 && links < 40
-                && let Ok(target) = fs::read_link(place(&done))
+                && let Ok(target) = fs::read_link(self.at(&done))
             {
                 links += 1;
                 done.pop();
                 left.push(target);
             }
         }
-        place(&done)
+        done
     }
 
-    fn link_tree(&mut self, src: &Path, dst: &Path, priority: i64) -> Result<(), String> {
+    fn link_tree(&mut self, src: &Path, dst: &Path, priority: i64) -> Result<(), EnvError> {
         let mut entries: Vec<_> = fs::read_dir(self.real(src))
             .map_err(|e| format!("reading '{}': {e}", src.display()))?
             .filter_map(|e| e.ok().map(|e| e.file_name()))
@@ -112,8 +150,9 @@ impl Env {
             }
             let src_file = src.join(&name);
             let dst_file = dst.join(&name);
-            // Dangling symlinks in packages are skipped.
             let Ok(st) = fs::metadata(self.real(&src_file)) else {
+                let shown = dst_file.display();
+                (self.warn)(&format!("skipping dangling symlink '{shown}'"));
                 continue;
             };
             if is_ignored(&src_file) {
@@ -128,15 +167,14 @@ impl Env {
                     if dst_st.is_symlink() {
                         // Two packages provide this directory: replace the
                         // link by a directory holding links to both.
-                        let target = fs::read_link(&dst_file)
-                            .map_err(|e| format!("reading '{}': {e}", dst_file.display()))?;
-                        let target = dst.join(target);
-                        if !self.real(&target).is_dir() {
+                        let target = self.canon(&dst_file);
+                        if !self.at(&target).is_dir() {
                             return Err(format!(
-                                "collision between '{}' and non-directory '{}'",
+                                "collision between \"{}\" and non-directory \"{}\"",
                                 src_file.display(),
                                 target.display()
-                            ));
+                            )
+                            .into());
                         }
                         let prev = self.priorities.get(&dst_file).copied().unwrap_or(priority);
                         fs::remove_file(&dst_file)
@@ -153,13 +191,11 @@ impl Env {
                     let prev = self.priorities.get(&dst_file).copied().unwrap_or(priority);
                     if prev == priority {
                         let existing = fs::read_link(&dst_file).unwrap_or_default();
-                        return Err(format!(
-                            "two packages provide the file '{}' with the same priority {priority}:\n  {}\n  {}\n\
-                             give one of them a different priority (e.g. with 'nix-env --set-flag priority N NAME')",
-                            dst_file.display(),
-                            existing.display(),
-                            src_file.display()
-                        ));
+                        return Err(EnvError::Conflict {
+                            a: existing.to_string_lossy().into_owned(),
+                            b: src_file.to_string_lossy().into_owned(),
+                            priority,
+                        });
                     }
                     if prev < priority {
                         continue;
@@ -168,10 +204,11 @@ impl Env {
                         .map_err(|e| format!("removing '{}': {e}", dst_file.display()))?;
                 } else if dst_st.is_dir() {
                     return Err(format!(
-                        "collision between non-directories '{}' and '{}'",
+                        "collision between non-directory '{}' and directory '{}'",
                         src_file.display(),
                         dst_file.display()
-                    ));
+                    )
+                    .into());
                 }
             }
             symlink(&src_file, &dst_file)
@@ -184,70 +221,78 @@ impl Env {
 
 /// Links the active packages, and the packages they list in
 /// `nix-support/propagated-user-env-packages`, into `out`.
-pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), String> {
-    build_env_of(out, packages, None)
+pub fn build_env(out: &Path, packages: &[Package]) -> Result<(), EnvError> {
+    build_env_of(out, packages, None, &|_| {})
+}
+
+/// [`build_env`] of packages in `store`. `warn` gets what is left out.
+pub fn build_env_in(
+    store: &Store,
+    out: &Path,
+    packages: &[Package],
+    warn: &dyn Fn(&str),
+) -> Result<(), EnvError> {
+    let elsewhere = store.real != Path::new(store.dir.as_str());
+    let place = |p: &Path| store.resolve(&p.to_string_lossy());
+    build_env_of(out, packages, elsewhere.then_some(&place), warn)
 }
 
 fn build_env_of(
     out: &Path,
     packages: &[Package],
-    store: Option<(PathBuf, PathBuf)>,
-) -> Result<(), String> {
+    place: Option<Place<'_>>,
+    warn: &dyn Fn(&str),
+) -> Result<(), EnvError> {
     fs::create_dir_all(out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
     let mut pkgs: Vec<&Package> = packages.iter().filter(|p| p.active).collect();
-    // Higher priorities (lower numbers) first; the sort is stable, so
-    // packages of equal priority keep their order.
-    pkgs.sort_by_key(|p| p.priority);
+    // Higher priorities (lower numbers) first.
+    pkgs.sort_by(|a, b| (a.priority, &a.path).cmp(&(b.priority, &b.path)));
     let mut env = Env {
         priorities: BTreeMap::new(),
-        store,
+        place,
+        warn,
     };
     let mut done = BTreeSet::new();
-    let mut postponed: Vec<(String, i64)> = Vec::new();
-    let mut add = |env: &mut Env,
-                   path: &str,
-                   priority: i64,
-                   postponed: &mut Vec<(String, i64)>|
-     -> Result<(), String> {
+    // What the packages want installed with them.
+    let mut postponed: BTreeSet<String> = BTreeSet::new();
+    let mut add = |path: &str, priority: i64, postponed: &mut BTreeSet<String>| {
         if !done.insert(path.to_string()) {
             return Ok(());
         }
         let dir = Path::new(path);
         let real = env.real(dir);
-        if real.is_dir() {
-            env.link_tree(dir, out, priority)?;
-        } else {
-            // A package that is a single file is linked under its name.
-            let name = dir
-                .file_name()
-                .ok_or_else(|| format!("bad package path '{path}'"))?;
-            let dst = out.join(name);
-            if fs::symlink_metadata(&dst).is_err() {
-                symlink(dir, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
+        match fs::metadata(&real) {
+            Ok(m) if !m.is_dir() => {
+                (env.warn)(&format!(
+                    "not including \"{path}\" in the user environment because it's not a directory"
+                ));
+                return Ok(());
             }
+            _ => env.link_tree(dir, out, priority)?,
         }
         if let Ok(s) = fs::read_to_string(real.join("nix-support/propagated-user-env-packages")) {
-            postponed.extend(s.split_whitespace().map(|p| (p.to_string(), priority + 1)));
+            postponed.extend(s.split_whitespace().map(String::from));
         }
-        Ok(())
+        Ok::<_, EnvError>(())
     };
     for p in pkgs {
-        add(&mut env, &p.path, p.priority, &mut postponed)?;
+        add(&p.path, p.priority, &mut postponed)?;
     }
+    // These lose every collision with the packages above.
+    let mut priority = 1000;
     while !postponed.is_empty() {
-        for (p, prio) in std::mem::take(&mut postponed) {
-            add(&mut env, &p, prio, &mut postponed)?;
+        for p in std::mem::take(&mut postponed) {
+            add(&p, priority, &mut postponed)?;
+            priority += 1;
         }
     }
     Ok(())
 }
 
 /// Runs a `builtin:buildenv` derivation of `store` into `out`.
-pub fn run(drv: &Derivation, store: &Store, out: &Path) -> Result<(), String> {
+pub fn run(drv: &Derivation, store: &Store, out: &Path, warn: &dyn Fn(&str)) -> Result<(), String> {
     let packages = parse_packages(drv.env.get("derivations").map(String::as_str).unwrap_or(""))?;
-    let dir = PathBuf::from(store.dir.as_str());
-    let elsewhere = (dir != store.real).then(|| (dir, store.real.clone()));
-    build_env_of(out, &packages, elsewhere)?;
+    build_env_in(store, out, &packages, warn).map_err(|e| e.to_string())?;
     if let Some(manifest) = drv.env.get("manifest").filter(|m| !m.is_empty()) {
         let dst = out.join("manifest.nix");
         symlink(manifest, &dst).map_err(|e| format!("creating '{}': {e}", dst.display()))?;
@@ -263,7 +308,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("cranix-buildenv-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d
+        d.canonicalize().unwrap()
     }
 
     fn pkg(root: &Path, name: &str, files: &[&str]) -> String {
@@ -344,7 +389,7 @@ mod tests {
                 },
             ],
         );
-        assert!(err.unwrap_err().contains("same priority"));
+        assert!(matches!(err, Err(EnvError::Conflict { priority: 5, .. })));
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -363,12 +408,15 @@ mod tests {
             priority,
         };
         let out = root.join("out");
-        let store = Some((PathBuf::from("/s/store"), real));
-        build_env_of(&out, &[of("a", 5), of("b", 6)], store).unwrap();
+        let place = |p: &Path| match p.strip_prefix("/s/store") {
+            Ok(rest) => real.join(rest),
+            Err(_) => p.to_path_buf(),
+        };
+        build_env_of(&out, &[of("a", 5), of("b", 6)], Some(&place), &|_| {}).unwrap();
         let link = |p: &str| fs::read_link(out.join(p)).unwrap();
         assert_eq!(link("bin"), Path::new("/s/store/a/bin"));
-        // `lib/linked/x` of the first one is behind a link.
-        let behind = Path::new("/s/store/a/lib/linked/x/2");
+        // `lib/linked/x` of the first one is behind a link, which is followed.
+        let behind = Path::new("/s/store/b/share/x/2");
         assert_eq!(link("lib/linked/x/2"), behind);
         assert_eq!(
             link("lib/linked/x/3"),

@@ -57,8 +57,8 @@ pub fn cmd_bundle(cli: &Cli, args: &[String]) -> Result<(), String> {
             ev.force_str(&name).map_err(show)?.s.to_string()
         }
     };
-    let drvs = flake_cmd::drvs_of(&ev, &bundle).map_err(show)?;
-    let outputs = flake_cmd::realise_opt(&ev, cli, &drvs, false)
+    let drvs = flake_cmd::drvs_of(&ev, cli, &bundle).map_err(show)?;
+    let outputs = flake_cmd::realise_opt(&ev, cli, &drvs, false, crate::build_options(cli))
         .inspect_err(|_| cranix_store::failure::clear())?;
     let out = outputs
         .first()

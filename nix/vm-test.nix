@@ -230,7 +230,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a kept failed build directory belongs to the daemon's user"):
         failure = machine.fail("nix-build ${failing} --no-out-link --keep-failed 2>&1")
-        kept = failure.split("build directory kept at '")[1].split("'")[0]
+        kept = failure.split('keeping build directory "')[1].split('"')[0]
         owners = machine.succeed(f"find {kept} -printf '%u:%g\\n' | sort -u").split()
         assert owners == ["root:root"], f"{kept} is owned by {owners}"
         machine.succeed(f"grep -q partial {kept}/note")
@@ -317,7 +317,7 @@ pkgs.testers.runNixOSTest {
         assert owners == ["root:root"], f"{out} is owned by {owners}"
         auto.succeed("! ls /sys/fs/cgroup/system.slice/nix-daemon.service | grep nix-build-")
         failure = auto.fail("nix-build ${uidRangeFailing} --no-out-link --keep-failed 2>&1")
-        kept = failure.split("build directory kept at '")[1].split("'")[0]
+        kept = failure.split('keeping build directory "')[1].split('"')[0]
         owners = auto.succeed(f"find {kept} -printf '%u:%g\\n' | sort -u").split()
         assert owners == ["root:root"], f"{kept} is owned by {owners}"
         auto.succeed(f"grep -q partial {kept}/note")

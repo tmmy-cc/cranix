@@ -196,10 +196,7 @@ impl Checker<'_> {
                 return Ok(None);
             }
             // This evaluates everything the derivation depends on.
-            Ok(crate::flake_cmd::drvs_of(self.ev, &v)?
-                .into_iter()
-                .next()
-                .map(|(p, _)| p))
+            crate::installable::drv_path(self.ev, a).map(Some)
         })();
         let what = format!("while checking the derivation '{path}'");
         let drv = self.report(r, what, pos)?.flatten();

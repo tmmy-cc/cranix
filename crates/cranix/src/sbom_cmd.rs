@@ -111,7 +111,7 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
     // the metadata.
     let (target, extra) = nixos_parts(&ev, &value).unwrap_or((value.clone(), Vec::new()));
     let mut drvs = Vec::new();
-    collect_drvs(&ev, &target, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
+    collect_drvs(&ev, cli, &target, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
     if drvs.is_empty() {
         return Err("sbom: the expression names no derivation".into());
     }

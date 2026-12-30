@@ -353,7 +353,7 @@ fn add_derivations(
             };
             let x = ev.force(&x)?;
             let x = crate::auto_call(ev, cli_for(&x), x)?;
-            crate::collect_drvs(ev, &x, &mut found)?;
+            crate::collect_drvs(ev, cli_for(&x), &x, &mut found)?;
         }
         Ok(())
     })
@@ -375,7 +375,7 @@ fn bash(cli: &Cli, ev: &Rc<Eval>) -> Result<String, (String, Option<StorePath>)>
     let mut found = Vec::new();
     let r = ev
         .eval_string(&expr, "/")
-        .and_then(|v| crate::collect_drvs(ev, &v, &mut found));
+        .and_then(|v| crate::collect_drvs(ev, cli, &v, &mut found));
     match (r, found.pop()) {
         (Ok(()), Some((drv, _))) => Err((String::new(), Some(drv))),
         (Ok(()), None) => Err((
@@ -433,7 +433,7 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
             None => ev.store.ensure_paths(&missing)?,
         }
     }
-    let built = flake_cmd::realise_opt(ev, cli, &wanted, true)?;
+    let built = flake_cmd::realise_opt(ev, cli, &wanted, true, crate::build_options(cli))?;
     if shell_drv.is_some() {
         let out = ev.store.resolve(&built[0]);
         shell = format!("{}/bin/bash", out.display());

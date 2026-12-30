@@ -21,9 +21,13 @@ names the Nix release it is compatible with.
 - `--debugger`, with `builtins.break`, `--ignore-try`, `debugger-on-trace`, `debugger-on-warn` and the commands `:bt`, `:env`, `:st`, `:s` and `:c`
 - `--offline`, which leaves out substituters and uses fetched flakes however old they are
 - `--eval-store`, `derivation add --dry-run` and `derivation show --stdin`
+- `nix profile add` takes outputs (`pkg^dev`, `pkg^*`), `profile upgrade` and `remove` take `--regex` and `--all`, and `nix-env -u` takes `--lt`, `--leq`, `--eq` and `--always`
+- `log-lines` sets how much of the log the message of a failed build has
 
 ### Changed
 
+- A failed build is reported as Nix reports it: the reason, the output paths, the end of the log and the command that shows all of it. Each build that this kept from starting says how many of its dependencies failed
+- `nix-build`, `nix-instantiate` and `nix build -f` take derivations out of nested sets with `recurseForDerivations`, and say where a function that lacks an argument is
 - `nix … --expr` evaluates purely unless `--impure` is given, as in Nix
 - The exit status tells how a build failed: 100, 101 for a timeout, 102 for a wrong hash and 104 for a build that is not deterministic
 - `nix-build`, `nix-store` and `nix-shell` print the output of builders without the name of the derivation, and `run`, `shell`, `develop` and `nix-env` say first what they will build
@@ -35,6 +39,8 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- `nix-build`, `nix-instantiate` and `build -f` refuse options they do not know
+- Changes to a profile that are made at the same time all count
 - A client gets an answer from the daemon to a request that is malformed or not allowed, before the connection ends
 - `NIX_STORE_DIR` applies to daemons and to `local?root=…` stores
 - `--override-input` leaves the lock file as it is, `flake update` and `flake lock` look for new versions of inputs that were fetched a moment ago, and `flake new` and `flake init` go on after a file that is in the way

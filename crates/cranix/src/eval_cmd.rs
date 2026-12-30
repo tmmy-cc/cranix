@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use cranix_eval::ast::Pos;
+use cranix_eval::error::{Frame, Within};
 use cranix_eval::eval::{CoerceOpts, err};
 use cranix_eval::print::{self, JsonOptions};
 use cranix_eval::value::{Context, Value};
@@ -73,8 +75,8 @@ impl Output {
         })
     }
 
-    /// What is printed for `v`.
-    pub fn text(&self, ev: &Eval, v: &Value) -> R<String> {
+    /// What is printed for `v`, defined at `at`.
+    pub fn text(&self, ev: &Eval, v: &Value, at: Option<Pos>) -> R<String> {
         let mut v = v.clone();
         if let Some(f) = &self.apply {
             let f = ev.eval_string(f, &crate::cwd())?;
@@ -85,7 +87,7 @@ impl Output {
             if Path::new(to).symlink_metadata().is_ok() {
                 return err(format!("path '{to}' already exists"));
             }
-            write_value(ev, &v, Path::new(to))?;
+            write_value(ev, &v, at.filter(|_| self.apply.is_none()), Path::new(to))?;
             return Ok(String::new());
         }
         if self.raw {
@@ -122,7 +124,7 @@ impl Output {
 }
 
 /// Writes the string `v` to `to`, or a set of them to a directory.
-fn write_value(ev: &Eval, v: &Value, to: &Path) -> R<()> {
+fn write_value(ev: &Eval, v: &Value, at: Option<Pos>, to: &Path) -> R<()> {
     let io = |e: std::io::Error| format!("writing '{}': {e}", to.display());
     match ev.force(v)? {
         Value::Str(s) => std::fs::write(to, &s.s).map_err(io).or_else(err),
@@ -133,19 +135,18 @@ fn write_value(ev: &Eval, v: &Value, to: &Path) -> R<()> {
                 // A name with a `/` would leave the directory.
                 let r = match name == "." || name == ".." || name.contains('/') {
                     true => err(format!("invalid file name '{name}'")),
-                    false => write_value(ev, &x.get(), &to.join(name)),
+                    false => write_value(ev, &x.get(), a.position(k), &to.join(name)),
                 };
-                r.map_err(|mut e| {
-                    e.trace
-                        .push(format!("while evaluating the attribute '{name}'"));
-                    e
+                r.within_with(|| {
+                    let what = format!("while evaluating the attribute '{name}'");
+                    Frame::new(what, a.position(k))
                 })?;
             }
             Ok(())
         }
         _ => err(format!(
             "value at '{}' is not a string or an attribute set",
-            to.display()
+            at.map_or("«none»:0".into(), |p| ev.fmt_pos(p))
         )),
     }
 }
@@ -181,7 +182,7 @@ pub fn cmd_eval(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), Str
         if !cli.args.is_empty() {
             v = crate::auto_call(&ev, cli, v)?;
         }
-        output.text(&ev, &v)
+        output.text(&ev, &v, None)
     })();
     let text = text.map_err(|e| render_error(&ev, cli, &e))?;
     remote::send_derivations(cli, &text)?;
@@ -206,8 +207,8 @@ fn eval_source(cli: &Cli, mut args: Vec<String>, output: &Output) -> Result<(), 
     ev.read_only.set(output.read_only || crate::is_dummy(cli));
     let text = (|| {
         let v = source.value(&ev)?;
-        let v = crate::select_attr(&ev, cli, v, path)?;
-        output.text(&ev, &v)
+        let (v, at) = crate::select_attr_at(&ev, cli, v, path)?;
+        output.text(&ev, &v, at)
     })();
     let text = text.map_err(|e| render_error(&ev, cli, &e))?;
     remote::send_derivations(cli, &text)?;
@@ -285,8 +286,16 @@ fn instantiate(cli: &Cli, args: &[String]) -> Result<(), String> {
     ev.read_only.set(read_only || crate::is_dummy(cli));
     let run = |file: &str| -> R<()> {
         if find {
-            let v = ev.eval_string(&format!("toString <{file}>"), &crate::cwd())?;
-            println!("{}", ev.force_plain_str(&v)?);
+            let path = ev.eval_string("__nixPath", &crate::cwd())?;
+            let opts = CoerceOpts {
+                more: false,
+                copy: false,
+            };
+            let found = cranix_eval::builtins::find_file(&ev, &path, file)?;
+            println!(
+                "{}",
+                ev.coerce_to_string(&found, &opts, &mut Context::new())?
+            );
             return Ok(());
         }
         let root = match file {

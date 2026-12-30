@@ -1,5 +1,7 @@
 //! What kinds of builds failed in this process, for its exit status.
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The kinds, as the bits that Nix gives them in its exit status.
@@ -35,9 +37,87 @@ pub fn status() -> u8 {
     }
 }
 
+/// The program that shows the log of a derivation, if it is not `nix log`.
+pub static LOG_COMMAND: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn log_command() -> &'static str {
+    LOG_COMMAND.get().map_or("nix log", String::as_str)
+}
+
+/// The further lines of the error `text` below the first, after `error: `.
+fn indented(text: &str) -> String {
+    let mut out = String::new();
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+            if !line.is_empty() && !line.starts_with("Try '") {
+                out.push_str("       ");
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// The error `text` as it is printed.
+pub fn shown(text: &str) -> String {
+    // One that says what it is about, and colours, are laid out already.
+    match text.starts_with("error:") || text.starts_with('\u{1b}') {
+        true => text.into(),
+        false => format!("error: {}", indented(text)),
+    }
+}
+
+/// The error `text` with what was being done, as Nix lays it out.
+pub fn while_doing(what: &str, text: &str) -> String {
+    let inner = match text.strip_prefix("error:\n") {
+        Some(inner) => inner.into(),
+        None => format!("       {}", shown(text)),
+    };
+    format!("error:\n       … {what}\n\n{inner}")
+}
+
+/// The error for `failed`, the wanted things that were not made, each with
+/// the reason if it has one of its own. Of several, `log` gets the reasons.
+pub fn report(failed: Vec<(String, Option<String>)>, log: &dyn Fn(&str)) -> String {
+    if let [(_, Some(why))] = &failed[..] {
+        return why.clone();
+    }
+    for why in failed.iter().filter_map(|(_, why)| why.as_ref()) {
+        log(&shown(why));
+    }
+    let names: BTreeSet<String> = failed.into_iter().map(|(n, _)| format!("'{n}'")).collect();
+    let names: Vec<String> = names.into_iter().collect();
+    format!("build of {} failed", names.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_say_what_was_done() {
+        assert_eq!(shown("a\nb"), "error: a\n       b");
+        let one = while_doing("reading 'x'", "bad");
+        assert_eq!(one, "error:\n       … reading 'x'\n\n       error: bad");
+        assert_eq!(shown(&one), one);
+        assert_eq!(
+            while_doing("parsing", &one),
+            "error:\n       … parsing\n\n       … reading 'x'\n\n       error: bad"
+        );
+    }
+
+    #[test]
+    fn one_failure_is_the_error() {
+        let log = std::cell::RefCell::new(Vec::new());
+        let say = |l: &str| log.borrow_mut().push(l.to_string());
+        let one = |n: &str, why: &str| (n.to_string(), Some(why.to_string()));
+        assert_eq!(report(vec![one("a^*", "why\nso")], &say), "why\nso");
+        assert!(log.borrow().is_empty());
+        let failed = vec![one("b^out", "why\n\nso"), ("a^*".into(), None)];
+        assert_eq!(report(failed, &say), "build of 'a^*', 'b^out' failed");
+        assert_eq!(*log.borrow(), ["error: why\n\n       so"]);
+    }
 
     #[test]
     fn statuses_are_those_of_nix() {

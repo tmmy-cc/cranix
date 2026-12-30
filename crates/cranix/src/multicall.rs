@@ -276,7 +276,14 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
         v.extend(args.iter().cloned());
         return Ok(Plan::Cranix(v));
     }
-    let (store, args) = store_args(name, args, env);
+    let args = match name {
+        "nix-build" | "nix-instantiate" => {
+            let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            [split_short(args[..end].to_vec()), args[end..].to_vec()].concat()
+        }
+        _ => args.to_vec(),
+    };
+    let (store, args) = store_args(name, &args, env);
     let parses = args.iter().any(|a| a == "--parse" || a == "--parse-only");
     // `--eval` looks its files up itself, next to expressions and others.
     let evals = args.iter().any(|a| a == "--eval" || a == "--eval-only");
@@ -309,7 +316,20 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     .collect::<Vec<_>>();
                 return Ok(cranix([s(&["eval", "--instantiate"]), rest].concat()));
             }
-            Ok(cranix([vec!["instantiate".to_string()], args].concat()))
+            // Options that only tell `--eval` something, or nothing.
+            const IDLE: &[&str] = &[
+                "--no-gc-warning",
+                "--no-location",
+                "--raw",
+                "--json",
+                "--xml",
+            ];
+            let args = args.into_iter().filter(|a| !IDLE.contains(&a.as_str()));
+            Ok(cranix(
+                std::iter::once("instantiate".to_string())
+                    .chain(args)
+                    .collect(),
+            ))
         }
         "nix-build" => {
             // nix-build shows the build output unless -Q is given.
@@ -319,10 +339,19 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
             if !quiet {
                 v.push("-L".into());
             }
-            for a in args {
+            let mut args = args.into_iter();
+            while let Some(a) = args.next() {
                 v.push(match a.as_str() {
                     "--no-out-link" => "--no-link".into(),
                     "-Q" | "--no-build-output" => continue,
+                    // Of `nix-shell`, or without effect in Nix too.
+                    "--add-drv-link" | "--run-env" | "--no-gc-warning" | "--readonly-mode"
+                    | "--pure" => continue,
+                    "--drv-link" | "--exclude" => {
+                        args.next()
+                            .ok_or_else(|| format!("'{a}' requires an argument"))?;
+                        continue;
+                    }
                     _ => a,
                 });
             }
@@ -616,10 +645,12 @@ fn nix(store: &[String], mut args: Vec<String>) -> Result<Plan, String> {
             "derivation" if matches!(args.get(i + 1).map(String::as_str), Some("show" | "add")) => {
             }
             "derivation" => {
-                return Err(unsupported(
-                    "nix derivation",
-                    "use 'nix derivation show DRV' or 'nix derivation add'",
-                ));
+                return Err(match args.get(i + 1) {
+                    Some(a) if !a.starts_with('-') => {
+                        format!("'{a}' is not a recognised command")
+                    }
+                    _ => "'nix derivation' requires a sub-command.".into(),
+                });
             }
             "path-info" => rename(&mut args, &["store", "path-info"], 1),
             // Its arguments are installables only.

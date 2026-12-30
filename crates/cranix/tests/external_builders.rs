@@ -132,7 +132,7 @@ fn a_failing_helper_fails_the_build() {
     let out = env.build("fail", FEATURE);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(err.contains("exit status: 3"), "{err}");
+    assert!(err.contains("builder failed with exit code 3."), "{err}");
 }
 
 #[test]

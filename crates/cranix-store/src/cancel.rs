@@ -1,7 +1,7 @@
 //! Ends the builds that run when another one fails, at an interrupt and when
 //! the client they run for has gone.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::{Command, Output, Stdio};
@@ -9,69 +9,62 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cranix_core::{StoreDir, StorePath};
+use cranix_core::StorePath;
 
 use crate::Result;
 use crate::build::BuildOptions;
 use crate::interrupt;
 
-/// What became of the builds of a realisation that have no outputs.
+/// What became of the builds of a realisation that have no outputs, with
+/// their messages.
 #[derive(Debug, Default)]
 pub struct Failures {
-    /// The builds that failed, with their messages.
+    /// The builds that failed.
     pub failed: BTreeMap<StorePath, String>,
-    /// The builds that could not start because of them, each with the
-    /// derivations it needs directly that failed or are blocked too.
-    pub blocked: BTreeMap<StorePath, Vec<StorePath>>,
+    /// The builds that could not start because of them.
+    pub blocked: BTreeMap<StorePath, String>,
 }
 
 impl Failures {
-    /// Why `drv` could not start, in Nix's words, with the messages of the
-    /// failures behind it that are not in `told` yet. `None` unless it is
-    /// blocked.
-    pub fn blocked_message(
-        &self,
-        dir: &StoreDir,
-        drv: &StorePath,
-        told: &mut BTreeSet<StorePath>,
-    ) -> Option<String> {
-        let by = self.blocked.get(drv)?;
-        let mut msg = format!(
-            "Cannot build '{}'.\nReason: {} {} failed.",
-            dir.print(drv),
-            by.len(),
-            match by.len() {
-                1 => "dependency",
-                _ => "dependencies",
-            }
-        );
-        let mut todo = by.clone();
+    /// Notes what `failed` blocks, where `dependents` names the derivations
+    /// that wait for one. `message` words it for a derivation and the number
+    /// of its inputs that failed. Returns the blocked ones, inputs first.
+    pub(crate) fn block(
+        &mut self,
+        dependents: &HashMap<StorePath, Vec<StorePath>>,
+        message: &dyn Fn(&StorePath, usize) -> String,
+    ) -> Vec<StorePath> {
+        let of = |p: &StorePath| dependents.get(p).into_iter().flatten();
+        let mut by: BTreeMap<&StorePath, usize> = BTreeMap::new();
+        let mut todo: Vec<&StorePath> = self.failed.keys().collect();
         while let Some(p) = todo.pop() {
-            if !told.insert(p.clone()) {
-                continue;
-            }
-            todo.extend(self.blocked.get(&p).into_iter().flatten().cloned());
-            if let Some(e) = self.failed.get(&p) {
-                msg.push('\n');
-                msg.push_str(e);
+            for d in of(p) {
+                let n = by.entry(d).or_default();
+                if *n == 0 {
+                    todo.push(d);
+                }
+                *n += 1;
             }
         }
-        Some(msg)
-    }
-
-    /// Notes what `failed` blocks, where `dependents` names the derivations
-    /// that wait for one.
-    pub(crate) fn block(&mut self, dependents: &HashMap<StorePath, Vec<StorePath>>) {
+        let mut left = by.clone();
+        let mut order: Vec<StorePath> = Vec::new();
         let mut todo: Vec<StorePath> = self.failed.keys().cloned().collect();
         while let Some(p) = todo.pop() {
-            for d in dependents.get(&p).into_iter().flatten() {
-                let by = self.blocked.entry(d.clone()).or_default();
-                if by.is_empty() {
-                    todo.push(d.clone());
+            for d in of(&p) {
+                if let Some(n) = left.get_mut(d) {
+                    *n -= 1;
+                    if *n == 0 {
+                        todo.push(d.clone());
+                        order.push(d.clone());
+                    }
                 }
-                by.push(p.clone());
             }
         }
+        self.blocked = by
+            .into_iter()
+            .map(|(p, n)| (p.clone(), message(p, n)))
+            .collect();
+        order
     }
 }
 

@@ -63,6 +63,12 @@ pub struct BuildOptions {
     pub sandbox_paths: Vec<String>,
     /// Build unsandboxed when the platform cannot sandbox.
     pub sandbox_fallback: bool,
+    /// How many lines of the log the message of a failed build has.
+    pub log_lines: usize,
+    /// Whether each wanted derivation has a result of its own, as for
+    /// `nix build`. For `nix-build`, those that another failure kept from
+    /// being built failed too.
+    pub own_results: bool,
     /// Where the build directory appears inside the Linux sandbox.
     pub sandbox_build_dir: String,
     /// `build-dir`: where builds get their directory; empty for the
@@ -292,6 +298,8 @@ impl Default for BuildOptions {
                 .map(|sh| vec![format!("/bin/sh={sh}")])
                 .unwrap_or_default(),
             sandbox_fallback: true,
+            log_lines: 25,
+            own_results: false,
             sandbox_build_dir: "/build".into(),
             build_dir: String::new(),
             post_build_hook: String::new(),
@@ -348,6 +356,11 @@ impl BuildOptions {
     /// A message about realisation, sent where build output goes.
     pub fn message(&self, text: &str) {
         log_message(self.logger.as_ref(), text)
+    }
+
+    /// Reports an error that does not end the program.
+    fn error(&self, text: &str) {
+        self.message(&failure::shown(text));
     }
 
     /// Applies the Nix setting `name` (`--option NAME VALUE`, `NIX_CONFIG`).
@@ -420,6 +433,10 @@ impl BuildOptions {
             }
             "keep-failed" => self.keep_failed = parse_bool(name, value)?,
             "keep-going" => self.keep_going = parse_bool(name, value)?,
+            "log-lines" => {
+                let bad = |_| format!("setting '{name}' has invalid value '{value}'");
+                self.log_lines = value.trim().parse().map_err(bad)?;
+            }
             "build-users-group" => self.build_users_group = value.trim().to_string(),
             "auto-allocate-uids" => self.auto_allocate_uids = parse_bool(name, value)?,
             "start-id" => self.start_id = parse_int(name, value)?,
@@ -720,7 +737,7 @@ impl Store {
             if !self.can_build() && opts.hook.is_none() && !needed.iter().all(own) {
                 return Err(self.cannot_build());
             }
-            self.run_scheduler(&loaded, &needed, opts, &built, up, builds)?;
+            self.run_scheduler(roots, &loaded, &needed, opts, &built, up, builds)?;
         }
 
         let built = built.into_inner().unwrap();
@@ -801,8 +818,73 @@ impl Store {
         Ok(())
     }
 
+    /// The known paths of the outputs of `drv`, for an error message.
+    fn known_outputs(&self, drv: &Derivation) -> String {
+        let paths = drv.outputs.values().filter_map(|o| o.path.as_ref());
+        let paths: BTreeSet<&StorePath> = paths.collect();
+        let mut out = String::new();
+        if !paths.is_empty() {
+            out.push_str("\nOutput paths:");
+        }
+        for p in paths {
+            out.push_str("\n  ");
+            out.push_str(&self.dir.print(p));
+        }
+        out
+    }
+
+    /// The error for a builder that ended with `why`.
+    fn builder_failed(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        opts: &BuildOptions,
+        why: &str,
+    ) -> String {
+        // Another try may work where the builder has the network.
+        if !drv.is_fixed_output() && !drv.is_impure() {
+            failure::note(failure::Failure::Build);
+        }
+        let shown = self.dir.print(drv_path);
+        let mut msg = format!("Cannot build '{shown}'.\nReason: builder {why}.");
+        msg.push_str(&self.known_outputs(drv));
+        let tail = match opts.print_logs {
+            true => Vec::new(),
+            false => tail_lines(&self.log_path(drv_path), opts.log_lines),
+        };
+        if !tail.is_empty() {
+            msg.push_str(&format!("\nLast {} log lines:\n", tail.len()));
+            for l in &tail {
+                msg.push_str(&format!("> {l}\n"));
+            }
+            let log = failure::log_command();
+            msg.push_str(&format!("For full logs, run:\n  {log} {shown}"));
+        }
+        msg
+    }
+
+    /// The error for a builder of cranix itself that failed with `e`, which
+    /// is what its log says.
+    pub(crate) fn own_builder_failed(
+        &self,
+        drv_path: &StorePath,
+        drv: &Derivation,
+        opts: &BuildOptions,
+        log: &BuildLog,
+        e: String,
+    ) -> String {
+        if e == CANCELLED || e == crate::interrupt::MESSAGE {
+            return e;
+        }
+        let text = failure::shown(&e);
+        text.lines().for_each(|l| log.line(l));
+        let _ = fs::write(self.log_path(drv_path), text + "\n");
+        self.builder_failed(drv_path, drv, opts, "failed with exit code 1")
+    }
+
     fn run_scheduler(
         &self,
+        roots: &Wanted,
         drvs: &HashMap<StorePath, Derivation>,
         needed: &BTreeSet<StorePath>,
         opts: &BuildOptions,
@@ -816,6 +898,8 @@ impl Store {
             ready: VecDeque<StorePath>,
             running: usize,
             failures: Vec<String>,
+            /// Those of `failures` that builds had.
+            failed: BTreeMap<StorePath, String>,
         }
         let mut s = Sched {
             waiting: HashMap::new(),
@@ -823,6 +907,7 @@ impl Store {
             ready: VecDeque::new(),
             running: 0,
             failures: Vec::new(),
+            failed: BTreeMap::new(),
         };
         for p in needed {
             // An input whose outputs `p` needs are all there is built for
@@ -932,9 +1017,12 @@ impl Store {
                                 }
                                 Err(e) if e == CANCELLED => {}
                                 Err(e) => {
-                                    if let Some(f) = &opts.failures {
-                                        f.lock().unwrap().failed.insert(p.clone(), e.clone());
+                                    // The error for what needs it does not
+                                    // tell why.
+                                    if g.dependents.contains_key(&p) {
+                                        opts.error(&e);
                                     }
+                                    g.failed.insert(p, e.clone());
                                     g.failures.push(e);
                                     // As in Nix, a failure ends the builds that
                                     // run, unless `keep-going` is set.
@@ -951,13 +1039,50 @@ impl Store {
             Ok(())
         })?;
         let s = state.into_inner().unwrap();
-        if let Some(f) = &opts.failures {
-            f.lock().unwrap().block(&s.dependents);
-        }
         if s.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(s.failures.join("\n"))
+            return Ok(());
+        }
+        let mut found = Failures {
+            failed: s.failed,
+            ..Failures::default()
+        };
+        let blocked = found.block(&s.dependents, &|p, n| {
+            // The first failure ends the wait for the other inputs.
+            let what = match opts.keep_going {
+                true if n > 1 => format!("{n} dependencies"),
+                _ => "1 dependency".into(),
+            };
+            format!(
+                "Cannot build '{}'.\nReason: {what} failed.{}",
+                self.dir.print(p),
+                self.known_outputs(&drvs[p])
+            )
+        });
+        for p in blocked.iter().filter(|p| s.dependents.contains_key(*p)) {
+            opts.error(&found.blocked[p]);
+        }
+        if s.failures.iter().any(|e| e == crate::interrupt::MESSAGE) {
+            return Err(crate::interrupt::MESSAGE.into());
+        }
+        if let Some(f) = &opts.failures {
+            *f.lock().unwrap() = found;
+            return Err(s.failures.join("\n"));
+        }
+        let made = built.lock().unwrap();
+        let mut failed = Vec::new();
+        for p in roots.drvs().filter(|p| needed.contains(*p)) {
+            let why = found.failed.get(p).or(found.blocked.get(p));
+            if why.is_some() || (!opts.own_results && !made.contains_key(p)) {
+                let name = match opts.own_results {
+                    true => roots.show(&self.dir, p),
+                    false => self.dir.print(p),
+                };
+                failed.push((name, why.cloned()));
+            }
+        }
+        match failed.is_empty() {
+            true => Err(s.failures.join("\n")),
+            false => Err(failure::report(failed, &|t| opts.message(t))),
         }
     }
 
@@ -976,7 +1101,7 @@ impl Store {
         } else {
             self.build_derivation(drv_path, drv, all, opts, progress)
         };
-        let outputs = outputs.inspect_err(|_| failure::note(failure::Failure::Build))?;
+        let outputs = outputs?;
         if let Some(up) = up {
             up.submit_built(outputs.values());
         }
@@ -1134,6 +1259,7 @@ impl Store {
             && self.can_build()
             && let Some(e) = opts.refusal(&drv_s, drv)
         {
+            failure::note(failure::Failure::Build);
             return Err(e);
         }
         let log = BuildLog::start(
@@ -1189,6 +1315,7 @@ impl Store {
                 return Err(self.cannot_build());
             }
             if let Some(e) = opts.refusal(&drv_s, drv) {
+                failure::note(failure::Failure::Build);
                 return Err(e);
             }
 
@@ -1225,12 +1352,18 @@ impl Store {
             );
 
             if let Some(b) = drv.builder.strip_prefix("builtin:") {
-                match b {
-                    "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, opts, &log)?,
-                    "buildenv" => crate::buildenv::run(drv, self, &self.real_path(&outputs[0].1))?,
-                    "unpack-channel" => self.unpack_channel(drv, &self.real_path(&outputs[0].1))?,
+                let made = match b {
+                    "fetchurl" => self.builtin_fetchurl(drv, &outputs[0].1, opts, &log),
+                    "buildenv" => {
+                        let out = self.real_path(&outputs[0].1);
+                        crate::buildenv::run(drv, self, &out, &|w| {
+                            log.line(&format!("warning: {w}"))
+                        })
+                    }
+                    "unpack-channel" => self.unpack_channel(drv, &self.real_path(&outputs[0].1)),
                     _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
-                }
+                };
+                made.map_err(|e| self.own_builder_failed(drv_path, drv, opts, &log, e))?;
             } else {
                 let outs: Vec<&StorePath> = places.iter().map(|(_, p)| p).collect();
                 let dests: Vec<PathBuf> = outs.iter().map(|p| self.real_path(p)).collect();
@@ -1500,7 +1633,7 @@ impl Store {
             let real = self.real_path(p);
             if real.symlink_metadata().is_err() {
                 return Err(format!(
-                    "builder for '{}' failed to produce output '{name}' at '{}'",
+                    "builder for '{}' failed to produce output path for output '{name}' at \"{}\"",
                     self.dir.print(drv_path),
                     self.dir.print(p)
                 ));
@@ -1858,14 +1991,10 @@ impl Store {
         let log_path = self.log_path(drv_path);
         let log =
             Mutex::new(fs::File::create(&log_path).map_err(|e| format!("creating log: {e}"))?);
-        let failure = |what: String| {
-            let tail = tail_lines(&log_path, 25);
-            let kept = if opts.keep_failed {
-                format!("\nbuild directory kept at '{top_s}'")
-            } else {
-                String::new()
-            };
-            format!("{what}; last log lines:\n{tail}{kept}")
+        let keeps = || {
+            if opts.keep_failed {
+                opts.message(&format!("note: keeping build directory \"{top_s}\""));
+            }
         };
         // One pipe carries stdout and stderr, so their lines interleave in
         // order, and messages from setting up the sandbox reach the log
@@ -1975,12 +2104,12 @@ impl Store {
                 let mut msg = Vec::new();
                 let _ = (&out_r).read_to_end(&mut msg);
                 let _ = log.lock().unwrap().write_all(&msg);
-                let what = format!(
-                    "executing builder '{}' of '{}': {e}",
-                    external.map_or(&drv.builder, |b| &b.program),
-                    self.dir.print(drv_path)
-                );
-                return Err(failure(what));
+                let program = external.map_or(&drv.builder, |b| &b.program);
+                let line = format!("error: executing '{program}': {e}");
+                build_log.line(&line);
+                let _ = writeln!(log.lock().unwrap(), "{line}");
+                keeps();
+                return Err(self.builder_failed(drv_path, drv, opts, "failed with exit code 1"));
             }
         };
         let pgid = child.id() as libc::pid_t;
@@ -2118,10 +2247,8 @@ impl Store {
         }
         if let Some(why) = timed_out.into_inner().unwrap() {
             failure::note(failure::Failure::TimedOut);
-            return Err(failure(format!(
-                "building of '{}' {why}",
-                self.dir.print(drv_path)
-            )));
+            keeps();
+            return Err(format!("building of '{}' {why}", self.dir.print(drv_path)));
         }
         // Even a builder that succeeded may have left a process that was
         // killed while it wrote the outputs.
@@ -2135,10 +2262,8 @@ impl Store {
             return Err(CANCELLED.into());
         }
         if !status.success() {
-            return Err(failure(format!(
-                "builder for '{}' failed with {status}",
-                self.dir.print(drv_path)
-            )));
+            keeps();
+            return Err(self.builder_failed(drv_path, drv, opts, &how_it_ended(status)));
         }
         sb.collect_outputs(self, outputs, dests)
     }
@@ -2556,9 +2681,9 @@ pub(crate) fn malformed_attribute(drv_path: &str, drv: &Derivation) -> Option<St
         let items = value.as_array().into_iter().flatten();
         let error = wrong_type(value, want)
             .or_else(|| items.into_iter().find_map(|i| wrong_type(i, "string")))?;
-        Some(format!(
-            "… while parsing derivation '{drv_path}'\n\n       … while parsing attribute \"{name}\"\n\n       error: {error}"
-        ))
+        let error = failure::while_doing(&format!("while parsing attribute \"{name}\""), &error);
+        let what = format!("while parsing derivation '{drv_path}'");
+        Some(failure::while_doing(&what, &error))
     })
 }
 
@@ -2752,14 +2877,33 @@ fn attrs_sh(v: &serde_json::Value) -> String {
     out
 }
 
-fn tail_lines(p: &Path, n: usize) -> String {
-    let text = fs::read_to_string(p).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
+/// The last `n` lines of the log at `p`.
+fn tail_lines(p: &Path, n: usize) -> Vec<String> {
+    let text = fs::read(p).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("@nix ")).collect();
     lines[lines.len().saturating_sub(n)..]
         .iter()
-        .map(|l| format!("  > {l}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(|l| l.to_string())
+        .collect()
+}
+
+/// What Nix says of a program that failed.
+fn how_it_ended(status: std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(c), _) => format!("failed with exit code {c}"),
+        (_, Some(s)) => {
+            // SAFETY: strsignal returns null or a string that stays valid
+            // until this thread calls it again.
+            let name = unsafe {
+                let p = libc::strsignal(s);
+                (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned())
+            };
+            format!("failed due to signal {s} ({})", name.unwrap_or_default())
+        }
+        _ => "died abnormally".into(),
+    }
 }
 
 /// Location for a default per-user store root.

@@ -92,7 +92,7 @@ fn missing_system_features_are_refused() {
         let err = e.build(attr, &[]).unwrap_err();
         assert!(
             err.contains(&format!(
-                "Reason: missing system features\nRequired features: {{{required}}}\n\
+                "Reason: missing system features\n       Required features: {{{required}}}\n       \
                  Available features: {{ca-derivations, one}}"
             )),
             "{err}"
@@ -128,7 +128,7 @@ fn missing_system_features_are_refused() {
     }
     let err = e.build("other", &[]).unwrap_err();
     assert!(
-        err.contains("Reason: platform mismatch\nRequired system: 'riscv64-plan9'"),
+        err.contains("Reason: platform mismatch\n       Required system: 'riscv64-plan9'"),
         "{err}"
     );
     assert!(err.contains("Required features: {two}"), "{err}");

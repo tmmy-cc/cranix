@@ -7,6 +7,8 @@ use std::rc::Rc;
 use cranix_core::derivation::{Derivation, downstream_placeholder};
 use cranix_core::store_path::FileIngestion;
 use cranix_core::{Hash, NarInfo, StoreDir, StorePath, nar};
+use cranix_eval::ast::Pos;
+use cranix_eval::error::Frame;
 use cranix_eval::eval::err;
 use cranix_eval::flake::flakeref;
 use cranix_eval::value::CtxElem;
@@ -135,7 +137,7 @@ pub fn value_of(
 }
 
 pub fn unknown_flag(a: &str) -> String {
-    format!("unrecognised flag '{a}'\nTry 'cranix --help' for more information.")
+    format!("unrecognised flag '{a}'{}", crate::try_help())
 }
 
 /// What an installable stands for.
@@ -801,8 +803,8 @@ pub fn items_of(
         };
         let r = if from_value {
             source
-                .select(&ev, cli, &mut top, prefix)
-                .and_then(|v| attr_items(&ev, prefix, &v, &outputs, &mut items))
+                .select_at(&ev, cli, &mut top, prefix)
+                .and_then(|v| attr_items(&ev, cli, prefix, v, &outputs, &mut items))
         } else {
             flake_spec_items(&ev, cli, &source.flags, prefix, &outputs, &mut items)
         };
@@ -874,14 +876,26 @@ impl Source {
 
     /// The attribute `path` of the value, which `top` keeps between calls.
     pub fn select(&self, ev: &Eval, cli: &Cli, top: &mut Option<Value>, path: &str) -> R<Value> {
+        let (v, _) = self.select_at(ev, cli, top, path)?;
+        crate::auto_call(ev, cli, v)
+    }
+
+    /// [`Source::select`] with where the attribute is defined, and without
+    /// calling a function.
+    fn select_at(
+        &self,
+        ev: &Eval,
+        cli: &Cli,
+        top: &mut Option<Value>,
+        path: &str,
+    ) -> R<(Value, Option<Pos>)> {
         let v = match top {
             Some(v) => v.clone(),
             None => source_value(ev, self)?,
         };
         *top = Some(v.clone());
         let path = if path == "." { "" } else { path };
-        let v = crate::select_attr(ev, cli, v, path)?;
-        crate::auto_call(ev, cli, v)
+        crate::select_attr_at(ev, cli, v, path)
     }
 
     /// The value of the file or expression.
@@ -973,7 +987,7 @@ fn single_item(ev: &Eval, what: &str, v: &Value) -> R<Option<Item>> {
 }
 
 /// The derivation path of a derivation.
-fn drv_path(ev: &Eval, a: &cranix_eval::value::Attrs) -> R<StorePath> {
+pub(crate) fn drv_path(ev: &Eval, a: &cranix_eval::value::Attrs) -> R<StorePath> {
     let Some(d) = a.get_str("drvPath") else {
         return err("derivation without drvPath");
     };
@@ -1007,7 +1021,8 @@ fn chosen_outputs(ev: &Eval, a: &cranix_eval::value::Attrs) -> R<Option<BTreeSet
     names(ev, ev.force_attrs(&meta)?.get_str("outputsToInstall"))
 }
 
-fn flake_items(
+/// The items of the evaluated flake attribute `s`.
+pub fn flake_items(
     ev: &Eval,
     what: &str,
     s: &flake_cmd::Selected,
@@ -1043,19 +1058,38 @@ fn flake_items(
     Ok(())
 }
 
-fn attr_items(ev: &Eval, what: &str, v: &Value, outputs: &Outputs, items: &mut Vec<Item>) -> R<()> {
-    let v = ev.force(v)?;
-    if let Some(i) = single_item(ev, what, &v)? {
+/// The items of the attribute `what`, which has the value and position `at`.
+fn attr_items(
+    ev: &Eval,
+    cli: &Cli,
+    what: &str,
+    at: (Value, Option<Pos>),
+    outputs: &Outputs,
+    items: &mut Vec<Item>,
+) -> R<()> {
+    let v = ev.force(&at.0)?;
+    let single = single_item(ev, what, &v).map_err(|mut e| {
+        let frame = format!("while evaluating the attribute '{what}'");
+        e.trace.push(Frame::new(frame, at.1));
+        e
+    });
+    if let Some(i) = single? {
         items.push(i);
         return Ok(());
     }
-    let mut add = |a: &cranix_eval::value::Attrs| -> R<()> {
+    crate::walk_drvs(ev, cli, &v, "", &mut |x, _| {
+        let Value::Attrs(a) = ev.force(x)? else {
+            return Ok(false);
+        };
+        if !ev.is_derivation(&a)? {
+            return Ok(false);
+        }
         let outs = match outputs {
             Some(o) => o.clone(),
             None => {
                 let out = || BTreeSet::from(["out".to_string()]);
                 let all = names(ev, a.get_str("outputs"))?.unwrap_or_else(out);
-                let chosen = chosen_outputs(ev, a)?;
+                let chosen = chosen_outputs(ev, &a)?;
                 if chosen.iter().flatten().any(|o| !all.contains(o)) {
                     return err("this derivation has bad 'meta.outputsToInstall'");
                 }
@@ -1063,33 +1097,9 @@ fn attr_items(ev: &Eval, what: &str, v: &Value, outputs: &Outputs, items: &mut V
                 Some(if outs.is_empty() { out() } else { outs })
             }
         };
-        items.push(Item::Built(drv_path(ev, a)?, outs));
-        Ok(())
-    };
-    match &v {
-        Value::Attrs(a) if ev.is_derivation(a)? => return add(a),
-        Value::Attrs(a) => {
-            for (_, x) in a.iter() {
-                if let Value::Attrs(b) = &ev.force(&x.get())?
-                    && ev.is_derivation(b)?
-                {
-                    add(b)?;
-                }
-            }
-        }
-        Value::List(l) => {
-            for x in l.iter() {
-                if let Value::Attrs(b) = &ev.force(&x.get())?
-                    && ev.is_derivation(b)?
-                {
-                    add(b)?;
-                }
-            }
-        }
-        _ => {
-            return err("expression does not evaluate to a derivation (or a set or list of those)");
-        }
-    }
+        items.push(Item::Built(drv_path(ev, &a)?, outs));
+        Ok(true)
+    })?;
     // In the order of the derivations' paths, each of them once.
     let mut made: BTreeMap<StorePath, BTreeSet<String>> = BTreeMap::new();
     let mut all = Vec::new();

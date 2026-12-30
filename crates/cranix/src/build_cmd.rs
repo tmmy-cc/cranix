@@ -72,6 +72,7 @@ pub fn cmd_build(cli: &Cli, args: &[String]) -> Result<(), String> {
         opts: crate::build_options(cli),
         ..How::default()
     };
+    how.opts.own_results = as_nix;
     let mut res = Results {
         link: Some("result".into()),
         second: 1,
@@ -276,7 +277,7 @@ pub fn build_file(
         json: flag(&["--json"]),
         print: true,
         print_with_json: false,
-        profile: None,
+        profile: value(&["--profile"]).cloned(),
     };
     // The links are numbered by derivation: `result`, `result-dev`,
     // `result-2`.

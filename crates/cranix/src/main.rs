@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use cranix_core::hash::{Encoding, Hash, HashAlgo, HashSink};
 use cranix_core::{FileIngestion, OutputKind, StoreDir, StorePath, nar};
+use cranix_eval::ast::Pos;
+use cranix_eval::error::{ErrKind, EvalError, Frame, Within};
 use cranix_eval::value::{Attrs, Sym};
 use cranix_eval::{Eval, Options, RenderOptions, Value};
 use cranix_store::Store;
@@ -77,7 +79,8 @@ usage: cranix [global options] <command> [args]
 commands:
   eval [FILE | INSTALLABLE | (-f FILE | --expr E) [ATTR]] [-A ATTR] [--json | --raw | --write-to PATH]
        [--apply FUNCTION] [--lazy] [--read-only] evaluate and print a value
-  instantiate [FILE | --expr E] [-A ATTR]       write .drv files, print their paths
+  instantiate [FILE | --expr E] [-A ATTR] [--add-root LINK]
+                                                 write .drv files, print their paths
   instantiate --parse [FILE... | - | --expr E]  print the parsed expression
   build [FILE | INSTALLABLE... | (-f FILE | --expr E) [ATTR...]] [-A ATTR] [-o LINK | --no-link] [--profile PATH]
         [--dry-run] [--json] [--print-out-paths] [-j N] [-L] [--keep-failed] [--keep-going] [--check] [--repair]
@@ -163,13 +166,14 @@ commands:
   config show [--json] [--show-secrets] [--no-net] [NAME]
                                                  print the settings in effect
   store serve [--write]                          serve the store to ssh:// clients (also: --serve)
-  nix-env [-p PROFILE] [-f FILE] -i [-A | -E | --from-expression | --from-profile PATH] NAME... | -e NAME... | -u [NAME...] | --set [-A] NAME
+  nix-env [-p PROFILE] [-f FILE] -i [-A | -E | --from-expression | --from-profile PATH] NAME... | -e NAME... | -u [--lt | --leq | --eq | --always] [NAME...] | --set [-A] NAME
         | -q [-a] [-s] [-P] [--compare-versions] [--prebuilt-only] [--no-name]
              [--system] [--drv-path] [--out-path] [--description] [--json | --xml]
              [--meta] [-A ATTR] [--system-filter SYSTEM]
         | --rollback | --list-generations | --switch-generation N | -S | --switch-profile PATH | --delete-generations old|Nd|+N|N...
                                                  manage a profile with manifest.nix, as nix-env does
-  profile install|remove|upgrade|list|rollback|history|diff-closures|wipe-history [--profile PATH] ...
+  profile add INSTALLABLE... [--priority N] | remove|upgrade NAME... | --regex REGEX | --all
+        | list|rollback|history|diff-closures|wipe-history [--profile PATH]
                                                  manage a profile with manifest.json, as nix profile does
   store load-db < REGINFO | store dump-db [PATH...]   read or write path registrations in
                                                  Nix's format (nix-store --load-db/--dump-db)
@@ -423,7 +427,9 @@ fn parse_cli(argv: Vec<String>) -> Result<Cli, String> {
             // Nix's verbosity flags; cranix has one log level.
             "--quiet" => cli.quiet = true,
             "--verbose" => {}
-            f if f.len() > 1 && f[1..].bytes().all(|c| c == b'v') && f.starts_with('-') => {}
+            f if f
+                .strip_prefix('-')
+                .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c == b'v')) => {}
             // `-h` is `--human-readable` of `store path-info`.
             "-h" if cli.rest.iter().any(|r| r == "path-info") => cli.rest.push(a),
             "-h" | "--help" => {
@@ -843,10 +849,7 @@ fn main() -> ExitCode {
             std::thread::park();
         },
         Ok(Err(e)) => {
-            let text = match e.starts_with("error:") || e.starts_with("\u{1b}[") {
-                true => e,
-                false => format!("error: {e}"),
-            };
+            let text = cranix_store::failure::shown(&e);
             let text = without_codes(&text);
             progress::finish(Some(&text));
             ExitCode::from(cranix_store::failure::status())
@@ -919,6 +922,8 @@ fn run() -> Result<(), String> {
 
 /// Runs cranix's own command line `argv`, without the name of the program.
 fn run_command(argv: Vec<String>) -> Result<(), String> {
+    let program = multicall::program().map_or("cranix", |_| "nix");
+    let _ = cranix_store::failure::LOG_COMMAND.set(format!("{program} log"));
     let cli = parse_cli(argv)?;
     let Some(cmd) = cli.rest.first().cloned() else {
         return Err(USAGE.to_string());
@@ -1108,11 +1113,11 @@ fn parse_target(args: &[String], value_flags: &[&str]) -> Result<Target, String>
     while let Some(a) = it.next() {
         match a.as_str() {
             "--expr" | "-E" => {
-                t.expr = Some(it.next().ok_or("--expr requires an argument")?.clone())
+                t.expr = Some(it.next().ok_or("'--expr' requires an argument")?.clone())
             }
             "-A" | "--attr" => t
                 .attrs
-                .push(it.next().ok_or("-A requires an argument")?.clone()),
+                .push(it.next().ok_or("'-A' requires an argument")?.clone()),
             f if value_flags.contains(&f) => t.opts.push((
                 f.to_string(),
                 it.next()
@@ -1364,6 +1369,14 @@ fn eval_value(ev: &Eval, cli: &Cli, t: &Target) -> cranix_eval::R<Value> {
     select_attr(ev, cli, v, path)
 }
 
+/// Where a wrong command line of `cranix` says to look; `nix` does not.
+pub(crate) fn try_help() -> &'static str {
+    match multicall::program() {
+        Some(_) => "",
+        None => "\nTry 'cranix --help' for more information.",
+    }
+}
+
 /// `message` about a wrong command line of `program`, with where to read how
 /// it is right.
 pub(crate) fn usage_error(program: &str, message: impl std::fmt::Display) -> String {
@@ -1405,8 +1418,19 @@ fn import_file(ev: &Eval, file: &str) -> cranix_eval::R<Value> {
 /// The attribute `path` of `v`, with numeric components indexing into
 /// lists, as in `nix-instantiate`. Each value on the way is auto-called, the
 /// last one is left to the caller.
-fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R<Value> {
+fn select_attr(ev: &Eval, cli: &Cli, v: Value, path: &str) -> cranix_eval::R<Value> {
+    select_attr_at(ev, cli, v, path).map(|(v, _)| v)
+}
+
+/// [`select_attr`] with where the attribute is defined.
+fn select_attr_at(
+    ev: &Eval,
+    cli: &Cli,
+    mut v: Value,
+    path: &str,
+) -> cranix_eval::R<(Value, Option<Pos>)> {
     use cranix_eval::eval::err;
+    let mut at = None;
     if path.matches('"').count() % 2 == 1 {
         return err(format!("missing closing quote in selection path '{path}'"));
     }
@@ -1435,18 +1459,24 @@ fn select_attr(ev: &Eval, cli: &Cli, mut v: Value, path: &str) -> cranix_eval::R
                 if k.is_empty() {
                     return err(format!("empty attribute name in selection path '{path}'"));
                 }
-                match a.get(&Sym::new(&k)) {
+                let name = Sym::new(&k);
+                at = a.position(&name);
+                match a.get(&name) {
                     Some(x) => ev.force(&x)?,
                     None => {
-                        return err(format!(
-                            "attribute '{k}' in selection path '{path}' not found"
-                        ));
+                        let mut e = EvalError::new(
+                            ErrKind::Other,
+                            format!("attribute '{k}' in selection path '{path}' not found"),
+                        );
+                        let names = a.iter().map(|(n, _)| n.as_str());
+                        e.hint = cranix_eval::error::did_you_mean(&k, names);
+                        return Err(Box::new(e));
                     }
                 }
             }
         };
     }
-    Ok(v)
+    Ok((v, at))
 }
 
 /// The values of several `-A` attributes of the target, in order.
@@ -1484,6 +1514,26 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     let Some(formals) = &def.get().formals else {
         return Ok(v);
     };
+    let given = |n: &Sym| cli.args.iter().any(|(k, _)| k == n.as_str());
+    let missing = formals.entries.iter().zip(&formals.positions);
+    if !formals.ellipsis
+        && let Some(((name, _), pos)) = missing
+            .into_iter()
+            .find(|((n, default), _)| default.is_none() && !given(n))
+    {
+        let mut e = EvalError::new(
+            ErrKind::Other,
+            format!(
+                "cannot evaluate a function that has an argument without a value ('{name}')
+Nix attempted to evaluate a function as a top level expression; in
+this case it must have its arguments supplied either by default
+values, or passed explicitly with '--arg' or '--argstr'. See
+https://nix.dev/manual/nix/stable/language/syntax.html#functions."
+            ),
+        );
+        e.pos = Some(*pos);
+        return Err(Box::new(e));
+    }
     let mut entries = Vec::new();
     for (name, a) in &cli.args {
         if !formals.ellipsis && !formals.entries.iter().any(|(s, _)| s.as_str() == name) {
@@ -1500,49 +1550,134 @@ fn auto_call(ev: &Eval, cli: &Cli, v: Value) -> cranix_eval::R<Value> {
     ev.force(&r)
 }
 
-/// Derivations named by a value: one derivation, a list of them, or the
-/// derivations among a set's attributes.
-fn collect_drvs(ev: &Eval, v: &Value, out: &mut Vec<(StorePath, String)>) -> cranix_eval::R<()> {
-    let v = ev.force(v)?;
-    match &v {
-        Value::Attrs(a) if ev.is_derivation(a)? => {
-            let drv = ev.force_str(
-                &(a.get_str("drvPath")
-                    .ok_or(())
-                    .or_else(|_| cranix_eval::eval::err("derivation without drvPath"))?),
-            )?;
-            let out_name = match a.get_str("outputName") {
-                Some(o) => ev.force_text(&o)?,
-                None => "out".into(),
-            };
-            out.push((
-                ev.store.dir.parse(&drv.s).or_else(cranix_eval::eval::err)?,
-                out_name,
-            ));
+/// The derivations named by a value, with the output each one selects.
+fn collect_drvs(
+    ev: &Eval,
+    cli: &Cli,
+    v: &Value,
+    out: &mut Vec<(StorePath, String)>,
+) -> cranix_eval::R<()> {
+    walk_drvs(ev, cli, v, "", &mut |x, _| {
+        let Value::Attrs(a) = ev.force(x)? else {
+            return Ok(false);
+        };
+        if !ev.is_derivation(&a)? {
+            return Ok(false);
         }
+        let drv = installable::drv_path(ev, &a)?;
+        let name = match a.get_str("outputName") {
+            Some(o) => ev.force_text(&o)?,
+            None => "out".into(),
+        };
+        out.push((drv, name));
+        Ok(true)
+    })
+}
+
+/// Gives `take` the derivations in `v` with their attribute paths: `v`
+/// itself, the elements of a list, or the attributes of a set and of its
+/// sets with `recurseForDerivations`. `take` tells whether it got one, and
+/// gets each set once.
+fn walk_drvs(
+    ev: &Eval,
+    cli: &Cli,
+    v: &Value,
+    path: &str,
+    take: &mut dyn FnMut(&Value, &str) -> cranix_eval::R<bool>,
+) -> cranix_eval::R<()> {
+    let mut taken: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    walk_drvs_in(ev, cli, v, path, &mut |x, path| {
+        // What fails is for `take` to report, or to pass over.
+        let id = match ev.force(x) {
+            Ok(Value::Attrs(a)) => Some(a.addr()),
+            _ => None,
+        };
+        if id.is_some_and(|id| seen.contains(&id)) {
+            return Ok(true);
+        }
+        let took = take(x, path)?;
+        if let Some(id) = id.filter(|_| took) {
+            seen.insert(id);
+            // Its address stays its own while it is kept.
+            taken.push(ev.force(x)?);
+        }
+        Ok(took)
+    })
+}
+
+fn walk_drvs_in(
+    ev: &Eval,
+    cli: &Cli,
+    v: &Value,
+    path: &str,
+    take: &mut dyn FnMut(&Value, &str) -> cranix_eval::R<bool>,
+) -> cranix_eval::R<()> {
+    ev.deeper(None, || walk_drvs_at(ev, cli, v, path, take))
+}
+
+fn walk_drvs_at(
+    ev: &Eval,
+    cli: &Cli,
+    v: &Value,
+    path: &str,
+    take: &mut dyn FnMut(&Value, &str) -> cranix_eval::R<bool>,
+) -> cranix_eval::R<()> {
+    let v = auto_call(ev, cli, v.clone())?;
+    if take(&v, path)? {
+        return Ok(());
+    }
+    let join = |k: &str| match path {
+        "" => k.to_string(),
+        _ => format!("{path}.{k}"),
+    };
+    match &v {
         Value::Attrs(a) => {
-            for (_, x) in a.iter() {
-                let x = ev.force(x)?;
-                if let Value::Attrs(b) = &x
-                    && ev.is_derivation(b)?
-                {
-                    collect_drvs(ev, &x, out)?;
+            // Each expression of a `~/.nix-defexpr` directory is searched as
+            // if it were the top-level one.
+            let combined = a.get_str("_combineChannels").is_some();
+            let mut entries: Vec<_> = a.iter().map(|(k, x)| (k.clone(), x.get())).collect();
+            entries.sort_by(|x, y| x.0.as_str().cmp(y.0.as_str()));
+            for (k, x) in entries {
+                if !nix_env_cmd::is_attr_name(k.as_str()) {
+                    continue;
                 }
+                let path = join(k.as_str());
+                let mut one = || {
+                    if !combined {
+                        if take(&x, &path)? {
+                            return Ok(());
+                        }
+                        let Value::Attrs(b) = ev.force(&x)? else {
+                            return Ok(());
+                        };
+                        match b.get_str("recurseForDerivations") {
+                            Some(r) if ev.force_bool(&r)? => {}
+                            _ => return Ok(()),
+                        }
+                    }
+                    walk_drvs_in(ev, cli, &x, &path, take)
+                };
+                one().within_with(|| {
+                    let what = format!("while evaluating the attribute '{k}'");
+                    Frame::new(what, a.position(&k))
+                })?;
             }
+            Ok(())
         }
         Value::List(l) => {
-            for x in l.iter() {
-                collect_drvs(ev, &x.get(), out)?;
+            for (i, x) in l.iter().enumerate() {
+                let path = join(&i.to_string());
+                if !take(&x.get(), &path)? {
+                    walk_drvs_in(ev, cli, &x.get(), &path, take)?;
+                }
             }
+            Ok(())
         }
-        v => {
-            return cranix_eval::eval::err(format!(
-                "expected a derivation but found {}",
-                v.describe()
-            ));
-        }
+        _ => cranix_eval::eval::err(
+            "expression does not evaluate to a derivation (or a set or list of those)",
+        ),
     }
-    Ok(())
 }
 
 fn derived_path(f: &str) -> Option<(String, Option<String>)> {
@@ -1560,7 +1695,54 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     if !build && args.iter().any(|a| a == "--parse") {
         return parse_cmd::cmd_parse(cli, &args);
     }
-    let t = parse_target(&args, &["-o", "--out-link", "-j", "--max-jobs", "--cores"])?;
+    let t = parse_target(
+        &args,
+        match build {
+            true if args.iter().any(|a| a == "--legacy-file") => {
+                &["-o", "--out-link", "-j", "--max-jobs", "--cores"]
+            }
+            true => &[
+                "-o",
+                "--out-link",
+                "--profile",
+                "-j",
+                "--max-jobs",
+                "--cores",
+            ],
+            false => &["--add-root", "-j", "--max-jobs", "--cores"],
+        },
+    )?;
+    // Those of `nix-build` and `nix-instantiate` that change nothing here.
+    let mut known = vec![
+        "-v",
+        "-Q",
+        "-k",
+        "--keep-going",
+        "-K",
+        "--keep-failed",
+        "--no-build-output",
+        "--indirect",
+        "--debug",
+        "--repair",
+        "--fallback",
+        "--dry-run",
+    ];
+    known.extend(match build {
+        true => &[
+            "-L",
+            "--print-build-logs",
+            "--no-link",
+            "--json",
+            "--print-out-paths",
+            "--legacy-file",
+            "--check",
+            "--rebuild",
+        ][..],
+        false => &["--strict", "--read-write-mode", "--readonly-mode"],
+    });
+    if let Some(f) = t.flags.iter().find(|f| !known.contains(&f.as_str())) {
+        return Err(installable::unknown_flag(f));
+    }
     // Derivations given by store path, which are built together.
     let last_is_derived = t.file.as_deref().and_then(derived_path).is_some();
     let derived: Vec<(String, Option<String>)> =
@@ -1597,11 +1779,11 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
         let r = match &installable {
             Some(spec) => {
                 flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
-                    .and_then(|s| collect_drvs(&ev, &s.value, &mut drvs))
+                    .and_then(|s| collect_drvs(&ev, cli, &s.value, &mut drvs))
             }
             None => eval_targets(&ev, cli, &t).and_then(|vs| {
                 for v in vs {
-                    collect_drvs(&ev, &v, &mut drvs)?;
+                    collect_drvs(&ev, cli, &v, &mut drvs)?;
                 }
                 Ok(())
             }),
@@ -1610,8 +1792,33 @@ fn cmd_instantiate(cli: &Cli, args: &[String], build: bool) -> Result<(), String
     }
     if !build {
         let paths = drvs.iter().map(|(d, _)| ev.store.dir.print(d) + "\n");
-        let text: String = paths.collect();
+        let mut text: String = paths.collect();
         remote::send_derivations(cli, &text)?;
+        let root = t.opts.iter().rev().find(|(k, _)| k == "--add-root");
+        if let Some((_, root)) = root {
+            let mut session = cli.remote.as_ref().map(remote::Session::open);
+            text.clear();
+            for (i, (d, _)) in drvs.iter().enumerate() {
+                let link = match i {
+                    0 => root.clone(),
+                    _ => format!("{root}-{}", i + 1),
+                };
+                let link = profiles::absolute(Path::new(&link))?;
+                flake_cmd::place_link(&link, &ev.store.dir.print(d))?;
+                match &mut session {
+                    Some(Ok(s)) => s.add_indirect_root(&link)?,
+                    Some(Err(e)) => return Err(e.clone()),
+                    None => ev.store.add_indirect_root(&link)?,
+                }
+                text += &format!("{}\n", link.display());
+            }
+        }
+        // An output other than the usual one is named behind the path.
+        let lines = text.lines().zip(&drvs).map(|(l, (_, o))| match o.as_str() {
+            "out" => format!("{l}\n"),
+            o => format!("{l}!{o}\n"),
+        });
+        let text: String = lines.collect();
         print!("{text}");
         return Ok(());
     }
@@ -1697,6 +1904,7 @@ fn cmd_derivation(cli: &Cli, args: &[String], json: &JsonPretty) -> Result<(), S
             println!("{}", store.dir.print(&p));
             Ok(())
         }
+        Some((sub, _)) if sub != "add" => Err(format!("'{sub}' is not a recognised command")),
         _ => Err(usage.into()),
     }
 }
@@ -1719,6 +1927,11 @@ fn json_type_error(v: &serde_json::Value, want: &str) -> String {
         "Expected JSON value to be of type '{want}' but it is of type '{}': {v}",
         json_type(v)
     )
+}
+
+/// Says that an error is about the part `key` of a derivation.
+fn reading(key: &str) -> impl Fn(String) -> String {
+    move |e| cranix_store::failure::while_doing(&format!("while reading key '{key}'"), &e)
 }
 
 /// The inverse of [`derivation_json`]: a derivation read from the JSON
@@ -1770,80 +1983,84 @@ fn derivation_from_json(
             "Unsupported derivation JSON format version {version}, only format version 4 is currently supported."
         ));
     }
-    let outputs = key(obj, "outputs", j)?;
-    let outputs = outputs
-        .as_object()
-        .ok_or_else(|| json_type_error(&outputs, "object"))?;
     let base = |b: &str| cranix_core::StorePath::from_base_name(b);
-    // The outputs, by the keys each kind has.
-    let check_algo = |algo: &str| -> Result<(), String> {
-        if cranix_core::hash::HashAlgo::parse(algo).is_none() {
-            return Err(format!(
-                "unknown hash algorithm '{algo}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-            ));
+    let mut kinds = BTreeSet::new();
+    let mut read = || -> Result<(), String> {
+        let outputs = key(obj, "outputs", j)?;
+        let outputs = outputs
+            .as_object()
+            .ok_or_else(|| json_type_error(&outputs, "object"))?;
+        // The outputs, by the keys each kind has.
+        let check_algo = |algo: &str| -> Result<(), String> {
+            if cranix_core::hash::HashAlgo::parse(algo).is_none() {
+                return Err(format!(
+                    "unknown hash algorithm '{algo}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
+                ));
+            }
+            Ok(())
+        };
+        for (name, o) in outputs {
+            let oo = o.as_object().ok_or_else(|| json_type_error(o, "object"))?;
+            let mut keys: Vec<&str> = oo.keys().map(String::as_str).collect();
+            keys.sort();
+            let method_prefix = |m: &J| -> Result<&'static str, String> {
+                match string(m)?.as_str() {
+                    "flat" => Ok(""),
+                    "nar" => Ok("r:"),
+                    "text" => {
+                        feature(
+                            "dynamic-derivations",
+                            " (text-hashed derivation output in JSON)",
+                        )?;
+                        Ok("text:")
+                    }
+                    "git" => {
+                        feature("git-hashing", "")?;
+                        Ok("git:")
+                    }
+                    m => Err(format!(
+                        "Unknown file ingestion method '{m}', expect `flat`, `nar`, or `git`"
+                    )),
+                }
+            };
+            let mut out = Output::default();
+            match keys.as_slice() {
+                [] => {}
+                ["path"] => out.path = Some(base(&string(&oo["path"])?)?),
+                ["hash", "method"] => {
+                    let prefix = method_prefix(&oo["method"])?;
+                    let text = string(&oo["hash"])?;
+                    let Some((algo, _)) = text.split_once('-') else {
+                        return Err(format!("hash '{text}' is not SRI"));
+                    };
+                    check_algo(algo)?;
+                    let h = cranix_core::hash::Hash::parse(&text, None)?;
+                    out.hash_algo = format!("{prefix}{}", h.algo.name());
+                    out.hash = h.to_base16();
+                }
+                ["hashAlgo", "method"] | ["hashAlgo", "impure", "method"] => {
+                    let impure = keys.contains(&"impure");
+                    if impure {
+                        feature("impure-derivations", "")?;
+                    } else {
+                        feature("ca-derivations", "")?;
+                    }
+                    let prefix = method_prefix(&oo["method"])?;
+                    let algo = string(&oo["hashAlgo"])?;
+                    check_algo(&algo)?;
+                    out.hash_algo = format!("{prefix}{algo}");
+                    if impure {
+                        out.hash = "impure".into();
+                    }
+                }
+                _ => return Err("invalid JSON for derivation output".into()),
+            }
+            kinds.insert(out.kind() as u8);
+            d.outputs.insert(name.clone(), out);
         }
         Ok(())
     };
-    let mut kinds = BTreeSet::new();
-    for (name, o) in outputs {
-        let oo = o.as_object().ok_or_else(|| json_type_error(o, "object"))?;
-        let mut keys: Vec<&str> = oo.keys().map(String::as_str).collect();
-        keys.sort();
-        let method_prefix = |m: &J| -> Result<&'static str, String> {
-            match string(m)?.as_str() {
-                "flat" => Ok(""),
-                "nar" => Ok("r:"),
-                "text" => {
-                    feature(
-                        "dynamic-derivations",
-                        " (text-hashed derivation output in JSON)",
-                    )?;
-                    Ok("text:")
-                }
-                "git" => {
-                    feature("git-hashing", "")?;
-                    Ok("git:")
-                }
-                m => Err(format!(
-                    "Unknown file ingestion method '{m}', expect `flat`, `nar`, or `git`"
-                )),
-            }
-        };
-        let mut out = Output::default();
-        match keys.as_slice() {
-            [] => {}
-            ["path"] => out.path = Some(base(&string(&oo["path"])?)?),
-            ["hash", "method"] => {
-                let prefix = method_prefix(&oo["method"])?;
-                let text = string(&oo["hash"])?;
-                let Some((algo, _)) = text.split_once('-') else {
-                    return Err(format!("hash '{text}' is not SRI"));
-                };
-                check_algo(algo)?;
-                let h = cranix_core::hash::Hash::parse(&text, None)?;
-                out.hash_algo = format!("{prefix}{}", h.algo.name());
-                out.hash = h.to_base16();
-            }
-            ["hashAlgo", "method"] | ["hashAlgo", "impure", "method"] => {
-                let impure = keys.contains(&"impure");
-                if impure {
-                    feature("impure-derivations", "")?;
-                } else {
-                    feature("ca-derivations", "")?;
-                }
-                let prefix = method_prefix(&oo["method"])?;
-                let algo = string(&oo["hashAlgo"])?;
-                check_algo(&algo)?;
-                out.hash_algo = format!("{prefix}{algo}");
-                if impure {
-                    out.hash = "impure".into();
-                }
-            }
-            _ => return Err("invalid JSON for derivation output".into()),
-        }
-        kinds.insert(out.kind() as u8);
-        d.outputs.insert(name.clone(), out);
-    }
+    read().map_err(reading("outputs"))?;
     if d.outputs.is_empty() {
         return Err("must have at least one output".into());
     }
@@ -1875,15 +2092,19 @@ fn derivation_from_json(
         d.args.push(string(a)?);
     }
     let env = key(obj, "env", j)?;
-    for (k, v) in env
-        .as_object()
-        .ok_or_else(|| json_type_error(&env, "object"))?
-    {
-        if k == "__json" {
-            return Err("Cannot have an environment variable named '__json'. This key is reserved for encoding structured attrs".into());
+    let mut read = || -> Result<(), String> {
+        for (k, v) in env
+            .as_object()
+            .ok_or_else(|| json_type_error(&env, "object"))?
+        {
+            if k == "__json" {
+                return Err("Cannot have an environment variable named '__json'. This key is reserved for encoding structured attrs".into());
+            }
+            d.env.insert(k.clone(), string(v)?);
         }
-        d.env.insert(k.clone(), string(v)?);
-    }
+        Ok(())
+    };
+    read().map_err(reading("env"))?;
     if let Some(sa) = obj.get("structuredAttrs") {
         if !sa.is_object() {
             return Err(format!(
@@ -1893,44 +2114,56 @@ fn derivation_from_json(
         }
         d.env.insert("__json".into(), sa.to_string());
     }
-    let inputs = key(obj, "inputs", j)?;
-    let inputs_obj = inputs
-        .as_object()
-        .ok_or_else(|| json_type_error(&inputs, "object"))?;
-    let srcs = key(inputs_obj, "srcs", &inputs)?;
-    for src in srcs
-        .as_array()
-        .ok_or_else(|| json_type_error(&srcs, "array"))?
-    {
-        d.input_srcs.insert(base(&string(src)?)?);
-    }
-    let drvs = key(inputs_obj, "drvs", &inputs)?;
-    for (drv, v) in drvs
-        .as_object()
-        .ok_or_else(|| json_type_error(&drvs, "object"))?
-    {
-        let vo = v.as_object().ok_or_else(|| json_type_error(v, "object"))?;
-        let outs = key(vo, "outputs", v)?;
-        let dynamic = key(vo, "dynamicOutputs", v)?;
-        let dynamic = dynamic
+    let mut read = || -> Result<(), String> {
+        let inputs = key(obj, "inputs", j)?;
+        let inputs_obj = inputs
             .as_object()
-            .ok_or_else(|| json_type_error(&dynamic, "object"))?;
-        if let Some(name) = dynamic.keys().next() {
-            feature(
-                "dynamic-derivations",
-                &format!(" (dynamic output '{name}' in JSON)"),
-            )?;
-            return Err("dynamic derivations are not supported".into());
-        }
-        let mut set = BTreeSet::new();
-        for o in outs
-            .as_array()
-            .ok_or_else(|| json_type_error(&outs, "array"))?
-        {
-            set.insert(string(o)?);
-        }
-        d.input_drvs.insert(base(drv)?, set);
-    }
+            .ok_or_else(|| json_type_error(&inputs, "object"))?;
+        let mut read = || -> Result<(), String> {
+            let srcs = key(inputs_obj, "srcs", &inputs)?;
+            for src in srcs
+                .as_array()
+                .ok_or_else(|| json_type_error(&srcs, "array"))?
+            {
+                d.input_srcs.insert(base(&string(src)?)?);
+            }
+            Ok(())
+        };
+        read().map_err(reading("srcs"))?;
+        let mut read = || -> Result<(), String> {
+            let drvs = key(inputs_obj, "drvs", &inputs)?;
+            for (drv, v) in drvs
+                .as_object()
+                .ok_or_else(|| json_type_error(&drvs, "object"))?
+            {
+                let vo = v.as_object().ok_or_else(|| json_type_error(v, "object"))?;
+                let outs = key(vo, "outputs", v)?;
+                let dynamic = key(vo, "dynamicOutputs", v)?;
+                let dynamic = dynamic
+                    .as_object()
+                    .ok_or_else(|| json_type_error(&dynamic, "object"))?;
+                if let Some(name) = dynamic.keys().next() {
+                    feature(
+                        "dynamic-derivations",
+                        &format!(" (dynamic output '{name}' in JSON)"),
+                    )?;
+                    return Err("dynamic derivations are not supported".into());
+                }
+                let mut set = BTreeSet::new();
+                for o in outs
+                    .as_array()
+                    .ok_or_else(|| json_type_error(&outs, "array"))?
+                {
+                    set.insert(string(o)?);
+                }
+                d.input_drvs.insert(base(drv)?, set);
+            }
+            Ok(())
+        };
+        read().map_err(reading("drvs"))?;
+        Ok(())
+    };
+    read().map_err(reading("inputs"))?;
     // What follows from the derivation: the paths of its outputs and the
     // environment variables that name them. The hash of an input-addressed
     // derivation covers the environment as it is given.
@@ -2098,7 +2331,7 @@ fn cmd_realisation(cli: &Cli, args: &[String], json_pretty: &JsonPretty) -> Resu
     }
     let t = parse_target(&eval_args, &[])?;
     if wanted.is_empty() || t.file.is_some() || t.expr.is_some() {
-        let r = eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, &v, &mut wanted));
+        let r = eval_target(&ev, cli, &t).and_then(|v| collect_drvs(&ev, cli, &v, &mut wanted));
         r.map_err(|e| e.to_string())?;
     }
     let ca = cli
@@ -2713,14 +2946,10 @@ fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String>
             }
             "--print-roots" | "--print-live" | "--print-dead" => print = Some(a.as_str()),
             f if f.starts_with('-') => {
-                return Err(format!(
-                    "unrecognised flag '{f}'\nTry 'cranix --help' for more information."
-                ));
+                return Err(format!("unrecognised flag '{f}'{}", try_help()));
             }
             f => {
-                return Err(format!(
-                    "unexpected argument '{f}'\nTry 'cranix --help' for more information."
-                ));
+                return Err(format!("unexpected argument '{f}'{}", try_help()));
             }
         }
     }
@@ -2731,10 +2960,10 @@ fn cmd_store_gc(cli: &Cli, store: &Store, args: &[String]) -> Result<(), String>
         );
     }
     if dry && max.is_some() {
-        return Err(
-            "options --max and --dry-run cannot be combined\nTry 'cranix --help' for more information."
-                .into(),
-        );
+        return Err(format!(
+            "options --max and --dry-run cannot be combined{}",
+            try_help()
+        ));
     }
     match print {
         Some("--print-roots") => {

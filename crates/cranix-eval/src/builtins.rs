@@ -1561,7 +1561,8 @@ fn realise_for_import(
     Ok(cranix_core::derivation::rewrite_strings(p, &rewrites))
 }
 
-fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
+/// The file `name` in `path`, which is a value like `builtins.nixPath`.
+pub fn find_file(ev: &Eval, path: &Value, name: &str) -> R<Value> {
     for e in ev.force_list(path).arg("first", "findFile")?.iter() {
         let e = ev
             .force_attrs(e)
