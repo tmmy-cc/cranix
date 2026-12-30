@@ -535,6 +535,24 @@ impl BuildOptions {
     }
 }
 
+/// The integer that the kernel has under `name`.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &std::ffi::CStr) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated and `size` is the size of `value`.
+    let r = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (r == 0).then_some(value)
+}
+
 /// Nix's default `system-features`.
 fn default_system_features() -> Vec<String> {
     let mut v: Vec<String> = ["benchmark", "big-parallel", "nixos-test"]
@@ -547,7 +565,8 @@ fn default_system_features() -> Vec<String> {
             v.push("kvm".into());
         }
     }
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    if sysctl(c"kern.hv_vmm_present").unwrap_or(0) == 0 && sysctl(c"kern.hv_support") == Some(1) {
         v.push("apple-virt".into());
     }
     v.sort();
