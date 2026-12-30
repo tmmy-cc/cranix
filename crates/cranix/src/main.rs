@@ -952,6 +952,10 @@ fn run() -> Result<(), String> {
 /// Runs cranix's own command line `argv`, without the name of the program.
 fn run_command(argv: Vec<String>) -> Result<(), String> {
     let program = multicall::program().map_or("cranix", |_| "nix");
+    cranix_store::failure::AS_NIX.store(
+        multicall::program().is_some(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let _ = cranix_store::failure::LOG_COMMAND.set(format!("{program} log"));
     let cli = parse_cli(argv)?;
     let Some(cmd) = cli.rest.first().cloned() else {

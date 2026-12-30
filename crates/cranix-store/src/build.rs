@@ -1315,7 +1315,7 @@ impl Store {
         opts.check_cancelled()?;
         let drv_s = self.dir.print(drv_path);
         // No machine is asked to build it then.
-        if let Some(e) = malformed_attribute(&drv_s, drv) {
+        if let Some(e) = malformed_attribute(&self.dir, &drv_s, drv) {
             return Err(e);
         }
         if opts.hook.is_none()
@@ -1424,7 +1424,7 @@ impl Store {
                         })
                     }
                     "unpack-channel" => self.unpack_channel(drv, &self.real_path(&outputs[0].1)),
-                    _ => return Err(format!("unsupported builtin builder '{}'", drv.builder)),
+                    b => Err(format!("unsupported builtin builder '{b}'")),
                 };
                 made.map_err(|e| self.own_builder_failed(drv_path, drv, opts, &log, e))?;
             } else {
@@ -2007,31 +2007,7 @@ impl Store {
             // Pairs of a file name and a path whose closure goes into it, in
             // the format of `nix-store --register-validity`.
             let s = rewrite_strings(s, rewrites);
-            let words: Vec<&str> = s.split_whitespace().collect();
-            if !words.len().is_multiple_of(2) {
-                return Err(format!(
-                    "odd number of tokens in 'exportReferencesGraph': '{s}'"
-                ));
-            }
-            for pair in words.chunks(2) {
-                let (name, path) = (pair[0], pair[1]);
-                let valid_name = name
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-                if !valid_name {
-                    return Err(format!(
-                        "invalid file name '{name}' in 'exportReferencesGraph'"
-                    ));
-                }
-                if !self.dir.is_in_store(path) {
-                    return Err(format!(
-                        "'exportReferencesGraph' contains a non-store path '{path}'"
-                    ));
-                }
+            for (name, path) in reference_graphs(&self.dir, &s)? {
                 let closure = self.export_references([path], inputs)?;
                 fs::write(work.join(name), self.validity_registration(&closure)?)
                     .map_err(|e| format!("writing {name}: {e}"))?;
@@ -2199,10 +2175,12 @@ impl Store {
         let last_output = AtomicU64::new(0);
         let finished = Mutex::new(false);
         let finished_cv = Condvar::new();
-        let timed_out: Mutex<Option<String>> = Mutex::new(None);
+        // Why the builder was killed.
+        let stopped: Mutex<Option<Stopped>> = Mutex::new(None);
+        let log_limit: u64 = opts.text("max-build-log-size").parse().unwrap_or(0);
 
         let pump = |r: fs::File| {
-            let (log_ended, log_cv) = (&log_ended, &log_cv);
+            let (log_ended, log_cv, stopped) = (&log_ended, &log_cv, &stopped);
             let log = &log;
             let last_output = &last_output;
             move || {
@@ -2214,12 +2192,22 @@ impl Store {
                     stop: stop_r,
                     rest: 1 << 16,
                 };
+                let mut size = 0;
                 for line in BufReader::new(r).split(b'\n') {
                     let Ok(line) = line else { break };
                     last_output.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
                     if waits_for_ready && line.starts_with(b"\x02") {
                         waits_for_ready = false;
                         continue;
+                    }
+                    size += line.len() as u64 + 1;
+                    if log_limit > 0 && size > log_limit {
+                        *stopped.lock().unwrap() = Some(Stopped::LogTooLong(log_limit));
+                        kill_group(pgid);
+                        if let Some(cg) = cg {
+                            cg.kill();
+                        }
+                        break;
                     }
                     let mut l = log.lock().unwrap();
                     let _ = l.write_all(&line);
@@ -2243,7 +2231,7 @@ impl Store {
                 if opts.timeout > 0 {
                     let d = Duration::from_secs(opts.timeout);
                     if now >= d {
-                        fire = Some(format!("timed out after {} seconds", opts.timeout));
+                        fire = Some(Stopped::TimedOut(opts.timeout));
                     }
                     deadline = Some(d);
                 }
@@ -2251,15 +2239,12 @@ impl Store {
                     let d = Duration::from_millis(last_output.load(Ordering::Relaxed))
                         + Duration::from_secs(opts.max_silent_time);
                     if now >= d {
-                        fire = Some(format!(
-                            "timed out after {} seconds of silence",
-                            opts.max_silent_time
-                        ));
+                        fire = Some(Stopped::Silent(opts.max_silent_time));
                     }
                     deadline = Some(deadline.map_or(d, |x| x.min(d)));
                 }
                 if let Some(why) = fire {
-                    *timed_out.lock().unwrap() = Some(why);
+                    *stopped.lock().unwrap() = Some(why);
                     kill_group(pgid);
                     if let Some(cg) = cg {
                         cg.kill();
@@ -2282,7 +2267,7 @@ impl Store {
             let mut done = log_ended.lock().unwrap();
             while exited.is_ok() && !*done {
                 let is_cancelled = opts.cancel.as_ref().is_some_and(|c| c.is_cancelled());
-                if is_cancelled || timed_out.lock().unwrap().is_some() {
+                if is_cancelled || stopped.lock().unwrap().is_some() {
                     // Processes that left the group are not waited for.
                     if let Some(u) = user {
                         u.kill_processes();
@@ -2319,10 +2304,9 @@ impl Store {
         if let Some(u) = user {
             u.kill_processes();
         }
-        if let Some(why) = timed_out.into_inner().unwrap() {
-            failure::note(failure::Failure::TimedOut);
+        if let Some(why) = stopped.into_inner().unwrap() {
             keeps();
-            return Err(format!("building of '{}' {why}", self.dir.print(drv_path)));
+            return Err(why.error(&self.dir.print(drv_path)));
         }
         // Even a builder that succeeded may have left a process that was
         // killed while it wrote the outputs.
@@ -2761,6 +2745,39 @@ fn list_attr(drv: &Derivation, name: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// Why cranix killed a builder, with the limit it exceeded.
+enum Stopped {
+    TimedOut(u64),
+    Silent(u64),
+    LogTooLong(u64),
+}
+
+impl Stopped {
+    /// The error for the derivation `drv`.
+    fn error(self, drv: &str) -> String {
+        let as_nix = failure::AS_NIX.load(Ordering::Relaxed);
+        match self {
+            Stopped::LogTooLong(limit) => {
+                format!(
+                    "building derivation '{drv}' killed after writing more than {limit} bytes of log output"
+                )
+            }
+            Stopped::TimedOut(s) | Stopped::Silent(s) if as_nix => {
+                failure::note(failure::Failure::TimedOut);
+                format!("timed out after {s} seconds")
+            }
+            Stopped::TimedOut(s) => {
+                failure::note(failure::Failure::TimedOut);
+                format!("building of '{drv}' timed out after {s} seconds")
+            }
+            Stopped::Silent(s) => {
+                failure::note(failure::Failure::TimedOut);
+                format!("building of '{drv}' timed out after {s} seconds of silence")
+            }
+        }
+    }
+}
+
 /// The structured attributes that tell how to build, with the type that Nix
 /// expects of each and, for an array, of its items.
 const TYPED_ATTRS: [(&str, &str); 8] = [
@@ -2774,11 +2791,56 @@ const TYPED_ATTRS: [(&str, &str); 8] = [
     ("allowSubstitutes", "boolean"),
 ];
 
+/// The files that the value of `exportReferencesGraph` asks for, each with
+/// the path whose closure goes into it.
+fn reference_graphs<'a>(
+    dir: &cranix_core::StoreDir,
+    value: &'a str,
+) -> Result<Vec<(&'a str, &'a str)>> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    if !words.len().is_multiple_of(2) {
+        return Err(format!(
+            "odd number of tokens in 'exportReferencesGraph': '{value}'"
+        ));
+    }
+    let mut graphs = Vec::new();
+    for pair in words.chunks(2) {
+        let (name, path) = (pair[0], pair[1]);
+        let first = |c: char| c.is_ascii_alphabetic() || c == '_';
+        let other = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+        if !name.starts_with(first) || !name.chars().all(other) {
+            return Err(format!(
+                "invalid file name '{name}' in 'exportReferencesGraph'"
+            ));
+        }
+        // The path of an output may be known only once its build is done.
+        let placeholder = path.len() == 53 && path.rfind('/') == Some(0);
+        if !placeholder && !dir.is_in_store(path) {
+            return Err(format!("path '{path}' is not in the Nix store"));
+        }
+        graphs.push((name, path));
+    }
+    Ok(graphs)
+}
+
 /// The error of Nix about the first structured attribute of `drv` that has
 /// the wrong type.
-pub(crate) fn malformed_attribute(drv_path: &str, drv: &Derivation) -> Option<String> {
+pub(crate) fn malformed_attribute(
+    dir: &cranix_core::StoreDir,
+    drv_path: &str,
+    drv: &Derivation,
+) -> Option<String> {
     if let Err(e) = OutputChecks::of(drv_path, drv) {
         return Some(e);
+    }
+    if !drv.env.contains_key("__json")
+        && let Some(e) = drv
+            .env
+            .get("exportReferencesGraph")
+            .and_then(|g| reference_graphs(dir, g).err())
+    {
+        let what = format!("while parsing derivation '{drv_path}'");
+        return Some(failure::while_doing(&what, &e));
     }
     let attrs: serde_json::Value = serde_json::from_str(drv.env.get("__json")?).ok()?;
     TYPED_ATTRS.iter().find_map(|(name, want)| {

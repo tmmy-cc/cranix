@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cranix_core::{NarInfo, StoreDir, StorePath};
 
 use crate::Store;
-use crate::build::Substitution;
+use crate::build::{Substitution, malformed_attribute};
 use crate::substitute::Closures;
 use crate::wanted::Wanted;
 
@@ -76,7 +76,7 @@ impl Store {
         wanted: &Wanted,
         opaque: &[StorePath],
         substitute: Substitution,
-    ) -> Missing {
+    ) -> crate::Result<Missing> {
         let mut m = Missing::default();
         let mut closures = Closures::default();
         // Each request is looked at on its own, as in Nix: what one needs
@@ -115,6 +115,10 @@ impl Store {
             if !m.build.insert(p.clone()) {
                 continue;
             }
+            // Nix refuses these before it says what it will build.
+            if let Some(e) = malformed_attribute(&self.dir, &self.dir.print(&p), &d) {
+                return Err(e);
+            }
             m.inputs.insert(p, d.input_drvs.keys().cloned().collect());
             for (i, outs) in &d.input_drvs {
                 let request = (i.clone(), Some(outs.clone()));
@@ -135,7 +139,7 @@ impl Store {
                 }
             }
         }
-        m
+        Ok(m)
     }
 
     /// The derivations `m` builds, each after those among them it depends on.

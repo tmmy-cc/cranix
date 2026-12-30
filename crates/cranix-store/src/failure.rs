@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The kinds, as the bits that Nix gives them in its exit status.
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +36,9 @@ pub fn status() -> u8 {
         seen => 0x60 | seen,
     }
 }
+
+/// Whether errors have the words of Nix also where cranix says more.
+pub static AS_NIX: AtomicBool = AtomicBool::new(false);
 
 /// The program that shows the log of a derivation, if it is not `nix log`.
 pub static LOG_COMMAND: OnceLock<String> = OnceLock::new();

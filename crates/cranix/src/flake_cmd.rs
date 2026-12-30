@@ -479,7 +479,7 @@ pub fn announce(ev: &Eval, cli: &Cli, drvs: &[(StorePath, String)]) -> Result<()
         None => {
             let m = ev
                 .store
-                .query_missing(&wanted, &[], cli.settings.build.substitution());
+                .query_missing(&wanted, &[], cli.settings.build.substitution())?;
             crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
             Ok(())
         }
@@ -1427,11 +1427,11 @@ fn to_build(ev: &Eval, cli: &Cli, drvs: &[StorePath]) -> Vec<StorePath> {
     if cli.remote.is_some() {
         return drvs.to_vec();
     }
-    let missing = ev.store.query_missing(
-        &Wanted::all(drvs),
-        &[],
-        crate::build_options(cli).substitution(),
-    );
+    let substitution = crate::build_options(cli).substitution();
+    let missing = ev
+        .store
+        .query_missing(&Wanted::all(drvs), &[], substitution)
+        .unwrap_or_default();
     let of = |d: &&StorePath| missing.build.contains(d);
     drvs.iter().filter(of).cloned().collect()
 }

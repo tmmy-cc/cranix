@@ -611,7 +611,9 @@ impl View {
         }
         let store = self.local.as_ref().or(ev);
         let m = match &self.local {
-            Some(s) => s.query_missing(&wanted, &opaque, crate::build_options(cli).substitution()),
+            Some(s) => {
+                s.query_missing(&wanted, &opaque, crate::build_options(cli).substitution())?
+            }
             None => Missing {
                 build: wanted.drvs().cloned().collect(),
                 unknown: opaque.into_iter().collect(),

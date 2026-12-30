@@ -574,3 +574,48 @@ fn user_del(p: Platform, name: &str, group: &str) -> Vec<Vec<String>> {
         ],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_for_users_and_groups() {
+        let shown =
+            |c: Vec<Vec<String>>| c.iter().map(|c| c.join(" ")).collect::<Vec<_>>().join("\n");
+        let (l, m) = (Platform::Linux, Platform::MacOs);
+        assert_eq!(
+            shown(group_add(l, "nixbld", 30000)),
+            "groupadd --system --gid 30000 nixbld"
+        );
+        let c = shown(group_add(m, "nixbld", 350));
+        assert!(
+            c.contains("dscl . -create /Groups/nixbld PrimaryGroupID 350"),
+            "{c}"
+        );
+        let c = shown(user_add(l, "nixbld1", 30001, "nixbld", 30000));
+        assert!(c.starts_with("useradd --system --no-create-home"), "{c}");
+        assert!(
+            c.ends_with("--uid 30001 --gid nixbld --groups nixbld nixbld1"),
+            "{c}"
+        );
+        let c = shown(user_add(m, "_nixbld1", 351, "nixbld", 350));
+        for part in [
+            "-create /Users/_nixbld1 UniqueID 351",
+            "-create /Users/_nixbld1 PrimaryGroupID 350",
+            "-append /Groups/nixbld GroupMembership _nixbld1",
+        ] {
+            assert!(c.contains(part), "{c}");
+        }
+        assert_eq!(group_del(l, "nixbld").join(" "), "groupdel nixbld");
+        assert_eq!(
+            group_del(m, "nixbld").join(" "),
+            "dscl . -delete /Groups/nixbld"
+        );
+        assert_eq!(shown(user_del(l, "nixbld1", "nixbld")), "userdel nixbld1");
+        // The user may be out of the group already.
+        let c = shown(user_del(m, "_nixbld1", "nixbld"));
+        assert!(c.starts_with("- dscl . -delete /Groups/nixbld"), "{c}");
+        assert!(c.ends_with("dscl . -delete /Users/_nixbld1"), "{c}");
+    }
+}

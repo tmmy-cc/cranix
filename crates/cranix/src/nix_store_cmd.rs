@@ -132,7 +132,7 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
             let wanted = Default::default();
             let missing = match &cli.remote {
                 Some(u) => remote::Session::open(u)?.missing(None, &wanted, &paths)?,
-                None => store.query_missing(&wanted, &paths, cli.settings.build.substitution()),
+                None => store.query_missing(&wanted, &paths, cli.settings.build.substitution())?,
             };
             for p in &missing.unknown {
                 println!("{}", store.dir.print(p));

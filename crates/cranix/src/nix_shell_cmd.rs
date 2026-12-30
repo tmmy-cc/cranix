@@ -432,7 +432,7 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
         let srcs: Vec<StorePath> = drv.input_srcs.iter().cloned().collect();
         let m = ev
             .store
-            .query_missing(&all, &srcs, cli.settings.build.substitution());
+            .query_missing(&all, &srcs, cli.settings.build.substitution())?;
         crate::print_missing(&ev.store.dir, &m, &ev.store.build_order(&m));
         return Ok(());
     }

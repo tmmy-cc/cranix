@@ -1994,7 +1994,7 @@ impl<'d> Conn<'d> {
         let mut opts = self.opts.clone();
         opts.substitute = self.substitute;
         let substitution = opts.substitution();
-        Ok(self.store().query_missing(&wanted, &opaque, substitution))
+        self.store().query_missing(&wanted, &opaque, substitution)
     }
 }
 

@@ -25,7 +25,7 @@ pub(crate) fn check_flat_output(real: &Path, path: &str) -> Result<()> {
     let md = fs::symlink_metadata(real).map_err(|e| e.to_string())?;
     if !md.is_file() || md.permissions().mode() & 0o100 != 0 {
         return Err(format!(
-            "output path '{path}' should be a non-executable regular file since recursive hashing is not enabled (one of outputHashMode or the method is 'flat')"
+            "output path '{path}' should be a non-executable regular file since recursive hashing is not enabled (one of outputHashMode={{flat,text}} is true)"
         ));
     }
     Ok(())

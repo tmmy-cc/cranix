@@ -108,3 +108,6 @@ s "nix store optimise --store '$U' 2>&1 | wc -l"
 s "nix store gc --store '$U' 2>&1 | grep -c 'paths deleted'"
 r nix path-info --store "$U" $B
 r nix path-info --store unix://$T/nosock $B
+s "nix config check --store '$U' 2>&1 | grep -v 'profile\|target/'"
+s "nix config check --store file://$T/c2 2>&1 | grep -v '^Client\|profile\|target/'"
+s "PATH=/usr/bin:/bin:$(dirname $(command -v nix)) nix config check 2>&1 | head -3"
