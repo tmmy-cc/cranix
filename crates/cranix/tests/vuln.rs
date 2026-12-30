@@ -779,6 +779,15 @@ fn code_that_was_not_compiled() {
     );
     go("GHSA-cccc", &["CVE-2025-1111"], json!(null));
     go("GO-2025-2", &[], import("example.org/m/used"));
+    // Go says of one vulnerability that a package has it, and then that the
+    // whole module does.
+    go(
+        "GO-2025-3",
+        &["CVE-2025-3333"],
+        import("example.org/m/unused"),
+    );
+    go("GO-2025-4", &["CVE-2025-3333"], json!(null));
+    go("GHSA-dddd", &["CVE-2025-3333"], json!(null));
     let drv = "/nix/store/p-prog-1.0.drv";
     let module = "pkg:golang/example.org/m@v1.0.0";
     env.write(
@@ -795,6 +804,7 @@ fn code_that_was_not_compiled() {
             "compiled": [
                 { "path": "prog/main.c" },
                 { "path": "/nix/store/g/src/runtime/a.go" },
+                { "path": "/nix/store/g/src/internal/cpu/a.go" },
                 { "path": "prog/vendor/example.org/m/used/a.go" },
             ],
             "readByOthers": [],
@@ -818,7 +828,7 @@ fn code_that_was_not_compiled() {
     import(&["--cve-list", &env.path("cves.json")]);
 
     let all = env.scan(&[]).1;
-    assert_eq!(ids(&all).len(), 10, "{all}");
+    assert_eq!(ids(&all).len(), 13, "{all}");
     // A person's assessment stands.
     env.write(
         "people.json",
@@ -850,7 +860,10 @@ fn code_that_was_not_compiled() {
         "CVE-2025-0005",
         "CVE-2025-0006",
         "CVE-2025-0007",
+        "GHSA-dddd",
         "GO-2025-2",
+        "GO-2025-3",
+        "GO-2025-4",
     ];
     let mut found = ids(&out);
     found.sort();
@@ -860,7 +873,7 @@ fn code_that_was_not_compiled() {
         serde_json::from_str::<serde_json::Value>(&fs::read_to_string(p).unwrap()).unwrap()
     };
     let r = read(&report);
-    assert_eq!(r["withoutFiles"], 3);
+    assert_eq!(r["withoutFiles"], 5);
     let by = |id: &str| {
         r["notCompiled"]
             .as_array()
@@ -898,7 +911,9 @@ fn code_that_was_not_compiled() {
         "vulnerable_code_not_present"
     );
     let (_, out, err) = env.scan(&["--vex", &vex]);
-    assert_eq!(ids(&out).len(), 6, "{err}");
+    let mut found = ids(&out);
+    found.sort();
+    assert_eq!(found, left, "{err}");
     // A commit is downloaded once, and a failed download is tried again.
     let before = asked.load(std::sync::atomic::Ordering::SeqCst);
     env.scan(&args);
@@ -908,7 +923,7 @@ fn code_that_was_not_compiled() {
     statement["predicate"]["rebuild"] = json!({ "identical": false });
     env.write("sources.json", &statement);
     let (_, out, err) = env.scan(&["--sources", &sources]);
-    assert_eq!(ids(&out).len(), 10);
+    assert_eq!(ids(&out).len(), 13);
     assert!(err.contains("rebuild with other outputs"), "{err}");
     assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }

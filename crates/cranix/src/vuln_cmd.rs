@@ -551,7 +551,9 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
             "warning: the vulnerability database lacks the files that CVE records name; run 'cranix vuln-db update --cve-list'"
         );
     }
-    let http = fetch_fixes.then(|| cranix_store::substitute::http_client(&cli.settings));
+    // A patch that somebody changed on the way could hide a vulnerability.
+    let http = fetch_fixes
+        .then(|| cranix_store::substitute::http_client(&cli.settings).redirects_with_tls());
     let fixes_dir = db_dir.join("fixes");
     let dismissed = affected::dismiss(&mut findings, &targets, &statements, &evidence, |fixes| {
         let http = http.as_ref()?;

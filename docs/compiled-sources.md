@@ -80,7 +80,8 @@ of a fix that the evidence does not have. The finding stays when
 
 * a compiler or another program read one of the files, headers included,
 * one of the files is not in the evidence, as when it was renamed or is a script,
-* the affected files are not known, or
+* the affected files are not known,
+* another advisory on the same vulnerability stays, or
 * a person assessed it as `affected` or `under_investigation` with `--vex`.
 
 A Go package was not compiled when no compiler read a file in its directory,

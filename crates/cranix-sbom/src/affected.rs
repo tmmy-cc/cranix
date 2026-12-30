@@ -232,6 +232,8 @@ impl Evidence {
                     .iter()
                     .filter(|d| d.ends_with("/src/runtime"))
                     .filter_map(|d| d.strip_suffix("runtime"))
+                    // A project can have a package `src/runtime` as well.
+                    .filter(|r| self.go_dirs.contains(&format!("{r}internal/cpu")))
                     .collect();
                 let std = |d: &&String| roots.iter().any(|r| d.starts_with(r));
                 if roots.is_empty() || packages.is_empty() {
@@ -242,17 +244,17 @@ impl Evidence {
                         let below = format!("/{p}");
                         return self.go_dirs.iter().filter(std).any(|d| d.ends_with(&below));
                     }
-                    // A module in a directory of the source tree has its
-                    // packages by their path in the module.
+                    // A module in a directory of the source tree, or one that
+                    // replaces another, has its packages by their path in the
+                    // module.
                     let inner = p.strip_prefix(module.as_str());
                     let Some(inner) = inner.filter(|i| i.is_empty() || i.starts_with('/')) else {
                         return true;
                     };
-                    let fetched = |d: &str| d.contains("/vendor/") || d.contains("/pkg/mod/");
                     self.go_dirs
                         .iter()
                         .filter(|d| !std(d))
-                        .any(|d| d.ends_with(&format!("/{p}")) || !fetched(d) && d.ends_with(inner))
+                        .any(|d| d.ends_with(&format!("/{p}")) || d.ends_with(inner))
                 };
                 // A package counts as absent only where the module is seen
                 // under its name.
@@ -315,16 +317,15 @@ pub fn dismiss(
         .iter()
         .map(|(r, t)| (*r, evidence.iter().filter(|e| e.is_about(t)).collect()))
         .collect();
-    let mut out = Vec::new();
-    findings.retain_mut(|f| {
-        let ids: BTreeSet<String> = std::iter::once(&f.id).chain(&f.aliases).cloned().collect();
-        let mut components = std::mem::take(&mut f.components);
-        components.retain(|(bom_ref, name, purl)| {
+    let mut out: BTreeMap<(usize, String), Dismissed> = BTreeMap::new();
+    for (i, f) in findings.iter_mut().enumerate() {
+        let ids = ids(f);
+        for (bom_ref, name, purl) in f.components.clone() {
             let Some(known) = about.get(bom_ref.as_str()).filter(|e| !e.is_empty()) else {
-                return true;
+                continue;
             };
-            if assessment(statements, &ids, bom_ref, purl.as_deref()).is_some() {
-                return true;
+            if assessment(statements, &ids, &bom_ref, purl.as_deref()).is_some() {
+                continue;
             }
             // The files of a crate or module in a package have names that
             // others in the package may have as well.
@@ -336,28 +337,58 @@ pub fn dismiss(
                     source: Source::FixingCommits,
                 });
             }
-            let Some(a) = &f.affected else { return true };
+            let Some(a) = &f.affected else { continue };
             if nested && matches!(a.code, Code::Files(_)) {
-                return true;
+                continue;
             }
             let shown: Option<Vec<_>> = known.iter().map(|e| e.not_compiled(a)).collect();
-            let Some(shown) = shown else { return true };
-            out.push(Dismissed {
+            let Some(shown) = shown else { continue };
+            let d = Dismissed {
                 id: f.id.clone(),
                 aliases: f.aliases.clone(),
                 bom_ref: bom_ref.clone(),
-                name: name.clone(),
+                name,
                 version: f.version.clone(),
                 affected: a.clone(),
                 not_compiled: shown.into_iter().flatten().collect(),
                 derivation: known[0].derivation.clone(),
-            });
-            false
+            };
+            out.insert((i, bom_ref), d);
+        }
+    }
+    // Several advisories can be about one vulnerability. One that stays keeps
+    // the others, whose dismissal would cover it by the shared name.
+    loop {
+        let mut kept: BTreeSet<(String, String)> = BTreeSet::new();
+        for (i, f) in findings.iter().enumerate() {
+            for (bom_ref, ..) in &f.components {
+                if !out.contains_key(&(i, bom_ref.clone())) {
+                    kept.extend(ids(f).into_iter().map(|id| (bom_ref.clone(), id)));
+                }
+            }
+        }
+        let before = out.len();
+        out.retain(|(i, bom_ref), _| {
+            let mut ids = ids(&findings[*i]).into_iter();
+            !ids.any(|id| kept.contains(&(bom_ref.clone(), id)))
         });
-        f.components = components;
+        if out.len() == before {
+            break;
+        }
+    }
+    let mut i = 0;
+    findings.retain_mut(|f| {
+        f.components
+            .retain(|(bom_ref, ..)| !out.contains_key(&(i, bom_ref.clone())));
+        i += 1;
         !f.components.is_empty()
     });
-    out
+    out.into_values().collect()
+}
+
+/// The names that a vulnerability goes by.
+fn ids(f: &Finding) -> BTreeSet<String> {
+    std::iter::once(&f.id).chain(&f.aliases).cloned().collect()
 }
 
 /// The assessments as an OpenVEX document. The products are components by
@@ -511,7 +542,12 @@ mod tests {
         let e = Evidence::read(&evidence(
             &[
                 "/nix/store/g-go/share/go/src/runtime/proc.go",
+                "/nix/store/g-go/share/go/src/internal/cpu/cpu.go",
                 "/nix/store/g-go/share/go/src/net/http/server.go",
+                "source/src/runtime/own.go",
+                "source/src/tool/a.go",
+                "source/vendor/example.org/replaced/pkg/a.go",
+                "source/vendor/example.org/fork/api/a.go",
                 "/nix/store/g-go/share/go/src/vendor/golang.org/x/crypto/chacha20/a.go",
                 "source/vendor/golang.org/x/net/html/token.go",
                 "source/agent/a.go",
@@ -540,6 +576,8 @@ mod tests {
         // Only `api` of the module in the source tree is a module on its own.
         assert!(!not("example.org/own", &["example.org/own/agent"]));
         assert!(!not("example.org/own", &["example.org/own"]));
+        assert!(!not("example.org/own", &["example.org/own/src/tool"]));
+        assert!(!not("example.org/fork", &["example.org/fork/pkg"]));
         assert!(not("example.org/own", &["example.org/own/absent"]));
     }
 

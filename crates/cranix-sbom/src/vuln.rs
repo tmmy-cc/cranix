@@ -1416,6 +1416,11 @@ fn share_packages(entries: &mut [Value], module: &str) {
             .collect()
     };
     let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Such an advisory without packages is about the whole module.
+    let whole = |e: &&Value| {
+        e["packages"].is_null() && e["id"].as_str().is_some_and(|i| i.starts_with("GO-"))
+    };
+    let whole: BTreeSet<String> = entries.iter().filter(whole).flat_map(ids).collect();
     for e in entries.iter() {
         let Some(p) = e["packages"].as_array() else {
             continue;
@@ -1434,7 +1439,8 @@ fn share_packages(entries: &mut [Value], module: &str) {
         let ids = ids(e);
         let unknown = |i: &String| i.starts_with("CVE-") && !known.contains_key(i);
         let shared: BTreeSet<&String> = ids.iter().filter_map(|i| known.get(i)).flatten().collect();
-        if !shared.is_empty() && !ids.iter().any(unknown) {
+        let whole = ids.iter().any(|i| whole.contains(i));
+        if !shared.is_empty() && !whole && !ids.iter().any(unknown) {
             e["packages"] = json!(shared);
         }
     }
