@@ -40,6 +40,11 @@ names the Nix release it is compatible with.
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
 - `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
+- `cranix cra release` removes the hidden directory that one left when it was killed more than a day ago
+- On macOS the garbage collector keeps a root whose link is replaced at that moment. It could miss the root and delete what it keeps, or end with the error `Invalid argument`
+- On macOS `cranix profile add` keeps the packages of a profile that another process switches at that moment, where it could take the profile for empty
+- A garbage collector root that is registered again is there all the time
+- The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 
 ### Security

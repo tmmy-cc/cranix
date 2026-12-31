@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cranix_core::{nar, seal};
 
@@ -17,6 +17,50 @@ pub fn write_atomic(dest: &Path, data: &[u8]) -> Result<()> {
         .map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
     drop(f);
     fs::rename(&tmp, dest).map_err(|e| format!("renaming to '{}': {e}", dest.display()))
+}
+
+/// Repeats `op` while it fails with `EINVAL`. On macOS lookups fail with it
+/// when another process replaces a link on the way at that moment.
+pub fn steady<T>(op: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let mut left = 100;
+    loop {
+        match op() {
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && left > 0 => left -= 1,
+            r => return r,
+        }
+    }
+}
+
+/// The target of a link that others may replace meanwhile. An error of the
+/// kind `InvalidInput` means that `path` is no link.
+pub fn read_link(path: &Path) -> io::Result<PathBuf> {
+    for _ in 0..100 {
+        match fs::read_link(path) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                let md = steady(|| fs::symlink_metadata(path)).map_err(|e| match e.kind() {
+                    io::ErrorKind::InvalidInput => io::Error::other(e),
+                    _ => e,
+                })?;
+                if !md.is_symlink() {
+                    return Err(e);
+                }
+            }
+            r => return r,
+        }
+    }
+    Err(io::Error::other("the link cannot be read"))
+}
+
+/// Makes `link` point to `target`, with no moment in which it is missing.
+pub fn replace_link(target: &Path, link: &Path) -> io::Result<()> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let new = link.with_extension(format!("tmp-{}-{n}", std::process::id()));
+    let _ = fs::remove_file(&new);
+    symlink(target, &new)?;
+    fs::rename(&new, link).inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })
 }
 
 /// Removes a file or tree, making directories writable first since store
@@ -458,6 +502,47 @@ pub(crate) fn sync_path(p: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_that_are_replaced_stay_readable() {
+        let d = std::env::temp_dir().join(format!("cranix-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir(&d).unwrap();
+        let links: Vec<_> = (0..20).map(|i| d.join(i.to_string())).collect();
+        for l in &links {
+            symlink("target", l).unwrap();
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        std::thread::scope(|s| {
+            for w in 0..2 {
+                let (links, done) = (&links, &done);
+                s.spawn(move || {
+                    while !done.load(ordering) {
+                        for l in links {
+                            let new = l.with_extension(w.to_string());
+                            symlink("target", &new).unwrap();
+                            fs::rename(&new, l).unwrap();
+                        }
+                    }
+                });
+            }
+            let start = std::time::Instant::now();
+            let mut result = Ok(());
+            while result.is_ok() && start.elapsed().as_secs() < 2 {
+                result = links.iter().try_for_each(|l| read_link(l).map(|_| ()));
+            }
+            done.store(true, ordering);
+            result.unwrap();
+        });
+        replace_link(Path::new("other"), &links[0]).unwrap();
+        assert_eq!(read_link(&links[0]).unwrap(), Path::new("other"));
+        let file = d.join("file");
+        fs::write(&file, "").unwrap();
+        let e = read_link(&file).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn trees_are_removed_through_descriptors() {
