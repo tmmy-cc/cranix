@@ -169,6 +169,7 @@ fn github_branches_and_archives() {
             (&format!("{github}/tarball/{}", REVS[1]), None),
             (&format!("{own}/commits/HEAD"), sha(2)),
             (&format!("{own}/tarball/{}", REVS[2]), None),
+            (&format!("{own}/tarball/{}", REVS[0]), None),
         ],
     );
     let asked = f.fetch("", "github:o/r", REVS[0]);
@@ -182,6 +183,10 @@ fn github_branches_and_archives() {
     // The archive of a revision that was fetched is not fetched again.
     let asked = f.fetch("", &format!("github:o/r/{}", REVS[0]), REVS[0]);
     assert!(asked.is_empty(), "{asked:?}");
+    // Another host cannot stand in for it, nor the other way round.
+    let elsewhere = format!("github:o/r/{}?host=git.example.org", REVS[0]);
+    let asked = f.fetch("", &elsewhere, REVS[0]);
+    assert_eq!(asked, [format!("{own}/tarball/{}", REVS[0])]);
 
     // The token of the repository comes before that of the host.
     let tokens = "github.com=host github.com/o/r=repository";
