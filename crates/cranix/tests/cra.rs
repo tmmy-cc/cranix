@@ -157,13 +157,34 @@ fn remove(p: &std::path::Path) {
 fn a_release_is_kept_once_its_findings_are_assessed() {
     let env = Env::new("release");
     env.db(&["CVE-2026-1"], &[]);
+    // One release was killed, and another still runs.
+    let hidden = |name: &str| env.root.join("kept").join(name);
+    let days_ago =
+        |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(n * 86400);
+    let hiding = [
+        (".release-1", 2),
+        (".release-2", 2),
+        (".release-3", 0),
+        (".release-notes", 2),
+    ];
+    for (name, age) in hiding {
+        fs::create_dir_all(hidden(name)).unwrap();
+        fs::write(hidden(name).join("sbom.json"), "{}").unwrap();
+        let dir = fs::File::open(hidden(name)).unwrap();
+        dir.set_modified(days_ago(age)).unwrap();
+    }
+    let running = fs::File::open(hidden(".release-2")).unwrap();
+    running.lock().unwrap();
     let (code, out, err) = env.release("3.0.13", "1.0", &[]);
     assert_eq!(code, 2, "{err}");
     assert!(
         out.contains("CVE-2026-1") && err.contains("nothing was released"),
         "{out}{err}"
     );
-    assert!(env.kept().is_empty(), "{:?}", env.kept());
+    assert_eq!(env.kept(), [".release-2", ".release-3", ".release-notes"]);
+    for name in env.kept() {
+        fs::remove_dir_all(hidden(&name)).unwrap();
+    }
 
     // The assessment names the product by the identifier of the SBOM.
     let vex = json!({
