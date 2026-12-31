@@ -21,6 +21,7 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- `flake init` and `flake new` lay out the welcome text of a template, which is Markdown, as Nix does
 - `vuln-scan` leaves out products of the same name for something else: extensions of systems such as WordPress, and packages of another language than that of the component. A directory such as `dbus-1` that NixOS generates no longer counts as an old version of the package. Update the database with `vuln-db update` for this. The SBOM names Perl modules by their `pkg:cpan` purl and marks generated components with `cranix:generated`, and the report lists what was left out under `otherProducts`
 - With a daemon, `build --dry-run`, the list of what will be built, `nix-env -qas`, `nix-store --verify --repair` and the commands that look up substitutes follow `--option` and the settings of the user. They used those of the daemon, and could wait for a cache that `--option substituters ''` leaves out
 - With a daemon, `build --dry-run` lists store paths that will be fetched, and `nix-shell --dry-run` plans for the store of the daemon

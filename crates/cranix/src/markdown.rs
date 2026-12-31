@@ -53,7 +53,16 @@ impl Options {
     /// For the terminal that standard output is, or for a file.
     pub fn for_stdout(bare_references: bool) -> Options {
         use std::io::IsTerminal;
-        let terminal = std::io::stdout().is_terminal();
+        Self::on(std::io::stdout().is_terminal(), bare_references)
+    }
+
+    /// The same for standard error.
+    pub fn for_stderr() -> Options {
+        use std::io::IsTerminal;
+        Self::on(std::io::stderr().is_terminal(), false)
+    }
+
+    fn on(terminal: bool, bare_references: bool) -> Options {
         let columns = match terminal {
             true => crate::lineedit::columns().unwrap_or(0),
             false => 0,
@@ -418,8 +427,7 @@ impl Renderer<'_> {
         let mut plain = String::new();
         let mut rest = text;
         while let Some(c) = rest.chars().next() {
-            let before = plain.chars().last();
-            if let Some((spans, len)) = self.span(rest, before, style) {
+            if let Some((spans, len)) = self.span(rest, style) {
                 if !plain.is_empty() {
                     out.push((std::mem::take(&mut plain), style));
                 }
@@ -456,14 +464,9 @@ impl Renderer<'_> {
         out
     }
 
-    /// The code, link or emphasis that `text` starts with, after the
-    /// character `before`, and its length.
-    fn span(
-        &self,
-        text: &str,
-        before: Option<char>,
-        style: &'static str,
-    ) -> Option<(Vec<Span>, usize)> {
+    /// The code, link or emphasis that `text` starts with, and its length.
+    /// As in Nix, `_` marks emphasis inside a word too.
+    fn span(&self, text: &str, style: &'static str) -> Option<(Vec<Span>, usize)> {
         match text.as_bytes()[0] {
             b'`' => {
                 let ticks = text.bytes().take_while(|c| *c == b'`').count();
@@ -481,9 +484,8 @@ impl Renderer<'_> {
             b'[' => self.link(text),
             c @ (b'*' | b'_') => {
                 let n = text.bytes().take_while(|d| *d == c).count().min(3);
-                let inside_word = before.is_some_and(char::is_alphanumeric);
                 let inner = &text[n..];
-                if inner.starts_with(char::is_whitespace) || c == b'_' && inside_word {
+                if inner.starts_with(char::is_whitespace) {
                     return None;
                 }
                 let end = closing(inner, &text[..n])?;
@@ -552,8 +554,7 @@ fn closing(text: &str, mark: &str) -> Option<usize> {
             i += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
             continue;
         } else if !code && rest.starts_with(mark) && !text[..i].ends_with(char::is_whitespace) {
-            let next = rest[mark.len()..].chars().next();
-            if i > 0 && !(mark.starts_with('_') && next.is_some_and(char::is_alphanumeric)) {
+            if i > 0 {
                 return Some(i);
             }
         }
@@ -573,6 +574,22 @@ mod tests {
             bare_references: false,
         };
         render(text, &options)
+    }
+
+    #[test]
+    fn emphasis_inside_words() {
+        for (text, shown) in [
+            ("a_b_c", "abc"),
+            ("foo_bar", "foo_bar"),
+            ("a__b__c", "abc"),
+            ("a_b_c_d", "abc_d"),
+            ("_a b_c_", "a bc_"),
+            ("\\_a\\_", "_a_"),
+            ("a_ b_", "a_ b_"),
+            ("`a_b_c`", "a_b_c"),
+        ] {
+            assert_eq!(plain(text).trim(), shown, "{text}");
+        }
     }
 
     #[test]
