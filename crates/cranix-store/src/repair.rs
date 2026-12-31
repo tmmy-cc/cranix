@@ -7,7 +7,7 @@ use std::fs;
 use cranix_core::{Hash, StorePath};
 
 use crate::build::BuildOptions;
-use crate::{PathInfo, Registered, Result, Store, Verdict, fsutil};
+use crate::{Result, Store, Verdict, fsutil};
 
 fn hash_of(h: &Hash) -> String {
     format!("{}:{}", h.algo, h.to_nix32())
@@ -79,20 +79,9 @@ impl Store {
             p.hash_part()
         ));
         fsutil::remove_all(&new)?;
-        cache.fetch_nar(&self.dir, &ni, &new)?;
+        self.fetch_checked(cache, &ni, &new, [&|_| {}, &|_| {}])?;
         self.put_in_place(&new, p)?;
-        let info = PathInfo {
-            path: p.clone(),
-            nar_hash: ni.nar_hash.clone(),
-            nar_size: ni.nar_size,
-            references: ni.references.clone(),
-            deriver: ni.deriver.clone(),
-            ca: ni.ca.clone(),
-        };
-        let reg = Registered {
-            sigs: ni.sigs.clone(),
-            ..Registered::default()
-        };
+        let (info, reg) = crate::substitute::recorded(&ni)?;
         self.register_as(&info, &reg)?;
         Ok(true)
     }

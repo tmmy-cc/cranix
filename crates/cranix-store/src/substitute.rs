@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(test)]
@@ -22,7 +23,7 @@ use crate::narinfo_cache::{self, NarinfoCache};
 use crate::realisation::DrvOutput;
 use crate::settings::Settings;
 use crate::wanted::Wanted;
-use crate::{PathInfo, Result, Store, canonicalise, fsutil};
+use crate::{PathInfo, Registered, Result, Store, canonicalise, fsutil};
 
 /// The most lookups remembered in memory: more than one operation's
 /// prefetch needs, so that its lookups are still served from memory.
@@ -231,6 +232,24 @@ fn references_first<'a>(
         }
     }
     out
+}
+
+/// What the store records of the path that `ni` describes. Fails for what Nix
+/// could not read back.
+pub(crate) fn recorded(ni: &NarInfo) -> Result<(PathInfo, Registered)> {
+    let info = PathInfo {
+        path: ni.path.clone(),
+        nar_hash: ni.nar_hash.clone(),
+        nar_size: ni.nar_size,
+        references: ni.references.clone(),
+        deriver: ni.deriver.clone(),
+        ca: ni.ca.clone(),
+    };
+    let reg = Registered {
+        sigs: ni.sigs.clone(),
+        ..Registered::default()
+    };
+    crate::nar_import::canonical(&info, &reg)
 }
 
 impl Store {
@@ -741,18 +760,7 @@ impl Store {
             if !ni.references.iter().all(|r| r == p || self.is_valid(r)) {
                 continue;
             }
-            let info = PathInfo {
-                path: p.clone(),
-                nar_hash: ni.nar_hash.clone(),
-                nar_size: ni.nar_size,
-                references: ni.references.clone(),
-                deriver: ni.deriver.clone(),
-                ca: ni.ca.clone(),
-            };
-            let reg = crate::Registered {
-                sigs: ni.sigs.clone(),
-                ..Default::default()
-            };
+            let (info, reg) = recorded(ni)?;
             self.register_as(&info, &reg)?;
         }
         // Downloaded objects whose closure is incomplete stay unregistered:
@@ -765,6 +773,34 @@ impl Store {
             .into_iter()
             .filter(|p| !self.is_valid(p))
             .collect())
+    }
+
+    /// Unpacks the path that `cache` describes with `ni` at `dest`. A content
+    /// address makes a path trusted without a signature, so the contents have
+    /// to match it.
+    pub(crate) fn fetch_checked(
+        &self,
+        cache: &BinaryCache,
+        ni: &NarInfo,
+        dest: &Path,
+        watch: [&(dyn Fn(u64) + Sync); 2],
+    ) -> Result<()> {
+        cache.fetch_nar_watched(&self.dir, ni, dest, watch)?;
+        let checked = self.check_offered(ni, dest);
+        if checked.is_err() {
+            fsutil::remove_all(dest)?;
+        }
+        checked
+    }
+
+    /// Fails if the store cannot record what `ni` says, or if it has a content
+    /// address that the contents at `real` do not have.
+    fn check_offered(&self, ni: &NarInfo, real: &Path) -> Result<()> {
+        let (info, _) = recorded(ni)?;
+        match info.ca {
+            Some(_) => self.check_content_address_at(&info, real),
+            None => Ok(()),
+        }
     }
 
     /// Downloads one path; false when it was valid already once locked.
@@ -786,6 +822,7 @@ impl Store {
         // take the path away from whoever is about to register it.
         if real.symlink_metadata().is_ok()
             && Store::nar_hash(&real).is_ok_and(|(h, n)| h == ni.nar_hash && n == ni.nar_size)
+            && self.check_offered(ni, &real).is_ok()
         {
             // A process that stopped after the rename may not have
             // canonicalised them.
@@ -798,7 +835,7 @@ impl Store {
             ni.path.hash_part()
         ));
         fsutil::remove_all(&tmp)?;
-        cache.fetch_nar_watched(&self.dir, ni, &tmp, watch)?;
+        self.fetch_checked(cache, ni, &tmp, watch)?;
         fsutil::remove_all(&real)?;
         fs::rename(&tmp, &real).map_err(|e| format!("moving '{}' into the store: {e}", ni.path))?;
         fsutil::canonicalise_top(&real)?;
@@ -933,6 +970,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use cranix_core::FileIngestion;
+
     use super::*;
 
     #[test]
@@ -994,6 +1033,66 @@ mod tests {
         assert_eq!(dst.query_sigs(&b).unwrap().len(), 1);
         assert_eq!(fs::read(dst.real_path(&a)).unwrap(), b"leaf");
         assert!(plain.is_valid(&a) && plain.is_valid(&b));
+        fsutil::remove_all(&root).unwrap();
+    }
+
+    /// A content address makes a path trusted without a signature, so a cache
+    /// must not get other contents into the store with it.
+    #[test]
+    fn contents_have_to_match_the_content_address() {
+        let root = std::env::temp_dir().join(format!("cranix-subst-ca-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let src = Store::open_chroot(&root.join("src")).unwrap();
+        let text = src.add_text("text", b"good", &BTreeSet::new()).unwrap();
+        fs::write(root.join("file"), "good").unwrap();
+        let add = |name, how| src.add_path(&root.join("file"), name, how, None).unwrap();
+        let flat = add("flat", FileIngestion::Flat);
+        let recursive = add("recursive", FileIngestion::Recursive);
+        fs::write(root.join("bad"), "evil").unwrap();
+
+        let url = |of: &str| format!("file://{}/{of}", root.display());
+        for of in ["good", "evil"] {
+            let cache = BinaryCache::open(&url(of)).unwrap();
+            cache.init_for_writing(&src.dir).unwrap();
+            for p in [&text, &flat, &recursive] {
+                let mut info = src.query_info(p).unwrap().unwrap();
+                assert!(info.ca.is_some());
+                let mut real = src.real_path(p);
+                if of == "evil" {
+                    real = root.join("bad");
+                    (info.nar_hash, info.nar_size) = Store::nar_hash(&real).unwrap();
+                }
+                cache.add_path(&src.dir, &real, &info, &[], &[]).unwrap();
+            }
+        }
+        for p in [&text, &flat, &recursive] {
+            let dst = Store::open_chroot(&root.join("dst")).unwrap();
+            let from = |of| {
+                let caches = vec![BinaryCache::open(&url(of)).unwrap()];
+                dst.with_substituters(Substituters::new(caches, vec![], true, 1))
+            };
+            let left = from("evil").substitute_paths(std::slice::from_ref(p));
+            assert_eq!(left.unwrap(), [p.clone()].into());
+            assert!(!dst.is_valid(p) && !dst.real_path(p).exists());
+
+            // Nor are such contents taken where they are in place already.
+            fs::write(dst.real_path(p), "evil").unwrap();
+            let left = from("evil").substitute_paths(std::slice::from_ref(p));
+            assert_eq!(left.unwrap(), [p.clone()].into());
+            assert!(!dst.is_valid(p));
+
+            let left = from("good").substitute_paths(std::slice::from_ref(p));
+            assert!(left.unwrap().is_empty());
+            assert_eq!(fs::read(dst.real_path(p)).unwrap(), b"good");
+
+            // A repair keeps to the same rule.
+            let opts = crate::build::BuildOptions::default();
+            fsutil::remove_all(&dst.real_path(p)).unwrap();
+            assert!(from("evil").repair_path(p, &opts).is_err());
+            assert!(!dst.real_path(p).exists());
+            from("good").repair_path(p, &opts).unwrap();
+            assert_eq!(fs::read(dst.real_path(p)).unwrap(), b"good");
+        }
         fsutil::remove_all(&root).unwrap();
     }
 

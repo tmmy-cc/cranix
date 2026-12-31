@@ -7,6 +7,10 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Security
+
+- A path from a cache that needs no signature because of its content address is compared with that address, also by `store repair`. A cache could replace the contents of sources and other content-addressed paths without a trusted key. 0.4.0 is affected
+
 ### Added
 
 - The SBOM of a package has its patches with their addresses and hashes, and `vuln-scan` clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under `fixedByPatch`
