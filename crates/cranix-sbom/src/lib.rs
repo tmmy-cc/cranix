@@ -74,6 +74,9 @@ pub struct Component {
     /// Executables with statically linked code and no list of it,
     /// relative to their store path.
     pub unlisted: Vec<String>,
+    /// Whether the name and version are only words in the name of a
+    /// derivation without a source, such as a configuration file.
+    pub generated: bool,
 }
 
 impl Component {
@@ -208,6 +211,30 @@ fn ecosystem_purls(drv: &Derivation, name: &str, version: &str) -> Vec<String> {
         ));
     }
     out
+}
+
+/// The purl of a Perl module by its download from CPAN, whose path has the
+/// author: `authors/id/G/GA/GARU/Clone-0.46.tar.gz`.
+fn cpan_purl(sources: &[Source], version: &str) -> Option<String> {
+    let url = sources.iter().find_map(|s| s.url.as_deref())?;
+    let path = url.split_once("/authors/id/")?.1;
+    let author = path.split('/').nth(2)?;
+    let (name, _) = path
+        .rsplit('/')
+        .next()?
+        .rsplit_once(&format!("-{version}."))?;
+    Some(format!(
+        "pkg:cpan/{}/{}@{}",
+        purl_escape(author),
+        purl_escape(name),
+        purl_escape(version)
+    ))
+}
+
+/// Whether `drv` is no download and has neither a source nor a name and version of its own.
+fn is_generated(drv: &Derivation) -> bool {
+    let lacks = |k: &&str| patches::attr(drv, k).is_empty();
+    !drv.is_fixed_output() && ["src", "srcs", "pname", "version"].iter().all(lacks)
 }
 
 /// The downloads of `drv`: fixed-output inputs named by `src` or `srcs`.
@@ -622,6 +649,8 @@ pub fn collect(
                 purl_escape(&version)
             )];
             purls.extend(ecosystem_purls(&drv, &name, &version));
+            let sources = sources(store, &drv);
+            purls.extend(cpan_purl(&sources, &version));
             Component {
                 key: key.clone(),
                 cpe: m.cpe.clone().unwrap_or_else(|| cpe(&name, &version)),
@@ -629,7 +658,8 @@ pub fn collect(
                 version: version.clone(),
                 purls,
                 meta: m,
-                sources: sources(store, &drv),
+                sources,
+                generated: is_generated(&drv),
                 patches: patches::of(store, &drv),
                 embedded: {
                     let mut e = from_derivations(store, &d, &drv);
@@ -770,6 +800,8 @@ pub fn collect_build_time(
             purl_escape(&version)
         )];
         purls.extend(ecosystem_purls(drv, &name, &version));
+        let sources = sources(store, drv);
+        purls.extend(cpan_purl(&sources, &version));
         let key = store.dir.print(d);
         let mut c = Component {
             key: key.clone(),
@@ -783,7 +815,8 @@ pub fn collect_build_time(
                 .values()
                 .filter_map(|o| o.path.as_ref().map(|p| store.dir.print(p)))
                 .collect(),
-            sources: sources(store, drv),
+            sources,
+            generated: is_generated(drv),
             patches: patches::of(store, drv),
             embedded: from_derivations(store, d, drv),
             ..Default::default()
@@ -951,6 +984,30 @@ pub fn content_uuid(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modules_of_perl_and_generated_files() {
+        let from = |url: &str| {
+            let source = Source {
+                url: Some(url.into()),
+                hash: None,
+            };
+            cpan_purl(&[source], "0.46")
+        };
+        assert_eq!(
+            from("mirror://cpan/authors/id/G/GA/GARU/Clone-0.46.tar.gz").as_deref(),
+            Some("pkg:cpan/GARU/Clone@0.46")
+        );
+        assert_eq!(from("mirror://cpan/src/5.0/perl-5.42.3.tar.gz"), None);
+        let mut d = Derivation {
+            name: "dbus-1".into(),
+            ..Default::default()
+        };
+        assert!(is_generated(&d));
+        d.env
+            .insert("__json".into(), r#"{"src":"/nix/store/x"}"#.into());
+        assert!(!is_generated(&d));
+    }
 
     #[test]
     fn names_and_identifiers() {

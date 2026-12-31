@@ -660,12 +660,13 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
     }
     eprintln!(
-        "{} components, {} findings, {} assessed as not affected or fixed, {} fixed by a patch, {} fixed in the stable series of the kernel, {failing} failing",
+        "{} components, {} findings, {} assessed as not affected or fixed, {} fixed by a patch, {} fixed in the stable series of the kernel, {} about other products, {failing} failing",
         targets.len(),
         o.findings.len(),
         o.suppressed,
         o.scan.patched.len(),
-        o.scan.cleared.len()
+        o.scan.cleared.len(),
+        o.scan.others.len()
     );
     if !source_files.is_empty() {
         eprintln!(
