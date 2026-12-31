@@ -29,6 +29,7 @@ names the Nix release it is compatible with.
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
 - `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
+- When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 
 ## [0.4.0] - 2026-12-30
 

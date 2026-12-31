@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use cranix_core::{Hash, StorePath};
+use cranix_core::{Hash, NarInfo, StorePath};
 
+use crate::binary_cache::BinaryCache;
 use crate::build::BuildOptions;
 use crate::{Result, Store, Verdict, fsutil};
 
@@ -17,7 +18,7 @@ impl Store {
     /// Puts the contents of the valid path `p` back in place, from a cache
     /// or else by a build of its deriver.
     pub fn repair_path(&self, p: &StorePath, opts: &BuildOptions) -> Result<()> {
-        if self.fetch_again(p)? {
+        if self.fetch_again(p, opts)? {
             return Ok(());
         }
         let shown = self.dir.print(p);
@@ -48,7 +49,7 @@ impl Store {
                 continue;
             }
             opts.message(&format!("path '{shown}' is corrupted or missing!"));
-            if self.fetch_again(&p)? {
+            if self.fetch_again(&p, opts)? {
                 continue;
             }
             let deriver = self.query_info(&p)?.and_then(|i| i.deriver);
@@ -61,16 +62,27 @@ impl Store {
     }
 
     /// Replaces `p` by the copy of a cache; false when none has one.
-    fn fetch_again(&self, p: &StorePath) -> Result<bool> {
+    fn fetch_again(&self, p: &StorePath, opts: &BuildOptions) -> Result<bool> {
         if self.substituters().is_empty() {
             return Ok(false);
         }
-        let Some((cache, ni)) = self.offer_of(p) else {
-            return Ok(false);
-        };
         self.add_temp_root(p)?;
+        let fetch = |cache: &BinaryCache, ni: &NarInfo| self.fetch_in_place(p, cache, ni);
+        self.try_caches(p, fetch, |e| opts.message(e))
+    }
+
+    /// Replaces `p` by the copy of `cache`. What the cache fails to deliver
+    /// is the inner error.
+    fn fetch_in_place(
+        &self,
+        p: &StorePath,
+        cache: &BinaryCache,
+        ni: &NarInfo,
+    ) -> Result<Result<()>> {
         let missing: Vec<StorePath> = ni.references.iter().filter(|r| *r != p).cloned().collect();
-        self.ensure_paths(&missing)?;
+        if let Err(e) = self.ensure_paths(&missing) {
+            return Ok(Err(e));
+        }
         let real = self.real_path(p);
         let _lock = crate::lock_for_writing(&real)?;
         let new = real.with_file_name(format!(
@@ -79,11 +91,13 @@ impl Store {
             p.hash_part()
         ));
         fsutil::remove_all(&new)?;
-        self.fetch_checked(cache, &ni, &new, [&|_| {}, &|_| {}])?;
+        if let Err(e) = self.fetch_checked(cache, ni, &new, [&|_| {}, &|_| {}]) {
+            fsutil::remove_all(&new)?;
+            return Ok(Err(e));
+        }
         self.put_in_place(&new, p)?;
-        let (info, reg) = crate::substitute::recorded(&ni)?;
-        self.register_as(&info, &reg)?;
-        Ok(true)
+        let (info, reg) = crate::substitute::recorded(ni)?;
+        self.register_as(&info, &reg).map(Ok)
     }
 
     /// Moves `new` to the place of the object `p`, which stays there until

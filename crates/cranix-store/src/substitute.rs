@@ -44,6 +44,18 @@ pub struct Substituters {
     lookups: Mutex<HashMap<StorePath, Option<(usize, NarInfo)>>>,
 }
 
+/// The caches that did not deliver a path they offered, in one operation.
+type Failed = HashMap<StorePath, HashSet<usize>>;
+
+/// A path, and the number of the cache that offered it.
+type Undelivered = (StorePath, usize);
+
+fn inode_of(path: &Path) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).map_err(|e| format!("reading '{}': {e}", path.display()))?;
+    Ok((m.dev(), m.ino()))
+}
+
 /// What is known of closures in the substituters.
 #[derive(Default)]
 pub(crate) struct Closures {
@@ -324,11 +336,23 @@ impl Store {
 
     /// The first cache, by priority, offering a trusted copy of `p`.
     fn lookup(&self, p: &StorePath) -> Option<(usize, NarInfo)> {
-        if let Some(r) = self.subst.lookups.lock().unwrap().get(p) {
+        self.lookup_except(p, &Failed::new())
+    }
+
+    /// [`Store::lookup`] without the caches that failed to deliver `p`.
+    fn lookup_except(&self, p: &StorePath, failed: &Failed) -> Option<(usize, NarInfo)> {
+        // What one operation passes over is not for others to know.
+        let failed = failed.get(p);
+        if failed.is_none()
+            && let Some(r) = self.subst.lookups.lock().unwrap().get(p)
+        {
             return r.clone();
         }
         let mut found = None;
         for &i in self.cache_order() {
+            if failed.is_some_and(|f| f.contains(&i)) {
+                continue;
+            }
             let c = &self.subst.caches[i];
             match c.query_narinfo(&self.dir, p.hash_part()) {
                 _ if interrupt::is_pending() => return None,
@@ -350,16 +374,23 @@ impl Store {
                         c.shown()
                     )
                 }
-                Ok(Some(ni)) => {
-                    found = Some((i, ni));
-                    break;
-                }
+                Ok(Some(ni)) => match recorded(&ni) {
+                    Ok(_) => {
+                        found = Some((i, ni));
+                        break;
+                    }
+                    Err(e) => crate::note!(
+                        "warning: ignoring substitute for '{}' from '{}': {e}",
+                        self.dir.print(p),
+                        c.shown()
+                    ),
+                },
                 Ok(None) => {}
                 Err(e) => crate::note!("warning: {e}"),
             }
         }
         // The caches were not all asked then.
-        if interrupt::is_pending() {
+        if failed.is_some() || interrupt::is_pending() {
             return found;
         }
         let mut lookups = self.subst.lookups.lock().unwrap();
@@ -373,10 +404,27 @@ impl Store {
         found
     }
 
-    /// The cache that offers `p`, and what it says of it.
-    pub(crate) fn offer_of(&self, p: &StorePath) -> Option<(&BinaryCache, NarInfo)> {
-        let (i, ni) = self.lookup(p)?;
-        Some((&self.subst.caches[i], ni))
+    /// Calls `fetch` with the caches that offer `p`, one after another, until
+    /// one delivers it, and returns whether one did. `fetch` says apart from
+    /// its own errors, which end this, what went wrong with a cache; `report`
+    /// gets that.
+    pub(crate) fn try_caches(
+        &self,
+        p: &StorePath,
+        fetch: impl Fn(&BinaryCache, &NarInfo) -> Result<Result<()>>,
+        report: impl Fn(&str),
+    ) -> Result<bool> {
+        let mut failed = Failed::new();
+        while let Some((i, ni)) = self.lookup_except(p, &failed) {
+            match fetch(&self.subst.caches[i], &ni)? {
+                Ok(()) => return Ok(true),
+                Err(e) if interrupt::is_pending() => return Err(e),
+                Err(e) => report(&format!("error: {e}")),
+            }
+            failed.entry(p.clone()).or_default().insert(i);
+        }
+        interrupt::check()?;
+        Ok(false)
     }
 
     /// The caches in the order they are asked.
@@ -644,6 +692,32 @@ impl Store {
         paths: &[StorePath],
         logger: Option<&Arc<dyn BuildLogger>>,
     ) -> Result<BTreeSet<StorePath>> {
+        let mut failed = Failed::new();
+        loop {
+            let (left, now) = self.substitute_once(paths, logger, &failed)?;
+            if left.is_empty() || interrupt::is_pending() {
+                return Ok(left);
+            }
+            for (p, i) in &now {
+                failed.entry(p.clone()).or_default().insert(*i);
+            }
+            // Another cache may deliver what one did not.
+            let offered = |(p, _): &Undelivered| self.lookup_except(p, &failed).is_some();
+            if !now.iter().any(offered) {
+                return Ok(left);
+            }
+        }
+    }
+
+    /// Fetches each path from the first cache that offers it and is not in
+    /// `failed`. Returns the paths that are missing still, and the caches
+    /// that did not deliver.
+    fn substitute_once(
+        &self,
+        paths: &[StorePath],
+        logger: Option<&Arc<dyn BuildLogger>>,
+        failed: &Failed,
+    ) -> Result<(BTreeSet<StorePath>, Vec<Undelivered>)> {
         // The paths that are valid already stay, as do the references of
         // the ones that are fetched.
         let _ = self.add_temp_roots(paths);
@@ -653,7 +727,7 @@ impl Store {
             .cloned()
             .collect();
         if requested.is_empty() || self.subst.is_empty() {
-            return Ok(requested.into_iter().collect());
+            return Ok((requested.into_iter().collect(), Vec::new()));
         }
 
         // Work out the missing part of the closure from the narinfos.
@@ -662,12 +736,23 @@ impl Store {
         let mut frontier = requested.clone();
         while !frontier.is_empty() {
             self.prefetch(&frontier);
+            let again: Vec<&StorePath> = frontier
+                .iter()
+                .filter(|p| failed.contains_key(*p))
+                .collect();
+            let elsewhere = Mutex::new(HashMap::new());
+            parallel(&again, self.subst.jobs, |p| {
+                let found = self.lookup_except(p, failed);
+                elsewhere.lock().unwrap().insert((*p).clone(), found);
+            });
+            let mut elsewhere = elsewhere.into_inner().unwrap();
             let mut next = BTreeSet::new();
             for p in frontier {
                 if plan.contains_key(&p) || unavailable.contains(&p) {
                     continue;
                 }
-                match self.lookup(&p) {
+                let found = elsewhere.remove(&p).unwrap_or_else(|| self.lookup(&p));
+                match found {
                     Some(x) => {
                         self.add_temp_roots(&x.1.references)?;
                         for r in &x.1.references {
@@ -687,6 +772,7 @@ impl Store {
 
         let items: Vec<(&StorePath, &(usize, NarInfo))> = plan.iter().collect();
         let fetched = Mutex::new(Vec::new());
+        let failed = Mutex::new(Vec::new());
         // What the copies come to, for the progress.
         let copies = Act::start(logger, act::COPY_PATHS, "", &[], 0);
         let nars: u64 = items.iter().map(|(_, (_, ni))| ni.nar_size).sum();
@@ -741,23 +827,38 @@ impl Store {
                 Err(_) => [0, -1, 1],
             });
             match done {
-                Ok(true) => {
+                Ok(Some(inode)) => {
                     of_file(size);
                     of_nar(ni.nar_size);
-                    fetched.lock().unwrap().push((*p).clone())
+                    fetched.lock().unwrap().push(((*p).clone(), inode))
                 }
                 // Someone else made it valid meanwhile.
-                Ok(false) => copy.progress(ni.nar_size, ni.nar_size, 0, 0),
-                Err(e) => log_message(logger, &format!("error: {e}")),
+                Ok(None) => copy.progress(ni.nar_size, ni.nar_size, 0, 0),
+                Err(e) => {
+                    log_message(logger, &format!("error: {e}"));
+                    failed.lock().unwrap().push(((*p).clone(), *i));
+                }
             }
         });
 
         // Register in dependency order so every valid path has a valid
         // closure.
-        let fetched: HashSet<StorePath> = fetched.into_inner().unwrap().into_iter().collect();
+        let inodes: HashMap<StorePath, (u64, u64)> =
+            fetched.into_inner().unwrap().into_iter().collect();
+        let fetched: HashSet<StorePath> = inodes.keys().cloned().collect();
         for p in references_first(&fetched, |p| &plan[p].1.references) {
             let ni = &plan[p].1;
             if !ni.references.iter().all(|r| r == p || self.is_valid(r)) {
+                continue;
+            }
+            // Someone else may have put the contents of another cache there
+            // since, which can differ, and may have registered them.
+            let real = self.real_path(p);
+            let _lock = crate::lock_for_writing(&real)?;
+            if self.is_valid(p)
+                || inode_of(&real).ok() != Some(inodes[p])
+                    && !Store::nar_hash(&real).is_ok_and(|(h, _)| h == ni.nar_hash)
+            {
                 continue;
             }
             let (info, reg) = recorded(ni)?;
@@ -769,10 +870,8 @@ impl Store {
         // The next substitution of the path keeps or replaces them. The
         // collector only looks at registered paths, so until then they
         // take up space.
-        Ok(requested
-            .into_iter()
-            .filter(|p| !self.is_valid(p))
-            .collect())
+        let left = requested.into_iter().filter(|p| !self.is_valid(p));
+        Ok((left.collect(), failed.into_inner().unwrap()))
     }
 
     /// Unpacks the path that `cache` describes with `ni` at `dest`. A content
@@ -803,19 +902,20 @@ impl Store {
         }
     }
 
-    /// Downloads one path; false when it was valid already once locked.
+    /// Downloads one path and returns the device and inode of its top; none
+    /// when it was valid already once locked.
     fn fetch_one(
         &self,
         cache: &BinaryCache,
         ni: &NarInfo,
         watch: [&(dyn Fn(u64) + Sync); 2],
-    ) -> Result<bool> {
+    ) -> Result<Option<(u64, u64)>> {
         self.add_temp_root(&ni.path)?;
         let real = self.real_path(&ni.path);
         // Another process may be adding or collecting this path.
         let _lock = crate::lock_for_writing(&real)?;
         if self.is_valid(&ni.path) {
-            return Ok(false);
+            return Ok(None);
         }
         // Another substituter may have put the very same contents in place
         // and not registered them yet: they stay, as replacing them would
@@ -827,7 +927,7 @@ impl Store {
             // A process that stopped after the rename may not have
             // canonicalised them.
             canonicalise(&real)?;
-            return Ok(true);
+            return inode_of(&real).map(Some);
         }
         let tmp = real.with_file_name(format!(
             ".tmp-subst-{}-{}",
@@ -839,7 +939,7 @@ impl Store {
         fsutil::remove_all(&real)?;
         fs::rename(&tmp, &real).map_err(|e| format!("moving '{}' into the store: {e}", ni.path))?;
         fsutil::canonicalise_top(&real)?;
-        Ok(true)
+        inode_of(&real).map(Some)
     }
 
     /// Makes `p` valid, substituting it if needed.
@@ -1092,6 +1192,24 @@ mod tests {
             assert!(!dst.real_path(p).exists());
             from("good").repair_path(p, &opts).unwrap();
             assert_eq!(fs::read(dst.real_path(p)).unwrap(), b"good");
+
+            // A cache with other contents does not hide the next one.
+            let both = |dir: &str| {
+                let dst = Store::open_chroot(&root.join(dir)).unwrap();
+                let caches = ["evil", "good"].map(|of| BinaryCache::open(&url(of)).unwrap());
+                dst.with_substituters(Substituters::new(caches.into(), vec![], true, 1))
+            };
+            for dir in ["dst", "dst2"] {
+                let dst = both(dir);
+                if dir == "dst" {
+                    fsutil::remove_all(&dst.real_path(p)).unwrap();
+                    dst.repair_path(p, &opts).unwrap();
+                } else {
+                    let left = dst.substitute_paths(std::slice::from_ref(p));
+                    assert!(left.unwrap().is_empty());
+                }
+                assert_eq!(fs::read(dst.real_path(p)).unwrap(), b"good");
+            }
         }
         fsutil::remove_all(&root).unwrap();
     }
