@@ -2,7 +2,8 @@
 //! one `<hash>.narinfo` per store path and compressed NARs under `nar/`.
 //! `file://` caches are directories; `http(s)://` caches are accessed
 //! through an [`HttpClient`], which also uploads to caches that accept
-//! `PUT`, `s3://` caches through [`crate::s3`]. A [`NarinfoCache`] can remember lookups between runs.
+//! `PUT`, `s3://` caches through [`crate::s3`]. Another store of this machine
+//! answers like a cache. A [`NarinfoCache`] can remember lookups between runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -20,6 +21,7 @@ use crate::compression::{Effort, Encoder};
 use crate::http::HttpClient;
 use crate::narinfo_cache::NarinfoCache;
 use crate::registry::{Layout, Registry};
+use crate::store_source::StoreSource;
 use crate::{PathInfo, Result, fsutil};
 
 /// Passes reads through while hashing and counting the bytes.
@@ -227,6 +229,8 @@ enum Location {
     Http,
     Registry(Box<dyn Registry>),
     S3(Box<crate::s3::S3>),
+    /// A store of this machine, which is only read.
+    Store(Box<StoreSource>),
 }
 
 pub struct BinaryCache {
@@ -332,6 +336,20 @@ impl Options {
             _ => None,
         }
     }
+}
+
+/// The URL without its parameters, and these.
+fn split_url(url: &str) -> (String, BTreeMap<String, String>) {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let base = match base {
+        "local://" => base,
+        _ => base.trim_end_matches('/'),
+    };
+    let params = query.split('&').filter(|s| !s.is_empty()).map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        (k.to_string(), v.to_string())
+    });
+    (base.to_string(), params.collect())
 }
 
 /// The `scheme://host` of `url`.
@@ -440,17 +458,21 @@ impl<R: Read> Read for Watched<'_, R> {
 }
 
 impl BinaryCache {
+    /// Opens the substituter `url`: a cache as [`BinaryCache::open`] does, or
+    /// a store of this machine.
+    pub fn open_substituter(url: &str) -> Result<BinaryCache> {
+        let (base, params) = split_url(url);
+        match StoreSource::open(&base, &params)? {
+            Some(s) => BinaryCache::at(base, params, Location::Store(Box::new(s))),
+            None => BinaryCache::open(url),
+        }
+    }
+
     /// Opens `file:///dir`, `http(s)://host/path`, `s3://bucket`, `gitlab://host/group/project`
     /// or `github://owner/repo`, with optional
     /// `?compression=…&secret-key=…&priority=…` parameters.
     pub fn open(url: &str) -> Result<BinaryCache> {
-        let (base, query) = url.split_once('?').unwrap_or((url, ""));
-        let base = base.trim_end_matches('/').to_string();
-        let mut params = BTreeMap::new();
-        for kv in query.split('&').filter(|s| !s.is_empty()) {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            params.insert(k.to_string(), v.to_string());
-        }
+        let (base, params) = split_url(url);
         let location = if let Some(p) = base.strip_prefix("file://") {
             if !p.starts_with('/') {
                 return Err(format!(
@@ -474,6 +496,14 @@ impl BinaryCache {
                 }
             }
         };
+        BinaryCache::at(base, params, location)
+    }
+
+    fn at(
+        base: String,
+        params: BTreeMap<String, String>,
+        location: Location,
+    ) -> Result<BinaryCache> {
         let layout = Layout::from_params(&params)?;
         let options = Options::from_params(&params)?;
         let http = HttpClient::default().retry_params(&params)?;
@@ -526,9 +556,11 @@ impl BinaryCache {
     }
 
     /// Remembers narinfo lookups in `disk`, and answers from it while
-    /// its entries are fresh.
+    /// its entries are fresh. A store of this machine is asked itself.
     pub fn with_narinfo_cache(mut self, disk: NarinfoCache) -> BinaryCache {
-        self.disk = Some(disk);
+        if self.store().is_none() {
+            self.disk = Some(disk);
+        }
         self
     }
 
@@ -562,6 +594,21 @@ impl BinaryCache {
             Location::File(d) => Some(d.join(rel)),
             _ => None,
         }
+    }
+
+    fn store(&self) -> Option<&StoreSource> {
+        match &self.location {
+            Location::Store(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// What storing something in a store of this machine fails with.
+    fn read_only(&self) -> String {
+        format!(
+            "the store '{}' is no binary cache to write to",
+            self.shown()
+        )
     }
 
     fn registry(&self) -> Option<&dyn Registry> {
@@ -614,6 +661,9 @@ impl BinaryCache {
 
     /// Reads a small file; `None` when the cache does not have it.
     pub fn get_file(&self, rel: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(s) = self.store() {
+            return s.get(rel);
+        }
         if let Some(p) = self.file_path(rel) {
             return match fs::read(&p) {
                 Ok(d) => Ok(Some(d)),
@@ -646,6 +696,9 @@ impl BinaryCache {
 
     /// Streams a file that must exist.
     pub fn open_file(&self, rel: &str) -> Result<Box<dyn Read + Send>> {
+        if let Some(s) = self.store() {
+            return s.open_nar(rel);
+        }
         if let Some(p) = self.file_path(rel) {
             let f = fs::File::open(&p).map_err(|e| format!("opening '{}': {e}", p.display()))?;
             return Ok(Box::new(io::BufReader::new(f)));
@@ -665,6 +718,9 @@ impl BinaryCache {
     }
 
     pub fn file_exists(&self, rel: &str) -> Result<bool> {
+        if let Some(s) = self.store() {
+            return Ok(s.get(rel)?.is_some());
+        }
         if let Some(p) = self.file_path(rel) {
             return Ok(p.exists());
         }
@@ -689,6 +745,9 @@ impl BinaryCache {
 
     /// Stores the file at `src` as `rel`, replacing any previous one.
     pub fn put_file(&self, rel: &str, src: &Path, content_type: &str) -> Result<()> {
+        if self.store().is_some() {
+            return Err(self.read_only());
+        }
         if let Some(dest) = self.file_path(rel) {
             return replace_file(&dest, |tmp| fs::copy(src, tmp).map(|_| ()));
         }

@@ -91,10 +91,11 @@ fn text(o: &Output) -> (String, String) {
 }
 
 #[test]
+#[cfg(not(target_os = "linux"))]
 fn run_explains_when_nothing_can_build() {
     let s = Scratch::new("nobuilder");
-    // A chroot store keeps `/nix/store` below its root and so cannot run
-    // builders: with none named, cranix opens the store of the machine,
+    // A chroot store keeps `/nix/store` below its root, where only Linux can
+    // show it to builders: with none named, cranix opens the store of the machine,
     // and that one has a local builder.
     let store = format!("local?root={}&store=/nix/store", s.0.join("d").display());
     let o = s.cranix(&["--store", &store, "run", "."]).output().unwrap();

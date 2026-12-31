@@ -531,7 +531,14 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                 return Ok(cranix([vec!["nix-env".to_string()], args].concat()));
             }
             // nixos-rebuild and darwin-rebuild switch the system profile
-            // with `nix-env -p PROFILE --set PATH`.
+            // with `nix-env -p PROFILE --set PATH`, and nixos-install does with
+            // `--store ROOT --extra-substituters URL`.
+            let (settings, ssh, args) = setting_args(args)?;
+            if let Some(url) = ssh.first() {
+                let cmd = format!("nix-env --set with the substituter {url}");
+                return Err(unsupported(&cmd, ""));
+            }
+            let store = [store, settings].concat();
             let mut profile = None;
             let mut target = None;
             let mut it = args.into_iter();
@@ -540,7 +547,15 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                     "-p" | "--profile" => profile = it.next(),
                     "--set" => target = it.next(),
                     // home-manager passes its verbosity on.
-                    "-v" | "--verbose" | "-Q" | "--no-build-output" | "--quiet" => {}
+                    // nixos-install passes these on from its own command line.
+                    "-I" | "--include" | "-j" | "--log-format" => {
+                        it.next()
+                            .ok_or_else(|| format!("{a} requires an argument"))?;
+                    }
+                    j if j
+                        .strip_prefix("-j")
+                        .is_some_and(|n| n.parse::<u32>().is_ok()) => {}
+                    v if is_verbosity(v) || is_unused_here(v) || v == "--impure" => {}
                     _ => return Err(unsupported(&format!("nix-env --set with {a}"), "")),
                 }
             }
@@ -556,7 +571,7 @@ pub fn plan(name: &str, args: &[String], env: &Env) -> Result<Plan, String> {
                         v.extend(["-p".to_string(), p]);
                     }
                     v.extend(["--set".to_string(), t]);
-                    Ok(cranix(v))
+                    Ok(Plan::Cranix([store, v].concat()))
                 }
                 _ => Err("--set requires exactly one derivation".into()),
             }
@@ -1176,6 +1191,18 @@ pub fn run_native(n: Native) -> Result<(), String> {
             profile,
             target,
         } => {
+            // `./result` and other links lead to it.
+            let dir = cranix_core::StoreDir::default();
+            let target = match std::fs::symlink_metadata(&target) {
+                Ok(m) if m.is_symlink() && !dir.is_in_store(&target) => {
+                    let p = crate::query_cmd::follow_links(&dir, &target);
+                    p.map_or(target, |p| dir.print(&p))
+                }
+                _ => target,
+            };
+            // Copied from a substituter if the store does not have it.
+            let ensure = s(&["store", "ensure", &target]);
+            capture_or_end(&[store.clone(), ensure].concat())?;
             let link = new_generation(&profile, &target)?;
             // Like Nix, roots the generation in the store's GC roots: a
             // profile outside the store's profiles directory (home-manager's)
@@ -1810,6 +1837,43 @@ mod tests {
             Ok(Plan::Native(Native::SetProfile {
                 store: vec![],
                 profile: "/p/hm".into(),
+                target: "/nix/store/x".into()
+            }))
+        );
+        // nixos-install.
+        assert_eq!(
+            plan_of(
+                "nix-env",
+                &[
+                    "--store",
+                    "/mnt",
+                    "--show-trace",
+                    "--extra-substituters",
+                    "auto?trusted=1",
+                    "-p",
+                    "/mnt/p/system",
+                    "--set",
+                    "/nix/store/x",
+                    "-vv",
+                    "-I",
+                    "nixpkgs=/p",
+                    "-j4",
+                    "-j",
+                    "4",
+                    "--log-format",
+                    "raw"
+                ]
+            ),
+            Ok(Plan::Native(Native::SetProfile {
+                store: s(&[
+                    "--store",
+                    &crate::local_url::of_root(Path::new("/mnt")),
+                    "--show-trace",
+                    "--option",
+                    "extra-substituters",
+                    "auto?trusted=1"
+                ]),
+                profile: "/mnt/p/system".into(),
                 target: "/nix/store/x".into()
             }))
         );

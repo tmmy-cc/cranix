@@ -607,6 +607,10 @@ impl<'d> Conn<'d> {
                 let substitute = minor(self.version) >= 27 && self.r.read_bool()?;
                 if substitute && self.substitute {
                     let wanted: Vec<StorePath> = ps.iter().cloned().collect();
+                    for p in &wanted {
+                        self.add_temp_root(p);
+                    }
+                    let _g = self.d.gc.read().unwrap();
                     if let Err(e) = self.store().substitute_paths(&wanted) {
                         return Ok(Reply::Err(e));
                     }

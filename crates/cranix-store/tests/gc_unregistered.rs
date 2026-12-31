@@ -73,3 +73,65 @@ fn paths_in_use_stay_whatever_the_roots_are() {
     assert!(!kept.iter().any(|p| store.is_valid(p)));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// What a killed process left goes, and what one may be writing stays.
+#[test]
+fn temporary_objects_are_collected() {
+    let root = std::env::temp_dir().join(format!("cranix-gc-tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = Store::open_chroot(&root).unwrap();
+    // Valid objects may have such names as well.
+    let add = |name: &str| {
+        let p = store.add_text(name, b"x", &BTreeSet::new()).unwrap();
+        let link = store.state_dir().join("gcroots").join(name);
+        std::os::unix::fs::symlink(store.dir.print(&p), link).unwrap();
+        p
+    };
+    let (used, valid) = (add("used"), [add("x.chroot"), add("x.drv.chroot")]);
+    // A process that is gone, and this one.
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    child.wait().unwrap();
+    let (gone, me) = (child.id(), std::process::id());
+    let (free, used) = ("a".repeat(32), used.hash_part().to_string());
+    let make = |name: String| {
+        let p = store.real_dir().join(name);
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("f"), vec![0u8; 5000]).unwrap();
+        p
+    };
+    let removed = [
+        make(format!(".tmp-{gone}-{free}")),
+        make(format!(".tmp-subst-{gone}-{free}")),
+        make(format!(".tmp-import-{gone}-0-{free}")),
+        make(format!(".tmp-repair-{gone}-{used}")),
+        make(format!(".old-{gone}-{used}")),
+        make(format!("{free}-x.drv.chroot")),
+    ];
+    let kept = [
+        make(format!(".tmp-subst-{gone}-{used}")),
+        make(format!(".tmp-subst-{me}-{free}")),
+        make(format!(".tmp-repair-{me}-{used}")),
+        make(format!("{used}-used.drv.chroot")),
+        make(format!("{free}-x.chroot")),
+        make(".tmp-other".into()),
+    ];
+    let all = || removed.iter().chain(&kept).all(|p| p.exists());
+    // They are too new.
+    store.collect_garbage(false).unwrap();
+    assert!(all());
+    store.set_temporary_age(std::time::Duration::ZERO);
+    store.collect_garbage(true).unwrap();
+    assert!(all());
+    let (_, freed) = store.collect_garbage(false).unwrap();
+    for p in &removed {
+        assert!(!p.exists(), "{}", p.display());
+    }
+    for p in &kept {
+        assert!(p.exists(), "{}", p.display());
+    }
+    for p in &valid {
+        assert!(store.is_valid(p) && store.real_path(p).exists());
+    }
+    assert!(freed >= 6 * 5000, "{freed}");
+    let _ = std::fs::remove_dir_all(&root);
+}
