@@ -1,7 +1,8 @@
-# Security review: builds and the daemon
+# Security review
 
-This review covers how cranix isolates builds and what its daemon lets
-clients do, compared with Nix 2.35.6 (`linux-derivation-builder.cc`,
+This review covers how cranix isolates builds, what its daemon lets
+clients do, and how it treats data from other machines, compared with
+Nix 2.35.6 (`linux-derivation-builder.cc`,
 `daemon.cc`). It lists what was checked, what was changed, and the
 remaining differences as a checklist.
 
@@ -109,6 +110,25 @@ fresh and as an upgrade of Nix 2.35.6, and checks that the daemon started
 by launchd builds for an untrusted user as a `_nixbld*` user, that the
 output belongs to root and that the store is owned by `root:nixbld` with
 mode 1775.
+
+## Data from other machines
+
+| Code | What was checked | Result |
+|---|---|---|
+| Signatures | `narinfo` and daemon paths are signed over path, NAR hash, size and references; keys are compared by name and key | as in Nix |
+| Content addresses | a path with one needs no signature, so its contents have to match it | checked when a client or a file adds the path; for downloads and repairs since the release after 0.4.0 |
+| Downloads | URLs, headers and tokens reach curl without a shell, and names cannot become options | as in Nix |
+| NAR unpacking | names with `/`, `.` or `..`, unsorted or repeated names, files made through links, sizes | refused; directories nested more than 512 deep are refused in listings |
+| tar unpacking | members outside of the archive or below links, hard links, sizes and records of headers | refused; headers are limited to 1 MiB |
+| Git | trees with `..`, repeated names or files that are also directories; names of branches; submodules below links | refused |
+| Local Git repositories | their configuration can name programs | git gets a directory of its own with the objects, refs and index of the repository but none of its hooks and other files, where only a few settings with plain values are kept; `--commit-lock-file` commits as the user would, with hooks and filters, as in Nix |
+| Git LFS | addresses and headers come from the server | headers are restricted to tokens, those of the connection are left out, contents are compared with size and hash |
+| Mercurial | URLs and revisions as options; the configuration of a local repository can name hooks and extensions | separated by `--` or given as values; the configuration of the repository is not read |
+| Forge archives | an archive does not prove the revision it is for | cached per host; Nix caches them by the revision alone |
+
+As in Nix, a `submodules = true` input can name any address that Git takes
+for a submodule, also one on this machine, whose files then end up in the
+store.
 
 ## Daemon privileges
 

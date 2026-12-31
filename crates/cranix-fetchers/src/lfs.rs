@@ -51,17 +51,6 @@ struct Api {
     headers: Headers,
 }
 
-fn git_config(repo: &Path, key: &str) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["config", "--get", key])
-        .output()
-        .ok()?;
-    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !value.is_empty()).then_some(value)
-}
-
 /// The API of the remote `url`, as
 /// <https://github.com/git-lfs/git-lfs/blob/main/docs/api/server-discovery.md>
 /// derives it.
@@ -84,10 +73,10 @@ fn string_map(v: Option<&Value>) -> Headers {
 }
 
 fn api(repo: &Path) -> Result<Api> {
-    let explicit = git_config(repo, "lfs.url");
+    let explicit = crate::git::config_of(repo, "lfs.url");
     let remote = explicit
         .clone()
-        .or_else(|| git_config(repo, "remote.origin.url"))
+        .or_else(|| crate::git::config_of(repo, "remote.origin.url"))
         .ok_or("the repository has no remote 'origin' to fetch Git LFS files from")?;
     let url = parse_url(&fix_git_url(&remote))?;
     match url.scheme.as_str() {
