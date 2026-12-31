@@ -1367,6 +1367,9 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<String, StorePath>> {
         check_features(drv, opts)?;
+        // Keeps a collection from the sandbox, which has the derivation's
+        // name. A client can send one that the store does not have.
+        self.add_temp_root(drv_path)?;
         // Outputs whose final path is unknown are built at a scratch path
         // and moved once their content hash is known.
         let mut outputs: Vec<(&String, StorePath)> = Vec::new();
@@ -1892,7 +1895,7 @@ impl Store {
         // As in Nix, a `uid-range` build gets 65536 auto-allocated uids,
         // which only a user namespace can map.
         let uid_range = required_features(drv).contains("uid-range");
-        let user_namespace = cfg!(target_os = "linux") && spec.is_some();
+        let user_namespace = spec.is_some() && sandbox::user_namespaces();
         if uid_range && !user_namespace {
             return Err(format!(
                 "'{}' requires the system feature 'uid-range', which is only supported in sandboxed builds on Linux",
@@ -2231,8 +2234,6 @@ impl Store {
             .stdin(Stdio::null())
             .stdout(out_w)
             .stderr(out_w2)
-            // Its own process group, so the whole build can be killed.
-            .process_group(0)
             .spawn();
         // The command holds the write ends of the log pipe.
         drop(cmd);

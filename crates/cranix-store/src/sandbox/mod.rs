@@ -211,7 +211,7 @@ pub(crate) fn plan(
     if !chroot && cfg!(target_os = "linux") {
         return Ok(None);
     }
-    if !available() {
+    if !available(opts) {
         if relocated {
             return Err(
                 "this system does not support the kernel namespaces that are required for sandboxing, which is required for building in a diverted store"
@@ -310,17 +310,30 @@ pub(crate) fn plan(
     }))
 }
 
-/// Whether this machine can sandbox builds; probed once per process.
-fn available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        #[cfg(target_os = "linux")]
-        return linux::supported();
-        #[cfg(target_os = "macos")]
-        return Path::new(darwin::SANDBOX_EXEC).exists();
-        #[allow(unreachable_code)]
-        false
-    })
+/// Whether this machine can sandbox a build with `opts`.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn available(opts: &BuildOptions) -> bool {
+    #[cfg(target_os = "linux")]
+    return match linux::support() {
+        linux::Support::Full => true,
+        // The builder has to become someone else than root.
+        linux::Support::WithoutUsers => {
+            opts.auto_allocate_uids || !opts.build_users_group.is_empty()
+        }
+        linux::Support::None => false,
+    };
+    #[cfg(target_os = "macos")]
+    return Path::new(darwin::SANDBOX_EXEC).exists();
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Whether sandboxed builds here run in a user namespace.
+pub(crate) fn user_namespaces() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::support() == linux::Support::Full;
+    #[allow(unreachable_code)]
+    false
 }
 
 /// Warns once, through the build's logger so that `--log-format` applies.
@@ -368,7 +381,22 @@ fn command_named(builder: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(builder);
     c.arg0(builder.rsplit('/').next().unwrap_or(builder));
+    own_session(&mut c);
     c
+}
+
+/// Gives the builder a session of its own, as Nix does: without the terminal
+/// of the caller, and with a process group by which the whole build can be
+/// killed.
+fn own_session(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure only makes a system call.
+    unsafe {
+        c.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
 }
 
 impl Sandbox {
@@ -459,12 +487,14 @@ impl Sandbox {
                 use std::os::unix::process::CommandExt;
                 let f = linux::SyscallFilter::new();
                 // SAFETY: `install` only makes system calls on memory
-                // prepared here, before forking. It runs last, after the
-                // sandbox is set up, in the process that becomes the
-                // builder.
+                // prepared here, before forking. It runs after the sandbox
+                // is set up, in the process that becomes the builder.
                 unsafe {
                     c.pre_exec(move || f.install(!allow_new_privileges));
                 }
+            }
+            if let Sandbox::Linux(s) = self {
+                s.become_builder(&mut c);
             }
             c
         }
@@ -491,6 +521,7 @@ impl Sandbox {
             true => Command::new(program),
             false => Command::new(dir.join(program)),
         };
+        own_session(&mut c);
         #[cfg(target_os = "linux")]
         set_cgroup(&mut c, join);
         #[cfg(not(target_os = "linux"))]
