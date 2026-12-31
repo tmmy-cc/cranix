@@ -5,6 +5,10 @@ name: nixpkgs parity
 # configurations (tests/parity, nixos/release.nix closures and installers).
 # Each job writes a job summary and uploads its JSON report; it fails when
 # a drvPath differs or cranix cannot evaluate a job Nix evaluates.
+#
+# The outputs of a set of packages and of NixOS systems as well: each is
+# built from source by Nix and by cranix in stores of their own, and the
+# contents have to be the same (tests/output-parity.py).
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -49,4 +53,38 @@ jobs:
         with:
           name: parity-${{ matrix.suite }}-${{ matrix.system }}
           path: parity.json
+          if-no-files-found: warn
+
+  outputs:
+    name: outputs (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: x86_64-linux, runner: ubuntu-24.04 }
+          - { system: aarch64-linux, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key: output-parity
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo build --release
+        run: .github/dev cargo build --release --locked --bin cranix
+      - name: build with both and compare
+        run: |
+          # Both build in user namespaces.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          nixpkgs=$(nix eval --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath')
+          python3 tests/output-parity.py --cranix target/release/cranix \
+            --nixpkgs "$nixpkgs" --system tests/parity/container.nix \
+            --system tests/parity/server.nix \
+            --report outputs.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: outputs-${{ matrix.system }}
+          path: outputs.json
           if-no-files-found: warn

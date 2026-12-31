@@ -1317,6 +1317,13 @@ set to a non-empty value.
   own on nightly Rust; [docs/fuzzing.md](docs/fuzzing.md) describes how to
   run it, and `.github/workflows/fuzz.yml` runs every target on pull
   requests and nightly.
+* `tests/output-parity.py --cranix BIN --nixpkgs DIR` builds packages in many
+  languages, and NixOS systems with `--system FILE`, from source with Nix and
+  with cranix, each in a store of its own, and compares the contents and
+  references of all outputs. When one differs, Nix builds it up to eight times
+  more: `nixfmt`, for one, varies between builds of Nix as well. It runs
+  nightly on both Linux systems, with the systems `container` and `server` of
+  `tests/parity`.
 * `tests/release-parity.py --nixpkgs DIR` evaluates the jobs of a nixpkgs
   checkout's `pkgs/top-level/release.nix` for one system with cranix and
   with Nix, compares every job's `drvPath` and writes the differences to a
