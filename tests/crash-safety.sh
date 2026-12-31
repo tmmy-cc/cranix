@@ -8,7 +8,8 @@
 #   tests/crash-safety.sh [ITERATIONS]  (from the repository root)
 #
 # ITERATIONS (or CRASH_ITERATIONS) is the number of kills per operation and
-# side, 10 by default. CRASH_SEED fixes the random kill points.
+# side, 10 by default. CRASH_SEED fixes the random fractions of the time that
+# each operation takes, which adapts to the machine.
 # Builders run outside the sandbox, which on Linux has no /bin/sh.
 set -eu
 
@@ -87,11 +88,12 @@ bounded() {
   return $rc
 }
 
-# A random delay in seconds below $1, from the seed and the iteration.
+# Sets `wait` to a random delay in seconds below $1, from the seed and the
+# number of the kill. In a subshell the number would not count on.
 n=0
 delay() {
   n=$((n + 1))
-  awk -v s="$seed" -v n="$n" -v m="$1" 'BEGIN { srand(s * 7919 + n); printf "%.3f", rand() * m }'
+  wait=$(awk -v s="$seed" -v n="$n" -v m="$1" 'BEGIN { srand(s * 7919 + n); rand(); printf "%.3f", rand() * m }')
 }
 
 # Each derivation writes many files, slowly enough to be killed in the
@@ -128,14 +130,16 @@ crash() {
   [ "$side" = daemon ] && start_daemon
   via "$@" > /dev/null 2>&1 &
   client=$!
-  sleep "$(delay "$max")"
+  delay "$max"
+  sleep "$wait"
   # Gone already, or else cranix itself, once the shell has started it.
   tries=0
   while :; do
-    running=$(ps -o command= -p "$client" 2> /dev/null || true)
+    running=$(ps -ww -o command= -p "$client" 2> /dev/null || true)
     case $running in
       "$cranix "*)
         hits=$((hits + 1))
+        eval "hits_${side}_$op=\$((hits_${side}_$op + 1))"
         max=$(awk -v m="$max" 'BEGIN { printf "%.3f", m * 1.05 }')
         break
         ;;
@@ -149,6 +153,12 @@ crash() {
     tries=$((tries + 1))
   done
   eval "max_$op=$max"
+  # Every other time the daemon goes on without its client for a moment.
+  if [ "$side" = daemon ] && [ $((n % 2)) = 0 ]; then
+    kill -9 "$client" 2> /dev/null || true
+    sleep 0.1
+    kill -0 "$daemon" 2> /dev/null || fail "the daemon ended with its client"
+  fi
   if [ "$side" = daemon ]; then
     stop_daemon
   fi
@@ -170,8 +180,10 @@ cached=$(cx store ls)
 cx copy --to "file://$cache" $cached > /dev/null 2>&1
 cx store gc > /dev/null 2>&1
 
+command -v ps > /dev/null || fail "ps is needed"
 kills=0
 hits=0
+for op in build substitution copy gc; do eval "hits_local_$op=0 hits_daemon_$op=0"; done
 # Up to how many seconds after its start each operation is killed.
 max_build=4 max_substitution=1.5 max_copy=1.5 max_gc=0.2
 for side in local daemon; do
@@ -202,4 +214,11 @@ cx store gc > /dev/null
 left=$(find "$s/var/nix/temproots" -type f 2> /dev/null; find "$s/store" -maxdepth 1 \( -name '.*' ! -name .links -o -name '*.lock' \))
 [ -z "$left" ] || fail "leftovers: $left"
 [ "$hits" -gt 0 ] || fail "every client had ended before its kill"
+for side in local daemon; do
+  for op in build substitution copy gc; do
+    eval "of=\$hits_${side}_$op"
+    echo "crash safety: $side $op was killed at work $of times"
+    [ "$of" -gt 0 ] || [ "$iterations" -lt 10 ] || fail "no kill hit $side $op"
+  done
+done
 echo "crash safety: $kills kills survived, $hits of them of a client at work (seed $seed)"

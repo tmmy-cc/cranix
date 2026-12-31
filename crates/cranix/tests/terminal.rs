@@ -236,3 +236,37 @@ fn a_flake_asks_for_its_settings() {
     let (ok, text) = env.run(&args, &[]);
     assert!(ok && text.contains("Using saved setting"), "{text}");
 }
+
+/// A builder has a session of its own, and so not the terminal of the
+/// caller, whatever program starts it.
+#[test]
+fn a_builder_has_no_terminal() {
+    let e = Env::new("tty");
+    let script = "if (: < /dev/tty) 2> /dev/null; then echo a; else echo no; fi > $out";
+    let f = e.file(
+        "t.nix",
+        &format!(
+            r#"derivation {{ name = "t"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#
+        ),
+    );
+    for sandbox in ["false", "true"] {
+        if sandbox == "true" && cfg!(target_os = "linux") {
+            continue; // It has no /bin/sh here.
+        }
+        let store = e.root.join(format!("store-{sandbox}"));
+        let link = e.root.join(format!("result-{sandbox}"));
+        let (store, link) = (store.to_str().unwrap(), link.to_str().unwrap());
+        let args = ["--store", store, "--option", "sandbox", sandbox];
+        let paths = [
+            "--option",
+            "sandbox-paths",
+            "/bin /usr /dev /private/var/select",
+        ];
+        let (ok, shown) = e.run(
+            &[&args[..], &paths, &["build", "-f", &f, "-o", link]].concat(),
+            &[],
+        );
+        assert!(ok, "{shown}");
+        assert_eq!(fs::read_to_string(link).unwrap(), "no\n", "{shown}");
+    }
+}

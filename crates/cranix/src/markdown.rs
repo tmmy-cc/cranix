@@ -53,18 +53,18 @@ impl Options {
     /// For the terminal that standard output is, or for a file.
     pub fn for_stdout(bare_references: bool) -> Options {
         use std::io::IsTerminal;
-        Self::on(std::io::stdout().is_terminal(), bare_references)
+        Self::on(1, std::io::stdout().is_terminal(), bare_references)
     }
 
     /// The same for standard error.
     pub fn for_stderr() -> Options {
         use std::io::IsTerminal;
-        Self::on(std::io::stderr().is_terminal(), false)
+        Self::on(2, std::io::stderr().is_terminal(), false)
     }
 
-    fn on(terminal: bool, bare_references: bool) -> Options {
+    fn on(fd: i32, terminal: bool, bare_references: bool) -> Options {
         let columns = match terminal {
-            true => crate::lineedit::columns().unwrap_or(0),
+            true => crate::lineedit::columns(fd).unwrap_or(0),
             false => 0,
         };
         Options {
@@ -349,7 +349,7 @@ impl Renderer<'_> {
                         out.push(None);
                     }
                     let mark = match first {
-                        Some(first) => format!("{:>2}. ", first + n),
+                        Some(first) => format!("{:>2}. ", first.saturating_add(n)),
                         None => "  · ".to_string(),
                     };
                     let inner = self.item(item, *loose, width.saturating_sub(4));
@@ -553,10 +553,12 @@ fn closing(text: &str, mark: &str) -> Option<usize> {
         } else if c == '\\' {
             i += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
             continue;
-        } else if !code && rest.starts_with(mark) && !text[..i].ends_with(char::is_whitespace) {
-            if i > 0 {
-                return Some(i);
-            }
+        } else if i > 0
+            && !code
+            && rest.starts_with(mark)
+            && !text[..i].ends_with(char::is_whitespace)
+        {
+            return Some(i);
         }
         i += c.len_utf8();
     }
