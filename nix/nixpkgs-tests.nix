@@ -51,6 +51,10 @@ in
         nixPackage = cranixNix;
       };
 
+  # nixos-install on an empty disk, then switch, reboot, roll back and collect
+  # garbage in the installed system.
+  nixos-install = import ./nixos-install-test.nix { inherit pkgs; };
+
   # Upgrading the system's Nix to cranix with `nix upgrade-nix` and
   # switch-to-configuration, building through cranix's daemon with the old
   # client, and collecting garbage with the old Nix.

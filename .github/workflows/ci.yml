@@ -278,6 +278,8 @@ jobs:
             checks: nixpkgs-nix-serve nixpkgs-harmonia nixpkgs-binary-cache nixpkgs-binary-cache-xz
           - group: remote builders and rebuild
             checks: nix-remote-builds-ssh-ng nixpkgs-nixos-rebuild-store-path
+          - group: install and roll back
+            checks: nixos-install
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
