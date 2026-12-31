@@ -134,6 +134,7 @@ impl Store {
         }
         // Kept from here on: a collection takes neither the outputs nor
         // what the rebuild reads.
+        self.add_temp_root(drv_path)?;
         for (_, p) in &outputs {
             self.add_temp_root(p)?;
         }

@@ -401,6 +401,10 @@ impl<R: Read> Reader<R> {
     }
 }
 
+/// How deep directories may be nested. Far deeper than any package, and not
+/// too deep for the stack of a thread.
+const MAX_DEPTH: usize = 512;
+
 /// Counts the bytes read.
 struct Counted<R> {
     inp: R,
@@ -420,6 +424,9 @@ pub type FileVisitor<'a> = &'a mut dyn FnMut(&[String], &mut dyn Read) -> io::Re
 
 impl<R: Read> Reader<Counted<R>> {
     fn list(&mut self, at: &mut Vec<String>, file: FileVisitor<'_>) -> io::Result<Listing> {
+        if at.len() > MAX_DEPTH {
+            return Err(bad("NAR directories are nested too deeply"));
+        }
         self.expect("(")?;
         self.expect("type")?;
         match self.tag()? {
@@ -573,6 +580,24 @@ mod tests {
         dump(&tmp.join("src/a"), &mut sink2).unwrap();
         assert_eq!(sink.finish(), sink2.finish());
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error() {
+        let mut data = Vec::new();
+        let mut w = Writer {
+            out: &mut data,
+            at: 0,
+            listed: false,
+        };
+        w.s(MAGIC).unwrap();
+        for _ in 0..10_000 {
+            for t in ["(", "type", "directory", "entry", "(", "name", "a", "node"] {
+                w.s(t).unwrap();
+            }
+        }
+        let e = read_listing(&data[..], &mut |_, _| Ok(())).unwrap_err();
+        assert!(e.to_string().contains("nested too deeply"), "{e}");
     }
 
     #[test]

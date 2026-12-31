@@ -36,11 +36,11 @@ pub fn history_file() -> Option<PathBuf> {
     Some(state.join("cranix/repl-history"))
 }
 
-/// The width of the terminal that standard output is.
-pub fn columns() -> Option<usize> {
+/// The width of the terminal on `fd`.
+pub fn columns(fd: i32) -> Option<usize> {
     // SAFETY: winsize is plain data, filled in by the ioctl.
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) };
+    let r = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) };
     (r == 0 && size.ws_col > 0).then_some(size.ws_col.into())
 }
 

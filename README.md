@@ -163,8 +163,10 @@ a *physical* one. By default the logical directory is `/nix/store` and
 objects live below `~/.local/share/cranix/nix/store` (a chroot store), so
 evaluation results are identical to a regular Nix install without needing
 root. `--store DIR` selects a store whose logical and physical directories
-coincide, which is what building requires, and `--store local?root=DIR` a
-chroot store below `DIR`, as in Nix. `--store local` is the system store
+coincide, and `--store local?root=DIR` a chroot store below `DIR`, as in Nix.
+Under the names of Nix, `--store DIR` is a chroot store too. Builds in a chroot
+store need Linux, where they always run in the sandbox: it shows them the
+objects at their logical paths. `--store local` is the system store
 at `/nix`; with `local?use-roots-daemon=true` (and the experimental
 feature `local-overlay-store`) the collector asks `nix store roots-daemon`
 on `/nix/var/nix/gc-roots-socket/socket` for runtime roots instead of
@@ -385,6 +387,15 @@ cranix build --upload-to 's3://cache?endpoint=minio.example.org:9000&scheme=http
 cranix --option substituters 's3://my-cache?region=eu-central-1' build .#hello
 ```
 
+Another store of the machine serves as a substituter too: `auto`, `daemon` or
+`local` is the one in `/nix`, and `local?root=DIR` or `DIR` one below `DIR`.
+Its paths need a trusted signature like those of a cache, unless the URL has
+`trusted=1`:
+
+```sh
+nix-build --store /mnt --extra-substituters 'auto?trusted=1' '<nixpkgs>' -A hello
+```
+
 Keys and session tokens go to curl on its standard input and never appear
 in messages, which show cache URLs with their secrets redacted.
 
@@ -465,6 +476,13 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   of the component's CPE (or its name, with `-` and `_` treated alike), any
   vendor unless the SBOM's CPE names one, and the release part of the
   version (`5.2p37` is `5.2`) against the CVE's exact version or range.
+  Extensions of another system that have the same name are left out, by the
+  platform (`target_sw`) in the CVE, for example those of WordPress if the
+  SBOM has no WordPress, and so are the packages of another language for a
+  component whose language is known. A component that Nix generated, such as
+  the configuration directory `dbus-1`, is not matched if the SBOM has the
+  version that it is named after. The report lists what was left
+  out under `otherProducts` with the reason.
 * The Linux kernel is also matched against the records of its developers,
   who assign its CVEs (OSV's ecosystem `Linux`). They add the CVEs that the
   NVD has not analysed. A CVE of the NVD that they say is fixed in the

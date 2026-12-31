@@ -69,7 +69,7 @@ pub(crate) fn read_file(at: &Path, p: &StorePath) -> Result<Vec<u8>> {
 
 /// What a sender tells of a path in the form Nix stores it. Signatures and
 /// content addresses that Nix could not read back are refused.
-fn canonical(info: &PathInfo, reg: &Registered) -> Result<(PathInfo, Registered)> {
+pub(crate) fn canonical(info: &PathInfo, reg: &Registered) -> Result<(PathInfo, Registered)> {
     let mut info = info.clone();
     if let Some(ca) = &info.ca {
         let bad = || format!("path '{}' has the bad content address '{ca}'", info.path);
@@ -220,7 +220,7 @@ impl Store {
     }
 
     /// [`Store::check_content_address`] with the contents at `real`.
-    fn check_content_address_at(&self, info: &PathInfo, real: &Path) -> Result<()> {
+    pub(crate) fn check_content_address_at(&self, info: &PathInfo, real: &Path) -> Result<()> {
         let ca = info.ca.as_deref().ok_or_else(|| {
             format!(
                 "path '{}' is not content-addressed",

@@ -1863,15 +1863,16 @@ pub fn cmd_flake(
                 copy_template(&ev.store.resolve(&src), &src, Path::new(&dest), &mut done)
                     .or_else(err)?;
                 if let Some(m) = ta.get_str("welcomeText") {
-                    notice!("{}", ev.force_text(&m)?);
+                    let options = crate::markdown::Options::for_stderr();
+                    let text = crate::markdown::render(&ev.force_text(&m)?, &options);
+                    notice!("\n{text}");
                 }
                 if std::path::Path::new(&dest).join(".git").exists() && !done.written.is_empty() {
-                    let _ = std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&dest)
-                        .args(["add", "--intent-to-add", "--force", "--"])
-                        .args(&done.written)
-                        .status();
+                    let tracked =
+                        cranix_fetchers::git::track(std::path::Path::new(&dest), &done.written);
+                    if let Err(e) = tracked {
+                        notice!("warning: {e}");
+                    }
                 }
                 if done.conflicts > 0 {
                     return err(format!(

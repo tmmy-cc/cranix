@@ -7,6 +7,10 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Security
+
+- A path from a cache that needs no signature because of its content address is compared with that address, also by `store repair`. A cache could replace the contents of sources and other content-addressed paths without a trusted key. 0.4.0 is affected
+
 ### Added
 
 - The SBOM of a package has its patches with their addresses and hashes, and `vuln-scan` clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under `fixedByPatch`
@@ -17,10 +21,18 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- A garbage collection removes what downloads, additions, imports and sandboxed builds left in the store directory when they were killed, once it is a day old
+- Security: a builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix
+- Builds of root are sandboxed where the kernel refuses user namespaces, as in a chroot. `nixos-enter` could not build
+- `flake init` and `flake new` lay out the welcome text of a template, which is Markdown, as Nix does
+- `vuln-scan` leaves out products of the same name for something else: extensions of systems such as WordPress, and packages of another language than that of the component. A directory such as `dbus-1` that NixOS generates no longer counts as an old version of the package. Update the database with `vuln-db update` for this. The SBOM names Perl modules by their `pkg:cpan` purl and marks generated components with `cranix:generated`, and the report lists what was left out under `otherProducts`
 - With a daemon, `build --dry-run`, the list of what will be built, `nix-env -qas`, `nix-store --verify --repair` and the commands that look up substitutes follow `--option` and the settings of the user. They used those of the daemon, and could wait for a cache that `--option substituters ''` leaves out
 - With a daemon, `build --dry-run` lists store paths that will be fetched, and `nix-shell --dry-run` plans for the store of the daemon
 - Another machine reached with `ssh-ng` keeps its own settings for lookups and plans
 - `cranix run`, `shell`, `sbom` and `nix-shell` with a daemon tell once what will be built and fetched, where they told it twice
+- On Linux, builds run in a store below another root, `--store local?root=DIR` or `nix-build --store DIR`, as `nixos-install` needs, and in the store of a user without a daemon. They always use the sandbox there, as in Nix. Such a store holds everything it needs itself and takes nothing from `/nix/store` unasked
+- Another store of the machine serves as a substituter, as `auto?trusted=1`, `local?root=DIR` or `DIR` in `substituters`. `nixos-install` copies the packages of the installer this way
+- `nix-env --set` accepts settings such as `--extra-substituters`, copies a path that the store lacks from a substituter, and refuses one that nobody has
 - `cranix provenance` describes the outputs that are in the store, where it used to fail when a cache gave only some of them
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
@@ -30,6 +42,13 @@ names the Nix release it is compatible with.
 - On macOS `cranix profile add` keeps the packages of a profile that another process switches at that moment, where it could take the profile for empty
 - A garbage collector root that is registered again is there all the time
 - The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
+- When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
+
+### Security
+
+- Evaluating or building a flake in a local Git repository no longer runs programs that the configuration of the repository names, as monitor, filter, pager or hook, and the same goes for Mercurial. An unpacked archive could have brought such a configuration. All releases up to 0.4.0 are affected. As in Nix, filters that the configuration of the repository or an `includeIf` for its place names, such as those of `git-crypt`, do not take part, so a changed file of theirs makes the tree dirty. A partial clone no longer downloads what it lacks
+- Archives of `github`, `gitlab` and `sourcehut` inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash
+- Damaged or hostile tar archives and NAR listings end in an error, where they could crash cranix
 
 ## [0.4.0] - 2026-12-30
 

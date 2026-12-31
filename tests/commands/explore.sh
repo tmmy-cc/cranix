@@ -92,7 +92,7 @@ cat > ctx/flake.nix <<N
 { outputs = { self }: let f = builtins.toFile "f" "y"; in {
   apps.$SYS.default = { type = "app"; program = "\${self}/x"; meta.description = "app \${f}"; };
   packages.$SYS.default = derivation { name = "d-1"; system = "$SYS"; builder = "/bin/sh"; args = [ "-c" "/bin/mkdir -p \$out/bin; echo '#!/bin/sh' > \$out/bin/m; echo echo ran >> \$out/bin/m; /bin/chmod +x \$out/bin/m" ]; } // { meta = { mainProgram = builtins.substring 0 1 "m\${f}"; description = "pkg \${f}"; }; };
-  templates.default = { path = ./.; description = "tpl \${f}"; welcomeText = "\${f}"; };
+  templates.default = { path = ./.; description = "tpl \${f}"; welcomeText = "# Welcome\n\nRun *this* with \`x\`, a_b_c and -_d_.\n\n* \${f}"; };
 }; }
 N
 r nix flake show path:$T/ctx

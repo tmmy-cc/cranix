@@ -240,7 +240,7 @@ commands:
 
 global options:
   --store DIR       use a store rooted at DIR whose store directory is DIR/store
-                    (required for building); default: chroot store at ~/.local/share/cranix
+                    (required for building on macOS); default: chroot store at ~/.local/share/cranix
   --store daemon | unix://SOCKET[?store=DIR] | ssh-ng://[USER@]HOST | ssh://[USER@]HOST
                     build through a Nix daemon (evaluation still writes to the default store)
   --eval-store DIR  evaluate in the local store DIR and build in the one of '--store'
@@ -666,6 +666,9 @@ fn find_local_store(cli: &Cli) -> Result<Store, String> {
                     let on = parse_bool_param("ignore-gc-delete-failure", v)?;
                     store.set_ignore_delete_failure(on);
                 }
+                if store.can_build() {
+                    store.stand_alone();
+                }
                 Ok(store)
             }
             None => Store::open_at(d),
@@ -729,7 +732,11 @@ fn auto_store() -> Result<Store, String> {
         Auto::Chroot(root) => {
             std::fs::create_dir_all(&root)
                 .map_err(|e| format!("creating the chroot store '{}': {e}", root.display()))?;
-            Store::open_chroot(&root)
+            let mut store = Store::open_chroot(&root)?;
+            if store.can_build() {
+                store.stand_alone();
+            }
+            Ok(store)
         }
     }
 }

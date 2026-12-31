@@ -304,6 +304,7 @@ impl Profile {
             .arg(builder)
             .args(args)
             .current_dir(top);
+        super::own_session(&mut c);
         c
     }
 }

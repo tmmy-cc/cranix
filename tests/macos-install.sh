@@ -59,7 +59,8 @@ snapshot() {
     echo "== groups"
     dscl . -list /Groups PrimaryGroupID | sort
     echo "== volumes"
-    diskutil apfs list | grep -E 'Name:|Mount Point:'
+    # Without the lines of the tree, which vary for the same volumes.
+    diskutil apfs list | sed -nE 's/^[| ]*(Name:|.*Mount Point:)/\1/p' | sort
     echo "== /nix"
     ls -A /nix 2> /dev/null || true
     echo "== launchd jobs"

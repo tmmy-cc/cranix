@@ -259,7 +259,13 @@ pub fn fetch(store: &Store, input: &Input) -> Result<(Tree, Input)> {
     };
     i.attrs.remove("ref");
     i.set("rev", rev.clone());
-    let key: Attrs = [("rev".to_string(), Attr::Str(rev.clone()))].into();
+    // An archive does not prove its revision, so that only the host it came
+    // from can vouch for it.
+    let key: Attrs = [
+        ("host".to_string(), Attr::Str(host(&i))),
+        ("rev".to_string(), Attr::Str(rev.clone())),
+    ]
+    .into();
     if let Some((v, sp, _)) = cache::lookup_path(store, "gitRevToSource", &key)
         && let Ok(Some(lm)) = get_int(&v, "lastModified")
     {

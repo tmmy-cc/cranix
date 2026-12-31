@@ -469,3 +469,22 @@ fn the_kept_evidence_counts_later() {
     let why = v["releases"][1]["reason"].as_str().unwrap();
     assert!(why.contains("no compiler read openssl/ssl/off.c"), "{why}");
 }
+
+/// A draft tells that the scan took a component for something else.
+#[test]
+fn another_product_is_named() {
+    let env = Env::new("other");
+    env.db(&["CVE-2026-1"], &[]);
+    let expr = r#"let
+      sh = attrs: text: derivation ({ system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" text ]; } // attrs);
+      real = sh { name = "openssl-3.0.20"; pname = "openssl"; version = "3.0.20"; } "echo openssl > $out";
+      conf = sh { name = "openssl-3"; } "echo ${real} > $out";
+    in sh { name = "gateway-1.0"; } "echo ${conf} > $out""#;
+    let (kept, db) = (env.path("kept"), env.path("db"));
+    let (code, _, err) = env.run(&["cra", "release", "--expr", expr, "-o", &kept, "--db", &db]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("1 about other products"), "{err}");
+    let draft = env.ok(&["cra", "report", "CVE-2026-1", &kept, "--db", &db]);
+    let want = "not affected: the scan took it for another product than openssl 3 (generated, and named after openssl 3.0.20); check it";
+    assert!(draft.contains(want), "{draft}");
+}

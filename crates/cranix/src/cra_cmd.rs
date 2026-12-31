@@ -302,10 +302,11 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
         eprintln!("warning: the release is not signed; --sign does it");
     }
     eprintln!(
-        "kept {product} {version} in '{}': {} open findings, {} dismissed since their code was not compiled",
+        "kept {product} {version} in '{}': {} open findings, {} dismissed since their code was not compiled, {} about other products",
         dir.display(),
         outcome.findings.len(),
-        outcome.dismissed.len()
+        outcome.dismissed.len(),
+        outcome.scan.others.len()
     );
     Ok(())
 }
@@ -692,6 +693,11 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
             Effect::NotAffected(format!("Linux {} has the fix of {}", c.version, c.fixed))
         } else if o.assessed.iter().any(|(i, a)| is(i, a)) {
             Effect::NotAffected("a person assessed it as not affected or fixed".into())
+        } else if let Some(p) = o.scan.others.iter().find(|p| is(&p.id, &[])) {
+            Effect::NotAffected(format!(
+                "the scan took it for another product than {} {} ({}); check it",
+                p.name, p.version, p.reason
+            ))
         } else {
             Effect::NotFound
         };

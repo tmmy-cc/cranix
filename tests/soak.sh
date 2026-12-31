@@ -249,7 +249,9 @@ client() {
         # old generations deleted.
         p=$profiles/system-$w
         if [ -n "$last" ] && [ -e "$last" ]; then
-          op switch nix-env -p "$p" --set "$last"
+          # Nothing holds an unlinked build: a collection may have taken it
+          # since, and a profile of it is refused.
+          op switch sh -c 'nix-env -p "$1" --set "$2" || ! nix-store --check-validity "$2"' sh "$p" "$last"
         fi
         cur=$(readlink "$p" 2> /dev/null | sed 's/.*-\([0-9]*\)-link$/\1/')
         older=$(ls -d "$p"-*-link 2> /dev/null | sed 's/.*-\([0-9]*\)-link$/\1/' | awk -v c="${cur:-0}" '$1 < c' | wc -l)
