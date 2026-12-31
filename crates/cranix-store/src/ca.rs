@@ -523,7 +523,10 @@ pub(crate) fn hash_modulo(
     let mut w = RewritingWriter::new(&rewrites, HashSink::new(algo));
     let r = match method {
         FileIngestion::Recursive => nar::dump(real, &mut w),
-        FileIngestion::Flat => fs::read(real).and_then(|d| w.write_all(&d)),
+        FileIngestion::Flat => fs::File::open(real).and_then(|f| {
+            let mut f = io::BufReader::with_capacity(1 << 16, f);
+            io::copy(&mut f, &mut w).map(drop)
+        }),
         // As in Nix, Git hashes are taken without the modulus: outputs
         // hashed this way cannot refer to themselves.
         FileIngestion::Git => {
