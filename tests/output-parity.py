@@ -11,6 +11,7 @@ environments and the system itself, of which the closure is compared.
 Nix then reads both stores and compares the contents and references of what was
 built. A path whose contents differ is built up to eight times more by Nix. It
 counts as unreproducible when the files that differ vary between these builds too.
+Such a path does not fail the run, and is listed for a person to look at.
 
   tests/output-parity.py --cranix BIN --nixpkgs DIR [--packages A,B] \\
       [--system FILE]... [--report FILE] [--summary FILE] [--work DIR]
@@ -64,6 +65,11 @@ def main():
     os.makedirs(top, exist_ok=True)
     if not shutil.which("nix"):
         sys.exit("the reference Nix is not on PATH")
+    said = subprocess.run(["nix", "--version"], capture_output=True, text=True).stdout.strip()
+    # Under the name of nix, cranix says so here.
+    if not said.startswith("nix (Nix)"):
+        sys.exit(f"the nix on PATH is not the reference: {said}")
+    print(f"reference: {said}", flush=True)
     names = os.path.join(top, "bin")
     os.makedirs(names, exist_ok=True)
     for n in ["nix-instantiate", "nix-store", "nix"]:
@@ -87,7 +93,8 @@ def main():
             ]
         ),
     }
-    env.pop("NIX_REMOTE", None)
+    for n in ["NIX_REMOTE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"]:
+        env.pop(n, None)
     os.makedirs(env["HOME"], exist_ok=True)
     nix = Tool("nix", os.path.dirname(shutil.which("nix")), os.path.join(top, "nix"), env)
     cranix = Tool("cranix", names, os.path.join(top, "cranix"), env)
@@ -141,7 +148,7 @@ def verify(both):
     for t in both:
         r = both[0].run("nix-store", "--verify", "--check-contents", check=False, root=t.root)
         if r.returncode or re.search("modified|missing|disappeared", r.stderr):
-            raise Failed(f"the store of {t.name}: {r.stderr[-1500:]}")
+            raise Failed(f"the store of {t.name}: {masked(r.stderr)[-1500:]}")
 
 
 class Tool:
@@ -161,7 +168,7 @@ class Tool:
             text=True,
         )
         if check and r.returncode:
-            raise Failed(f"{self.name}: {prog} {' '.join(args)[:200]}: {r.stderr[-1500:]}")
+            raise Failed(f"{self.name}: {prog} {' '.join(args)[:200]}: {masked(r.stderr)[-1500:]}")
         return r
 
 
@@ -255,7 +262,7 @@ def compare(kind, name, both, nixpkgs, report):
             timeout=TIMEOUT,
         )
         if got.returncode:
-            raise Failed(f"reading the store of {t.name}: {got.stderr[-1500:]}")
+            raise Failed(f"reading the store of {t.name}: {masked(got.stderr)[-1500:]}")
         got = json.loads(got.stdout)
         got = got.get("info", got) if isinstance(got, dict) else {x["path"]: x for x in got}
         infos.append(got)
@@ -269,10 +276,16 @@ def compare(kind, name, both, nixpkgs, report):
         report["different"].append({"name": name, "path": " ".join(odd)})
     for path in sorted(set(infos[0]) & set(infos[1])):
         a, b = infos[0][path], infos[1][path]
-        if path in seen or a.get("signatures") and b.get("signatures"):
+        if path in seen:
             continue
         entry = {"name": name, "path": path}
         fields = ["narHash", "narSize", "references", "ca"]
+        # Both copied it from the cache.
+        if a.get("signatures") and b.get("signatures"):
+            if any(a.get(k) != b.get(k) for k in fields):
+                report["different"].append(entry)
+                print(f"DIFFERENT  {path}, as recorded", flush=True)
+            continue
         if all(a.get(k) == b.get(k) for k in fields):
             report["same"].append(entry)
             continue
@@ -286,6 +299,8 @@ def compare(kind, name, both, nixpkgs, report):
         print("\n".join(entry["files"]), flush=True)
         print(f"{'VARIES' if excused else 'DIFFERENT':10} {path}", flush=True)
     built = sum(1 for x in infos[1].values() if not x.get("signatures"))
+    if not built:
+        raise Failed("nothing was built, so nothing was compared")
     print(f"compared   {name}: {built} built, {len(infos[1])} in the closure", flush=True)
 
 

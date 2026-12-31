@@ -1323,7 +1323,7 @@ set to a non-empty value.
   from cache.nixos.org. With `--system FILE` it compares the closure of a NixOS
   system, of which both build what the cache lacks. When contents differ, Nix
   builds them up to eight times more, and files that vary between its own builds
-  too, such as `nixfmt`, are listed as unreproducible. It runs
+  too, such as `nixfmt`, are listed as unreproducible and do not fail the run. It runs
   nightly on both Linux systems, with the systems `container` and `server` of
   `tests/parity`.
 * `tests/release-parity.py --nixpkgs DIR` evaluates the jobs of a nixpkgs

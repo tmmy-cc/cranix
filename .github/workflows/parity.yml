@@ -6,9 +6,10 @@ name: nixpkgs parity
 # Each job writes a job summary and uploads its JSON report; it fails when
 # a drvPath differs or cranix cannot evaluate a job Nix evaluates.
 #
-# The outputs of a set of packages and of NixOS systems as well: each is
-# built from source by Nix and by cranix in stores of their own, and the
-# contents have to be the same (tests/output-parity.py).
+# The outputs of a set of packages and of NixOS systems as well: Nix and
+# cranix build each package, and what a system adds to the packages of the
+# cache, in stores of their own. The contents have to be the same, except for
+# files that vary between builds of Nix (tests/output-parity.py).
 on:
   schedule:
     - cron: "17 2 * * *"
