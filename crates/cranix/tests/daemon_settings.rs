@@ -160,7 +160,7 @@ fn a_plan_uses_the_settings() {
         (String::from_utf8(o.stdout).unwrap(), err)
     };
     // The same store directory, with the path only in the cache.
-    let (store, other) = (root.join("s"), root.join("other"));
+    let store = root.join("s");
     let cache = format!("file://{}", root.join("cache").display());
     let make = |args: &[&str]| {
         text(
@@ -173,7 +173,7 @@ fn a_plan_uses_the_settings() {
     };
     let path = make(&["build", "--no-link", "--print-out-paths", "x.nix"]);
     make(&["copy", "--to", &cache, path.trim()]);
-    fs::rename(&store, &other).unwrap();
+    fs::rename(&store, root.join("other")).unwrap();
 
     let socket = root.join("sock");
     let _daemon = Stop(
@@ -198,26 +198,43 @@ fn a_plan_uses_the_settings() {
         socket.display(),
         store.join("store").display()
     );
-    let plan = |caches: &str| {
+    let plan = |caches: &str, what: &str| {
         text(
             cranix(&root)
                 .current_dir(&root)
                 .args(["--store", &uri, "--option", "substituters", caches])
-                .args(["build", "--dry-run", "x.nix"]),
+                .args(["build", "--dry-run", what]),
         )
         .1
     };
-    let err = plan("");
+    let err = plan("", "x.nix");
     assert!(err.contains("will be built"), "{err}");
-    let err = plan(&cache);
-    assert!(err.contains("will be fetched"), "{err}");
+    for what in ["x.nix", path.trim()] {
+        let err = plan(&cache, what);
+        assert!(err.contains("will be fetched"), "{err}");
+    }
     // A build tells it once.
+    let other = fs::read_to_string(root.join("x.nix")).unwrap();
+    fs::write(root.join("y.nix"), other.replace("planned", "told")).unwrap();
     let o = cranix(&root)
         .current_dir(&root)
-        .args(["--store", &uri, "sbom", "x.nix"])
+        .args(["--store", &uri, "sbom", "y.nix"])
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(err.matches("will be built").count(), 1, "{err}");
+    assert!(o.status.success(), "{err}");
+
+    // The destination of a copy fetches from the caches of the user.
+    let o = cranix(&root)
+        .current_dir(&root)
+        .args(["--option", "substituters", &cache, "copy", "-s"])
+        .args(["--no-check-sigs", "--from", &cache, "--to", &uri])
+        .arg(path.trim())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("copying 0 paths"), "{err}");
     let _ = fs::remove_dir_all(&root);
 }

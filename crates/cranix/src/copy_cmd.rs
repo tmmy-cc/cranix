@@ -485,7 +485,7 @@ pub fn between(
     }
     let dir = view.dir().clone();
     let (mut to, name) = if let Some(uri) = &dest.remote {
-        let mut remote = remote_store::open(uri)?;
+        let mut remote = crate::remote::Session::with_settings(uri, dest)?.into_conn();
         remote.set_store_dir(dir.clone());
         (Dest::Remote(remote), uri.to_string())
     } else if let Some(url) = crate::store_url(dest) {

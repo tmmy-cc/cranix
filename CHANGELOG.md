@@ -18,6 +18,8 @@ names the Nix release it is compatible with.
 ### Fixed
 
 - With a daemon, `build --dry-run`, the list of what will be built, `nix-env -qas`, `nix-store --verify --repair` and the commands that look up substitutes follow `--option` and the settings of the user. They used those of the daemon, and could wait for a cache that `--option substituters ''` leaves out
+- With a daemon, `build --dry-run` lists store paths that will be fetched, and `nix-shell --dry-run` plans for the store of the daemon
+- Another machine reached with `ssh-ng` keeps its own settings for lookups and plans
 - `cranix run`, `shell`, `sbom` and `nix-shell` with a daemon tell once what will be built and fetched, where they told it twice
 - `cranix provenance` describes the outputs that are in the store, where it used to fail when a cache gave only some of them
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
