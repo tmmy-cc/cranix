@@ -18,20 +18,48 @@ pub fn write_atomic(dest: &Path, data: &[u8]) -> Result<()> {
     fs::rename(&tmp, dest).map_err(|e| format!("renaming to '{}': {e}", dest.display()))
 }
 
-/// The target of a link that others may replace meanwhile. On macOS
-/// `readlink` can fail with `EINVAL` then, as for a path that is no link,
-/// although there is one all the time.
-pub fn read_link(path: &Path) -> io::Result<PathBuf> {
+/// Repeats `op` while it fails with `EINVAL`. On macOS lookups fail with it
+/// when another process replaces a link on the way at that moment.
+pub fn steady<T>(op: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let mut left = 100;
     loop {
+        match op() {
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && left > 0 => left -= 1,
+            r => return r,
+        }
+    }
+}
+
+/// The target of a link that others may replace meanwhile. An error of the
+/// kind `InvalidInput` means that `path` is no link.
+pub fn read_link(path: &Path) -> io::Result<PathBuf> {
+    for _ in 0..100 {
         match fs::read_link(path) {
             Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
-                if !fs::symlink_metadata(path)?.is_symlink() {
+                let md = steady(|| fs::symlink_metadata(path)).map_err(|e| match e.kind() {
+                    io::ErrorKind::InvalidInput => io::Error::other(e),
+                    _ => e,
+                })?;
+                if !md.is_symlink() {
                     return Err(e);
                 }
             }
             r => return r,
         }
     }
+    Err(io::Error::other("the link cannot be read"))
+}
+
+/// Makes `link` point to `target`, with no moment in which it is missing.
+pub fn replace_link(target: &Path, link: &Path) -> io::Result<()> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let new = link.with_extension(format!("tmp-{}-{n}", std::process::id()));
+    let _ = fs::remove_file(&new);
+    symlink(target, &new)?;
+    fs::rename(&new, link).inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })
 }
 
 /// Removes a file or tree, making directories writable first since store
@@ -361,6 +389,8 @@ mod tests {
             done.store(true, ordering);
             result.unwrap();
         });
+        replace_link(Path::new("other"), &links[0]).unwrap();
+        assert_eq!(read_link(&links[0]).unwrap(), Path::new("other"));
         let file = d.join("file");
         fs::write(&file, "").unwrap();
         let e = read_link(&file).unwrap_err();

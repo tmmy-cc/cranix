@@ -8,6 +8,7 @@ use std::{fs, io};
 
 use cranix_core::StorePath;
 
+use crate::fsutil::{read_link, steady};
 use crate::{Result, Store};
 
 /// Where Nix keeps its GC roots for `/nix/store`.
@@ -56,7 +57,7 @@ impl Store {
         follow: bool,
         out: &mut Vec<(PathBuf, StorePath)>,
     ) -> Result<()> {
-        let Some(md) = readable(path, fs::symlink_metadata(path))? else {
+        let Some(md) = readable(path, steady(|| fs::symlink_metadata(path)))? else {
             return Ok(());
         };
         let mut root = |p: StorePath| -> Result<()> {
@@ -66,7 +67,7 @@ impl Store {
             Ok(())
         };
         if md.is_dir() {
-            let Some(entries) = readable(path, fs::read_dir(path))? else {
+            let Some(entries) = readable(path, steady(|| fs::read_dir(path)))? else {
                 return Ok(());
             };
             for e in entries {
@@ -74,7 +75,7 @@ impl Store {
                 self.find_nix_roots(&e.path(), follow, out)?;
             }
         } else if md.file_type().is_symlink() {
-            let Some(target) = readable(path, crate::fsutil::read_link(path))? else {
+            let Some(target) = readable(path, read_link(path))? else {
                 return Ok(());
             };
             let target = target_of(path, target);
@@ -86,7 +87,7 @@ impl Store {
             // directory there is not read, or a root to `/` would make
             // every collection walk the file system.
             let is_link = || -> Result<bool> {
-                let md = readable(&target, fs::symlink_metadata(&target))?;
+                let md = readable(&target, steady(|| fs::symlink_metadata(&target)))?;
                 Ok(md.is_some_and(|m| m.file_type().is_symlink()))
             };
             if follow && (path.parent() != self.auto_roots().as_deref() || is_link()?) {

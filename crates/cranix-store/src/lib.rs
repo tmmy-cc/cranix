@@ -1385,8 +1385,8 @@ impl Store {
         fs::create_dir_all(&auto).map_err(io_err(format!("creating '{}'", auto.display())))?;
         let root =
             auto.join(Hash::digest(HashAlgo::Sha1, abs.as_os_str().as_encoded_bytes()).to_nix32());
-        let _ = fs::remove_file(&root);
-        std::os::unix::fs::symlink(&abs, &root).map_err(io_err("creating GC root"))
+        // A collection at this moment has to find it.
+        fsutil::replace_link(&abs, &root).map_err(io_err("creating GC root"))
     }
 
     fn roots(&self, deleting: bool) -> Result<BTreeSet<StorePath>> {
