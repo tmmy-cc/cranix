@@ -12,6 +12,7 @@ use cranix_core::derivation::{Derivation, Output};
 use cranix_eval::Eval;
 use cranix_store::Store;
 use cranix_store::buildenv::Package;
+use cranix_store::fsutil::read_link;
 use cranix_store::settings::Settings;
 
 use crate::{Cli, build_options, remote};
@@ -120,8 +121,7 @@ pub fn default_profile(settings: &Settings) -> PathBuf {
         if is_root() && fs::symlink_metadata(&global).is_err() {
             force_link(&profile, &global)?;
         }
-        let target =
-            fs::read_link(&link).map_err(|e| format!("reading '{}': {e}", link.display()))?;
+        let target = read_link(&link).map_err(|e| format!("reading '{}': {e}", link.display()))?;
         Ok(canon(&link.parent().unwrap_or(Path::new("/")).join(target)))
     };
     resolve().unwrap_or(link)
@@ -254,7 +254,7 @@ pub fn generations(profile: &Path) -> Result<Vec<Generation>, String> {
 
 /// The number of the generation `profile` points at.
 pub fn current(profile: &Path) -> Option<u64> {
-    let target = fs::read_link(profile).ok()?;
+    let target = read_link(profile).ok()?;
     let base = profile.file_name()?.to_string_lossy().into_owned();
     parse_number(&base, &target.file_name()?.to_string_lossy())
 }
@@ -331,7 +331,7 @@ impl Drop for Lock {
 
 /// What `profile` points at, by which a change of it shows.
 pub fn seen(profile: &Path) -> Option<PathBuf> {
-    fs::read_link(profile).ok()
+    read_link(profile).ok()
 }
 
 /// Makes `out` the newest generation of `profile` (reusing the newest one
@@ -375,7 +375,7 @@ fn add_locked(roots: &mut Roots<'_>, profile: &Path, out: &str) -> Result<u64, S
     let gens = generations(profile)?;
     let reuse = gens
         .last()
-        .filter(|g| fs::read_link(&g.path).is_ok_and(|t| t == Path::new(out)));
+        .filter(|g| read_link(&g.path).is_ok_and(|t| t == Path::new(out)));
     let number = match reuse {
         Some(g) => g.number,
         None => {

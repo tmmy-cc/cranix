@@ -201,9 +201,14 @@ impl Manifest {
     pub fn read(ev: &Eval, profile: &Path) -> Result<Manifest, String> {
         let mut m = Manifest::default();
         let json_path = profile.join("manifest.json");
-        if json_path.exists() {
-            let text = std::fs::read_to_string(&json_path)
-                .map_err(|e| format!("reading '{}': {e}", json_path.display()))?;
+        // Taken for missing, the packages of the profile would be lost with
+        // the next generation.
+        let text = match cranix_store::fsutil::steady(|| std::fs::read_to_string(&json_path)) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("reading '{}': {e}", json_path.display())),
+        };
+        if let Some(text) = text {
             let j: J = serde_json::from_str(&text)
                 .map_err(|e| format!("parsing '{}': {e}", json_path.display()))?;
             let version = j.get("version").and_then(J::as_u64).unwrap_or(0);
@@ -225,7 +230,7 @@ impl Manifest {
                     ));
                 }
             }
-        } else if profile.join("manifest.nix").exists() {
+        } else {
             for e in crate::nix_env_cmd::installed(ev, profile)? {
                 m.add(Element {
                     store_paths: BTreeSet::from([e.out_path]),
@@ -774,7 +779,7 @@ pub fn cmd_profile(
             let mut prev: Option<(u64, String)> = None;
             let mut first = true;
             for g in profiles::generations(&profile)? {
-                let target = std::fs::read_link(&g.path)
+                let target = cranix_store::fsutil::read_link(&g.path)
                     .map_err(|e| format!("reading '{}': {e}", g.path.display()))?;
                 let target = target.to_string_lossy().into_owned();
                 if let Some((n, before)) = &prev {
