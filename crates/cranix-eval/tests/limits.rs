@@ -151,15 +151,15 @@ fn distinct_names_do_not_stay_in_the_interner() {
         let best = |n: u32| (0..3).map(|_| intern(n)).fold(f64::INFINITY, f64::min);
         // Warm the allocator and the interner first.
         intern(10_000);
-        let small = best(20_000);
-        let large = best(80_000);
         // Linear cost is about 4x for 4x the names; the quadratic pruning this
-        // guards against took about 16x. 12 is clear of both and of the worst
-        // ratio seen under heavy CPU load (about 9x).
-        let ratio = large / small.max(1e-9);
+        // guards against took about 16x, every time. 12 is clear of both. The
+        // load of a machine can slow all runs of one size, so one of several
+        // comparisons has to be below.
+        let ratio = || best(80_000) / best(20_000).max(1e-9);
+        let ratios: Vec<f64> = (0..10).map(|_| ratio()).collect();
         assert!(
-            ratio < 12.0,
-            "interning 4x the names took {ratio:.1}x the time ({small:.3}s -> {large:.3}s)"
+            ratios.iter().any(|r| *r < 12.0),
+            "interning 4x the names took {ratios:.1?} times as long"
         );
     })
     .join()

@@ -48,7 +48,11 @@ local_system=$("$cranix" eval --raw --expr builtins.currentSystem)
 
 # The fallback: an unreachable builder, with a store that can build here.
 tag=fallback-$nonce
-"$cranix" --store "$tmp/local" --option builders "ssh-ng://nobody@unreachable.invalid $local_system" \
+# On Linux a store in another place builds in the sandbox, which has a shell of
+# its own only in packages of cranix.
+set --
+[ "$(uname)" != Linux ] || set -- --option sandbox-paths "/bin /usr /lib /lib64?"
+"$cranix" --store "$tmp/local" --option builders "ssh-ng://nobody@unreachable.invalid $local_system" "$@" \
   build "$tmp/test.nix" --argstr system "$local_system" --argstr tag "$tag" --no-link -L > "$tmp/out" 2> "$tmp/log" \
   || { cat "$tmp/log"; fail "no local fallback"; }
 grep -q "remote builder 'ssh-ng://nobody@unreachable.invalid' failed, trying elsewhere" "$tmp/log" || { cat "$tmp/log"; fail "no fallback warning"; }
@@ -56,9 +60,12 @@ grep -q "log-marker-$tag" "$tmp/log" || fail "no log from the local build"
 [ "$(cat "$(cat "$tmp/out")")" = "dep top" ] || fail "wrong fallback output"
 echo "ok: falls back to a local build"
 
-# Without a fallback the failure names the builder.
-if "$cranix" --option builders "ssh-ng://nobody@unreachable.invalid x86_64-linux" \
-  build "$tmp/test.nix" --argstr system x86_64-linux --argstr tag "$tag" --no-link 2> "$tmp/log" > /dev/null; then
+# Without a fallback the failure names the builder. The system is one
+# that this machine cannot build for.
+other=x86_64-linux
+[ "$local_system" != "$other" ] || other=aarch64-linux
+if "$cranix" --option builders "ssh-ng://nobody@unreachable.invalid $other" \
+  build "$tmp/test.nix" --argstr system "$other" --argstr tag "$tag" --no-link 2> "$tmp/log" > /dev/null; then
   fail "built with no reachable builder"
 fi
 grep -q "cannot build .* on any remote machine" "$tmp/log" || { cat "$tmp/log"; fail "unclear error"; }

@@ -28,12 +28,14 @@ let
   # Prints the builder's host uid: its uid in /proc/self/status (1000
   # inside the sandbox) translated through its user namespace's uid_map,
   # so it is right with and without the sandbox.
+  # Opens a pseudo-terminal on the way.
   whoami = pkgs.writeText "whoami.nix" ''
+    { tag ? "check" }:
     derivation {
-      name = "build-user-check";
+      name = "build-user-''${tag}";
       system = builtins.currentSystem;
       builder = "/bin/sh";
-      args = [ "-c" "read inside host count < /proc/self/uid_map; while read key uid rest; do if [ $key = Uid: ]; then echo $((host + uid - inside)) > $out; fi; done < /proc/self/status" ];
+      args = [ "-ec" ": <> /dev/ptmx; read inside host count < /proc/self/uid_map; while read key uid rest; do if [ $key = Uid: ]; then echo $((host + uid - inside)) > $out; fi; done < /proc/self/status" ];
     }
   '';
 
@@ -102,7 +104,7 @@ let
       builder = "/bin/sh";
       requiredSystemFeatures = [ "uid-range" ];
       PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin";
-      args = [ "-c" "mkdir $out; id -u > $out/uid; cat /proc/self/uid_map > $out/uid_map; mkdir /sys/fs/cgroup/child; echo $$ > /sys/fs/cgroup/child/cgroup.procs; cat /proc/self/cgroup > $out/cgroup; touch $out/other; chown 1000:1000 $out/other" ];
+      args = [ "-ec" ": <> /dev/ptmx; mkdir $out; id -u > $out/uid; cat /proc/self/uid_map > $out/uid_map; mkdir /sys/fs/cgroup/child; echo $$ > /sys/fs/cgroup/child/cgroup.procs; cat /proc/self/cgroup > $out/cgroup; touch $out/other; chown 1000:1000 $out/other" ];
     }
   '';
 
@@ -214,6 +216,17 @@ pkgs.testers.runNixOSTest {
         owner = machine.succeed(f"stat -c %u:%g:%a {out}").strip()
         assert owner == "0:0:444", f"output is {owner}"
         machine.succeed("test -z \"$(pgrep -u nixbld1,nixbld2,nixbld3,nixbld4 || true)\"")
+
+    with subtest("root builds in a store below a directory of its own"):
+        machine.succeed("mkdir -m 700 /root/private")
+        out = machine.succeed("nix-build ${whoami} --argstr tag below --no-out-link --store /root/private/root --option substituters 'daemon?trusted=1'").strip().splitlines()[-1]
+        # The daemon has not built it.
+        machine.fail(f"test -e {out}")
+        uid = machine.succeed(f"cat /root/private/root{out}").strip()
+        user = machine.succeed(f"getent passwd {uid} | cut -d: -f1").strip()
+        assert user.startswith("nixbld"), f"the build ran as {user}"
+        owner = machine.succeed(f"stat -c %u:%g:%a /root/private/root{out}").strip()
+        assert owner == "0:0:444", owner
 
     with subtest("builds without the sandbox keep the groups of the build user"):
         out = machine.succeed("nix-build ${groups} --no-out-link --option sandbox false").strip().splitlines()[-1]

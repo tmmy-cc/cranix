@@ -61,7 +61,7 @@ fn ca_drv(store: &Store) -> (StorePath, Derivation) {
     (p, d)
 }
 
-/// A store that cannot build, substituting from `url` and trusting `key`.
+/// A store with its objects elsewhere, substituting from `url` and trusting `key`.
 fn substituting(root: &Path, src: &Store, url: &str, key: &SecretKey) -> Store {
     let mut s = Store::open(src.dir.clone(), root.join("store"), root.join("var")).unwrap();
     let mut settings = Settings::default();
@@ -116,7 +116,7 @@ fn realisations_are_signed_uploaded_and_checked() {
         vec![r.clone()]
     );
 
-    // A store that cannot build gets the output from the realisation.
+    // Another store gets the output from the realisation.
     let good = format!("file://{}", root.join("good").display());
     let dst = substituting(&root.join("dst"), &src, &good, &key);
     dst.add_text(
@@ -135,8 +135,8 @@ fn realisations_are_signed_uploaded_and_checked() {
             .is_signed_by(&[key.to_public()])
     );
 
-    // Signed by a key it does not trust: not used, and the store cannot
-    // build it instead.
+    // Signed by a key it does not trust: not used, and nothing builds it
+    // instead.
     let bad = format!("file://{}", root.join("bad").display());
     let other = substituting(&root.join("other"), &src, &bad, &key);
     other
@@ -146,10 +146,15 @@ fn realisations_are_signed_uploaded_and_checked() {
             &drv.references(),
         )
         .unwrap();
+    let opts = BuildOptions { jobs: 0, ..opts };
     let e = other
         .realise(std::slice::from_ref(&drv_path), &opts)
         .unwrap_err();
-    assert!(e.contains("cannot build"), "{e}");
+    let why = match cfg!(target_os = "linux") {
+        true => "local builds are disabled",
+        false => "cannot build",
+    };
+    assert!(e.contains(why), "{e}");
     assert!(
         other
             .query_output_realisation(&drv_path, "out")

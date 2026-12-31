@@ -271,7 +271,7 @@ fn is_derivation(p: &StorePath) -> bool {
 
 /// The path of the store that `name` leads to, over symbolic links from
 /// outside of it.
-fn follow_links(dir: &StoreDir, name: &str) -> Result<StorePath, String> {
+pub(crate) fn follow_links(dir: &StoreDir, name: &str) -> Result<StorePath, String> {
     let mut path = absolute(Path::new(&crate::cwd()), Path::new(name));
     // As many links as the kernel follows.
     for _ in 0..40 {

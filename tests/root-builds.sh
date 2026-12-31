@@ -62,6 +62,7 @@ let
 in {
   user = sh "user" { } uid;
   plain = sh "plain" { } "echo; ${uid}";
+  chroot = sh "chroot" { } "mkdir $out; echo $UID $$ > $out/ids; cat /proc/self/uid_map > $out/map; ! touch /etc/x /x 2> /dev/null; touch $out/file; chmod 600 $out/file";
   auto = sh "auto" { } "echo; echo; ${uid}";
   failing = sh "failing" { } "echo partial > note; exit 1";
   leftover = sh "leftover" { } "setsid sleep 7771 < /dev/null > /dev/null 2>&1 & read c < /proc/self/cgroup; echo $c > $out";
@@ -81,6 +82,18 @@ is_build_user "$(cat "$out")"
 
 out=$(build plain --option sandbox false) || fail "'plain' was not built"
 is_build_user "$(cat "$out")"
+
+# The kernel refuses user namespaces in a chroot, such as that of nixos-enter.
+mkdir "$tmp/root"
+out=$(unshare --mount bash -c 'mount --rbind / "$1" && exec chroot "$@"' - \
+  "$tmp/root" "$cranix" --store "$store" build -f "$tmp/b.nix" chroot --no-link --print-out-paths \
+  --option sandbox-fallback false) || fail "'chroot' was not built"
+read -r uid pid < "$out/ids"
+is_build_user "$uid"
+[ "$pid" = 1 ] || fail "the builder in a chroot is process $pid"
+read -r inside host ids < "$out/map"
+[ "$inside $host $ids" = "0 0 4294967295" ] || fail "the build in a chroot has the uids $inside $host $ids"
+[ "$(owners "$out")" = root:root ] || fail "$out belongs to $(owners "$out")"
 
 for attr in failing rangeFailing; do
   set -- --option use-cgroups true

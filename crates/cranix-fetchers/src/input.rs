@@ -626,6 +626,14 @@ impl Input {
             if storeutil::is_available(store, &sp) {
                 return Ok((sp, self.clone()));
             }
+            // As Nix, a store that keeps its objects itself takes the tree
+            // from a substituter before it is fetched.
+            if !store.shares_host()
+                && !store.substituters().is_empty()
+                && store.ensure_path(&sp).is_ok()
+            {
+                return Ok((sp, self.clone()));
+            }
         }
         let r = (|| {
             let (tree, mut fin) = self.fetch_tree(store)?;

@@ -141,10 +141,14 @@ in
         test "$(nix-channel --list)" = 'nixpkgs https://example.invalid/nixpkgs-unstable'
         nix-channel --remove nixpkgs
         test -z "$(nix-channel --list)"
-        nix-env -p $TMPDIR/profile --set $TMPDIR
-        nix-env -p $TMPDIR/profile --set $TMPDIR/home
+        ! nix-env -p $TMPDIR/profile --set $TMPDIR
+        echo 1 > one
+        echo 2 > two
+        one=$(nix-store --add one)
+        nix-env -p $TMPDIR/profile --set $one
+        nix-env -p $TMPDIR/profile --set $(nix-store --add two)
         test "$(readlink $TMPDIR/profile)" = profile-2-link
-        test "$(readlink $TMPDIR/profile-1-link)" = $TMPDIR
+        test "$(readlink $TMPDIR/profile-1-link)" = $one
         touch $out
       '';
 

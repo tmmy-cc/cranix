@@ -927,3 +927,94 @@ fn code_that_was_not_compiled() {
     assert!(err.contains("rebuild with other outputs"), "{err}");
     assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }
+
+/// Products of the same name for something else are no findings, and those
+/// that may be meant stay.
+#[test]
+fn other_products_of_the_name() {
+    let env = Env::new("platform");
+    let cve = |id: &str, product: &str, sw: &str| {
+        json!({ "cve": { "id": id, "configurations": [{ "nodes": [{ "cpeMatch": [{
+            "vulnerable": true, "versionEndIncluding": "9.0",
+            "criteria": format!("cpe:2.3:a:v:{product}:*:*:*:*:*:{sw}:*:*"),
+        }] }] }] } })
+    };
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            cve("CVE-2025-1", "clone", "wordpress"),
+            cve("CVE-2025-2", "clone", "node.js"),
+            cve("CVE-2025-3", "clone", "perl"),
+            cve("CVE-2025-4", "clone", "*"),
+            cve("CVE-2025-5", "clone", "windows"),
+            cve("CVE-2025-6", "tool", "node.js"),
+            cve("CVE-2025-7", "wordpress-seo", "wordpress"),
+            cve("CVE-2025-8", "tool", "joomla\\!"),
+            cve("CVE-2025-9", "bus", "*"),
+        ]}),
+    );
+    env.import();
+    let comp = |name: &str, version: &str, props: serde_json::Value| {
+        json!({
+            "type": "library", "bom-ref": format!("/nix/store/{name}-{version}.drv"), "name": name,
+            "version": version, "purl": format!("pkg:nix/{name}@{version}"), "properties": props,
+        })
+    };
+    let scan = |comps: Vec<serde_json::Value>| {
+        env.write(
+            "sbom.cdx.json",
+            &json!({ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": comps }),
+        );
+        let report = env.path("report.json");
+        let found = ids(&env.scan(&["--report", &report]).1);
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+        let others = report["otherProducts"].as_array().unwrap().iter();
+        let others: Vec<String> = others
+            .map(|o| o["id"].as_str().unwrap().to_string())
+            .collect();
+        (found, others)
+    };
+    let cpan = json!([{ "name": "cranix:purl", "value": "pkg:cpan/GARU/Clone@0.46" }]);
+    let clone = comp("Clone", "0.46", cpan);
+    let (found, others) = scan(vec![clone.clone(), comp("tool", "1.0", json!([]))]);
+    // The language of `tool` is not known, so that it may be for Node.js.
+    assert_eq!(
+        found,
+        ["CVE-2025-3", "CVE-2025-4", "CVE-2025-5", "CVE-2025-6"]
+    );
+    assert_eq!(others, ["CVE-2025-1", "CVE-2025-2", "CVE-2025-8"]);
+    // An SBOM with WordPress may have its extensions.
+    let (found, _) = scan(vec![clone.clone(), comp("wordpress", "10.0", json!([]))]);
+    assert!(found.contains(&"CVE-2025-1".to_string()), "{found:?}");
+
+    let mark = || json!([{ "name": "cranix:generated", "value": "true" }]);
+    let bus = |version: &str| comp("bus", version, json!([]));
+    let (found, others) = scan(vec![comp("bus", "1", mark()), bus("1.10")]);
+    assert_eq!(found, ["CVE-2025-9"]);
+    assert_eq!(others, ["CVE-2025-9"]);
+    // Nothing else stands for the package: another version, or a crate.
+    let mut krate = bus("1.10");
+    krate["purl"] = "pkg:cargo/bus@1.10".into();
+    let others = [bus("2.10"), bus("10.2"), krate, clone.clone()];
+    let releases = [("1.0", bus("1.0.5")), ("1.9.17", bus("1.9.17p1"))];
+    let releases = releases.into_iter().chain(others.map(|o| ("1", o)));
+    for (version, other) in releases {
+        let (_, others) = scan(vec![comp("bus", version, mark()), other]);
+        assert!(!others.contains(&"CVE-2025-9".to_string()), "{others:?}");
+    }
+
+    // An assessment counts more.
+    scan(vec![clone]);
+    env.write(
+        "vex.json",
+        &json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": "CVE-2025-1" }, "status": "affected",
+                "products": [{ "@id": "pkg:nix/Clone@0.46" }],
+            }],
+        }),
+    );
+    let found = ids(&env.scan(&["--vex", &env.path("vex.json")]).1);
+    assert!(found.contains(&"CVE-2025-1".to_string()), "{found:?}");
+}

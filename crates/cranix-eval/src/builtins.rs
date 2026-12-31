@@ -1694,8 +1694,8 @@ fn add_value_to_store(
     // copy keeps the references.
     let mut refs = BTreeSet::new();
     if !ctx.is_empty() && ev.store.dir.is_in_store(&canon_path(&p)) {
-        // A store that cannot build reads the outputs of the host's store.
-        if ev.store.can_build() || !ev.store.resolve(&canon_path(&p)).exists() {
+        // The store of an evaluation reads the outputs of the host's store.
+        if !ev.store.shares_host() || !ev.store.resolve(&canon_path(&p)).exists() {
             p = realise_context(ev, p.into_owned(), ctx)?.into();
         }
         if let Some((root, _)) = ev.store.dir.to_store_path(&canon_path(&p)) {

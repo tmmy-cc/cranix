@@ -126,6 +126,26 @@ fn locked_flags(p: &Path) -> Result<libc::c_ulong> {
     Ok(m)
 }
 
+/// Lets every user read the tree `p`, whatever the umask of the caller is.
+fn let_read(p: &Path) -> Result<()> {
+    let m = fs::symlink_metadata(p).map_err(io_err("reading", p))?;
+    if m.is_symlink() {
+        return Ok(());
+    }
+    let more = if m.is_dir() { 0o755 } else { 0o644 };
+    fs::set_permissions(
+        p,
+        fs::Permissions::from_mode(m.permissions().mode() & 0o7777 | more),
+    )
+    .map_err(io_err("setting permissions of", p))?;
+    if m.is_dir() {
+        for e in fs::read_dir(p).map_err(io_err("reading", p))? {
+            let_read(&e.map_err(io_err("reading", p))?.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Creates the mount point for `source` at `target` inside the chroot, or
 /// copies it when it is a symlink. Returns whether `source` must be
 /// bind-mounted.
@@ -193,10 +213,15 @@ impl Chroot {
         let inside = |p: &str| root.join(p.trim_start_matches('/'));
         // A build with a range of uids is root inside, as in Nix.
         let ids = user.map_or(1, |u| u.count);
-        let (sandbox_uid, sandbox_gid) = if ids > 1 {
-            (0, 0)
-        } else {
-            (SANDBOX_UID, SANDBOX_GID)
+        let user_namespace = support() == Support::Full;
+        let (sandbox_uid, sandbox_gid) = match user {
+            // The identity inside is the one outside then.
+            Some(u) if !user_namespace => (u.uid, u.gid),
+            None if !user_namespace => {
+                return Err("a sandbox without a user namespace needs a build user".into());
+            }
+            _ if ids > 1 => (0, 0),
+            _ => (SANDBOX_UID, SANDBOX_GID),
         };
 
         // A world-writable /tmp, since many builders ignore $TMPDIR.
@@ -315,18 +340,33 @@ impl Chroot {
         // is inside its namespaces, so it can create mount points there and
         // write its outputs to the chroot's store.
         let (uid, gid) = match user {
-            Some(u) => {
+            Some(u) if user_namespace => {
                 u.give(&root)?;
+                (u.uid, u.gid)
+            }
+            // A program with the setuid bit would run as the root of the
+            // machine here, so what it trusts stays with root, as in Nix.
+            Some(u) => {
+                for d in fs::read_dir(&root).map_err(io_err("reading", &root))? {
+                    let_read(&d.map_err(io_err("reading", &root))?.path())?;
+                }
+                for d in [&root, &store] {
+                    std::os::unix::fs::chown(d, None, Some(u.gid))
+                        .map_err(io_err("setting the group of", d))?;
+                }
+                // Changing the group can clear bits.
+                fs::set_permissions(&store, fs::Permissions::from_mode(0o1775))
+                    .map_err(io_err("setting permissions of", &store))?;
                 (u.uid, u.gid)
             }
             // SAFETY: getuid and getgid cannot fail.
             None => unsafe { (libc::getuid(), libc::getgid()) },
         };
-        let mut unshare_flags = libc::CLONE_NEWUSER
-            | libc::CLONE_NEWNS
-            | libc::CLONE_NEWPID
-            | libc::CLONE_NEWIPC
-            | libc::CLONE_NEWUTS;
+        let mut unshare_flags =
+            libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
+        if user_namespace {
+            unshare_flags |= libc::CLONE_NEWUSER;
+        }
         if !spec.network {
             unshare_flags |= libc::CLONE_NEWNET;
         }
@@ -383,6 +423,19 @@ impl Chroot {
             c.pre_exec(move || enter(&plan));
         }
         c
+    }
+
+    /// Lets the command take the build user's identity last, since setting
+    /// up a system call filter can need the privileges of root.
+    pub fn become_builder(&self, c: &mut Command) {
+        if !self.plan.as_root {
+            return;
+        }
+        let plan = self.plan.clone();
+        // SAFETY: only system calls are made, on memory prepared before.
+        unsafe {
+            c.pre_exec(move || become_builder(&plan));
+        }
     }
 
     pub fn collect_outputs(
@@ -544,10 +597,9 @@ unsafe fn map_from_outside(plan: &Plan, pid: libc::pid_t, ready: libc::c_int) ->
     }
 }
 
-/// Creates the namespaces as root and takes the sandbox's identity once a
-/// helper in the parent namespace has mapped it to the build user, as Nix
-/// does: only a process with `CAP_SETUID` there may map a uid other than
-/// its own.
+/// Creates the namespaces as root, where a helper in the parent namespace
+/// maps the sandbox's identity to the build user, as Nix does: only a
+/// process with `CAP_SETUID` there may map a uid other than its own.
 unsafe fn unshare_as_root(plan: &Plan) -> io::Result<()> {
     // SAFETY: called only in the forked child before exec, where these
     // async-signal-safe libc calls act on the child alone.
@@ -558,6 +610,13 @@ unsafe fn unshare_as_root(plan: &Plan) -> io::Result<()> {
             b"dropping supplementary groups",
             None,
         )?;
+        if plan.unshare_flags & libc::CLONE_NEWUSER == 0 {
+            return check(
+                libc::unshare(plan.unshare_flags),
+                b"creating namespaces",
+                None,
+            );
+        }
         let mut fds = [0; 2];
         check(
             libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC),
@@ -603,23 +662,7 @@ unsafe fn unshare_as_root(plan: &Plan) -> io::Result<()> {
             };
             return Err(fail(b"writing the ID maps", None));
         }
-        check(
-            libc::setresgid(plan.gid, plan.gid, plan.gid),
-            b"setting the group ID",
-            None,
-        )?;
-        check(
-            libc::setresuid(plan.uid, plan.uid, plan.uid),
-            b"setting the user ID",
-            None,
-        )?;
-        // Changing the uid made the process non-dumpable, which leaves its
-        // /proc files to a user the namespace does not map.
-        check(
-            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
-            b"making the builder dumpable",
-            None,
-        )
+        Ok(())
     }
 }
 
@@ -660,6 +703,38 @@ fn enter(plan: &Plan) -> io::Result<()> {
         // namespace down when the build is killed.
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         setup_root(plan)
+    }
+}
+
+/// Takes the sandbox's identity. This comes after the mounts, as in Nix: the
+/// store may be below a directory that only root can enter.
+unsafe fn become_builder(plan: &Plan) -> io::Result<()> {
+    // SAFETY: called only in the forked child before exec, where these
+    // async-signal-safe libc calls act on the child alone.
+    unsafe {
+        check(
+            libc::setresgid(plan.gid, plan.gid, plan.gid),
+            b"setting the group ID",
+            None,
+        )?;
+        check(
+            libc::setresuid(plan.uid, plan.uid, plan.uid),
+            b"setting the user ID",
+            None,
+        )?;
+        // Changing the uid made the process non-dumpable, which leaves its
+        // /proc files to a user the namespace does not map.
+        check(
+            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
+            b"making the builder dumpable",
+            None,
+        )?;
+        // It is lost with the user as well.
+        check(
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL),
+            b"tying the builder to its parent",
+            None,
+        )
     }
 }
 
@@ -784,7 +859,7 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
                     d.as_ptr(),
                     c"devpts".as_ptr(),
                     0,
-                    c"newinstance,mode=0620".as_ptr().cast(),
+                    c"newinstance,mode=0620,ptmxmode=0666".as_ptr().cast(),
                 ),
                 b"mounting /dev/pts",
                 None,
@@ -852,12 +927,56 @@ unsafe fn setup_root(plan: &Plan) -> io::Result<()> {
     }
 }
 
-/// Whether user namespaces (with the namespaces a build needs inside
-/// them) can be created and entered here. Some kernels allow creating an
-/// unprivileged user namespace but deny writing its ID maps, as Ubuntu's
+/// The namespaces that builds can have here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Support {
+    None,
+    /// All but user namespaces, which the kernel refuses in a chroot, such
+    /// as that of `nixos-enter`. Only root has them, and the builder is then
+    /// the build user inside as well, as in Nix.
+    WithoutUsers,
+    Full,
+}
+
+/// What this machine supports, probed once per process.
+pub(crate) fn support() -> Support {
+    static SUPPORT: std::sync::OnceLock<Support> = std::sync::OnceLock::new();
+    *SUPPORT.get_or_init(|| {
+        // SAFETY: geteuid cannot fail.
+        let root = unsafe { libc::geteuid() } == 0;
+        match () {
+            _ if probe(true) => Support::Full,
+            _ if root && probe(false) => Support::WithoutUsers,
+            _ => Support::None,
+        }
+    })
+}
+
+/// Whether `pivot_root` works in this mount namespace, which it does not in
+/// a chroot below a shared mount. It is tried on a new file system over
+/// `/dev`.
+unsafe fn can_pivot() -> bool {
+    // SAFETY: called only in the forked child of the probe, in a mount
+    // namespace of its own.
+    unsafe {
+        libc::mount(
+            c"none".as_ptr(),
+            c"/dev".as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            std::ptr::null(),
+        ) == 0
+            && libc::mkdir(c"/dev/old".as_ptr(), 0o700) == 0
+            && libc::syscall(libc::SYS_pivot_root, c"/dev".as_ptr(), c"/dev/old".as_ptr()) == 0
+    }
+}
+
+/// Whether the namespaces a build needs can be created and entered here,
+/// with a user namespace around them if `users`. Some kernels allow creating
+/// an unprivileged user namespace but deny writing its ID maps, as Ubuntu's
 /// AppArmor policy does, so the probe goes as far as a mount.
-pub(crate) fn supported() -> bool {
-    let flags = libc::CLONE_NEWUSER
+fn probe(users: bool) -> bool {
+    let flags = if users { libc::CLONE_NEWUSER } else { 0 }
         | libc::CLONE_NEWNS
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWIPC
@@ -873,16 +992,18 @@ pub(crate) fn supported() -> bool {
         let pid = libc::fork();
         if pid == 0 {
             let ok = libc::unshare(flags) == 0
-                && write_proc(b"/proc/self/setgroups\0", b"deny")
-                && write_proc(b"/proc/self/uid_map\0", uid_map.as_bytes())
-                && write_proc(b"/proc/self/gid_map\0", gid_map.as_bytes())
+                && (!users
+                    || write_proc(b"/proc/self/setgroups\0", b"deny")
+                        && write_proc(b"/proc/self/uid_map\0", uid_map.as_bytes())
+                        && write_proc(b"/proc/self/gid_map\0", gid_map.as_bytes()))
                 && libc::mount(
                     std::ptr::null(),
                     c"/".as_ptr(),
                     std::ptr::null(),
                     libc::MS_REC | libc::MS_PRIVATE,
                     std::ptr::null(),
-                ) == 0;
+                ) == 0
+                && (users || can_pivot());
             libc::_exit(if ok { 0 } else { 1 });
         }
         if pid < 0 {
