@@ -240,37 +240,49 @@ fn is_generated(drv: &Derivation) -> bool {
     !drv.is_fixed_output() && ["src", "srcs", "pname", "version"].iter().all(lacks)
 }
 
+/// What nixpkgs arranges the modules of a kernel with. Another input, such
+/// as a module from outside the kernel, can bring code of its own.
+const ARRANGES: [&str; 10] = [
+    "bash",
+    "builder.pl",
+    "firmware",
+    "kmod",
+    "nuke-refs",
+    "perl",
+    "stdenv-linux-no-cc",
+    "default-builder.sh",
+    "modules-closure.sh",
+    "source-stdenv.sh",
+];
+
 /// The one derivation that `drv` arranges the outputs of: they have the
-/// same name and version, but for a word after the version, and `drv` has
-/// neither a source nor a compiler.
-fn repackages(store: &Store, d: &StorePath, drv: &Derivation) -> Option<StorePath> {
+/// same name and version, but for a word after the version, and `drv` has no
+/// other inputs than [`ARRANGES`].
+fn repackages(store: &Store, drv: &Derivation) -> Option<StorePath> {
     let mut found = None;
-    let (mut d, mut drv) = (d.clone(), drv.clone());
+    let mut drv = drv.clone();
     while is_generated(&drv) {
         let (name, version) = name_version(&drv);
         let version = version?;
-        let compiles = |i: &StorePath| {
-            let n = i.name().trim_end_matches(".drv");
-            let compilers = ["gcc", "clang", "rustc", "cc-wrapper", "go-"];
-            n.contains("stdenv") && !n.ends_with("-no-cc")
-                || compilers.iter().any(|c| n.contains(c))
-        };
-        if drv.input_drvs.keys().any(compiles) {
-            return None;
-        }
-        let mut same = drv.input_drvs.keys().filter_map(|i| {
+        let mut origin = None;
+        for i in drv.input_drvs.keys() {
             let input = store.read_derivation(i).ok()?;
             let (n, v) = name_version(&input);
+            if ARRANGES.contains(&n.as_str()) {
+                continue;
+            }
             let rest = version.strip_prefix(&v?)?;
-            (n == name && rest.starts_with('-')).then(|| (i.clone(), input))
-        });
-        let one = same.next()?;
-        if same.next().is_some() || one.0 == d {
+            if n != name || !rest.starts_with('-') || origin.is_some() {
+                return None;
+            }
+            origin = Some((i.clone(), input));
+        }
+        if !drv.input_srcs.iter().all(|s| ARRANGES.contains(&s.name())) {
             return None;
         }
-        drop(same);
-        (d, drv) = one;
-        found = Some(d.clone());
+        let origin = origin?;
+        found = Some(origin.0);
+        drv = origin.1;
     }
     found
 }
@@ -698,7 +710,7 @@ pub fn collect(
                 meta: m,
                 sources,
                 generated: is_generated(&drv),
-                repackages: repackages(store, &d, &drv).map(|k| store.dir.print(&k)),
+                repackages: repackages(store, &drv).map(|k| store.dir.print(&k)),
                 patches: patches::of(store, &drv),
                 embedded: {
                     let mut e = from_derivations(store, &d, &drv);
@@ -856,7 +868,7 @@ pub fn collect_build_time(
                 .collect(),
             sources,
             generated: is_generated(drv),
-            repackages: repackages(store, d, drv).map(|k| store.dir.print(&k)),
+            repackages: repackages(store, drv).map(|k| store.dir.print(&k)),
             patches: patches::of(store, drv),
             embedded: from_derivations(store, d, drv),
             ..Default::default()

@@ -92,7 +92,9 @@ in crates and other packages nested in a component stay.
 A package can hold the outputs of another in a new arrangement, as the kernel
 modules of a NixOS system do. The SBOM names the other one in the property
 `cranix:repackages`, and its record counts for both. That takes the same name
-and version, no source and no compiler among the inputs.
+and version, and no inputs but the tools that arrange the modules. With a module
+from outside the kernel, such as ZFS, or with nixpkgs before 26.11, whose
+modules have a compiler among their inputs, the findings stay with the modules.
 
 On a small NixOS system for aarch64-linux with Linux 6.18.70 (nixpkgs of
 2026-12-23, database of 2026-12-31), the record of the kernel's build lists

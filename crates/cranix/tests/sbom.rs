@@ -375,9 +375,11 @@ let
   shrunk = sh "linux-6.18-modules-shrunk" [ modules ] { };
   compiled = sh "linux-6.18-extra" [ a (sh "stdenv-linux" [ ] { }) ] { };
   both = sh "linux-6.18-both" [ a b ] { };
+  extra = sh "linux-6.18-with-zfs" [ a (sh "zfs-kernel-2.4-6.18" [ a ] { }) ] { };
+  file = sh "linux-6.18-with-file" [ a (builtins.toFile "x.ko" "x") ] { };
   newer = sh "linux-6.180-modules" [ a ] { };
   other = sh "zfs-6.18-modules" [ a ] { };
-in sh "system-1" [ modules shrunk compiled both newer other ] { }
+in sh "system-1" [ modules shrunk compiled both extra file newer other ] { }
 "#,
     )
     .unwrap();
@@ -401,8 +403,11 @@ in sh "system-1" [ modules shrunk compiled both newer other ] { }
             ("pkg:nix/linux@6.18-extra", None),
             ("pkg:nix/linux@6.18-modules", kernel),
             ("pkg:nix/linux@6.18-modules-shrunk", kernel),
+            ("pkg:nix/linux@6.18-with-file", None),
+            ("pkg:nix/linux@6.18-with-zfs", None),
             ("pkg:nix/linux@6.180-modules", None),
             ("pkg:nix/zfs@6.18-modules", None),
+            ("pkg:nix/zfs-kernel@2.4-6.18", None),
         ];
         assert_eq!(of, expected.into(), "{args:?}");
     }
