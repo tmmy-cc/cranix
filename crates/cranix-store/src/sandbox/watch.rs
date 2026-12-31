@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use super::linux::{self, Ins, Target};
 use crate::Result;
@@ -411,14 +412,25 @@ fn has_ended(pid: u32) -> bool {
     matches!(state, None | Some(b'Z' | b'X'))
 }
 
+/// The clock that dates files, which is behind the exact one.
+fn file_clock() -> SystemTime {
+    // SAFETY: the structure is a plain one, which the call fills in.
+    let t = unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut t);
+        t
+    };
+    SystemTime::UNIX_EPOCH + Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
 /// A source file that a program is unpacking.
 struct Unpacked {
     /// The path as the builder sees it.
     path: String,
     /// The path here, through the descriptor of its directory.
     file: PathBuf,
-    /// When nothing was there yet, or zero.
-    since: u64,
+    /// When nothing was there yet: the time in reads, and that of the clock.
+    absent: Option<(u64, SystemTime)>,
     _dir: File,
 }
 
@@ -431,7 +443,13 @@ impl Unpacked {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.file);
         if let Ok(f) = file {
-            let _ = to.unpacked(&self.path, f, self.since);
+            // A file that is older was moved here, and may have been read.
+            let made = f.metadata().and_then(|m| m.created()).ok();
+            let since = match (self.absent, made) {
+                (Some((reads, at)), Some(made)) if made >= at => reads,
+                _ => 0,
+            };
+            let _ = to.unpacked(&self.path, f, since);
         }
     }
 }
@@ -654,10 +672,12 @@ impl Listener {
                 && self.waits(n.id)
             {
                 let file = path_of(&dir).join(name);
+                // Before the look, so that no read in between is left out.
+                let now = (to.now(), file_clock());
                 let absent =
                     fs::symlink_metadata(&file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
                 *unpacked = Some(Unpacked {
-                    since: if absent { to.now() } else { 0 },
+                    absent: absent.then_some(now),
                     file,
                     path: shown.join(name).to_string_lossy().into_owned(),
                     _dir: dir,
