@@ -106,6 +106,15 @@ const TOOLS: &[&str] = &[
     "wc",
 ];
 
+/// Programs that unpack archives: what they write is original source, which
+/// the build may move or delete before it ends.
+const UNPACKERS: &[&str] = &["7z", "7za", "7zz", "bsdtar", "cpio", "tar", "unzip"];
+
+/// Whether `role` unpacks the source file `path`.
+pub fn unpacks(role: &Role, path: &str) -> bool {
+    matches!(role, Role::Other(n) if UNPACKERS.contains(&n.as_str())) && is_compiled_language(path)
+}
+
 /// What a program does with the source files it opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -234,6 +243,16 @@ struct Compiled {
     by: BTreeSet<String>,
 }
 
+/// A source file as an archive had it.
+#[derive(PartialEq, Eq)]
+struct Unpacked {
+    /// The path as it was, where the key may leave numbers out.
+    path: String,
+    inode: (u64, u64),
+    hash: Hash,
+    size: u64,
+}
+
 #[derive(Default)]
 struct State {
     /// The files that compilers read, by path.
@@ -246,6 +265,11 @@ struct State {
     /// The paths under which compilers and other programs read each file.
     compiled_ids: HashMap<Id, String>,
     read_ids: HashMap<Id, String>,
+    /// The programs other than compilers that read each file, wherever it
+    /// was and whatever its name, by device and inode, then by its size.
+    read_inodes: HashMap<(u64, u64), BTreeMap<u64, BTreeSet<String>>>,
+    /// The source files from archives, by path.
+    unpacked: BTreeMap<String, Vec<Unpacked>>,
     /// Why the record has a gap.
     error: Option<String>,
 }
@@ -254,13 +278,16 @@ struct State {
 pub struct Recorder {
     /// The build directory as the builder sees it.
     build_dir: String,
+    /// The outputs, which can hold source files as well.
+    outputs: Vec<String>,
     state: Mutex<State>,
 }
 
 impl Recorder {
-    pub fn new(build_dir: &str) -> Recorder {
+    pub fn new(build_dir: &str, outputs: Vec<String>) -> Recorder {
         Recorder {
             build_dir: build_dir.trim_end_matches('/').to_string(),
+            outputs,
             state: Mutex::default(),
         }
     }
@@ -268,6 +295,13 @@ impl Recorder {
     /// `path` below the build directory, or none for a path elsewhere.
     fn within<'a>(&self, path: &'a str) -> Option<&'a str> {
         path.strip_prefix(&self.build_dir)?.strip_prefix('/')
+    }
+
+    /// Whether `path` is below an output.
+    fn in_output(&self, path: &str) -> bool {
+        let below = |o: &String| path.strip_prefix(o.as_str());
+        let mut below = self.outputs.iter().filter_map(below);
+        below.any(|rest| rest.starts_with('/'))
     }
 
     /// Files below the build directory go by their path in it.
@@ -295,6 +329,27 @@ impl Recorder {
         }
     }
 
+    /// A program unpacked `file` as `path`, a resolved path.
+    pub fn unpacked(&self, path: &str, file: File) -> std::io::Result<()> {
+        let m = file.metadata()?;
+        if m.is_file()
+            && let Some((hash, size)) = read_source(file, true)?
+        {
+            let mut s = self.state.lock().unwrap();
+            let all = s.unpacked.entry(self.key(path)).or_default();
+            let new = Unpacked {
+                path: path.to_string(),
+                inode: (m.dev(), m.ino()),
+                hash,
+                size,
+            };
+            if !all.contains(&new) {
+                all.push(new);
+            }
+        }
+        Ok(())
+    }
+
     /// A program opened `path`, a resolved path of a file with `metadata`,
     /// for reading. `open` opens the file.
     pub fn read(
@@ -309,7 +364,13 @@ impl Recorder {
         match role {
             Role::Tool | Role::Driver(_) => {}
             Role::Other(name) => {
-                if self.within(path).is_some() && is_compiled_language(path) {
+                let sizes = s.read_inodes.entry((id.0, id.1)).or_default();
+                let by = sizes.entry(id.2).or_default();
+                if !by.contains(name) {
+                    by.insert(name.clone());
+                }
+                let here = self.within(path).is_some() || self.in_output(path);
+                if here && is_compiled_language(path) {
                     let key = self.key(path);
                     s.read_ids.entry(id).or_insert_with(|| key.clone());
                     let by = s.read.entry(key).or_default();
@@ -324,6 +385,9 @@ impl Recorder {
                     .any(|d| path.starts_with(d))
                     || s.made.contains(path)
                 {
+                    // It may have been unpacked there or moved there.
+                    let sizes = s.read_inodes.entry((id.0, id.1)).or_default();
+                    sizes.entry(id.2).or_default().insert(name.clone());
                     return Ok(());
                 }
                 let key = self.key(path);
@@ -391,6 +455,7 @@ impl Recorder {
         let read_files = still(&s.read_ids);
         let mut copies = BTreeMap::new();
         let mut unread = Vec::new();
+        let mut left = HashSet::new();
         let mut todo = vec![top.to_path_buf()];
         while let Some(dir) = todo.pop() {
             let err = |e| format!("reading '{}': {e}", dir.display());
@@ -408,10 +473,11 @@ impl Recorder {
                 }
                 let full = format!("{}/{rel}", self.build_dir);
                 let key = stable(&rel);
+                let metadata = e.metadata().map_err(err)?;
+                left.insert((metadata.dev(), metadata.ino()));
                 if s.compiled.contains_key(&key) || s.made.contains(&full) {
                     continue;
                 }
-                let metadata = e.metadata().map_err(err)?;
                 let id = (metadata.dev(), metadata.ino(), metadata.size());
                 let same_file = compiled_files.get(&id);
                 let same_size = by_size.get(&metadata.len());
@@ -433,11 +499,55 @@ impl Recorder {
                     Some(by) => {
                         s.read.insert(key, by);
                     }
-                    None => unread.push(key),
+                    None => {
+                        let names = s.read_inodes.get(&(id.0, id.1));
+                        match names.and_then(|sizes| sizes.get(&id.2)).cloned() {
+                            Some(by) => drop(s.read.insert(key, by)),
+                            None => unread.push(key),
+                        }
+                    }
                 }
             }
         }
+        // The other files from archives, which are elsewhere or gone. One is
+        // unread only if all that had its path are.
+        let compiled_inodes: HashMap<_, &String> = {
+            let ids = s.compiled_ids.iter();
+            ids.map(|(id, p)| ((id.0, id.1), p)).collect()
+        };
+        for (key, all) in &s.unpacked {
+            if s.compiled.contains_key(key)
+                || s.read.contains_key(key)
+                || copies.contains_key(key)
+                || all.iter().any(|u| s.made.contains(&u.path))
+            {
+                continue;
+            }
+            let same = all.iter().find_map(|u| {
+                let hash = u.hash.to_base16();
+                let same = by_size.get(&u.size).and_then(|s| s.get(&hash).copied());
+                let same = same.or(compiled_inodes.get(&u.inode).map(|p| p.as_str()));
+                same.map(|other| (hash, other.to_string()))
+            });
+            if let Some(same) = same {
+                copies.insert(key.clone(), same);
+                continue;
+            }
+            let by: BTreeSet<String> = all
+                .iter()
+                .filter_map(|u| s.read_inodes.get(&u.inode))
+                .flat_map(|sizes| sizes.values().flatten().cloned())
+                .collect();
+            if !by.is_empty() {
+                s.read.insert(key.clone(), by);
+            } else if !all.iter().any(|u| left.contains(&u.inode)) {
+                unread.push(key.clone());
+            }
+        }
+        // Of two files that had one path, one may have been read.
+        unread.retain(|p| !copies.contains_key(p) && !s.read.contains_key(p));
         unread.sort();
+        unread.dedup();
         let mut compiled: BTreeMap<&str, Value> = BTreeMap::new();
         for (path, c) in &s.compiled {
             let v = json!({ "path": path, "sha256": c.contents[0].0.to_base16(), "by": c.by });
@@ -655,7 +765,7 @@ mod tests {
         for (f, text) in files {
             fs::write(top.join(f), text).unwrap();
         }
-        let r = Recorder::new("/build");
+        let r = Recorder::new("/build", vec!["/store/out".into()]);
         let read = |role: &Role, f: &str| {
             let file = || File::open(top.join(f));
             let m = file().unwrap().metadata().unwrap();
@@ -713,9 +823,106 @@ mod tests {
         assert_eq!(rec.unread, ["src/b.c", "src/searched.c"]);
         fs::remove_dir_all(&top).unwrap();
 
-        let r = Recorder::new("/build");
+        let r = Recorder::new("/build", vec![]);
         r.gap("lost".into());
         assert_eq!(r.finish(&top).unwrap_err(), "lost");
+    }
+
+    /// Sources can be unpacked into an output and deleted there.
+    #[test]
+    fn unpacked_files_are_known_when_they_are_gone() {
+        let dir = std::env::temp_dir().join(format!("cranix-unpacked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (top, out) = (dir.join("top"), dir.join("out"));
+        fs::create_dir_all(&top).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        let r = Recorder::new("/build", vec!["/store/out".into()]);
+        for f in [
+            "used", "twin", "unread", "filtered", "moved", "changed", "kept",
+        ] {
+            let text = if f == "twin" { "used" } else { f };
+            let p = out.join(f).with_extension("c");
+            fs::write(&p, text).unwrap();
+            let file = File::open(&p).unwrap();
+            r.unpacked(&format!("/store/out/src/{f}.c"), file).unwrap();
+        }
+        fs::write(top.join("local.c"), "local").unwrap();
+        let file = File::open(top.join("local.c")).unwrap();
+        r.unpacked("/build/old/local.c", file).unwrap();
+        let read = |role: &Role, f: &str, path: &str| {
+            let file = || File::open(out.join(f));
+            let m = file().unwrap().metadata().unwrap();
+            r.read(role, path, &m, file).unwrap()
+        };
+        let cc1 = Role::Compiler("cc1".into());
+        read(&cc1, "used.c", "/store/out/src/used.c");
+        read(
+            &Role::Other("sed".into()),
+            "filtered.c",
+            "/store/out/src/filtered.c",
+        );
+        // Under another name, and with another text.
+        read(&cc1, "moved.c", "/store/out/src/new.c");
+        fs::write(out.join("changed.c"), "another text").unwrap();
+        read(&cc1, "changed.c", "/store/out/src/changed-too.c");
+        // Unpacked elsewhere, and read there or under a name that says
+        // nothing of the language.
+        let sed = Role::Other("sed".into());
+        for (from, to) in [("a", "/tmp/a.c"), ("b", "/build/b.c.in")] {
+            fs::write(out.join(from), from).unwrap();
+            let file = File::open(out.join(from)).unwrap();
+            r.unpacked(&format!("/tmp/{from}.c"), file).unwrap();
+            read(&sed, from, to);
+        }
+        // Compiled where no record is kept, and in a file's place.
+        for (from, to) in [("c", "/dev/shm/c.c"), ("d", "/build/cc12.s")] {
+            fs::write(out.join(from), from).unwrap();
+            let file = File::open(out.join(from)).unwrap();
+            r.unpacked(&format!("/tmp/{from}.c"), file).unwrap();
+            r.wrote(&cc1, "/build/cc12.s");
+            read(&cc1, from, to);
+        }
+        // A compiler made the file anew, and reads what it made.
+        fs::write(out.join("made"), "made").unwrap();
+        r.unpacked("/build/made.c", File::open(out.join("made")).unwrap())
+            .unwrap();
+        r.wrote(&Role::Compiler("valac".into()), "/build/made.c");
+        // The first of two files with one path is compiled elsewhere.
+        for f in ["first", "second"] {
+            fs::write(out.join(f), f).unwrap();
+            let file = File::open(out.join(f)).unwrap();
+            r.unpacked("/build/twice.c", file).unwrap();
+        }
+        read(&cc1, "first", "/build/first.c");
+        let rec = r.finish(&top).unwrap();
+        assert_eq!(
+            rec.unread,
+            [
+                "/store/out/src/kept.c",
+                "/store/out/src/unread.c",
+                "local.c"
+            ]
+        );
+        let by_sed = |p: &str| json!({ "path": p, "by": ["sed"] });
+        let filtered = by_sed("/store/out/src/filtered.c");
+        let by_cc1 = |p: &str| json!({ "path": p, "by": ["cc1"] });
+        let tmp = [
+            by_sed("/tmp/a.c"),
+            by_sed("/tmp/b.c"),
+            by_cc1("/tmp/c.c"),
+            by_cc1("/tmp/d.c"),
+        ];
+        assert_eq!(rec.read, [&[filtered][..], &tmp].concat());
+        let same = |p: &str| {
+            let p = json!(format!("/store/out/src/{p}.c"));
+            let of = rec.compiled.iter().find(|c| c["path"] == p);
+            of.map(|c| c["sameAs"].clone())
+        };
+        assert_eq!(same("used"), Some(Value::Null));
+        assert_eq!(same("twin"), Some(json!("/store/out/src/used.c")));
+        assert_eq!(same("moved"), Some(json!("/store/out/src/new.c")));
+        assert_eq!(same("changed"), Some(json!("/store/out/src/changed-too.c")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

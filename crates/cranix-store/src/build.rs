@@ -2359,7 +2359,8 @@ impl Store {
                     false => None,
                 };
                 let dir = real.map_or(tmp.clone(), |p| p.to_string_lossy().into_owned());
-                Some((l, Recorder::new(&dir)))
+                let shown = outputs.iter().map(|p| self.dir.print(p)).collect();
+                Some((l, Recorder::new(&dir, shown)))
             }
             Err(e) => {
                 opts.message(&not_recorded(&e.to_string()));

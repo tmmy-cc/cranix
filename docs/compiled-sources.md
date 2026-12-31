@@ -138,7 +138,7 @@ are the ELF files, with the SHA-256 of their contents.
 | `rebuild` | Only for a rebuild of outputs that were there: `identical`, and the names of the outputs in `differing`. |
 | `compiled` | The compiled files: `path`; `sha256` of the contents the first time a compiler read them; `by`, the compilers. A file that no compiler read under this name, but that is a link to or a copy of one that was, has the path of that one in `sameAs`. |
 | `readByOthers` | Files of compiled languages that only other programs read: `path`, and the programs in `by`. |
-| `notCompiled` | The paths of the files of compiled languages that were in the build directory at the end of the build and that no program but a tool read. |
+| `notCompiled` | The paths of the files of compiled languages that no program but a tool read: those in the build directory at the end of the build, and those that `tar`, `bsdtar`, `cpio`, `unzip` or `7z` unpacked anywhere, by the path where they put them, also when the build deleted them later. |
 
 Paths in the build directory are relative to it, such as
 `linux-6.18.7/drivers/pci/pci.c`. Paths elsewhere, such as headers of
@@ -151,7 +151,7 @@ missing there may still have been compiled.
 `readByOthers` and `notCompiled` have only files whose names have an ending of a
 compiled language, such as `.c`, `.h`, `.rs` or `.go`. Scripts are installed as
 they are, so no compiler reading them says nothing. A file in none of the lists,
-such as one that the build deleted, is unknown.
+such as one that the build made and deleted, is unknown.
 
 A signed statement is a DSSE envelope, as for provenance. In a binary cache it
 lives at `<hash>.sources.json.zst`, compressed with zstd, where `<hash>` is the
