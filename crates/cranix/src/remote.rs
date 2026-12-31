@@ -199,7 +199,10 @@ impl Session {
         wanted: &Wanted,
         opaque: &[StorePath],
     ) -> Result<(), String> {
-        let m = self.missing(Some(eval), wanted, opaque)?;
+        // A build reads what `eval` has from there.
+        let lacks = |p: &&StorePath| !eval.is_valid(p);
+        let opaque: Vec<StorePath> = opaque.iter().filter(lacks).cloned().collect();
+        let m = self.missing(Some(eval), wanted, &opaque)?;
         crate::print_plan(self.conn.store_dir(), &m, &eval.build_order(&m));
         Ok(())
     }

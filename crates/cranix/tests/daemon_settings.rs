@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -213,9 +214,24 @@ fn a_plan_uses_the_settings() {
         let err = plan(&cache, what);
         assert!(err.contains("will be fetched"), "{err}");
     }
+    let x = fs::read_to_string(root.join("x.nix")).unwrap();
+    let other_name = |n: &str| x.replace("planned", n);
+    // The evaluation has the source, and the daemon does not.
+    let shell = other_name("shell").replace("args", "src = ./x.nix; args");
+    fs::write(root.join("shell.nix"), shell).unwrap();
+    let o = cranix(&root)
+        .arg0("nix-shell")
+        .env("NIX_PATH", "")
+        .env("NIX_BUILD_SHELL", "/bin/sh")
+        .current_dir(&root)
+        .args(["--store", &uri, "--dry-run", "shell.nix"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(!err.contains("know how to build"), "{err}");
     // A build tells it once.
-    let other = fs::read_to_string(root.join("x.nix")).unwrap();
-    fs::write(root.join("y.nix"), other.replace("planned", "told")).unwrap();
+    fs::write(root.join("y.nix"), other_name("told")).unwrap();
     let o = cranix(&root)
         .current_dir(&root)
         .args(["--store", &uri, "sbom", "y.nix"])
