@@ -144,6 +144,80 @@ fn build_nix_in_sandbox() {
     assert_eq!(std::fs::read_to_string(&outs[3]).unwrap(), "hello");
 }
 
+/// A store below another root builds in the sandbox, which has the objects
+/// at their paths, whatever `sandbox` says.
+#[test]
+#[cfg(target_os = "linux")]
+fn relocated_stores_build_in_the_sandbox() {
+    let tmp = TempStore::new("relocated");
+    let root = tmp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let url = format!("local?root={}", root.display());
+    let build = |args: &[&str]| {
+        Command::new(CRANIX)
+            .args(["--store", &url, "build", "--no-link"])
+            .args(["--option", "sandbox-paths", sandbox_paths()])
+            .args(["--option", "substituters", ""])
+            .args(args)
+            .current_dir(repo())
+            .env_remove("NIX_CONFIG")
+            .env_remove("CRANIX_CONFIG")
+            .env("NIX_CONF_DIR", tmp.0.join("no-conf"))
+            .env("NIX_USER_CONF_FILES", "")
+            .output()
+            .unwrap()
+    };
+    let o = build(&["tests/build.nix", "--option", "sandbox", "false"]);
+    if stderr(&o).contains("which is required for building in a diverted store") {
+        eprintln!("skipping: this system cannot sandbox builds");
+        return;
+    }
+    let outs = outputs(&o);
+    let real = |p: &str| {
+        assert!(p.starts_with("/nix/store/"), "{p}");
+        root.join(&p[1..])
+    };
+    let all = std::fs::read_to_string(real(&outs[0]).join("all")).unwrap();
+    assert_eq!(all, "leaf 1\nleaf 2\nleaf 3\nleaf 4\n");
+    let leaf = std::fs::read_to_string(real(&outs[0]).join("ref")).unwrap();
+    assert!(real(leaf.trim()).exists(), "{leaf}");
+    assert_eq!(std::fs::read_to_string(real(&outs[3])).unwrap(), "hello");
+    assert!(!Path::new(&outs[0]).exists());
+
+    for mode in ["true", "relaxed"] {
+        outputs(&build(&[
+            "tests/build.nix",
+            "--rebuild",
+            "--option",
+            "sandbox",
+            mode,
+        ]));
+    }
+    // What the host's store has is no part of this one.
+    if let Some(host) = std::fs::read_dir("/nix/store")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_file() && p.extension().is_none_or(|e| e != "drv"))
+    {
+        let expr = format!(
+            "derivation {{ name = \"host\"; system = builtins.currentSystem; builder = \"/bin/sh\"; \
+             args = [ \"-c\" \"echo > $out\" (builtins.storePath \"{}\") ]; }}",
+            host.display()
+        );
+        let o = build(&["--impure", "--expr", &expr]);
+        let e = stderr(&o);
+        assert!(e.contains("does not exist and cannot be created"), "{e}");
+    }
+    let left: Vec<_> = std::fs::read_dir(root.join("nix/store"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".chroot") || n.ends_with(".lock"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// The kernel reports the files that a sandboxed build opens by the paths
 /// that the builder sees.
 #[test]

@@ -309,6 +309,12 @@ impl Store {
                 let Ok(name) = e.file_name().into_string() else {
                     continue;
                 };
+                if let Some(t) = Temporary::of(&name) {
+                    if action == GcAction::DeleteDead {
+                        freed += self.remove_temporary(&e.path(), &t, &known, session);
+                    }
+                    continue;
+                }
                 if [".lock", ".chroot", ".check"]
                     .iter()
                     .any(|suffix| name.ends_with(suffix))
@@ -354,6 +360,37 @@ impl Store {
         Ok((out, freed))
     }
 
+    /// Removes what a process that was killed left at `path`, and returns
+    /// the bytes that this frees. Roots, processes and age all have to
+    /// agree that nobody uses it: another container or host that shares the
+    /// store shows neither its processes nor, always, its roots.
+    fn remove_temporary(
+        &self,
+        path: &std::path::Path,
+        t: &Temporary,
+        known: &BTreeSet<String>,
+        session: Option<&crate::nixdb::GcSession>,
+    ) -> u64 {
+        if !t.is_abandoned() || !unchanged_for(path, self.temporary_age) {
+            return 0;
+        }
+        // A repair is of a path that is valid, and roots nothing.
+        if !t.repairs
+            && (known.contains(t.hash) || session.is_some_and(|s| !s.begin_removal(t.hash)))
+        {
+            return 0;
+        }
+        let size = tree_size(path);
+        // Another process may have started anew under this name.
+        let removed = unchanged_for(path, self.temporary_age) && fsutil::remove_all(path).is_ok();
+        if !t.repairs
+            && let Some(s) = session
+        {
+            s.end_removal();
+        }
+        if removed { size } else { 0 }
+    }
+
     /// The valid paths that refer to `p`.
     pub fn referring_paths(&self, p: &StorePath) -> Result<BTreeSet<StorePath>> {
         self.nix().referrers(p)
@@ -395,6 +432,54 @@ impl Store {
         out.extend(paths.into_iter().filter(|p| referrers[p] > 0));
         Ok(out)
     }
+}
+
+/// An entry of the store directory in which a process makes an object:
+/// `.tmp-[WHAT-]PID-[N-]HASH`, `.old-PID-HASH` or the sandbox
+/// `HASH-NAME.drv.chroot`.
+struct Temporary<'a> {
+    /// Of the object, or of the derivation that the sandbox is for.
+    hash: &'a str,
+    /// Its process, if the name tells it.
+    pid: Option<libc::pid_t>,
+    /// Whether it is for a path that is there already.
+    repairs: bool,
+}
+
+impl Temporary<'_> {
+    fn of(name: &str) -> Option<Temporary<'_>> {
+        let (hash, pid, repairs) = if name.ends_with(".drv.chroot") {
+            (name.split('-').next()?, None, false)
+        } else {
+            let rest = (name.strip_prefix(".tmp-")).or_else(|| name.strip_prefix(".old-"))?;
+            let pid = rest.split('-').find_map(|x| x.parse().ok())?;
+            let repairs = name.starts_with(".old-") || rest.starts_with("repair-");
+            (rest.rsplit('-').next()?, Some(pid), repairs)
+        };
+        (hash.len() == 32).then_some(Temporary { hash, pid, repairs })
+    }
+
+    /// Whether its process, if known, is gone.
+    fn is_abandoned(&self) -> bool {
+        self.pid.is_none_or(|pid| {
+            pid > 0
+                // SAFETY: signal 0 only asks whether the process exists.
+                && unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        })
+    }
+}
+
+/// Whether `p` itself has not changed for `age`. This goes by the time that
+/// the kernel keeps, as objects of a store have a fixed time of
+/// modification.
+fn unchanged_for(p: &std::path::Path, age: std::time::Duration) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.is_ok_and(|now| now.as_secs() as i64 - m.ctime() >= age.as_secs() as i64)
 }
 
 /// The bytes the files below `p` take, as far as they can be read.

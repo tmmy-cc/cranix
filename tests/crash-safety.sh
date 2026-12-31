@@ -8,7 +8,8 @@
 #   tests/crash-safety.sh [ITERATIONS]  (from the repository root)
 #
 # ITERATIONS (or CRASH_ITERATIONS) is the number of kills per operation and
-# side, 10 by default. CRASH_SEED fixes the random kill points.
+# side, 10 by default. CRASH_SEED fixes the random fractions of the time that
+# each operation takes, which adapts to the machine.
 # Builders run outside the sandbox, which on Linux has no /bin/sh.
 set -eu
 
@@ -19,7 +20,7 @@ iterations=${1:-${CRASH_ITERATIONS:-10}}
 seed=${CRASH_SEED:-$$}
 
 cargo build --release --quiet --bin cranix
-cranix=$PWD/target/release/cranix
+cranix=${CARGO_TARGET_DIR:-$PWD/target}/release/cranix
 # Short, so that the daemon's socket path fits.
 tmp=$(cd "$(mktemp -d /tmp/cs.XXXX)" && pwd -P)
 daemon=
@@ -35,11 +36,14 @@ cache=$tmp/cache
 fail() { echo "crash safety: $*" >&2; [ -f "$tmp/daemon.log" ] && tail -20 "$tmp/daemon.log" >&2; exit 1; }
 
 cx() { "$cranix" --store "$s" --option substituters "" --option sandbox false "$@"; }
+# These two are for the background: with `exec` the process of the job is
+# cranix, where a kill would else end only the shell around it.
+cx_job() { exec "$cranix" --store "$s" --option substituters "" --option sandbox false "$@"; }
 via() {
   if [ "$side" = local ]; then
-    "$cranix" --store "$s" --option substituters "" --option sandbox false "$@"
+    cx_job "$@"
   else
-    "$cranix" --store "unix://$tmp/d.sock?store=$s/store" --option substituters "" --option sandbox false "$@"
+    exec "$cranix" --store "unix://$tmp/d.sock?store=$s/store" --option substituters "" --option sandbox false "$@"
   fi
 }
 
@@ -84,11 +88,12 @@ bounded() {
   return $rc
 }
 
-# A random delay in seconds below $1, from the seed and the iteration.
+# Sets `wait` to a random delay in seconds below $1, from the seed and the
+# number of the kill. In a subshell the number would not count on.
 n=0
 delay() {
   n=$((n + 1))
-  awk -v s="$seed" -v n="$n" -v m="$1" 'BEGIN { srand(s * 7919 + n); printf "%.3f", rand() * m }'
+  wait=$(awk -v s="$seed" -v n="$n" -v m="$1" 'BEGIN { srand(s * 7919 + n); rand(); printf "%.3f", rand() * m }')
 }
 
 # Each derivation writes many files, slowly enough to be killed in the
@@ -106,7 +111,7 @@ NIX
 }
 
 check_store() {
-  bounded cx store verify --all --check-contents --no-trust > /dev/null 2> "$tmp/verify.err" \
+  bounded cx_job store verify --all --check-contents --no-trust > /dev/null 2> "$tmp/verify.err" \
     || fail "store verify after $1: $(cat "$tmp/verify.err")"
   # A registered path exists, with every path it refers to registered.
   for p in $(cx store ls); do
@@ -119,12 +124,41 @@ check_store() {
 # and runs the operation to its end.
 crash() {
   op=$1
-  max=$2
-  shift 2
+  shift
+  # As the machine is faster or slower, so that most kills hit work.
+  eval "max=\$max_$op"
   [ "$side" = daemon ] && start_daemon
   via "$@" > /dev/null 2>&1 &
   client=$!
-  sleep "$(delay "$max")"
+  delay "$max"
+  sleep "$wait"
+  # Gone already, or else cranix itself, once the shell has started it.
+  tries=0
+  while :; do
+    running=$(ps -ww -o command= -p "$client" 2> /dev/null || true)
+    case $running in
+      "$cranix "*)
+        hits=$((hits + 1))
+        eval "hits_${side}_$op=\$((hits_${side}_$op + 1))"
+        max=$(awk -v m="$max" 'BEGIN { printf "%.3f", m * 1.05 }')
+        break
+        ;;
+      '' | *defunct* | '('*)
+        max=$(awk -v m="$max" 'BEGIN { printf "%.3f", m * 0.7 + 0.005 }')
+        break
+        ;;
+    esac
+    [ $tries -lt 40 ] || fail "the process to kill is '$running'"
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  eval "max_$op=$max"
+  # Every other time the daemon goes on without its client for a moment.
+  if [ "$side" = daemon ] && [ $((n % 2)) = 0 ]; then
+    kill -9 "$client" 2> /dev/null || true
+    sleep 0.1
+    kill -0 "$daemon" 2> /dev/null || fail "the daemon ended with its client"
+  fi
   if [ "$side" = daemon ]; then
     stop_daemon
   fi
@@ -146,33 +180,47 @@ cached=$(cx store ls)
 cx copy --to "file://$cache" $cached > /dev/null 2>&1
 cx store gc > /dev/null 2>&1
 
+command -v ps > /dev/null || fail "ps is needed"
 kills=0
+hits=0
+for op in build substitution copy gc; do eval "hits_local_$op=0 hits_daemon_$op=0"; done
+# Up to how many seconds after its start each operation is killed.
+max_build=4 max_substitution=1.5 max_copy=1.5 max_gc=0.2
 for side in local daemon; do
   round=0
   while [ "$round" -lt "$iterations" ]; do
     round=$((round + 1))
     echo "crash safety: $side round $round of $iterations"
     chain "$side-$round"
-    crash build 4 build --no-link "$tmp/chain.nix"
+    crash build build --no-link "$tmp/chain.nix"
 
-    crash substitution 1.5 --option require-sigs false copy --from "file://$cache" $cached
+    crash substitution --option require-sigs false copy --from "file://$cache" $cached
 
     rm -rf "$tmp/out-cache"
     # The development shell exports `out`, and a path in the
     # environment of a process is a root on Linux.
     built=$(cx build --no-link "$tmp/chain.nix")
-    crash copy 1.5 copy --to "file://$tmp/out-cache" "$built"
+    crash copy copy --to "file://$tmp/out-cache" "$built"
 
     # Garbage: everything just built and substituted is unrooted.
-    # Short, as removing the files takes a fraction of a second.
-    crash gc 0.2 store gc
+    crash gc store gc
     [ -z "$(cx store ls)" ] || fail "garbage left after gc through $side: $(cx store ls; ls -l "$s/var/nix/temproots"; ps -ax -o pid,ppid,command | grep -F "$tmp" | grep -v grep | cut -c1-150)"
   done
 done
 
 # Nothing is left behind once nothing runs: no temporary roots of dead
-# processes after a collection, no temporary build or import directories.
+# processes after a collection, no lock files. The temporary objects of killed
+# processes stay for a day, and are counted here.
 cx store gc > /dev/null
-left=$(find "$s/var/nix/temproots" -type f 2> /dev/null; find "$s/store" -maxdepth 1 \( -name '.*' ! -name .links -o -name '*.lock' \))
+left=$(find "$s/var/nix/temproots" -type f 2> /dev/null; find "$s/store" -maxdepth 1 \( -name '.*' ! -name .links ! -name '.tmp-*' -o -name '*.lock' \))
 [ -z "$left" ] || fail "leftovers: $left"
-echo "crash safety: $kills kills survived (seed $seed)"
+echo "crash safety: $(find "$s/store" -maxdepth 1 -name '.tmp-*' | wc -l | tr -d ' ') temporary objects of killed processes"
+[ "$hits" -gt 0 ] || fail "every client had ended before its kill"
+for side in local daemon; do
+  for op in build substitution copy gc; do
+    eval "of=\$hits_${side}_$op"
+    echo "crash safety: $side $op was killed at work $of times"
+    [ "$of" -gt 0 ] || [ "$iterations" -lt 10 ] || fail "no kill hit $side $op"
+  done
+done
+echo "crash safety: $kills kills survived, $hits of them of a client at work (seed $seed)"

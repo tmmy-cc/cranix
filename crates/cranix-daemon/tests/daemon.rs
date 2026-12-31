@@ -1118,13 +1118,12 @@ fn wait_for_socket(sock: &Path) {
 #[test]
 fn remote_build_through_cranix_daemon() {
     let root = scratch("remote");
-    // The builder's store can run builds; the local one shares its store
-    // directory but keeps its objects elsewhere, so it can only build
-    // remotely.
+    // The local store shares the store directory of the builder's but keeps
+    // its objects elsewhere.
     let remote = Store::open_at(&root.join("remote")).unwrap();
     let sd = remote.dir.clone();
     let local = Store::open(sd.clone(), root.join("local/store"), root.join("local/var")).unwrap();
-    assert!(!local.can_build());
+    assert!(local.is_relocated());
 
     let sock: PathBuf = format!("/tmp/cranix-test-{}.sock", std::process::id()).into();
     let daemon = Arc::new(Daemon::new(remote, DaemonConfig::default()));
@@ -1196,8 +1195,8 @@ fn remote_build_through_cranix_daemon() {
     let out = local.real_path(&res[&fetch_drv]["out"]);
     assert_eq!(std::fs::read_to_string(out).unwrap(), "fetched");
 
-    // With no machine able to take it and a store that cannot build, it
-    // fails with an explanation.
+    // With no machine able to take it and no local builds, it fails with an
+    // explanation.
     let other = write_drv(&local, "other", "echo > $out", &[]);
     let hook = RemoteBuilders::new(
         machines::parse("unix:///nonexistent riscv64-linux", &host_system()).unwrap(),
@@ -1208,7 +1207,11 @@ fn remote_build_through_cranix_daemon() {
         ..Default::default()
     };
     let e = local.realise(&[other], &opts).unwrap_err();
-    assert!(e.contains("cannot build in this store"), "{e}");
+    let why = match cfg!(target_os = "linux") {
+        true => "local builds are disabled",
+        false => "cannot build in this store",
+    };
+    assert!(e.contains(why), "{e}");
     let _ = std::fs::remove_file(&sock);
 }
 
@@ -1836,7 +1839,7 @@ fn daemon_substitutes_signed_paths() {
     }
 
     let dst = substituting_store(&root.join("dst"), &sd, &server.url, &key);
-    assert!(!dst.can_build());
+    assert!(dst.is_relocated());
     let daemon = Arc::new(Daemon::new(dst, DaemonConfig::default()));
     let mut c = connect(&daemon, true);
     c.set_options(&Default::default()).unwrap();
