@@ -77,6 +77,9 @@ pub struct Component {
     /// Whether the name and version are only words in the name of a
     /// derivation without a source, such as a configuration file.
     pub generated: bool,
+    /// The derivation whose outputs it only arranges anew, as the modules
+    /// of a kernel are.
+    pub repackages: Option<String>,
 }
 
 impl Component {
@@ -235,6 +238,41 @@ fn cpan_purl(sources: &[Source], version: &str) -> Option<String> {
 fn is_generated(drv: &Derivation) -> bool {
     let lacks = |k: &&str| patches::attr(drv, k).is_empty();
     !drv.is_fixed_output() && ["src", "srcs", "pname", "version"].iter().all(lacks)
+}
+
+/// The one derivation that `drv` arranges the outputs of: they have the
+/// same name and version, but for a word after the version, and `drv` has
+/// neither a source nor a compiler.
+fn repackages(store: &Store, d: &StorePath, drv: &Derivation) -> Option<StorePath> {
+    let mut found = None;
+    let (mut d, mut drv) = (d.clone(), drv.clone());
+    while is_generated(&drv) {
+        let (name, version) = name_version(&drv);
+        let version = version?;
+        let compiles = |i: &StorePath| {
+            let n = i.name().trim_end_matches(".drv");
+            let compilers = ["gcc", "clang", "rustc", "cc-wrapper", "go-"];
+            n.contains("stdenv") && !n.ends_with("-no-cc")
+                || compilers.iter().any(|c| n.contains(c))
+        };
+        if drv.input_drvs.keys().any(compiles) {
+            return None;
+        }
+        let mut same = drv.input_drvs.keys().filter_map(|i| {
+            let input = store.read_derivation(i).ok()?;
+            let (n, v) = name_version(&input);
+            let rest = version.strip_prefix(&v?)?;
+            (n == name && rest.starts_with('-')).then(|| (i.clone(), input))
+        });
+        let one = same.next()?;
+        if same.next().is_some() || one.0 == d {
+            return None;
+        }
+        drop(same);
+        (d, drv) = one;
+        found = Some(d.clone());
+    }
+    found
 }
 
 /// The downloads of `drv`: fixed-output inputs named by `src` or `srcs`.
@@ -660,6 +698,7 @@ pub fn collect(
                 meta: m,
                 sources,
                 generated: is_generated(&drv),
+                repackages: repackages(store, &d, &drv).map(|k| store.dir.print(&k)),
                 patches: patches::of(store, &drv),
                 embedded: {
                     let mut e = from_derivations(store, &d, &drv);
@@ -817,6 +856,7 @@ pub fn collect_build_time(
                 .collect(),
             sources,
             generated: is_generated(drv),
+            repackages: repackages(store, d, drv).map(|k| store.dir.print(&k)),
             patches: patches::of(store, drv),
             embedded: from_derivations(store, d, drv),
             ..Default::default()

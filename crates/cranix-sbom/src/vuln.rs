@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::Result;
 use crate::affected::{Affected, Code, Dismissed, Source};
+use crate::cyclonedx::{GENERATED, REPACKAGES, property};
 use crate::patches::Patch;
 
 /// Compares versions: runs of digits numerically, other runs as text, a
@@ -1149,6 +1150,8 @@ pub struct Target {
     /// Whether its name and version are only words in the name of a
     /// derivation without a source.
     pub generated: bool,
+    /// The derivation whose outputs it only arranges anew.
+    pub repackages: Option<String>,
 }
 
 impl Target {
@@ -1214,11 +1217,8 @@ pub fn targets(doc: &Value) -> Result<Vec<Target>> {
                 purls,
                 cpe: c["cpe"].as_str().map(str::to_string),
                 patches: crate::cyclonedx::read_patches(c),
-                generated: c["properties"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|p| p["name"] == crate::cyclonedx::GENERATED),
+                generated: property(c, GENERATED).is_some(),
+                repackages: property(c, REPACKAGES).map(str::to_string),
                 paths: c["properties"]
                     .as_array()
                     .into_iter()

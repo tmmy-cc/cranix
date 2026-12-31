@@ -671,7 +671,8 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
     if !source_files.is_empty() {
         eprintln!(
             "{} dismissed, since no compiler read their code; the affected files of {} findings are not known",
-            o.dismissed.len(),
+            // One for each package that it was found in.
+            BTreeSet::from_iter(o.dismissed.iter().map(|d| &d.id)).len(),
             o.findings.iter().filter(|f| f.affected.is_none()).count()
         );
     }

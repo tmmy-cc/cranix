@@ -89,6 +89,18 @@ while files of the standard library and of the same module were read. A module i
 the source tree has its packages by their path in the module. Findings
 in crates and other packages nested in a component stay.
 
+A package can hold the outputs of another in a new arrangement, as the kernel
+modules of a NixOS system do. The SBOM names the other one in the property
+`cranix:repackages`, and its record counts for both. That takes the same name
+and version, no source and no compiler among the inputs.
+
+On a small NixOS system for aarch64-linux with Linux 6.18.70 (nixpkgs of
+2026-12-23, database of 2026-12-31), the record of the kernel's build lists
+25,776 files that nothing read. Of 335 findings in the kernel it dismisses 42:
+drivers that the kernel leaves out and code for other processors. The scan of
+the whole system goes from 364 findings to 322. The kernel of NixOS builds most
+drivers as modules, so a kernel with fewer of them gains more.
+
 Debug information does not tell which files were left out, and neither does the
 record of a rebuild with other outputs, so they dismiss nothing.
 
