@@ -706,6 +706,7 @@ impl DbWriter {
                     "vendor": f[3],
                     "version": f[5],
                     "update": f.get(6),
+                    "targetSw": f.get(10).filter(|s| !matches!(**s, "*" | "-")),
                     "startIncluding": m["versionStartIncluding"],
                     "startExcluding": m["versionStartExcluding"],
                     "endIncluding": m["versionEndIncluding"],
@@ -1145,6 +1146,9 @@ pub struct Target {
     pub patches: Vec<Patch>,
     /// The store paths of its outputs.
     pub paths: Vec<String>,
+    /// Whether its name and version are only words in the name of a
+    /// derivation without a source.
+    pub generated: bool,
 }
 
 impl Target {
@@ -1210,6 +1214,11 @@ pub fn targets(doc: &Value) -> Result<Vec<Target>> {
                 purls,
                 cpe: c["cpe"].as_str().map(str::to_string),
                 patches: crate::cyclonedx::read_patches(c),
+                generated: c["properties"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p["name"] == crate::cyclonedx::GENERATED),
                 paths: c["properties"]
                     .as_array()
                     .into_iter()
@@ -1277,6 +1286,18 @@ pub struct Scan {
     pub findings: Vec<Finding>,
     pub cleared: Vec<Cleared>,
     pub patched: Vec<Patched>,
+    pub others: Vec<Other>,
+}
+
+/// A CVE of the NVD for the name and version of a component, that is about
+/// something else.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Other {
+    pub id: String,
+    pub bom_ref: String,
+    pub name: String,
+    pub version: String,
+    pub reason: String,
 }
 
 /// A CVE that the NVD has for the version, and that the kernel developers
@@ -1382,6 +1403,55 @@ fn cpe_product(t: &Target) -> (Option<String>, String) {
         (None, "linux") => (Some("linux".to_string()), "linux_kernel".to_string()),
         (vendor, _) => (vendor, product),
     }
+}
+
+/// The systems whose extensions the NVD lists by their own names, as the
+/// `target_sw` of a CPE.
+const HOSTS: &[&str] = &[
+    "wordpress",
+    "drupal",
+    "joomla!",
+    "typo3",
+    "magento",
+    "prestashop",
+    "opencart",
+    "shopify",
+    "moodle",
+    "mediawiki",
+    "jenkins",
+    "jira",
+    "confluence",
+];
+
+/// The languages in `target_sw`, with the type of the purls of their
+/// packages.
+const LANGUAGES: &[(&str, &str)] = &[
+    ("perl", "cpan"),
+    ("python", "pypi"),
+    ("node.js", "npm"),
+    ("ruby", "gem"),
+    ("rust", "cargo"),
+];
+
+/// What the product of the entry `e` of the NVD is for, if `t` only has
+/// its name. `hosts` are the systems that the SBOM has, whose extensions
+/// may be in it.
+fn for_another_platform(e: &Value, t: &Target, hosts: &BTreeSet<&str>) -> Option<String> {
+    let sw = e["targetSw"].as_str()?.replace('\\', "").to_lowercase();
+    if HOSTS.contains(&sw.as_str()) {
+        return (!hosts.contains(sw.as_str())).then_some(sw);
+    }
+    let is = |ty: &str| t.purls.iter().any(|p| p.starts_with(&format!("pkg:{ty}/")));
+    let (_, ty) = LANGUAGES.iter().find(|(l, _)| *l == sw)?;
+    (!is(ty) && LANGUAGES.iter().any(|(_, ty)| is(ty))).then_some(sw)
+}
+
+/// Whether the advisories of an ecosystem are asked about `t`, and not the
+/// NVD.
+fn in_ecosystem(t: &Target) -> bool {
+    t.purls.iter().any(|p| {
+        parse_purl(p).is_some_and(|(ty, _, v)| v.is_some() && osv_ecosystem(&ty).is_some())
+    })
 }
 
 /// Whether `targets` have a kernel and `db` has no records of its
@@ -1540,6 +1610,19 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             f.components.push((t.bom_ref.clone(), t.name.clone(), purl));
         }
     };
+    // The packages that are matched with the NVD.
+    let packages: BTreeSet<(String, &str)> = targets
+        .iter()
+        .filter(|t| !t.generated && !in_ecosystem(t))
+        .map(|t| (cpe_product(t).1, t.version.as_str()))
+        .collect();
+    let has = |h: &str| targets.iter().any(|t| t.name.to_lowercase().contains(h));
+    let hosts: BTreeSet<&str> = HOSTS
+        .iter()
+        .copied()
+        .filter(|h| has(h.trim_end_matches('!')))
+        .collect();
+    let mut others = BTreeSet::new();
     for t in targets {
         let mut ecosystem_matched = false;
         for p in &t.purls {
@@ -1580,6 +1663,18 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
         }
         let (vendor, product) = cpe_product(t);
         let release = release_part(&t.version);
+        // `dbus-1` is named after D-Bus 1.16.4, which is scanned itself. With
+        // a dot it is a release of its own.
+        let major = t.version.bytes().all(|b| b.is_ascii_digit());
+        let named_after = packages
+            .iter()
+            .filter(|_| t.generated && product != "linux_kernel" && !release.is_empty())
+            .find(|(p, v)| {
+                let rest = v.strip_prefix(t.version.as_str());
+                let same = |r: &str| r.is_empty() || major && r.starts_with('.');
+                *p == product && rest.is_some_and(same)
+            })
+            .map(|(p, v)| format!("generated, and named after {p} {v}"));
         let own = match product == "linux_kernel" && !release.is_empty() {
             true => match &mut kernel {
                 Some(k) => &*k,
@@ -1625,6 +1720,24 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                         });
                         continue;
                     }
+                    let platform = || {
+                        let sw = for_another_platform(e, t, &hosts)?;
+                        Some(format!("the product is for {sw}"))
+                    };
+                    if let Some(reason) = named_after
+                        .clone()
+                        .or_else(platform)
+                        .filter(|_| !kept(&ids, t, purl.as_deref()))
+                    {
+                        others.insert(Other {
+                            id: id.to_string(),
+                            bom_ref: t.bom_ref.clone(),
+                            name: t.name.clone(),
+                            version: t.version.clone(),
+                            reason,
+                        });
+                        continue;
+                    }
                     found.insert(id.to_string());
                     add(
                         id.to_string(),
@@ -1660,8 +1773,15 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .then(b.score.unwrap_or(-1.0).total_cmp(&a.score.unwrap_or(-1.0)))
             .then_with(|| a.id.cmp(&b.id))
     });
+    // Another entry of the CVE can be about the component.
+    let is_found = |o: &Other| {
+        let of = |f: &Finding| f.components.iter().any(|(r, _, _)| *r == o.bom_ref);
+        out.iter().any(|f| f.id == o.id && of(f))
+    };
+    let others = others.into_iter().filter(|o| !is_found(o)).collect();
     Ok(Scan {
         findings: out,
+        others,
         cleared: cleared.into_iter().collect(),
         patched: patched.into_iter().collect(),
     })
@@ -1852,6 +1972,13 @@ pub fn report(
             "version": c.version,
             "fixed": c.fixed,
             "source": KERNEL,
+        })).collect::<Vec<_>>(),
+        "otherProducts": scan.others.iter().map(|o| json!({
+            "id": o.id,
+            "component": o.bom_ref,
+            "name": o.name,
+            "version": o.version,
+            "reason": o.reason,
         })).collect::<Vec<_>>(),
         "fixedByPatch": scan.patched.iter().map(|p| json!({
             "id": p.id,
