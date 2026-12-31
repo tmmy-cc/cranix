@@ -2,8 +2,10 @@
 //! the attributes a flake sets for itself.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
@@ -41,6 +43,7 @@ impl Scratch {
             .env("GIT_AUTHOR_EMAIL", "t@example.org")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.org")
+            .stdin(std::process::Stdio::null())
             .status()
             .unwrap();
         assert!(ok.success());
@@ -519,4 +522,166 @@ fn a_locked_path_keeps_its_time() {
     );
     let time = s.run(&["eval", "--raw", "--impure", "--expr", &expr]);
     assert_eq!(time.unwrap(), "5");
+}
+
+/// Git runs what the configuration of a repository names; one that came in an
+/// archive is not the user's own.
+#[test]
+fn a_repository_names_no_programs() {
+    let flake = "{ inputs.a.url = \"path:./a\"; outputs = _: { x = builtins.readFile ./f.txt; }; }";
+    let files = [
+        ("flake.nix", flake),
+        ("a/flake.nix", "{ outputs = _: { }; }"),
+        ("f.txt", "x"),
+    ];
+    let s = Scratch::new("programs", &files);
+    // Names need not be UTF-8.
+    let attributes = b"*.txt filter=a=b\n*.nix filter=a\xffb\n";
+    fs::write(s.0.join("flake/.gitattributes"), attributes).unwrap();
+    s.git(&["add", "."]);
+    s.git(&["commit", "-qm", "x"]);
+    // A commit with a signature, which git can be told to check.
+    let object = Command::new("git")
+        .args(["cat-file", "commit", "HEAD"])
+        .current_dir(s.0.join("flake"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8(object.stdout).unwrap();
+    let signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----";
+    let signed = text.replacen("\n\n", &format!("\n{signature}\n\n"), 1);
+    fs::write(s.0.join("commit"), signed).unwrap();
+    let made = Command::new("git")
+        .args(["hash-object", "-t", "commit", "-w", "../commit"])
+        .current_dir(s.0.join("flake"))
+        .output()
+        .unwrap();
+    let id = String::from_utf8(made.stdout).unwrap();
+    s.git(&["update-ref", "HEAD", id.trim()]);
+
+    // Git writes both files of a split index anew once a fifth is new.
+    s.git(&["update-index", "--split-index"]);
+    fs::write(s.0.join("flake/new"), "").unwrap();
+    s.git(&["add", "new"]);
+
+    let ran = s.0.join("ran");
+    let script = s.0.join("script");
+    let text = format!("#!/bin/sh\necho $0 $* >> '{}'\ncat\n", ran.display());
+    // Some file systems take the Kelvin sign for a `k`.
+    for p in [
+        &script,
+        &s.0.join("flake/.git/hooks/post-index-change"),
+        &s.0.join("flake/.git/hoo\u{212a}s/post-index-change"),
+    ] {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, &text).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let config = s.0.join("flake/.git/config");
+    let mut text = fs::read(&config).unwrap();
+    let p = script.display();
+    let named = format!(
+        "[core]\n\tfsmonitor = {p}\n\tpager = {p}\n\tsshCommand = {p}\n[gpg]\n\tprogram = {p}\n\
+         [log]\n\tshowSignature = true\n\
+         [filter \"a=b\"]\n\tclean = {p}\n\tprocess = {p}\n\trequired = true\n[filter \"a"
+    );
+    text.extend(named.bytes());
+    text.extend(b"\xffb\"]\n\trequired = true\n\tclean = ");
+    text.extend(format!("{p}\n").bytes());
+    fs::write(&config, text).unwrap();
+    let ran = || fs::read_to_string(&ran).unwrap_or_default();
+    // Git compares the contents of a file with a new time, and of all files
+    // that seem to be newer than its index.
+    let future = UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
+    for time in [UNIX_EPOCH, future] {
+        for file in ["f.txt", "flake.nix"] {
+            let f = fs::File::options()
+                .write(true)
+                .open(s.0.join("flake").join(file));
+            f.unwrap().set_modified(time).unwrap();
+        }
+        // This one adds a lock file.
+        let _ = fs::remove_file(s.0.join("flake/flake.lock"));
+        assert_eq!(s.run(&["eval", ".#x"]).unwrap(), "\"x\"");
+        assert!(s.0.join("flake/flake.lock").exists());
+        assert_eq!(ran(), "");
+        s.run(&["flake", "metadata"]).unwrap();
+        assert_eq!(ran(), "");
+    }
+    // The index is whole, with the second file that git writes for it.
+    s.git(&["ls-files"]);
+    // It does name them.
+    let mut status = Command::new("git");
+    status.args(["status", "--short"]);
+    status.current_dir(s.0.join("flake"));
+    status.stdin(std::process::Stdio::null()).output().unwrap();
+    assert_ne!(ran(), "");
+}
+
+/// A new repository has no index yet.
+#[test]
+fn templates_are_tracked_in_a_new_repository() {
+    let flake =
+        "{ outputs = _: { x = 1; templates.default = { path = ./t; description = \"\"; }; }; }";
+    let files = [
+        ("flake.nix", flake),
+        ("t/flake.nix", "{ outputs = _: { x = 2; }; }"),
+    ];
+    let s = Scratch::new("template", &files);
+    s.git(&["init", "-q", "../new"]);
+    let new = s.0.join("new");
+    let made = Command::new(CRANIX)
+        .args(["--store", s.0.join("store").to_str().unwrap()])
+        .args(["flake", "init", "-t", "../flake"])
+        .current_dir(&new)
+        .env("NIX_CONF_DIR", s.0.join("no-conf"))
+        .env("NIX_CONFIG", "substituters =\nflake-registry =")
+        .env("XDG_CONFIG_HOME", s.0.join("config"))
+        .env("XDG_CACHE_HOME", s.0.join("cache"))
+        .env_remove("NIX_REMOTE")
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    s.git_in("new", &["ls-files", "--error-unmatch", "flake.nix"]);
+    assert_eq!(s.run(&["eval", "../new#x"]).unwrap(), "2");
+}
+
+/// The files of a linked working tree are in two places, and a repository
+/// can have hashes of another kind.
+#[test]
+fn linked_working_trees_and_sha256() {
+    let files = [(
+        "flake.nix",
+        "{ outputs = s: { x = s.self.rev or \"dirty\"; }; }",
+    )];
+    let s = Scratch::new("linked", &files);
+    s.git(&["commit", "-qm", "x"]);
+    s.git(&["worktree", "add", "-q", "-b", "other", "../linked"]);
+    let link = format!("git+file://{}#x", s.0.join("linked").display());
+    let main = s.run(&["eval", ".#x"]).unwrap();
+    assert_eq!(main.len(), 42, "{main}");
+    assert_eq!(s.run(&["eval", &link]).unwrap(), main);
+    fs::write(s.0.join("linked/new"), "x").unwrap();
+    s.git_in("linked", &["add", "new"]);
+    assert_eq!(s.run(&["eval", &link]).unwrap(), "\"dirty\"");
+    assert_eq!(s.run(&["eval", ".#x"]).unwrap(), main);
+
+    // Its refs are in one file, and a linked tree has a file of its own.
+    fs::remove_dir_all(s.0.join("flake/.git")).unwrap();
+    fs::remove_dir_all(s.0.join("linked")).unwrap();
+    s.git(&["init", "-q", "--ref-format=reftable", "-b", "main"]);
+    s.git(&["add", "."]);
+    s.git(&["commit", "-qm", "x"]);
+    s.git(&["worktree", "add", "-q", "-b", "other", "../linked"]);
+    s.git_in("linked", &["commit", "-q", "--allow-empty", "-m", "y"]);
+    let main = s.run(&["eval", ".#x"]).unwrap();
+    let other = s.run(&["eval", &link]).unwrap();
+    assert!(main.len() == 42 && other.len() == 42, "{main} {other}");
+    assert_ne!(main, other);
+    let of_main = link.replace("#x", "?ref=main#x");
+    assert_eq!(s.run(&["eval", &of_main]).unwrap(), main);
+
+    fs::remove_dir_all(s.0.join("flake/.git")).unwrap();
+    s.git(&["init", "-q", "--object-format=sha256"]);
+    s.git(&["add", "."]);
+    assert_eq!(s.run(&["eval", ".#x"]).unwrap(), "\"dirty\"");
 }

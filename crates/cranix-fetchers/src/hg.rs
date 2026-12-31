@@ -19,6 +19,8 @@ fn hg(args: &[&str]) -> Result<String> {
     let out = Command::new("hg")
         .args(args)
         .env("HGPLAIN", "")
+        // The configuration of a repository can name hooks and extensions.
+        .env("HGRCSKIPREPO", "1")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("running hg: {e}"))?;

@@ -35,6 +35,12 @@ names the Nix release it is compatible with.
 - `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 
+### Security
+
+- Evaluating or building a flake in a local Git repository no longer runs programs that the configuration of the repository names, as monitor, filter, pager or hook, and the same goes for Mercurial. An unpacked archive could have brought such a configuration. All releases up to 0.4.0 are affected. As in Nix, filters that the configuration of the repository or an `includeIf` for its place names, such as those of `git-crypt`, do not take part, so a changed file of theirs makes the tree dirty. A partial clone no longer downloads what it lacks
+- Archives of `github`, `gitlab` and `sourcehut` inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash
+- Damaged or hostile tar archives and NAR listings end in an error, where they could crash cranix
+
 ## [0.4.0] - 2026-12-30
 
 cranix 0.4.0 targets Nix 2.35.6, as 0.3.1 does. It has every command and
