@@ -3,13 +3,14 @@
 
 Each of the two evaluates and builds in a store of its own, a directory with
 `nix/store` below it, so that the paths are the same. The inputs of a package
-come from cache.nixos.org, and the package itself is built from source. Of a
-NixOS system everything is built that the cache lacks: its configuration
-files, units, environments and the system itself.
+come from cache.nixos.org. The package itself has one more variable, so that no
+cache and no input has it, and is built from source. Of a NixOS system
+everything is built that the cache lacks: its configuration files, units,
+environments and the system itself, of which the closure is compared.
 
-Nix then reads both stores and compares the contents and references of all
-outputs. A package that differs is built up to eight times more by Nix: if one of those
-differs as well, the package is not reproducible, and the difference is none of cranix.
+Nix then reads both stores and compares the contents and references of what was
+built. A path whose contents differ is built up to eight times more by Nix. It
+counts as unreproducible when the files that differ vary between these builds too.
 
   tests/output-parity.py --cranix BIN --nixpkgs DIR [--packages A,B] \\
       [--system FILE]... [--report FILE] [--summary FILE] [--work DIR]
@@ -19,9 +20,12 @@ and the reference Nix on PATH.
 """
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +41,10 @@ rubyPackages.rake runit writeText-example
 """.split()
 
 REBUILDS = 8
+# Of one command, in seconds: a build that hangs is a failure.
+TIMEOUT = 5400
+# With less space than this, in bytes, the stores are collected.
+SPACE = 12 << 30
 KEY = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
 
 
@@ -51,13 +59,15 @@ def main():
     p.add_argument("--work")
     a = p.parse_args()
     top = a.work or tempfile.mkdtemp(prefix="output-parity-")
+    if os.path.exists(top) and os.listdir(top):
+        sys.exit(f"{top} is not empty: what is there already would not be built")
     os.makedirs(top, exist_ok=True)
+    if not shutil.which("nix"):
+        sys.exit("the reference Nix is not on PATH")
     names = os.path.join(top, "bin")
     os.makedirs(names, exist_ok=True)
     for n in ["nix-instantiate", "nix-store", "nix"]:
-        link = os.path.join(names, n)
-        if not os.path.lexists(link):
-            os.symlink(os.path.realpath(a.cranix), link)
+        os.symlink(os.path.realpath(a.cranix), os.path.join(names, n))
     env = {
         **os.environ,
         "NIX_CONF_DIR": os.path.join(top, "no-conf"),
@@ -88,32 +98,27 @@ def main():
     todo += [("system", f) for f in a.system]
     for kind, name in todo:
         start = time.time()
+        print(f"building   {name}", flush=True)
         try:
             compare(kind, name, both, a.nixpkgs, report)
-        except Failed as e:
-            report["failed"].append({"name": name, "error": str(e)})
-            print(f"FAILED     {name}: {e}", flush=True)
+            verify(both)
+        except Exception as e:  # The others are compared all the same.
+            error = masked(f"{type(e).__name__}: {e}")
+            report["failed"].append({"name": name, "error": error})
+            print(f"FAILED     {name}: {error}", flush=True)
         print(f"           {name}: {time.time() - start:.0f} s", flush=True)
-
-    # Nix has to find the store of cranix whole.
-    for t in both:
-        r = subprocess.run(
-            [nix.bin("nix-store"), "--store", t.root, "--verify", "--check-contents"],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if r.returncode or "modified" in r.stderr or "missing" in r.stderr:
-            report["failed"].append({"name": f"store of {t.name}", "error": r.stderr[-2000:]})
+        if a.report:
+            with open(a.report, "w") as f:
+                json.dump(report, f, indent=1)
+        if shutil.disk_usage(top).free < SPACE:
+            for t in both:
+                t.run("nix-store", "--gc")
     counts = {k: len(v) for k, v in report.items()}
     text = ", ".join(f"{n} {k}" for k, n in counts.items())
     print(f"output parity: {text}")
     for k in ["unreproducible", "different", "failed"]:
         for x in report[k]:
             print(f"  {k}: {x['name']} {x.get('path', '')} {x.get('error', '')}")
-    if a.report:
-        with open(a.report, "w") as f:
-            json.dump(report, f, indent=1)
     if a.summary:
         with open(a.summary, "a") as f:
             f.write(f"### Outputs of Nix and cranix\n\n{text}\n")
@@ -126,6 +131,19 @@ class Failed(Exception):
     pass
 
 
+def masked(text):
+    """Without addresses, which can contain the token of a private cache."""
+    return re.sub(r"[a-z0-9+]+://(?!cache\.nixos\.org)[^ '\"]+", "URL", text)
+
+
+def verify(both):
+    """Nix has to find both stores whole."""
+    for t in both:
+        r = both[0].run("nix-store", "--verify", "--check-contents", check=False, root=t.root)
+        if r.returncode or re.search("modified|missing|disappeared", r.stderr):
+            raise Failed(f"the store of {t.name}: {r.stderr[-1500:]}")
+
+
 class Tool:
     def __init__(self, name, bindir, root, env):
         self.name, self.bindir, self.root, self.env = name, bindir, root, env
@@ -133,9 +151,10 @@ class Tool:
     def bin(self, n):
         return os.path.join(self.bindir, n)
 
-    def run(self, prog, *args, check=True):
+    def run(self, prog, *args, check=True, root=None):
         r = subprocess.run(
-            [self.bin(prog), "--store", self.root, *args],
+            [self.bin(prog), "--store", root or self.root, *args],
+            timeout=TIMEOUT,
             env=self.env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -146,12 +165,45 @@ class Tool:
         return r
 
 
+def tree(top):
+    """What a NAR has of each file below `top`, by its path."""
+    out = {}
+
+    def add(path, name):
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            out[name] = ("link", os.readlink(path))
+        elif stat.S_ISDIR(mode):
+            out[name] = ("directory",)
+            for n in os.listdir(path):
+                add(os.path.join(path, n), f"{name}/{n}")
+        else:
+            with open(path, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            out[name] = ("file", bool(mode & stat.S_IXUSR), digest)
+
+    add(top, ".")
+    return out
+
+
 def changed(a, b):
-    """The first files that differ between two outputs."""
-    r = subprocess.run(
-        ["diff", "-rq", "--no-dereference", a, b], capture_output=True, text=True
-    )
-    return [line[:300] for line in r.stdout.splitlines()[:20]]
+    """The files that differ between two outputs."""
+    a, b = tree(a), tree(b)
+    return {n for n in a.keys() | b.keys() if a.get(n) != b.get(n)}
+
+
+def varies(nix, deriver, path, files):
+    """Whether `files` of `path` vary between builds of Nix as well."""
+    seen = set()
+    for _ in range(REBUILDS):
+        r = nix.run("nix-store", "-r", deriver, "--check", "--keep-failed", check=False)
+        other = f"{nix.root}{path}.check"
+        # Nix keeps the outputs that differ under this name.
+        if "may not be deterministic" in r.stderr and os.path.lexists(other):
+            seen |= changed(nix.root + path, other)
+            if files and files <= seen:
+                return True
+    return False
 
 
 def compare(kind, name, both, nixpkgs, report):
@@ -166,7 +218,9 @@ def compare(kind, name, both, nixpkgs, report):
         }} "mkdir $out $dev; cp $text $out/t; echo \\${{list[@]}} \\${{set[a]}} > $dev/x; ln -s $dev $out/dev; ln $out/t $out/hard"
         """
     else:
-        expr = f"(import {nixpkgs} {{ config.allowAliases = true; }}).{name}"
+        expr = f"""(import {nixpkgs} {{ config.allowAliases = true; }}).{name}.overrideAttrs (_: {{
+          outputParity = "1";
+        }})"""
     drvs = [t.run("nix-instantiate", "-E", expr).stdout.split()[-1].split("!")[0] for t in both]
     if drvs[0] != drvs[1]:
         report["different"].append({"name": name, "path": " ".join(drvs)})
@@ -198,12 +252,17 @@ def compare(kind, name, both, nixpkgs, report):
             env=nix.env,
             capture_output=True,
             text=True,
+            timeout=TIMEOUT,
         )
         if got.returncode:
             raise Failed(f"reading the store of {t.name}: {got.stderr[-1500:]}")
         got = json.loads(got.stdout)
         got = got.get("info", got) if isinstance(got, dict) else {x["path"]: x for x in got}
         infos.append(got)
+        if kind == "package":
+            old = [o for o in outs if o not in got or got[o].get("signatures")]
+            if old or not outs:
+                raise Failed(f"{t.name} did not build {old}")
     seen = {x["path"] for x in report["same"] + report["unreproducible"] + report["different"]}
     if set(infos[0]) != set(infos[1]):
         odd = sorted(set(infos[0]) ^ set(infos[1]))
@@ -219,17 +278,15 @@ def compare(kind, name, both, nixpkgs, report):
             continue
         deriver = a.get("deriver") or drv
         deriver = deriver if deriver.startswith("/") else f"{os.path.dirname(drv)}/{deriver}"
-        entry["files"] = changed(*[t.root + path for t in both])
-        # Some builds vary only now and then.
-        differs = any(
-            "may not be deterministic"
-            in nix.run("nix-store", "-r", deriver, "--check", check=False).stderr
-            for _ in range(REBUILDS)
-        )
-        report["unreproducible" if differs else "different"].append(entry)
+        files = changed(*[t.root + path for t in both])
+        entry["files"] = sorted(files)[:20]
+        same = all(a.get(k) == b.get(k) for k in ["references", "ca"])
+        excused = same and varies(nix, deriver, path, files)
+        report["unreproducible" if excused else "different"].append(entry)
         print("\n".join(entry["files"]), flush=True)
-        print(f"{'VARIES' if differs else 'DIFFERENT':10} {path}", flush=True)
-    print(f"compared   {name}: {len(infos[0])} paths in the closure", flush=True)
+        print(f"{'VARIES' if excused else 'DIFFERENT':10} {path}", flush=True)
+    built = sum(1 for x in infos[1].values() if not x.get("signatures"))
+    print(f"compared   {name}: {built} built, {len(infos[1])} in the closure", flush=True)
 
 
 main()
