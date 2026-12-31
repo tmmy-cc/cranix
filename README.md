@@ -476,6 +476,13 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   of the component's CPE (or its name, with `-` and `_` treated alike), any
   vendor unless the SBOM's CPE names one, and the release part of the
   version (`5.2p37` is `5.2`) against the CVE's exact version or range.
+  Extensions of another system that have the same name are left out, by the
+  platform (`target_sw`) in the CVE, for example those of WordPress if the
+  SBOM has no WordPress, and so are the packages of another language for a
+  component whose language is known. A component that Nix generated, such as
+  the configuration directory `dbus-1`, is not matched if the SBOM has the
+  version that it is named after. The report lists what was left
+  out under `otherProducts` with the reason.
 * The Linux kernel is also matched against the records of its developers,
   who assign its CVEs (OSV's ecosystem `Linux`). They add the CVEs that the
   NVD has not analysed. A CVE of the NVD that they say is fixed in the

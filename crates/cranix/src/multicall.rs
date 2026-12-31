@@ -1191,6 +1191,15 @@ pub fn run_native(n: Native) -> Result<(), String> {
             profile,
             target,
         } => {
+            // `./result` and other links lead to it.
+            let dir = cranix_core::StoreDir::default();
+            let target = match std::fs::symlink_metadata(&target) {
+                Ok(m) if m.is_symlink() && !dir.is_in_store(&target) => {
+                    let p = crate::query_cmd::follow_links(&dir, &target);
+                    p.map_or(target, |p| dir.print(&p))
+                }
+                _ => target,
+            };
             // Copied from a substituter if the store does not have it.
             let ensure = s(&["store", "ensure", &target]);
             capture_or_end(&[store.clone(), ensure].concat())?;

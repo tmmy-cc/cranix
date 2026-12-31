@@ -7,6 +7,10 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+### Security
+
+- A path from a cache that needs no signature because of its content address is compared with that address, also by `store repair`. A cache could replace the contents of sources and other content-addressed paths without a trusted key. 0.4.0 is affected
+
 ### Added
 
 - The SBOM of a package has its patches with their addresses and hashes, and `vuln-scan` clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under `fixedByPatch`
@@ -17,6 +21,7 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- `vuln-scan` leaves out products of the same name for something else: extensions of systems such as WordPress, and packages of another language than that of the component. A directory such as `dbus-1` that NixOS generates no longer counts as an old version of the package. Update the database with `vuln-db update` for this. The SBOM names Perl modules by their `pkg:cpan` purl and marks generated components with `cranix:generated`, and the report lists what was left out under `otherProducts`
 - With a daemon, `build --dry-run`, the list of what will be built, `nix-env -qas`, `nix-store --verify --repair` and the commands that look up substitutes follow `--option` and the settings of the user. They used those of the daemon, and could wait for a cache that `--option substituters ''` leaves out
 - With a daemon, `build --dry-run` lists store paths that will be fetched, and `nix-shell --dry-run` plans for the store of the daemon
 - Another machine reached with `ssh-ng` keeps its own settings for lookups and plans
@@ -28,6 +33,7 @@ names the Nix release it is compatible with.
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
 - `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
+- When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 
 ## [0.4.0] - 2026-12-30
 
