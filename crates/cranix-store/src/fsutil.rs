@@ -26,6 +26,16 @@ pub fn remove_all(p: &Path) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("removing '{}': {e}", p.display())),
     };
+    // Root can remove a tree whatever its modes are. This way follows no
+    // link that a build user puts in the place of a directory meanwhile.
+    // SAFETY: geteuid cannot fail.
+    if md.is_dir() && unsafe { libc::geteuid() } == 0 {
+        match fs::remove_dir_all(p) {
+            // A root without the capability to pass over modes.
+            Err(e) if e.raw_os_error() == Some(libc::EACCES) => {}
+            r => return r.map_err(|e| format!("removing '{}': {e}", p.display())),
+        }
+    }
     remove_node(p, md.is_dir())
 }
 

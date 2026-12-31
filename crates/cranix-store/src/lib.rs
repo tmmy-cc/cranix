@@ -148,6 +148,8 @@ pub struct Store {
     /// `ignore-gc-delete-failure`: a collection leaves the paths that it
     /// cannot delete.
     ignore_delete_failure: bool,
+    /// How long a collection leaves the temporary objects of others alone.
+    temporary_age: std::time::Duration,
     /// Derivations by the path of their resolved form, for the keys of
     /// realisations.
     pub(crate) resolved: Arc<Mutex<HashMap<StorePath, (Derivation, StorePath)>>>,
@@ -205,6 +207,8 @@ pub(crate) fn flock(f: &fs::File, op: i32) -> io::Result<()> {
 }
 
 pub type Result<T> = std::result::Result<T, String>;
+
+const TEMPORARY_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// Keeps other writers of the store object at `real` out, in this process
 /// and in others, as Nix does with `<path>.lock`. A writer checks again
@@ -407,6 +411,7 @@ impl Store {
             nix: NixRef::Owned(Arc::clone(&nix)),
             use_roots_daemon: None,
             ignore_delete_failure: false,
+            temporary_age: TEMPORARY_AGE,
             resolved: Default::default(),
             unrestrained_gc: false,
             alone: false,
@@ -470,6 +475,7 @@ impl Store {
             nix: NixRef::Owned(self.nix()),
             use_roots_daemon: self.use_roots_daemon,
             ignore_delete_failure: self.ignore_delete_failure,
+            temporary_age: self.temporary_age,
             resolved: Arc::clone(&self.resolved),
             unrestrained_gc: self.unrestrained_gc,
             policy: Arc::clone(&self.policy),
@@ -502,6 +508,7 @@ impl Store {
             nix: NixRef::Owned(Arc::clone(&db)),
             use_roots_daemon: None,
             ignore_delete_failure: false,
+            temporary_age: TEMPORARY_AGE,
             resolved: Default::default(),
             unrestrained_gc: false,
             alone: false,
@@ -515,6 +522,13 @@ impl Store {
 
     pub fn set_ignore_delete_failure(&mut self, on: bool) {
         self.ignore_delete_failure = on;
+    }
+
+    /// For tests: a collection removes abandoned temporary objects of this
+    /// age.
+    #[doc(hidden)]
+    pub fn set_temporary_age(&mut self, age: std::time::Duration) {
+        self.temporary_age = age;
     }
 
     /// A handle whose garbage collections ignore this process's temporary

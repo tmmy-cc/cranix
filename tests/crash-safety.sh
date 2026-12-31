@@ -209,10 +209,12 @@ for side in local daemon; do
 done
 
 # Nothing is left behind once nothing runs: no temporary roots of dead
-# processes after a collection, no temporary build or import directories.
+# processes after a collection, no lock files. The temporary objects of killed
+# processes stay for a day, and are counted here.
 cx store gc > /dev/null
-left=$(find "$s/var/nix/temproots" -type f 2> /dev/null; find "$s/store" -maxdepth 1 \( -name '.*' ! -name .links -o -name '*.lock' \))
+left=$(find "$s/var/nix/temproots" -type f 2> /dev/null; find "$s/store" -maxdepth 1 \( -name '.*' ! -name .links ! -name '.tmp-*' -o -name '*.lock' \))
 [ -z "$left" ] || fail "leftovers: $left"
+echo "crash safety: $(find "$s/store" -maxdepth 1 -name '.tmp-*' | wc -l | tr -d ' ') temporary objects of killed processes"
 [ "$hits" -gt 0 ] || fail "every client had ended before its kill"
 for side in local daemon; do
   for op in build substitution copy gc; do

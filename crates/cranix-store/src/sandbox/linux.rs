@@ -126,6 +126,23 @@ fn locked_flags(p: &Path) -> Result<libc::c_ulong> {
     Ok(m)
 }
 
+/// Lets every user read the tree `p`, whatever the umask of the caller is.
+fn let_read(p: &Path) -> Result<()> {
+    let m = fs::symlink_metadata(p).map_err(io_err("reading", p))?;
+    if m.is_symlink() {
+        return Ok(());
+    }
+    let more = if m.is_dir() { 0o755 } else { 0o644 };
+    fs::set_permissions(p, fs::Permissions::from_mode(m.mode() & 0o7777 | more))
+        .map_err(io_err("setting permissions of", p))?;
+    if m.is_dir() {
+        for e in fs::read_dir(p).map_err(io_err("reading", p))? {
+            let_read(&e.map_err(io_err("reading", p))?.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Creates the mount point for `source` at `target` inside the chroot, or
 /// copies it when it is a symlink. Returns whether `source` must be
 /// bind-mounted.
@@ -327,6 +344,9 @@ impl Chroot {
             // A program with the setuid bit would run as the root of the
             // machine here, so what it trusts stays with root, as in Nix.
             Some(u) => {
+                for d in fs::read_dir(&root).map_err(io_err("reading", &root))? {
+                    let_read(&d.map_err(io_err("reading", &root))?.path())?;
+                }
                 for d in [&root, &store] {
                     std::os::unix::fs::chown(d, None, Some(u.gid))
                         .map_err(io_err("setting the group of", d))?;

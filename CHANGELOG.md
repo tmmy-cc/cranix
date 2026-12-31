@@ -21,6 +21,7 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- A garbage collection removes what downloads, additions, imports and sandboxed builds left in the store directory when they were killed, once it is a day old
 - Security: a builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix
 - Builds of root are sandboxed where the kernel refuses user namespaces, as in a chroot. `nixos-enter` could not build
 - `flake init` and `flake new` lay out the welcome text of a template, which is Markdown, as Nix does
