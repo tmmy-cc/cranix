@@ -11,12 +11,12 @@ fn prop(name: &str, value: &str) -> Value {
     json!({ "name": name, "value": value })
 }
 
-/// The purl scanners should use: the ecosystem one when there is one,
-/// else `pkg:nix`; the others become properties.
+/// The purl scanners should use: the ecosystem one when there is one with
+/// advisories, else `pkg:nix`; the others become properties.
 fn main_purl(c: &Component) -> Option<&str> {
     c.purls
         .iter()
-        .find(|p| !p.starts_with("pkg:nix/"))
+        .find(|p| !p.starts_with("pkg:nix/") && !p.starts_with("pkg:cpan/"))
         .or(c.purls.first())
         .map(String::as_str)
 }
@@ -120,6 +120,9 @@ pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
         .collect()
 }
 
+/// The property of a component that is [`Component::generated`].
+pub const GENERATED: &str = "cranix:generated";
+
 fn component(c: &Component, kind: &str) -> Value {
     let mut m = Map::new();
     m.insert("type".into(), kind.into());
@@ -181,6 +184,7 @@ fn component(c: &Component, kind: &str) -> Value {
             .filter(|p| p.partial)
             .map(|p| prop(PARTIAL, &patch_url(p))),
     );
+    props.extend(c.generated.then(|| prop(GENERATED, "true")));
     props.extend(c.unlisted.iter().map(|u| prop("cranix:unlisted-binary", u)));
     if !props.is_empty() {
         m.insert("properties".into(), props.into());
@@ -266,6 +270,11 @@ pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Dependencies)> {
                 .unwrap_or_default(),
             cpe: v["cpe"].as_str().unwrap_or("").to_string(),
             patches: read_patches(v),
+            generated: v["properties"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|p| p["name"] == GENERATED),
             ..Default::default()
         })
     };

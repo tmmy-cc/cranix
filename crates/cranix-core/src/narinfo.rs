@@ -69,7 +69,7 @@ impl NarInfo {
                     deriver = Some(StorePath::from_base_name(v).map_err(|e| corrupt(&e))?)
                 }
                 "Sig" => sigs.push(v.to_string()),
-                "CA" => ca = Some(v.to_string()),
+                "CA" => ca = (!v.is_empty()).then(|| v.to_string()),
                 _ => {}
             }
         }
@@ -267,6 +267,8 @@ Sig: cache.nixos.org-1:AqRLWawyss+37tITYnqHt6kmUZDqZjDVV3yiRoMpv6h+HCNE6c2rPzxyi
                 .unwrap_err()
                 .contains("missing StorePath")
         );
+        let empty = NarInfo::parse(&dir, &format!("{HELLO}CA: \n"), "m").unwrap();
+        assert_eq!(empty.ca, None);
         assert!(NarInfo::parse(&StoreDir::new("/other"), HELLO, "m").is_err());
         assert!(
             NarInfo::parse(&dir, &HELLO.replace("NarSize: 121208", "NarSize: big"), "m").is_err()
