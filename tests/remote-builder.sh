@@ -48,7 +48,11 @@ local_system=$("$cranix" eval --raw --expr builtins.currentSystem)
 
 # The fallback: an unreachable builder, with a store that can build here.
 tag=fallback-$nonce
-"$cranix" --store "$tmp/local" --option builders "ssh-ng://nobody@unreachable.invalid $local_system" \
+# On Linux a store in another place builds in the sandbox, which has a shell of
+# its own only in packages of cranix.
+set --
+[ "$(uname)" != Linux ] || set -- --option sandbox-paths "/bin /usr /lib /lib64?"
+"$cranix" --store "$tmp/local" --option builders "ssh-ng://nobody@unreachable.invalid $local_system" "$@" \
   build "$tmp/test.nix" --argstr system "$local_system" --argstr tag "$tag" --no-link -L > "$tmp/out" 2> "$tmp/log" \
   || { cat "$tmp/log"; fail "no local fallback"; }
 grep -q "remote builder 'ssh-ng://nobody@unreachable.invalid' failed, trying elsewhere" "$tmp/log" || { cat "$tmp/log"; fail "no fallback warning"; }
