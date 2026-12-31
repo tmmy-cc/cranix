@@ -251,6 +251,9 @@ struct Unpacked {
     inode: (u64, u64),
     hash: Hash,
     size: u64,
+    /// When it was made: what programs read before under its inode was
+    /// another file, which is gone. Zero if that is not known.
+    since: u64,
 }
 
 #[derive(Default)]
@@ -268,10 +271,20 @@ struct State {
     /// The programs other than compilers that read each file, wherever it
     /// was and whatever its name, by device and inode, then by its size.
     read_inodes: HashMap<(u64, u64), BTreeMap<u64, BTreeSet<String>>>,
+    /// Counts the reads, and has the number of the last one of each inode.
+    reads: u64,
+    last_read: HashMap<(u64, u64), u64>,
     /// The source files from archives, by path.
     unpacked: BTreeMap<String, Vec<Unpacked>>,
     /// Why the record has a gap.
     error: Option<String>,
+}
+
+impl State {
+    fn count_read(&mut self, inode: (u64, u64)) {
+        self.reads += 1;
+        self.last_read.insert(inode, self.reads);
+    }
 }
 
 /// Collects the files that the programs of one build open.
@@ -329,8 +342,14 @@ impl Recorder {
         }
     }
 
-    /// A program unpacked `file` as `path`, a resolved path.
-    pub fn unpacked(&self, path: &str, file: File) -> std::io::Result<()> {
+    /// The time for [`Recorder::unpacked`], in reads.
+    pub fn now(&self) -> u64 {
+        self.state.lock().unwrap().reads
+    }
+
+    /// A program unpacked `file` as `path`, a resolved path, and made it
+    /// after the time `since`.
+    pub fn unpacked(&self, path: &str, file: File, since: u64) -> std::io::Result<()> {
         let m = file.metadata()?;
         if m.is_file()
             && let Some((hash, size)) = read_source(file, true)?
@@ -342,6 +361,7 @@ impl Recorder {
                 inode: (m.dev(), m.ino()),
                 hash,
                 size,
+                since,
             };
             if !all.contains(&new) {
                 all.push(new);
@@ -364,6 +384,7 @@ impl Recorder {
         match role {
             Role::Tool | Role::Driver(_) => {}
             Role::Other(name) => {
+                s.count_read((id.0, id.1));
                 let sizes = s.read_inodes.entry((id.0, id.1)).or_default();
                 let by = sizes.entry(id.2).or_default();
                 if !by.contains(name) {
@@ -386,6 +407,7 @@ impl Recorder {
                     || s.made.contains(path)
                 {
                     // It may have been unpacked there or moved there.
+                    s.count_read((id.0, id.1));
                     let sizes = s.read_inodes.entry((id.0, id.1)).or_default();
                     sizes.entry(id.2).or_default().insert(name.clone());
                     return Ok(());
@@ -535,6 +557,7 @@ impl Recorder {
             }
             let by: BTreeSet<String> = all
                 .iter()
+                .filter(|u| s.last_read.get(&u.inode).is_some_and(|t| *t > u.since))
                 .filter_map(|u| s.read_inodes.get(&u.inode))
                 .flat_map(|sizes| sizes.values().flatten().cloned())
                 .collect();
@@ -844,11 +867,12 @@ mod tests {
             let p = out.join(f).with_extension("c");
             fs::write(&p, text).unwrap();
             let file = File::open(&p).unwrap();
-            r.unpacked(&format!("/store/out/src/{f}.c"), file).unwrap();
+            r.unpacked(&format!("/store/out/src/{f}.c"), file, 0)
+                .unwrap();
         }
         fs::write(top.join("local.c"), "local").unwrap();
         let file = File::open(top.join("local.c")).unwrap();
-        r.unpacked("/build/old/local.c", file).unwrap();
+        r.unpacked("/build/old/local.c", file, 0).unwrap();
         let read = |role: &Role, f: &str, path: &str| {
             let file = || File::open(out.join(f));
             let m = file().unwrap().metadata().unwrap();
@@ -871,27 +895,39 @@ mod tests {
         for (from, to) in [("a", "/tmp/a.c"), ("b", "/build/b.c.in")] {
             fs::write(out.join(from), from).unwrap();
             let file = File::open(out.join(from)).unwrap();
-            r.unpacked(&format!("/tmp/{from}.c"), file).unwrap();
+            r.unpacked(&format!("/tmp/{from}.c"), file, 0).unwrap();
             read(&sed, from, to);
         }
         // Compiled where no record is kept, and in a file's place.
         for (from, to) in [("c", "/dev/shm/c.c"), ("d", "/build/cc12.s")] {
             fs::write(out.join(from), from).unwrap();
             let file = File::open(out.join(from)).unwrap();
-            r.unpacked(&format!("/tmp/{from}.c"), file).unwrap();
+            r.unpacked(&format!("/tmp/{from}.c"), file, 0).unwrap();
             r.wrote(&cc1, "/build/cc12.s");
             read(&cc1, from, to);
         }
         // A compiler made the file anew, and reads what it made.
         fs::write(out.join("made"), "made").unwrap();
-        r.unpacked("/build/made.c", File::open(out.join("made")).unwrap())
-            .unwrap();
+        let file = File::open(out.join("made")).unwrap();
+        r.unpacked("/build/made.c", file, 0).unwrap();
         r.wrote(&Role::Compiler("valac".into()), "/build/made.c");
+        // The inode is that of a file which was read and deleted before, and
+        // of one that is read afterwards.
+        for (f, again) in [("reused", false), ("reused-read", true)] {
+            fs::write(out.join(f), f).unwrap();
+            read(&sed, f, "/tmp/deleted");
+            let file = File::open(out.join(f)).unwrap();
+            r.unpacked(&format!("/store/out/src/{f}.c"), file, r.now())
+                .unwrap();
+            if again {
+                read(&sed, f, "/tmp/moved");
+            }
+        }
         // The first of two files with one path is compiled elsewhere.
         for f in ["first", "second"] {
             fs::write(out.join(f), f).unwrap();
             let file = File::open(out.join(f)).unwrap();
-            r.unpacked("/build/twice.c", file).unwrap();
+            r.unpacked("/build/twice.c", file, 0).unwrap();
         }
         read(&cc1, "first", "/build/first.c");
         let rec = r.finish(&top).unwrap();
@@ -899,6 +935,7 @@ mod tests {
             rec.unread,
             [
                 "/store/out/src/kept.c",
+                "/store/out/src/reused.c",
                 "/store/out/src/unread.c",
                 "local.c"
             ]
@@ -912,7 +949,8 @@ mod tests {
             by_cc1("/tmp/c.c"),
             by_cc1("/tmp/d.c"),
         ];
-        assert_eq!(rec.read, [&[filtered][..], &tmp].concat());
+        let again = by_sed("/store/out/src/reused-read.c");
+        assert_eq!(rec.read, [&[filtered, again][..], &tmp].concat());
         let same = |p: &str| {
             let p = json!(format!("/store/out/src/{p}.c"));
             let of = rec.compiled.iter().find(|c| c["path"] == p);

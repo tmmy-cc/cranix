@@ -417,6 +417,8 @@ struct Unpacked {
     path: String,
     /// The path here, through the descriptor of its directory.
     file: PathBuf,
+    /// When nothing was there yet, or zero.
+    since: u64,
     _dir: File,
 }
 
@@ -429,7 +431,7 @@ impl Unpacked {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.file);
         if let Ok(f) = file {
-            let _ = to.unpacked(&self.path, f);
+            let _ = to.unpacked(&self.path, f, self.since);
         }
     }
 }
@@ -651,8 +653,12 @@ impl Listener {
                 && let Ok((dir, shown)) = real(dir)
                 && self.waits(n.id)
             {
+                let file = path_of(&dir).join(name);
+                let absent =
+                    fs::symlink_metadata(&file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
                 *unpacked = Some(Unpacked {
-                    file: path_of(&dir).join(name),
+                    since: if absent { to.now() } else { 0 },
+                    file,
                     path: shown.join(name).to_string_lossy().into_owned(),
                     _dir: dir,
                 });
