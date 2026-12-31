@@ -34,30 +34,44 @@ pub fn remove_all(p: &Path) -> Result<()> {
     remove_node(p, md.is_dir())
 }
 
+/// The levels of a tree that [`remove_tree`] keeps open.
+const OPEN_LEVELS: usize = 64;
+
 /// Removes the directory `p` through descriptors, so that it follows no link
-/// that a build user puts in the place of a directory meanwhile. The depth is
-/// limited by the number of open files alone.
+/// that a build user puts in the place of a directory meanwhile. It goes down
+/// to any depth with a limited number of open files.
 fn remove_tree(p: &Path) -> io::Result<()> {
     struct Level {
-        dir: OwnedFd,
+        /// Open for the lowest levels.
+        dir: Option<OwnedFd>,
+        id: (u64, u64),
         name: CString,
         entries: Vec<CString>,
     }
-    fn open(parent: &OwnedFd, name: CString) -> io::Result<Level> {
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: the name is a C string, and the new descriptor is ours.
-        let dir = unsafe {
-            let fd = libc::openat(parent.as_raw_fd(), name.as_ptr(), flags);
-            if fd == -1 {
-                return Err(io::Error::last_os_error());
+    fn id(dir: &OwnedFd) -> io::Result<(u64, u64)> {
+        let m = fs::File::from(dir.try_clone()?).metadata()?;
+        Ok((m.dev(), m.ino()))
+    }
+    fn enter(parent: &OwnedFd, name: CString) -> io::Result<Level> {
+        let dir = match open_dir(parent, &name) {
+            // A root without the capability to pass over modes.
+            Err(e) if e.raw_os_error() == Some(libc::EACCES) => {
+                let flags = libc::AT_SYMLINK_NOFOLLOW;
+                // SAFETY: both arguments outlive the call.
+                unsafe { libc::fchmodat(parent.as_raw_fd(), name.as_ptr(), 0o700, flags) };
+                open_dir(parent, &name)?
             }
-            OwnedFd::from_raw_fd(fd)
+            r => r?,
         };
-        // SAFETY: changes the mode of the directory just opened. Root needs
-        // this where it lacks the capability to pass over modes.
+        // SAFETY: changes the mode of the directory just opened, for the
+        // same root.
         unsafe { libc::fchmod(dir.as_raw_fd(), 0o700) };
-        let entries = names(&dir)?;
-        Ok(Level { dir, name, entries })
+        Ok(Level {
+            id: id(&dir)?,
+            entries: names(&dir)?,
+            dir: Some(dir),
+            name,
+        })
     }
     let bytes = |p: &OsStr| CString::new(p.as_bytes()).map_err(io::Error::from);
     let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
@@ -68,30 +82,55 @@ fn remove_tree(p: &Path) -> io::Result<()> {
         false => parent,
     };
     let top = OwnedFd::from(fs::File::open(parent)?);
-    let mut levels = vec![open(&top, bytes(name)?)?];
-    while let Some(level) = levels.last_mut() {
+    let mut level = enter(&top, bytes(name)?)?;
+    let mut above: Vec<Level> = Vec::new();
+    loop {
+        let dir = level.dir.as_ref().expect("the lowest level is open");
         if let Some(name) = level.entries.pop() {
-            match unlink(&level.dir, &name, 0) {
-                Ok(()) => {}
-                // What it says about a directory differs between systems.
-                Err(e) => match open(&level.dir, name) {
-                    Ok(l) => levels.push(l),
-                    Err(o) if o.kind() == io::ErrorKind::NotFound => {}
-                    Err(o) if o.raw_os_error() == Some(libc::ENOTDIR) => return Err(e),
-                    Err(o) if o.raw_os_error() == Some(libc::ELOOP) => return Err(e),
-                    Err(o) => return Err(o),
-                },
+            let Err(e) = unlink(dir, &name, 0) else {
+                continue;
+            };
+            // What it says about a directory differs between systems.
+            match enter(dir, name) {
+                Ok(l) => {
+                    above.push(std::mem::replace(&mut level, l));
+                    if let Some(n) = above.len().checked_sub(OPEN_LEVELS) {
+                        above[n].dir = None;
+                    }
+                }
+                Err(o) if o.kind() == io::ErrorKind::NotFound => {}
+                Err(o) if matches!(o.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+                    return Err(e);
+                }
+                Err(o) => return Err(o),
             }
+        } else if let Some(mut up) = above.pop() {
+            if up.dir.is_none() {
+                let d = open_dir(dir, c"..")?;
+                if id(&d)? != up.id {
+                    return Err(io::Error::other("a directory was moved meanwhile"));
+                }
+                up.dir = Some(d);
+            }
+            let name = std::mem::replace(&mut level, up).name;
+            let dir = level.dir.as_ref().expect("opened above");
+            unlink(dir, &name, libc::AT_REMOVEDIR)?;
         } else {
-            let name = levels.pop().map(|l| l.name).unwrap_or_default();
-            unlink(
-                levels.last().map_or(&top, |l| &l.dir),
-                &name,
-                libc::AT_REMOVEDIR,
-            )?;
+            return unlink(&top, &level.name, libc::AT_REMOVEDIR);
         }
     }
-    Ok(())
+}
+
+/// Opens the directory `name` in `parent`, unless it is a link.
+fn open_dir(parent: &OwnedFd, name: &CStr) -> io::Result<OwnedFd> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the name is a C string, and the new descriptor is ours.
+    unsafe {
+        match libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) {
+            -1 => Err(io::Error::last_os_error()),
+            fd => Ok(OwnedFd::from_raw_fd(fd)),
+        }
+    }
 }
 
 /// `unlinkat`, for which an entry that is gone is removed.
@@ -126,7 +165,7 @@ fn names(dir: &OwnedFd) -> io::Result<Vec<CString>> {
             break;
         }
         // SAFETY: readdir ends the name with a zero.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast()) };
         if name != c"." && name != c".." {
             names.push(name.to_owned());
         }
@@ -435,16 +474,9 @@ mod tests {
         // Too deep to go down by recursion. macOS takes minutes for as much.
         let depth = if cfg!(target_os = "linux") { 5000 } else { 500 };
         let mut dir = OwnedFd::from(fs::File::open(tree.join("a")).unwrap());
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: the calls get valid pointers and open descriptors.
+        // SAFETY: the calls get C strings and open descriptors.
         unsafe {
-            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-            limit.rlim_cur = limit.rlim_max.min(8192);
-            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-            for _ in 0..(limit.rlim_cur - 512).min(depth) {
+            for _ in 0..depth {
                 assert_eq!(libc::mkdirat(dir.as_raw_fd(), c"d".as_ptr(), 0o755), 0);
                 let fd = libc::openat(dir.as_raw_fd(), c"d".as_ptr(), libc::O_DIRECTORY);
                 assert_ne!(fd, -1);
