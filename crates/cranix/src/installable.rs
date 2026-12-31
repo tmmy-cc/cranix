@@ -190,7 +190,7 @@ impl View {
             v.dir = StoreDir::new(cache.info()?.store_dir);
             v.cache = Some((cache, u));
         } else if let Some(u) = &cli.remote {
-            let mut s = remote::Session::open(u)?;
+            let mut s = remote::Session::with_settings(u, cli)?;
             v.dir = s.store_dir()?;
             v.daemon = Some(s);
             // A home directory that cannot be written to has none.
@@ -201,7 +201,7 @@ impl View {
             if cli.store.is_none()
                 && let Some(u) = crate::auto_daemon()
             {
-                v.daemon = Some(remote::Session::open(&u)?);
+                v.daemon = Some(remote::Session::with_settings(&u, cli)?);
             }
             v.local = Some(store);
         }

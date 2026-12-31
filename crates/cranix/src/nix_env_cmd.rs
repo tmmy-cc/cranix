@@ -1454,7 +1454,7 @@ impl Presence {
             .collect();
         // The daemon that `--store` names knows what is valid.
         if let Some(u) = &cli.remote {
-            let mut session = crate::remote::Session::open(u)?;
+            let mut session = crate::remote::Session::with_settings(u, cli)?;
             return Ok(Presence {
                 valid: session.query_valid_paths(&paths)?,
                 substitutable: session.query_substitutable_paths(&paths)?,

@@ -169,7 +169,7 @@ pub struct Session {
     conn: Box<dyn RemoteStore>,
     /// Whether the store is a daemon of this machine.
     local: bool,
-    /// Whether the daemon has the settings of the command already.
+    /// Whether every build has the settings that the daemon got already.
     configured: bool,
 }
 
@@ -191,9 +191,18 @@ impl Session {
     }
 
     /// Copies the closures of the derivations from `eval` and prints what
-    /// building the outputs `wanted` on the daemon would do.
-    pub fn show_missing(&mut self, eval: &Store, wanted: &Wanted) -> Result<(), String> {
-        let m = self.missing(Some(eval), wanted, &[])?;
+    /// building the outputs `wanted` and making the paths `opaque` valid on
+    /// the daemon would do.
+    pub fn show_missing(
+        &mut self,
+        eval: &Store,
+        wanted: &Wanted,
+        opaque: &[StorePath],
+    ) -> Result<(), String> {
+        // A build reads what `eval` has from there.
+        let lacks = |p: &&StorePath| !eval.is_valid(p);
+        let opaque: Vec<StorePath> = opaque.iter().filter(lacks).cloned().collect();
+        let m = self.missing(Some(eval), wanted, &opaque)?;
         crate::print_plan(self.conn.store_dir(), &m, &eval.build_order(&m));
         Ok(())
     }
@@ -246,11 +255,14 @@ impl Session {
         self.realise_with(eval, wanted, opts, true)
     }
 
-    /// A connection on which the settings of a command apply.
-    fn with_settings(uri: &StoreUri, cli: &crate::Cli) -> Result<Session, String> {
+    /// A connection on which the settings of a command apply, for what may
+    /// substitute or build, or tells what that would take. Another machine
+    /// keeps its own.
+    pub fn with_settings(uri: &StoreUri, cli: &crate::Cli) -> Result<Session, String> {
         let mut s = Session::open(uri)?;
-        s.set_options(&crate::build_options(cli))?;
-        s.configured = true;
+        if s.local {
+            s.set_options(&crate::build_options(cli))?;
+        }
         Ok(s)
     }
 
@@ -380,6 +392,11 @@ impl Session {
             true => Ok(()),
             false => Err(failed.join("\n")),
         }
+    }
+
+    /// The connection itself.
+    pub fn into_conn(self) -> Box<dyn RemoteStore> {
+        self.conn
     }
 
     /// Whether the store is a daemon of this machine.
@@ -651,7 +668,11 @@ impl Builds {
         let mut kept = self.session.borrow_mut();
         let session = match &mut *kept {
             Some(s) => s,
-            None => kept.insert(Session::with_settings(uri, &self.cli)?),
+            None => {
+                let mut s = Session::with_settings(uri, &self.cli)?;
+                s.configured = s.local;
+                kept.insert(s)
+            }
         };
         let r = f(session);
         // A build that failed leaves a connection that works.

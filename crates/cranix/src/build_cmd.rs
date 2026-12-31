@@ -521,8 +521,8 @@ fn dry_run(
     }
     let mut session = match &cli.remote {
         Some(u) => {
-            let mut s = remote::Session::open(u)?;
-            s.show_missing(store, &wanted)?;
+            let mut s = remote::Session::with_settings(u, cli)?;
+            s.show_missing(store, &wanted, opaque)?;
             Some(s)
         }
         None => {

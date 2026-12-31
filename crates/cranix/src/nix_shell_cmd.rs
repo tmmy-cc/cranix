@@ -430,6 +430,10 @@ fn enter(cli: &Cli, ev: &Rc<Eval>, a: &Args, drv_path: &StorePath) -> Result<(),
             all.add(d, Some(&[o.clone()].into()));
         }
         let srcs: Vec<StorePath> = drv.input_srcs.iter().cloned().collect();
+        if let Some(u) = &cli.remote {
+            let mut s = crate::remote::Session::with_settings(u, cli)?;
+            return s.show_missing(&ev.store, &all, &srcs);
+        }
         let m = ev
             .store
             .query_missing(&all, &srcs, cli.settings.build.substitution())?;

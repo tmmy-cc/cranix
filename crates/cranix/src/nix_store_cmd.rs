@@ -131,7 +131,9 @@ pub fn run(cli: &Cli, args: &[String]) -> Result<(), String> {
             let paths = paths.collect::<Result<Vec<_>, _>>()?;
             let wanted = Default::default();
             let missing = match &cli.remote {
-                Some(u) => remote::Session::open(u)?.missing(None, &wanted, &paths)?,
+                Some(u) => {
+                    remote::Session::with_settings(u, cli)?.missing(None, &wanted, &paths)?
+                }
                 None => store.query_missing(&wanted, &paths, cli.settings.build.substitution())?,
             };
             for p in &missing.unknown {
@@ -158,7 +160,7 @@ fn print_env(cli: &Cli, drv: &str) -> Result<(), String> {
 
 fn verify(cli: &Cli, contents: bool, repair: bool) -> Result<(), String> {
     let left = match &cli.remote {
-        Some(u) => remote::Session::open(u)?.verify_store(contents, repair)?,
+        Some(u) => remote::Session::with_settings(u, cli)?.verify_store(contents, repair)?,
         None => {
             let mut opts = crate::build_options(cli);
             remote::configure_builders(&mut opts, &cli.settings.builders)?;
