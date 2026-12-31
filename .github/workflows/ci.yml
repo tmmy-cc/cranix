@@ -145,6 +145,9 @@ jobs:
         run: |
           .github/dev tests/crash-safety.sh 3
           .github/dev tests/gc-while-building.sh 3
+      - name: a full disk
+        timeout-minutes: 10
+        run: .github/dev tests/disk-full.sh 5
       - name: soak test (two minutes)
         timeout-minutes: 20
         run: SOAK_OP_TIMEOUT=120 .github/dev tests/soak.sh 120

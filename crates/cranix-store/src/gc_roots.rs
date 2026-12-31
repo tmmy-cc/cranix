@@ -121,6 +121,14 @@ impl Store {
         extra_roots: &dyn Fn() -> BTreeSet<StorePath>,
         max_freed: u64,
     ) -> Result<Option<(Vec<StorePath>, u64)>> {
+        // Before the lock and the socket, which need space themselves.
+        if match action {
+            GcAction::ReturnLive | GcAction::ReturnDead => false,
+            GcAction::DeleteDead => max_freed > 0,
+            _ => true,
+        } {
+            self.free_reserve();
+        }
         let session = match self.unrestrained_gc {
             true => None,
             false => match self.nix().start_gc()? {
@@ -151,9 +159,6 @@ impl Store {
             GcAction::DeleteDead => max_freed > 0,
             _ => true,
         };
-        if deleting {
-            self.free_reserve();
-        }
         // The paths that running builds and clients use stay in any case.
         let mut roots = match action {
             GcAction::DeleteDespiteRoots => BTreeSet::new(),
