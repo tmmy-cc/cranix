@@ -39,7 +39,7 @@ pub fn remove_tree(p: &Path) {
 /// Where the host's `/nix/store` holds `p`, when this store's objects
 /// live elsewhere but share its logical directory.
 pub fn host_path(store: &Store, p: &StorePath) -> Option<PathBuf> {
-    if store.dir.as_str() != "/nix/store" {
+    if store.dir.as_str() != "/nix/store" || !store.shares_host() {
         return None;
     }
     let host = Path::new("/nix/store").join(p.base_name());

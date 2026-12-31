@@ -179,7 +179,10 @@ pub(crate) fn plan(
     inputs: &BTreeSet<StorePath>,
     opts: &BuildOptions,
 ) -> Result<Option<Spec>> {
-    if opts.sandbox == SandboxMode::Disabled {
+    // Only a sandbox shows a builder the objects of a relocated store at
+    // their paths, so such a store has one whatever the setting, as in Nix.
+    let relocated = cfg!(target_os = "linux") && store.is_relocated();
+    if opts.sandbox == SandboxMode::Disabled && !relocated {
         return Ok(None);
     }
     let attrs = DrvAttrs::new(drv)?;
@@ -202,13 +205,19 @@ pub(crate) fn plan(
             }
             true
         }
-        SandboxMode::Relaxed => sandboxed && !no_chroot,
-        SandboxMode::Disabled => unreachable!(),
+        SandboxMode::Relaxed => relocated || (sandboxed && !no_chroot),
+        SandboxMode::Disabled => relocated,
     };
     if !chroot && cfg!(target_os = "linux") {
         return Ok(None);
     }
     if !available() {
+        if relocated {
+            return Err(
+                "this system does not support the kernel namespaces that are required for sandboxing, which is required for building in a diverted store"
+                    .into(),
+            );
+        }
         if opts.sandbox_fallback {
             warn_unavailable(opts.logger.as_ref());
             return Ok(None);
@@ -231,20 +240,25 @@ pub(crate) fn plan(
     // Store paths among the sandbox paths bring their closure along.
     let mut extra_store_paths = BTreeSet::new();
     for p in paths.values() {
-        if let Some((sp, _)) = store.dir.to_store_path(&p.source) {
+        // The host's store may have it where a relocated one does not.
+        if let Some((sp, _)) = store.dir.to_store_path(&p.source)
+            && (!relocated || store.is_valid(&sp))
+        {
             extra_store_paths.insert(sp);
         }
     }
-    for sp in store.closure(extra_store_paths)? {
-        let s = store.dir.print(&sp);
-        paths.insert(
-            s.clone(),
-            ChrootPath {
-                source: s,
-                optional: false,
-            },
-        );
-    }
+    let at_its_path = |p: &StorePath| {
+        let source = match relocated {
+            true => store.real_path(p).to_string_lossy().into_owned(),
+            false => store.dir.print(p),
+        };
+        let path = ChrootPath {
+            source,
+            optional: false,
+        };
+        (store.dir.print(p), path)
+    };
+    paths.extend(store.closure(extra_store_paths)?.iter().map(at_its_path));
 
     for dep in attrs.get_strings("__impureHostDeps") {
         let canon = canon_path(&dep);
@@ -285,16 +299,7 @@ pub(crate) fn plan(
         }
     }
 
-    for p in inputs {
-        let s = store.dir.print(p);
-        paths.insert(
-            s.clone(),
-            ChrootPath {
-                source: s,
-                optional: false,
-            },
-        );
-    }
+    paths.extend(inputs.iter().map(at_its_path));
 
     Ok(Some(Spec {
         chroot,

@@ -159,6 +159,8 @@ pub struct Store {
     /// Whose temporary roots this handle adds; those of the process if
     /// nobody's.
     holder: Option<Arc<nixdb::Holder>>,
+    /// See [`Store::stand_alone`].
+    alone: bool,
 }
 
 /// Roots a path in the store of the host.
@@ -407,6 +409,7 @@ impl Store {
             ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
+            alone: false,
             policy: Default::default(),
             auto_gc: Default::default(),
             holder: None,
@@ -472,6 +475,7 @@ impl Store {
             policy: Arc::clone(&self.policy),
             auto_gc: Arc::clone(&self.auto_gc),
             holder: self.holder.clone(),
+            alone: self.alone,
         }
     }
 
@@ -500,6 +504,7 @@ impl Store {
             ignore_delete_failure: false,
             resolved: Default::default(),
             unrestrained_gc: false,
+            alone: false,
             policy: Default::default(),
             auto_gc: Default::default(),
             holder: None,
@@ -616,8 +621,29 @@ impl Store {
         Store::open(dir, real, root.join("nix/var/cranix"))
     }
 
+    /// Whether the objects are kept in another directory than the one that
+    /// their paths name, as in a chroot store.
+    pub fn is_relocated(&self) -> bool {
+        Path::new(self.dir.as_str()) != self.real
+    }
+
+    /// Has a relocated store keep every object it needs itself, as one that
+    /// builds has to. Without this, objects of the host's store at the same
+    /// location count as present: the store of an evaluation, whose results
+    /// go to a daemon, need not copy them.
+    pub fn stand_alone(&mut self) {
+        self.alone = true;
+    }
+
+    /// Whether objects that only the host's store has count as present.
+    pub fn shares_host(&self) -> bool {
+        self.is_relocated() && !self.alone
+    }
+
+    /// Whether builders can run on this store. In a relocated one they need
+    /// a sandbox that shows them the objects at their paths, which Linux has.
     pub fn can_build(&self) -> bool {
-        Path::new(self.dir.as_str()) == self.real
+        cfg!(target_os = "linux") || !self.is_relocated()
     }
 
     pub fn state_dir(&self) -> &Path {
@@ -714,7 +740,7 @@ impl Store {
     /// is not registered, and does not count.
     pub fn is_readable(&self, p: &StorePath) -> bool {
         let there = self.readable_path(p);
-        self.is_valid(p) || there != self.real_path(p) && there.exists()
+        self.is_valid(p) || self.shares_host() && there != self.real_path(p) && there.exists()
     }
 
     /// Keeps `p` from being collected by Nix while this handle lives,
@@ -769,7 +795,7 @@ impl Store {
         if let Some(info) = self.query_info(p)? {
             return Ok(info.references);
         }
-        if self.can_build() {
+        if !self.shares_host() {
             return Ok(BTreeSet::new());
         }
         let row = match self.host_database()? {
@@ -841,7 +867,7 @@ impl Store {
     /// Such references, with their closures, are registered here from the
     /// host's Nix database first.
     fn import_host_references(&self, info: &PathInfo) -> Result<()> {
-        if self.can_build() {
+        if !self.shares_host() {
             return Ok(());
         }
         let missing: Vec<StorePath> = info
