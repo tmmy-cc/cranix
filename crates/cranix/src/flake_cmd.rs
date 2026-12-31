@@ -450,7 +450,8 @@ pub fn realise_opt(
     }
     let mut built = Outputs::new();
     if !missing.is_empty() {
-        if tells {
+        // The connection to a daemon tells it itself.
+        if tells && cli.remote.is_none() {
             announce(ev, cli, &missing, crate::print_missing)?;
         }
         built = build_with(ev, cli, &missing.iter().collect(), opts)?;
@@ -481,7 +482,7 @@ pub fn announce(
     }
     match &cli.remote {
         Some(u) => {
-            let mut s = crate::remote::Session::open(u)?;
+            let mut s = crate::remote::Session::with_settings(u, cli)?;
             let m = s.missing(Some(&ev.store), &wanted, &[])?;
             print(&ev.store.dir, &m, &ev.store.build_order(&m));
             Ok(())

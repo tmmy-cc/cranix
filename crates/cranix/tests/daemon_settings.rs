@@ -137,3 +137,87 @@ fn only_a_local_daemon_gets_the_settings() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The daemon plans a build with the caches that the user names.
+#[test]
+fn a_plan_uses_the_settings() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("cranix-dplan-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("x.nix"),
+        r#"derivation { name = "planned"; system = builtins.currentSystem;
+          builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; }"#,
+    )
+    .unwrap();
+    let text = |c: &mut Command| {
+        let o = c.output().unwrap();
+        let err = String::from_utf8(o.stderr).unwrap();
+        assert!(o.status.success(), "{err}");
+        (String::from_utf8(o.stdout).unwrap(), err)
+    };
+    // The same store directory, with the path only in the cache.
+    let (store, other) = (root.join("s"), root.join("other"));
+    let cache = format!("file://{}", root.join("cache").display());
+    let make = |args: &[&str]| {
+        text(
+            cranix(&root)
+                .env("CRANIX_STORE", &store)
+                .args(args)
+                .current_dir(&root),
+        )
+        .0
+    };
+    let path = make(&["build", "--no-link", "--print-out-paths", "x.nix"]);
+    make(&["copy", "--to", &cache, path.trim()]);
+    fs::rename(&store, &other).unwrap();
+
+    let socket = root.join("sock");
+    let _daemon = Stop(
+        cranix(&root)
+            .env("CRANIX_STORE", &store)
+            .env("NIX_CONFIG", "substituters =\nrequire-sigs = false")
+            .args(["daemon", "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..500 {
+        if UnixStream::connect(&socket).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let uri = format!(
+        "unix://{}?store={}",
+        socket.display(),
+        store.join("store").display()
+    );
+    let plan = |caches: &str| {
+        text(
+            cranix(&root)
+                .current_dir(&root)
+                .args(["--store", &uri, "--option", "substituters", caches])
+                .args(["build", "--dry-run", "x.nix"]),
+        )
+        .1
+    };
+    let err = plan("");
+    assert!(err.contains("will be built"), "{err}");
+    let err = plan(&cache);
+    assert!(err.contains("will be fetched"), "{err}");
+    // A build tells it once.
+    let o = cranix(&root)
+        .current_dir(&root)
+        .args(["--store", &uri, "sbom", "x.nix"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(err.matches("will be built").count(), 1, "{err}");
+    let _ = fs::remove_dir_all(&root);
+}

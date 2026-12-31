@@ -169,7 +169,7 @@ pub struct Session {
     conn: Box<dyn RemoteStore>,
     /// Whether the store is a daemon of this machine.
     local: bool,
-    /// Whether the daemon has the settings of the command already.
+    /// Whether every build has the settings that the daemon got already.
     configured: bool,
 }
 
@@ -246,11 +246,11 @@ impl Session {
         self.realise_with(eval, wanted, opts, true)
     }
 
-    /// A connection on which the settings of a command apply.
-    fn with_settings(uri: &StoreUri, cli: &crate::Cli) -> Result<Session, String> {
+    /// A connection on which the settings of a command apply, for what may
+    /// substitute or build, or tells what that would take.
+    pub fn with_settings(uri: &StoreUri, cli: &crate::Cli) -> Result<Session, String> {
         let mut s = Session::open(uri)?;
         s.set_options(&crate::build_options(cli))?;
-        s.configured = true;
         Ok(s)
     }
 
@@ -651,7 +651,11 @@ impl Builds {
         let mut kept = self.session.borrow_mut();
         let session = match &mut *kept {
             Some(s) => s,
-            None => kept.insert(Session::with_settings(uri, &self.cli)?),
+            None => {
+                let mut s = Session::with_settings(uri, &self.cli)?;
+                s.configured = true;
+                kept.insert(s)
+            }
         };
         let r = f(session);
         // A build that failed leaves a connection that works.

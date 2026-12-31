@@ -27,7 +27,7 @@ pub fn cmd_repair(cli: &Cli, args: &[String]) -> Result<(), String> {
 /// Fetches or builds the store path `p` again.
 pub fn repair_path(cli: &Cli, p: &cranix_core::StorePath) -> Result<(), String> {
     if let Some(u) = &cli.remote {
-        return remote::Session::open(u)?.repair(std::slice::from_ref(p));
+        return remote::Session::with_settings(u, cli)?.repair(std::slice::from_ref(p));
     }
     let mut opts = crate::build_options(cli);
     remote::configure_builders(&mut opts, &cli.settings.builders)?;
