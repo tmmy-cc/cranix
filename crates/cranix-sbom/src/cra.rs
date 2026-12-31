@@ -145,13 +145,17 @@ pub struct Release {
     pub version: String,
     pub released: i64,
     pub support_until: Option<i64>,
+    /// The SHA-256 digest of its manifest, which has those of its files.
+    pub digest: String,
     /// The findings that were open, by identifier and component.
     pub findings: BTreeMap<String, BTreeMap<String, Seen>>,
     subject: Vec<(String, String)>,
 }
 
 impl Release {
-    pub fn parse(dir: &str, st: &Value) -> Result<Release> {
+    /// Reads the manifest `data` of the release in the directory `dir`.
+    pub fn parse(dir: &str, data: &[u8]) -> Result<Release> {
+        let st: Value = serde_json::from_slice(data).map_err(|e| format!("parsing it: {e}"))?;
         if st["predicateType"] != PREDICATE_TYPE || st["predicate"]["version"] != VERSION {
             return Err(format!(
                 "it is no statement '{PREDICATE_TYPE}' of version {VERSION}"
@@ -197,6 +201,7 @@ impl Release {
             version: text(p, "productVersion")?,
             released,
             support_until: time("supportUntil")?,
+            digest: Hash::sha256(data).to_base16(),
             findings,
             subject,
         })
@@ -484,6 +489,7 @@ impl Case<'_> {
                     "version": r.version,
                     "released": rfc3339(r.released),
                     "supportUntil": r.support_until.map(rfc3339),
+                    "manifestSha256": r.digest,
                 });
                 match e {
                     Effect::Affected(c) => {
@@ -624,6 +630,19 @@ impl Case<'_> {
             ));
         }
         line("");
+        line(&format!(
+            "The drafts rest on these releases, by the SHA-256 digest of their `{MANIFEST}`:"
+        ));
+        line("");
+        for (r, _) in &self.releases {
+            line(&format!(
+                "- {} {}: `{}`",
+                plain(&r.product),
+                plain(&r.version),
+                r.digest
+            ));
+        }
+        line("");
         let affected: Vec<String> = self
             .releases
             .iter()
@@ -740,7 +759,7 @@ mod tests {
             "version": VERSION, "product": "p", "productVersion": version,
             "released": released, "supportUntil": "2030-01-01", "findings": findings,
         }});
-        Release::parse(&format!("p-{version}"), &st).unwrap()
+        Release::parse(&format!("p-{version}"), st.to_string().as_bytes()).unwrap()
     }
 
     fn finding(exploited: bool) -> Finding {
@@ -847,6 +866,7 @@ mod tests {
         assert_eq!(j["deadlines"]["notification"], "2026-10-04T12:00:00Z");
         assert_eq!(j["deadlines"]["finalReport"], "2026-10-17T00:00:00Z");
         assert_eq!(j["releases"][1]["status"], "affected");
+        assert_eq!(j["releases"][1]["manifestSha256"], rs[1].digest);
         let m = case.markdown();
         for want in [
             "2026-10-02T12:00:00Z (12 hours left)",
@@ -854,6 +874,7 @@ mod tests {
             "The scan does not find it in p 2 of 2026-10-03.",
             "exploited since 2026-10-01",
             "[TO FILL IN: Member States]",
+            &format!("- p 1: `{}`", rs[1].digest),
         ] {
             assert!(m.contains(want), "{want}\n{m}");
         }
@@ -878,7 +899,7 @@ mod tests {
         let p = json!({ "version": VERSION, "product": "p", "productVersion": "1", "released": "2026-01-01" });
         let st = manifest(&dir, p).unwrap();
         std::fs::write(dir.join(MANIFEST), st.to_string()).unwrap();
-        let r = Release::parse("d", &st).unwrap();
+        let r = Release::parse("d", st.to_string().as_bytes()).unwrap();
         r.check(&dir).unwrap();
         assert_eq!(r.below("vex/").collect::<Vec<_>>(), ["vex/b"]);
         assert_eq!(r.read(&dir, "a").unwrap(), b"a");
@@ -890,7 +911,7 @@ mod tests {
         assert!(r.read(&dir, "a").unwrap_err().contains("changed"));
         let mut bad = st;
         bad["subject"][0]["name"] = "../x".into();
-        assert!(Release::parse("d", &bad).is_err());
+        assert!(Release::parse("d", bad.to_string().as_bytes()).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

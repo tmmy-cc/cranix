@@ -409,8 +409,8 @@ fn releases(top: &Path) -> Result<Vec<Release>, String> {
             );
             continue;
         }
-        let st = parse(&read(&file)?, &file)?;
-        out.push(Release::parse(&name, &st).map_err(|e| format!("'{}': {e}", file.display()))?);
+        let data = read(&file)?;
+        out.push(Release::parse(&name, &data).map_err(|e| format!("'{}': {e}", file.display()))?);
     }
     if out.is_empty() {
         return Err(format!("'{}' has no releases", top.display()));
@@ -744,7 +744,8 @@ fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
 
 fn verify_one(dir: &Path, keys: &[PublicKey]) -> Result<String, String> {
     let (plain, signed) = (dir.join(cra::MANIFEST), dir.join(cra::ENVELOPE));
-    let st = parse(&read(&plain)?, &plain)?;
+    let data = read(&plain)?;
+    let st = parse(&data, &plain)?;
     if !signed.exists() {
         return Err("it is not signed".into());
     }
@@ -752,7 +753,7 @@ fn verify_one(dir: &Path, keys: &[PublicKey]) -> Result<String, String> {
     if v.payload_type != dsse::IN_TOTO_PAYLOAD_TYPE || parse(&v.payload, &signed)? != st {
         return Err(format!("{} and {} differ", cra::MANIFEST, cra::ENVELOPE));
     }
-    let r = Release::parse("", &st)?;
+    let r = Release::parse("", &data)?;
     r.check(dir)?;
     Ok(format!(
         "{} {} of {}: signed by {}",

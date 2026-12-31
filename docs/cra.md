@@ -83,8 +83,11 @@ CVE-2026-1234 affects 1 of 2 kept releases; a person has to check and submit the
 ```
 
 The draft has the affected releases, for each product the first later release
-without the finding, the severity and the description, a section for each notification, and marks what a person has to
-fill in. `--json` gives the facts for another program.
+without the finding, the severity and the description, a section for each
+notification, and marks what a person has to fill in. It names each release by
+the SHA-256 digest of its `release.json`, which has the digests of all its files,
+so that the draft tells later which SBOM and scan it was made from. `--json`
+gives the facts for another program.
 
 | Notification | Due | Counts from |
 |---|---|---|
