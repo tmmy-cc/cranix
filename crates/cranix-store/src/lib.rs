@@ -46,6 +46,7 @@ pub mod settings;
 pub mod signer;
 pub mod sources;
 pub mod ssh;
+mod store_source;
 pub mod substitute;
 pub mod transfer;
 pub mod unpack_channel;

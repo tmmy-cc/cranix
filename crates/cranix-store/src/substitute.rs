@@ -100,7 +100,7 @@ impl Substituters {
         }
         let mut caches = Vec::new();
         for u in &s.substituters {
-            match open_cache(u, s) {
+            match open_substituter(u, s) {
                 Ok(c) => caches.push(c),
                 Err(e) => crate::note!("warning: ignoring substituter: {e}"),
             }
@@ -121,6 +121,19 @@ impl Substituters {
     /// The keys substitutes must be signed by.
     pub fn keys(&self) -> &[PublicKey] {
         &self.keys
+    }
+}
+
+/// Opens the substituter `url`, which may be a store of this machine:
+/// `auto`, `daemon`, `local?root=…` or a directory.
+fn open_substituter(url: &str, s: &Settings) -> Result<BinaryCache> {
+    let base = url.split('?').next().unwrap_or(url);
+    let is_store = matches!(base, "auto" | "daemon" | "local")
+        || base.starts_with('/')
+        || base.starts_with("local://");
+    match is_store {
+        true => BinaryCache::open_substituter(url),
+        false => open_cache(url, s),
     }
 }
 
@@ -994,6 +1007,55 @@ mod tests {
         assert_eq!(dst.query_sigs(&b).unwrap().len(), 1);
         assert_eq!(fs::read(dst.real_path(&a)).unwrap(), b"leaf");
         assert!(plain.is_valid(&a) && plain.is_valid(&b));
+        fsutil::remove_all(&root).unwrap();
+    }
+
+    /// Another store of this machine serves as a substituter, under the same
+    /// rules for signatures as a cache.
+    #[test]
+    fn substitutes_from_a_local_store() {
+        let root = std::env::temp_dir().join(format!("cranix-subst-store-{}", std::process::id()));
+        let _ = fsutil::remove_all(&root);
+        let src = Store::open_chroot(&root.join("src")).unwrap();
+        let a = src.add_text("a", b"leaf", &BTreeSet::new()).unwrap();
+        let name = "00000000000000000000000000000000-b";
+        let b = StorePath::from_base_name(name).unwrap();
+        fs::write(src.real_path(&b), src.dir.print(&a)).unwrap();
+        let (nar_hash, nar_size) = Store::nar_hash(&src.real_path(&b)).unwrap();
+        src.register(&PathInfo {
+            path: b.clone(),
+            nar_hash,
+            nar_size,
+            references: [a.clone()].into(),
+            deriver: None,
+            ca: None,
+        })
+        .unwrap();
+        let dst = Store::open_chroot(&root.join("dst")).unwrap();
+        let with = |url: String| {
+            let mut s = Settings::default();
+            s.set("substituters", &url).unwrap();
+            dst.with_substituters(Substituters::from_settings(&s).unwrap())
+        };
+        let src_root = root.join("src");
+        let src_root = src_root.display();
+        let unsigned = with(format!("local?root={src_root}"));
+        assert!(!unsigned.substitutable(std::slice::from_ref(&b)));
+        assert!(with(format!("{src_root}")).substitutable(std::slice::from_ref(&a)));
+        assert!(with(format!("local://{src_root}/")).substitutable(std::slice::from_ref(&a)));
+
+        let trusted = with(format!("local?root={src_root}&trusted=1"));
+        let left = trusted.substitute_paths(std::slice::from_ref(&b)).unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(dst.verify(&a).unwrap() && dst.verify(&b).unwrap());
+        assert_eq!(dst.query_info(&b).unwrap().unwrap().references, [a].into());
+
+        // A file that is gone from the source fails the copy with the reason.
+        let c = src.add_text("c", b"gone", &BTreeSet::new()).unwrap();
+        fs::remove_file(src.real_path(&c)).unwrap();
+        let left = trusted.substitute_paths(std::slice::from_ref(&c)).unwrap();
+        assert_eq!(left, [c.clone()].into());
+        assert!(!dst.real_path(&c).exists());
         fsutil::remove_all(&root).unwrap();
     }
 
