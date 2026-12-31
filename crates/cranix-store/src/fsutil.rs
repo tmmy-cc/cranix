@@ -1,6 +1,7 @@
-use std::ffi::OsStr;
+use std::ffi::{CStr, CString, OsStr};
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
@@ -26,17 +27,113 @@ pub fn remove_all(p: &Path) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("removing '{}': {e}", p.display())),
     };
-    // Root can remove a tree whatever its modes are. This way follows no
-    // link that a build user puts in the place of a directory meanwhile.
     // SAFETY: geteuid cannot fail.
     if md.is_dir() && unsafe { libc::geteuid() } == 0 {
-        match fs::remove_dir_all(p) {
-            // A root without the capability to pass over modes.
-            Err(e) if e.raw_os_error() == Some(libc::EACCES) => {}
-            r => return r.map_err(|e| format!("removing '{}': {e}", p.display())),
-        }
+        return remove_tree(p).map_err(|e| format!("removing '{}': {e}", p.display()));
     }
     remove_node(p, md.is_dir())
+}
+
+/// Removes the directory `p` through descriptors, so that it follows no link
+/// that a build user puts in the place of a directory meanwhile. The depth is
+/// limited by the number of open files alone.
+fn remove_tree(p: &Path) -> io::Result<()> {
+    struct Level {
+        dir: OwnedFd,
+        name: CString,
+        entries: Vec<CString>,
+    }
+    fn open(parent: &OwnedFd, name: CString) -> io::Result<Level> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: the name is a C string, and the new descriptor is ours.
+        let dir = unsafe {
+            let fd = libc::openat(parent.as_raw_fd(), name.as_ptr(), flags);
+            if fd == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedFd::from_raw_fd(fd)
+        };
+        // SAFETY: changes the mode of the directory just opened. Root needs
+        // this where it lacks the capability to pass over modes.
+        unsafe { libc::fchmod(dir.as_raw_fd(), 0o700) };
+        let entries = names(&dir)?;
+        Ok(Level { dir, name, entries })
+    }
+    let bytes = |p: &OsStr| CString::new(p.as_bytes()).map_err(io::Error::from);
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let parent = match parent.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => parent,
+    };
+    let top = OwnedFd::from(fs::File::open(parent)?);
+    let mut levels = vec![open(&top, bytes(name)?)?];
+    while let Some(level) = levels.last_mut() {
+        if let Some(name) = level.entries.pop() {
+            match unlink(&level.dir, &name, 0) {
+                Ok(()) => {}
+                // What it says about a directory differs between systems.
+                Err(e) => match open(&level.dir, name) {
+                    Ok(l) => levels.push(l),
+                    Err(o) if o.kind() == io::ErrorKind::NotFound => {}
+                    Err(o) if o.raw_os_error() == Some(libc::ENOTDIR) => return Err(e),
+                    Err(o) if o.raw_os_error() == Some(libc::ELOOP) => return Err(e),
+                    Err(o) => return Err(o),
+                },
+            }
+        } else {
+            let name = levels.pop().map(|l| l.name).unwrap_or_default();
+            unlink(
+                levels.last().map_or(&top, |l| &l.dir),
+                &name,
+                libc::AT_REMOVEDIR,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `unlinkat`, for which an entry that is gone is removed.
+fn unlink(dir: &OwnedFd, name: &CStr, flags: i32) -> io::Result<()> {
+    // SAFETY: both arguments outlive the call.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        e if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        e => Err(e),
+    }
+}
+
+/// The entries of the open directory `dir`.
+fn names(dir: &OwnedFd) -> io::Result<Vec<CString>> {
+    let fd = dir.try_clone()?.into_raw_fd();
+    // SAFETY: the stream takes the copy over, and closedir closes it.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let e = io::Error::last_os_error();
+        // SAFETY: the stream did not take the copy over.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        return Err(e);
+    }
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: the stream is open, and used by this thread alone. The name
+        // is copied before the next call.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: readdir ends the name with a zero.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+    }
+    // SAFETY: closes the stream, which nothing uses any more.
+    unsafe { libc::closedir(stream) };
+    Ok(names)
 }
 
 fn remove_node(p: &Path, dir: bool) -> Result<()> {
@@ -317,4 +414,49 @@ pub(crate) fn sync_path(p: &Path) -> Result<()> {
             None => Ok(()),
         })
         .map_err(|e| format!("syncing '{}': {e}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trees_are_removed_through_descriptors() {
+        let top = std::env::temp_dir().join(format!("cranix-remove-{}", std::process::id()));
+        let _ = remove_all(&top);
+        let (tree, outside) = (top.join("tree"), top.join("outside"));
+        fs::create_dir_all(tree.join("a/b/c")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("kept"), "").unwrap();
+        fs::write(tree.join("a/f"), "").unwrap();
+        symlink(&outside, tree.join("a/link")).unwrap();
+        symlink("nowhere", tree.join("a/b/dangling")).unwrap();
+        fs::set_permissions(tree.join("a/b"), fs::Permissions::from_mode(0o555)).unwrap();
+        // Too deep to go down by recursion.
+        let mut dir = OwnedFd::from(fs::File::open(tree.join("a")).unwrap());
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the calls get valid pointers and open descriptors.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = limit.rlim_max.min(8192);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            for _ in 0..(limit.rlim_cur - 512).min(5000) {
+                assert_eq!(libc::mkdirat(dir.as_raw_fd(), c"d".as_ptr(), 0o755), 0);
+                let fd = libc::openat(dir.as_raw_fd(), c"d".as_ptr(), libc::O_DIRECTORY);
+                assert_ne!(fd, -1);
+                dir = OwnedFd::from_raw_fd(fd);
+            }
+        }
+        drop(dir);
+        remove_tree(&tree).unwrap();
+        assert!(!tree.exists() && outside.join("kept").exists());
+        // A link in the place of the tree is refused.
+        symlink(&outside, &tree).unwrap();
+        assert!(remove_tree(&tree).is_err());
+        assert!(outside.join("kept").exists());
+        remove_all(&top).unwrap();
+    }
 }

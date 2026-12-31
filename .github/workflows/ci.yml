@@ -122,20 +122,25 @@ jobs:
           .github/dev python3 tests/terminal.py
       - name: binary caches with fake services
         run: |
-          for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder; do
+          for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format; do
             echo "::group::tests/$t.sh"
             .github/dev tests/$t.sh
             echo "::endgroup::"
           done
       - name: drop-in Nix names
         run: .github/dev tests/dropin.sh
-      # Ubuntu keeps user namespaces from programs without a profile; the
-      # tests of the sandbox are skipped without them.
+      # Ubuntu keeps user namespaces from programs without a profile. The
+      # tests of the sandbox are skipped without them, and a store in another
+      # place cannot build.
+      - name: remote builder
+        if: matrix.system == 'aarch64-darwin'
+        run: .github/dev tests/remote-builder.sh
       - name: sandboxed builds
         if: matrix.system != 'aarch64-darwin'
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           .github/dev cargo test --locked -p cranix --test sandbox
+          .github/dev tests/remote-builder.sh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
       - name: builds as root
         if: matrix.system != 'aarch64-darwin'

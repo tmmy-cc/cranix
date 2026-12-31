@@ -1367,6 +1367,9 @@ impl Store {
         opts: &BuildOptions,
     ) -> Result<BTreeMap<String, StorePath>> {
         check_features(drv, opts)?;
+        // Keeps a collection from the sandbox, which has the derivation's
+        // name. A client can send one that the store does not have.
+        self.add_temp_root(drv_path)?;
         // Outputs whose final path is unknown are built at a scratch path
         // and moved once their content hash is known.
         let mut outputs: Vec<(&String, StorePath)> = Vec::new();

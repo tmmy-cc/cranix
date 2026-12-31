@@ -133,8 +133,11 @@ fn let_read(p: &Path) -> Result<()> {
         return Ok(());
     }
     let more = if m.is_dir() { 0o755 } else { 0o644 };
-    fs::set_permissions(p, fs::Permissions::from_mode(m.mode() & 0o7777 | more))
-        .map_err(io_err("setting permissions of", p))?;
+    fs::set_permissions(
+        p,
+        fs::Permissions::from_mode(m.permissions().mode() & 0o7777 | more),
+    )
+    .map_err(io_err("setting permissions of", p))?;
     if m.is_dir() {
         for e in fs::read_dir(p).map_err(io_err("reading", p))? {
             let_read(&e.map_err(io_err("reading", p))?.path())?;
