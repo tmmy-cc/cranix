@@ -432,7 +432,8 @@ mod tests {
         symlink(&outside, tree.join("a/link")).unwrap();
         symlink("nowhere", tree.join("a/b/dangling")).unwrap();
         fs::set_permissions(tree.join("a/b"), fs::Permissions::from_mode(0o555)).unwrap();
-        // Too deep to go down by recursion.
+        // Too deep to go down by recursion. macOS takes minutes for as much.
+        let depth = if cfg!(target_os = "linux") { 5000 } else { 500 };
         let mut dir = OwnedFd::from(fs::File::open(tree.join("a")).unwrap());
         let mut limit = libc::rlimit {
             rlim_cur: 0,
@@ -443,7 +444,7 @@ mod tests {
             assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
             limit.rlim_cur = limit.rlim_max.min(8192);
             assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-            for _ in 0..(limit.rlim_cur - 512).min(5000) {
+            for _ in 0..(limit.rlim_cur - 512).min(depth) {
                 assert_eq!(libc::mkdirat(dir.as_raw_fd(), c"d".as_ptr(), 0o755), 0);
                 let fd = libc::openat(dir.as_raw_fd(), c"d".as_ptr(), libc::O_DIRECTORY);
                 assert_ne!(fd, -1);
