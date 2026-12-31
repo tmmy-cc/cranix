@@ -19,7 +19,7 @@ iterations=${1:-${CRASH_ITERATIONS:-10}}
 seed=${CRASH_SEED:-$$}
 
 cargo build --release --quiet --bin cranix
-cranix=$PWD/target/release/cranix
+cranix=${CARGO_TARGET_DIR:-$PWD/target}/release/cranix
 # Short, so that the daemon's socket path fits.
 tmp=$(cd "$(mktemp -d /tmp/cs.XXXX)" && pwd -P)
 daemon=
@@ -35,11 +35,14 @@ cache=$tmp/cache
 fail() { echo "crash safety: $*" >&2; [ -f "$tmp/daemon.log" ] && tail -20 "$tmp/daemon.log" >&2; exit 1; }
 
 cx() { "$cranix" --store "$s" --option substituters "" --option sandbox false "$@"; }
+# These two are for the background: with `exec` the process of the job is
+# cranix, where a kill would else end only the shell around it.
+cx_job() { exec "$cranix" --store "$s" --option substituters "" --option sandbox false "$@"; }
 via() {
   if [ "$side" = local ]; then
-    "$cranix" --store "$s" --option substituters "" --option sandbox false "$@"
+    cx_job "$@"
   else
-    "$cranix" --store "unix://$tmp/d.sock?store=$s/store" --option substituters "" --option sandbox false "$@"
+    exec "$cranix" --store "unix://$tmp/d.sock?store=$s/store" --option substituters "" --option sandbox false "$@"
   fi
 }
 
@@ -106,7 +109,7 @@ NIX
 }
 
 check_store() {
-  bounded cx store verify --all --check-contents --no-trust > /dev/null 2> "$tmp/verify.err" \
+  bounded cx_job store verify --all --check-contents --no-trust > /dev/null 2> "$tmp/verify.err" \
     || fail "store verify after $1: $(cat "$tmp/verify.err")"
   # A registered path exists, with every path it refers to registered.
   for p in $(cx store ls); do
@@ -119,12 +122,33 @@ check_store() {
 # and runs the operation to its end.
 crash() {
   op=$1
-  max=$2
-  shift 2
+  shift
+  # As the machine is faster or slower, so that most kills hit work.
+  eval "max=\$max_$op"
   [ "$side" = daemon ] && start_daemon
   via "$@" > /dev/null 2>&1 &
   client=$!
   sleep "$(delay "$max")"
+  # Gone already, or else cranix itself, once the shell has started it.
+  tries=0
+  while :; do
+    running=$(ps -o command= -p "$client" 2> /dev/null || true)
+    case $running in
+      "$cranix "*)
+        hits=$((hits + 1))
+        max=$(awk -v m="$max" 'BEGIN { printf "%.3f", m * 1.05 }')
+        break
+        ;;
+      '' | *defunct* | '('*)
+        max=$(awk -v m="$max" 'BEGIN { printf "%.3f", m * 0.7 + 0.005 }')
+        break
+        ;;
+    esac
+    [ $tries -lt 40 ] || fail "the process to kill is '$running'"
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  eval "max_$op=$max"
   if [ "$side" = daemon ]; then
     stop_daemon
   fi
@@ -147,25 +171,27 @@ cx copy --to "file://$cache" $cached > /dev/null 2>&1
 cx store gc > /dev/null 2>&1
 
 kills=0
+hits=0
+# Up to how many seconds after its start each operation is killed.
+max_build=4 max_substitution=1.5 max_copy=1.5 max_gc=0.2
 for side in local daemon; do
   round=0
   while [ "$round" -lt "$iterations" ]; do
     round=$((round + 1))
     echo "crash safety: $side round $round of $iterations"
     chain "$side-$round"
-    crash build 4 build --no-link "$tmp/chain.nix"
+    crash build build --no-link "$tmp/chain.nix"
 
-    crash substitution 1.5 --option require-sigs false copy --from "file://$cache" $cached
+    crash substitution --option require-sigs false copy --from "file://$cache" $cached
 
     rm -rf "$tmp/out-cache"
     # The development shell exports `out`, and a path in the
     # environment of a process is a root on Linux.
     built=$(cx build --no-link "$tmp/chain.nix")
-    crash copy 1.5 copy --to "file://$tmp/out-cache" "$built"
+    crash copy copy --to "file://$tmp/out-cache" "$built"
 
     # Garbage: everything just built and substituted is unrooted.
-    # Short, as removing the files takes a fraction of a second.
-    crash gc 0.2 store gc
+    crash gc store gc
     [ -z "$(cx store ls)" ] || fail "garbage left after gc through $side: $(cx store ls; ls -l "$s/var/nix/temproots"; ps -ax -o pid,ppid,command | grep -F "$tmp" | grep -v grep | cut -c1-150)"
   done
 done
@@ -175,4 +201,5 @@ done
 cx store gc > /dev/null
 left=$(find "$s/var/nix/temproots" -type f 2> /dev/null; find "$s/store" -maxdepth 1 \( -name '.*' ! -name .links -o -name '*.lock' \))
 [ -z "$left" ] || fail "leftovers: $left"
-echo "crash safety: $kills kills survived (seed $seed)"
+[ "$hits" -gt 0 ] || fail "every client had ended before its kill"
+echo "crash safety: $kills kills survived, $hits of them of a client at work (seed $seed)"
