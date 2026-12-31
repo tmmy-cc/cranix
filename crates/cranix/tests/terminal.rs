@@ -266,6 +266,10 @@ fn a_builder_has_no_terminal() {
             &[&args[..], &paths, &["build", "-f", &f, "-o", link]].concat(),
             &[],
         );
+        // A sandbox of macOS allows none inside, as where Nix runs the tests.
+        if sandbox == "true" && !ok && shown.contains("sandbox_apply:") {
+            continue;
+        }
         assert!(ok, "{shown}");
         assert_eq!(fs::read_to_string(link).unwrap(), "no\n", "{shown}");
     }

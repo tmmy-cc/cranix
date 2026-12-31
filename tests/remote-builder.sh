@@ -60,9 +60,12 @@ grep -q "log-marker-$tag" "$tmp/log" || fail "no log from the local build"
 [ "$(cat "$(cat "$tmp/out")")" = "dep top" ] || fail "wrong fallback output"
 echo "ok: falls back to a local build"
 
-# Without a fallback the failure names the builder.
-if "$cranix" --option builders "ssh-ng://nobody@unreachable.invalid x86_64-linux" \
-  build "$tmp/test.nix" --argstr system x86_64-linux --argstr tag "$tag" --no-link 2> "$tmp/log" > /dev/null; then
+# Without a fallback the failure names the builder. The system is one
+# that this machine cannot build for.
+other=x86_64-linux
+[ "$local_system" != "$other" ] || other=aarch64-linux
+if "$cranix" --option builders "ssh-ng://nobody@unreachable.invalid $other" \
+  build "$tmp/test.nix" --argstr system "$other" --argstr tag "$tag" --no-link 2> "$tmp/log" > /dev/null; then
   fail "built with no reachable builder"
 fi
 grep -q "cannot build .* on any remote machine" "$tmp/log" || { cat "$tmp/log"; fail "unclear error"; }
