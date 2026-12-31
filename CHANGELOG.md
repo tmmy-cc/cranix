@@ -21,6 +21,9 @@ names the Nix release it is compatible with.
 - With a daemon, `build --dry-run` lists store paths that will be fetched, and `nix-shell --dry-run` plans for the store of the daemon
 - Another machine reached with `ssh-ng` keeps its own settings for lookups and plans
 - `cranix run`, `shell`, `sbom` and `nix-shell` with a daemon tell once what will be built and fetched, where they told it twice
+- On Linux, builds run in a store below another root, `--store local?root=DIR` or `nix-build --store DIR`, as `nixos-install` needs, and in the store of a user without a daemon. They always use the sandbox there, as in Nix. Such a store holds everything it needs itself and takes nothing from `/nix/store` unasked
+- Another store of the machine serves as a substituter, as `auto?trusted=1`, `local?root=DIR` or `DIR` in `substituters`. `nixos-install` copies the packages of the installer this way
+- `nix-env --set` accepts settings such as `--extra-substituters`, copies a path that the store lacks from a substituter, and refuses one that nobody has
 - `cranix provenance` describes the outputs that are in the store, where it used to fail when a cache gave only some of them
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
