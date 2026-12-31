@@ -774,7 +774,7 @@ pub fn cmd_profile(
             let mut prev: Option<(u64, String)> = None;
             let mut first = true;
             for g in profiles::generations(&profile)? {
-                let target = std::fs::read_link(&g.path)
+                let target = cranix_store::fsutil::read_link(&g.path)
                     .map_err(|e| format!("reading '{}': {e}", g.path.display()))?;
                 let target = target.to_string_lossy().into_owned();
                 if let Some((n, before)) = &prev {

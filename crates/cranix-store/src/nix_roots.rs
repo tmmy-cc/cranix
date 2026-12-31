@@ -74,7 +74,7 @@ impl Store {
                 self.find_nix_roots(&e.path(), follow, out)?;
             }
         } else if md.file_type().is_symlink() {
-            let Some(target) = readable(path, fs::read_link(path))? else {
+            let Some(target) = readable(path, crate::fsutil::read_link(path))? else {
                 return Ok(());
             };
             let target = target_of(path, target);

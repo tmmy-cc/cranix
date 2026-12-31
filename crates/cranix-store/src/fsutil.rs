@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cranix_core::{nar, seal};
 
@@ -16,6 +16,22 @@ pub fn write_atomic(dest: &Path, data: &[u8]) -> Result<()> {
         .map_err(|e| format!("writing '{}': {e}", tmp.display()))?;
     drop(f);
     fs::rename(&tmp, dest).map_err(|e| format!("renaming to '{}': {e}", dest.display()))
+}
+
+/// The target of a link that others may replace meanwhile. On macOS
+/// `readlink` can fail with `EINVAL` then, as for a path that is no link,
+/// although there is one all the time.
+pub fn read_link(path: &Path) -> io::Result<PathBuf> {
+    loop {
+        match fs::read_link(path) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                if !fs::symlink_metadata(path)?.is_symlink() {
+                    return Err(e);
+                }
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Removes a file or tree, making directories writable first since store
@@ -307,4 +323,48 @@ pub(crate) fn sync_path(p: &Path) -> Result<()> {
             None => Ok(()),
         })
         .map_err(|e| format!("syncing '{}': {e}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_that_are_replaced_stay_readable() {
+        let d = std::env::temp_dir().join(format!("cranix-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir(&d).unwrap();
+        let links: Vec<_> = (0..20).map(|i| d.join(i.to_string())).collect();
+        for l in &links {
+            symlink("target", l).unwrap();
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        std::thread::scope(|s| {
+            for w in 0..2 {
+                let (links, done) = (&links, &done);
+                s.spawn(move || {
+                    while !done.load(ordering) {
+                        for l in links {
+                            let new = l.with_extension(w.to_string());
+                            symlink("target", &new).unwrap();
+                            fs::rename(&new, l).unwrap();
+                        }
+                    }
+                });
+            }
+            let start = std::time::Instant::now();
+            let mut result = Ok(());
+            while result.is_ok() && start.elapsed().as_secs() < 2 {
+                result = links.iter().try_for_each(|l| read_link(l).map(|_| ()));
+            }
+            done.store(true, ordering);
+            result.unwrap();
+        });
+        let file = d.join("file");
+        fs::write(&file, "").unwrap();
+        let e = read_link(&file).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        let _ = fs::remove_dir_all(&d);
+    }
 }

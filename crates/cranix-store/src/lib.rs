@@ -1411,7 +1411,7 @@ impl Store {
                 if inside(&target) {
                     break;
                 }
-                let t = match fs::read_link(&target) {
+                let t = match fsutil::read_link(&target) {
                     // The target is no link.
                     Err(e) if e.kind() == io::ErrorKind::InvalidInput => break,
                     r => nix_roots::readable(&target, r)?,
