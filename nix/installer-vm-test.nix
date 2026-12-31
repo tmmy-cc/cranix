@@ -3,7 +3,8 @@
 # and uninstalls it again, checking that nothing is left. A second machine
 # has a multi-user install of the reference Nix, which `cranix-installer upgrade`
 # switches to cranix and `uninstall` back, keeping its profiles,
-# generations, GC roots and database.
+# generations, GC roots and database. Both machines also start from the last
+# release of cranix, which `upgrade` moves to this version.
 {
   pkgs,
   bundle,
@@ -11,6 +12,26 @@
 }:
 
 let
+  inherit (pkgs.stdenv.hostPlatform) system;
+  # The bundle of the last release, as its users have it.
+  release = "0.4.0";
+  releaseBundle =
+    pkgs.runCommand "cranix-${release}-bundle"
+      {
+        src = pkgs.fetchurl {
+          url = "https://github.com/tmmy-cc/cranix/releases/download/v${release}/cranix-${release}-${system}.tar.xz";
+          sha256 =
+            {
+              x86_64-linux = "906aef82fbe00531a8433b4d889cecb422a85878b8eada7aad98302f1c646927";
+              aarch64-linux = "905a6b5884209eba92fb18a909d75130dcac15178a0e9a82182866c8d8f56542";
+            }
+            .${system};
+        };
+      }
+      ''
+        mkdir $out
+        tar -xJf $src -C $out
+      '';
   drv = pkgs.writeText "build.nix" ''
     { tag ? "after-install" }:
     derivation {
@@ -64,11 +85,9 @@ pkgs.testers.runNixOSTest {
 
   # Without KVM a boot may take longer than the 5 minutes the test driver
   # gives the console its root shell runs on.
-  defaults =
-    { lib, ... }:
-    {
-      systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 1800;
-    };
+  defaults = { lib, ... }: {
+    systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 1800;
+  };
 
   nodes.nixhost = {
     nix.enable = false;
@@ -85,6 +104,7 @@ pkgs.testers.runNixOSTest {
     # removes store entries that nothing registers, as Nix's does.
     system.extraDependencies = [
       bundle
+      releaseBundle
       drv
     ];
     virtualisation.additionalPaths = [ referenceNix ];
@@ -113,6 +133,7 @@ pkgs.testers.runNixOSTest {
     # removes store entries that nothing registers, as Nix's does.
     system.extraDependencies = [
       bundle
+      releaseBundle
       drv
     ];
     environment.systemPackages = [ pkgs.shadow ];
@@ -191,6 +212,49 @@ pkgs.testers.runNixOSTest {
         after = machine.succeed(state)
         assert before == after, f"{before}\n---\n{after}"
 
+    released = machine.succeed("ls -d ${releaseBundle}/cranix-*/ | head -1").strip()
+
+    with subtest("cranix ${release} to this version"):
+        machine.succeed(f"{released}install install {opts}")
+        machine.wait_for_unit("nix-daemon.socket")
+        released_target = machine.succeed("readlink -f /nix/var/nix/profiles/default").strip()
+        sh = ". /etc/profile.d/cranix.sh"
+        user = lambda cmd: machine.succeed(f"su - alice -c {shlex.quote(sh + ' && ' + cmd)}")
+        kept = user("nix-build ${drv} --argstr tag release -o ~/kept").strip().splitlines()[-1]
+        user("nix-env -p ~/profile --set $(readlink ~/kept)")
+        paths = set(user("nix-store -q --requisites ~/kept /nix/var/nix/profiles/default").split())
+        machine.succeed("echo '# mine' >> /etc/nix/nix.conf")
+        machine.fail(f"{bundle}install install {opts}")
+        machine.succeed(f"{bundle}install upgrade --yes")
+        machine.wait_for_unit("nix-daemon.socket")
+        user("nix --version | grep -q cranix")
+        target = machine.succeed("readlink -f /nix/var/nix/profiles/default").strip()
+        assert target == machine.succeed(f"ls -d /nix/store/$(cd {bundle}store && ls -d *-cranix-[0-9]* | head -1)").strip(), target
+        user("nix-build ${drv} --argstr tag after-release --no-out-link")
+        exe = machine.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe").strip()
+        assert exe.startswith(target), f"{exe} is not of {target}"
+        assert target != released_target, target
+        # Back to the release and forth again, as docs/install.md has it.
+        for args, want in (("--rollback", released_target), ("--switch-generation 2", target)):
+            machine.succeed(f"/nix/var/nix/profiles/default/bin/nix-env -p /nix/var/nix/profiles/default {args}")
+            machine.succeed("systemctl daemon-reload && systemctl restart nix-daemon.service")
+            user("nix-store -q --hash ~/kept")
+            exe = machine.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe").strip()
+            assert exe.startswith(want), f"{exe} is not of {want}"
+        # An uninstall stops the daemon without that generation as well.
+        machine.succeed("rm /nix/var/nix/profiles/default-1-link")
+        machine.succeed("grep -q '# mine' /etc/nix/nix.conf")
+        for p in paths:
+            machine.succeed(f"test -e {p}")
+        machine.succeed(f"test $(readlink -f /home/alice/profile) = {kept}")
+        machine.succeed(f"{sh} && cranix store verify --check-contents --no-trust")
+        machine.succeed(f"{bundle}install uninstall --yes")
+        machine.fail("systemctl is-active nix-daemon.socket")
+        machine.fail("systemctl is-active nix-daemon.service")
+        machine.succeed("rm -r /home/alice/kept /home/alice/profile*")
+        after = machine.succeed(state)
+        assert before == after, f"{before}\n---\n{after}"
+
     # The reference Nix to cranix and back on the machine with a Nix install.
     h = nixhost
     h.wait_for_unit("multi-user.target")
@@ -225,7 +289,7 @@ pkgs.testers.runNixOSTest {
         g1 = build("gen-1")
         g2 = build("gen-2")
         alice(f"nix-env -p {profile} --set {g1} && nix-env -p {profile} --set {g2}")
-        kept = build("direct-root")
+        kept = kept_nix = build("direct-root")
         h.succeed(f"ln -s {kept} /nix/var/nix/gcroots/kept")
         indirect = build("indirect-root", "/home/alice/result")
         on_nix = nixstate()
@@ -274,5 +338,25 @@ pkgs.testers.runNixOSTest {
         for p in (g1, g2, kept, indirect, fresh):
             h.succeed(f"test -e {p}")
         h.succeed(f"{env} && nix-store --verify --check-contents")
+
+    with subtest("Nix to cranix ${release}, to this version and back to Nix"):
+        up = "install upgrade --yes --build-users 4 --systemd-unit-dir /run/systemd/system"
+        h.succeed(f"{released}{up}")
+        released_target = h.succeed("readlink -f /nix/var/nix/profiles/default").strip()
+        on_release = build("on-release", "/home/alice/result-release")
+        h.succeed(f"{bundle}{up}")
+        build("on-this-version")
+        exe = h.succeed("readlink /proc/$(systemctl show -P MainPID nix-daemon.service)/exe").strip()
+        target = h.succeed("readlink -f /nix/var/nix/profiles/default").strip()
+        assert target != released_target and "cranix" in target, target
+        assert exe.startswith(target), f"{exe} is not of {target}"
+        h.succeed(f"{env} && nix-collect-garbage")
+        h.succeed(f"{bundle}install uninstall --yes")
+        h.wait_for_unit("nix-daemon.socket")
+        alice("nix --version | grep -v cranix | grep -qF ${referenceNix.version}")
+        assert h.succeed("readlink -f /nix/var/nix/profiles/default").strip() == "${referenceNix}"
+        h.succeed(f"{env} && nix-collect-garbage && nix-store --verify --check-contents")
+        for p in (g1, g2, kept_nix, indirect, fresh, on_release):
+            h.succeed(f"test -e {p}")
   '';
 }

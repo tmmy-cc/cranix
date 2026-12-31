@@ -9,7 +9,7 @@ either again. On NixOS and nix-darwin, use the modules instead
 | Command | Does |
 |---------|------|
 | `cranix-installer install` | sets up cranix on a machine without Nix |
-| `cranix-installer upgrade` | switches a multi-user Nix or Lix install to cranix |
+| `cranix-installer upgrade` | switches a multi-user Nix or Lix install, or an older cranix, to this version |
 | `cranix-installer uninstall` | reverts what `install` or `upgrade` changed |
 
 Each takes `--dry-run`, which prints the plan, every file, user, service
@@ -134,6 +134,62 @@ If `nix.conf` is missing, one is written.
 
 `install` refuses on a machine that has a Nix database, and `upgrade` on
 one that has none.
+
+## Upgrade to a newer cranix
+
+Unpack the bundle of the new release and check it as described under
+[From the bundle by hand](#from-the-bundle-by-hand), then run its installer:
+
+```bash
+sudo ./cranix-*/install upgrade --dry-run
+```
+
+```bash
+sudo ./cranix-*/install upgrade
+```
+
+The install script does the same with the latest release:
+
+```bash
+curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade
+```
+
+The default profile gets a new generation with the new version, and the
+daemon is restarted from it. The restart ends builds that are running. The
+store, the profiles, the GC roots, the build users and `nix.conf` stay. The
+launchd plist and the shell hook get their new contents, unless you changed
+them. When a step fails, the version before runs again. An upgrade that was
+cut off, by a power failure say, is completed by running it again.
+
+The installers of 0.4.0 and before refuse to upgrade cranix. Use the one of
+the new release, which knows their receipts. Do not uninstall first:
+after an `install` that deletes the store.
+
+To go back to the version before, switch the profile and restart the
+daemon, on Linux:
+
+```bash
+sudo /nix/var/nix/profiles/default/bin/nix-env -p /nix/var/nix/profiles/default --rollback
+```
+
+```bash
+sudo systemctl daemon-reload
+```
+
+```bash
+sudo systemctl restart nix-daemon.service
+```
+
+On macOS, after the rollback:
+
+```bash
+sudo launchctl kickstart -k system/org.nixos.nix-daemon
+```
+
+`uninstall` goes back to what was there before the first cranix: to nothing
+after an `install`, to Nix after an `upgrade` of Nix. For that the generation
+of Nix in the default profile has to exist. `nix-collect-garbage -d` as root
+deletes it, and `uninstall` then refuses and names the link that is missing.
 
 ## Uninstall
 

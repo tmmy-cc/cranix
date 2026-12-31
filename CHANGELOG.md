@@ -17,6 +17,9 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- `cranix-installer upgrade` moves an installed cranix to the version of the installer and keeps the store, the profiles and `nix.conf`. It used to ask for an uninstall first, which deletes the store
+- `cranix-installer` copies a store path again when an earlier copy was cut off. It used to register the incomplete one
+- `cranix-installer uninstall` refuses when the generation of the Nix it goes back to was deleted, and changes nothing then
 - With a daemon, `build --dry-run`, the list of what will be built, `nix-env -qas`, `nix-store --verify --repair` and the commands that look up substitutes follow `--option` and the settings of the user. They used those of the daemon, and could wait for a cache that `--option substituters ''` leaves out
 - With a daemon, `build --dry-run` lists store paths that will be fetched, and `nix-shell --dry-run` plans for the store of the daemon
 - Another machine reached with `ssh-ng` keeps its own settings for lookups and plans

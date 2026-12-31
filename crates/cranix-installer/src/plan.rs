@@ -1,6 +1,7 @@
 //! The steps of an install or upgrade, worked out from the target system
 //! before anything changes, so `--dry-run` prints exactly what would run.
 
+use crate::Applied;
 use crate::steps::Step;
 use crate::system::{Platform, System};
 
@@ -358,16 +359,124 @@ pub fn upgrade(sys: &System, o: &Options) -> Vec<Step> {
     steps
 }
 
+/// An installed cranix moved to another version of it: the default profile
+/// gets a generation with the package, the files that the installer wrote
+/// and nobody changed get their new contents, and the daemon is restarted.
+/// The build users and `nix.conf` stay as they are.
+pub fn update(sys: &System, o: &Options, earlier: &[Applied]) -> Vec<Step> {
+    let mut steps = Vec::new();
+    closure_and_profile(o, &mut steps);
+    // Undone after the profile, and only when that was switched.
+    let profile = steps.pop();
+    steps.push(restart_on_uninstall(sys.platform));
+    if !is_current(sys, &o.package) {
+        steps.extend(profile);
+    }
+    let stop = match sys.platform {
+        Platform::Linux => stop_units(),
+        Platform::MacOs => v(&["-", "launchctl", "bootout", &format!("system/{LABEL}")]),
+    };
+    steps.push(Step::Command {
+        what: "stop the running daemon".into(),
+        run: vec![stop],
+        undo: vec![],
+    });
+    let ours = [
+        (PLIST, plist()),
+        ("/etc/profile.d/cranix.sh", shell_hook(sys.platform)),
+        ("/etc/cranix-shell-hook.sh", shell_hook(sys.platform)),
+    ];
+    for (ours, new) in ours {
+        let written = earlier.iter().rev().find_map(|a| match &a.step {
+            Step::File {
+                path,
+                contents,
+                mode,
+            } if path == ours => Some((contents, *mode)),
+            _ => None,
+        });
+        if let Some((old, mode)) = written
+            && *old != new
+            && (match std::fs::read_to_string(sys.path(ours)) {
+                Ok(now) => now == *old,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            })
+        {
+            steps.push(Step::File {
+                path: ours.into(),
+                contents: new,
+                mode,
+            });
+        }
+    }
+    let start = match sys.platform {
+        Platform::Linux => vec![
+            v(&["systemctl", "daemon-reload"]),
+            v(&["systemctl", "restart", "nix-daemon.socket"]),
+        ],
+        Platform::MacOs => vec![v(&["launchctl", "bootstrap", "system", PLIST])],
+    };
+    steps.push(Step::Command {
+        what: "start the daemon from the new version".into(),
+        run: start,
+        undo: vec![],
+    });
+    steps
+}
+
+/// Whether an install or upgrade got to its last steps, the start of the
+/// daemon.
+pub fn is_complete(applied: &[Applied]) -> bool {
+    applied.iter().any(|a| {
+        matches!(&a.step, Step::Command { what, .. }
+            if what == "start the daemon" || what == "restart the daemon from the cranix profile")
+    })
+}
+
+/// Whether the default profile is this package.
+pub fn is_current(sys: &System, package: &str) -> bool {
+    let profile = sys.path(DEFAULT_PROFILE);
+    std::fs::read_link(&profile)
+        .and_then(|g| std::fs::read_link(profile.with_file_name(g)))
+        .is_ok_and(|p| p == std::path::Path::new(package))
+}
+
+/// The socket stops with the service: a client that connects in between
+/// would start the old daemon again, and systemd refuses to start a socket
+/// whose service runs.
+fn stop_units() -> Vec<String> {
+    v(&[
+        "-",
+        "systemctl",
+        "stop",
+        "nix-daemon.socket",
+        "nix-daemon.service",
+    ])
+}
+
+/// The generation of the Nix that cranix replaced, when it is gone: without
+/// it an uninstall would leave a default profile that points nowhere.
+pub fn missing_nix(sys: &System, applied: &[Applied]) -> Option<String> {
+    let done = applied.iter().find_map(|a| match &a.step {
+        Step::Profile { .. } => Some(&a.done),
+        _ => None,
+    })?;
+    let previous = std::path::Path::new(DEFAULT_PROFILE)
+        .with_file_name(done.get("previous")?.as_str()?)
+        .to_string_lossy()
+        .into_owned();
+    let gone = std::fs::symlink_metadata(sys.path(&previous)).is_err();
+    gone.then_some(previous)
+}
+
 /// Restarts the daemon when an upgrade is undone, from the units and the
 /// default profile as they are by then.
 fn restart_on_uninstall(platform: Platform) -> Step {
     let undo = match platform {
-        // systemd refuses to start a socket whose service still runs, so
-        // the service stops first; the socket starts the restored daemon on
-        // the next connection.
+        // The socket starts the restored daemon on the next connection.
         Platform::Linux => vec![
+            stop_units(),
             v(&["systemctl", "daemon-reload"]),
-            v(&["-", "systemctl", "stop", "nix-daemon.service"]),
             v(&["-", "systemctl", "restart", "nix-daemon.socket"]),
         ],
         Platform::MacOs => vec![
@@ -444,12 +553,10 @@ fn daemon(sys: &System, o: &Options, steps: &mut Vec<Step>, upgrade: bool) {
             if upgrade {
                 steps.push(Step::Command {
                     what: "restart the daemon from the cranix profile".into(),
-                    // The old daemon's service stops first: systemd refuses
-                    // to start a socket whose service still runs. The
-                    // socket starts cranix's on the next connection.
+                    // The socket starts cranix's on the next connection.
                     run: vec![
+                        stop_units(),
                         reload,
-                        v(&["-", "systemctl", "stop", "nix-daemon.service"]),
                         v(&["systemctl", "restart", "nix-daemon.socket"]),
                     ],
                     undo: vec![],

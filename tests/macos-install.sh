@@ -4,9 +4,10 @@
 # again, comparing users, groups, volumes, launchd jobs and /etc with the
 # state before, and checks that cranix builds as a _nixbld build user.
 # `upgrade` installs Nix 2.35.6 with its official installer first, switches
-# it to cranix and uninstalls back to Nix.
+# it to cranix and uninstalls back to Nix. `release` installs the last
+# release of cranix first and moves it to this version.
 #
-#   tests/macos-install.sh install|upgrade BUNDLE_DIR
+#   tests/macos-install.sh install|upgrade|release BUNDLE_DIR
 #
 # BUNDLE_DIR is the unpacked release bundle (cranix-VERSION-SYSTEM/). The
 # script changes the host and needs passwordless sudo, so it runs only on
@@ -18,7 +19,7 @@ fail() {
     exit 1
 }
 
-[ $# -eq 2 ] || fail "usage: tests/macos-install.sh install|upgrade BUNDLE_DIR"
+[ $# -eq 2 ] || fail "usage: tests/macos-install.sh install|upgrade|release BUNDLE_DIR"
 mode=$1
 bundle=$(cd "$2" && pwd)
 [ "$(uname -s)" = Darwin ] || fail "runs on macOS only"
@@ -26,9 +27,11 @@ bundle=$(cd "$2" && pwd)
 [ -x "$bundle/install" ] || fail "$bundle/install: not a release bundle"
 
 nix_version=2.35.6
+release=0.4.0
+release_sha256=fbe86e388e8a91bf3eb32654ff40aaacb265304739f1fea2c0206e48b0f4afd3
 daemon_label=org.nixos.nix-daemon
 tmp=$(mktemp -d /tmp/cxmacos.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 
 cat > "$tmp/build.nix" <<'NIX'
 { tag }:
@@ -195,9 +198,45 @@ test_upgrade() {
     same_as "$tmp/before" "uninstall"
 }
 
+test_release() {
+    snapshot > "$tmp/before"
+
+    echo "== cranix $release"
+    name=cranix-$release-aarch64-darwin.tar.xz
+    curl -fsSL "https://github.com/tmmy-cc/cranix/releases/download/v$release/$name" -o "$tmp/$name"
+    echo "$release_sha256  $tmp/$name" | shasum -a 256 -c -
+    mkdir "$tmp/release"
+    tar -xJf "$tmp/$name" -C "$tmp/release"
+    sudo "$tmp/release"/cranix-*/install install --yes
+    wait_for_daemon
+    cranix=/nix/var/nix/profiles/default/bin/cranix
+    $cranix --version | grep -qF "$release" || fail "cranix is not $release: $($cranix --version)"
+    old=$(readlink -f /nix/var/nix/profiles/default)
+    on_release=$(build on-release)
+    sudo ln -s "$on_release" /nix/var/nix/gcroots/kept
+
+    echo "== upgrade"
+    installer upgrade --yes
+    wait_for_daemon
+    new=$(readlink -f /nix/var/nix/profiles/default)
+    [ "$new" != "$old" ] || fail "the default profile is still $old"
+    build on-this-version > /dev/null
+    check_build_users on-this-version
+    sudo lsof -a -c nix-daemon -c cranix -d txt -Fn | grep -qF "$new/" || fail "the daemon is not of $new"
+    sudo $cranix store gc > /dev/null
+    [ "$(cat "$on_release")" = built ] || fail "the upgrade lost $on_release"
+    [ -e "$old" ] || fail "the generation of $release is gone"
+    sudo $cranix store verify --check-contents --no-trust
+
+    echo "== uninstall"
+    installer uninstall --yes
+    same_as "$tmp/before" "uninstall"
+}
+
 case $mode in
     install) test_install ;;
     upgrade) test_upgrade ;;
+    release) test_release ;;
     *) fail "unknown mode '$mode'" ;;
 esac
 echo "macos-install: $mode passed"

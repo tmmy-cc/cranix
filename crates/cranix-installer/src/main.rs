@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use cranix_installer::plan::{self, Existing, Options};
+use cranix_installer::steps::Step;
 use cranix_installer::system::{Platform, System};
-use cranix_installer::{apply, read_receipt, revert};
+use cranix_installer::{Installed, apply, read_receipt, revert};
 
 const USAGE: &str = "\
 usage: cranix-installer install | upgrade | uninstall [options]
@@ -14,7 +15,7 @@ usage: cranix-installer install | upgrade | uninstall [options]
   install     set up cranix as the system's Nix: build users and group, /nix
               (on macOS an APFS volume), nix.conf, the daemon under systemd or
               launchd and the shell profile hook
-  upgrade     switch an existing Nix or Lix install to cranix in place; the
+  upgrade     switch an existing Nix, Lix or older cranix to this one in place; the
               store, its database, profiles, GC roots and nix.conf stay
   uninstall   revert every change recorded in the receipt
               (/nix/var/cranix/receipt.json)
@@ -203,12 +204,38 @@ fn run() -> Result<(), String> {
                 },
             };
             let existing = plan::existing(&sys);
+            let mut kind = a.cmd.clone();
+            let mut installed = Installed::default();
             let steps = match (a.cmd.as_str(), &existing) {
-                (_, Existing::Cranix) => {
+                ("install", Existing::Cranix) => {
                     return Err(format!(
-                        "cranix is installed already (receipt {}); uninstall it first",
+                        "cranix is installed already (receipt {}); move it to this version with 'cranix-installer upgrade'",
                         plan::RECEIPT
                     ));
+                }
+                (_, Existing::Cranix) => {
+                    let unfinished;
+                    (kind, installed.applied, unfinished) = read_receipt(&sys)?;
+                    if kind == "partial" {
+                        return Err("an earlier change was undone only in part; 'cranix-installer uninstall' completes that, and deletes the store if the installer made it".into());
+                    }
+                    if !plan::is_complete(&installed.applied) {
+                        return Err("the install was cut off before the daemon started; revert it with 'cranix-installer uninstall', then run it again".into());
+                    }
+                    if let Some(kept) = unfinished {
+                        println!("completing an upgrade that was cut off");
+                        installed.unfinished = true;
+                        let mut i = 0;
+                        installed.applied.retain(|a| {
+                            i += 1;
+                            i <= kept
+                                || !matches!(a.step, Step::Command { .. } | Step::Closure { .. })
+                        });
+                    } else if plan::is_current(&sys, &o.package) {
+                        println!("the default profile is {} already", o.package);
+                        return Ok(());
+                    }
+                    plan::update(&sys, &o, &installed.applied)
                 }
                 ("install", Existing::Nothing) => plan::install(&sys, &o),
                 ("install", Existing::Nix(what)) => {
@@ -238,7 +265,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             confirm(&a, &sys)?;
-            apply(&a.cmd, &sys, steps, &mut log)?;
+            apply(&kind, &sys, installed, steps, &mut log)?;
             eprintln!(
                 "done; the receipt is {}. Open a new shell to use cranix as nix.",
                 plan::RECEIPT
@@ -246,7 +273,12 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "uninstall" => {
-            let (kind, applied) = read_receipt(&sys)?;
+            let (kind, applied, _) = read_receipt(&sys)?;
+            if let Some(p) = plan::missing_nix(&sys, &applied) {
+                return Err(format!(
+                    "{p}, the generation of the Nix that cranix replaced, was deleted; link it to a Nix package in the store, then uninstall"
+                ));
+            }
             println!(
                 "cranix-installer uninstall on {} reverts the {kind}:",
                 sys.root.display()
