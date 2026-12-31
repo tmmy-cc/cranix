@@ -204,6 +204,10 @@ fn read_exact_or_eof<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<bool> {
 }
 
 fn read_data<R: Read>(r: &mut R, size: u64) -> io::Result<Vec<u8>> {
+    // Names and attributes; the size is whatever the archive says.
+    if size > 1 << 20 {
+        return Err(io::Error::other("tar header too long"));
+    }
     let mut v = vec![0u8; size as usize];
     r.read_exact(&mut v)?;
     skip_padding(r, size)?;
@@ -352,7 +356,7 @@ fn parse_pax(data: &[u8], out: &mut Vec<(String, Vec<u8>)>) {
         else {
             break;
         };
-        if len == 0 || len > rest.len() {
+        if len <= sp || len > rest.len() {
             break;
         }
         let rec = &rest[sp + 1..len];
@@ -409,6 +413,7 @@ pub fn unpack_stream<R: Read>(mut r: R, dest: &Path) -> io::Result<u64> {
         match ty {
             b'x' => {
                 let data = read_data(&mut r, size)?;
+                pax.clear();
                 parse_pax(&data, &mut pax);
                 continue;
             }
@@ -649,6 +654,28 @@ mod tests {
         assert_eq!(unpack(&whole), Err("damaged tar archive".into()));
         whole[0] ^= 1;
         assert!(unpack(&whole).unwrap_err().contains("Unrecognized archive"));
+        fs::remove_dir_all(&dest).unwrap();
+    }
+
+    #[test]
+    fn hostile_headers_are_errors() {
+        let dest = std::env::temp_dir().join(format!("cranix-tar-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+        fs::create_dir_all(&dest).unwrap();
+        // A record that ends before its own length does.
+        for record in ["1 path=x\n", "00002 path=x\n", "0 x", "99 x", " "] {
+            let a = archive(&[(b'x', "p", "", record), (b'0', "a", "", "x")]);
+            unpack_stream(&a[..], &dest).unwrap();
+        }
+        for ty in [b'x', b'g', b'L', b'K'] {
+            let mut a = archive(&[(ty, "p", "", "")]);
+            a[124..135].copy_from_slice(b"77777777777");
+            a[148..156].fill(b' ');
+            let sum: u32 = a[..512].iter().map(|&b| u32::from(b)).sum();
+            a[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            let e = unpack_stream(&a[..], &dest).unwrap_err().to_string();
+            assert_eq!(e, "tar header too long");
+        }
         fs::remove_dir_all(&dest).unwrap();
     }
 
