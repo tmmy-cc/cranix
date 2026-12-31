@@ -702,43 +702,7 @@ fn enter(plan: &Plan) -> io::Result<()> {
         // Dies with the relaying parent, which takes the whole PID
         // namespace down when the build is killed.
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-        setup_root(plan)?;
-        if plan.as_root {
-            become_builder(plan)?;
-        }
-        Ok(())
-    }
-}
-
-/// Takes the sandbox's identity. This comes after the mounts, as in Nix: the
-/// store may be below a directory that only root can enter.
-unsafe fn become_builder(plan: &Plan) -> io::Result<()> {
-    // SAFETY: called only in the forked child before exec, where these
-    // async-signal-safe libc calls act on the child alone.
-    unsafe {
-        check(
-            libc::setresgid(plan.gid, plan.gid, plan.gid),
-            b"setting the group ID",
-            None,
-        )?;
-        check(
-            libc::setresuid(plan.uid, plan.uid, plan.uid),
-            b"setting the user ID",
-            None,
-        )?;
-        // Changing the uid made the process non-dumpable, which leaves its
-        // /proc files to a user the namespace does not map.
-        check(
-            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0),
-            b"making the builder dumpable",
-            None,
-        )?;
-        // It is lost with the user as well.
-        check(
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL),
-            b"tying the builder to its parent",
-            None,
-        )
+        setup_root(plan)
     }
 }
 
