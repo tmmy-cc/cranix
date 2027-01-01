@@ -736,6 +736,8 @@
                         <li>A garbage collector root that is registered again is there all the time</li>
                         <li>The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late</li>
                         <li>When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it</li>
+                        <li>A path is taken from a cache whose compressed file changed after its entry was written, when the contents have the NAR hash of the entry, as in Nix. cache.nixos.org has such a path for x86_64-linux, and cranix compiled gcc 4.6 and what follows from source instead</li>
+                        <li><code>nix-store --realise</code> with <code>--dry-run</code>, <code>--check</code> or <code>--repair</code> takes the outputs of a derivation, as in <code>FILE.drv!out</code></li>
                     </ul>
                     <h3 id="release-0.4.0">cranix 0.4.0 <span class="release-date"><time datetime="2026-12-30">2026-12-30</time></span></h3>
                     <p>cranix 0.4.0 targets Nix 2.35.6, as 0.3.1 does. It has every command and option of that release. Command lines that cranix used to take although Nix refuses them are errors now.</p>
