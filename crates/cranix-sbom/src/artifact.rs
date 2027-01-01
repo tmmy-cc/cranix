@@ -91,7 +91,8 @@ impl Artifact {
 }
 
 /// Where `path` below `from` leads, with its links followed. They lead to
-/// paths of the store `dir`, whose files are in `real`.
+/// paths of the store `dir`, whose files are in `real`, or else in `dir`
+/// itself, as those of the store of the host.
 fn follow(dir: &Path, real: &Path, from: &Path, path: &Path) -> Result<PathBuf> {
     let err = |e: String| Err(format!("'{}': {e}", from.join(path).display()));
     let (mut at, mut links) = (from.to_path_buf(), 0);
@@ -105,7 +106,13 @@ fn follow(dir: &Path, real: &Path, from: &Path, path: &Path) -> Result<PathBuf> 
             at.pop();
             continue;
         }
-        let file = at.join(&next);
+        if at == *dir {
+            at = real.to_path_buf();
+        }
+        let mut file = at.join(&next);
+        if at == *real && file.symlink_metadata().is_err() {
+            file = dir.join(&next);
+        }
         let Ok(meta) = file.symlink_metadata() else {
             return err("the link leads to nothing".into());
         };
@@ -135,7 +142,7 @@ fn follow(dir: &Path, real: &Path, from: &Path, path: &Path) -> Result<PathBuf> 
         };
         rest.extend(parts(&to));
     }
-    match at.starts_with(real) {
+    match at.starts_with(real) || at.starts_with(dir) {
         true => Ok(at),
         false => err("the link leads out of the store".into()),
     }
@@ -144,7 +151,7 @@ fn follow(dir: &Path, real: &Path, from: &Path, path: &Path) -> Result<PathBuf> 
 /// The files of `output` in the store `dir` by their path in it: the output
 /// itself, or what is below it. Links count as what they lead to, in other
 /// outputs too. `nix-support`, which Nix reads, is left out. The files of the
-/// store are in `real`.
+/// store are in `real`, or else in `dir`.
 pub fn files(dir: &Path, real: &Path, output: &str) -> Result<Vec<(String, PathBuf)>> {
     let err = |p: &Path, e: std::io::Error| format!("reading '{}': {e}", p.display());
     let real = &real.canonicalize().map_err(|e| err(real, e))?;
@@ -342,6 +349,17 @@ mod tests {
             derivation: None,
         };
         assert_eq!(Artifact::read(&a.json()).unwrap(), a);
+        // The store of the host has what this one lacks.
+        let own = store.join("own");
+        std::fs::create_dir(&own).unwrap();
+        let output = store.join("out").to_string_lossy().into_owned();
+        std::fs::remove_file(dir.join("e")).unwrap();
+        std::os::unix::fs::symlink(&dir, store.join("link")).unwrap();
+        for of in [output, store.join("link").to_string_lossy().into_owned()] {
+            let names = super::files(&store, &own, &of).unwrap().into_iter();
+            let names: Vec<String> = names.map(|f| f.0).collect();
+            assert_eq!(names, ["a.raw", "c", "d/b", "sub/b"]);
+        }
         std::fs::remove_dir_all(&store).unwrap();
     }
 }

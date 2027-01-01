@@ -10,7 +10,13 @@ of the last revision of nixos-23.11, which has many known vulnerabilities.
 | Tool | CycloneDX 1.6 | SPDX 2.3 | SPDX 3.0.1 |
 |---|---|---|---|
 | [grype](https://github.com/anchore/grype) 0.122.1 | yes | yes | yes |
-| [sbom-cve-check](https://github.com/bootlin/sbom-cve-check) 1.4.0 | no | only as Yocto writes it | yes |
+| [sbom-cve-check](https://github.com/bootlin/sbom-cve-check) 1.5.0.dev0 | no | only as Yocto writes it | yes |
+
+The workflow has sbom-cve-check at the commit in
+[`requirements.txt`](../tests/sbom-tools/requirements.txt). The released 1.4.0
+reads the SBOM too and finds 304 CVEs where that one finds 311, but it takes no
+package URL from an OpenVEX document, so the assessments below do not count
+there.
 
 Dependency-Track reads CycloneDX. The workflow does not check it, since it is a
 server.
