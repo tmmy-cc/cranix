@@ -33,8 +33,8 @@ The directory of a release has:
 * The name and the version come from the package. `--product` and
   `--product-version` give others.
 * Nothing is kept and the exit status is 2 while a finding that nobody has
-  assessed reaches `--fail-on`, by default any. An assessment is an OpenVEX or
-  CycloneDX statement given with `--vex`.
+  assessed reaches `--fail-on`, by default any. An assessment is an OpenVEX
+  statement given with `--vex`.
 * The records of builds come from the local store. `--sources` names a file or
   a directory with others. A record of a build whose output differs from the
   one in the store is left out.
