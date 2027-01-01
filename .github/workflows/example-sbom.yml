@@ -162,9 +162,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r tests/sbom-tools/requirements.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: grype and syft, of the nixpkgs in flake.lock
+      - name: grype and syft, of the nixpkgs of examples/nixos
         run: |
-          nix profile add --inputs-from . nixpkgs#grype nixpkgs#syft
+          nix profile add --inputs-from ./examples/nixos nixpkgs#grype nixpkgs#syft
           grype version; syft version; sbom-cve-check --version
       - name: databases
         env:
