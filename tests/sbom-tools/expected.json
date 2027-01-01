@@ -1,0 +1,22 @@
+{
+  "cranix vuln-scan": {
+    "components": 100,
+    "cves": ["CVE-2024-7264", "CVE-2023-45853", "CVE-2024-35195", "CVE-2024-45490", "CVE-2024-6232"]
+  },
+  "grype, cdx": {
+    "components": 100,
+    "cves": ["CVE-2024-7264", "CVE-2024-35195", "CVE-2025-31115"]
+  },
+  "grype, spdx": {
+    "components": 100,
+    "cves": ["CVE-2024-7264", "CVE-2024-35195", "CVE-2025-31115"]
+  },
+  "grype, spdx3": {
+    "components": 100,
+    "cves": ["CVE-2024-7264", "CVE-2024-35195", "CVE-2025-31115"]
+  },
+  "sbom-cve-check, spdx3": {
+    "components": 40,
+    "cves": ["CVE-2024-7264", "CVE-2024-35195", "CVE-2025-31115"]
+  }
+}

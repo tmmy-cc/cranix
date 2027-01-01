@@ -15,7 +15,7 @@ fn prop(name: &str, value: &str) -> Value {
 
 /// The purl scanners should use: the ecosystem one when there is one with
 /// advisories, else `pkg:nix`; the others become properties.
-fn main_purl(c: &Component) -> Option<&str> {
+pub(crate) fn main_purl(c: &Component) -> Option<&str> {
     c.purls
         .iter()
         .find(|p| !p.starts_with("pkg:nix/") && !p.starts_with("pkg:cpan/"))

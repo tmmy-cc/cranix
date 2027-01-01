@@ -654,8 +654,9 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
         .run(&targets, &statements, &evidence)
         .unwrap_or_else(|e| exit(3, &e));
     if let Some(f) = &write_vex {
-        let text =
-            serde_json::to_string_pretty(&affected::vex(&o.dismissed, now())).unwrap() + "\n";
+        let text = serde_json::to_string_pretty(&affected::vex(&o.dismissed, &targets, now()))
+            .unwrap()
+            + "\n";
         std::fs::write(f, text).map_err(|e| format!("writing '{}': {e}", f.display()))?;
     }
     if let Some(f) = &report_file {

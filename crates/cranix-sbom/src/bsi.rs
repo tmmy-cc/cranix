@@ -529,6 +529,9 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
 /// the components fix by their names.
 pub fn patches_vex(sbom: &Sbom, now: i64) -> Value {
     let mut statements = Vec::new();
+    let has = |c: &crate::Component, cve: &String| {
+        c.patches.iter().any(|p| !p.partial && p.cves.contains(cve))
+    };
     for c in sbom.components.values() {
         let mut by_cve: BTreeMap<&String, Vec<String>> = BTreeMap::new();
         for p in c.patches.iter().filter(|p| !p.partial) {
@@ -537,9 +540,17 @@ pub fn patches_vex(sbom: &Sbom, now: i64) -> Value {
             }
         }
         for (cve, patches) in by_cve {
+            let mut product = json!({ "@id": c.key });
+            // Other tools find products by their package URL alone.
+            if let Some(p) = c.purls.first() {
+                let mut same = sbom.components.values();
+                if same.all(|o| o.purls.first() != Some(p) || has(o, cve)) {
+                    product["identifiers"] = json!({ "purl": p });
+                }
+            }
             statements.push(json!({
                 "vulnerability": { "name": cve },
-                "products": [{ "@id": c.key }],
+                "products": [product],
                 "status": "fixed",
                 "status_notes": format!("Fixed by {}", patches.join(", ")),
             }));

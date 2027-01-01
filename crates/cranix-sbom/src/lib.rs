@@ -197,7 +197,12 @@ fn ecosystem_purls(drv: &Derivation, name: &str, version: &str) -> Vec<String> {
         .name
         .strip_prefix("python")
         .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains('-'));
-    if py
+    // The interpreter itself, such as `python3-3.13.1`.
+    let interpreter = name.strip_prefix("python").is_some_and(|r| {
+        let r = r.trim_end_matches("-minimal");
+        r.chars().all(|c| c.is_ascii_digit() || c == '.')
+    });
+    if py && !interpreter
         || drv.env.contains_key("pyproject")
         || drv
             .env
@@ -1123,6 +1128,8 @@ mod tests {
             ecosystem_purls(&d, "requests", "2.31.0"),
             ["pkg:pypi/requests@2.31.0"]
         );
+        d.name = "python3-3.13.1".into();
+        assert_eq!(ecosystem_purls(&d, "python3", "3.13.1"), [""; 0]);
         assert_eq!(
             cpe("Foo Bar", "1.0+x"),
             "cpe:2.3:a:*:foo_bar:1.0\\+x:*:*:*:*:*:*:*"

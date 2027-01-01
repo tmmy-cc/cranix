@@ -948,7 +948,10 @@ fn advisories_for_users() {
         &one,
     ];
     let (code, _, err) = env.run(&only);
-    assert!(code == 1 && err.contains("also about CVE-2026-0002"), "{err}");
+    assert!(
+        code == 1 && err.contains("also about CVE-2026-0002"),
+        "{err}"
+    );
     let (code, _, err) = env.run(&[
         "cra",
         "advisory",

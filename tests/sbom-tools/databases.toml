@@ -1,0 +1,13 @@
+# The databases of sbom-cve-check, each at one commit, so that the findings in
+# the packages of examples/tools stay the same.
+[databases.nvd-fkie]
+type = "cve-db-nvd-fkie"
+path = "${SBOM_CVE_CHECK_DATABASES_DIR}/nvd-fkie"
+git_ref = "551bb7ecab52ae52d4ed8619c76a68c2f140d17a"
+git_fetch_depth = 1
+
+[databases.cvelist]
+type = "cve-db-cvelist"
+path = "${SBOM_CVE_CHECK_DATABASES_DIR}/cvelist"
+git_ref = "2100a1b088584d30f48106678ef7f735568246f3"
+git_fetch_depth = 1

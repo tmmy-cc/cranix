@@ -107,7 +107,11 @@ fn package(c: &Component, extracted: &mut BTreeMap<String, String>) -> Value {
             );
         }
     }
-    let mut refs: Vec<Value> = c.purls.iter().map(|p| json!({ "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": p })).collect();
+    // Scanners take the first one.
+    let main = crate::cyclonedx::main_purl(c);
+    let others = c.purls.iter().map(String::as_str);
+    let purls = main.into_iter().chain(others.filter(|p| Some(*p) != main));
+    let mut refs: Vec<Value> = purls.map(|p| json!({ "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": p })).collect();
     if !c.cpe.is_empty() && !c.version.is_empty() {
         refs.push(json!({ "referenceCategory": "SECURITY", "referenceType": "cpe23Type", "referenceLocator": c.cpe }));
     }

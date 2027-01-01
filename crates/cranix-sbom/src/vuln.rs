@@ -1135,7 +1135,7 @@ fn nvd_matches(e: &Value, version: &str) -> bool {
 }
 
 /// A component of the SBOM, as scanning sees it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Target {
     pub bom_ref: String,
     pub name: String,
@@ -1390,6 +1390,18 @@ fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
         .max_by(|a, b| compare_versions(a, b))
         .map(str::to_string)
 }
+
+/// Packages whose vulnerabilities the NVD has, some or all, under another name:
+/// the package, and that vendor and product.
+const OTHER_NAMES: &[(&str, &str, &str)] = &[
+    ("curl", "haxx", "libcurl"),
+    ("expat", "libexpat_project", "libexpat"),
+    ("nodejs", "nodejs", "node.js"),
+    ("nodejs-slim", "nodejs", "node.js"),
+    ("python2", "python", "python"),
+    ("python3", "python", "python"),
+    ("python3-minimal", "python", "python"),
+];
 
 /// The vendor, if one is known, and the product by which the NVD knows a
 /// component.
@@ -1677,7 +1689,10 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .find(|(p, v)| {
                 let rest = v.strip_prefix(t.version.as_str());
                 let same = |r: &str| r.is_empty() || major && r.starts_with('.');
-                *p == product && rest.is_some_and(same)
+                // `python3-3.13.1-env` has the packages of an environment.
+                let more = t.version.strip_prefix(*v);
+                let more = more.is_some_and(|r| r.starts_with('-'));
+                *p == product && (more || rest.is_some_and(same))
             })
             .map(|(p, v)| format!("generated, and named after {p} {v}"));
         let own = match product == "linux_kernel" && !release.is_empty() {
@@ -1695,11 +1710,17 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .or(t.purls.first())
             .cloned();
         let mut seen = BTreeSet::new();
-        for prod in [
+        let names = [
             product.clone(),
             product.replace('-', "_"),
             product.replace('_', "-"),
-        ] {
+        ]
+        .map(|p| (vendor.clone(), p));
+        let other_names = OTHER_NAMES
+            .iter()
+            .filter(|(p, v, _)| *p == product && vendor.as_deref().is_none_or(|own| own == *v));
+        let other_names = other_names.map(|(_, v, p)| (Some(v.to_string()), p.to_string()));
+        for (vendor, prod) in names.into_iter().chain(other_names) {
             if !seen.insert(prod.clone()) {
                 continue;
             }

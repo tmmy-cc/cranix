@@ -463,7 +463,7 @@ fn collect(
         });
     write(&dir.join(cra::SCAN), &scanner.report(&o))?;
     if !o.dismissed.is_empty() {
-        let vex = affected::vex(&o.dismissed, now());
+        let vex = affected::vex(&o.dismissed, &targets, now());
         write(&dir.join(cra::NOT_COMPILED), &pretty(&vex))?;
     }
 

@@ -26,6 +26,7 @@ names the Nix release it is compatible with.
 - `cranix cra diff` compares two kept releases by scans with the same database: the vulnerabilities that an update fixes, those that are gone for another reason such as an assessment, new ones, and the changed components and patches
 - `cranix cra record` signs when a manufacturer became aware of an exploitation, what was decided and why, what was submitted, and when a fix was available. Each record names the one before, `cra report` takes its times from them, and `cra verify` checks them
 - `cranix cra advisory` writes security advisories for users as CSAF 2.0 documents from the kept releases, as drafts until a person has written the missing texts. `--vex` also reads the CSAF documents of suppliers
+- The OpenVEX documents of `vuln-scan` and `sbom` name the package URL as well, by which other tools find the product. `docs/sbom-tools.md` compares what grype and sbom-cve-check find in SBOMs of cranix
 
 ### Fixed
 
@@ -54,6 +55,8 @@ names the Nix release it is compatible with.
 - A garbage collector root that is registered again is there all the time
 - The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
+- `vuln-scan` finds the CVEs of Python, and those of curl, Expat and Node.js that the NVD lists under another name. The SBOM gave the Python interpreter the address of a PyPI package. Make the SBOM again for this
+- An SPDX document gives the address of a package in PyPI, npm or crates.io first, as the CycloneDX one does. Scanners take the first one, and missed the vulnerabilities of Python packages
 
 ### Security
 
