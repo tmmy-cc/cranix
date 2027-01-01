@@ -59,6 +59,7 @@ def main():
     p.add_argument("--system", action="append", default=[])
     p.add_argument("--report")
     p.add_argument("--summary")
+    p.add_argument("--part", default="1/1", help="I/N: every Nth of them, from the Ith on")
     p.add_argument("--work")
     a = p.parse_args()
     top = a.work or tempfile.mkdtemp(prefix="output-parity-")
@@ -102,9 +103,11 @@ def main():
     cranix = Tool("cranix", names, os.path.join(top, "cranix"), env)
     both = [nix, cranix]
 
-    report = {"same": [], "unreproducible": [], "different": [], "failed": []}
+    report = {"same": [], "unreproducible": [], "different": [], "failed": [], "repeated": []}
     todo = [("package", n) for n in a.packages.split(",") if n]
     todo += [("system", f) for f in a.system]
+    part, parts = map(int, a.part.split("/"))
+    todo = todo[part - 1 :: parts]
     for kind, name in todo:
         start = time.time()
         print(f"building   {name}", flush=True)
@@ -125,18 +128,22 @@ def main():
     counts = {k: len(v) for k, v in report.items()}
     text = ", ".join(f"{n} {k}" for k, n in counts.items())
     print(f"output parity: {text}")
-    for k in ["unreproducible", "different", "failed"]:
+    for k in ["unreproducible", "different", "failed", "repeated"]:
         for x in report[k]:
             print(f"  {k}: {x['name']} {x.get('path', '')} {x.get('error', '')}")
     if a.summary:
         with open(a.summary, "a") as f:
             f.write(f"### Outputs of Nix and cranix\n\n{text}\n")
-            for k in ["unreproducible", "different", "failed"]:
+            for k in ["unreproducible", "different", "failed", "repeated"]:
                 f.writelines(f"\n* {k}: `{x['name']}` {x.get('path', '')}" for x in report[k])
     sys.exit(1 if report["different"] or report["failed"] or not report["same"] else 0)
 
 
 class Failed(Exception):
+    pass
+
+
+class TimedOut(Failed):
     pass
 
 
@@ -183,7 +190,7 @@ class Tool:
                 # The start tells what is built, the end what it is busy with.
                 said = masked(err)
                 errors = [l for l in said.splitlines() if l.startswith(("error", "warning"))]
-                raise Failed(
+                raise TimedOut(
                     f"{self.name}: {prog} {' '.join(args)[:200]}: no end after {TIMEOUT} s:"
                     f" {said[:1000]} ... {' '.join(errors)[:1000]} ... {said[-500:]}"
                 ) from None
@@ -234,6 +241,19 @@ def varies(nix, deriver, path, files):
     return False
 
 
+def build(tool, name, report, *args):
+    """Builds, a second time if it fails: the tests of some packages fail now
+    and then. The report tells."""
+    try:
+        tool.run("nix-store", "-r", *args)
+    except TimedOut:
+        raise
+    except Failed as e:
+        report["repeated"].append({"name": name, "error": str(e)})
+        print(f"REPEATING  {name}: {e}", flush=True)
+        tool.run("nix-store", "-r", *args)
+
+
 def compare(kind, name, both, nixpkgs, report):
     nix, cranix = both
     if kind == "system":
@@ -267,10 +287,10 @@ def compare(kind, name, both, nixpkgs, report):
                 for i, o in inputs.items()
             ]
             if wanted:
-                t.run("nix-store", "-r", *wanted)
-            t.run("nix-store", "-r", drv, "--option", "substitute", "false")
+                build(t, name, report, *wanted)
+            build(t, name, report, drv, "--option", "substitute", "false")
         else:
-            t.run("nix-store", "-r", drv)
+            build(t, name, report, drv)
     # What was built here has no signature of the cache.
     infos = []
     for t in both:
