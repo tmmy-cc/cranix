@@ -2,7 +2,8 @@
 //! digests, and what the build graph of an image tells of its parts.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use cranix_core::hash::{HashAlgo, HashSink};
 use cranix_core::{Derivation, StorePath};
@@ -89,31 +90,91 @@ impl Artifact {
     }
 }
 
-/// The files of an output by their path in it: the output itself, or what is
-/// below it. Links lead to files of other outputs, which count as well, but
-/// those to directories are left out. So is `nix-support`, which Nix reads.
-pub fn files(output: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let err = |e: std::io::Error| format!("reading '{}': {e}", output.display());
-    if output.metadata().map_err(err)?.is_file() {
-        return Ok(vec![(String::new(), output.to_path_buf())]);
+/// Where `path` below `from` leads, with its links followed. They lead to
+/// paths of the store `dir`, whose files are in `real`.
+fn follow(dir: &Path, real: &Path, from: &Path, path: &Path) -> Result<PathBuf> {
+    let err = |e: String| Err(format!("'{}': {e}", from.join(path).display()));
+    let (mut at, mut links) = (from.to_path_buf(), 0);
+    let parts = |p: &Path| -> Vec<OsString> {
+        let all = p.components().filter(|c| *c != Component::CurDir);
+        all.rev().map(|c| c.as_os_str().to_owned()).collect()
+    };
+    let mut rest = parts(path);
+    while let Some(next) = rest.pop() {
+        if next == ".." {
+            at.pop();
+            continue;
+        }
+        let file = at.join(&next);
+        let Ok(meta) = file.symlink_metadata() else {
+            return err("the link leads to nothing".into());
+        };
+        if !meta.is_symlink() {
+            at = file;
+            continue;
+        }
+        links += 1;
+        if links > 64 {
+            return err("the links lead in a circle".into());
+        }
+        let to = std::fs::read_link(&file).map_err(|e| format!("'{}': {e}", file.display()))?;
+        let to = match to.is_absolute() {
+            true => {
+                at = real.to_path_buf();
+                match to.strip_prefix(dir) {
+                    Ok(t) => t.to_path_buf(),
+                    Err(_) => {
+                        return err(format!(
+                            "the link leads out of the store to '{}'",
+                            to.display()
+                        ));
+                    }
+                }
+            }
+            false => to,
+        };
+        rest.extend(parts(&to));
+    }
+    match at.starts_with(real) {
+        true => Ok(at),
+        false => err("the link leads out of the store".into()),
+    }
+}
+
+/// The files of `output` in the store `dir` by their path in it: the output
+/// itself, or what is below it. Links count as what they lead to, in other
+/// outputs too. `nix-support`, which Nix reads, is left out. The files of the
+/// store are in `real`.
+pub fn files(dir: &Path, real: &Path, output: &str) -> Result<Vec<(String, PathBuf)>> {
+    let err = |p: &Path, e: std::io::Error| format!("reading '{}': {e}", p.display());
+    let real = &real.canonicalize().map_err(|e| err(real, e))?;
+    let top = Path::new(output).strip_prefix(dir);
+    let top = top.map_err(|_| format!("'{output}' is not in the store"))?;
+    let top = follow(dir, real, real, top)?;
+    if top.is_file() {
+        return Ok(vec![(String::new(), top)]);
     }
     let mut out = Vec::new();
-    let mut todo = vec![String::new()];
-    while let Some(sub) = todo.pop() {
-        for e in std::fs::read_dir(output.join(&sub)).map_err(err)? {
-            let e = e.map_err(err)?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            let name = match sub.is_empty() {
-                true => name,
-                false => format!("{sub}/{name}"),
-            };
+    // Each directory with those that led to it.
+    let mut todo = vec![(String::new(), vec![top])];
+    while let Some((sub, chain)) = todo.pop() {
+        let Some(at) = chain.last() else { continue };
+        for e in std::fs::read_dir(at).map_err(|e| err(at, e))? {
+            let name = e.map_err(|e| err(at, e))?.file_name();
             if name == "nix-support" {
                 continue;
             }
-            if e.file_type().map_err(err)?.is_dir() {
-                todo.push(name);
-            } else if e.path().is_file() {
-                out.push((name, e.path()));
+            let file = follow(dir, real, at, Path::new(&name))?;
+            let name = name.to_string_lossy();
+            let name = match sub.is_empty() {
+                true => name.into_owned(),
+                false => format!("{sub}/{name}"),
+            };
+            if !file.is_dir() {
+                out.push((name, file));
+            } else if !chain.contains(&file) {
+                // One that leads up again has nothing more.
+                todo.push((name, [&chain[..], &[file]].concat()));
             }
         }
     }
@@ -244,8 +305,32 @@ mod tests {
         }
         std::os::unix::fs::symlink("a.raw", dir.join("c")).unwrap();
         std::os::unix::fs::symlink("sub", dir.join("d")).unwrap();
-        let names: Vec<String> = files(&dir).unwrap().into_iter().map(|f| f.0).collect();
-        assert_eq!(names, ["a.raw", "c", "sub/b"]);
+        // A link into the store, whose files are elsewhere, and one to where
+        // it is itself.
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, dir.join(name)).unwrap();
+        link("/store/out/sub", "e");
+        link("..", "sub/up");
+        let store = dir
+            .parent()
+            .unwrap()
+            .join(format!("cranix-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::rename(&dir, store.join("out")).unwrap();
+        let dir = store.join("out");
+        let files = || files(Path::new("/store"), &store, "/store/out");
+        let names: Vec<String> = files().unwrap().into_iter().map(|f| f.0).collect();
+        assert_eq!(names, ["a.raw", "c", "d/b", "e/b", "sub/b"]);
+        for (to, why) in [
+            ("nowhere", "leads to nothing"),
+            ("/etc/hosts", "out of the store"),
+            ("bad", "in a circle"),
+        ] {
+            std::os::unix::fs::symlink(to, dir.join("bad")).unwrap();
+            let e = files().unwrap_err();
+            assert!(e.contains(why), "{to}: {e}");
+            std::fs::remove_file(dir.join("bad")).unwrap();
+        }
         let d = Digest::of(&dir.join("a.raw")).unwrap();
         assert_eq!(d.size, 3);
         assert!(d.sha256.starts_with("ba7816bf"));
@@ -257,6 +342,6 @@ mod tests {
             derivation: None,
         };
         assert_eq!(Artifact::read(&a.json()).unwrap(), a);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&store).unwrap();
     }
 }

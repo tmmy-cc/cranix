@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::diff::{Side, Why};
 use crate::spdx::rfc3339;
-use crate::vuln::{Finding, Severity, Statement, compare_versions, cvss3_score, parse_purl};
+use crate::vuln::{
+    Finding, Severity, Statement, Target, compare_versions, cvss3_score, parse_purl,
+};
 
 /// How text starts that a person has to replace.
 const MARK: &str = "[TO FILL IN: ";
@@ -140,53 +142,50 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn judge_component(&self, side: &Side, name: &str, bad: &BTreeSet<&str>) -> Judged {
+    /// What a person said of a component counts more than the scan.
+    fn judge_target(&self, side: &Side, t: &Target, bad: &BTreeSet<&str>) -> Judged {
+        let bare = |status| Judged {
+            status,
+            flag: None,
+            text: None,
+        };
         let judged = |status, flag, text: String| Judged {
             status,
             flag,
             text: Some(text),
         };
-        let mut open = side.findings.iter().filter(|f| {
-            let is = self.ids.contains(&f.id) || f.aliases.iter().any(|a| self.ids.contains(a));
-            is && f.components.iter().any(|c| c.1 == name)
-        });
-        if let Some(f) = open.next() {
-            // Users are better off with an update than without a word.
-            let status = match f.status.as_deref() {
-                Some("under_investigation") => Status::UnderInvestigation,
-                _ => Status::Affected,
-            };
-            return Judged {
-                status,
-                flag: None,
-                text: None,
-            };
-        }
-        let versions = side.versions(name);
-        if versions.is_empty() {
-            return Judged {
-                status: Status::NotAffected,
-                flag: Some("component_not_present"),
-                text: None,
-            };
-        }
-        match side.closed(&self.ids, name) {
-            Some(Why::Assessed(s, j)) if s == "fixed" => Judged {
-                status: Status::Fixed,
-                flag: None,
-                text: j,
+        let said = |status: &str, why: Option<&str>| match status {
+            "affected" => bare(Status::Affected),
+            "fixed" => Judged {
+                text: why.map(str::to_string),
+                ..bare(Status::Fixed)
             },
-            Some(Why::Assessed(_, j)) => {
-                let j = j.unwrap_or_default();
-                match label(&j) {
-                    Some(l) => Judged {
-                        status: Status::NotAffected,
-                        flag: Some(l),
-                        text: None,
+            "not_affected" => {
+                let why = why.unwrap_or_default();
+                match label(why) {
+                    None if !why.is_empty() => judged(Status::NotAffected, None, why.into()),
+                    flag => Judged {
+                        flag,
+                        ..bare(Status::NotAffected)
                     },
-                    None => judged(Status::NotAffected, None, j),
                 }
             }
+            _ => bare(Status::UnderInvestigation),
+        };
+        if let Some(s) = side.said(&self.ids, t) {
+            return said(&s.status, s.justification.as_deref());
+        }
+        let open = side.findings.iter().filter(|f| {
+            let is = self.ids.contains(&f.id) || f.aliases.iter().any(|a| self.ids.contains(a));
+            is && f.components.iter().any(|c| c.0 == t.bom_ref)
+        });
+        // Users are better off with an update than without a word.
+        let open = open.map(|f| said(f.status.as_deref().unwrap_or("affected"), None));
+        if let Some(j) = open.max_by_key(|j| j.status) {
+            return j;
+        }
+        let (name, version) = (&t.name, &t.version);
+        match side.closed_by_scan(&self.ids, name) {
             Some(Why::NotCompiled(f)) => judged(
                 Status::NotAffected,
                 Some("vulnerable_code_not_present"),
@@ -201,25 +200,19 @@ impl<'a> Case<'a> {
             None => {
                 let all = |want: Ordering| {
                     !bad.is_empty()
-                        && versions
-                            .iter()
-                            .all(|v| bad.iter().all(|b| compare_versions(v, b) == want))
+                        && !version.is_empty()
+                        && bad.iter().all(|b| compare_versions(version, b) == want)
                 };
-                let list = Vec::from_iter(versions.iter().copied()).join(", ");
                 match () {
                     _ if all(Ordering::Greater) => {
-                        judged(Status::Fixed, None, format!("It has {name} {list}."))
+                        judged(Status::Fixed, None, format!("It has {name} {version}."))
                     }
                     _ if all(Ordering::Less) => judged(
                         Status::NotAffected,
                         Some("vulnerable_code_not_present"),
-                        format!("{name} {list} is older than the vulnerable code."),
+                        format!("{name} {version} is older than the vulnerable code."),
                     ),
-                    _ => Judged {
-                        status: Status::UnderInvestigation,
-                        flag: None,
-                        text: None,
-                    },
+                    _ => bare(Status::UnderInvestigation),
                 }
             }
         }
@@ -227,11 +220,19 @@ impl<'a> Case<'a> {
 
     /// What holds for the whole release: the worst of its components.
     fn judge(&self, side: &Side) -> Judged {
-        let mut all: Vec<Judged> = self
-            .components
-            .iter()
-            .map(|(name, bad)| self.judge_component(side, name, bad))
-            .collect();
+        let mut all: Vec<Judged> = Vec::new();
+        for (name, bad) in &self.components {
+            let of = side.targets.iter().filter(|t| t.name == **name);
+            let of: Vec<Judged> = of.map(|t| self.judge_target(side, t, bad)).collect();
+            if of.is_empty() {
+                all.push(Judged {
+                    status: Status::NotAffected,
+                    flag: Some("component_not_present"),
+                    text: None,
+                });
+            }
+            all.extend(of);
+        }
         let status = all.iter().map(|j| j.status).max();
         let status = status.unwrap_or(Status::UnderInvestigation);
         all.retain(|j| j.status == status);
@@ -527,8 +528,56 @@ fn vulnerability(id: &str, sides: &[Side]) -> Result<Value> {
     Ok(v)
 }
 
-/// Takes over from `old` what people wrote about a vulnerability.
-fn keep_vulnerability(new: &mut Value, old: &Value) {
+/// The entries of `first` and then those of `second`, each for the products
+/// under `key` that are in `scope` and have none yet.
+fn by_product(first: &Value, second: &Value, key: &str, scope: &BTreeSet<&str>) -> Vec<Value> {
+    let mut left = scope.clone();
+    let mut out = Vec::new();
+    for list in [first, second] {
+        let mut taken: BTreeSet<&str> = BTreeSet::new();
+        for e in items(list) {
+            let of = texts(&e[key]);
+            let of: Vec<&str> = of.intersection(&left).copied().collect();
+            if of.is_empty() {
+                continue;
+            }
+            let mut e = e.clone();
+            e[key] = json!(of);
+            taken.extend(of);
+            out.push(e);
+        }
+        left.retain(|p| !taken.contains(p));
+    }
+    out
+}
+
+/// The products that a remediation is for, those of its groups as well.
+fn remedied<'a>(r: &'a Value, groups: &BTreeMap<&str, BTreeSet<&'a str>>) -> BTreeSet<&'a str> {
+    let of = texts(&r["group_ids"]);
+    let of = of.iter().filter_map(|g| groups.get(g)).flatten().copied();
+    of.chain(texts(&r["product_ids"])).collect()
+}
+
+/// Whether a person wrote or changed a remediation of the earlier document.
+fn is_written(r: &Value) -> bool {
+    let known = ["category", "date", "details", "product_ids"];
+    let details = r["details"].as_str().unwrap_or_default();
+    r["category"] != "vendor_fix"
+        || !details.starts_with("Update to ")
+        || r.as_object()
+            .is_some_and(|o| o.keys().any(|k| !known.contains(&k.as_str())))
+}
+
+/// Takes over from `old` what people wrote about a vulnerability. Which
+/// products have it follows from the releases and the assessments. Returns
+/// where that is something else than in `old`, or than its text says.
+fn keep_vulnerability(
+    new: &mut Value,
+    old: &Value,
+    groups: &BTreeMap<&str, BTreeSet<&str>>,
+) -> Vec<String> {
+    let id = id_of(new).unwrap_or_default().to_string();
+    let mut differs = Vec::new();
     for (k, v) in old.as_object().into_iter().flatten() {
         let written = matches!(
             k.as_str(),
@@ -541,59 +590,128 @@ fn keep_vulnerability(new: &mut Value, old: &Value) {
                 | "release_date"
                 | "title"
         );
-        if written || (k == "scores" && new[k].is_null()) {
+        if written {
             new[k] = v.clone();
         }
     }
-    let affected = new["product_status"][Status::Affected.name()].clone();
-    let affected = texts(&affected);
+    let status = new["product_status"].clone();
+    let of = |s: Status| texts(&status[s.name()]);
+    let (affected, unaffected) = (of(Status::Affected), of(Status::NotAffected));
+    for s in Status::ALL {
+        for p in of(s) {
+            let mut before = Status::ALL.into_iter().filter(|b| *b != s);
+            let was = before.find(|b| texts(&old["product_status"][b.name()]).contains(p));
+            if let Some(was) = was {
+                let (was, is) = (was.name(), s.name());
+                differs.push(format!("{id} in {p} was {was} and is now {is}"));
+            }
+        }
+    }
+    // What only a person can add, as far as it fits.
+    for (k, within) in [
+        ("first_affected", Some(Status::Affected)),
+        ("last_affected", Some(Status::Affected)),
+        ("first_fixed", Some(Status::Fixed)),
+        ("recommended", None),
+    ] {
+        let was = texts(&old["product_status"][k]);
+        let kept = was
+            .into_iter()
+            .filter(|p| within.is_none_or(|s| of(s).contains(p)));
+        let kept: Vec<&str> = kept.collect();
+        if !kept.is_empty() {
+            new["product_status"][k] = json!(kept);
+        }
+    }
+
     let mut remediations: Vec<Value> = Vec::new();
-    let mut answered: BTreeSet<&str> = BTreeSet::new();
-    for r in items(&old["remediations"]).filter(|r| r["category"] != "vendor_fix") {
-        let of: Vec<&str> = texts(&r["product_ids"])
-            .intersection(&affected)
-            .copied()
-            .collect();
-        if r["details"].as_str().is_some_and(|d| d.contains(MARK)) || of.is_empty() {
+    let (mut answered, mut updated) = (BTreeSet::new(), BTreeSet::new());
+    for r in items(&old["remediations"]).filter(|r| is_written(r)) {
+        let all = remedied(r, groups);
+        let still: BTreeSet<&str> = all.intersection(&affected).copied().collect();
+        let is_open = r["details"].as_str().is_some_and(|d| d.contains(MARK));
+        if is_open || (still.is_empty() && !all.is_empty()) {
             continue;
         }
         let mut r = r.clone();
-        r["product_ids"] = json!(of);
-        answered.extend(of);
+        if r["product_ids"].is_array() {
+            let of = texts(&r["product_ids"]);
+            let of: Vec<String> = of.intersection(&affected).map(|p| p.to_string()).collect();
+            match of.is_empty() {
+                true => drop(r.as_object_mut().and_then(|o| o.remove("product_ids"))),
+                false => r["product_ids"] = json!(of),
+            }
+        }
+        match r["category"] == "vendor_fix" {
+            true => updated.extend(still),
+            false => answered.extend(still),
+        }
         remediations.push(r);
     }
     for r in items(&new["remediations"]) {
-        let mut r = r.clone();
-        if r["category"] != "vendor_fix" {
-            let of = texts(&r["product_ids"]);
-            let of: Vec<String> = of.difference(&answered).map(|s| s.to_string()).collect();
-            if of.is_empty() {
-                continue;
-            }
-            r["product_ids"] = json!(of);
+        let done = match r["category"] == "vendor_fix" {
+            true => &updated,
+            false => &answered,
+        };
+        let of = texts(&r["product_ids"]);
+        let of: Vec<&str> = of.difference(done).copied().collect();
+        if !of.is_empty() {
+            let of = json!(of);
+            let mut r = r.clone();
+            r["product_ids"] = of;
+            remediations.push(r);
         }
-        remediations.push(r);
     }
-    if !remediations.is_empty() {
-        new["remediations"] = remediations.into();
+
+    let is_impact = |t: &&Value| t["category"] == "impact";
+    let impacts =
+        |v: &Value| -> Value { items(&v["threats"]).filter(is_impact).cloned().collect() };
+    let (was, is) = (impacts(old), impacts(new));
+    for p in &unaffected {
+        let of = |l: &Value| -> Option<String> {
+            let t = items(l).find(|t| texts(&t["product_ids"]).contains(p))?;
+            t["details"].as_str().map(str::to_string)
+        };
+        if let (Some(a), Some(b)) = (of(&was), of(&is))
+            && a != b
+        {
+            differs.push(format!(
+                "{id} in {p} keeps the reason '{a}', for which there is now '{b}'"
+            ));
+        }
     }
-    let mut threats: Vec<Value> = Vec::new();
+    let mut threats = by_product(&was, &is, "product_ids", &unaffected);
+    // What the scan does not tell, such as who is attacked.
+    let others = |v: &Value| -> Vec<Value> {
+        let all = items(&v["threats"]).filter(|t| !is_impact(t));
+        all.cloned().collect()
+    };
     let same = |a: &Value, b: &Value| {
         a["category"] == b["category"] && texts(&a["product_ids"]) == texts(&b["product_ids"])
     };
-    for t in items(&new["threats"]) {
-        let kept = items(&old["threats"]).find(|o| same(o, t));
-        threats.push(kept.unwrap_or(t).clone());
-    }
-    // What the scan does not tell, such as who is attacked.
-    for o in items(&old["threats"]) {
-        if o["category"] != "impact" && !threats.iter().any(|t| same(o, t)) {
-            threats.push(o.clone());
+    threats.extend(others(old));
+    for t in others(new) {
+        if !threats.iter().any(|o| same(o, &t)) {
+            threats.push(t);
         }
     }
-    if !threats.is_empty() {
-        new["threats"] = threats.into();
+
+    // The flags come from the assessments, and the scores can be adapted to
+    // the product.
+    let flags = by_product(&new["flags"], &old["flags"], "product_ids", &unaffected);
+    let scores = by_product(&old["scores"], &new["scores"], "products", &affected);
+    for (k, v) in [
+        ("flags", flags),
+        ("remediations", remediations),
+        ("scores", scores),
+        ("threats", threats),
+    ] {
+        match v.is_empty() {
+            true => drop(new.as_object_mut().and_then(|o| o.remove(k))),
+            false => new[k] = v.into(),
+        }
     }
+    differs
 }
 
 /// Whether users have to compare the document with their products again, as
@@ -622,6 +740,21 @@ fn is_major(old: &Value, new: &Value) -> bool {
         })
 }
 
+/// The entry of a draft in its own history, by the version of the draft.
+fn draft_entry(tracking: &Value) -> Result<Option<usize>> {
+    if tracking["status"] != "draft" {
+        return Ok(None);
+    }
+    let version = tracking["version"].as_str().unwrap_or_default();
+    let number = version.split(['-', '+']).next().unwrap_or_default();
+    let is = |n: &str| n == version || n == number;
+    let found =
+        items(&tracking["revision_history"]).position(|h| h["number"].as_str().is_some_and(is));
+    found.map(Some).ok_or_else(|| {
+        format!("the history of the earlier document has no entry for its version '{version}'")
+    })
+}
+
 /// The next version of a document and its history without this revision.
 fn next_version(r: &Request, doc: &Value) -> Result<(String, Vec<Value>)> {
     let first = match r.last {
@@ -632,16 +765,8 @@ fn next_version(r: &Request, doc: &Value) -> Result<(String, Vec<Value>)> {
         return Ok((first.into(), Vec::new()));
     };
     let tracking = &old["document"]["tracking"];
-    let date = |v: &Value| v["date"].as_str().and_then(crate::cra::parse_time);
     let mut history: Vec<Value> = items(&tracking["revision_history"]).cloned().collect();
-    history.sort_by_key(|v| date(v));
-    let draft = match tracking["status"] == "draft" {
-        true => history.pop(),
-        false => None,
-    };
-    let Some(base) = history.last() else {
-        return Ok((first.into(), Vec::new()));
-    };
+    let draft = draft_entry(tracking)?.map(|i| history.remove(i));
     let number = |v: &Value| -> Result<(u64, u64, u64)> {
         let n = v["number"].as_str().unwrap_or_default();
         let parts: Vec<Option<u64>> = n.split('.').map(|p| p.parse().ok()).collect();
@@ -650,11 +775,23 @@ fn next_version(r: &Request, doc: &Value) -> Result<(String, Vec<Value>)> {
             _ => Err(format!("the revision '{n}' is no version such as 1.0.0")),
         }
     };
-    let (major, minor, _) = number(base)?;
+    let mut dated = Vec::new();
+    for h in history {
+        let date = h["date"].as_str().unwrap_or_default();
+        let at = crate::cra::parse_time(date).ok_or_else(|| {
+            format!("the revision of '{date}' has no date such as 2026-12-31T12:00:00Z")
+        })?;
+        dated.push(((at, number(&h)?), h));
+    }
+    dated.sort_by_key(|(k, _)| *k);
+    let Some(((_, (major, minor, _)), _)) = dated.last() else {
+        return Ok((first.into(), Vec::new()));
+    };
     let mut next = match is_major(old, doc) {
         true => (major + 1, 0, 0),
-        false => (major, minor + 1, 0),
+        false => (*major, minor + 1, 0),
     };
+    let history = dated.into_iter().map(|(_, h)| h).collect();
     // What the draft changed in the last final one counts as well.
     if let Some(d) = draft {
         next = next.max(number(&d)?);
@@ -662,8 +799,8 @@ fn next_version(r: &Request, doc: &Value) -> Result<(String, Vec<Value>)> {
     Ok((format!("{}.{}.{}", next.0, next.1, next.2), history))
 }
 
-/// The advisory.
-pub fn document(r: &Request) -> Result<Value> {
+/// The advisory, and where it says something else than the earlier one.
+pub fn document(r: &Request) -> Result<(Value, Vec<String>)> {
     let earlier = r.earlier.as_ref();
     let old = earlier.map(|d| &d["document"]);
     let publisher = r.publisher.clone();
@@ -679,11 +816,21 @@ pub fn document(r: &Request) -> Result<Value> {
             ));
         }
     }
+    let releases: BTreeSet<&str> = r.sides.iter().map(product_id).collect();
+    let groups: BTreeMap<&str, BTreeSet<&str>> = earlier
+        .into_iter()
+        .flat_map(|d| items(&d["product_tree"]["product_groups"]))
+        .filter_map(|g| {
+            let of = texts(&g["product_ids"]);
+            Some((g["group_id"].as_str()?, &of & &releases))
+        })
+        .collect();
+    let mut differs = Vec::new();
     let mut vulnerabilities = Vec::new();
     for id in r.ids {
         let mut v = vulnerability(id, r.sides)?;
         if let Some(old) = about.clone().find(|v| id_of(v) == Some(id)) {
-            keep_vulnerability(&mut v, old);
+            differs.extend(keep_vulnerability(&mut v, old, &groups));
         }
         vulnerabilities.push(v);
     }
@@ -723,6 +870,22 @@ pub fn document(r: &Request) -> Result<Value> {
         "product_tree": product_tree(r.sides, &publisher["name"]),
         "vulnerabilities": vulnerabilities,
     });
+    // CSAF wants two products in a group.
+    let mut kept = Vec::new();
+    for g in earlier
+        .into_iter()
+        .flat_map(|d| items(&d["product_tree"]["product_groups"]))
+    {
+        let of = g["group_id"].as_str().and_then(|i| groups.get(i));
+        if let Some(of) = of.filter(|of| of.len() > 1) {
+            let mut g = g.clone();
+            g["product_ids"] = json!(of);
+            kept.push(g);
+        }
+    }
+    if !kept.is_empty() {
+        doc["product_tree"]["product_groups"] = kept.into();
+    }
     document["publisher"] = publisher;
     let (number, mut history) = next_version(r, &doc)?;
     let now = rfc3339(r.now);
@@ -732,8 +895,10 @@ pub fn document(r: &Request) -> Result<Value> {
         false => tracking.and_then(|t| t["initial_release_date"].as_str()),
     };
     // The summary of a draft is for the revision that it becomes.
-    let drafted = tracking.filter(|t| t["status"] == "draft");
-    let drafted = drafted.and_then(|t| items(&t["revision_history"]).last());
+    let drafted = match tracking {
+        Some(t) => draft_entry(t)?.map(|i| &t["revision_history"][i]),
+        None => None,
+    };
     let summary = match (&r.summary, drafted, history.is_empty()) {
         (Some(s), _, _) => s.clone(),
         (_, Some(d), _) => d["summary"].as_str().unwrap_or_default().to_string(),
@@ -762,19 +927,39 @@ pub fn document(r: &Request) -> Result<Value> {
         document["tracking"]["aliases"] = a.clone();
     }
     doc["document"] = document;
-    Ok(doc)
+    Ok((doc, differs))
 }
 
-/// The products in `v` by their identifier, with their package URLs.
-fn purls(v: &Value, out: &mut BTreeMap<String, Option<String>>) {
+/// The products in `v` by their identifier, with their package URLs. One
+/// without a version gets that of its branch, if it is below one, and none at
+/// all below a range of versions, which a package URL cannot have.
+fn purls<'a>(v: &'a Value, version: Option<&'a Value>, out: &mut BTreeMap<String, Option<String>>) {
     match v {
-        Value::Array(a) => a.iter().for_each(|v| purls(v, out)),
+        Value::Array(a) => a.iter().for_each(|v| purls(v, version, out)),
         Value::Object(o) => {
+            let version = match v["category"].as_str() {
+                Some("product_version" | "product_version_range") => Some(v),
+                _ => version,
+            };
             if let (Some(id), Some(_)) = (v["product_id"].as_str(), v["name"].as_str()) {
                 let purl = v["product_identification_helper"]["purl"].as_str();
-                out.insert(id.to_string(), purl.map(str::to_string));
+                let has_version = purl
+                    .and_then(parse_purl)
+                    .is_some_and(|(_, _, v)| v.is_some());
+                let purl = match (purl, version) {
+                    (Some(p), Some(b)) if !has_version => {
+                        let name = b["name"]
+                            .as_str()
+                            .filter(|_| b["category"] == "product_version");
+                        let at = p.find(['?', '#']).unwrap_or(p.len());
+                        let (p, more) = p.split_at(at);
+                        name.map(|n| format!("{p}@{}{more}", crate::purl_escape(n)))
+                    }
+                    (p, _) => p.map(str::to_string),
+                };
+                out.insert(id.to_string(), purl);
             }
-            o.values().for_each(|v| purls(v, out));
+            o.values().for_each(|v| purls(v, version, out));
         }
         _ => {}
     }
@@ -793,7 +978,7 @@ pub fn read(doc: &Value) -> Result<Vec<Statement>> {
     }
     let tree = &doc["product_tree"];
     let mut products = BTreeMap::new();
-    purls(tree, &mut products);
+    purls(tree, None, &mut products);
     let groups: BTreeMap<&str, BTreeSet<&str>> = items(&tree["product_groups"])
         .filter_map(|g| Some((g["group_id"].as_str()?, texts(&g["product_ids"]))))
         .collect();
@@ -847,7 +1032,10 @@ pub fn read(doc: &Value) -> Result<Vec<Statement>> {
         }
     }
     if named && out.is_empty() {
-        return Err("none of its products has a package URL, by which cranix finds them".into());
+        return Err(
+            "none of its products has a package URL for a version, by which cranix finds them"
+                .into(),
+        );
     }
     Ok(out)
 }

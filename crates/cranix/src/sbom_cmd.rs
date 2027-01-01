@@ -264,6 +264,12 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
             }
         }
     }
+    if let Some(first) = sbom.unresolved.first() {
+        cranix_fetchers::warn(format!(
+            "the SBOM has no component for what the store has no derivation of, such as '{first}'; paths: {}",
+            sbom.unresolved.len()
+        ));
+    }
     for m in &merge {
         let text =
             std::fs::read_to_string(m).map_err(|e| format!("reading '{}': {e}", m.display()))?;

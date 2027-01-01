@@ -56,6 +56,8 @@ names the Nix release it is compatible with.
 - The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 - `vuln-scan` finds the CVEs of Python, and those of curl, Expat and Node.js that the NVD lists under another name. The SBOM gave the Python interpreter the address of a PyPI package. Make the SBOM again for this
+- The SBOM has a package whose cache names a derivation that the store lacks. It was missing without a word, and `sbom` warns about a path that has none at all
+- `vuln-scan` counts a finding as assessed only if each component that has it is. An assessment `affected` of one of two builds hid that nobody had looked at the other
 - An SPDX document gives the address of a package in PyPI, npm or crates.io first, as the CycloneDX one does. Scanners take the first one, and missed the vulnerabilities of Python packages
 
 ### Security

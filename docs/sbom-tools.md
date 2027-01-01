@@ -17,7 +17,32 @@ server.
 
 ## Results
 
-RESULTS
+On 1 January 2027, with databases of that day:
+
+| Tool | Components | CVEs | Also in cranix | Only in the tool | Only in cranix |
+|---|---:|---:|---:|---:|---:|
+| cranix vuln-scan | 112 | 233 | | | |
+| grype, each of the three formats | 113 | 268 | 176 | 92 | 57 |
+| sbom-cve-check, SPDX 3 | 47 | 311 | 175 | 136 | 58 |
+
+sbom-cve-check counts builds, and not the crates and modules in them.
+
+What only the tools find:
+
+* **The NVD has not analysed the CVE**, and OSV does not list it for a package
+  of PyPI, crates.io, npm or Go: 66 CVEs of grype and 102 of sbom-cve-check.
+  Both take the product from the CVE record. cranix does so for the kernel only.
+* **A patch of nixpkgs fixes it**: 16 CVEs, 12 of them in unzip. cranix lists
+  them under `fixedByPatch`. Neither tool takes account of the patches in the
+  SBOM.
+* **The version** is not among the affected ones by the data of the NVD, or the
+  NVD names none: 10 CVEs of grype, 6 of them in glibc. sbom-cve-check has 18,
+  among them those of other products of the same name, such as Babel for
+  JavaScript, and 6 of Git LFS, which OSV lists for its Go module only.
+
+Only cranix finds the 32 CVEs of Expat and the 19 of Python. The tools look for
+products named `expat` and `python3`, which the NVD has as `libexpat` and
+`python`.
 
 ## Assessments
 
@@ -29,8 +54,6 @@ finding:
 $ grype sbom:app.cdx.json --vex not-compiled.vex.json
 $ sbom-cve-check --sbom-path app.spdx.json --add-db openvex-file not-compiled.vex.json
 ```
-
-## Code that is not compiled
 
 KERNEL
 

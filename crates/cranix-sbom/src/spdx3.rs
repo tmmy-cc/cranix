@@ -491,14 +491,14 @@ pub fn read(doc: &Value) -> Result<Value> {
     let document = document.ok_or("the SPDX 3 document has no 'SpdxDocument'")?;
     // The root of the document is its SBOM, whose root is the product.
     let mut root = list(&document["rootElement"]).pop();
+    let mut seen = BTreeSet::new();
     while let Some(e) = root.as_ref().and_then(|r| by_id.get(r))
         && e["rootElement"].is_array()
     {
-        let next = list(&e["rootElement"]).pop();
-        if next == root {
-            break;
+        if !seen.insert(root.clone()) {
+            return Err("the root elements of the SPDX 3 document lead in a circle".into());
         }
-        root = next;
+        root = list(&e["rootElement"]).pop();
     }
 
     let (mut components, mut product) = (Vec::new(), Value::Null);

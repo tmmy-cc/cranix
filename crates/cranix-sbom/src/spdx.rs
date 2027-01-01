@@ -175,7 +175,8 @@ pub fn document(sbom: &Sbom, epoch: i64) -> Value {
     for c in std::iter::once(&sbom.root).chain(all.iter().copied()) {
         // The files among them are part of the package.
         let raw = c.raw.as_ref().map(cyclonedx::inner);
-        for i in raw.into_iter().flatten().filter(|i| !i.purls.is_empty()) {
+        let is_file = |i: &Component| i.raw.as_ref().is_some_and(|r| r["type"] == "file");
+        for i in raw.into_iter().flatten().filter(|i| !is_file(i)) {
             packages.push(package(&i, &mut extracted));
             rels.push(json!({ "spdxElementId": spdx_id(&c.key), "relationshipType": "CONTAINS", "relatedSpdxElement": spdx_id(&i.key) }));
         }

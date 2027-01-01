@@ -238,6 +238,16 @@ impl Drop for Unfinished {
     }
 }
 
+/// Writes what is at or below `path` to the disk.
+fn sync(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        for e in std::fs::read_dir(path)? {
+            sync(&e?.path())?;
+        }
+    }
+    std::fs::File::open(path)?.sync_all()
+}
+
 fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
     let (common, args) = Common::take(args)?;
     let mut w = Wanted::default();
@@ -321,7 +331,12 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
             dir.display()
         ));
     }
+    // The release has to be whole when its name is there.
+    sync(&tmp.0).map_err(|e| err(&tmp.0, e))?;
     std::fs::rename(&tmp.0, &dir).map_err(|e| err(&dir, e))?;
+    std::fs::File::open(&top)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| err(&top, e))?;
     if keys.is_empty() {
         eprintln!("warning: the release is not signed; --sign does it");
     }
@@ -363,6 +378,7 @@ fn collect(
         source_archive_cmd::cmd_source_archive(cli, &to("--tarball", cra::SOURCES, &[]))?;
     }
     let for_parts = sbom_cmd::flake_args(&w.package)?;
+    let mut of_parts = Vec::new();
     for (i, spec) in w.parts.iter().enumerate() {
         let of = |flag: &str, file: String| {
             let to = dir.join(file).to_string_lossy().into_owned();
@@ -373,6 +389,7 @@ fn collect(
             .map_err(|e| format!("creating '{}': {e}", parts.display()))?;
         let name = format!("{}/{:02}", cra::PARTS, i + 1);
         provenance_cmd::cmd_provenance(cli, &of("-o", format!("{name}.{}", cra::PROVENANCE)))?;
+        of_parts.push(dir.join(format!("{name}.{}", cra::PROVENANCE)));
         if w.source_archive {
             let args = of("--tarball", format!("{name}.{}", cra::SOURCES));
             source_archive_cmd::cmd_source_archive(cli, &args)?;
@@ -385,20 +402,35 @@ fn collect(
     // The documents come from evaluations of their own, and the source may
     // have changed between them.
     let root = &sbom["metadata"]["component"];
-    let path = dir.join(cra::PROVENANCE);
     let (mut built, mut derivations) = (BTreeSet::new(), BTreeSet::new());
-    for st in serde_json::Deserializer::from_slice(&read(&path)?).into_iter::<Value>() {
-        let st = st.map_err(|e| format!("parsing '{}': {e}", path.display()))?;
-        let drv = &st["predicate"]["buildDefinition"]["externalParameters"]["derivation"];
-        let out = st["subject"][0]["name"].as_str().unwrap_or_default();
-        // The store may know another derivation of the same output, and the
-        // SBOM has no component for a package without a version.
-        let listed = |t: &Target| *drv == t.bom_ref.as_str() || t.paths.iter().any(|p| p == out);
-        if root["bom-ref"] != "root" && !targets.iter().any(listed) {
-            return Err("cra release: the package changed while its documents were made".into());
+    let whole = dir.join(cra::PROVENANCE);
+    for path in std::iter::once(&whole).chain(&of_parts) {
+        for st in serde_json::Deserializer::from_slice(&read(path)?).into_iter::<Value>() {
+            let st = st.map_err(|e| format!("parsing '{}': {e}", path.display()))?;
+            let drv = &st["predicate"]["buildDefinition"]["externalParameters"]["derivation"];
+            let out = st["subject"][0]["name"].as_str().unwrap_or_default();
+            // The store may know another derivation of the same output, and the
+            // SBOM has no component for a package without a version.
+            let listed =
+                |t: &Target| *drv == t.bom_ref.as_str() || t.paths.iter().any(|p| p == out);
+            let has_component = match *path == whole {
+                true => root["bom-ref"] != "root",
+                false => {
+                    let name = out.as_bytes();
+                    name.windows(2)
+                        .any(|w| w[0] == b'-' && w[1].is_ascii_digit())
+                }
+            };
+            if has_component && !targets.iter().any(listed) {
+                return Err(format!(
+                    "cra release: '{out}' changed while its documents were made"
+                ));
+            }
+            if *path == whole {
+                built.insert(out.to_string());
+                derivations.extend(drv.as_str().map(str::to_string));
+            }
         }
-        built.insert(out.to_string());
-        derivations.extend(drv.as_str().map(str::to_string));
     }
 
     let sources = match w.sources.is_empty() {
@@ -540,7 +572,8 @@ fn shipped(
         }
         for made in flake_cmd::realise(&ev, cli, &[(drv.clone(), output)])? {
             let path = store.dir.parse(&made)?;
-            let mut files = artifact::files(&store.resolve(&made))?;
+            let dir = Path::new(store.dir.as_str());
+            let mut files = artifact::files(dir, store.real_dir(), &made)?;
             if files.is_empty() {
                 return Err(format!("cra release: '{made}' has no files to ship"));
             }
@@ -1020,9 +1053,28 @@ fn signers(cli: &Cli, command: &str) -> Result<Vec<SignerRef>, String> {
 
 /// Checks the records in the directory of the releases, and that the
 /// releases they name are there.
-fn verify_records(top: &Path, keys: &[PublicKey]) -> Result<(), String> {
+fn verify_records(
+    top: &Path,
+    keys: &[PublicKey],
+    files: &[(Digest, String)],
+) -> Result<(), String> {
     let log = Log::read(top, Some(keys))?;
+    if log.records.is_empty() {
+        return Err("it has no records".into());
+    }
     let kept = releases(top)?;
+    for (digest, name) in files {
+        let mut of = kept.iter().flat_map(|r| &r.artifacts);
+        if !of.any(|a| a.digest == *digest) {
+            return Err(format!("'{name}' is no file of these releases"));
+        }
+    }
+    let named = log.records.iter().flat_map(|r| &r.releases);
+    let named: BTreeSet<&str> = named.map(|n| n.sha256.as_str()).collect();
+    for k in kept.iter().filter(|k| named.contains(k.digest.as_str())) {
+        k.check(&top.join(&k.dir))
+            .map_err(|e| format!("{}: {e}", k.dir))?;
+    }
     for (r, by) in log.records.iter().zip(&log.signed_by) {
         for n in &r.releases {
             if !kept.iter().any(|k| k.digest == n.sha256) {
@@ -1086,7 +1138,11 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     let records: Vec<&Record> = log
         .records
         .iter()
-        .filter(|r| about.is(&r.vulnerability, &[]))
+        // It may go by the name of an advisory in one and by its CVE here.
+        .filter(|r| {
+            let of = names(&r.vulnerability, outcomes.iter().map(|(_, o)| o));
+            !of.is_disjoint(&about.ids)
+        })
         .collect();
     // A later record corrects an earlier one.
     let recorded = |e: Event| records.iter().rev().find(|r| r.event == e).map(|r| r.at);
@@ -1267,7 +1323,7 @@ fn advisory(cli: &Cli, args: &[String]) -> Result<(), String> {
     for r in &releases {
         sides.push(scan(&scanner, top, r, &more)?.side(r));
     }
-    let doc = advisory::document(&advisory::Request {
+    let (doc, differs) = advisory::document(&advisory::Request {
         ids: &names,
         sides: &sides,
         publisher,
@@ -1278,6 +1334,9 @@ fn advisory(cli: &Cli, args: &[String]) -> Result<(), String> {
         now: now(),
     })
     .map_err(|e| format!("cra advisory: {e}"))?;
+    for d in &differs {
+        eprintln!("warning: unlike the earlier document: {d}");
+    }
     for s in &sides {
         let open = s.findings.iter().filter(|f| f.status.is_none());
         for f in open.filter(|f| is_named(&names.iter().cloned().collect(), &f.id, &f.aliases)) {
@@ -1370,7 +1429,7 @@ fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut failed = 0;
     for d in &dirs {
         if !d.join(cra::MANIFEST).exists() && d.join(record::DIR).is_dir() {
-            if let Err(e) = verify_records(d, &keys) {
+            if let Err(e) = verify_records(d, &keys, &files) {
                 eprintln!("error: '{}': {e}", d.display());
                 failed += 1;
             }

@@ -934,6 +934,107 @@ fn code_that_was_not_compiled() {
     assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }
 
+/// A statement about one of two builds leaves the finding unassessed.
+#[test]
+fn an_assessment_of_one_build() {
+    let env = Env::new("partly");
+    env.fixtures();
+    env.import();
+    let of = |builds: &[&str]| {
+        let statements = builds.iter().map(|b| {
+            json!({
+                "vulnerability": { "name": "CVE-2024-1000" },
+                "products": [{ "@id": format!("/nix/store/{b}-openssl-3.0.13.drv") }],
+                "status": "affected", "action_statement": "update",
+            })
+        });
+        let statements: Vec<_> = statements.collect();
+        env.write(
+            "one.json",
+            &json!({ "@context": "https://openvex.dev/ns/v0.2.0", "statements": statements }),
+        );
+        let report = env.path("one-report.json");
+        env.scan(&["--vex", &env.path("one.json"), "--report", &report]);
+        let r: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        let all = r["findings"].as_array().unwrap().iter();
+        let mut all = all.filter(|f| f["id"] == "CVE-2024-1000");
+        let f = all.next().unwrap();
+        assert_eq!(f["components"].as_array().unwrap().len(), 2);
+        f["status"].clone()
+    };
+    assert_eq!(of(&["b"]), "unassessed");
+    assert_eq!(of(&["b", "c"]), "affected");
+}
+
+/// The status is that of the components that stay when the record of a build
+/// dismisses the others.
+#[test]
+fn an_assessment_of_the_build_that_stays() {
+    let env = Env::new("stays");
+    let cpe = "cpe:2.3:a:v:prog:1.0:*:*:*:*:*:*:*";
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [{ "cve": {
+            "id": "CVE-2025-0001",
+            "configurations": [{ "nodes": [{ "cpeMatch": [{ "vulnerable": true, "criteria": cpe }] }] }]
+        }}]}),
+    );
+    env.write(
+        "cves.json",
+        &json!({
+            "dataType": "CVE_RECORD", "cveMetadata": { "cveId": "CVE-2025-0001" },
+            "containers": { "cna": { "affected": [{ "programFiles": ["drivers/off.c"] }] } },
+        }),
+    );
+    let (one, two) = ("/nix/store/p-prog-1.0.drv", "/nix/store/q-prog-1.0.drv");
+    let comp = |r: &str| json!({ "bom-ref": r, "name": "prog", "version": "1.0", "purl": "pkg:nix/prog@1.0" });
+    env.write(
+        "sbom.cdx.json",
+        &json!({ "bomFormat": "CycloneDX", "components": [comp(one), comp(two)] }),
+    );
+    env.write(
+        "sources.json",
+        &json!({
+            "predicateType": "https://cranix.cc/compiled-sources/v1",
+            "predicate": {
+                "version": 1, "evidence": "opened-files", "derivation": two, "outputs": {},
+                "compiled": [{ "path": "prog/main.c" }], "readByOthers": [],
+                "notCompiled": ["prog/drivers/off.c"],
+            }
+        }),
+    );
+    env.write(
+        "people.json",
+        &json!({ "@context": "https://openvex.dev/ns/v0.2.0", "statements": [
+            { "vulnerability": { "name": "CVE-2025-0001" }, "products": [{ "@id": one }], "status": "affected" }
+        ]}),
+    );
+    let (db, nvd, cves) = (env.path("db"), env.path("nvd.json"), env.path("cves.json"));
+    let args = [
+        "vuln-db",
+        "import",
+        "--db",
+        &db,
+        "--nvd",
+        &nvd,
+        "--cve-list",
+        &cves,
+    ];
+    let (code, _, err) = env.run(&args);
+    assert_eq!(code, 0, "{err}");
+    let (people, sources) = (env.path("people.json"), env.path("sources.json"));
+    let status = |more: &[&str]| {
+        let report = env.path("report.json");
+        env.scan(&[&["--vex", &people, "--report", &report], more].concat());
+        let r: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        r["findings"][0]["status"].clone()
+    };
+    assert_eq!(status(&[]), "unassessed");
+    assert_eq!(status(&["--sources", &sources]), "affected");
+}
+
 /// The NVD has the library of curl and the Python interpreter under names that
 /// are not those of the packages.
 #[test]

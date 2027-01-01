@@ -110,6 +110,9 @@ pub struct Sbom {
     /// The store paths of the closure that belong to no component, such as
     /// generated scripts and configuration files.
     pub loose: Vec<String>,
+    /// Paths with a version in their name whose derivation the store does
+    /// not have, so that they are no components.
+    pub unresolved: Vec<String>,
 }
 
 /// Whether `id` is an SPDX licence identifier, by the list in the
@@ -636,12 +639,13 @@ fn deriver(
     p: &StorePath,
     by_output: &HashMap<StorePath, StorePath>,
 ) -> Option<StorePath> {
-    store
-        .query_info(p)
-        .ok()
-        .flatten()
-        .and_then(|i| i.deriver)
-        .or_else(|| by_output.get(p).cloned())
+    let registered = store.query_info(p).ok().flatten().and_then(|i| i.deriver);
+    // A cache can name a derivation that only its builder had.
+    let here = |d: &StorePath| store.read_derivation(d).is_ok();
+    match registered {
+        Some(d) if here(&d) => Some(d),
+        d => by_output.get(p).cloned().or(d),
+    }
 }
 
 /// The outputs and sources of the build graph of `drvs`, which reference
@@ -699,6 +703,7 @@ pub fn collect(
     let mut drv_of: BTreeMap<StorePath, StorePath> = BTreeMap::new();
     let mut comps: BTreeMap<String, Component> = BTreeMap::new();
     let mut drv_cache: HashMap<StorePath, Option<Derivation>> = HashMap::new();
+    let mut unresolved = Vec::new();
     for p in refs.keys() {
         let Some(d) = deriver(store, p, &by_output) else {
             continue;
@@ -707,7 +712,16 @@ pub fn collect(
             .entry(d.clone())
             .or_insert_with(|| store.read_derivation(&d).ok())
             .clone();
-        let Some(drv) = drv else { continue };
+        let Some(drv) = drv else {
+            let name = p.name().as_bytes();
+            if name
+                .windows(2)
+                .any(|w| w[0] == b'-' && w[1].is_ascii_digit())
+            {
+                unresolved.push(store.dir.print(p));
+            }
+            continue;
+        };
         let (name, Some(version)) = name_version(&drv) else {
             continue;
         };
@@ -746,6 +760,7 @@ pub fn collect(
         c.paths.push(store.dir.print(p));
         drv_of.insert(p.clone(), d);
     }
+    unresolved.sort();
     if opts.scan_binaries {
         for c in comps.values_mut() {
             scan_component(store, c);
@@ -838,6 +853,7 @@ pub fn collect(
         deps,
         merged: Vec::new(),
         loose,
+        unresolved,
     })
 }
 
@@ -981,6 +997,7 @@ pub fn collect_build_time(
         deps,
         merged: Vec::new(),
         loose: Vec::new(),
+        unresolved: Vec::new(),
     })
 }
 

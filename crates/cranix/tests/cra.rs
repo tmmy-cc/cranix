@@ -791,6 +791,18 @@ fn records_give_the_times_of_the_drafts() {
         "{out}"
     );
     assert_eq!(env.run(&verify[..3]).0, 1);
+    let (code, _, err) = env.run(&[&verify[..], &["--artifact", &pdf]].concat());
+    assert!(code == 1 && err.contains("is no file of these"), "{err}");
+    let sbom = env.root.join("kept/gateway-1.0/sbom.cdx.json");
+    let was = fs::read(&sbom).unwrap();
+    fs::write(&sbom, "{}").unwrap();
+    let (code, _, err) = env.run(&verify);
+    assert!(
+        code == 1 && err.contains("gateway-1.0: 'sbom.cdx.json' has changed"),
+        "{err}"
+    );
+    fs::write(&sbom, was).unwrap();
+    env.ok(&verify);
     // The directory of the records is no release.
     assert!(!env.watch(&[]).2.contains("records'"));
 
@@ -967,9 +979,69 @@ fn advisories_for_users() {
         "{err}"
     );
 
+    // What a person adds stays, and what the releases say counts.
+    let mut edited = env.json("two.json");
+    let v = &mut edited["vulnerabilities"][0];
+    let fix = json!({
+        "category": "vendor_fix", "url": "https://example.org/update",
+        "details": "Ask for the update.", "group_ids": ["g"],
+    });
+    v["remediations"].as_array_mut().unwrap().push(fix.clone());
+    v["product_status"] = json!({ "known_affected": ["gateway-1.0", "gateway-1.1"] });
+    v["scores"][0]["cvss_v3"]["environmentalScore"] = 5.0.into();
+    edited["product_tree"]["product_groups"] =
+        json!([{ "group_id": "g", "product_ids": ["gateway-1.0", "gateway-1.1"] }]);
+    edited["vulnerabilities"][1]["threats"] = json!([{
+        "category": "impact", "details": "Nothing calls it.", "product_ids": ["gateway-1.0"],
+    }]);
+    edited["document"]["tracking"]["revision_history"][0]["date"] =
+        "2026-12-01T00:00:00.123Z".into();
+    fs::write(env.root.join("edited.json"), edited.to_string()).unwrap();
+    let edited_file = env.path("edited.json");
+    let (code, _, err) = advisory("three.json", &["--revise", &edited_file, "--vex", &vex]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("CVE-2026-0001 in gateway-1.1 was known_affected and is now fixed"),
+        "{err}"
+    );
+    let d = env.json("three.json");
+    let v = &d["vulnerabilities"][0];
+    assert!(v["remediations"].as_array().unwrap().contains(&fix), "{v}");
+    assert_eq!(v["remediations"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["scores"][0]["cvss_v3"]["environmentalScore"], 5.0);
+    assert_eq!(v["product_status"]["fixed"], json!(["gateway-1.1"]));
+    assert_eq!(d["product_tree"]["product_groups"][0]["group_id"], "g");
+    let threat = &d["vulnerabilities"][1]["threats"][0];
+    assert_eq!(threat["details"], "Nothing calls it.");
+
+    edited["document"]["tracking"]["revision_history"][0]["date"] = "yesterday".into();
+    fs::write(env.root.join("edited.json"), edited.to_string()).unwrap();
+    let (code, _, err) = advisory("no.json", &["--revise", &edited_file, "--vex", &vex]);
+    assert!(
+        code == 1 && err.contains("the revision of 'yesterday'"),
+        "{err}"
+    );
+
+    // A person's `affected` counts more than the version.
+    let vex = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2026-0001" },
+            "products": ["pkg:nix/openssl@3.0.14"], "status": "affected",
+        }],
+    });
+    fs::write(env.root.join("still.json"), vex.to_string()).unwrap();
+    let still = env.path("still.json");
+    let (code, _, err) = advisory("four.json", &["--publisher", &publisher, "--vex", &still]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        env.json("four.json")["vulnerabilities"][0]["product_status"],
+        json!({ "known_affected": ["gateway-1.0", "gateway-1.1"] })
+    );
+
     // `tests/csaf/run.sh` has them checked by the validator of the standard.
     if let Ok(dir) = std::env::var("CRANIX_KEEP_CSAF") {
-        for f in ["draft", "one", "next", "two"] {
+        for f in ["draft", "one", "next", "two", "three", "four"] {
             let name = format!("{f}.json");
             fs::copy(env.root.join(&name), std::path::Path::new(&dir).join(&name)).unwrap();
         }
@@ -1019,6 +1091,36 @@ fn advisories_of_suppliers_assess() {
     let findings = &m["predicate"]["findings"];
     assert_eq!(findings[0]["id"], "CVE-2026-2");
     assert_eq!(findings[0]["status"], "affected");
+
+    // The version can be that of the branch, and a range has none.
+    let branch = |category: &str, name: &str| {
+        let of = product("a", json!({ "purl": "pkg:nix/openssl" }));
+        json!({ "branches": [{ "category": category, "name": name, "product": of }] })
+    };
+    for (category, name, open) in [
+        ("product_version", "3.0.13", 1),
+        ("product_version", "3.0.1", 2),
+        ("product_name", "openssl", 1),
+    ] {
+        csaf("final", branch(category, name));
+        let version = format!("1.{category}{name}");
+        let (code, _, err) = env.release(
+            "3.0.13",
+            &version,
+            &["--vex", &vex, "--fail-on", "exploited"],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            err.contains(&format!("{open} open findings")),
+            "{category} {name}: {err}"
+        );
+    }
+    csaf("final", branch("product_version_range", "<=3.0.13"));
+    let (code, _, err) = env.release("3.0.13", "1.1", &["--vex", &vex]);
+    assert!(
+        code == 1 && err.contains("package URL for a version"),
+        "{err}"
+    );
 
     csaf("draft", tree);
     let (code, _, err) = env.release("3.0.13", "1.1", &["--vex", &vex]);

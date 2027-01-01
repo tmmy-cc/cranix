@@ -117,6 +117,57 @@ fn merged_documents_read_back() {
     assert_eq!(deps.len(), 2);
 }
 
+/// Documents number their components, each on its own.
+#[test]
+fn merged_documents_with_the_same_references() {
+    let doc = |outer: &str, inner: &str| {
+        serde_json::json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.6",
+            "components": [
+                { "type": "library", "bom-ref": "1", "name": outer, "version": "1" },
+                { "type": "library", "bom-ref": "2", "name": "box", "version": "1", "components": [
+                    { "type": "library", "bom-ref": "3", "name": inner, "version": "1" },
+                ] },
+                { "type": "library", "name": "bare", "version": outer },
+            ],
+            "dependencies": [{ "ref": "1", "dependsOn": ["3"] }],
+        })
+    };
+    let mut s = sbom();
+    for d in [doc("a", "x"), doc("b", "y"), doc("b", "y")] {
+        cyclonedx::merge(&mut s, &d).unwrap();
+    }
+    let out = cyclonedx::document(&s);
+    let all = out["components"].as_array().unwrap();
+    let text = out.to_string();
+    for n in ["a", "b", "x", "y"] {
+        assert_eq!(text.matches(&format!(r#""name":"{n}""#)).count(), 1, "{n}");
+    }
+    assert_eq!(all.iter().filter(|c| c["name"] == "bare").count(), 2);
+    let by_name = |n: &str| all.iter().find(|c| c["name"] == n).unwrap()["bom-ref"].clone();
+    let deps = out["dependencies"].as_array().unwrap();
+    let on = |n: &str| {
+        let d = deps.iter().find(|d| d["ref"] == by_name(n)).unwrap();
+        d["dependsOn"][0].as_str().unwrap().to_string()
+    };
+    assert_eq!(on("a"), "3");
+    assert!(on("b").ends_with("#3"), "{}", on("b"));
+    assert!(text.contains(&format!(r#""bom-ref":"{}""#, on("b"))));
+}
+
+#[test]
+fn spdx3_roots_in_a_circle() {
+    let doc = serde_json::json!({
+        "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+        "@graph": [
+            { "type": "SpdxDocument", "spdxId": "d", "rootElement": ["a"] },
+            { "type": "software_Sbom", "spdxId": "a", "rootElement": ["b"] },
+            { "type": "software_Sbom", "spdxId": "b", "rootElement": ["a"] },
+        ],
+    });
+    assert!(spdx3::read(&doc).unwrap_err().contains("in a circle"));
+}
+
 /// A merged component keeps what its document says of it.
 #[test]
 fn merged_documents_keep_their_data() {

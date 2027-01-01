@@ -28,7 +28,7 @@ pkgs.linuxManualConfig {
         scripts/config -d DEBUG_INFO_NONE -e DEBUG_INFO_DWARF5
         make ARCH=x86_64 olddefconfig
         grep -q CONFIG_DEBUG_INFO_DWARF5=y .config
-        ! grep =m$ .config
+        if grep =m$ .config; then exit 1; fi
         cp .config $out
       '';
 }

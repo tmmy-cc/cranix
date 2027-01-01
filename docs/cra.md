@@ -59,6 +59,8 @@ $ cranix cra verify releases/gateway-26.11 --artifact disk.raw --public-key KEY
 * **A package**, such as an image, is built, and refused unless the derivation
   of the released system is among the inputs of its build. `builtFromRelease`
   notes that. It does not tell that the system is in the image, or what else is.
+* **Links** in a package count as what they lead to in the store. One that leads
+  to nothing or out of the store is refused.
 * **A file** is taken as it is, and `builtFromRelease` is `null`. So is an image
   that another tool has signed or compressed after the build.
 * **`--part`** adds the runtime closure of a package that the system does not
@@ -201,7 +203,8 @@ affected releases: the ones that the scan finds, or those of `--release`.
   records. `--aware` and `--fix-available` count more.
 * Each record names the digest of the file with the one before. `cra verify`
   with the directory of the releases checks the signatures, this chain, and that
-  the named releases are as they were. It cannot tell when the **last** records
+  the files of the named releases are as they were. `--artifact` checks that a
+  file belongs to one of the releases. It cannot tell when the **last** records
   are missing: compare the number and the digest that it prints with a copy kept
   elsewhere.
 * **The signature does not prove the time to others**, since you hold the key and
@@ -258,12 +261,17 @@ tools of users can read:
 It is a draft until `--final` is given. Texts for a person to write start with
 `[TO FILL IN:`, and `--final` refuses a document that has any. `--revise` takes
 over from an earlier document what people wrote, its identifier and its history.
+Which release is affected follows from the scans and the assessments of `--vex`,
+and a status that somebody changed in the document itself does not stay:
+`cra advisory` names each one that differs from the earlier document.
 After the first final one, a new version is a major one when products or
 affected products change, as CSAF has it. Check the status of each release before
 you publish: a scan can be wrong in both directions.
 
 `--vex` of `cranix vuln-scan` and `cranix cra` reads the CSAF documents of
-suppliers as well, by the package URLs of their products. Drafts are refused, and
+suppliers as well, by the package URLs of their products. One without a version
+gets that of its `product_version` branch, and products in a
+`product_version_range` are left out. Drafts are refused, and
 so are documents whose products have none.
 
 cranix publishes nothing. `provider-metadata.json`, ROLIE feeds and OpenPGP

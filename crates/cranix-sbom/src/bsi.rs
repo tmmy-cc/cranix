@@ -364,15 +364,18 @@ fn file_component(f: &File, package: &Map<String, Value>) -> Value {
 fn leave_out_cves(m: &mut Map<String, Value>, patches: &[Patch]) {
     let all = m
         .get_mut("pedigree")
-        .and_then(|p| p["patches"].as_array_mut());
-    for p in all.into_iter().flatten() {
-        p.as_object_mut().unwrap().remove("resolves");
+        .and_then(|p| p.get_mut("patches"))
+        .and_then(Value::as_array_mut);
+    for p in all.into_iter().flatten().filter_map(Value::as_object_mut) {
+        p.remove("resolves");
     }
     if patches.iter().all(|p| p.cves.is_empty()) {
         return;
     }
     let props = m.entry("properties").or_insert_with(|| json!([]));
-    let props = props.as_array_mut().unwrap();
+    let Some(props) = props.as_array_mut() else {
+        return;
+    };
     props.push(prop(CVES_LEFT_OUT, "true"));
     for p in patches {
         let url = patch_url(p);
@@ -399,7 +402,9 @@ fn fill_merged(v: &mut Value) {
     }
     if property(v, CVES_LEFT_OUT).is_none() {
         let patches = crate::cyclonedx::read_patches(v);
-        leave_out_cves(v.as_object_mut().unwrap(), &patches);
+        if let Some(m) = v.as_object_mut() {
+            leave_out_cves(m, &patches);
+        }
     }
     for n in v
         .get_mut("components")
@@ -408,6 +413,18 @@ fn fill_merged(v: &mut Value) {
         .flatten()
     {
         fill_merged(n);
+    }
+}
+
+/// Takes the components in `list`, and inside them, with the references
+/// `own` out.
+fn drop_refs(list: Option<&mut Value>, own: &BTreeSet<String>) {
+    let Some(list) = list.and_then(Value::as_array_mut) else {
+        return;
+    };
+    list.retain(|c| c["bom-ref"].as_str().is_none_or(|r| !own.contains(r)));
+    for c in list {
+        drop_refs(c.get_mut("components"), own);
     }
 }
 
@@ -428,6 +445,10 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
         by_key.entry(key).or_default().extend(f);
     }
 
+    // A merged document can have files of the same store.
+    let own_files = by_key.values().flatten().map(|f| f.path.clone()).collect();
+    drop_refs(doc.get_mut("components"), &own_files);
+
     let (mut complete, mut incomplete) = (Vec::new(), Vec::new());
     let (mut unknown, mut inner) = (Vec::new(), Vec::new());
     let mut fill = |v: &mut Value| {
@@ -447,7 +468,7 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
             fill_merged(v);
             return;
         };
-        match c.unlisted.is_empty() {
+        match c.unlisted.is_empty() && (!root || sbom.unresolved.is_empty()) {
             true => complete.push(key.clone()),
             false => incomplete.push(key.clone()),
         }
@@ -526,13 +547,25 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
 }
 
 /// An OpenVEX document that says `fixed` for the CVEs that the patches of
-/// the components fix by their names.
+/// the components fix by their names, those of merged documents as well.
 pub fn patches_vex(sbom: &Sbom, now: i64) -> Value {
     let mut statements = Vec::new();
     let has = |c: &crate::Component, cve: &String| {
         c.patches.iter().any(|p| !p.partial && p.cves.contains(cve))
     };
-    for c in sbom.components.values() {
+    let inside = sbom.merged.iter().filter_map(|c| c.raw.as_ref());
+    let inside: Vec<Component> = inside.flat_map(crate::cyclonedx::inner).collect();
+    let all: Vec<&Component> = sbom
+        .components
+        .values()
+        .chain(&sbom.merged)
+        .chain(&inside)
+        .collect();
+    let embedded: BTreeSet<String> = all
+        .iter()
+        .flat_map(|c| c.embedded.iter().map(|e| e.purl()))
+        .collect();
+    for c in &all {
         let mut by_cve: BTreeMap<&String, Vec<String>> = BTreeMap::new();
         for p in c.patches.iter().filter(|p| !p.partial) {
             for cve in &p.cves {
@@ -542,9 +575,10 @@ pub fn patches_vex(sbom: &Sbom, now: i64) -> Value {
         for (cve, patches) in by_cve {
             let mut product = json!({ "@id": c.key });
             // Other tools find products by their package URL alone.
-            if let Some(p) = c.purls.first() {
-                let mut same = sbom.components.values();
-                if same.all(|o| o.purls.first() != Some(p) || has(o, cve)) {
+            if let Some(p) = crate::cyclonedx::main_purl(c) {
+                let has_it = |o: &&Component| o.purls.iter().any(|q| q == p);
+                let mut same = all.iter().copied().filter(has_it);
+                if !embedded.contains(p) && same.all(|o| has(o, cve)) {
                     product["identifiers"] = json!({ "purl": p });
                 }
             }
@@ -1087,6 +1121,34 @@ mod tests {
                 &[]
             ]
         );
+
+        // A merged component has the patch too, and a second one of the same
+        // package does not.
+        let mut with = sbom.clone();
+        let mut raw = crate::cyclonedx::document(&sbom)["metadata"]["component"].clone();
+        raw["bom-ref"] = "m".into();
+        raw["name"] = "m".into();
+        raw["purl"] = "pkg:generic/m@1".into();
+        let other =
+            json!({ "type": "library", "bom-ref": "n", "name": "m", "purl": "pkg:generic/m@1" });
+        let doc = json!({ "bomFormat": "CycloneDX", "components": [raw, other] });
+        crate::cyclonedx::merge(&mut with, &doc).unwrap();
+        let vex = patches_vex(&with, 0);
+        let of = vex["statements"].as_array().unwrap().iter();
+        let of: Vec<&Value> = of.filter(|s| s["products"][0]["@id"] == "m").collect();
+        assert_eq!(of.len(), 2);
+        assert!(of[0]["products"][0]["identifiers"].is_null(), "{vex}");
+
+        // A document of another tool can have anything there.
+        for odd in [
+            json!({}),
+            json!({ "patches": 1 }),
+            json!({ "patches": ["x"] }),
+        ] {
+            let mut v = json!({ "name": "x", "pedigree": odd });
+            fill_merged(&mut v);
+            assert_eq!(v["pedigree"], odd);
+        }
 
         let vex = crate::vuln::read_vex(&patches_vex(&sbom, 0)).unwrap();
         assert_eq!(vex.len(), 2);

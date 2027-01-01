@@ -95,20 +95,36 @@ impl Side<'_> {
         of.map(|t| t.version.as_str()).collect()
     }
 
-    /// The last statement on a vulnerability in the components called `name`.
+    /// The last statement on a vulnerability in a component.
+    pub(crate) fn said(&self, ids: &BTreeSet<String>, t: &Target) -> Option<&Statement> {
+        let purls = t.purls.iter().map(|p| Some(p.as_str()));
+        purls
+            .chain([None])
+            .find_map(|p| assessment(&self.statements, ids, &t.bom_ref, p))
+    }
+
+    /// One on the components called `name`.
     pub(crate) fn statement(&self, ids: &BTreeSet<String>, name: &str) -> Option<&Statement> {
-        let of = self.targets.iter().filter(|t| t.name == name);
-        of.flat_map(|t| {
-            let purls = t.purls.iter().map(|p| Some(p.as_str()));
-            purls
-                .chain([None])
-                .filter_map(|p| assessment(&self.statements, ids, &t.bom_ref, p))
-        })
-        .next()
+        let mut of = self.targets.iter().filter(|t| t.name == name);
+        of.find_map(|t| self.said(ids, t))
+    }
+
+    /// Why a vulnerability in the component called `name` is not open.
+    fn closed(&self, ids: &BTreeSet<String>, name: &str) -> Option<Why> {
+        let by_scan = self.closed_by_scan(ids, name);
+        if matches!(by_scan, Some(Why::Patch(_) | Why::NotCompiled(_))) {
+            return by_scan;
+        }
+        let is =
+            |(i, a): (&String, &Vec<String>)| ids.contains(i) || a.iter().any(|a| ids.contains(a));
+        let of = self.assessed.iter().any(is);
+        let said = of.then(|| self.statement(ids, name)).flatten();
+        said.map(|s| Why::Assessed(s.status.clone(), s.justification.clone()))
+            .or(by_scan)
     }
 
     /// Why the scan closed a vulnerability in the component called `name`.
-    pub(crate) fn closed(&self, ids: &BTreeSet<String>, name: &str) -> Option<Why> {
+    pub(crate) fn closed_by_scan(&self, ids: &BTreeSet<String>, name: &str) -> Option<Why> {
         let is = |id: &String, aliases: &[String]| {
             ids.contains(id) || aliases.iter().any(|a| ids.contains(a))
         };
@@ -121,11 +137,6 @@ impl Side<'_> {
         if let Some(d) = dismissed.find(|d| d.name == name && is(&d.id, &d.aliases)) {
             return Some(Why::NotCompiled(d.not_compiled.iter().cloned().collect()));
         }
-        if self.assessed.iter().any(|(i, a)| is(i, a))
-            && let Some(s) = self.statement(ids, name)
-        {
-            return Some(Why::Assessed(s.status.clone(), s.justification.clone()));
-        }
         let mut cleared = self.scan.cleared.iter();
         if let Some(c) = cleared.find(|c| name.starts_with("linux") && is(&c.id, &[])) {
             return Some(Why::Stable(c.fixed.clone()));
@@ -133,6 +144,17 @@ impl Side<'_> {
         let mut others = self.scan.others.iter();
         let other = others.find(|o| o.name == name && is(&o.id, &[]));
         other.map(|o| Why::OtherProduct(o.reason.clone()))
+    }
+
+    /// The open finding of a vulnerability in the component called `name`. The
+    /// same one can have another name when an advisory is added.
+    fn open_as(&self, of: &Finding, name: &str) -> Option<&Finding> {
+        let ids = ids(of);
+        let is = |f: &&Finding| {
+            f.components.iter().any(|c| c.1 == name)
+                && (ids.contains(&f.id) || f.aliases.iter().any(|a| ids.contains(a)))
+        };
+        self.findings.iter().find(is)
     }
 
     /// The open findings by vulnerability and name of the component.
@@ -308,10 +330,9 @@ fn changes(old_side: &Side, new_side: &Side) -> Vec<Change> {
 
 fn reassessed(old: &Side, new: &Side) -> Vec<Reassessed> {
     let mut out = Vec::new();
-    let (a, b) = (old.open(), new.open());
     let of = |f: &Finding| f.status.clone().map(|s| (s, f.justification.clone()));
-    for (key, f) in &a {
-        let Some(g) = b.get(key).filter(|g| of(g) != of(f)) else {
+    for (key, f) in old.open() {
+        let Some(g) = new.open_as(f, key.1).filter(|g| of(g) != of(f)) else {
             continue;
         };
         out.push(Reassessed {
@@ -358,24 +379,32 @@ impl<'a> Diff<'a> {
             why,
         };
         let mut gone = Vec::new();
-        for ((_, name), f) in before.iter().filter(|(k, _)| !after.contains_key(*k)) {
+        let mut remaining = 0;
+        for ((_, name), f) in &before {
+            if new.open_as(f, name).is_some() {
+                remaining += 1;
+                continue;
+            }
             let versions = new.versions(name);
             let why = match new.closed(&ids(f), name) {
                 _ if versions.is_empty() => Why::Removed,
                 Some(w) => w,
+                // Without a version there is nothing to compare.
+                None if versions.contains("") => Why::Unknown,
                 None if !versions.contains(f.version.as_str()) => Why::Version,
                 None => Why::Unknown,
             };
             gone.push(entry(f, name, Some(why)));
         }
         let mut added = Vec::new();
-        for ((_, name), f) in after.iter().filter(|(k, _)| !before.contains_key(*k)) {
+        let is_new = |(k, f): &(&(&str, &str), &&Finding)| old.open_as(f, k.1).is_none();
+        for ((_, name), f) in after.iter().filter(is_new) {
             added.push(entry(f, name, old.closed(&ids(f), name)));
         }
         gone.sort_by(urgency);
         added.sort_by(urgency);
         Diff {
-            remaining: before.keys().filter(|k| after.contains_key(*k)).count(),
+            remaining,
             changes: changes(old, new),
             reassessed: reassessed(old, new),
             old,

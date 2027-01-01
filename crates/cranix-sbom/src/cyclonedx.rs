@@ -341,51 +341,91 @@ pub(crate) fn nested_refs(c: &Value, f: &mut dyn FnMut(&str)) {
     }
 }
 
-/// Takes the components out of `c` whose references are in `seen`, and adds
-/// the others to it.
-fn drop_seen(c: &mut Value, seen: &mut BTreeSet<String>) {
+/// What a reference stands for: the name and the version, and the components
+/// inside if it is only a word of its document, as `1` is. A store path or a
+/// package URL stands for the same everywhere.
+type What = (String, String, Vec<String>);
+type Known = BTreeMap<String, What>;
+
+fn what(c: &Component) -> What {
+    let is_word = !c.key.contains(['/', ':']);
+    let of = c.raw.as_ref().filter(|_| is_word).map(inner);
+    // Of several with the same reference, the first stays.
+    let mut keys = BTreeSet::from([c.key.clone()]);
+    let of = of.unwrap_or_default().into_iter();
+    let of = of.filter(|c| keys.insert(c.key.clone()));
+    let of = of.map(|c| format!("{}@{}", c.name, c.version)).collect();
+    (c.name.clone(), c.version.clone(), of)
+}
+
+/// Gives the components inside `c` the references of `renamed`, takes out
+/// those that are in `seen`, and adds the others to it.
+fn take_in(c: &mut Value, renamed: &BTreeMap<String, String>, seen: &mut Known) {
     let Some(inner) = c.get_mut("components").and_then(Value::as_array_mut) else {
         return;
     };
     inner.retain_mut(|n| {
-        let is_new = n["bom-ref"]
-            .as_str()
-            .is_none_or(|r| seen.insert(r.to_string()));
-        if is_new {
-            drop_seen(n, seen);
+        let is = read_component(n).map_or_else(What::default, |c| what(&c));
+        if let Some(r) = n["bom-ref"].as_str() {
+            let r = renamed.get(r).map_or(r, |r| r).to_string();
+            if seen.contains_key(&r) {
+                return false;
+            }
+            seen.insert(r.clone(), is);
+            n["bom-ref"] = r.into();
         }
-        is_new
+        take_in(n, renamed, seen);
+        true
     });
 }
 
 /// Adds the components of the CycloneDX document `doc` to `sbom`. Of several
-/// with the same reference, the first stays.
+/// with the same reference, name and version, the first stays. References
+/// count only inside a document, so that one which stands for something else
+/// in `sbom` gets a name of its own.
 pub fn merge(sbom: &mut Sbom, doc: &Value) -> crate::Result<()> {
     let (components, deps) = read(doc)?;
-    let mut seen = BTreeSet::from([sbom.root.key.clone()]);
+    let mut seen = Known::from([(sbom.root.key.clone(), what(&sbom.root))]);
     for c in sbom.components.values() {
-        seen.insert(c.key.clone());
+        seen.insert(c.key.clone(), what(c));
         let inner = c.embedded.iter();
-        seen.extend(inner.map(|e| format!("{}#{}", c.key, e.purl())));
+        let inner = inner.map(|e| (e, format!("{}#{}", c.key, e.purl())));
+        seen.extend(inner.map(|(e, k)| (k, (e.name.clone(), e.version.clone(), Vec::new()))));
     }
     for c in &sbom.merged {
-        seen.insert(c.key.clone());
-        nested_refs(c.raw.as_ref().unwrap_or(&Value::Null), &mut |r| {
-            seen.insert(r.to_string());
-        });
+        seen.insert(c.key.clone(), what(c));
+        let of = c.raw.as_ref().map(inner).unwrap_or_default();
+        seen.extend(of.iter().map(|c| (c.key.clone(), what(c))));
     }
-    for mut c in components {
-        if seen.insert(c.key.clone()) {
-            if let Some(raw) = &mut c.raw {
-                drop_seen(raw, &mut seen);
+    let id = content_uuid(doc.to_string().as_bytes());
+    let (mut renamed, mut read) = (BTreeMap::new(), BTreeSet::new());
+    for c in &components {
+        let of = c.raw.as_ref().map(inner).unwrap_or_default();
+        for c in std::iter::once(c).chain(&of) {
+            let first = read.insert(c.key.clone());
+            if first && seen.get(&c.key).is_some_and(|k| *k != what(c)) {
+                renamed.insert(c.key.clone(), format!("{id}#{}", c.key));
             }
-            sbom.merged.push(c);
         }
+    }
+    let name = |k: String| renamed.get(&k).cloned().unwrap_or(k);
+    for mut c in components {
+        c.key = name(c.key);
+        if seen.contains_key(&c.key) {
+            continue;
+        }
+        seen.insert(c.key.clone(), what(&c));
+        if let Some(raw) = &mut c.raw {
+            raw["bom-ref"] = c.key.clone().into();
+            take_in(raw, &renamed, &mut seen);
+        }
+        sbom.merged.push(c);
     }
     sbom.merged.sort_by(|a, b| a.key.cmp(&b.key));
     for (k, on) in deps {
-        if seen.contains(&k) {
-            let on = on.into_iter().filter(|r| seen.contains(r));
+        let k = name(k);
+        if seen.contains_key(&k) {
+            let on = on.into_iter().map(name).filter(|r| seen.contains_key(r));
             sbom.deps.entry(k).or_default().extend(on);
         }
     }
@@ -401,8 +441,11 @@ fn read_component(v: &Value) -> Option<Component> {
         key: v["bom-ref"]
             .as_str()
             .or(v["purl"].as_str())
-            .or(v["name"].as_str())?
-            .to_string(),
+            .map(str::to_string)
+            .or_else(|| match (v["name"].as_str()?, v["version"].as_str()) {
+                (n, Some(v)) => Some(format!("{n}@{v}")),
+                (n, None) => Some(n.to_string()),
+            })?,
         name: v["name"].as_str()?.to_string(),
         version: v["version"].as_str().unwrap_or("").to_string(),
         purls: v["purl"]

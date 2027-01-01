@@ -78,6 +78,12 @@ pub fn parse_time(s: &str) -> Option<i64> {
             if z.starts_with('-') { -o } else { o }
         }
     };
+    // Parts of a second do not count.
+    let clock = match clock.split_once('.') {
+        Some((c, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => c,
+        Some(_) => return None,
+        None => clock,
+    };
     let clock: Vec<&str> = clock.split(':').collect();
     let (h, min, sec) = match clock[..] {
         [h, m] => (number(h, 2)?, number(m, 2)?, 0),

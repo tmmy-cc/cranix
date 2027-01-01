@@ -12,7 +12,7 @@ store=$1 out=$2
 cranix=("${CRANIX:-cranix}" --store "local?root=$store" --option substituters https://cache.nixos.org
   --option record-sources true)
 mkdir -p "$out"
-expr="import $here/kernel.nix { nixpkgs = (builtins.getFlake \"git+file://$(cd "$here/../.." && pwd)\").inputs.nixpkgs; }"
+expr="(import $here/kernel.nix { nixpkgs = (builtins.getFlake \"$(cd "$here/../.." && pwd)\").inputs.nixpkgs; })"
 
 "${cranix[@]}" build --impure --expr "$expr.dev" --no-link --print-out-paths >"$out/dev"
 "${cranix[@]}" compiled-sources --impure --expr "$expr" -o "$out/opened.json"

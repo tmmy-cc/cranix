@@ -1937,6 +1937,22 @@ pub(crate) fn assessment<'a>(
         .rfind(|s| s.products.iter().any(|p| names(p, bom_ref, purl)))
 }
 
+/// Gives `f` the status of its components. One that nobody assessed leaves
+/// the finding unassessed, and `affected` counts more.
+pub fn restate(f: &mut Finding, statements: &[Statement]) {
+    let ids: BTreeSet<String> = std::iter::once(&f.id).chain(&f.aliases).cloned().collect();
+    let of = f.components.iter();
+    let said: Option<Vec<&Statement>> = of
+        .map(|c| assessment(statements, &ids, &c.0, c.2.as_deref()))
+        .collect();
+    let worst = said
+        .into_iter()
+        .flatten()
+        .max_by_key(|s| s.status == "affected");
+    f.status = worst.map(|s| s.status.clone());
+    f.justification = worst.and_then(|s| s.justification.clone());
+}
+
 /// Applies `statements` to `findings`; later statements win. Returns the
 /// findings that remain: those not assessed `not_affected` or `fixed` for
 /// every one of their components.
@@ -1946,29 +1962,19 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
     for mut f in findings {
         let ids: BTreeSet<String> = std::iter::once(&f.id).chain(&f.aliases).cloned().collect();
         let mut open = Vec::new();
-        let mut status: Option<(String, Option<String>)> = None;
         for c in &f.components {
             let st = assessment(statements, &ids, &c.0, c.2.as_deref());
             match st {
                 Some(s) if s.status == "not_affected" || s.status == "fixed" => {}
-                Some(s) => {
-                    status = Some((s.status.clone(), s.justification.clone()));
-                    open.push(c.clone());
-                }
-                None => open.push(c.clone()),
+                _ => open.push(c.clone()),
             }
         }
         if open.is_empty() {
             suppressed += 1;
             continue;
         }
-        if (open.len() == f.components.len() || status.is_some())
-            && let Some((s, j)) = status
-        {
-            f.status = Some(s);
-            f.justification = j;
-        }
         f.components = open;
+        restate(&mut f, statements);
         remaining.push(f);
     }
     (remaining, suppressed)
