@@ -439,15 +439,28 @@ store, the references come from a scan for the hashes of the build graph.
 * `cranix sbom lock Cargo.lock|package-lock.json` writes the SBOM of a lock
   file, and `--merge DOC` adds the components of CycloneDX documents to an
   SBOM.
-* The output is deterministic: no timestamp, components and dependencies
-  sorted, and the serial number (SPDX: the namespace) a UUID made from the
-  content. SPDX requires a creation time; it is `SOURCE_DATE_EPOCH`, else
+* `--profile bsi` writes a CycloneDX document with the data fields that the
+  guideline [BSI TR-03183-2](https://www.bsi.bund.de/dok/TR-03183-en), version
+  2.1.0, requires. Each package contains its executable files and archives with
+  their SHA-512. Creators are homepages or project pages, licences are SPDX
+  expressions, and `compositions` says whether the dependencies are complete.
+  `--creator EMAIL|URL`, or the setting `sbom-creator`, names who makes the
+  SBOM. The timestamp is `SOURCE_DATE_EPOCH`, else the current time. The CVEs
+  that patches fix are left out, and `--write-vex FILE` writes them as OpenVEX;
+  `vuln-scan` still takes them from the names of the patches.
+* `cranix sbom check FILE` names the required fields that a CycloneDX document
+  of any tool lacks, by component, and exits with 2 if there are any.
+* Without a profile the output is deterministic: no timestamp, components and
+  dependencies sorted, and the serial number (SPDX: the namespace) a UUID made
+  from the content. SPDX requires a creation time; it is `SOURCE_DATE_EPOCH`, else
   the Unix epoch.
 
 ```sh
 cranix sbom nixpkgs#ripgrep -o ripgrep.cdx.json
 cranix sbom .#nixosConfigurations.target --build-time --format spdx -o system.spdx.json
 cranix sbom lock ./Cargo.lock -o deps.cdx.json
+cranix sbom .#app --profile bsi --creator security@example.org -o app.bsi.json
+cranix sbom check app.bsi.json
 ```
 
 **Vulnerability scanning.** `cranix vuln-scan SBOM` checks a CycloneDX

@@ -43,6 +43,33 @@ The directory of a release has:
   and the files. The other commands check the hashes of the files that they
   read against `release.json`, and do not check the signature.
 
+### An SBOM by BSI TR-03183-2
+
+With `--profile bsi --creator security@example.org`, `cra release` keeps an SBOM
+with the data fields of the guideline
+[BSI TR-03183-2](https://www.bsi.bund.de/dok/TR-03183-en), version 2.1.0. The
+guideline is no law. `cranix sbom check releases/app-1.4/sbom.cdx.json` names
+the required fields that are still missing. These cannot always be filled:
+
+* **Licence and creator** come from `meta`, which cranix finds only for packages
+  that the evaluated value leads to through its build inputs. Packages of the
+  standard environment often lack them. Without a homepage, the creator is the
+  page of the project on GitHub, GitLab or Codeberg that the source is from.
+* **Licences of crates, Go modules and npm packages** are not in the lock files.
+  Their creator is the page at the registry.
+* **Several licences** of a package are joined with `AND`, since nixpkgs does not
+  say whether they are a choice. Names without an SPDX identifier become
+  `LicenseRef-nixpkgs-…`.
+* **Files of no package**, such as generated scripts, belong to the product and
+  have its version, creator and licence.
+* **Merged documents** (`--merge` of `cranix sbom`) keep only the names,
+  versions and identifiers of their components.
+
+Files count as executable or as archives by their first bytes, mode and ending.
+Libraries that were copied into the source of a package are not found, so
+`complete` means that no other dependency is known. The document is much larger
+than without the profile: 10 MB instead of 160 kB for Git with 5,680 files.
+
 ## Watching the releases
 
 ```console
