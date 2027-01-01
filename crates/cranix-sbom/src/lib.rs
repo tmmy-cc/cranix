@@ -97,6 +97,9 @@ pub struct Sbom {
     pub deps: BTreeMap<String, BTreeSet<String>>,
     /// Components of merged documents, by key, depended on by the root.
     pub merged: Vec<Component>,
+    /// Paths with a version in their name whose derivation the store does
+    /// not have, so that they are no components.
+    pub unresolved: Vec<String>,
 }
 
 /// Whether `id` is an SPDX licence identifier, by the list in the
@@ -184,7 +187,12 @@ fn ecosystem_purls(drv: &Derivation, name: &str, version: &str) -> Vec<String> {
         .name
         .strip_prefix("python")
         .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains('-'));
-    if py
+    // The interpreter itself, such as `python3-3.13.1`.
+    let interpreter = name.strip_prefix("python").is_some_and(|r| {
+        let r = r.trim_end_matches("-minimal");
+        r.chars().all(|c| c.is_ascii_digit() || c == '.')
+    });
+    if py && !interpreter
         || drv.env.contains_key("pyproject")
         || drv
             .env
@@ -615,12 +623,13 @@ fn deriver(
     p: &StorePath,
     by_output: &HashMap<StorePath, StorePath>,
 ) -> Option<StorePath> {
-    store
-        .query_info(p)
-        .ok()
-        .flatten()
-        .and_then(|i| i.deriver)
-        .or_else(|| by_output.get(p).cloned())
+    let registered = store.query_info(p).ok().flatten().and_then(|i| i.deriver);
+    // A cache can name a derivation that only its builder had.
+    let here = |d: &StorePath| store.read_derivation(d).is_ok();
+    match registered {
+        Some(d) if here(&d) => Some(d),
+        d => by_output.get(p).cloned().or(d),
+    }
 }
 
 /// The outputs and sources of the build graph of `drvs`, which reference
@@ -678,6 +687,7 @@ pub fn collect(
     let mut drv_of: BTreeMap<StorePath, StorePath> = BTreeMap::new();
     let mut comps: BTreeMap<String, Component> = BTreeMap::new();
     let mut drv_cache: HashMap<StorePath, Option<Derivation>> = HashMap::new();
+    let mut unresolved = Vec::new();
     for p in refs.keys() {
         let Some(d) = deriver(store, p, &by_output) else {
             continue;
@@ -686,7 +696,16 @@ pub fn collect(
             .entry(d.clone())
             .or_insert_with(|| store.read_derivation(&d).ok())
             .clone();
-        let Some(drv) = drv else { continue };
+        let Some(drv) = drv else {
+            let name = p.name().as_bytes();
+            if name
+                .windows(2)
+                .any(|w| w[0] == b'-' && w[1].is_ascii_digit())
+            {
+                unresolved.push(store.dir.print(p));
+            }
+            continue;
+        };
         let (name, Some(version)) = name_version(&drv) else {
             continue;
         };
@@ -725,6 +744,7 @@ pub fn collect(
         c.paths.push(store.dir.print(p));
         drv_of.insert(p.clone(), d);
     }
+    unresolved.sort();
     if opts.scan_binaries {
         for c in comps.values_mut() {
             scan_component(store, c);
@@ -803,6 +823,7 @@ pub fn collect(
         components: comps,
         deps,
         merged: Vec::new(),
+        unresolved,
     })
 }
 
@@ -945,6 +966,7 @@ pub fn collect_build_time(
         components: comps,
         deps,
         merged: Vec::new(),
+        unresolved: Vec::new(),
     })
 }
 
@@ -1092,6 +1114,8 @@ mod tests {
             ecosystem_purls(&d, "requests", "2.31.0"),
             ["pkg:pypi/requests@2.31.0"]
         );
+        d.name = "python3-3.13.1".into();
+        assert_eq!(ecosystem_purls(&d, "python3", "3.13.1"), [""; 0]);
         assert_eq!(
             cpe("Foo Bar", "1.0+x"),
             "cpe:2.3:a:*:foo_bar:1.0\\+x:*:*:*:*:*:*:*"
