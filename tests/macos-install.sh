@@ -223,7 +223,9 @@ test_release() {
     [ "$new" != "$old" ] || fail "the default profile is still $old"
     build on-this-version > /dev/null
     check_build_users on-this-version
-    sudo lsof -a -c nix-daemon -c cranix -d txt -Fn | grep -qF "$new/" || fail "the daemon is not of $new"
+    # The package wraps the program, which then has this name.
+    running=$(sudo lsof -a -c .cranix-wrapped -d txt -Fn || true)
+    echo "$running" | grep -qF "$new/" || fail "the daemon is not of $new: $running"
     sudo $cranix store gc > /dev/null
     [ "$(cat "$on_release")" = built ] || fail "the upgrade lost $on_release"
     [ -e "$old" ] || fail "the generation of $release is gone"

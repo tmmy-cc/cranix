@@ -82,6 +82,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "cranix-installer";
+  # Without KVM, hashing the store takes several minutes each time.
+  globalTimeout = 3 * 3600;
 
   # Without KVM a boot may take longer than the 5 minutes the test driver
   # gives the console its root shell runs on.
