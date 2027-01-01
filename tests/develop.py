@@ -14,7 +14,7 @@ shell under a pty:
 * `develop FLAKE --command SHELL` interactively for bash, zsh and fish,
 
 and checks that Nix and cranix show the same. The dev shell is a nixpkgs
-`mkShell`, so nixpkgs must resolve; the shells come from nixpkgs when they
+`mkShell` of the nixpkgs in flake.lock; the shells come from nixpkgs when they
 are not on PATH. HOME points at a temporary directory with a `.bashrc`.
 
 Set CRANIX to the cranix binary (default: target/release/cranix),
@@ -22,6 +22,7 @@ DEVELOP_SHELLS to a subset of "bash zsh fish", and DEVELOP_LOG to a file
 that receives each terminal transcript.
 """
 
+import json
 import os
 import platform
 import pty
@@ -43,6 +44,7 @@ PROMPT = "[devtest]$ "
 
 FLAKE = """{
   nixConfig.bash-prompt = "%s";
+  inputs.nixpkgs.url = "NIXPKGS";
   outputs = { self, nixpkgs }: let pkgs = nixpkgs.legacyPackages.SYS; in {
     devShells.SYS.default = pkgs.mkShell {
       packages = [ pkgs.hello ];
@@ -55,11 +57,19 @@ FLAKE = """{
 
 
 def check(what, want, got):
-    if want == got:
+    if want is not None and want == got:
         print(f"ok: {what}")
     else:
         failures.append(what)
         print(f"FAIL: {what}\n  nix:   {want}\n  cranix: {got}")
+
+
+def nixpkgs():
+    """The nixpkgs of flake.lock, which the dev shell has fetched already."""
+    with open(os.path.join(here, "..", "flake.lock")) as f:
+        lock = json.load(f)
+    node = lock["nodes"][lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]]["locked"]
+    return f"github:{node['owner']}/{node['repo']}/{node['rev']}"
 
 
 def strip_ansi(s):
@@ -164,9 +174,11 @@ def session(tool, outer, shells, flake, env, cwd):
         m = p.expect(r"\n?([^\n]*" + re.escape(PROMPT) + r")$", 120)
         # Nix's progress messages share the line; the prompt has no spaces.
         seen["prompt"] = m and m.group(1).split()[-1].rsplit("'", 1)[-1]
-        p.send(REPORT.format(m="I") + '; [[ $- == *i* ]] && echo "@@""INTERACTIVE yes"\n')
+        # One line, since what comes with a marker is not read again.
+        p.send('[[ $- == *i* ]] && IN_NIX_SHELL="$IN_NIX_SHELL interactive"; ' + REPORT.format(m="I") + "\n")
         seen["interactive"] = marker(p, "I")
-        seen["is-interactive"] = marker(p, "INTERACTIVE")
+        shown = seen["interactive"] or ""
+        seen["is-interactive"] = " interactive " in shown or None
         p.send("exit\n")
         p.send(ready)
         marker(p, "READY")
@@ -207,8 +219,12 @@ def find_shells():
 
 
 def main():
-    if subprocess.run(["nix", "eval", "nixpkgs#lib.version"], capture_output=True).returncode != 0:
-        print("skipping: nix cannot resolve nixpkgs")
+    r = subprocess.run(["nix", "eval", f"{nixpkgs()}#lib.version"], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stderr)
+        if os.environ.get("CI"):
+            sys.exit("nix cannot fetch nixpkgs")
+        print("skipping: nix cannot fetch nixpkgs")
         return
     shells = find_shells()
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="cranix-develop-"))
@@ -216,7 +232,7 @@ def main():
         flake_dir = os.path.join(tmp, "flake")
         os.makedirs(flake_dir)
         with open(os.path.join(flake_dir, "flake.nix"), "w") as f:
-            f.write(FLAKE.replace("SYS", system))
+            f.write(FLAKE.replace("SYS", system).replace("NIXPKGS", nixpkgs()))
         subprocess.run(["nix", "flake", "lock", f"path:{flake_dir}"], check=True, capture_output=True)
         home = os.path.join(tmp, "home")
         os.makedirs(home)
@@ -232,10 +248,16 @@ def main():
             XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME", os.path.join(real_home, ".local", "share")),
             fish_greeting="",
         )
-        env.pop("BASHRC_LOADED", None)
+        for v in ("BASHRC_LOADED", "IN_NIX_SHELL", "FOO", "HOOKED"):
+            env.pop(v, None)
         flake = f"path:{flake_dir}"
+        # So that neither has to download within the time of a prompt.
+        for tool in ("nix", cranix):
+            subprocess.run([tool, "develop", flake, "--command", "true"], check=True, env=env, cwd=tmp)
         for outer in os.environ.get("DEVELOP_SHELLS", "bash zsh fish").split():
             want = session("nix", outer, shells, flake, env, tmp)
+            if "error" in want:
+                sys.exit(f"{outer}: {want['error']}")
             got = session(cranix, outer, shells, flake, env, tmp)
             for k in want:
                 check(f"{outer}: {k}", want[k], got.get(k))
