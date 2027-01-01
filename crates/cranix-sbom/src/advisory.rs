@@ -587,6 +587,19 @@ fn vendor_fix(to: &Side) -> Value {
     })
 }
 
+/// The product in the text of [`vendor_fix`].
+fn update_to(details: &str) -> Option<&str> {
+    details.strip_prefix("Update to ")?.strip_suffix('.')
+}
+
+/// The names of the products in a tree of [`product_tree`].
+fn product_names(tree: &Value, out: &mut BTreeSet<String>) {
+    for b in items(&tree["branches"]) {
+        out.extend(b["product"]["name"].as_str().map(str::to_string));
+        product_names(b, out);
+    }
+}
+
 /// Takes over from `old` what people wrote about a vulnerability. Which
 /// products have it follows from the releases and the assessments. Returns
 /// where that is something else than in `old`, or than its text says.
@@ -594,6 +607,7 @@ fn keep_vulnerability(
     new: &mut Value,
     old: &Value,
     groups: &BTreeMap<&str, BTreeSet<&str>>,
+    named: &BTreeSet<String>,
     sides: &[Side],
 ) -> Vec<String> {
     let releases: BTreeSet<&str> = sides.iter().map(product_id).collect();
@@ -649,10 +663,13 @@ fn keep_vulnerability(
 
     let mut remediations: Vec<Value> = Vec::new();
     let (mut answered, mut updated) = (BTreeSet::new(), BTreeSet::new());
+    // The release may be gone since, or have been made again.
     let is_ours = |r: &Value| {
-        let mut r = r.clone();
-        r.as_object_mut().and_then(|o| o.remove("product_ids"));
-        sides.iter().any(|s| vendor_fix(s) == r)
+        let known = ["category", "date", "details", "product_ids"];
+        let plain = r.as_object();
+        let plain = plain.is_some_and(|o| o.keys().all(|k| known.contains(&k.as_str())));
+        let of = r["details"].as_str().and_then(update_to);
+        plain && r["category"] == "vendor_fix" && of.is_some_and(|p| named.contains(p))
     };
     for r in items(&old["remediations"]).filter(|r| !is_ours(r)) {
         let all = texts(&r["product_ids"]);
@@ -857,12 +874,16 @@ pub fn document(r: &Request) -> Result<(Value, Vec<String>)> {
             Some((g["group_id"].as_str()?, &of & &releases))
         })
         .collect();
+    let mut named = BTreeSet::new();
+    if let Some(d) = earlier {
+        product_names(&d["product_tree"], &mut named);
+    }
     let mut differs = Vec::new();
     let mut vulnerabilities = Vec::new();
     for id in r.ids {
         let mut v = vulnerability(id, r.sides)?;
         if let Some(old) = about.clone().find(|v| id_of(v) == Some(id)) {
-            differs.extend(keep_vulnerability(&mut v, old, &groups, r.sides));
+            differs.extend(keep_vulnerability(&mut v, old, &groups, &named, r.sides));
         }
         vulnerabilities.push(v);
     }

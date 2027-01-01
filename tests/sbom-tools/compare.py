@@ -77,10 +77,11 @@ def findings(d, expect):
     for kind in ("cdx", "spdx", "spdx3"):
         name = f"grype, {kind}"
         try:
-            found[name] = of_grype(load(d, f"grype-{kind}.json"))
-            read[name] = len(load(d, f"syft-{kind}.json")["artifacts"])
+            matches, parts = load(d, f"grype-{kind}.json"), load(d, f"syft-{kind}.json")
         except (FileNotFoundError, json.JSONDecodeError):
-            print(f"{name}: it cannot read the document\n")
+            print(f"{name}: grype or syft cannot read the document\n")
+            continue
+        found[name], read[name] = of_grype(matches), len(parts["artifacts"])
     name = "sbom-cve-check, spdx3"
     found[name] = of_check(os.path.join(d, "check-spdx3.csv"))[0]
     read[name] = load(d, "check-spdx3.json")["builds"]
@@ -160,7 +161,11 @@ def kernel(d):
     ):
         print(f"\n{title}: {len(ids)}\n")
         print(", ".join(sorted(ids)) or "none")
-    return 0
+    # Each has drivers to dismiss that the configuration leaves out.
+    empty = [n for n, ids in (("the record", opened), ("debug information", debug), ("cranix", ours)) if not ids]
+    for n in empty:
+        print(f"\n**{n} dismisses nothing**")
+    return 1 if empty else 0
 
 
 def main():

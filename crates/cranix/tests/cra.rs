@@ -815,6 +815,15 @@ fn records_give_the_times_of_the_drafts() {
     fs::write(kept.join("evil-1/release.json"), evil.to_string()).unwrap();
     let (code, _, err) = env.run(&[&verify[..], &["--artifact", &pdf]].concat());
     assert!(code == 1 && err.contains("it is not signed"), "{err}");
+    // Beside a signed one with the file it gets a warning.
+    let more = ["--sign", "--artifact", &pdf];
+    let (code, _, err) = env.release("3.0.14", "3.0", &more);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = env.run(&[&verify[..], &["--artifact", &pdf]].concat());
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("is a file of gateway 3.0"), "{out}");
+    assert!(err.contains("warning: evil-1, which has"), "{err}");
+    fs::remove_dir_all(kept.join("gateway-3.0")).unwrap();
     fs::remove_dir_all(kept.join("evil-1")).unwrap();
     // The directory of the records is no release.
     assert!(!env.watch(&[]).2.contains("records'"));
@@ -1048,6 +1057,25 @@ fn advisories_for_users() {
     assert_eq!(d["product_tree"]["product_groups"][0]["group_id"], "g");
     let threat = &d["vulnerabilities"][1]["threats"][0];
     assert_eq!(threat["details"], "Nothing calls it.");
+
+    // A release that was made again has a new date, and its text is not one
+    // that a person wrote.
+    let mut again = env.json("two.json");
+    let fixes = &mut again["vulnerabilities"][0]["remediations"];
+    for r in fixes.as_array_mut().unwrap() {
+        r["date"] = "2026-01-01T00:00:00Z".into();
+    }
+    fs::write(env.root.join("again.json"), again.to_string()).unwrap();
+    let again = env.path("again.json");
+    let (code, _, err) = advisory("six.json", &["--revise", &again, "--vex", &vex]);
+    assert_eq!(code, 0, "{err}");
+    let (two, six) = (env.json("two.json"), env.json("six.json"));
+    let fixes = |d: &Value| {
+        let all = d["vulnerabilities"][0]["remediations"].as_array().unwrap();
+        let ours = |r: &&Value| r["details"] == "Update to gateway 1.1.";
+        all.iter().filter(ours).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(fixes(&six), fixes(&two));
 
     // A reason in words replaces the flag of the earlier one.
     let words = fs::read_to_string(&vex).unwrap();

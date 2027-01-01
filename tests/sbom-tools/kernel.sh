@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds the kernel of kernel.nix with a record of the files that its compilers
-# open, of the nixpkgs of examples/nixos, and compares which CVEs are dismissed with that record and with the
-# files that the debug information names, as Yocto lists them:
+# Builds the kernel of kernel.nix, of the nixpkgs of examples/nixos, with a
+# record of the files that its compilers open, and compares which CVEs are
+# dismissed with that record and with the files that the debug information
+# names, as Yocto lists them:
 #   tests/sbom-tools/kernel.sh STORE OUT-DIR
 # Needs Linux, jq and sbom-cve-check in PATH, the cranix in $CRANIX, its
 # database with `--cve-list`, and that of sbom-cve-check in

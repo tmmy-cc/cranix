@@ -204,7 +204,8 @@ affected releases: the ones that the scan finds, or those of `--release`.
 * Each record names the digest of the file with the one before. `cra verify`
   with the directory of the releases checks the signatures, this chain, and that
   the files of the named releases are as they were. `--artifact` checks that a
-  file belongs to one of the releases. It cannot tell when the **last** records
+  file belongs to one of the releases, and warns of others with it that are not
+  signed or have changed. It cannot tell when the **last** records
   are missing: compare the number and the digest that it prints with a copy kept
   elsewhere.
 * **The signature does not prove the time to others**, since you hold the key and

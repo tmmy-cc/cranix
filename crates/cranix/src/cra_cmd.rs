@@ -14,7 +14,7 @@ use cranix_core::StorePath;
 use cranix_core::signing::{PublicKey, SignerRef};
 use cranix_sbom::advisory;
 use cranix_sbom::affected::{self, Evidence};
-use cranix_sbom::artifact::{self, Artifact, Digest, unlisted_boot_parts};
+use cranix_sbom::artifact::{self, Artifact, Digest, Objects, unlisted_boot_parts};
 use cranix_sbom::cra::{self, Case, Effect, News, Release, parts};
 use cranix_sbom::diff::{Diff, Side};
 use cranix_sbom::dsse;
@@ -572,8 +572,11 @@ fn shipped(
         }
         for made in flake_cmd::realise(&ev, cli, &[(drv.clone(), output)])? {
             let path = store.dir.parse(&made)?;
-            let dir = Path::new(store.dir.as_str());
-            let mut files = artifact::files(dir, store.real_dir(), &made)?;
+            let objects = Objects {
+                dir: Path::new(store.dir.as_str()),
+                find: &|name| object(store, cli.remote.is_some(), name),
+            };
+            let mut files = artifact::files(&objects, &made)?;
             if files.is_empty() {
                 return Err(format!("cra release: '{made}' has no files to ship"));
             }
@@ -591,6 +594,22 @@ fn shipped(
         }
     }
     Ok(out)
+}
+
+/// Where the store object `name` can be read. With a daemon, which made the
+/// outputs and tells of their builds, its copy counts before one in `store`.
+/// What a failed build left is not registered, and does not count.
+fn object(store: &cranix_store::Store, has_daemon: bool, name: &str) -> Option<PathBuf> {
+    let path = StorePath::from_base_name(name).ok()?;
+    let own = || store.is_valid(&path).then(|| store.real_path(&path));
+    let host = || {
+        let there = Path::new(store.dir.as_str()).join(name);
+        (store.shares_host() && there.symlink_metadata().is_ok()).then_some(there)
+    };
+    match has_daemon {
+        true => host().or_else(own),
+        false => own().or_else(host),
+    }
 }
 
 // ---- kept releases ----
@@ -1070,10 +1089,21 @@ fn verify_records(
             return Err(format!("'{}' is no file of these releases", f.1));
         }
         // One counts only with its signature.
+        let (mut signed, mut failed) = (false, Vec::new());
         for r in of {
-            let line = verify_one(&top.join(&r.dir), keys, std::slice::from_ref(f))
-                .map_err(|e| format!("{}, which has '{}': {e}", r.dir, f.1))?;
-            println!("'{}' is a file of {line}", f.1);
+            match verify_one(&top.join(&r.dir), keys, std::slice::from_ref(f)) {
+                Ok(line) => {
+                    signed = true;
+                    println!("'{}' is a file of {line}", f.1);
+                }
+                Err(e) => failed.push(format!("{}, which has '{}': {e}", r.dir, f.1)),
+            }
+        }
+        if !signed {
+            return Err(failed.join("\n"));
+        }
+        for e in failed {
+            eprintln!("warning: {e}");
         }
     }
     let named = log.records.iter().flat_map(|r| &r.releases);

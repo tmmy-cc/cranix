@@ -16,9 +16,13 @@ image=$(nix build "$system.config.system.build.image" --no-link --print-out-path
   echo "|---|---:|---:|---:|"
 } >"$out/result.md"
 measure() { # NAME COUNT [OPTION...]
-  local start=$SECONDS
+  local start=$SECONDS took size count
   "${cranix[@]}" sbom "$system" "${@:3}" -o "$out/$1.json"
-  echo "| $1 | $((SECONDS - start)) | $(($(stat -c %s "$out/$1.json") / 1000000)) | $(jq "$2" "$out/$1.json") |" >>"$out/result.md"
+  took=$((SECONDS - start))
+  size=$(stat -c %s "$out/$1.json")
+  count=$(jq "$2" "$out/$1.json")
+  [ "$count" -gt 0 ]
+  echo "| $1 | $took | $((size / 1000000)) | $count |" >>"$out/result.md"
 }
 cdx='[.components[] | select(.type != "file")] | length'
 spdx='[.["@graph"][] | select(.type == "software_Package")] | length'
@@ -37,9 +41,12 @@ jq '{ "@context": "https://openvex.dev/ns/v0.2.0", "@id": "https://example.org/v
     products: [.components[] | { "@id": .["bom-ref"] }],
     status: "under_investigation"
   }] }' "$out/scan.json" >"$out/open.vex.json"
-"${cranix[@]}" key generate-secret --key-name test-1 >"$out/key.sec"
-key=$("${cranix[@]}" key convert-secret-to-public <"$out/key.sec")
-"${cranix[@]}" --option secret-key-files "$(realpath "$out/key.sec")" \
+# Outside of what the workflow uploads.
+secret=$(mktemp)
+trap 'rm -f "$secret"' EXIT
+"${cranix[@]}" key generate-secret --key-name test-1 >"$secret"
+key=$("${cranix[@]}" key convert-secret-to-public <"$secret")
+"${cranix[@]}" --option secret-key-files "$secret" \
   cra release "$system" --sign -o "$out/releases" --vex "$out/open.vex.json" \
   --artifact "$system.config.system.build.image" 2>&1 | tee "$out/release.txt"
 disk=$(find -L "$image" -name '*.raw*' -type f | head -1)
@@ -48,7 +55,6 @@ found=$("${cranix[@]}" cra find "$disk" "$out/releases")
   echo "the image does not verify" >&2
   exit 1
 }
-rm "$out/key.sec"
 kept=$(echo "$out"/releases/*/)
 {
   echo
