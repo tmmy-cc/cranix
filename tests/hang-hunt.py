@@ -49,6 +49,8 @@ def work(w):
                 err.seek(0); print("LOG", err.read()[-3000:], flush=True)
             p.kill()
         with lock: times.append(time.time() - t); print(f"run {w}-{n} rc={p.returncode} {times[-1]:.0f}s", flush=True)
+        err.seek(0); w_ = [l[:300] for l in err.read().splitlines() if "warning" in l or "retry" in l]
+        if w_: print("WARN", *w_[:20], sep="\n  ", flush=True)
         if p.returncode: err.seek(0); print(err.read()[-800:], flush=True)
         subprocess.run(["chmod", "-R", "u+w", root]); shutil.rmtree(root, ignore_errors=True)
 ts = [threading.Thread(target=work, args=(w,)) for w in range(int(sys.argv[5]))]
