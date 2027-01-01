@@ -531,11 +531,12 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
 * `--report FILE` writes the remaining findings as JSON: ID, aliases,
   severity, score, what matched, the components and the assessment.
 
-Matching by product name has limits. A Nix package name that differs from
-the NVD product (`python3` against `python`, `gtk3` against
-`gtk+`) misses CVEs, and a name shared by unrelated software can match
-CVEs of the other one; a CPE in `meta.identifiers.cpe` with its vendor
-makes the match exact. Versions are compared by their release part and
+Matching by product name has limits. cranix knows the other names of curl,
+Expat, Node.js and Python in the NVD. Another Nix package whose name differs
+from the product (`gtk4` against `gtk`) misses CVEs, and a name shared by
+unrelated software can match CVEs of the other one; a CPE in
+`meta.identifiers.cpe` with its vendor makes the match exact. CVEs that the NVD has not analysed are found for the
+kernel and for packages of PyPI, crates.io, npm and Go. Versions are compared by their release part and
 an upstream patch release such as `p2` of `1.9.17p2`.
 NVD ranges written for another versioning scheme compare loosely.
 

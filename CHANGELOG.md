@@ -63,6 +63,10 @@ keeps them. On NixOS and nix-darwin, update the flake input.
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 - A path is taken from a cache whose compressed file changed after its entry was written, when the contents have the NAR hash of the entry, as in Nix. cache.nixos.org has such a path for x86_64-linux, and cranix compiled gcc 4.6 and what follows from source instead
 - `nix-store --realise` with `--dry-run`, `--check` or `--repair` takes the outputs of a derivation, as in `FILE.drv!out`
+- `vuln-scan` finds the CVEs of Python, and those of curl, Expat and Node.js that the NVD lists under another name. The SBOM gave the Python interpreter the address of a PyPI package. Make the SBOM again for this
+- The SBOM has a package whose cache names a derivation that the store lacks. It was missing without a word, and `sbom` warns about a path that has none at all
+- `vuln-scan` counts a finding as assessed only if each component that has it is. An assessment `affected` of one of two builds hid that nobody had looked at the other
+- An SPDX document gives the address of a package in PyPI, npm or crates.io first, as the CycloneDX one does. Scanners take the first one, and missed the vulnerabilities of Python packages
 
 ## [0.4.0] - 2026-12-30
 

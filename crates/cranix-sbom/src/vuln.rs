@@ -1387,6 +1387,18 @@ fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Packages whose vulnerabilities the NVD has, some or all, under another name:
+/// the package, and that vendor and product.
+const OTHER_NAMES: &[(&str, &str, &str)] = &[
+    ("curl", "haxx", "libcurl"),
+    ("expat", "libexpat_project", "libexpat"),
+    ("nodejs", "nodejs", "node.js"),
+    ("nodejs-slim", "nodejs", "node.js"),
+    ("python2", "python", "python"),
+    ("python3", "python", "python"),
+    ("python3-minimal", "python", "python"),
+];
+
 /// The vendor, if one is known, and the product by which the NVD knows a
 /// component.
 fn cpe_product(t: &Target) -> (Option<String>, String) {
@@ -1672,7 +1684,10 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .find(|(p, v)| {
                 let rest = v.strip_prefix(t.version.as_str());
                 let same = |r: &str| r.is_empty() || major && r.starts_with('.');
-                *p == product && rest.is_some_and(same)
+                // `python3-3.13.1-env` has the packages of an environment.
+                let more = t.version.strip_prefix(*v);
+                let more = more.is_some_and(|r| r.starts_with('-'));
+                *p == product && (more || rest.is_some_and(same))
             })
             .map(|(p, v)| format!("generated, and named after {p} {v}"));
         let own = match product == "linux_kernel" && !release.is_empty() {
@@ -1690,11 +1705,17 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .or(t.purls.first())
             .cloned();
         let mut seen = BTreeSet::new();
-        for prod in [
+        let names = [
             product.clone(),
             product.replace('-', "_"),
             product.replace('_', "-"),
-        ] {
+        ]
+        .map(|p| (vendor.clone(), p));
+        let other_names = OTHER_NAMES
+            .iter()
+            .filter(|(p, v, _)| *p == product && vendor.as_deref().is_none_or(|own| own == *v));
+        let other_names = other_names.map(|(_, v, p)| (Some(v.to_string()), p.to_string()));
+        for (vendor, prod) in names.into_iter().chain(other_names) {
             if !seen.insert(prod.clone()) {
                 continue;
             }
@@ -1908,6 +1929,22 @@ pub(crate) fn assessment<'a>(
         .rfind(|s| s.products.iter().any(|p| names(p, bom_ref, purl)))
 }
 
+/// Gives `f` the status of its components. One that nobody assessed leaves
+/// the finding unassessed, and `affected` counts more.
+pub fn restate(f: &mut Finding, statements: &[Statement]) {
+    let ids: BTreeSet<String> = std::iter::once(&f.id).chain(&f.aliases).cloned().collect();
+    let of = f.components.iter();
+    let said: Option<Vec<&Statement>> = of
+        .map(|c| assessment(statements, &ids, &c.0, c.2.as_deref()))
+        .collect();
+    let worst = said
+        .into_iter()
+        .flatten()
+        .max_by_key(|s| s.status == "affected");
+    f.status = worst.map(|s| s.status.clone());
+    f.justification = worst.and_then(|s| s.justification.clone());
+}
+
 /// Applies `statements` to `findings`; later statements win. Returns the
 /// findings that remain: those not assessed `not_affected` or `fixed` for
 /// every one of their components.
@@ -1917,29 +1954,19 @@ pub fn apply_vex(findings: Vec<Finding>, statements: &[Statement]) -> (Vec<Findi
     for mut f in findings {
         let ids: BTreeSet<String> = std::iter::once(&f.id).chain(&f.aliases).cloned().collect();
         let mut open = Vec::new();
-        let mut status: Option<(String, Option<String>)> = None;
         for c in &f.components {
             let st = assessment(statements, &ids, &c.0, c.2.as_deref());
             match st {
                 Some(s) if s.status == "not_affected" || s.status == "fixed" => {}
-                Some(s) => {
-                    status = Some((s.status.clone(), s.justification.clone()));
-                    open.push(c.clone());
-                }
-                None => open.push(c.clone()),
+                _ => open.push(c.clone()),
             }
         }
         if open.is_empty() {
             suppressed += 1;
             continue;
         }
-        if (open.len() == f.components.len() || status.is_some())
-            && let Some((s, j)) = status
-        {
-            f.status = Some(s);
-            f.justification = j;
-        }
         f.components = open;
+        restate(&mut f, statements);
         remaining.push(f);
     }
     (remaining, suppressed)

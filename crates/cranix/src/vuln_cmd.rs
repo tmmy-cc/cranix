@@ -523,6 +523,10 @@ impl Scanner<'_> {
         let dismissed = affected::dismiss(&mut findings, targets, statements, evidence, |fixes| {
             fixed_files(self.http.as_ref()?, &fixes_dir, fixes)
         });
+        // Some of their components may be gone.
+        for f in &mut findings {
+            vuln::restate(f, statements);
+        }
         Ok(Outcome {
             findings,
             assessed,
