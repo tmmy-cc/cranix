@@ -1389,6 +1389,17 @@ fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
 
 /// The vendor, if one is known, and the product by which the NVD knows a
 /// component.
+/// Packages whose vulnerabilities the NVD has, some or all, under another name:
+/// the package, and that vendor and product.
+const OTHER_NAMES: &[(&str, &str, &str)] = &[
+    ("curl", "haxx", "libcurl"),
+    ("expat", "libexpat_project", "libexpat"),
+    ("nodejs", "nodejs", "node.js"),
+    ("nodejs-slim", "nodejs", "node.js"),
+    ("python2", "python", "python"),
+    ("python3", "python", "python"),
+];
+
 fn cpe_product(t: &Target) -> (Option<String>, String) {
     let (vendor, product) = match t.cpe.as_deref().map(|c| c.split(':').collect::<Vec<_>>()) {
         Some(f) if f.len() > 4 => (
@@ -1690,11 +1701,17 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .or(t.purls.first())
             .cloned();
         let mut seen = BTreeSet::new();
-        for prod in [
+        let names = [
             product.clone(),
             product.replace('-', "_"),
             product.replace('_', "-"),
-        ] {
+        ]
+        .map(|p| (vendor.clone(), p));
+        let other_names = OTHER_NAMES
+            .iter()
+            .filter(|(p, v, _)| *p == product && vendor.as_deref().is_none_or(|own| own == *v));
+        let other_names = other_names.map(|(_, v, p)| (Some(v.to_string()), p.to_string()));
+        for (vendor, prod) in names.into_iter().chain(other_names) {
             if !seen.insert(prod.clone()) {
                 continue;
             }

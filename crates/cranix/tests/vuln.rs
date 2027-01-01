@@ -928,6 +928,50 @@ fn code_that_was_not_compiled() {
     assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }
 
+/// The NVD has the library of curl and the Python interpreter under names that
+/// are not those of the packages.
+#[test]
+fn products_under_another_name() {
+    let env = Env::new("names");
+    let cve = |id: &str, vendor: &str, product: &str| {
+        json!({ "cve": { "id": id, "configurations": [{ "nodes": [{ "cpeMatch": [{
+            "vulnerable": true, "versionEndIncluding": "9.0",
+            "criteria": format!("cpe:2.3:a:{vendor}:{product}:*:*:*:*:*:*:*:*"),
+        }] }] }] } })
+    };
+    env.write(
+        "nvd.json",
+        &json!({ "vulnerabilities": [
+            cve("CVE-2025-1", "haxx", "curl"),
+            cve("CVE-2025-2", "haxx", "libcurl"),
+            cve("CVE-2025-3", "google", "libcurl"),
+            cve("CVE-2025-4", "python", "python"),
+            cve("CVE-2025-5", "microsoft", "python"),
+            cve("CVE-2025-6", "nodejs", "node.js"),
+        ]}),
+    );
+    env.import();
+    let comp = |name: &str| {
+        json!({
+            "bom-ref": format!("/nix/store/{name}.drv"), "name": name, "version": "3.1",
+            "purl": format!("pkg:nix/{name}@3.1"),
+            "cpe": format!("cpe:2.3:a:*:{name}:3.1:*:*:*:*:*:*:*"),
+        })
+    };
+    env.write(
+        "sbom.cdx.json",
+        &json!({
+            "bomFormat": "CycloneDX",
+            "components": [comp("curl"), comp("python3"), comp("nodejs-slim")],
+        }),
+    );
+    let (_, out, err) = env.scan(&[]);
+    let mut found = ids(&out);
+    found.sort();
+    let all = ["CVE-2025-1", "CVE-2025-2", "CVE-2025-4", "CVE-2025-6"];
+    assert_eq!(found, all, "{err}");
+}
+
 /// Products of the same name for something else are no findings, and those
 /// that may be meant stay.
 #[test]
