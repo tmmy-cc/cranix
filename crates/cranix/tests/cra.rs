@@ -689,3 +689,112 @@ fn what_changed_between_releases() {
     let (code, _, err) = diff("1.0", "1.1", &["--fail-on", "any"]);
     assert_eq!(code, 0, "{err}");
 }
+
+#[test]
+fn records_give_the_times_of_the_drafts() {
+    let env = Env::new("record");
+    env.db(&[], &[]);
+    for (openssl, version) in [("3.0.13", "1.0"), ("3.0.14", "1.1")] {
+        let r = env.release(openssl, version, &[]);
+        assert_eq!(r.0, 0, "{}", r.2);
+    }
+    env.db(&["CVE-2026-1"], &["CVE-2026-1"]);
+    let (kept, db) = (env.path("kept"), env.path("db"));
+    let record = |id: &str, event: &[&str]| {
+        env.run(&[&["cra", "record", id, &kept, "--db", &db], event].concat())
+    };
+    for (event, why) in [
+        (
+            &["decided", "--notify", "yes", "--by", "A"][..],
+            "needs --reason",
+        ),
+        (&["aware", "--reference", "1"], "takes no --reference"),
+        (&["aware", "--at", "2999-01-01"], "in the future"),
+        (&["noticed"], "unknown event"),
+    ] {
+        let (code, _, err) = record("CVE-2026-1", event);
+        assert!(code == 1 && err.contains(why), "{err}");
+    }
+    let (code, _, err) = record("CVE-2026-9", &["aware"]);
+    assert!(code == 1 && err.contains("with --release"), "{err}");
+
+    fs::write(env.root.join("warning.pdf"), "x").unwrap();
+    let pdf = env.path("warning.pdf");
+    let decided = [
+        "decided",
+        "--notify",
+        "yes",
+        "--by",
+        "A",
+        "--reason",
+        "it | listens",
+    ];
+    let submitted = [
+        "submitted",
+        "--notification",
+        "early-warning",
+        "--reference",
+        "R-1",
+        "--file",
+        &pdf,
+    ];
+    for event in [
+        &["aware", "--at", "2026-10-02"][..],
+        &[
+            "aware",
+            "--at",
+            "2026-10-01T12:00Z",
+            "--note",
+            "a mail came first",
+        ],
+        &decided,
+        &submitted,
+        &["fix-available", "--at", "2026-10-05"],
+    ] {
+        let (code, out, err) = record("CVE-2026-1", event);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("about gateway 1.0\n"), "{out}");
+    }
+    let report = |more: &[&str]| {
+        env.run(&[&["cra", "report", "cve-2026-1", &kept, "--db", &db], more].concat())
+    };
+    let (code, out, err) = report(&["--json"]);
+    assert_eq!(code, 0, "{err}");
+    let j: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["aware"], "2026-10-01T12:00:00Z");
+    assert_eq!(j["awareGuessed"], false);
+    assert_eq!(j["fixAvailable"], "2026-10-05T00:00:00Z");
+    assert_eq!(j["records"].as_array().unwrap().len(), 5);
+    assert_eq!(j["records"][3]["files"][0]["name"], "warning.pdf");
+    let digest = &j["releases"][0]["manifestSha256"];
+    assert_eq!(j["records"][0]["releases"][0]["digest"]["sha256"], *digest);
+    let (_, out, err) = report(&["--aware", "2026-10-03"]);
+    assert!(err.contains("another time than the record"), "{err}");
+    assert!(
+        out.contains("A decided that a notification is due: it \\| listens"),
+        "{out}"
+    );
+
+    let o = Command::new(CRANIX)
+        .args(["key", "convert-secret-to-public"])
+        .stdin(fs::File::open(env.root.join("key.sec")).unwrap())
+        .output()
+        .unwrap();
+    let key = String::from_utf8(o.stdout).unwrap();
+    let verify = ["cra", "verify", &kept, "--public-key", key.trim()];
+    let out = env.ok(&verify);
+    assert!(
+        out.contains("5 records") && out.contains("signed by test-1"),
+        "{out}"
+    );
+    assert_eq!(env.run(&verify[..3]).0, 1);
+    // The directory of the records is no release.
+    assert!(!env.watch(&[]).2.contains("records'"));
+
+    fs::remove_dir_all(env.root.join("kept/gateway-1.0")).unwrap();
+    let (code, _, err) = env.run(&verify);
+    assert!(code == 1 && err.contains("is gone or has changed"), "{err}");
+    fs::remove_file(env.root.join("kept/records/0002.dsse.json")).unwrap();
+    let (code, _, err) = report(&[]);
+    assert!(code == 1 && err.contains("record 2 is missing"), "{err}");
+}

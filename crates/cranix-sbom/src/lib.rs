@@ -20,6 +20,7 @@ pub mod dsse;
 pub mod lock;
 pub mod patches;
 pub mod provenance;
+pub mod record;
 pub mod release;
 pub mod spdx;
 pub mod spdx3;

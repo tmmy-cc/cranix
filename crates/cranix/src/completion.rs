@@ -1814,6 +1814,53 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(File)
             ),
+            c!(
+                "record",
+                &[
+                    o!(&["--at"], &[Any], "when it happened, default now"),
+                    o!(&["--note"], &[Any], "what you want to add"),
+                    o!(
+                        &["--release"],
+                        &[File],
+                        "an affected release, default those that the scan finds"
+                    ),
+                    o!(
+                        &["--notify"],
+                        &[OneOf(&["yes", "no"])],
+                        "whether a notification is due"
+                    ),
+                    o!(&["--by"], &[Any], "who decided"),
+                    o!(&["--reason"], &[Any], "why it was decided so"),
+                    o!(
+                        &["--notification"],
+                        &[OneOf(&["early-warning", "notification", "final-report"])],
+                        "what was submitted"
+                    ),
+                    o!(
+                        &["--reference"],
+                        &[Any],
+                        "what the reporting platform calls the submission"
+                    ),
+                    o!(&["--file"], &[File], "a file that was submitted"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                ],
+                Some(File)
+            ),
             c!("find", &[], Some(File)),
             c!(
                 "report",

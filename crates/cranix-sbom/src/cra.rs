@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::artifact::Artifact;
 use crate::provenance::STATEMENT_TYPE;
+use crate::record::Record;
 use crate::spdx::rfc3339;
 use crate::vuln::{Finding, Severity};
 
@@ -458,6 +459,8 @@ pub struct Case<'a> {
     pub fix_guessed: bool,
     /// Whether the database knows which vulnerabilities are exploited.
     pub knows_exploited: bool,
+    /// What was recorded about it.
+    pub records: Vec<&'a Record>,
     pub now: i64,
 }
 
@@ -534,6 +537,7 @@ impl Case<'_> {
                 }
                 v
             }).collect::<Vec<_>>(),
+            "records": self.records.iter().map(|r| r.json()).collect::<Vec<_>>(),
             "laterReleases": self.later().iter().map(|(product, r)| json!({
                 "product": product,
                 "version": r.map(|r| &r.version),
@@ -620,6 +624,24 @@ impl Case<'_> {
         line("");
         line("These are the latest times: each is due without undue delay.");
         line("");
+        if !self.records.is_empty() {
+            line("## Records");
+            line("");
+            line("| Number | Time | Recorded | Event |");
+            line("|---|---|---|---|");
+            for r in &self.records {
+                let note = r.note.as_deref().map(|n| format!(" ({})", plain(n)));
+                line(&format!(
+                    "| {} | {} | {} | {}{} |",
+                    r.number,
+                    rfc3339(r.at),
+                    rfc3339(r.recorded),
+                    plain(&r.event.text()),
+                    note.unwrap_or_default()
+                ));
+            }
+            line("");
+        }
         line("## Releases");
         line("");
         line("| Product | Version | Released | Support until | Status |");
@@ -870,6 +892,7 @@ mod tests {
             aware_guessed: false,
             fix_guessed: false,
             knows_exploited: true,
+            records: Vec::new(),
             now: day("2026-10-02T00:00Z"),
         };
         let later = |c: &Case| c.later()["p"].map(|r| r.version.clone());

@@ -174,12 +174,49 @@ gives the facts for another program.
 | Vulnerability notification | 72 hours | becoming aware of the exploitation, `--aware` |
 | Final report | 14 days | a corrective or mitigating measure being available, `--fix-available` |
 
-Without `--aware`, the time is when `cra release` or `cra watch` first noted the
-exploitation. Without `--fix-available`, it is that of the first kept release
+Without `--aware` or a record, the time is when `cra release` or `cra watch` first noted the
+exploitation. Without `--fix-available` or a record, it is that of the first kept release
 after the affected ones in which the scan does not find the vulnerability. The
 draft says so in both cases: check them. Release lines that are maintained at
 the same time are not told apart. All of these are latest times, since each
 notification is due without undue delay.
+
+### Recording what was known and decided
+
+```console
+$ cranix cra record CVE-2026-1234 releases aware --at 2026-12-30T14:05:00+01:00 --note 'mail of a customer'
+$ cranix cra record CVE-2026-1234 releases decided --notify yes --by 'A. Example' --reason 'the service listens by default'
+$ cranix cra record CVE-2026-1234 releases submitted --notification early-warning --reference 2026-00123 --file early-warning.pdf
+$ cranix cra record CVE-2026-1234 releases fix-available
+$ cranix cra verify releases --public-key KEY
+```
+
+Each record is an in-toto statement in `releases/records/`, signed with the keys
+of `secret-key-files`. It has the time of the event and that of the recording,
+the digests of the submitted files, and those of the `release.json` of the
+affected releases: the ones that the scan finds, or those of `--release`.
+
+* `cra report` takes its times from the last records of `aware` and
+  `fix-available`, so that a later record corrects an earlier one, and lists all
+  records. `--aware` and `--fix-available` count more.
+* Each record names the digest of the file with the one before. `cra verify`
+  with the directory of the releases checks the signatures, this chain, and that
+  the named releases are as they were. It cannot tell when the **last** records
+  are missing: compare the number and the digest that it prints with a copy kept
+  elsewhere.
+* **The signature does not prove the time to others**, since you hold the key and
+  can sign any time. A time stamp of a third party (RFC 3161) proves that a record
+  existed at its time, and the chain covers those before it. It can lie beside
+  the record:
+
+  ```console
+  $ openssl ts -query -data releases/records/0001.dsse.json -sha256 -cert -out query.tsq
+  $ curl -H 'Content-Type: application/timestamp-query' --data-binary @query.tsq https://tsa.example.org -o releases/records/0001.dsse.json.tsr
+  $ openssl ts -verify -data releases/records/0001.dsse.json -in releases/records/0001.dsse.json.tsr -CAfile tsa-ca.pem
+  ```
+
+The regulation does not ask for such a record. It helps to show that the
+deadlines were met.
 
 "Not found by the scan" says only that the database does not match the
 vulnerability to the release. It is no proof of a fix. A vulnerability in your
@@ -198,7 +235,7 @@ through the single reporting platform.
 | Art. 13(8), handling vulnerabilities in the support period | `cra watch`, with `--support-until` | Determining the support period, at least five years unless the product is in use for less |
 | Art. 13(9), keeping security updates available for 10 years or the support period, whichever is longer | `--source-archive`, binary caches | Keeping them available |
 | Art. 13(13), keeping the technical documentation as long | One signed directory per release | Archiving it |
-| Art. 14(1) and (2), notifying exploited vulnerabilities | `cra report` drafts them with their deadlines | Deciding, completing and submitting |
+| Art. 14(1) and (2), notifying exploited vulnerabilities | `cra report` drafts them with their deadlines, and `cra record` signs what was decided and when | Deciding, completing and submitting |
 | Art. 14(3) and (4), notifying severe incidents | None | All |
 | Art. 14(8), informing the impacted users, and all users where appropriate | A section of the draft, and `--json` | Informing them, where appropriate in a structured, machine-readable format |
 | Annex I Part I (2)(a), no known exploitable vulnerabilities | `cra release` stops at findings that nobody assessed | The assessments, and vulnerabilities that no database has |

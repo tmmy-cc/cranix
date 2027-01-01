@@ -221,6 +221,9 @@ commands:
   cra watch DIR [--all] [--dry-run] [--report FILE]   scan the kept releases and tell what is new
   cra report CVE DIR [--aware TIME] [--fix-available TIME] [--json] [-o FILE]   draft the notifications
   cra diff OLD NEW [--json] [-o FILE] [--fail-on LEVEL]   what changed between two kept releases
+  cra record CVE DIR aware|decided|submitted|fix-available [--at TIME]
+             [--notify yes|no --by NAME --reason TEXT] [--notification KIND --reference TEXT [--file FILE]]
+             [--note TEXT] [--release DIR]      sign what was known and decided, and when
   cra find FILE DIR                              name the kept releases that have a file
   cra verify RELEASE-DIR [--artifact FILE] [--public-key KEY]   check a kept release
   key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY

@@ -11,12 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cranix_core::StorePath;
-use cranix_core::signing::PublicKey;
+use cranix_core::signing::{PublicKey, SignerRef};
 use cranix_sbom::affected::{self, Evidence};
 use cranix_sbom::artifact::{self, Artifact, Digest, unlisted_boot_parts};
 use cranix_sbom::cra::{self, Case, Effect, News, Release, parts};
 use cranix_sbom::diff::{Diff, Side};
 use cranix_sbom::dsse;
+use cranix_sbom::record::{self, Event, Log, Named, Record};
 use cranix_sbom::spdx::rfc3339;
 use cranix_sbom::vuln::{self, Db, Finding, Statement, Target, Threshold};
 use cranix_store::binary_cache::read_signers;
@@ -39,7 +40,11 @@ const USAGE: &str = "usage: cranix cra release [FILE | --expr E | INSTALLABLE] [
        cranix cra diff OLD-RELEASE-DIR NEW-RELEASE-DIR [--vex FILE]... [--json] [-o FILE]
                           [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra find FILE DIR
-       cranix cra verify RELEASE-DIR... [--artifact FILE]... [--public-key KEY]...";
+       cranix cra record CVE DIR aware|fix-available [--at TIME] [--note TEXT] [--release DIR]...
+       cranix cra record CVE DIR decided --notify yes|no --by NAME --reason TEXT [--at TIME] [--note TEXT] [--release DIR]...
+       cranix cra record CVE DIR submitted --notification early-warning|notification|final-report --reference TEXT
+                          [--file FILE]... [--at TIME] [--note TEXT] [--release DIR]...
+       cranix cra verify RELEASE-DIR|DIR... [--artifact FILE]... [--public-key KEY]...";
 
 /// The file in the directory of the releases with what `watch` has seen.
 const STATE: &str = "watch.json";
@@ -51,6 +56,7 @@ pub fn cmd_cra(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some((c, rest)) if c == "report" => report(cli, rest),
         Some((c, rest)) if c == "diff" => diff(cli, rest),
         Some((c, rest)) if c == "find" => find(rest),
+        Some((c, rest)) if c == "record" => record(cli, rest),
         Some((c, rest)) if c == "verify" => verify(cli, rest),
         _ => Err(USAGE.into()),
     }
@@ -256,15 +262,9 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let top = top.ok_or_else(|| format!("cra release needs -o\n{USAGE}"))?;
     let keys = match sign {
-        true => read_signers(
-            cli.settings.secret_key_files.iter().map(String::as_str),
-            &cli.settings,
-        )?,
+        true => signers(cli, "cra release")?,
         false => Vec::new(),
     };
-    if sign && keys.is_empty() {
-        return Err("cra release: signing needs a key in 'secret-key-files'".into());
-    }
     let db = common.open();
     let err = |p: &Path, e: std::io::Error| format!("creating '{}': {e}", p.display());
     std::fs::create_dir_all(&top).map_err(|e| err(&top, e))?;
@@ -566,7 +566,7 @@ fn releases(top: &Path) -> Result<Vec<Release>, String> {
         let name = e.map_err(err)?.file_name().to_string_lossy().into_owned();
         let file = top.join(&name).join(cra::MANIFEST);
         // Such a name has one that is being made.
-        if name.starts_with('.') || !top.join(&name).is_dir() {
+        if name.starts_with('.') || name == record::DIR || !top.join(&name).is_dir() {
             continue;
         }
         if !file.exists() {
@@ -771,6 +771,265 @@ fn names<'a>(id: &str, outcomes: impl Iterator<Item = &'a Outcome>) -> BTreeSet<
     out
 }
 
+/// How a vulnerability affects the kept releases.
+struct About<'a> {
+    /// Its names, in upper case.
+    ids: BTreeSet<String>,
+    /// The finding in one of the affected releases.
+    finding: Option<&'a Finding>,
+    effects: Vec<(&'a Release, Effect)>,
+}
+
+impl<'a> About<'a> {
+    fn new(id: &str, outcomes: &'a [(&'a Release, Outcome)]) -> About<'a> {
+        let ids = names(id, outcomes.iter().map(|(_, o)| o));
+        let is = |i: &str, aliases: &[String]| is_named(&ids, i, aliases);
+        let mut finding: Option<&Finding> = None;
+        let mut effects = Vec::new();
+        for (r, o) in outcomes {
+            let mut components = BTreeSet::new();
+            for f in o.findings.iter().filter(|f| is(&f.id, &f.aliases)) {
+                components.extend(parts(f));
+                // Several advisories can be about it. The CVE itself has more
+                // than those that name it as an alias.
+                let is_cve = |f: &Finding| f.id.starts_with("CVE-");
+                if finding.is_none_or(|k| !is_cve(k) && is_cve(f)) {
+                    finding = Some(f);
+                }
+            }
+            let patched = o.scan.patched.iter().find(|p| is(&p.id, &p.aliases));
+            let effect = if !components.is_empty() {
+                Effect::Affected(components)
+            } else if let Some(d) = o.dismissed.iter().find(|d| is(&d.id, &d.aliases)) {
+                let files: Vec<&str> = d.not_compiled.iter().map(String::as_str).collect();
+                Effect::NotAffected(format!("no compiler read {}", files.join(", ")))
+            } else if let Some(p) = patched {
+                Effect::NotAffected(format!("{} has the patch {}", p.name, p.patches.join(", ")))
+            } else if let Some(c) = o.scan.cleared.iter().find(|c| is(&c.id, &[])) {
+                Effect::NotAffected(format!("Linux {} has the fix of {}", c.version, c.fixed))
+            } else if o.assessed.iter().any(|(i, a)| is(i, a)) {
+                Effect::NotAffected("a person assessed it as not affected or fixed".into())
+            } else if let Some(p) = o.scan.others.iter().find(|p| is(&p.id, &[])) {
+                Effect::NotAffected(format!(
+                    "the scan took it for another product than {} {} ({}); check it",
+                    p.name, p.version, p.reason
+                ))
+            } else {
+                Effect::NotFound
+            };
+            effects.push((*r, effect));
+        }
+        About {
+            ids,
+            finding,
+            effects,
+        }
+    }
+
+    fn is(&self, id: &str, aliases: &[String]) -> bool {
+        is_named(&self.ids, id, aliases)
+    }
+}
+
+fn is_named(ids: &BTreeSet<String>, id: &str, aliases: &[String]) -> bool {
+    ids.contains(&id.to_uppercase()) || aliases.iter().any(|a| ids.contains(&a.to_uppercase()))
+}
+
+/// Records an event about a vulnerability.
+fn record(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let (common, args) = Common::take(args)?;
+    let (mut at, mut note, mut by, mut reason) = (None, None, None, None);
+    let (mut notify, mut notification, mut reference) = (None, None, None);
+    let (mut files, mut dirs, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--at" => at = Some(time(a, &value(&mut it, a)?)?),
+            "--note" => note = Some(value(&mut it, a)?),
+            "--by" => by = Some(value(&mut it, a)?),
+            "--reason" => reason = Some(value(&mut it, a)?),
+            "--notify" => {
+                notify = Some(match value(&mut it, a)?.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err("--notify needs yes or no".into()),
+                })
+            }
+            "--notification" => {
+                let n = value(&mut it, a)?;
+                if !record::NOTIFICATIONS.contains(&n.as_str()) {
+                    let all = record::NOTIFICATIONS.join(", ");
+                    return Err(format!("--notification needs one of {all}"));
+                }
+                notification = Some(n);
+            }
+            "--reference" => reference = Some(value(&mut it, a)?),
+            "--file" => files.push(value(&mut it, a)?),
+            "--release" => dirs.push(value(&mut it, a)?),
+            f if f.starts_with('-') => {
+                return Err(format!("cra record: unknown flag '{f}'\n{USAGE}"));
+            }
+            _ => rest.push(a),
+        }
+    }
+    let [id, top, event] = rest[..] else {
+        return Err(format!(
+            "cra record needs a vulnerability, the directory of the releases and an event\n{USAGE}"
+        ));
+    };
+    let needs = |flag: &str| format!("cra record: '{event}' needs {flag}");
+    let given: BTreeSet<&str> = [
+        ("--by", by.is_some()),
+        ("--reason", reason.is_some()),
+        ("--notify", notify.is_some()),
+        ("--notification", notification.is_some()),
+        ("--reference", reference.is_some()),
+        ("--file", !files.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(f, is)| is.then_some(f))
+    .collect();
+    let (event, takes) = match event.as_str() {
+        "aware" => (Event::Aware, &[][..]),
+        "fix-available" => (Event::FixAvailable, &[][..]),
+        "decided" => {
+            let e = Event::Decided {
+                notify: notify.ok_or_else(|| needs("--notify yes|no"))?,
+                by: by.ok_or_else(|| needs("--by"))?,
+                reason: reason.ok_or_else(|| needs("--reason"))?,
+            };
+            (e, &["--by", "--reason", "--notify"][..])
+        }
+        "submitted" => {
+            let e = Event::Submitted {
+                notification: notification.ok_or_else(|| needs("--notification"))?,
+                reference: reference.ok_or_else(|| needs("--reference"))?,
+            };
+            (e, &["--notification", "--reference", "--file"][..])
+        }
+        e => {
+            return Err(format!(
+                "cra record: unknown event '{e}'; use aware, decided, submitted or fix-available"
+            ));
+        }
+    };
+    if let Some(f) = given.iter().find(|f| !takes.contains(*f)) {
+        return Err(format!("cra record: '{}' takes no {f}", event.name()));
+    }
+    let (now, top) = (now(), Path::new(top));
+    if at.is_some_and(|t| t > now) {
+        return Err("cra record: --at is in the future".into());
+    }
+    let keys = signers(cli, "cra record")?;
+    let kept = releases(top)?;
+    let named: Vec<&Release> = match dirs.is_empty() {
+        false => {
+            let mut out = Vec::new();
+            for d in &dirs {
+                let name = Path::new(d).file_name().unwrap_or_default();
+                let r = kept.iter().find(|r| *r.dir == *name);
+                out.push(r.ok_or_else(|| format!("'{}' has no release '{d}'", top.display()))?);
+            }
+            out
+        }
+        true => {
+            let db = common.open();
+            let scanner = common.scanner(cli, &db);
+            let more = common.statements()?;
+            let mut outcomes = Vec::new();
+            for r in &kept {
+                outcomes.push((r, scan(&scanner, top, r, &more)?.outcome));
+            }
+            let effects = About::new(id, &outcomes).effects;
+            let affected = |(r, e): (&Release, Effect)| {
+                matches!(e, Effect::Affected(_)).then_some(r.dir.clone())
+            };
+            let affected: Vec<String> = effects.into_iter().filter_map(affected).collect();
+            if affected.is_empty() {
+                return Err(format!(
+                    "cra record: the scan finds {id} in none of the releases; name the affected ones with --release"
+                ));
+            }
+            kept.iter().filter(|r| affected.contains(&r.dir)).collect()
+        }
+    };
+    let digest = |f: &String| -> Result<Named, String> {
+        let name = Path::new(f).file_name().unwrap_or_default();
+        Ok(Named {
+            name: name.to_string_lossy().into_owned(),
+            sha256: Digest::of(Path::new(f))?.sha256,
+        })
+    };
+    let record = Record {
+        number: 0,
+        vulnerability: id.to_string(),
+        event,
+        at: at.unwrap_or(now),
+        recorded: now,
+        note,
+        releases: named
+            .iter()
+            .map(|r| Named {
+                name: format!("{} {}", r.product, r.version),
+                sha256: r.digest.clone(),
+            })
+            .collect(),
+        files: files.iter().map(digest).collect::<Result<_, _>>()?,
+        previous: None,
+    };
+    let about: Vec<&str> = record.releases.iter().map(|r| r.name.as_str()).collect();
+    let about = about.join(", ");
+    let path = Log::add(top, record, &keys)?;
+    println!("recorded in '{}' about {about}", path.display());
+    Ok(())
+}
+
+/// The keys that sign what `command` writes.
+fn signers(cli: &Cli, command: &str) -> Result<Vec<SignerRef>, String> {
+    let keys = read_signers(
+        cli.settings.secret_key_files.iter().map(String::as_str),
+        &cli.settings,
+    )?;
+    match keys.is_empty() {
+        true => Err(format!(
+            "{command}: signing needs a key in 'secret-key-files'"
+        )),
+        false => Ok(keys),
+    }
+}
+
+/// Checks the records in the directory of the releases, and that the
+/// releases they name are there.
+fn verify_records(top: &Path, keys: &[PublicKey]) -> Result<(), String> {
+    let log = Log::read(top, Some(keys))?;
+    let kept = releases(top)?;
+    for (r, by) in log.records.iter().zip(&log.signed_by) {
+        for n in &r.releases {
+            if !kept.iter().any(|k| k.digest == n.sha256) {
+                return Err(format!(
+                    "record {} is about {}, whose release.json is gone or has changed",
+                    r.number, n.name
+                ));
+            }
+        }
+        println!(
+            "record {} about {}, {}: {} (recorded {}, signed by {})",
+            r.number,
+            r.vulnerability,
+            rfc3339(r.at),
+            r.event.text(),
+            rfc3339(r.recorded),
+            by.join(", ")
+        );
+    }
+    println!(
+        "{} records, the last with the SHA-256 digest {}",
+        log.records.len(),
+        log.last.unwrap_or_default()
+    );
+    Ok(())
+}
+
 fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     let (common, args) = Common::take(args)?;
     let (mut aware, mut fix_available, mut file, mut as_json) = (None, None, None, false);
@@ -802,45 +1061,30 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     for r in &releases {
         outcomes.push((r, scan(&scanner, top, r, &more)?.outcome));
     }
-    let ids = names(id, outcomes.iter().map(|(_, o)| o));
-    let is = |i: &str, aliases: &[String]| {
-        ids.contains(&i.to_uppercase()) || aliases.iter().any(|a| ids.contains(&a.to_uppercase()))
-    };
-    let mut finding: Option<&Finding> = None;
-    let mut effects = Vec::new();
-    for (r, o) in &outcomes {
-        let mut components = BTreeSet::new();
-        for f in o.findings.iter().filter(|f| is(&f.id, &f.aliases)) {
-            components.extend(parts(f));
-            // Several advisories can be about it. The CVE itself has more
-            // than those that name it as an alias.
-            let is_cve = |f: &Finding| f.id.starts_with("CVE-");
-            if finding.is_none_or(|k| !is_cve(k) && is_cve(f)) {
-                finding = Some(f);
-            }
+    let about = About::new(id, &outcomes);
+    let log = Log::read(top, None)?;
+    let records: Vec<&Record> = log
+        .records
+        .iter()
+        .filter(|r| about.is(&r.vulnerability, &[]))
+        .collect();
+    // A later record corrects an earlier one.
+    let recorded = |e: Event| records.iter().rev().find(|r| r.event == e).map(|r| r.at);
+    for (flag, given, e) in [
+        ("--aware", aware, Event::Aware),
+        ("--fix-available", fix_available, Event::FixAvailable),
+    ] {
+        if let (Some(g), Some(r)) = (given, recorded(e))
+            && g != r
+        {
+            eprintln!(
+                "warning: {flag} gives another time than the record of {}",
+                rfc3339(r)
+            );
         }
-        let patched = o.scan.patched.iter().find(|p| is(&p.id, &p.aliases));
-        let effect = if !components.is_empty() {
-            Effect::Affected(components)
-        } else if let Some(d) = o.dismissed.iter().find(|d| is(&d.id, &d.aliases)) {
-            let files: Vec<&str> = d.not_compiled.iter().map(String::as_str).collect();
-            Effect::NotAffected(format!("no compiler read {}", files.join(", ")))
-        } else if let Some(p) = patched {
-            Effect::NotAffected(format!("{} has the patch {}", p.name, p.patches.join(", ")))
-        } else if let Some(c) = o.scan.cleared.iter().find(|c| is(&c.id, &[])) {
-            Effect::NotAffected(format!("Linux {} has the fix of {}", c.version, c.fixed))
-        } else if o.assessed.iter().any(|(i, a)| is(i, a)) {
-            Effect::NotAffected("a person assessed it as not affected or fixed".into())
-        } else if let Some(p) = o.scan.others.iter().find(|p| is(&p.id, &[])) {
-            Effect::NotAffected(format!(
-                "the scan took it for another product than {} {} ({}); check it",
-                p.name, p.version, p.reason
-            ))
-        } else {
-            Effect::NotFound
-        };
-        effects.push((*r, effect));
     }
+    let aware = aware.or(recorded(Event::Aware));
+    let fix_available = fix_available.or(recorded(Event::FixAvailable));
     // An earlier command may have noted the exploitation.
     let file_seen = top.join(STATE);
     let state = match file_seen.exists() {
@@ -850,7 +1094,7 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     };
     let guess = || {
         let noted = state.values().chain(releases.iter().map(|r| &r.findings));
-        let noted = noted.flatten().filter(|(i, _)| is(i, &[]));
+        let noted = noted.flatten().filter(|(i, _)| about.is(i, &[]));
         noted
             .flat_map(|(_, p)| p.values())
             .filter_map(|s| s.exploited)
@@ -859,8 +1103,9 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     let guessed = aware.is_none().then(guess).flatten();
     let mut case = Case {
         id: id.as_str(),
-        finding,
-        releases: effects,
+        finding: about.finding,
+        releases: about.effects,
+        records,
         aware: aware.or(guessed),
         fix_available,
         aware_guessed: guessed.is_some(),
@@ -1010,6 +1255,13 @@ fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let mut failed = 0;
     for d in &dirs {
+        if !d.join(cra::MANIFEST).exists() && d.join(record::DIR).is_dir() {
+            if let Err(e) = verify_records(d, &keys) {
+                eprintln!("error: '{}': {e}", d.display());
+                failed += 1;
+            }
+            continue;
+        }
         match verify_one(d, &keys, &files) {
             Ok(line) => println!("{line}"),
             Err(e) => {
@@ -1021,7 +1273,7 @@ fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
     match failed {
         0 => Ok(()),
         n => Err(format!(
-            "{n} of {} releases failed verification",
+            "{n} of {} directories failed verification",
             dirs.len()
         )),
     }

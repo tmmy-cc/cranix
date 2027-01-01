@@ -256,6 +256,10 @@ const ABOUT: &[(&str, &str)] = &[
         "draft the notifications about an exploited vulnerability",
     ),
     ("cra diff", "tell what changed between two kept releases"),
+    (
+        "cra record",
+        "sign what was known and decided about a vulnerability, and when",
+    ),
     ("cra find", "name the kept releases that have a file"),
     (
         "cra verify",
@@ -429,6 +433,12 @@ const DETAILS: &[(&str, &[&str])] = &[
         "cra diff",
         &[
             "The arguments are the directories of two kept releases, the older one first. Both are scanned with the same database, each with its own evidence and assessments. The report names the components that were added, removed or changed, and the vulnerabilities that are fixed, new, or no longer open for another reason, such as an assessment. With --fail-on, the exit status is 2 when a new vulnerability reaches it.",
+        ],
+    ),
+    (
+        "cra record",
+        &[
+            "The arguments are a vulnerability, the directory of the releases and an event: aware of its exploitation, decided whether a notification is due, submitted a notification, or fix-available. The record goes to the directory records in that of the releases, signed with the keys of secret-key-files. It has the time, the digests of the affected releases and of the files that were submitted, and the digest of the record before it. cra report takes its times from the records, and cra verify checks them when it is given the directory of the releases. A later record corrects an earlier one.",
         ],
     ),
     (
