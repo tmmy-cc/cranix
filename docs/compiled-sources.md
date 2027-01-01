@@ -96,6 +96,10 @@ and version, and no inputs but the tools that arrange the modules. With a module
 from outside the kernel, such as ZFS, or with nixpkgs before 26.11, whose
 modules have a compiler among their inputs, the findings stay with the modules.
 
+A build that copies its whole source dismisses nothing, since what it copies could
+be compiled in another form. The kernel of nixpkgs before 26.11 is one: it copies
+the source to its output `dev`, and all of it is in `readByOthers`.
+
 On a small NixOS system for aarch64-linux with Linux 6.18.70 (nixpkgs of
 2026-12-23, database of 2026-12-31), the record of the kernel's build lists
 25,776 files that nothing read. Of 335 findings in the kernel it dismisses 42:

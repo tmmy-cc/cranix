@@ -70,7 +70,7 @@ $ export SBOM_CVE_CHECK_DATABASES_DIR=$HOME/.cache/sbom-cve-check
 $ tests/sbom-tools/databases.sh
 $ cranix vuln-db update
 $ nix build ./examples/tools
-$ tests/sbom-tools/scan.sh ./examples/tools out tests/sbom-tools/expected.json
+$ tests/sbom-tools/scan.sh ./examples/tools#default out tests/sbom-tools/expected.json
 ```
 
 The databases of sbom-cve-check are pinned in `tests/sbom-tools/databases.toml`

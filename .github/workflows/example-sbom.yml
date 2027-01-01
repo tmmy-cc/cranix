@@ -182,7 +182,7 @@ jobs:
           SBOM_CVE_CHECK_DATABASES_DIR: ${{ runner.temp }}/databases
         run: |
           rc=0
-          tests/sbom-tools/scan.sh ./examples/tools out tests/sbom-tools/expected.json || rc=$?
+          tests/sbom-tools/scan.sh ./examples/tools#default out tests/sbom-tools/expected.json || rc=$?
           cat out/result.md >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

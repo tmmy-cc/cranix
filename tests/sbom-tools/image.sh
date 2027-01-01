@@ -37,14 +37,18 @@ jq '{ "@context": "https://openvex.dev/ns/v0.2.0", "@id": "https://example.org/v
     products: [.components[] | { "@id": .["bom-ref"] }],
     status: "under_investigation"
   }] }' "$out/scan.json" >"$out/open.vex.json"
-"${cranix[@]}" cra release "$system" -o "$out/releases" --vex "$out/open.vex.json" \
+"${cranix[@]}" key generate-secret --key-name test-1 >"$out/key.sec"
+key=$("${cranix[@]}" key convert-secret-to-public <"$out/key.sec")
+"${cranix[@]}" --option secret-key-files "$(realpath "$out/key.sec")" \
+  cra release "$system" --sign -o "$out/releases" --vex "$out/open.vex.json" \
   --artifact "$system.config.system.build.image" 2>&1 | tee "$out/release.txt"
 disk=$(find -L "$image" -name '*.raw*' -type f | head -1)
 found=$("${cranix[@]}" cra find "$disk" "$out/releases")
-"${cranix[@]}" cra verify "$out"/releases/*/ --artifact "$disk" || {
+"${cranix[@]}" cra verify "$out"/releases/*/ --public-key "$key" --artifact "$disk" || {
   echo "the image does not verify" >&2
   exit 1
 }
+rm "$out/key.sec"
 kept=$(echo "$out"/releases/*/)
 {
   echo

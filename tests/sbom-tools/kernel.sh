@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the kernel of kernel.nix with a record of the files that its compilers
-# open, and compares which CVEs are dismissed with that record and with the
+# open, of the nixpkgs of examples/nixos, and compares which CVEs are dismissed with that record and with the
 # files that the debug information names, as Yocto lists them:
 #   tests/sbom-tools/kernel.sh STORE OUT-DIR
 # Needs Linux, jq and sbom-cve-check in PATH, the cranix in $CRANIX, its
@@ -12,11 +12,16 @@ store=$1 out=$2
 cranix=("${CRANIX:-cranix}" --store "local?root=$store" --option substituters https://cache.nixos.org
   --option record-sources true)
 mkdir -p "$out"
-expr="(import $here/kernel.nix { nixpkgs = (builtins.getFlake \"$(cd "$here/../.." && pwd)\").inputs.nixpkgs; })"
+expr="(import $here/kernel.nix { nixpkgs = (builtins.getFlake \"$(cd "$here/../../examples/nixos" && pwd)\").inputs.nixpkgs; })"
 
 "${cranix[@]}" build --impure --expr "$expr.dev" --no-link --print-out-paths >"$out/dev"
 "${cranix[@]}" compiled-sources --impure --expr "$expr" -o "$out/opened.json"
-"${cranix[@]}" compiled-sources --debug-info "$store$(cat "$out/dev")/vmlinux" -o "$out/debug-info.json"
+vmlinux=$store$(cat "$out/dev")/vmlinux
+# The link is one from the store directory, which is below $store here.
+if [ -L "$vmlinux" ] && [[ $(readlink "$vmlinux") = /* ]]; then
+  vmlinux=$store$(readlink "$vmlinux")
+fi
+"${cranix[@]}" compiled-sources --debug-info "$vmlinux" -o "$out/debug-info.json"
 # The record with the files of the debug information in place of its own, so
 # that only the lists differ.
 jq -c --slurpfile d "$out/debug-info.json" \
