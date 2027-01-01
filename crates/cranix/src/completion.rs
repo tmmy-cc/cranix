@@ -1778,6 +1778,42 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(File)
             ),
+            c!(
+                "diff",
+                &[
+                    o!(&["--json"], &[], "write the changes as JSON"),
+                    o!(&["-o", "--output"], &[File], "write to PATH"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                    o!(
+                        &["--fail-on"],
+                        &[OneOf(&[
+                            "any",
+                            "low",
+                            "medium",
+                            "high",
+                            "critical",
+                            "exploited"
+                        ])],
+                        "exit with status 2 on a new finding of this severity or higher, or one known to be exploited"
+                    ),
+                ],
+                Some(File)
+            ),
             c!("find", &[], Some(File)),
             c!(
                 "report",

@@ -255,6 +255,7 @@ const ABOUT: &[(&str, &str)] = &[
         "cra report",
         "draft the notifications about an exploited vulnerability",
     ),
+    ("cra diff", "tell what changed between two kept releases"),
     ("cra find", "name the kept releases that have a file"),
     (
         "cra verify",
@@ -422,6 +423,12 @@ const DETAILS: &[(&str, &[&str])] = &[
             "The SBOM, the provenance, the lists of compiled source files, the assessments of --vex and the scan go to a directory named after the product and its version in the directory of --output, with a statement that names each file and its hash. Nothing is kept, and the exit status is 2, while a finding that nobody assessed reaches --fail-on, which is any finding by default.",
             "Each --artifact is a file that is shipped, or a package that makes some, such as an image. The statement gives their sizes and digests. A package is refused unless its build needs the released one; of a file, no more than the digests is known. --part adds the runtime closure of a package that is shipped as well and that the other does not refer to, such as a boot loader, to the SBOM and the scan.",
             "The files are evidence. They are no statement of conformity.",
+        ],
+    ),
+    (
+        "cra diff",
+        &[
+            "The arguments are the directories of two kept releases, the older one first. Both are scanned with the same database, each with its own evidence and assessments. The report names the components that were added, removed or changed, and the vulnerabilities that are fixed, new, or no longer open for another reason, such as an assessment. With --fail-on, the exit status is 2 when a new vulnerability reaches it.",
         ],
     ),
     (

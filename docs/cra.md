@@ -129,6 +129,31 @@ the findings that it dismissed come back.
 report begins when the manufacturer becomes aware of an exploitation in any
 way, for example from a customer.
 
+## Comparing two releases
+
+```console
+$ cranix cra diff releases/app-1.4 releases/app-1.5 -o changes.md
+3 vulnerabilities fixed, 1 gone for another reason, 0 new, 7 open in both
+```
+
+Both releases are scanned with the same current database, each with its own
+evidence and assessments, so that a difference comes from the releases and not
+from the time of their scans. `--vex` adds assessments to both. The report, which
+`--json` gives for other programs, has
+
+* the vulnerabilities that the new release **fixes**, by a new version, a patch
+  or the removal of the component,
+* those that are **no longer open for another reason**: an assessment, code that
+  is not compiled, or a product that the scan tells apart,
+* **new** ones, and whether the component is new, or why the older release did
+  not have them,
+* those that the releases **assess differently**, and
+* the components that were added, removed or changed, also by patches alone.
+
+Those known to be exploited come first. "Fixed" means that the database does not
+match the new version, or that a patch names the CVE. With `--fail-on`, the exit
+status is 2 when a new vulnerability reaches it.
+
 ## Drafting the notifications
 
 ```console
@@ -179,7 +204,7 @@ through the single reporting platform.
 | Annex I Part I (2)(a), no known exploitable vulnerabilities | `cra release` stops at findings that nobody assessed | The assessments, and vulnerabilities that no database has |
 | Annex I Part I, the other requirements | None | All |
 | Annex I Part II (1), identifying components and vulnerabilities, SBOM | SBOM and scan | Components that Nix does not build, such as firmware blobs without a version |
-| Annex I Part II (2) to (8), remediation, tests, disclosure, a policy, a contact address and updates | The assessments as OpenVEX can go with an advisory | All else |
+| Annex I Part II (2) to (8), remediation, tests, disclosure, a policy, a contact address and updates | `cra diff` tells which vulnerabilities an update fixes, and the assessments as OpenVEX can go with an advisory | All else |
 | Annex VII 2(b) and 8, SBOM in the technical documentation | `sbom.cdx.json` | The policy, the contact address and the distribution of updates |
 | Annex VII 2(c), production and monitoring | Provenance, compiled source files, `watch.json` | Describing and validating the processes |
 | Annex VII, the other parts | None | All, among them the risk assessment, test reports and the EU declaration of conformity |

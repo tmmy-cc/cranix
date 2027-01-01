@@ -23,6 +23,7 @@ names the Nix release it is compatible with.
 - `cranix sbom --format spdx3` writes SPDX 3.0.1, also with `--profile bsi`, and `cranix sbom check` reads it. With `--sources`, the document lists the source files that the compilers read, which `sbom-cve-check` uses to leave out vulnerabilities in code that was not compiled
 - `cranix sbom --merge` keeps the licences, creators, hashes and inner components of the merged documents. It kept only names, versions and identifiers
 - `cranix cra release --artifact` records the digests of shipped files, such as images, and refuses an image that is not built from the released system. `cra find` names the releases that have a file, and `cra verify --artifact` checks it. `--part` adds packages that the system does not refer to, such as a boot loader, also to `cranix sbom`, and `cra release` takes `--merge`
+- `cranix cra diff` compares two kept releases by scans with the same database: the vulnerabilities that an update fixes, those that are gone for another reason such as an assessment, new ones, and the changed components and patches
 
 ### Fixed
 

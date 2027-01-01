@@ -413,6 +413,24 @@ pub fn note_closed(state: &mut State, release: &Release, open: &[Finding]) {
     }
 }
 
+/// Text of an advisory on one line, with nothing that Markdown or
+/// HTML would act on.
+pub(crate) fn plain(s: &str) -> String {
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for c in w.chars() {
+            if "\\`*_[]<>|#".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// How a vulnerability affects a release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -528,23 +546,6 @@ impl Case<'_> {
     pub fn markdown(&self) -> String {
         fn todo(what: &str) -> String {
             format!("**[TO FILL IN: {what}]**")
-        }
-        /// Text of an advisory on one line, with nothing that Markdown or
-        /// HTML would act on.
-        fn plain(s: &str) -> String {
-            let mut out = String::new();
-            for w in s.split_whitespace() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                for c in w.chars() {
-                    if "\\`*_[]<>|#".contains(c) {
-                        out.push('\\');
-                    }
-                    out.push(c);
-                }
-            }
-            out
         }
         let mut out = String::new();
         let mut line = |s: &str| {

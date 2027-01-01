@@ -15,6 +15,7 @@ use cranix_core::signing::PublicKey;
 use cranix_sbom::affected::{self, Evidence};
 use cranix_sbom::artifact::{self, Artifact, Digest, unlisted_boot_parts};
 use cranix_sbom::cra::{self, Case, Effect, News, Release, parts};
+use cranix_sbom::diff::{Diff, Side};
 use cranix_sbom::dsse;
 use cranix_sbom::spdx::rfc3339;
 use cranix_sbom::vuln::{self, Db, Finding, Statement, Target, Threshold};
@@ -35,6 +36,8 @@ const USAGE: &str = "usage: cranix cra release [FILE | --expr E | INSTALLABLE] [
                           [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra report CVE DIR [--aware TIME] [--fix-available TIME] [--vex FILE]... [--json] [-o FILE]
                           [--db DIR] [--max-db-age DURATION] [--fetch-fixes]
+       cranix cra diff OLD-RELEASE-DIR NEW-RELEASE-DIR [--vex FILE]... [--json] [-o FILE]
+                          [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra find FILE DIR
        cranix cra verify RELEASE-DIR... [--artifact FILE]... [--public-key KEY]...";
 
@@ -46,6 +49,7 @@ pub fn cmd_cra(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some((c, rest)) if c == "release" => release(cli, rest),
         Some((c, rest)) if c == "watch" => watch(cli, rest),
         Some((c, rest)) if c == "report" => report(cli, rest),
+        Some((c, rest)) if c == "diff" => diff(cli, rest),
         Some((c, rest)) if c == "find" => find(rest),
         Some((c, rest)) if c == "verify" => verify(cli, rest),
         _ => Err(USAGE.into()),
@@ -583,17 +587,22 @@ fn releases(top: &Path) -> Result<Vec<Release>, String> {
     Ok(out)
 }
 
+/// A kept release after its scan.
+struct Scanned {
+    /// The `bom-ref` of the product.
+    root: String,
+    targets: Vec<Target>,
+    statements: Vec<Statement>,
+    outcome: Outcome,
+}
+
 /// Scans a kept release with the evidence and assessments that it has, and
 /// with `more` assessments, which count more.
-fn scan(
-    scanner: &Scanner,
-    top: &Path,
-    r: &Release,
-    more: &[Statement],
-) -> Result<(Vec<Target>, Outcome), String> {
+fn scan(scanner: &Scanner, top: &Path, r: &Release, more: &[Statement]) -> Result<Scanned, String> {
     let dir = top.join(&r.dir);
     let path = dir.join(cra::SBOM);
-    let targets = vuln::targets(&parse(&r.read(&dir, cra::SBOM)?, &path)?)?;
+    let sbom = parse(&r.read(&dir, cra::SBOM)?, &path)?;
+    let targets = vuln::targets(&sbom)?;
     let mut statements = Vec::new();
     for f in r.below(&format!("{}/", cra::VEX)) {
         statements.extend(read_vex(&r.read(&dir, f)?, &dir.join(f))?);
@@ -611,7 +620,13 @@ fn scan(
     let o = scanner
         .run(&targets, &statements, &evidence)
         .unwrap_or_else(|e| exit(3, &e));
-    Ok((targets, o))
+    let root = &sbom["metadata"]["component"]["bom-ref"];
+    Ok(Scanned {
+        root: root.as_str().unwrap_or_default().to_string(),
+        targets,
+        statements,
+        outcome: o,
+    })
 }
 
 fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
@@ -646,7 +661,7 @@ fn watch(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut out: BTreeMap<(News, String), Vec<(&Release, Finding)>> = BTreeMap::new();
     let (mut open, mut skipped) = (0, Vec::new());
     for r in &releases {
-        let (_, mut o) = scan(&scanner, &top, r, &more)?;
+        let mut o = scan(&scanner, &top, r, &more)?.outcome;
         cra::note_closed(&mut state, r, &o.findings);
         // The duty to report an exploited vulnerability does not name the
         // support period.
@@ -785,7 +800,7 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     let more = common.statements()?;
     let mut outcomes = Vec::new();
     for r in &releases {
-        outcomes.push((r, scan(&scanner, top, r, &more)?.1));
+        outcomes.push((r, scan(&scanner, top, r, &more)?.outcome));
     }
     let ids = names(id, outcomes.iter().map(|(_, o)| o));
     let is = |i: &str, aliases: &[String]| {
@@ -871,6 +886,73 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
         case.releases.iter().filter(affected).count(),
         case.releases.len()
     );
+    Ok(())
+}
+
+/// Tells what changed between two releases, by scans of both with the
+/// current database.
+fn diff(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let gate = args.iter().any(|a| a == "--fail-on");
+    let (common, args) = Common::take(args)?;
+    let (mut as_json, mut file, mut dirs) = (false, None, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => as_json = true,
+            "-o" | "--output" => file = Some(PathBuf::from(value(&mut it, a)?)),
+            f if f.starts_with('-') => {
+                return Err(format!("cra diff: unknown flag '{f}'\n{USAGE}"));
+            }
+            _ => dirs.push(Path::new(a)),
+        }
+    }
+    let [old, new] = dirs[..] else {
+        return Err(format!(
+            "cra diff needs the directories of two releases\n{USAGE}"
+        ));
+    };
+    let kept = |dir: &Path| {
+        let file = dir.join(cra::MANIFEST);
+        Release::parse("", &read(&file)?).map_err(|e| format!("'{}': {e}", file.display()))
+    };
+    let (before, after) = (kept(old)?, kept(new)?);
+    let db = common.open();
+    let scanner = common.scanner(cli, &db);
+    let more = common.statements()?;
+    let side = |dir: &Path, release| -> Result<Side, String> {
+        let s = scan(&scanner, dir, release, &more)?;
+        Ok(Side {
+            release,
+            root: s.root,
+            targets: s.targets,
+            statements: s.statements,
+            findings: s.outcome.findings,
+            assessed: s.outcome.assessed,
+            dismissed: s.outcome.dismissed,
+            scan: s.outcome.scan,
+        })
+    };
+    let (a, b) = (side(old, &before)?, side(new, &after)?);
+    let d = Diff::new(&a, &b);
+    let text = match as_json {
+        true => pretty(&d.json(db.updated)),
+        false => d.markdown(db.updated),
+    };
+    match &file {
+        Some(f) => write(f, &text)?,
+        None => print!("{text}"),
+    }
+    let fixed = |e: &&cranix_sbom::diff::Entry| e.why.as_ref().is_some_and(|w| w.is_fixed());
+    eprintln!(
+        "{} vulnerabilities fixed, {} gone for another reason, {} new, {} open in both",
+        d.gone.iter().filter(fixed).count(),
+        d.gone.iter().filter(|e| !fixed(e)).count(),
+        d.added.len(),
+        d.remaining
+    );
+    if gate && d.added.iter().any(|e| common.fails(e.finding)) {
+        exit(2, "");
+    }
     Ok(())
 }
 

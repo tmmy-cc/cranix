@@ -15,6 +15,7 @@ pub mod bsi;
 pub mod compiled;
 pub mod cra;
 pub mod cyclonedx;
+pub mod diff;
 pub mod dsse;
 pub mod lock;
 pub mod patches;

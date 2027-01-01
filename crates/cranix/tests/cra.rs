@@ -109,7 +109,10 @@ impl Env {
                 inherit name; system = builtins.currentSystem; builder = "/bin/sh";
                 args = [ "-c" text ];
               }};
-              dep = sh "openssl-{openssl}" "echo openssl > $out";
+              dep = derivation {{
+                name = "openssl-{openssl}"; system = builtins.currentSystem;
+                builder = "/bin/sh"; src = "x"; args = [ "-c" "echo openssl > $out" ];
+              }};
             in sh "gateway-{version}" "echo ${{dep}} > $out""#
         );
         let (kept, db) = (self.path("kept"), self.path("db"));
@@ -520,7 +523,10 @@ fn shipped_files_lead_to_their_release() {
                 inherit name; system = builtins.currentSystem; builder = "/bin/sh";
                 args = [ "-c" text ];
               }};
-              dep = sh "openssl-3.0.14" "echo openssl > $out";
+              dep = derivation {{
+                name = "openssl-3.0.14"; system = builtins.currentSystem;
+                builder = "/bin/sh"; src = "x"; args = [ "-c" "echo openssl > $out" ];
+              }};
               gateway = sh "gateway-1.0" "echo ${{dep}} > $out";
               uboot = derivation {{
                 name = "uboot-board-2026.10"; system = builtins.currentSystem;
@@ -607,4 +613,79 @@ fn shipped_files_lead_to_their_release() {
     let (code, _, err) = env.run(&[&verify[..], &["--artifact", &disk]].concat());
     assert_eq!(code, 1);
     assert!(err.contains("is no file of this release"), "{err}");
+}
+
+#[test]
+fn what_changed_between_releases() {
+    let env = Env::new("diff");
+    env.db(&[], &[]);
+    let statement = |id: &str, text: &str| {
+        let file = format!("{id}-{text}.json");
+        let vex = json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": id },
+                "products": ["pkg:nix/openssl"],
+                "status": "not_affected", "justification": text,
+            }],
+        });
+        fs::write(env.root.join(&file), vex.to_string()).unwrap();
+        env.path(&file)
+    };
+    let [one, other] = ["unused", "mitigated"].map(|t| statement("CVE-2026-2", t));
+    let all = statement("CVE-2026-1", "unused");
+    for (openssl, version, more) in [
+        ("3.0.13", "1.0", &["--vex", &one][..]),
+        ("3.0.14", "1.1", &[]),
+        ("3.0.13", "1.2", &["--vex", &all, "--vex", &other]),
+    ] {
+        let r = env.release(openssl, version, more);
+        assert_eq!(r.0, 0, "{}", r.2);
+    }
+    env.db(&["CVE-2026-1", "CVE-2026-2", "CVE-2026-3"], &["CVE-2026-3"]);
+    let db = env.path("db");
+    let dir = |v: &str| env.path(&format!("kept/gateway-{v}"));
+    let diff = |old: &str, new: &str, more: &[&str]| {
+        let (old, new) = (dir(old), dir(new));
+        env.run(&[&["cra", "diff", &old, &new, "--db", &db], more].concat())
+    };
+    let json = |old: &str, new: &str| -> Value {
+        let (code, out, err) = diff(old, new, &["--json"]);
+        assert_eq!(code, 0, "{err}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let ids = |v: &Value| -> Vec<String> {
+        let of = v.as_array().unwrap().iter();
+        of.map(|e| e["id"].as_str().unwrap().to_string()).collect()
+    };
+
+    // The exploited one is first.
+    let d = json("1.0", "1.1");
+    assert_eq!(ids(&d["gone"]), ["CVE-2026-3", "CVE-2026-1"]);
+    assert_eq!(d["gone"][0]["gone"]["reason"], "new_version");
+    assert_eq!(d["gone"][0]["gone"]["fixed"], true);
+    assert_eq!(d["added"], json!([]));
+    assert_eq!(d["components"][0]["change"], "upgraded");
+    assert_eq!(d["components"].as_array().unwrap().len(), 1, "{d}");
+    assert_eq!(d["components"][0]["generated"], false);
+
+    // An assessment fixes nothing.
+    let d = json("1.0", "1.2");
+    assert_eq!(ids(&d["gone"]), ["CVE-2026-1"]);
+    assert_eq!(d["gone"][0]["gone"]["reason"], "assessment");
+    assert_eq!(d["gone"][0]["gone"]["fixed"], false);
+    assert_eq!(d["openInBoth"], 1);
+    assert_eq!(ids(&d["reassessed"]), ["CVE-2026-2"]);
+    assert_eq!(d["reassessed"][0]["new"]["justification"], "mitigated");
+    assert_eq!(d["components"], json!([]));
+
+    // Back to the vulnerable version.
+    let (code, out, err) = diff("1.1", "1.0", &["--fail-on", "exploited"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("0 vulnerabilities fixed"), "{err}");
+    assert!(out.contains("# gateway 1.1 to 1.0"), "{out}");
+    assert!(out.contains("3.0.14 → 3.0.13 (older)"), "{out}");
+    assert!(out.contains("known to be exploited**) in openssl"), "{out}");
+    let (code, _, err) = diff("1.0", "1.1", &["--fail-on", "any"]);
+    assert_eq!(code, 0, "{err}");
 }
