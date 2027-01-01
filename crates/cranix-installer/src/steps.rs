@@ -195,17 +195,25 @@ impl Step {
                 mode,
             } => {
                 let p = sys.path(path);
+                // Whole on the disk before it takes the place of the old one.
+                let tmp = p.with_file_name(format!(".cranix-installer-{}", std::process::id()));
+                std::fs::File::create(&tmp)
+                    .and_then(|mut f| {
+                        std::io::Write::write_all(&mut f, contents.as_bytes())?;
+                        f.sync_all()
+                    })
+                    .map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+                set_mode(&tmp, *mode)?;
                 if let Some(b) = backup(sys, path)? {
                     done.insert("backup".into(), b.into());
                 }
-                std::fs::write(&p, contents)
-                    .map_err(|e| format!("writing {}: {e}", p.display()))?;
-                set_mode(&p, *mode)?;
+                std::fs::rename(&tmp, &p).map_err(|e| format!("writing {}: {e}", p.display()))?;
             }
             Step::Link { path, target } => {
                 let p = sys.path(path);
                 if let Some(b) = backup(sys, path)? {
                     done.insert("backup".into(), b.into());
+                    let _ = std::fs::remove_file(&p);
                 }
                 symlink(target, &p).map_err(|e| format!("linking {}: {e}", p.display()))?;
             }
@@ -300,6 +308,10 @@ impl Step {
             }
             Step::File { path, .. } | Step::Link { path, .. } => {
                 let p = sys.path(path);
+                // Put back already, by a revert that was cut off.
+                if get("backup").is_some_and(|b| std::fs::symlink_metadata(sys.path(b)).is_err()) {
+                    return Ok(());
+                }
                 if std::fs::symlink_metadata(&p).is_ok() {
                     std::fs::remove_file(&p)
                         .map_err(|e| format!("removing {}: {e}", p.display()))?;
@@ -351,6 +363,14 @@ impl Step {
             Step::Closure { .. } => {}
             Step::Profile { profile, .. } => {
                 let p = sys.path(profile);
+                // A garbage collection may have deleted the generation of an
+                // older cranix. The profile then stays, since the daemon is
+                // still stopped with its units.
+                if get("previous")
+                    .is_some_and(|prev| std::fs::symlink_metadata(p.with_file_name(prev)).is_err())
+                {
+                    return Ok(());
+                }
                 match get("previous") {
                     Some(prev) => {
                         let tmp = p.with_file_name(".cranix-installer-revert");
@@ -398,13 +418,22 @@ fn set_mode(p: &Path, mode: u32) -> Result<(), String> {
         .map_err(|e| format!("chmod {}: {e}", p.display()))
 }
 
-/// Moves a file at `path` aside, returning where it went.
+/// Keeps a file at `path` under another name, which is returned.
 fn backup(sys: &System, path: &str) -> Result<Option<String>, String> {
     let p = sys.path(path);
-    if std::fs::symlink_metadata(&p).is_err() {
+    let Ok(md) = std::fs::symlink_metadata(&p) else {
         return Ok(None);
+    };
+    let mut b = format!("{path}.before-cranix");
+    let mut n = 1;
+    while std::fs::symlink_metadata(sys.path(&b)).is_ok() {
+        n += 1;
+        b = format!("{path}.before-cranix-{n}");
     }
-    let b = format!("{path}.before-cranix");
+    // With a hard link the path never lacks a file.
+    if md.is_file() && std::fs::hard_link(&p, sys.path(&b)).is_ok() {
+        return Ok(Some(b));
+    }
     std::fs::rename(&p, sys.path(&b)).map_err(|e| format!("moving {} aside: {e}", p.display()))?;
     Ok(Some(b))
 }
@@ -432,19 +461,121 @@ fn next_generation(profile: &Path) -> Result<u64, String> {
     Ok(n + 1)
 }
 
+/// A fake root is a chroot store: /nix/store paths kept below the root.
+fn store_arg(sys: &System) -> String {
+    if !sys.is_fake() {
+        return "/nix".to_string();
+    }
+    let root = sys.root.display().to_string();
+    let root = root.replace('%', "%25").replace('&', "%26");
+    format!("local?root={}", root.replace('#', "%23"))
+}
+
+/// Whether the database has this path. An interrupted copy of an installer
+/// before 0.5 left a path that is not whole and that nothing registered.
+fn is_valid(sys: &System, name: &std::ffi::OsStr) -> Result<bool, String> {
+    let db = sys.path("/nix/var/nix/db/db.sqlite");
+    if !db.exists() {
+        return Ok(false);
+    }
+    let path = Path::new("/nix/store").join(name);
+    // The bundle's cranix may be the path in question; the installed one
+    // is whole.
+    let installed = Path::new("/nix/var/nix/profiles/default/bin/nix-store");
+    let mut c = if sys.is_fake() {
+        let mut c = std::process::Command::new(&sys.cranix);
+        c.args(["--store", &store_arg(sys), "--option", "substituters", ""]);
+        c.args(["store", "path-info"]);
+        c
+    } else {
+        let mut c = std::process::Command::new(installed);
+        c.env_remove("NIX_REMOTE");
+        c.args(["--store", "local", "--check-validity"]);
+        c
+    };
+    let out = c.arg(&path).output();
+    let out = out.map_err(|e| format!("asking whether {} is valid: {e}", path.display()))?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && !err.contains("is not valid") {
+        let path = path.display();
+        return Err(format!("asking whether {path} is valid: {}", err.trim()));
+    }
+    Ok(out.status.success())
+}
+
+fn same_contents(a: &Path, b: &Path) -> bool {
+    let same =
+        || -> std::io::Result<bool> {
+            let (ma, mb) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+            if ma.file_type() != mb.file_type() {
+                return Ok(false);
+            }
+            if ma.is_symlink() {
+                return Ok(std::fs::read_link(a)? == std::fs::read_link(b)?);
+            }
+            if ma.is_dir() {
+                let names = |d| -> std::io::Result<std::collections::BTreeSet<_>> {
+                    std::fs::read_dir(d)?.map(|e| Ok(e?.file_name())).collect()
+                };
+                let all = names(a)?;
+                return Ok(
+                    all == names(b)? && all.iter().all(|n| same_contents(&a.join(n), &b.join(n)))
+                );
+            }
+            let exec = |m: &std::fs::Metadata| m.permissions().mode() & 0o100 != 0;
+            Ok(ma.len() == mb.len()
+                && exec(&ma) == exec(&mb)
+                && std::fs::read(a)? == std::fs::read(b)?)
+        };
+    same().unwrap_or(false)
+}
+
+/// macOS lets only root rename a directory that it cannot write to.
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    let md = std::fs::symlink_metadata(from).map_err(|e| e.to_string())?;
+    let mode = md.permissions().mode();
+    if md.is_dir() {
+        set_mode(from, mode | 0o200)?;
+    }
+    std::fs::rename(from, to).map_err(|e| format!("renaming {}: {e}", from.display()))?;
+    if md.is_dir() {
+        set_mode(to, mode)?;
+    }
+    Ok(())
+}
+
+fn remove_path(p: &Path) -> Result<(), String> {
+    let Ok(md) = std::fs::symlink_metadata(p) else {
+        return Ok(());
+    };
+    let removed = if md.is_dir() {
+        make_writable(p);
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    };
+    removed.map_err(|e| format!("removing {}: {e}", p.display()))
+}
+
 fn load_closure(sys: &System, dir: &Path) -> Result<(), String> {
     let src = dir.join("store");
     let store = sys.path("/nix/store");
     if let Ok(rd) = std::fs::read_dir(&src) {
         for e in rd.flatten() {
             let to = store.join(e.file_name());
-            if std::fs::symlink_metadata(&to).is_ok() {
+            let there = std::fs::symlink_metadata(&to).is_ok();
+            if there && (same_contents(&e.path(), &to) || is_valid(sys, &e.file_name())?) {
                 continue;
             }
+            // Under its own name only once it is whole.
+            let mut tmp = std::ffi::OsString::from(".cranix-installer-");
+            tmp.push(e.file_name());
+            let tmp = store.join(tmp);
+            remove_path(&tmp)?;
             let st = std::process::Command::new("cp")
                 .arg("-RP")
                 .arg(e.path())
-                .arg(&to)
+                .arg(&tmp)
                 .status()
                 .map_err(|e| format!("running cp: {e}"))?;
             if !st.success() {
@@ -453,6 +584,8 @@ fn load_closure(sys: &System, dir: &Path) -> Result<(), String> {
                     e.path().display()
                 ));
             }
+            remove_path(&to)?;
+            rename(&tmp, &to)?;
         }
     }
     let reg = ["registration", ".reginfo"]
@@ -461,14 +594,7 @@ fn load_closure(sys: &System, dir: &Path) -> Result<(), String> {
         .find(|p| p.exists());
     let Some(reg) = reg else { return Ok(()) };
     let input = std::fs::File::open(&reg).map_err(|e| format!("{}: {e}", reg.display()))?;
-    // A fake root is a chroot store: /nix/store paths kept below the root.
-    let store_arg = if sys.is_fake() {
-        let root = sys.root.display().to_string();
-        let root = root.replace('%', "%25").replace('&', "%26");
-        format!("local?root={}", root.replace('#', "%23"))
-    } else {
-        "/nix".to_string()
-    };
+    let store_arg = store_arg(sys);
     let st = std::process::Command::new(&sys.cranix)
         .arg("--store")
         .arg(store_arg)

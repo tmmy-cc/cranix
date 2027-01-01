@@ -89,6 +89,20 @@ while files of the standard library and of the same module were read. A module i
 the source tree has its packages by their path in the module. Findings
 in crates and other packages nested in a component stay.
 
+A package can hold the outputs of another in a new arrangement, as the kernel
+modules of a NixOS system do. The SBOM names the other one in the property
+`cranix:repackages`, and its record counts for both. That takes the same name
+and version, and no inputs but the tools that arrange the modules. With a module
+from outside the kernel, such as ZFS, or with nixpkgs before 26.11, whose
+modules have a compiler among their inputs, the findings stay with the modules.
+
+On a small NixOS system for aarch64-linux with Linux 6.18.70 (nixpkgs of
+2026-12-23, database of 2026-12-31), the record of the kernel's build lists
+25,776 files that nothing read. Of 335 findings in the kernel it dismisses 42:
+drivers that the kernel leaves out and code for other processors. The scan of
+the whole system goes from 364 findings to 322. The kernel of NixOS builds most
+drivers as modules, so a kernel with fewer of them gains more.
+
 Debug information does not tell which files were left out, and neither does the
 record of a rebuild with other outputs, so they dismiss nothing.
 
@@ -138,7 +152,7 @@ are the ELF files, with the SHA-256 of their contents.
 | `rebuild` | Only for a rebuild of outputs that were there: `identical`, and the names of the outputs in `differing`. |
 | `compiled` | The compiled files: `path`; `sha256` of the contents the first time a compiler read them; `by`, the compilers. A file that no compiler read under this name, but that is a link to or a copy of one that was, has the path of that one in `sameAs`. |
 | `readByOthers` | Files of compiled languages that only other programs read: `path`, and the programs in `by`. |
-| `notCompiled` | The paths of the files of compiled languages that were in the build directory at the end of the build and that no program but a tool read. |
+| `notCompiled` | The paths of the files of compiled languages that no program but a tool read: those in the build directory at the end of the build, and those that `tar`, `bsdtar`, `cpio`, `unzip` or `7z` unpacked anywhere, by the path where they put them, also when the build deleted them later. |
 
 Paths in the build directory are relative to it, such as
 `linux-6.18.7/drivers/pci/pci.c`. Paths elsewhere, such as headers of
@@ -151,7 +165,7 @@ missing there may still have been compiled.
 `readByOthers` and `notCompiled` have only files whose names have an ending of a
 compiled language, such as `.c`, `.h`, `.rs` or `.go`. Scripts are installed as
 they are, so no compiler reading them says nothing. A file in none of the lists,
-such as one that the build deleted, is unknown.
+such as one that the build made and deleted, is unknown.
 
 A signed statement is a DSSE envelope, as for provenance. In a binary cache it
 lives at `<hash>.sources.json.zst`, compressed with zstd, where `<hash>` is the

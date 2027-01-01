@@ -15,12 +15,16 @@ names the Nix release it is compatible with.
 
 - The SBOM of a package has its patches with their addresses and hashes, and `vuln-scan` clears the vulnerabilities that they fix, by the CVEs in their names or by the commits that the advisory gives. The report lists them under `fixedByPatch`
 - `vuln-db update` downloads CISA's catalogue of known exploited vulnerabilities and the EPSS scores. `vuln-scan` shows both and puts the findings that matter most first, and `--fail-on exploited`, also as `--fail-on high,exploited`, fails on a known exploited vulnerability
-- With the new setting `record-sources`, builds on Linux record which source files their compilers read, and which ones in the source tree none did. `cranix compiled-sources` writes the lists, which can be signed and uploaded to a cache. `--rebuild` makes them for packages that came from a cache, and `--debug-info` reads them from debug information
+- With the new setting `record-sources`, builds on Linux record which source files their compilers read, and which ones in the source tree none did, also when a package unpacks its source into an output and deletes it there, as the kernel does. `cranix compiled-sources` writes the lists, which can be signed and uploaded to a cache. `--rebuild` makes them for packages that came from a cache, and `--debug-info` reads them from debug information
 - `vuln-scan --sources` dismisses the findings in code that no compiler read, by what `cranix compiled-sources` or a directory of records tells of the builds. `--write-vex` writes these assessments as OpenVEX, and the report has them under `notCompiled` with the files they rest on. The affected files come from CVE records (`vuln-db update --cve-list`), the affected packages from Go's advisories, and with `--fetch-fixes` the rest from the commits that fix a vulnerability
+- A CycloneDX SBOM names the package whose outputs another one only arranges anew, as the kernel modules of a NixOS system do, in the property `cranix:repackages`. The record of the kernel's build counts for these too: in the example system it dismisses 42 of 335 findings
 - `cranix cra` supports duties that the EU Cyber Resilience Act gives to manufacturers. `cra release` keeps the SBOM, provenance, compiled source files, assessments and scan of a release in one signed directory, `cra watch` scans the kept releases and tells what is new, `cra report` drafts the notifications about an exploited vulnerability with their deadlines and the digests of the releases, and `cra verify` checks a kept release. `docs/cra.md` tells which requirement each part supports and what stays with the manufacturer
 
 ### Fixed
 
+- `cranix-installer upgrade` moves an installed cranix to the version of the installer and keeps the store, the profiles and `nix.conf`. It used to ask for an uninstall first, which deletes the store
+- `cranix-installer` copies a store path again when an earlier copy was cut off. It used to register the incomplete one
+- `cranix-installer uninstall` refuses when the generation of the Nix it goes back to was deleted, and changes nothing then
 - A garbage collection removes what downloads, additions, imports and sandboxed builds left in the store directory when they were killed, once it is a day old
 - Security: a builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix
 - Builds of root are sandboxed where the kernel refuses user namespaces, as in a chroot. `nixos-enter` could not build
@@ -37,6 +41,11 @@ names the Nix release it is compatible with.
 - `cranix provenance` and `cranix source-archive` take a NixOS configuration, as `cranix sbom` does
 - `cranix sbom` lists the download addresses and hashes of packages whose sources are in structured attributes, as in current nixpkgs
 - `vuln-scan` uses the CVE records of the kernel developers. CVEs that the stable series of a kernel has fixed are listed under `fixedInSeries` instead of as findings, and CVEs that the NVD has not analysed are found. In the example system 114 findings go and 313 are new. `vuln-db update` downloads the records with the ecosystem `Linux`
+- `cranix cra release` removes the hidden directory that one left when it was killed more than a day ago
+- On macOS the garbage collector keeps a root whose link is replaced at that moment. It could miss the root and delete what it keeps, or end with the error `Invalid argument`
+- On macOS `cranix profile add` keeps the packages of a profile that another process switches at that moment, where it could take the profile for empty
+- A garbage collector root that is registered again is there all the time
+- The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
 
 ### Security

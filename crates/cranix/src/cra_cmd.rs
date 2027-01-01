@@ -164,8 +164,48 @@ struct Wanted {
     scans: Vec<String>,
 }
 
-/// Removes a directory that was not completed.
-struct Unfinished(PathBuf);
+/// The start of the names of directories that are not complete yet.
+const UNFINISHED: &str = ".release-";
+
+/// Removes a directory that was not completed. It is locked meanwhile.
+struct Unfinished(PathBuf, #[allow(dead_code)] std::fs::File);
+
+impl Unfinished {
+    fn new(top: &Path) -> std::io::Result<Unfinished> {
+        let dir = top.join(format!("{UNFINISHED}{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let file = std::fs::File::open(&dir)?;
+        // Some network file systems have no locks.
+        let _ = file.try_lock();
+        Ok(Unfinished(dir, file))
+    }
+
+    /// Removes the directories in `top` of releases that were killed: they
+    /// are a day old, and nobody has them locked.
+    fn remove_leftovers(top: &Path) {
+        for e in std::fs::read_dir(top).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let pid = name.to_str().and_then(|n| n.strip_prefix(UNFINISHED));
+            let is_ours = pid.is_some_and(|p| p.parse::<u32>().is_ok());
+            if !is_ours || !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            // Another release may complete or remove it meanwhile.
+            let Ok(file) = std::fs::File::open(e.path()) else {
+                continue;
+            };
+            let age = file.metadata().and_then(|m| m.modified()).ok();
+            let age = age.and_then(|t| t.elapsed().ok()).unwrap_or_default();
+            if age > std::time::Duration::from_secs(86400)
+                && file.try_lock().is_ok()
+                && let Err(err) = std::fs::remove_dir_all(e.path())
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("warning: removing '{}': {err}", e.path().display());
+            }
+        }
+    }
+}
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
@@ -208,8 +248,8 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
     let db = common.open();
     let err = |p: &Path, e: std::io::Error| format!("creating '{}': {e}", p.display());
     std::fs::create_dir_all(&top).map_err(|e| err(&top, e))?;
-    let tmp = Unfinished(top.join(format!(".release-{}", std::process::id())));
-    std::fs::create_dir(&tmp.0).map_err(|e| err(&tmp.0, e))?;
+    Unfinished::remove_leftovers(&top);
+    let tmp = Unfinished::new(&top).map_err(|e| err(&top, e))?;
     let (predicate, outcome) = collect(cli, &common, &db, &w, &tmp.0)?;
     let failing: Vec<&Finding> = outcome
         .findings
@@ -265,7 +305,7 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
         "kept {product} {version} in '{}': {} open findings, {} dismissed since their code was not compiled, {} about other products",
         dir.display(),
         outcome.findings.len(),
-        outcome.dismissed.len(),
+        outcome.dismissed_ids(),
         outcome.scan.others.len()
     );
     Ok(())

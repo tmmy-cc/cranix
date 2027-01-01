@@ -319,21 +319,28 @@ pub(crate) fn lines(src: &str) -> impl Iterator<Item = &str> {
 
 // ---- suggestions ----
 
-pub fn levenshtein(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            cur.push(
-                (prev[j] + (ca != *cb) as usize)
-                    .min(prev[j + 1] + 1)
-                    .min(cur[j] + 1),
-            );
-        }
-        prev = cur;
+/// The number of letters to change, add or remove to get from `a` to `b`, if
+/// there are at most `max`.
+fn distance_within(max: usize, a: &str, b: &str) -> Option<usize> {
+    let a_len = a.chars().count();
+    if a_len.abs_diff(b.chars().count()) > max {
+        return None;
     }
-    prev[b.len()]
+    // The distances of the start of `b` so far to every start of `a`.
+    let mut row: Vec<usize> = (0..=a_len).collect();
+    for (i, cb) in b.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, ca) in a.chars().enumerate() {
+            let changed = diagonal + usize::from(ca != cb);
+            diagonal = row[j + 1];
+            row[j + 1] = changed.min(diagonal + 1).min(row[j] + 1);
+        }
+        // Later rows have none below the smallest one of this.
+        if row.iter().all(|d| *d > max) {
+            return None;
+        }
+    }
+    Some(row[a_len]).filter(|d| *d <= max)
 }
 
 /// The `candidates` that `name` may be a misspelling of, closest first: as
@@ -345,8 +352,7 @@ pub fn close_matches<'a>(
     let mut found: Vec<(usize, &str)> = candidates
         .into_iter()
         .filter(|c| *c != name)
-        .map(|c| (levenshtein(name, c), c))
-        .filter(|(d, _)| *d <= 2)
+        .filter_map(|c| Some((distance_within(2, name, c)?, c)))
         .collect();
     found.sort();
     found.dedup();
@@ -824,5 +830,29 @@ fn print_skipped<'a>(items: &mut Vec<Item<'a>>, skipped: &mut Vec<&'a Frame>) {
     } else {
         items.push(Item::Duplicates(skipped.len()));
         skipped.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distances_end_at_the_limit() {
+        for (a, b, max, want) in [
+            ("", "", 0, Some(0)),
+            ("abc", "abc", 2, Some(0)),
+            ("abc", "abd", 2, Some(1)),
+            ("abc", "bc", 2, Some(1)),
+            ("ab", "ba", 2, Some(2)),
+            ("é", "ab", 2, Some(2)),
+            ("abc", "xyz", 2, None),
+            ("abc", "xyz", 3, Some(3)),
+            ("abcdef", "abc", 2, None),
+            ("kitten", "sitting", 3, Some(3)),
+        ] {
+            assert_eq!(distance_within(max, a, b), want, "{a} {b}");
+            assert_eq!(distance_within(max, b, a), want, "{b} {a}");
+        }
     }
 }

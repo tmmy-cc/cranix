@@ -358,3 +358,57 @@ in [ node rust go helper ]
     let kept = names(&built["components"]);
     assert_eq!(kept, ["@scope/node", "My_Tool", "go", "rust"]);
 }
+
+/// A package that only arranges the outputs of another of its name anew
+/// names it, however many steps lie between; one with a compiler does not.
+#[test]
+fn repackaged_outputs_name_their_origin() {
+    let env = Env::new("repack");
+    fs::write(
+        env.root.join("app.nix"),
+        r#"
+let
+  sh = name: from: extra: derivation ({ inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo ${toString from} > $out" ]; } // extra);
+  kernel = config: sh "linux-6.18" [ ] { pname = "linux"; version = "6.18"; src = builtins.toFile "src" config; };
+  a = kernel "a"; b = kernel "b";
+  modules = sh "linux-6.18-modules" [ a (sh "stdenv-linux-no-cc" [ ] { }) ] { };
+  shrunk = sh "linux-6.18-modules-shrunk" [ modules ] { };
+  compiled = sh "linux-6.18-extra" [ a (sh "stdenv-linux" [ ] { }) ] { };
+  both = sh "linux-6.18-both" [ a b ] { };
+  extra = sh "linux-6.18-with-zfs" [ a (sh "zfs-kernel-2.4-6.18" [ a ] { }) ] { };
+  file = sh "linux-6.18-with-file" [ a (builtins.toFile "x.ko" "x") ] { };
+  newer = sh "linux-6.180-modules" [ a ] { };
+  other = sh "zfs-6.18-modules" [ a ] { };
+in sh "system-1" [ modules shrunk compiled both extra file newer other ] { }
+"#,
+    )
+    .unwrap();
+    for args in [&[][..], &["--build-time"]] {
+        let doc = env.sbom(args);
+        let of: std::collections::BTreeMap<&str, Option<&str>> = doc["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["version"].as_str().unwrap().contains('-'))
+            .map(|c| {
+                let all = c["properties"].as_array().unwrap();
+                let p = all.iter().find(|p| p["name"] == "cranix:repackages");
+                let of = p.map(|p| p["value"].as_str().unwrap().split_once("-linux").unwrap().1);
+                (c["purl"].as_str().unwrap(), of)
+            })
+            .collect();
+        let kernel = Some("-6.18.drv");
+        let expected = [
+            ("pkg:nix/linux@6.18-both", None),
+            ("pkg:nix/linux@6.18-extra", None),
+            ("pkg:nix/linux@6.18-modules", kernel),
+            ("pkg:nix/linux@6.18-modules-shrunk", kernel),
+            ("pkg:nix/linux@6.18-with-file", None),
+            ("pkg:nix/linux@6.18-with-zfs", None),
+            ("pkg:nix/linux@6.180-modules", None),
+            ("pkg:nix/zfs@6.18-modules", None),
+            ("pkg:nix/zfs-kernel@2.4-6.18", None),
+        ];
+        assert_eq!(of, expected.into(), "{args:?}");
+    }
+}

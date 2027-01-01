@@ -10,6 +10,7 @@
 //! that means to hide what it reads can, by changing the path in its
 //! memory after this process has read it.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -19,10 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use super::linux::{self, Ins, Target};
 use crate::Result;
-use crate::sources::{Recorder, Role, is_multiplexer, only_names, role};
+use crate::sources::{Recorder, Role, is_multiplexer, only_names, role, unpacks};
 
 const SECCOMP_RET_USER_NOTIF: u32 = 0x7fc0_0000;
 
@@ -174,6 +176,8 @@ pub(crate) struct Listener {
     abis: &'static [Opens],
     /// Held to wait for a notification, so that one thread does.
     turn: Mutex<()>,
+    /// What programs are unpacking, by their process id.
+    unpacking: Mutex<HashMap<u32, Unpacked>>,
     stopping: AtomicBool,
 }
 
@@ -234,6 +238,7 @@ impl Watch {
             fd,
             abis: abis(linux::host_arch()),
             turn: Mutex::new(()),
+            unpacking: Mutex::default(),
             stopping: AtomicBool::new(false),
         })
     }
@@ -398,6 +403,57 @@ fn resolve_once(root: &File, path: &Path) -> io::Result<File> {
     }
 }
 
+/// Whether the process `pid` has ended, also when its parent has not asked
+/// for its status yet.
+fn has_ended(pid: u32) -> bool {
+    let stat = fs::read(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let name_ends = stat.iter().rposition(|c| *c == b')');
+    let state = name_ends.and_then(|at| stat.get(at + 2));
+    matches!(state, None | Some(b'Z' | b'X'))
+}
+
+/// The clock that dates files, which is behind the exact one.
+fn file_clock() -> SystemTime {
+    // SAFETY: the structure is a plain one, which the call fills in.
+    let t = unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut t);
+        t
+    };
+    SystemTime::UNIX_EPOCH + Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// A source file that a program is unpacking.
+struct Unpacked {
+    /// The path as the builder sees it.
+    path: String,
+    /// The path here, through the descriptor of its directory.
+    file: PathBuf,
+    /// When nothing was there yet: the time in reads, and that of the clock.
+    absent: Option<(u64, SystemTime)>,
+    _dir: File,
+}
+
+impl Unpacked {
+    fn note(&self, to: &Recorder) {
+        // One that is gone again was not compiled under this name, and is
+        // just not in the record.
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&self.file);
+        if let Ok(f) = file {
+            // A file that is older was moved here, and may have been read.
+            let made = f.metadata().and_then(|m| m.created()).ok();
+            let since = match (self.absent, made) {
+                (Some((reads, at)), Some(made)) if made >= at => reads,
+                _ => 0,
+            };
+            let _ = to.unpacked(&self.path, f, since);
+        }
+    }
+}
+
 fn path_of(f: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()))
 }
@@ -475,7 +531,13 @@ impl Listener {
     /// thread may do so.
     pub fn serve(&self, to: &Recorder) {
         while let Some(n) = self.next() {
-            self.look(&n, to);
+            self.note_unpacked(to, |pid| {
+                // The program goes on, or it has ended.
+                pid == n.pid || has_ended(pid)
+            });
+            if let Some(u) = self.look(&n, to) {
+                self.unpacking.lock().unwrap().insert(n.pid, u);
+            }
             // SAFETY: the structure is a plain one, which the kernel reads.
             unsafe {
                 let mut r: libc::seccomp_notif_resp = std::mem::zeroed();
@@ -484,9 +546,28 @@ impl Listener {
                 libc::ioctl(self.fd.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SEND, &r);
             }
         }
+        self.note_unpacked(to, |_| true);
     }
 
-    fn look(&self, n: &libc::seccomp_notif, to: &Recorder) {
+    /// Notes the files whose programs, by process id, are `done` with them.
+    fn note_unpacked(&self, to: &Recorder, done: impl Fn(u32) -> bool) {
+        let files: Vec<Unpacked> = {
+            let mut all = self.unpacking.lock().unwrap();
+            let pids: Vec<u32> = all.keys().copied().filter(|p| done(*p)).collect();
+            pids.iter().filter_map(|p| all.remove(p)).collect()
+        };
+        files.iter().for_each(|u| u.note(to));
+    }
+
+    /// Notes what the program does; a source file that it unpacks is for the
+    /// time when it has written it.
+    fn look(&self, n: &libc::seccomp_notif, to: &Recorder) -> Option<Unpacked> {
+        let mut unpacked = None;
+        self.look_at(n, to, &mut unpacked);
+        unpacked
+    }
+
+    fn look_at(&self, n: &libc::seccomp_notif, to: &Recorder, unpacked: &mut Option<Unpacked>) {
         let Some(call) = call(self.abis, &n.data) else {
             return;
         };
@@ -533,21 +614,23 @@ impl Listener {
                 }
             }
         };
-        if flags & (libc::O_PATH | libc::O_DIRECTORY) != 0 {
+        if flags & libc::O_DIRECTORY != 0 {
             return;
         }
-        // A file that is opened for both and was there is read.
+        // `O_PATH` counts as reading: the file can be opened again by its
+        // descriptor. A file that is opened for both and was there is read.
         let writes = match flags & libc::O_ACCMODE {
             libc::O_RDONLY => false,
             libc::O_RDWR => flags & (libc::O_EXCL | libc::O_TRUNC) != 0,
             _ => true,
         };
-        if writes && !matches!(role, Role::Compiler(_) | Role::Driver(_)) {
-            return;
-        }
         let Ok(mut path) = string_at(&mem, call.path) else {
             return;
         };
+        let unpacks = writes && unpacks(&role, &path.to_string_lossy());
+        if writes && !unpacks && !matches!(role, Role::Compiler(_) | Role::Driver(_)) {
+            return;
+        }
         if path.as_os_str().is_empty() {
             return;
         }
@@ -583,6 +666,25 @@ impl Listener {
             let real = fs::read_link(path_of(&f))?;
             Ok((f, real))
         };
+        if unpacks {
+            if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+                && let Ok((dir, shown)) = real(dir)
+                && self.waits(n.id)
+            {
+                let file = path_of(&dir).join(name);
+                // Before the look, so that no read in between is left out.
+                let now = (to.now(), file_clock());
+                let absent =
+                    fs::symlink_metadata(&file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+                *unpacked = Some(Unpacked {
+                    absent: absent.then_some(now),
+                    file,
+                    path: shown.join(name).to_string_lossy().into_owned(),
+                    _dir: dir,
+                });
+            }
+            return;
+        }
         match real(&path) {
             Ok((file, real)) => {
                 let metadata = match file.metadata() {
@@ -683,7 +785,7 @@ mod tests {
         ]);
         let w = Watch::install(&mut cmd, true).unwrap();
         let mut child = cmd.spawn().unwrap();
-        let to = Recorder::new(&top.to_string_lossy());
+        let to = Recorder::new(&top.to_string_lossy(), vec![]);
         let l = match w.listener() {
             Ok(l) => l,
             Err(e) => {

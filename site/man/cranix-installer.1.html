@@ -55,7 +55,8 @@
         <p class="Pp"><b>upgrade</b> switches a multi-user Nix or Lix install to cranix
             in place. The store, its database, the profiles, GC roots, build users and
             nix.conf stay; the default profile gets a generation with cranix and the
-            daemon is restarted from it.</p>
+            daemon is restarted from it. An older cranix that cranix-installer set up is
+            moved to this version in the same way.</p>
         <p class="Pp"><b>uninstall</b> reverts every change recorded in the receipt,
             <i>/nix/var/cranix/receipt.json</i>, in reverse order. After an upgrade,
             that puts the previous Nix back.</p>

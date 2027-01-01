@@ -123,6 +123,15 @@ pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
 /// The property of a component that is [`Component::generated`].
 pub const GENERATED: &str = "cranix:generated";
 
+/// The property for [`Component::repackages`].
+pub const REPACKAGES: &str = "cranix:repackages";
+
+/// The value of a property of a component.
+pub fn property<'a>(c: &'a Value, name: &str) -> Option<&'a str> {
+    let all = c["properties"].as_array()?;
+    all.iter().find(|p| p["name"] == name)?["value"].as_str()
+}
+
 fn component(c: &Component, kind: &str) -> Value {
     let mut m = Map::new();
     m.insert("type".into(), kind.into());
@@ -185,6 +194,7 @@ fn component(c: &Component, kind: &str) -> Value {
             .map(|p| prop(PARTIAL, &patch_url(p))),
     );
     props.extend(c.generated.then(|| prop(GENERATED, "true")));
+    props.extend(c.repackages.iter().map(|k| prop(REPACKAGES, k)));
     props.extend(c.unlisted.iter().map(|u| prop("cranix:unlisted-binary", u)));
     if !props.is_empty() {
         m.insert("properties".into(), props.into());
@@ -270,11 +280,8 @@ pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Dependencies)> {
                 .unwrap_or_default(),
             cpe: v["cpe"].as_str().unwrap_or("").to_string(),
             patches: read_patches(v),
-            generated: v["properties"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|p| p["name"] == GENERATED),
+            generated: property(v, GENERATED).is_some(),
+            repackages: property(v, REPACKAGES).map(str::to_string),
             ..Default::default()
         })
     };

@@ -336,6 +336,18 @@ impl NixDb {
     /// Opens the Nix database in `db_dir`, creating it as
     /// `nix-store --init` does when there is none.
     pub fn open_at(db_dir: &Path, dir: &StoreDir) -> Result<NixDb> {
+        Self::open_once(db_dir, dir).or_else(|e| {
+            // A disk without any space keeps SQLite from opening it. What is
+            // kept for collections makes room, or none could ever start.
+            let full = e.contains("disk I/O error") || e.contains("disk is full");
+            match full && fs::remove_file(db_dir.join("reserved")).is_ok() {
+                true => Self::open_once(db_dir, dir),
+                false => Err(e),
+            }
+        })
+    }
+
+    fn open_once(db_dir: &Path, dir: &StoreDir) -> Result<NixDb> {
         let db_file = db_dir.join("db.sqlite");
         if !db_dir.join("schema").exists() {
             init(db_dir)?;

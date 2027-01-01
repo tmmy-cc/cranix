@@ -18,7 +18,8 @@ const EXPR: &str = r#"
   name = "demo"; system = builtins.currentSystem; builder = "/bin/sh";
   outputs = [ "out" "doc" ];
   args = [ "-ec" ''
-    echo ${result} > $out; echo doc > $doc
+    echo ${result} > $out
+    [ -e /proc ] || echo doc > $doc
     # macOS runs no copies of its programs.
     [ -e /proc ] || exit 0
     mkdir src; cp "$(readlink -f "$(command -v bash)")" cc1
@@ -27,6 +28,13 @@ const EXPR: &str = r#"
     ln -s used.c src/link.c
     ./cc1 -c 'read x < src/link.c; cd src; read x < ../src/copied.c; read x < missing.c || :'
     read x < src/filtered.c
+    # Some packages unpack their source into an output and delete it there.
+    mkdir -p tmp/pack $doc; for f in one two three four; do echo "$f" > tmp/pack/$f.c; done
+    tar -cf pack.tar -C tmp pack; rm -r tmp; tar -xf pack.tar -C $doc
+    ./cc1 -c 'read x < "$doc/pack/one.c"'; read x < $doc/pack/two.c
+    # The names and places of files do not matter.
+    mv $doc/pack/four.c $doc/pack/four.in; read x < $doc/pack/four.in
+    rm -r $doc/pack
   '' ];
 }
 "#;
@@ -94,9 +102,15 @@ impl Drop for Env {
     }
 }
 
+/// The paths of files, those in the output `doc` from `pack` on.
 fn paths(v: &Value) -> Vec<&str> {
     let all = v.as_array().unwrap().iter();
-    all.map(|v| v.as_str().or(v["path"].as_str()).unwrap())
+    let paths = all.map(|v| v.as_str().or(v["path"].as_str()).unwrap());
+    paths
+        .map(|p| match p.starts_with('/') {
+            true => p.split_once("-demo-doc/").unwrap().1,
+            false => p,
+        })
         .collect()
 }
 
@@ -127,12 +141,14 @@ fn a_build_records_what_compilers_read() {
     assert_eq!(p["rebuild"], Value::Null);
     assert_eq!(
         paths(&p["compiled"]),
-        ["src/copied.c", "src/same.c", "src/used.c"]
+        ["pack/one.c", "src/copied.c", "src/same.c", "src/used.c"]
     );
-    assert_eq!(p["compiled"][1]["sameAs"], "src/used.c");
-    assert_eq!(p["compiled"][2]["by"], json!(["cc1"]));
-    assert_eq!(p["notCompiled"], json!(["src/unused.c"]));
-    assert_eq!(paths(&p["readByOthers"]), ["src/filtered.c"]);
+    assert_eq!(p["compiled"][2]["sameAs"], "src/used.c");
+    assert_eq!(p["compiled"][3]["by"], json!(["cc1"]));
+    assert_eq!(paths(&p["notCompiled"]), ["pack/three.c", "src/unused.c"]);
+    let mut read = paths(&p["readByOthers"]);
+    read.retain(|p| !p.starts_with("tmp/"));
+    assert_eq!(read, ["pack/four.c", "pack/two.c", "src/filtered.c"]);
 
     // A cache has the signed statement for the derivation.
     let cache = format!("file://{}", e.path("cache"));
@@ -171,7 +187,7 @@ fn a_rebuild_records_and_compares() {
     let st: Value = serde_json::from_str(&text).unwrap();
     let want = json!({ "identical": true, "differing": [] });
     assert_eq!(st["predicate"]["rebuild"], want);
-    assert_eq!(paths(&st["predicate"]["compiled"]).len(), 3);
+    assert_eq!(paths(&st["predicate"]["compiled"]).len(), 4);
 
     let changing = format!("import {nix} {{ result = \"$$ $(date +%N)\"; }}");
     e.run(&["build", "--no-link", "--impure", "--expr", &changing]);

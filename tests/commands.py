@@ -23,12 +23,12 @@ import json
 import os
 import pty
 import re
+import secrets
 import select
 import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import termios
 import time
 
@@ -212,7 +212,11 @@ def main():
     names = sys.argv[1:] or known
     keep = os.environ.get("KEEP")
     # Short enough for the path of a socket.
-    tmp = keep and os.path.abspath(keep) or os.path.realpath(tempfile.mkdtemp(prefix="cxc-", dir="/tmp"))
+    # Without `_`, which marks emphasis where a text in Markdown has the path.
+    tmp = os.path.abspath(keep or f"/tmp/cxc-{secrets.token_hex(4)}")
+    if not keep:
+        os.mkdir(tmp, 0o700)
+        tmp = os.path.realpath(tmp)
     try:
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("WORKERS", "4"))) as pool:
             bad = 0
