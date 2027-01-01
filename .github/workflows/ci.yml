@@ -120,16 +120,6 @@ jobs:
         run: |
           .github/dev python3 tests/commands.py
           .github/dev python3 tests/terminal.py
-      - name: develop in bash, zsh and fish
-        if: runner.os == 'Linux'
-        timeout-minutes: 25
-        env:
-          DEVELOP_LOG: ${{ runner.temp }}/develop.log
-        run: |
-          .github/dev python3 -u tests/develop.py || {
-            cat "$DEVELOP_LOG"
-            exit 1
-          }
       - name: binary caches with fake services
         run: |
           for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format; do
@@ -151,6 +141,18 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           .github/dev cargo test --locked -p cranix --test sandbox
           .github/dev tests/remote-builder.sh
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+      - name: develop in bash, zsh and fish
+        if: matrix.system != 'aarch64-darwin'
+        timeout-minutes: 25
+        env:
+          DEVELOP_LOG: ${{ runner.temp }}/develop.log
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          .github/dev python3 -u tests/develop.py || {
+            cat "$DEVELOP_LOG" || true
+            exit 1
+          }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
       - name: builds as root
         if: matrix.system != 'aarch64-darwin'
