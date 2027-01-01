@@ -52,6 +52,14 @@ fn dry_run_builds_nothing() {
     assert!(!err.contains("building '"), "{err}");
     assert!(!left());
 
+    let (drv, _) = run("nix-instantiate", &["x.nix", "-A", "plain"]);
+    for outputs in ["", "!out", "!*"] {
+        let spec = format!("{}{outputs}", drv.trim());
+        let (out, err) = run("nix-store", &["--realise", "--dry-run", &spec]);
+        assert_eq!(out, "");
+        assert!(err.contains("this derivation will be built:\n"), "{err}");
+    }
+
     let args = ["build", "--dry-run", "--json", "x.nix", "-A"];
     let (out, _) = run("cranix", &[&args[..], &["floating"]].concat());
     assert!(

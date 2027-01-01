@@ -47,6 +47,8 @@ names the Nix release it is compatible with.
 - A garbage collector root that is registered again is there all the time
 - The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
+- A path is taken from a cache whose compressed file changed after its entry was written, when the contents are the signed ones, as in Nix. cache.nixos.org has such a path for x86_64-linux, and cranix compiled gcc 4.6 and what follows from source instead
+- `nix-store --realise` with `--dry-run`, `--check` or `--repair` takes the outputs of a derivation, as in `FILE.drv!out`
 
 ### Security
 
