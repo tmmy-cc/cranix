@@ -928,6 +928,39 @@ fn code_that_was_not_compiled() {
     assert_eq!(env.scan(&["--write-vex", &vex]).0, 64);
 }
 
+/// A statement about one of two builds leaves the finding unassessed.
+#[test]
+fn an_assessment_of_one_build() {
+    let env = Env::new("partly");
+    env.fixtures();
+    env.import();
+    let of = |builds: &[&str]| {
+        let statements = builds.iter().map(|b| {
+            json!({
+                "vulnerability": { "name": "CVE-2024-1000" },
+                "products": [{ "@id": format!("/nix/store/{b}-openssl-3.0.13.drv") }],
+                "status": "affected", "action_statement": "update",
+            })
+        });
+        let statements: Vec<_> = statements.collect();
+        env.write(
+            "one.json",
+            &json!({ "@context": "https://openvex.dev/ns/v0.2.0", "statements": statements }),
+        );
+        let report = env.path("one-report.json");
+        env.scan(&["--vex", &env.path("one.json"), "--report", &report]);
+        let r: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        let all = r["findings"].as_array().unwrap().iter();
+        let mut all = all.filter(|f| f["id"] == "CVE-2024-1000");
+        let f = all.next().unwrap();
+        assert_eq!(f["components"].as_array().unwrap().len(), 2);
+        f["status"].clone()
+    };
+    assert_eq!(of(&["b"]), "unassessed");
+    assert_eq!(of(&["b", "c"]), "affected");
+}
+
 /// The NVD has the library of curl and the Python interpreter under names that
 /// are not those of the packages.
 #[test]

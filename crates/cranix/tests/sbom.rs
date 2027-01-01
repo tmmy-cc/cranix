@@ -98,6 +98,23 @@ fn names(v: &serde_json::Value) -> Vec<String> {
     n
 }
 
+/// A cache can name a derivation as the one that made a path which the store
+/// does not have. The package is a component all the same.
+#[test]
+fn a_deriver_that_is_not_there() {
+    let env = Env::new("deriver");
+    let want = env.sbom(&[]);
+    let db = env.root.join("store/var/nix/db/db.sqlite");
+    let db = rusqlite::Connection::open(db).unwrap();
+    let other = "/00000000000000000000000000000000-libfoo-1.2.3.drv";
+    let n = db.execute(
+        "update ValidPaths set deriver = rtrim(path, replace(path, '/', '')) || ? where path like '%-libfoo-1.2.3'",
+        [&other[1..]],
+    );
+    assert_eq!(n.unwrap(), 1);
+    assert_eq!(env.sbom(&[]), want);
+}
+
 #[test]
 fn cyclonedx_of_a_closure() {
     let env = Env::new("cdx");
