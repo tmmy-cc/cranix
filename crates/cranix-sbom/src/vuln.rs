@@ -1387,8 +1387,6 @@ fn fixed_in_series(records: &[Value], version: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The vendor, if one is known, and the product by which the NVD knows a
-/// component.
 /// Packages whose vulnerabilities the NVD has, some or all, under another name:
 /// the package, and that vendor and product.
 const OTHER_NAMES: &[(&str, &str, &str)] = &[
@@ -1398,8 +1396,11 @@ const OTHER_NAMES: &[(&str, &str, &str)] = &[
     ("nodejs-slim", "nodejs", "node.js"),
     ("python2", "python", "python"),
     ("python3", "python", "python"),
+    ("python3-minimal", "python", "python"),
 ];
 
+/// The vendor, if one is known, and the product by which the NVD knows a
+/// component.
 fn cpe_product(t: &Target) -> (Option<String>, String) {
     let (vendor, product) = match t.cpe.as_deref().map(|c| c.split(':').collect::<Vec<_>>()) {
         Some(f) if f.len() > 4 => (
@@ -1683,7 +1684,10 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
             .find(|(p, v)| {
                 let rest = v.strip_prefix(t.version.as_str());
                 let same = |r: &str| r.is_empty() || major && r.starts_with('.');
-                *p == product && rest.is_some_and(same)
+                // `python3-3.13.1-env` has the packages of an environment.
+                let more = t.version.strip_prefix(*v);
+                let more = more.is_some_and(|r| r.starts_with('-'));
+                *p == product && (more || rest.is_some_and(same))
             })
             .map(|(p, v)| format!("generated, and named after {p} {v}"));
         let own = match product == "linux_kernel" && !release.is_empty() {

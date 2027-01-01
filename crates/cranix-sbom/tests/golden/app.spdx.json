@@ -7,7 +7,7 @@
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://cranix.cc/spdx/59b8f5b1-9b9b-531e-a924-bde0aa0dbf2e",
+  "documentNamespace": "https://cranix.cc/spdx/6f608951-01f4-5a75-933e-b255604fa90d",
   "hasExtractedLicensingInfos": [
     {
       "extractedText": "Custom Licence",
@@ -32,12 +32,12 @@
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:nix/app@2.0",
+          "referenceLocator": "pkg:cargo/app@2.0",
           "referenceType": "purl"
         },
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:cargo/app@2.0",
+          "referenceLocator": "pkg:nix/app@2.0",
           "referenceType": "purl"
         },
         {

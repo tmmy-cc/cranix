@@ -962,14 +962,30 @@ fn products_under_another_name() {
         "sbom.cdx.json",
         &json!({
             "bomFormat": "CycloneDX",
-            "components": [comp("curl"), comp("python3"), comp("nodejs-slim")],
+            "components": [comp("curl"), comp("python3"), comp("nodejs-slim"), {
+                "bom-ref": "/nix/store/env.drv", "name": "python3", "version": "3.1-env",
+                "purl": "pkg:nix/python3@3.1-env",
+                "properties": [{ "name": "cranix:generated", "value": "true" }],
+            }],
         }),
     );
-    let (_, out, err) = env.scan(&[]);
+    let report = env.path("report.json");
+    let (_, out, err) = env.scan(&["--report", &report]);
     let mut found = ids(&out);
     found.sort();
     let all = ["CVE-2025-1", "CVE-2025-2", "CVE-2025-4", "CVE-2025-6"];
     assert_eq!(found, all, "{err}");
+    // The environment of the interpreter is not another one.
+    let r: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    let python = r["findings"].as_array().unwrap().iter();
+    let python = python.clone().find(|f| f["id"] == "CVE-2025-4").unwrap();
+    assert_eq!(python["components"].as_array().unwrap().len(), 1);
+
+    env.write(
+        "sbom.cdx.json",
+        &json!({ "bomFormat": "CycloneDX", "components": [comp("python3-minimal")] }),
+    );
+    assert_eq!(ids(&env.scan(&[]).1), ["CVE-2025-4"]);
 }
 
 /// Products of the same name for something else are no findings, and those
