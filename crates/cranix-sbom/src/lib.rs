@@ -10,6 +10,7 @@
 
 pub mod affected;
 pub mod binaries;
+pub mod bsi;
 pub mod compiled;
 pub mod cra;
 pub mod cyclonedx;
@@ -97,6 +98,9 @@ pub struct Sbom {
     pub deps: BTreeMap<String, BTreeSet<String>>,
     /// Components of merged documents, by key, depended on by the root.
     pub merged: Vec<Component>,
+    /// The store paths of the closure that belong to no component, such as
+    /// generated scripts and configuration files.
+    pub loose: Vec<String>,
 }
 
 /// Whether `id` is an SPDX licence identifier, by the list in the
@@ -798,11 +802,17 @@ pub fn collect(
         }
         deps.insert("root".into(), d);
     }
+    let loose = refs
+        .keys()
+        .filter(|p| !drv_of.contains_key(*p))
+        .map(|p| store.dir.print(p))
+        .collect();
     Ok(Sbom {
         root,
         components: comps,
         deps,
         merged: Vec::new(),
+        loose,
     })
 }
 
@@ -945,6 +955,7 @@ pub fn collect_build_time(
         components: comps,
         deps,
         merged: Vec::new(),
+        loose: Vec::new(),
     })
 }
 

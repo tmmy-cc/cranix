@@ -28,7 +28,7 @@ pub struct Patch {
 }
 
 /// The CVEs that `text` names, in upper case.
-fn cves(text: &str) -> Vec<String> {
+pub(crate) fn cves(text: &str) -> Vec<String> {
     static CVE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = CVE.get_or_init(|| regex::Regex::new(r"(?i)CVE[-_](\d{4})[-_](\d{4,})").unwrap());
     let found: BTreeSet<String> = re

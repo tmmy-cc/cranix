@@ -1,6 +1,8 @@
 //! CycloneDX 1.6 JSON. The document has no timestamp, and its serial
 //! number is a UUID made from the rest of its content.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 
 use crate::binaries::Embedded;
@@ -56,11 +58,18 @@ fn embedded(parent: &str, e: &Embedded) -> Value {
 }
 
 /// The property that names a patch with a part of a fix.
-const PARTIAL: &str = "cranix:partial-patch";
+pub(crate) const PARTIAL: &str = "cranix:partial-patch";
+
+/// The property of a component whose patches are listed without the CVEs
+/// that they fix.
+pub(crate) const CVES_LEFT_OUT: &str = "cranix:patch-cves-left-out";
+
+/// The property with the address and the name of a downloaded patch.
+pub(crate) const PATCH_NAME: &str = "cranix:patch-name";
 
 /// Where a patch is from. One of nixpkgs itself has no address but its file
 /// name.
-fn patch_url(p: &Patch) -> String {
+pub(crate) fn patch_url(p: &Patch) -> String {
     p.url.clone().unwrap_or_else(|| crate::purl_escape(&p.name))
 }
 
@@ -87,7 +96,8 @@ fn patch(p: &Patch) -> Value {
     m
 }
 
-/// The patches in the `pedigree` of a component.
+/// The patches in the `pedigree` of a component. Where their CVEs were left
+/// out, the names of the patches have them.
 pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
     let partial: Vec<&str> = c["properties"]
         .as_array()
@@ -96,13 +106,37 @@ pub(crate) fn read_patches(c: &Value) -> Vec<Patch> {
         .filter(|p| p["name"] == PARTIAL)
         .filter_map(|p| p["value"].as_str())
         .collect();
+    let left_out = property(c, CVES_LEFT_OUT).is_some();
+    let names: BTreeMap<&str, &str> = c["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"] == PATCH_NAME)
+        .filter_map(|p| p["value"].as_str()?.split_once(' '))
+        .collect();
     c["pedigree"]["patches"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|p| {
             let at = p["diff"]["url"].as_str().unwrap_or("").to_string();
-            let name = at.rsplit('/').next().unwrap_or("").to_string();
+            let name = match names.get(at.as_str()) {
+                Some(n) => n.to_string(),
+                None => at.rsplit('/').next().unwrap_or("").to_string(),
+            };
+            if left_out {
+                let partial = partial.contains(&at.as_str());
+                return Patch {
+                    cves: match partial {
+                        true => Vec::new(),
+                        false => crate::patches::cves(&format!("{name} {at}")),
+                    },
+                    partial,
+                    name,
+                    url: at.contains("://").then_some(at),
+                    hash: None,
+                };
+            }
             Patch {
                 partial: partial.contains(&at.as_str()),
                 name,

@@ -1186,20 +1186,24 @@ impl Target {
 }
 
 /// The components of a CycloneDX document, nested ones included, with the
-/// purls of their `cranix:purl` properties.
+/// purls of their `cranix:purl` properties. A file without a purl or CPE is
+/// part of the component around it.
 pub fn targets(doc: &Value) -> Result<Vec<Target>> {
     if doc["bomFormat"] != "CycloneDX" {
         return Err("the SBOM is not a CycloneDX document".into());
     }
     let mut out = Vec::new();
     fn visit(c: &Value, out: &mut Vec<Target>) {
-        if let (Some(name), Some(r)) = (
-            c["name"].as_str(),
-            c["bom-ref"]
-                .as_str()
-                .or(c["purl"].as_str())
-                .or(c["name"].as_str()),
-        ) {
+        let part = c["type"] == "file" && !c["purl"].is_string() && !c["cpe"].is_string();
+        if !part
+            && let (Some(name), Some(r)) = (
+                c["name"].as_str(),
+                c["bom-ref"]
+                    .as_str()
+                    .or(c["purl"].as_str())
+                    .or(c["name"].as_str()),
+            )
+        {
             let mut purls: Vec<String> =
                 c["purl"].as_str().map(str::to_string).into_iter().collect();
             purls.extend(
