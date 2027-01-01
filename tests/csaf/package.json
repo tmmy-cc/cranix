@@ -1,0 +1,8 @@
+{
+  "name": "cranix-csaf-check",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@secvisogram/csaf-validator-lib": "4.0.1"
+  }
+}

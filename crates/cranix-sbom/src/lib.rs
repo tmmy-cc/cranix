@@ -8,6 +8,7 @@
 //! evaluated packages adds licences, descriptions, homepages and CPEs.
 //! [`cyclonedx`], [`spdx`] and [`spdx3`] write the result; all are deterministic.
 
+pub mod advisory;
 pub mod affected;
 pub mod artifact;
 pub mod binaries;

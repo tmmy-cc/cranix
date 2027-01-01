@@ -25,6 +25,7 @@ names the Nix release it is compatible with.
 - `cranix cra release --artifact` records the digests of shipped files, such as images, and refuses an image that is not built from the released system. `cra find` names the releases that have a file, and `cra verify --artifact` checks it. `--part` adds packages that the system does not refer to, such as a boot loader, also to `cranix sbom`, and `cra release` takes `--merge`
 - `cranix cra diff` compares two kept releases by scans with the same database: the vulnerabilities that an update fixes, those that are gone for another reason such as an assessment, new ones, and the changed components and patches
 - `cranix cra record` signs when a manufacturer became aware of an exploitation, what was decided and why, what was submitted, and when a fix was available. Each record names the one before, `cra report` takes its times from them, and `cra verify` checks them
+- `cranix cra advisory` writes security advisories for users as CSAF 2.0 documents from the kept releases, as drafts until a person has written the missing texts. `--vex` also reads the CSAF documents of suppliers
 
 ### Fixed
 

@@ -224,6 +224,8 @@ commands:
   cra record CVE DIR aware|decided|submitted|fix-available [--at TIME]
              [--notify yes|no --by NAME --reason TEXT] [--notification KIND --reference TEXT [--file FILE]]
              [--note TEXT] [--release DIR]      sign what was known and decided, and when
+  cra advisory CVE... DIR --publisher FILE [--revise FILE] [--final] [--id ID] [--summary TEXT]
+             [-o FILE|DIR]                      a CSAF 2.0 advisory for users
   cra find FILE DIR                              name the kept releases that have a file
   cra verify RELEASE-DIR [--artifact FILE] [--public-key KEY]   check a kept release
   key generate-secret (--key-name NAME | --pkcs11 URI) | key convert-secret-to-public [--pkcs11 URI] < KEY

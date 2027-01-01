@@ -1861,6 +1861,50 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(File)
             ),
+            c!(
+                "advisory",
+                &[
+                    o!(
+                        &["--publisher"],
+                        &[File],
+                        "a JSON file with the name, namespace and contact_details of the manufacturer"
+                    ),
+                    o!(
+                        &["--revise"],
+                        &[File],
+                        "the earlier document, whose texts and history are kept"
+                    ),
+                    o!(
+                        &["--final"],
+                        &[],
+                        "write no draft, if all texts are written"
+                    ),
+                    o!(
+                        &["--id"],
+                        &[Any],
+                        "the identifier of the document, default the first vulnerability"
+                    ),
+                    o!(&["--summary"], &[Any], "what changed in this revision"),
+                    o!(&["-o", "--output"], &[File], "write to PATH"),
+                    o!(
+                        &["--db"],
+                        &[File],
+                        "the database directory, default ~/.cache/cranix/vulndb"
+                    ),
+                    o!(&["--vex"], &[File], "a VEX document with assessments"),
+                    o!(
+                        &["--max-db-age"],
+                        &[Any],
+                        "exit with status 3 if the database is older than this, such as 7d"
+                    ),
+                    o!(
+                        &["--fetch-fixes"],
+                        &[],
+                        "download the commits that fix a vulnerability, to learn the affected files"
+                    ),
+                ],
+                Some(File)
+            ),
             c!("find", &[], Some(File)),
             c!(
                 "report",

@@ -804,6 +804,7 @@ mod tests {
             summary: Some("a <b>bad</b>\n| bug".into()),
             severity: Severity::High,
             score: Some(8.0),
+            vector: None,
             matched: "nvd:x".into(),
             version: "1".into(),
             components: vec![("r".into(), "x".into(), None)],

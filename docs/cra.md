@@ -35,7 +35,7 @@ The directory of a release has:
   `--product-version` give others.
 * Nothing is kept and the exit status is 2 while a finding that nobody has
   assessed reaches `--fail-on`, by default any. An assessment is an OpenVEX or
-  CycloneDX statement given with `--vex`.
+  CSAF statement given with `--vex`.
 * The records of builds come from the local store. `--sources` names a file or
   a directory with others. A record of a build whose output differs from the
   one in the store is left out.
@@ -225,6 +225,50 @@ own code is in no database, so that a person has to name the products.
 The notifications go to the CSIRT designated as coordinator and to ENISA,
 through the single reporting platform.
 
+## An advisory for users
+
+```console
+$ cat publisher.json
+{"name": "Example", "namespace": "https://example.org", "contact_details": "security@example.org"}
+$ cranix cra advisory CVE-2026-1234 releases --publisher publisher.json -o draft.json
+wrote the draft 'draft.json', in which 2 texts are for a person to write
+$ cranix cra advisory CVE-2026-1234 releases --revise draft.json --final -o advisories/
+wrote 'advisories/cve-2026-1234.json'
+```
+
+`cra advisory` writes a security advisory in the format
+[CSAF 2.0](https://docs.oasis-open.org/csaf/csaf/v2.0/csaf-v2.0.html), which the
+tools of users can read:
+
+* **Products** are the kept releases, each with its package URL and the digests
+  of `release.json` and of the files that are shipped.
+* **The status** comes from the scans and assessments:
+
+  | Status | When |
+  |---|---|
+  | affected | The scan finds it, and nobody assessed it or the assessment is `affected` |
+  | fixed | The release has a later version of the component, a patch that names the CVE, or the assessment is `fixed` |
+  | not affected | It lacks the component, the code is not compiled, the assessment is `not_affected`, or its version is older than the vulnerable ones |
+  | under investigation | The assessment says so, or the scan does not find it and cranix cannot tell why |
+
+* **Remediation** is the first release after all affected ones of a product.
+* **The CVSS score** is given if the database has the vector, as those made or
+  updated with cranix 0.6.0 or later do.
+
+It is a draft until `--final` is given. Texts for a person to write start with
+`[TO FILL IN:`, and `--final` refuses a document that has any. `--revise` takes
+over from an earlier document what people wrote, its identifier and its history.
+After the first final one, a new version is a major one when products or
+affected products change, as CSAF has it. Check the status of each release before
+you publish: a scan can be wrong in both directions.
+
+`--vex` of `cranix vuln-scan` and `cranix cra` reads the CSAF documents of
+suppliers as well, by the package URLs of their products. Drafts are refused, and
+so are documents whose products have none.
+
+cranix publishes nothing. `provider-metadata.json`, ROLIE feeds and OpenPGP
+signatures, which CSAF asks of a provider, are left to other tools.
+
 ## What supports which requirement
 
 | Requirement | Support | Left to the manufacturer |
@@ -237,11 +281,11 @@ through the single reporting platform.
 | Art. 13(13), keeping the technical documentation as long | One signed directory per release | Archiving it |
 | Art. 14(1) and (2), notifying exploited vulnerabilities | `cra report` drafts them with their deadlines, and `cra record` signs what was decided and when | Deciding, completing and submitting |
 | Art. 14(3) and (4), notifying severe incidents | None | All |
-| Art. 14(8), informing the impacted users, and all users where appropriate | A section of the draft, and `--json` | Informing them, where appropriate in a structured, machine-readable format |
+| Art. 14(8), informing the impacted users, and all users where appropriate | A section of the draft, and `cra advisory` writes a CSAF document | Informing them, where appropriate in a structured, machine-readable format |
 | Annex I Part I (2)(a), no known exploitable vulnerabilities | `cra release` stops at findings that nobody assessed | The assessments, and vulnerabilities that no database has |
 | Annex I Part I, the other requirements | None | All |
 | Annex I Part II (1), identifying components and vulnerabilities, SBOM | SBOM and scan | Components that Nix does not build, such as firmware blobs without a version |
-| Annex I Part II (2) to (8), remediation, tests, disclosure, a policy, a contact address and updates | `cra diff` tells which vulnerabilities an update fixes, and the assessments as OpenVEX can go with an advisory | All else |
+| Annex I Part II (2) to (8), remediation, tests, disclosure, a policy, a contact address and updates | `cra diff` tells which vulnerabilities an update fixes, and `cra advisory` writes the information about them | All else |
 | Annex VII 2(b) and 8, SBOM in the technical documentation | `sbom.cdx.json` | The policy, the contact address and the distribution of updates |
 | Annex VII 2(c), production and monitoring | Provenance, compiled source files, `watch.json` | Describing and validating the processes |
 | Annex VII, the other parts | None | All, among them the risk assessment, test reports and the EU declaration of conformity |

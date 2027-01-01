@@ -529,7 +529,7 @@ cranix vuln-scan app.cdx.json --vex release.vex.json --fail-on high,exploited --
   `epss`.
 * A vulnerability appears once per product and version, listing every
   component that maps to it.
-* `--vex FILE` (repeatable) reads OpenVEX 0.2.0 documents. A statement names
+* `--vex FILE` (repeatable) reads OpenVEX 0.2.0 and CSAF 2.0 documents. A statement names
   the vulnerability (or an alias), products by purl (a purl without a
   version names every version) or `bom-ref`, and a status. `not_affected`
   (which needs a `justification` or `impact_statement`) and `fixed` remove

@@ -260,6 +260,10 @@ const ABOUT: &[(&str, &str)] = &[
         "cra record",
         "sign what was known and decided about a vulnerability, and when",
     ),
+    (
+        "cra advisory",
+        "write a CSAF 2.0 security advisory for users",
+    ),
     ("cra find", "name the kept releases that have a file"),
     (
         "cra verify",
@@ -439,6 +443,12 @@ const DETAILS: &[(&str, &[&str])] = &[
         "cra record",
         &[
             "The arguments are a vulnerability, the directory of the releases and an event: aware of its exploitation, decided whether a notification is due, submitted a notification, or fix-available. The record goes to the directory records in that of the releases, signed with the keys of secret-key-files. It has the time, the digests of the affected releases and of the files that were submitted, and the digest of the record before it. cra report takes its times from the records, and cra verify checks them when it is given the directory of the releases. A later record corrects an earlier one.",
+        ],
+    ),
+    (
+        "cra advisory",
+        &[
+            "The arguments are vulnerabilities and the directory of the releases. The advisory is a CSAF 2.0 document with the kept releases as products, and tells from their scans and assessments which are affected, fixed, not affected or under investigation. It is a draft, in which the texts for a person to write are marked, until --final is given, which refuses a document that still has such marks. --revise takes the texts, the identifier and the history from an earlier document.",
         ],
     ),
     (

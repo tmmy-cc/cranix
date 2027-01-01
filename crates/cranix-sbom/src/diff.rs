@@ -20,6 +20,8 @@ pub struct Side<'a> {
     pub statements: Vec<Statement>,
     /// What remains open.
     pub findings: Vec<Finding>,
+    /// All that was found, also what was assessed or dismissed.
+    pub found: Vec<Finding>,
     /// What people assessed as not affected or fixed, with the aliases.
     pub assessed: BTreeMap<String, Vec<String>>,
     pub dismissed: Vec<Dismissed>,
@@ -67,7 +69,7 @@ impl Why {
         )
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Why::Version => "the new version is not affected".into(),
             Why::Stable(v) => format!("Linux {v} has the fix"),
@@ -88,13 +90,13 @@ impl Why {
 
 impl Side<'_> {
     /// The versions of the components called `name`.
-    fn versions(&self, name: &str) -> BTreeSet<&str> {
+    pub(crate) fn versions(&self, name: &str) -> BTreeSet<&str> {
         let of = self.targets.iter().filter(|t| t.name == name);
         of.map(|t| t.version.as_str()).collect()
     }
 
     /// The last statement on a vulnerability in the components called `name`.
-    fn statement(&self, ids: &BTreeSet<String>, name: &str) -> Option<&Statement> {
+    pub(crate) fn statement(&self, ids: &BTreeSet<String>, name: &str) -> Option<&Statement> {
         let of = self.targets.iter().filter(|t| t.name == name);
         of.flat_map(|t| {
             let purls = t.purls.iter().map(|p| Some(p.as_str()));
@@ -106,7 +108,7 @@ impl Side<'_> {
     }
 
     /// Why the scan closed a vulnerability in the component called `name`.
-    fn closed(&self, ids: &BTreeSet<String>, name: &str) -> Option<Why> {
+    pub(crate) fn closed(&self, ids: &BTreeSet<String>, name: &str) -> Option<Why> {
         let is = |id: &String, aliases: &[String]| {
             ids.contains(id) || aliases.iter().any(|a| ids.contains(a))
         };
@@ -603,6 +605,7 @@ mod tests {
             summary: Some("a | b".into()),
             severity: Severity::High,
             score: None,
+            vector: None,
             matched: String::new(),
             version: version.into(),
             components: vec![(format!("{name}-{version}"), name.into(), None)],
@@ -633,6 +636,7 @@ mod tests {
             targets,
             statements: Vec::new(),
             findings,
+            found: Vec::new(),
             assessed: BTreeMap::new(),
             dismissed: Vec::new(),
             scan: Scan {

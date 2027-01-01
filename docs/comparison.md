@@ -229,7 +229,7 @@ Nix's single-process, single-machine shape:
   derivations vendor, and optionally what Go and Rust binaries record; Nix
   has no SBOM command.
 * `cranix vuln-scan` checks such an SBOM against OSV and NVD data cached
-  locally, with OpenVEX assessments and exit codes for CI.
+  locally, with OpenVEX and CSAF assessments and exit codes for CI.
 * `cranix cra` keeps the evidence of a release, scans the kept releases for
   what is new and drafts the notifications that the EU Cyber Resilience Act
   asks for.

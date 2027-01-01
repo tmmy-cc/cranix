@@ -481,6 +481,8 @@ pub(crate) struct Outcome {
     /// their aliases.
     pub assessed: BTreeMap<String, Vec<String>>,
     pub suppressed: usize,
+    /// All that was found, also what was assessed or dismissed.
+    pub found: Vec<Finding>,
     pub dismissed: Vec<Dismissed>,
     pub scan: Scan,
 }
@@ -515,7 +517,7 @@ impl Scanner<'_> {
         let found = std::mem::take(&mut scan.findings);
         let known = found.iter().map(|f| (f.id.clone(), f.aliases.clone()));
         let mut assessed: BTreeMap<String, Vec<String>> = known.collect();
-        let (mut findings, suppressed) = vuln::apply_vex(found, statements);
+        let (mut findings, suppressed) = vuln::apply_vex(found.clone(), statements);
         for f in &findings {
             assessed.remove(&f.id);
         }
@@ -527,6 +529,7 @@ impl Scanner<'_> {
             findings,
             assessed,
             suppressed,
+            found,
             dismissed,
             scan,
         })

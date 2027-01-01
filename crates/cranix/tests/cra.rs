@@ -71,7 +71,10 @@ impl Env {
                 json!({ "cve": {
                     "id": id,
                     "descriptions": [{ "lang": "en", "value": format!("{id} reads too much") }],
-                    "metrics": { "cvssMetricV31": [{ "cvssData": { "baseScore": 9.8 } }] },
+                    "metrics": { "cvssMetricV31": [{ "cvssData": {
+                        "baseScore": 9.8,
+                        "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                    } }] },
                     "configurations": [{ "nodes": [{ "cpeMatch": [{
                         "vulnerable": true,
                         "criteria": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
@@ -797,4 +800,230 @@ fn records_give_the_times_of_the_drafts() {
     fs::remove_file(env.root.join("kept/records/0002.dsse.json")).unwrap();
     let (code, _, err) = report(&[]);
     assert!(code == 1 && err.contains("record 2 is missing"), "{err}");
+}
+
+#[test]
+fn advisories_for_users() {
+    let env = Env::new("advisory");
+    env.db(&[], &[]);
+    fs::write(env.root.join("disk.raw"), "x").unwrap();
+    let disk = env.path("disk.raw");
+    let release = |openssl: &str, version: &str, more: &[&str]| {
+        let r = env.release(openssl, version, more);
+        assert_eq!(r.0, 0, "{}", r.2);
+    };
+    release("3.0.13", "1.0", &["--artifact", &disk]);
+    env.db(&["CVE-2026-0001", "CVE-2026-0002"], &["CVE-2026-0001"]);
+    let (kept, db) = (env.path("kept"), env.path("db"));
+    let publisher = json!({
+        "name": "Example", "namespace": "https://example.org",
+        "contact_details": "security@example.org",
+    });
+    fs::write(env.root.join("publisher.json"), publisher.to_string()).unwrap();
+    let publisher = env.path("publisher.json");
+    let advisory = |out: &str, more: &[&str]| {
+        let out = env.path(out);
+        let base = [
+            "cra",
+            "advisory",
+            "cve-2026-0001",
+            "CVE-2026-0002",
+            &kept,
+            "--db",
+            &db,
+            "-o",
+            &out,
+        ];
+        env.run(&[&base[..], more].concat())
+    };
+    let given = ["--publisher", &publisher];
+    // The second one cannot be reached.
+    let vex = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2026-0002" },
+            "products": ["pkg:nix/openssl"],
+            "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path",
+        }],
+    });
+    fs::write(env.root.join("vex.json"), vex.to_string()).unwrap();
+    let vex = env.path("vex.json");
+    let given = [&given[..], &["--vex", &vex]].concat();
+    let (code, _, err) = advisory("draft.json", &given);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("nobody assessed CVE-2026-0001 in gateway 1.0"),
+        "{err}"
+    );
+    let (code, _, err) = advisory("no.json", &[&given[..], &["--final"]].concat());
+    assert!(code == 1 && err.contains("/document/notes/0/text"), "{err}");
+    assert!(!env.root.join("no.json").exists());
+
+    let mut d = env.json("draft.json");
+    assert_eq!(d["document"]["tracking"]["status"], "draft");
+    assert_eq!(d["document"]["tracking"]["version"], "0.1.0");
+    assert_eq!(d["document"]["tracking"]["id"], "CVE-2026-0001");
+    let product = &d["product_tree"]["branches"][0]["branches"][0]["branches"][0]["product"];
+    let helper = &product["product_identification_helper"];
+    assert_eq!(helper["purl"], "pkg:nix/gateway@1.0");
+    assert_eq!(helper["hashes"][1]["filename"], "disk.raw");
+    let one = &d["vulnerabilities"][0];
+    assert_eq!(
+        one["product_status"],
+        json!({ "known_affected": ["gateway-1.0"] })
+    );
+    assert_eq!(one["remediations"][0]["category"], "mitigation");
+    assert_eq!(one["threats"][0]["category"], "exploit_status");
+    assert_eq!(one["scores"][0]["cvss_v3"]["baseSeverity"], "CRITICAL");
+    let two = &d["vulnerabilities"][1];
+    assert_eq!(
+        two["product_status"],
+        json!({ "known_not_affected": ["gateway-1.0"] })
+    );
+    assert_eq!(
+        two["flags"][0]["label"],
+        "vulnerable_code_not_in_execute_path"
+    );
+
+    // A person writes the texts, and the first version is published.
+    d["document"]["notes"][0]["text"] = "Update soon.".into();
+    d["vulnerabilities"][0]["remediations"][0]["details"] = "Close port 443.".into();
+    fs::write(env.root.join("draft.json"), d.to_string()).unwrap();
+    let draft = env.path("draft.json");
+    let (code, _, err) = advisory("one.json", &["--revise", &draft, "--final", "--vex", &vex]);
+    assert_eq!(code, 0, "{err}");
+    let d = env.json("one.json");
+    assert_eq!(d["document"]["tracking"]["version"], "1.0.0");
+    assert_eq!(d["document"]["publisher"]["category"], "vendor");
+    assert_eq!(d["document"]["notes"][0]["text"], "Update soon.");
+    assert_eq!(
+        d["vulnerabilities"][0]["remediations"][0]["details"],
+        "Close port 443."
+    );
+
+    // A release with the fix makes a new version of it.
+    release("3.0.14", "1.1", &[]);
+    let one = env.path("one.json");
+    let (code, _, err) = advisory("next.json", &["--revise", &one, "--vex", &vex]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        env.json("next.json")["document"]["tracking"]["version"],
+        "2.0.0-draft"
+    );
+    let more = [
+        "--revise",
+        &one,
+        "--vex",
+        &vex,
+        "--final",
+        "--summary",
+        "There is a fix.",
+    ];
+    let (code, _, err) = advisory("two.json", &more);
+    assert_eq!(code, 0, "{err}");
+    let d = env.json("two.json");
+    let history = d["document"]["tracking"]["revision_history"]
+        .as_array()
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1]["number"], "2.0.0");
+    let v = &d["vulnerabilities"][0];
+    assert_eq!(v["product_status"]["fixed"], json!(["gateway-1.1"]));
+    let fixes: Vec<&str> = v["remediations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["details"].as_str().unwrap())
+        .collect();
+    assert_eq!(fixes, ["Close port 443.", "Update to gateway 1.1."]);
+
+    let only = [
+        "cra",
+        "advisory",
+        "CVE-2026-0001",
+        &kept,
+        "--db",
+        &db,
+        "--revise",
+        &one,
+    ];
+    let (code, _, err) = env.run(&only);
+    assert!(code == 1 && err.contains("also about CVE-2026-0002"), "{err}");
+    let (code, _, err) = env.run(&[
+        "cra",
+        "advisory",
+        "CVE-2020-0001",
+        &kept,
+        "--db",
+        &db,
+        "--publisher",
+        &publisher,
+    ]);
+    assert!(
+        code == 1 && err.contains("in none of the releases"),
+        "{err}"
+    );
+
+    // `tests/csaf/run.sh` has them checked by the validator of the standard.
+    if let Ok(dir) = std::env::var("CRANIX_KEEP_CSAF") {
+        for f in ["draft", "one", "next", "two"] {
+            let name = format!("{f}.json");
+            fs::copy(env.root.join(&name), std::path::Path::new(&dir).join(&name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn advisories_of_suppliers_assess() {
+    let env = Env::new("supplier");
+    env.db(&["CVE-2026-1", "CVE-2026-2"], &[]);
+    let product = |id: &str, purl: Value| json!({ "name": id, "product_id": id, "product_identification_helper": purl });
+    let csaf = |status: &str, tree: Value| {
+        let doc = json!({
+            "document": {
+                "category": "csaf_vex", "csaf_version": "2.0",
+                "publisher": { "name": "OpenSSL" },
+                "tracking": { "status": status, "current_release_date": "2026-12-30T00:00:00Z" },
+            },
+            "product_tree": tree,
+            "vulnerabilities": [
+                {
+                    "cve": "CVE-2026-1",
+                    "product_status": { "known_not_affected": ["a"] },
+                    "flags": [{ "label": "vulnerable_code_not_present", "group_ids": ["g"] }],
+                },
+                {
+                    "cve": "CVE-2026-2",
+                    "product_status": { "known_affected": ["a"], "known_not_affected": ["b"] },
+                },
+            ],
+        });
+        fs::write(env.root.join("csaf.json"), doc.to_string()).unwrap();
+    };
+    let tree = json!({
+        "full_product_names": [
+            product("a", json!({ "purl": "pkg:nix/openssl@3.0.13" })),
+            product("b", json!({ "purl": "pkg:nix/openssl@3.0.99" })),
+        ],
+        "product_groups": [{ "group_id": "g", "product_ids": ["a", "b"] }],
+    });
+    csaf("final", tree.clone());
+    let vex = env.path("csaf.json");
+    let (code, out, err) = env.release("3.0.13", "1.0", &["--vex", &vex]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("1 open findings"), "{out}{err}");
+    let m = env.json("kept/gateway-1.0/release.json");
+    let findings = &m["predicate"]["findings"];
+    assert_eq!(findings[0]["id"], "CVE-2026-2");
+    assert_eq!(findings[0]["status"], "affected");
+
+    csaf("draft", tree);
+    let (code, _, err) = env.release("3.0.13", "1.1", &["--vex", &vex]);
+    assert!(code == 1 && err.contains("is a draft"), "{err}");
+    csaf(
+        "final",
+        json!({ "full_product_names": [product("a", json!({}))] }),
+    );
+    let (code, _, err) = env.release("3.0.13", "1.1", &["--vex", &vex]);
+    assert!(code == 1 && err.contains("has a package URL"), "{err}");
 }

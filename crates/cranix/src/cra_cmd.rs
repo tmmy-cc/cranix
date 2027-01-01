@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use cranix_core::StorePath;
 use cranix_core::signing::{PublicKey, SignerRef};
+use cranix_sbom::advisory;
 use cranix_sbom::affected::{self, Evidence};
 use cranix_sbom::artifact::{self, Artifact, Digest, unlisted_boot_parts};
 use cranix_sbom::cra::{self, Case, Effect, News, Release, parts};
@@ -39,6 +40,8 @@ const USAGE: &str = "usage: cranix cra release [FILE | --expr E | INSTALLABLE] [
                           [--db DIR] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra diff OLD-RELEASE-DIR NEW-RELEASE-DIR [--vex FILE]... [--json] [-o FILE]
                           [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
+       cranix cra advisory CVE... DIR --publisher FILE [--revise FILE] [--final] [--id ID] [--summary TEXT] [-o FILE|DIR]
+                          [--vex FILE]... [--db DIR] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra find FILE DIR
        cranix cra record CVE DIR aware|fix-available [--at TIME] [--note TEXT] [--release DIR]...
        cranix cra record CVE DIR decided --notify yes|no --by NAME --reason TEXT [--at TIME] [--note TEXT] [--release DIR]...
@@ -56,6 +59,7 @@ pub fn cmd_cra(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some((c, rest)) if c == "report" => report(cli, rest),
         Some((c, rest)) if c == "diff" => diff(cli, rest),
         Some((c, rest)) if c == "find" => find(rest),
+        Some((c, rest)) if c == "advisory" => advisory(cli, rest),
         Some((c, rest)) if c == "record" => record(cli, rest),
         Some((c, rest)) if c == "verify" => verify(cli, rest),
         _ => Err(USAGE.into()),
@@ -594,6 +598,22 @@ struct Scanned {
     targets: Vec<Target>,
     statements: Vec<Statement>,
     outcome: Outcome,
+}
+
+impl Scanned {
+    fn side(self, release: &Release) -> Side<'_> {
+        Side {
+            release,
+            root: self.root,
+            targets: self.targets,
+            statements: self.statements,
+            findings: self.outcome.findings,
+            found: self.outcome.found,
+            assessed: self.outcome.assessed,
+            dismissed: self.outcome.dismissed,
+            scan: self.outcome.scan,
+        }
+    }
 }
 
 /// Scans a kept release with the evidence and assessments that it has, and
@@ -1164,19 +1184,7 @@ fn diff(cli: &Cli, args: &[String]) -> Result<(), String> {
     let db = common.open();
     let scanner = common.scanner(cli, &db);
     let more = common.statements()?;
-    let side = |dir: &Path, release| -> Result<Side, String> {
-        let s = scan(&scanner, dir, release, &more)?;
-        Ok(Side {
-            release,
-            root: s.root,
-            targets: s.targets,
-            statements: s.statements,
-            findings: s.outcome.findings,
-            assessed: s.outcome.assessed,
-            dismissed: s.outcome.dismissed,
-            scan: s.outcome.scan,
-        })
-    };
+    let side = |dir: &Path, r| Ok::<_, String>(scan(&scanner, dir, r, &more)?.side(r));
     let (a, b) = (side(old, &before)?, side(new, &after)?);
     let d = Diff::new(&a, &b);
     let text = match as_json {
@@ -1197,6 +1205,112 @@ fn diff(cli: &Cli, args: &[String]) -> Result<(), String> {
     );
     if gate && d.added.iter().any(|e| common.fails(e.finding)) {
         exit(2, "");
+    }
+    Ok(())
+}
+
+/// Writes a security advisory for users from the kept releases.
+fn advisory(cli: &Cli, args: &[String]) -> Result<(), String> {
+    let (common, args) = Common::take(args)?;
+    let (mut publisher, mut earlier, mut file) = (None, None, None);
+    let (mut id, mut summary, mut last, mut rest) = (None, None, false, Vec::new());
+    let object = |f: String| -> Result<Value, String> {
+        let path = Path::new(&f);
+        parse(&read(path)?, path)
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--publisher" => {
+                let f = value(&mut it, a)?;
+                let v = advisory::read_publisher(&object(f.clone())?);
+                publisher = Some(v.map_err(|e| format!("'{f}': {e}"))?);
+            }
+            "--revise" => earlier = Some(object(value(&mut it, a)?)?),
+            "--id" => id = Some(value(&mut it, a)?),
+            "--summary" => summary = Some(value(&mut it, a)?),
+            "--final" => last = true,
+            "-o" | "--output" => file = Some(PathBuf::from(value(&mut it, a)?)),
+            f if f.starts_with('-') => {
+                return Err(format!("cra advisory: unknown flag '{f}'\n{USAGE}"));
+            }
+            _ => rest.push(a),
+        }
+    }
+    let Some((top, ids)) = rest.split_last().filter(|(_, ids)| !ids.is_empty()) else {
+        return Err(format!(
+            "cra advisory needs a vulnerability and the directory of the releases\n{USAGE}"
+        ));
+    };
+    if publisher.is_none() && earlier.is_none() {
+        return Err(format!(
+            "cra advisory needs --publisher or --revise\n{USAGE}"
+        ));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for i in ids {
+        // The identifiers of GitHub have small letters.
+        let i = match i.to_uppercase() {
+            u if u.starts_with("CVE-") => u,
+            _ => i.to_string(),
+        };
+        if !names.contains(&i) {
+            names.push(i);
+        }
+    }
+    let top = Path::new(top);
+    let releases = releases(top)?;
+    let db = common.open();
+    let scanner = common.scanner(cli, &db);
+    let more = common.statements()?;
+    let mut sides = Vec::new();
+    for r in &releases {
+        sides.push(scan(&scanner, top, r, &more)?.side(r));
+    }
+    let doc = advisory::document(&advisory::Request {
+        ids: &names,
+        sides: &sides,
+        publisher,
+        id,
+        summary,
+        last,
+        earlier,
+        now: now(),
+    })
+    .map_err(|e| format!("cra advisory: {e}"))?;
+    for s in &sides {
+        let open = s.findings.iter().filter(|f| f.status.is_none());
+        for f in open.filter(|f| is_named(&names.iter().cloned().collect(), &f.id, &f.aliases)) {
+            eprintln!(
+                "warning: nobody assessed {} in {} {}; the advisory has it as affected",
+                f.id, s.release.product, s.release.version
+            );
+        }
+    }
+    let marks = advisory::marks(&doc);
+    if last && !marks.is_empty() {
+        return Err(format!(
+            "cra advisory: --final needs the texts that a person has to write, at {}",
+            marks.join(", ")
+        ));
+    }
+    let text = pretty(&doc);
+    let Some(file) = file else {
+        print!("{text}");
+        return Ok(());
+    };
+    let file = match file.is_dir() {
+        true => file.join(advisory::file_name(&doc)),
+        false => file,
+    };
+    write(&file, &text)?;
+    match last {
+        true => eprintln!("wrote '{}'", file.display()),
+        false => eprintln!(
+            "wrote the draft '{}', in which {} texts are for a person to write",
+            file.display(),
+            marks.len()
+        ),
     }
     Ok(())
 }

@@ -556,20 +556,17 @@ fn code(a: &Value) -> (Option<BTreeSet<&str>>, BTreeSet<String>) {
 
 /// The severity of an OSV record: the highest CVSS 3 base score among its
 /// `severity` entries, else `database_specific.severity`.
-fn osv_severity(r: &Value) -> (Severity, Option<f64>) {
-    let score = r["severity"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["score"].as_str())
-        .filter_map(cvss3_score)
-        .fold(None, |a: Option<f64>, s| Some(a.map_or(s, |a| a.max(s))));
-    match score {
-        Some(s) => (Severity::from_score(s), Some(s)),
+fn osv_severity(r: &Value) -> (Severity, Option<f64>, Option<&str>) {
+    let vectors = r["severity"].as_array().into_iter().flatten();
+    let vectors = vectors.filter_map(|s| s["score"].as_str());
+    let scores = vectors.filter_map(|v| Some((cvss3_score(v)?, v)));
+    match scores.max_by(|a, b| a.0.total_cmp(&b.0)) {
+        Some((s, v)) => (Severity::from_score(s), Some(s), Some(v)),
         None => (
             r["database_specific"]["severity"]
                 .as_str()
                 .map_or(Severity::Unknown, Severity::from_name),
+            None,
             None,
         ),
     }
@@ -582,7 +579,7 @@ impl DbWriter {
         if !r["withdrawn"].is_null() {
             return Ok(());
         }
-        let (sev, score) = osv_severity(r);
+        let (sev, score, vector) = osv_severity(r);
         let mut affected = Vec::new();
         for a in r["affected"].as_array().into_iter().flatten() {
             let (Some(eco), Some(name)) = (
@@ -651,6 +648,7 @@ impl DbWriter {
             "summary": r["summary"],
             "severity": sev.name(),
             "score": score,
+            "vector": vector,
         });
         self.add(&advisory, &affected)
     }
@@ -668,14 +666,13 @@ impl DbWriter {
             return Ok(());
         };
         let metrics = &cve["metrics"];
-        let score = ["cvssMetricV31", "cvssMetricV30", "cvssMetricV2"]
+        let data = ["cvssMetricV31", "cvssMetricV30", "cvssMetricV2"]
             .iter()
-            .find_map(|k| {
-                metrics[*k]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(|m| m["cvssData"]["baseScore"].as_f64())
-            });
+            .map(|k| &metrics[*k][0]["cvssData"])
+            .find(|d| d["baseScore"].is_number());
+        let score = data.and_then(|d| d["baseScore"].as_f64());
+        let vector = data.and_then(|d| d["vectorString"].as_str());
+        let vector = vector.filter(|v| cvss3_score(v) == score);
         let sev = score.map_or(Severity::Unknown, Severity::from_score);
         let summary = cve["descriptions"]
             .as_array()
@@ -733,6 +730,7 @@ impl DbWriter {
             "id": id,
             "severity": sev.name(),
             "score": score,
+            "vector": vector,
             "summary": summary,
         });
         self.add(&advisory, &affected)
@@ -1253,6 +1251,8 @@ pub struct Finding {
     pub summary: Option<String>,
     pub severity: Severity,
     pub score: Option<f64>,
+    /// The CVSS 3 vector that the score is from.
+    pub vector: Option<String>,
     /// `osv:<ecosystem>/<package>` or `nvd:<product>`.
     pub matched: String,
     pub version: String,
@@ -1594,6 +1594,7 @@ pub fn scan(db: &Db, targets: &[Target], statements: &[Statement]) -> Result<Sca
                 .as_str()
                 .map_or(Severity::Unknown, Severity::from_name),
             score: e["score"].as_f64(),
+            vector: e["vector"].as_str().map(str::to_string),
             matched,
             version: version.to_string(),
             components: Vec::new(),
@@ -1808,13 +1809,16 @@ pub struct Statement {
 const STATUSES: &[&str] = &["not_affected", "affected", "fixed", "under_investigation"];
 
 /// Reads the statements of an OpenVEX document (`@context` of
-/// `openvex.dev`), versions 0.0.1 and 0.2.0.
+/// `openvex.dev`), versions 0.0.1 and 0.2.0, or of a CSAF 2.0 document.
 pub fn read_vex(doc: &Value) -> Result<Vec<Statement>> {
+    if doc["document"]["csaf_version"].is_string() {
+        return crate::advisory::read(doc);
+    }
     if !doc["@context"]
         .as_str()
         .is_some_and(|c| c.contains("openvex.dev"))
     {
-        return Err("not an OpenVEX document".into());
+        return Err("neither an OpenVEX nor a CSAF document".into());
     }
     let mut out = Vec::new();
     for (i, s) in doc["statements"]
