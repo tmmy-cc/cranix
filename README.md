@@ -776,6 +776,11 @@ local builder when it can run the derivation.
 cargo build --release
 ```
 
+On Linux, set `CRANIX_SANDBOX_SHELL` to a static shell, such as busybox, when
+you build cranix this way. The sandbox shows it as `/bin/sh`, which many
+packages need to build. The package in `nix/` has one. With a binary that was
+built without it, `sandbox-paths = /bin/sh=/path/to/busybox` does the same.
+
 ```bash
 target/release/cranix eval --expr '(import <nixpkgs> {}).hello.drvPath' -I nixpkgs=/path/to/nixpkgs
 ```
@@ -1323,9 +1328,11 @@ set to a non-empty value.
   from cache.nixos.org. With `--system FILE` it compares the closure of a NixOS
   system, of which both build what the cache lacks. When contents differ, Nix
   builds them up to eight times more, and files that vary between its own builds
-  too, such as `nixfmt`, are listed as unreproducible and do not fail the run. It runs
-  nightly on both Linux systems, with the systems `container` and `server` of
-  `tests/parity`.
+  too, such as `nixfmt`, are listed as unreproducible and do not fail the run.
+  A build that fails is repeated once and listed as repeated. It runs nightly on
+  both Linux systems in three parts each (`--part I/N`), with the systems
+  `container` and `server` of `tests/parity`. `gh workflow run parity.yml -f
+  packages=sqlite,jq` compares these packages only.
 * `tests/release-parity.py --nixpkgs DIR` evaluates the jobs of a nixpkgs
   checkout's `pkgs/top-level/release.nix` for one system with cranix and
   with Nix, compares every job's `drvPath` and writes the differences to a

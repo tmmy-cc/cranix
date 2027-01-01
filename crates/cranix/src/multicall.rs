@@ -1295,9 +1295,11 @@ pub fn run_native(n: Native) -> Result<(), String> {
             };
             if !how.is_empty() {
                 // It says what it does and prints nothing else.
-                let specs = paths
-                    .iter()
-                    .map(|p| if is_drv(p) { spec(p) } else { p.clone() });
+                // An installable names its outputs after a `^`.
+                let specs = paths.iter().map(|p| match is_drv(p) {
+                    true => spec(p).replacen('!', "^", 1),
+                    false => p.clone(),
+                });
                 let more = s(&["--installables", "--no-link"]);
                 let build = [
                     store.clone(),

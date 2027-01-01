@@ -52,6 +52,14 @@ fn dry_run_builds_nothing() {
     assert!(!err.contains("building '"), "{err}");
     assert!(!left());
 
+    let (drv, _) = run("nix-instantiate", &["x.nix", "-A", "plain"]);
+    for outputs in ["", "!out", "!*"] {
+        let spec = format!("{}{outputs}", drv.trim());
+        let (out, err) = run("nix-store", &["--realise", "--dry-run", &spec]);
+        assert_eq!(out, "");
+        assert!(err.contains("this derivation will be built:\n"), "{err}");
+    }
+
     let args = ["build", "--dry-run", "--json", "x.nix", "-A"];
     let (out, _) = run("cranix", &[&args[..], &["floating"]].concat());
     assert!(
@@ -65,6 +73,15 @@ fn dry_run_builds_nothing() {
     assert!(left());
     let (_, err) = run("nix-build", &["--dry-run", "x.nix", "-A", "plain"]);
     assert_eq!(err, "");
+
+    let one = format!("{}!out", drv.trim());
+    for how in ["--check", "--repair"] {
+        let (out, _) = run("nix-store", &["--realise", how, &one]);
+        assert!(
+            built.contains(out.trim()) && !out.trim().is_empty(),
+            "{how}: {out}"
+        );
+    }
 
     // A path that is there needs nothing, and the link stays as it is.
     fs::remove_file(root.join("result")).unwrap();
