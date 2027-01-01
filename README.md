@@ -69,7 +69,7 @@ like work the same way.
 
 cranix installs in place of Nix, as Lix does. `cranix-installer install`
 sets it up on a machine without Nix, `upgrade` switches a Nix or Lix
-install to it while keeping the store, its database, profiles and GC
+install, or an older cranix, to it while keeping the store, its database, profiles and GC
 roots, and `uninstall` reverts exactly what either changed. Each takes
 `--dry-run`. With cranix installed, `nix`, `nix-build`, `nix-env`,
 `nix-store`, `nix-shell`, `nix-channel` and the other names run cranix,
@@ -220,8 +220,9 @@ Nix's, honouring `__impureHostDeps` (within `allowed-impure-host-deps`),
 `__sandboxProfile` and `__darwinAllowLocalNetworking`. Fixed-output
 and impure derivations keep network access. In relaxed mode `__noChroot`,
 fixed-output and impure derivations build unconfined. Where the kernel does not allow
-user namespaces, `sandbox-fallback` (default `true`) builds unsandboxed with
-a warning.
+user namespaces, builds of root with build users are sandboxed without one.
+Other builds run unsandboxed there with a warning (`sandbox-fallback`, default
+`true`), except in a store below another root, where they fail.
 
 **Substitution.** Before building, `realise` asks the configured binary
 caches (default `https://cache.nixos.org`) for the missing outputs of each
@@ -1350,7 +1351,10 @@ Nix that exercise Nix itself with cranix as `nix.package`
 not flake checks): the daemon
 behind a firewall, the store database, `nix-copy-closure`, nix-serve,
 harmonia, `file://` binary caches (zstd and xz), remote builders over
-`ssh-ng://` and `nixos-rebuild switch` to a store path.
+`ssh-ng://`, `nixos-rebuild switch` to a store path, and an installation of
+NixOS with cranix alone, without network: cranix builds the system and one
+package from source on top of what the installer's store has, installs it,
+switches, reboots, rolls back and collects garbage.
 `.github/workflows/nixos-tests.yml` runs the slower ones nightly: the
 unprivileged daemon, `nix upgrade-nix` from Nix to cranix, nix-serve over
 ssh, `nixos-rebuild` with specialisations and deploying to a

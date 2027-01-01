@@ -208,7 +208,7 @@
                             <tr><th scope="row">Daemon protocol</th><td>yes</td><td>yes</td><td>partial</td><td>yes</td></tr>
                             <tr><th scope="row">Flakes</th><td>experimental</td><td>experimental</td><td>no</td><td>yes, lock files compatible with Nix</td></tr>
                             <tr><th scope="row">Hardware-backed signing</th><td>no</td><td>no</td><td>no</td><td>PKCS#11 tokens, remote signer</td></tr>
-                            <tr><th scope="row">Installer</th><td>Linux, macOS</td><td>Linux, macOS</td><td>no</td><td>Linux, macOS; upgrades Nix or Lix in place</td></tr>
+                            <tr><th scope="row">Installer</th><td>Linux, macOS</td><td>Linux, macOS</td><td>no</td><td>Linux, macOS; upgrades Nix, Lix or an older cranix in place</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -392,7 +392,7 @@
                         <li><code>nix-env</code> and <code>nix profile</code>, sharing profiles with Nix; <code>nix-shell</code>, <code>nix develop</code>, <code>nix repl</code>; shell completion for bash, zsh and fish.</li>
                         <li>Error messages in Nix 2.35.6’s format, with source positions, traces and hints, and the <code>--debugger</code>.</li>
                         <li>Over 2,100 command lines of <code>nix</code> and the <code>nix-*</code> commands print what Nix prints and exit with its status. Every change is tested against Nix this way.</li>
-                        <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix or Lix in place.</li>
+                        <li>The NixOS and nix-darwin modules, and an installer that upgrades Nix, Lix or an older cranix in place.</li>
                     </ul>
                     <h3>Target version</h3>
                     <p>cranix has a single target, Nix 2.35.6. It follows that release alone and writes only the formats of Nix 2.35.6, and it reads older data where it supports it. There is no mode that writes the formats of an earlier Nix. The daemon protocol negotiates instead: it serves clients from protocol 1.23 up, so a Nix 2.24 client and a current one both talk to a cranix daemon.</p>
@@ -692,12 +692,12 @@
                     <!-- begin releases -->
                     <h3 id="release-0.5.0">cranix 0.5.0 <span class="release-date"><time datetime="2027-01-01">2027-01-01</time></span></h3>
                     <p>cranix 0.5.0 targets Nix 2.35.6, as 0.4.0 does. It fixes security problems of all earlier releases, so an upgrade is advised.</p>
-                    <p><strong>Upgrade with the installer of this release.</strong> The one of 0.4.0 and before asks for an uninstall first. Do not do that: after a fresh install it deletes <code>/nix</code> with every package and profile in it. Run <code>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade</code> instead, which keeps them.</p>
+                    <p><strong>Upgrade with the installer of this release.</strong> The one of 0.4.0 and before asks for an uninstall first. Do not do that: after a fresh install it deletes <code>/nix</code> with every package and profile in it. Run <code>curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade</code> instead, which keeps them. On NixOS and nix-darwin, update the flake input.</p>
                     <h4>Security</h4>
                     <ul>
-                        <li>A path from a cache that needs no signature because of its content address is compared with that address, also by <code>store repair</code>. A cache could replace the contents of sources and other content-addressed paths without a trusted key. 0.4.0 is affected</li>
+                        <li>A path from a cache that needs no signature because of its content address is compared with that address, also by <code>store repair</code>. A cache could replace the contents of sources and other content-addressed paths without a trusted key. All releases up to 0.4.0 are affected</li>
                         <li>Evaluating or building a flake in a local Git repository no longer runs programs that the configuration of the repository names, as monitor, filter, pager or hook, and the same goes for Mercurial. An unpacked archive could have brought such a configuration. All releases up to 0.4.0 are affected. As in Nix, filters that the configuration of the repository or an <code>includeIf</code> for its place names, such as those of <code>git-crypt</code>, do not take part, so a changed file of theirs makes the tree dirty. A partial clone no longer downloads what it lacks</li>
-                        <li>Archives of <code>github</code>, <code>gitlab</code> and <code>sourcehut</code> inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash</li>
+                        <li>Archives of <code>github</code>, <code>gitlab</code> and <code>sourcehut</code> inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash. All releases up to 0.4.0 are affected</li>
                         <li>Damaged or hostile tar archives and NAR listings end in an error, where they could crash cranix</li>
                         <li>A builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix. All releases up to 0.4.0 are affected</li>
                     </ul>

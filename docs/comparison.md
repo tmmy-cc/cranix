@@ -72,7 +72,7 @@ target release and are updated together when it changes.
 | Configuration          | `nix.conf`, `NIX_CONFIG`, flags | same as Nix              | own options                            | Nix's files and flags, then `cranix.conf` and `CRANIX_CONFIG` |
 | Shell completion       | bash, zsh, fish             | same as Nix                  | no                                     | bash, zsh, fish, same `NIX_GET_COMPLETIONS` protocol |
 | Drop-in for `nix`      | —                           | yes                          | no (toolkit)                           | yes for the commands it has: one binary under the `nix`, `nix-*` names |
-| Installer              | multi-user, Linux and macOS | multi-user, Linux and macOS  | no                                     | multi-user, Linux and macOS; upgrades Nix or Lix in place; uninstall from a receipt |
+| Installer              | multi-user, Linux and macOS | multi-user, Linux and macOS  | no                                     | multi-user, Linux and macOS; upgrades Nix, Lix or an older cranix in place; uninstall from a receipt |
 | nixpkgs `drvPath` parity | reference                 | yes                          | yes for large parts of nixpkgs         | yes: all of `release.nix` on four systems, compared every night |
 | Outputs equal to Nix's  | reference                 | not tested here              | not tested here                        | for a sample: 30 packages built from source by both, and what two NixOS systems add to the packages of the cache, compared every night on Linux |
 
@@ -217,7 +217,7 @@ Nix's single-process, single-machine shape:
   installs the release of Nix that nixpkgs names in place of cranix.
 * `cranix-installer` installs cranix as a system's Nix on Linux and macOS
   (build users, `/nix` or an APFS volume, the daemon under systemd or
-  launchd, `nix.conf`, a shell hook), or upgrades a Nix or Lix install in
+  launchd, `nix.conf`, a shell hook), or upgrades Nix, Lix or an older cranix in
   place, keeping the store, its database, profiles and GC roots. Every
   change goes into a receipt with what reverting it needs, and
   `uninstall` reverts exactly those changes; Nix's own installer has no
