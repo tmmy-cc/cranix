@@ -24,13 +24,13 @@ server.
 
 ## Results
 
-On 1 January 2027, with databases of that day:
+On 1 January 2027 on x86_64 Linux, with databases of that day:
 
 | Tool | Components | CVEs | Also in cranix | Only in the tool | Only in cranix |
 |---|---:|---:|---:|---:|---:|
-| cranix vuln-scan | 112 | 233 | | | |
-| grype, each of the three formats | 113 | 268 | 176 | 92 | 57 |
-| sbom-cve-check, SPDX 3 | 47 | 311 | 175 | 136 | 58 |
+| cranix vuln-scan | 114 | 233 | | | |
+| grype, each of the three formats | 115 | 268 | 176 | 92 | 57 |
+| sbom-cve-check, SPDX 3 | 49 | 311 | 175 | 136 | 58 |
 
 sbom-cve-check counts builds, and not the crates and modules in them.
 
@@ -62,7 +62,51 @@ $ grype sbom:app.cdx.json --vex not-compiled.vex.json
 $ sbom-cve-check --sbom-path app.spdx.json --add-db openvex-file not-compiled.vex.json
 ```
 
-KERNEL
+## Kernel
+
+sbom-cve-check dismisses CVEs of the kernel whose files are not among the
+compiled ones. Yocto takes that list from the debug information of `vmlinux`.
+cranix has the files that the build opened, which
+`cranix sbom --format spdx3 --sources` writes into the SBOM. The comparison is a
+kernel 6.18.70 of nixos-26.11 for x86_64 with the default configuration, where
+all modules but one are built in:
+
+| Source files from | Files | CVEs that are dismissed |
+|---|---:|---:|
+| sbom-cve-check with debug information | 6,018 | 257 |
+| sbom-cve-check with the files that were opened | 29,569 | 229 |
+| cranix vuln-scan with the record of the build | 29,569 | 200 |
+
+`cranix vuln-scan` has 135 other findings in this kernel, and 114 CVEs that the
+stable series has fixed.
+
+* **28 CVEs are dismissed by debug information only.** The source files of 27
+  were not compiled, but headers that the CVE names were read: the build keeps
+  them for modules made later, and `bash` and `strip` go through them. cranix
+  counts a file that any program read as one that may be in use. It has no
+  finding for the other CVE.
+* **29 CVEs are dismissed by sbom-cve-check only.** For 20 of them, the files
+  that the CVE names are not in this version of the kernel, such as
+  `kernel/sched/ext/ext.c`. The code may have had another name, so cranix leaves
+  them to a person. It has no finding for the other 9.
+
+cranix dismisses nothing that sbom-cve-check keeps.
+
+## Images
+
+The example system of [`examples/nixos`](../examples/nixos) with its disk image,
+on a runner of GitHub:
+
+| Document | Seconds | MB | Components |
+|---|---:|---:|---:|
+| CycloneDX | 12 | below 1 | 297 |
+| CycloneDX, `--profile bsi` | 7 | 33 | 297 |
+| SPDX 3 | 3 | 1 | 544 packages |
+| SPDX 3, `--profile bsi` | 6 | 23 | 571 packages |
+
+The first one includes the evaluation, which the others take from the cache.
+`cranix cra find` leads from the image to the release that it belongs to, and so
+to its SBOM, and `cranix cra verify --artifact` checks it.
 
 ## Running the comparison
 
