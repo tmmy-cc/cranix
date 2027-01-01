@@ -27,7 +27,8 @@ The directory of a release has:
 | `scan.json` | The report of the scan |
 | `not-compiled.vex.json` | The vulnerabilities in code that was not compiled, as OpenVEX |
 | `sources.tar.gz` | The sources, with `--source-archive` |
-| `release.json` | An in-toto statement with the hash of each file, the product, its version, the end of support and the open findings |
+| `parts/01.provenance.json`, … | The same for each `--part` |
+| `release.json` | An in-toto statement with the hash of each file, the product, its version, the end of support, the open findings and the shipped files |
 | `release.dsse.json` | The same statement, signed with the keys of `secret-key-files`, with `--sign` |
 
 * The name and the version come from the package. `--product` and
@@ -42,6 +43,31 @@ The directory of a release has:
 * `cranix cra verify releases/app-1.4 --public-key KEY` checks the signature
   and the files. The other commands check the hashes of the files that they
   read against `release.json`, and do not check the signature.
+
+### The files that are shipped
+
+```console
+$ cranix cra release .#nixosConfigurations.gateway -o releases --artifact .#image --artifact manual.pdf --part .#uboot --sign
+$ cranix cra find disk.raw releases
+gateway 26.11: disk.raw (releases/gateway-26.11)
+$ cranix cra verify releases/gateway-26.11 --artifact disk.raw --public-key KEY
+```
+
+`release.json` gives the size, the SHA-256 and the SHA-512 of the files of each
+`--artifact`.
+
+* **A package**, such as an image, is built, and refused unless the derivation
+  of the released system is among the inputs of its build. `builtFromRelease`
+  notes that. It does not tell that the system is in the image, or what else is.
+* **A file** is taken as it is, and `builtFromRelease` is `null`. So is an image
+  that another tool has signed or compressed after the build.
+* **`--part`** adds the runtime closure of a package that the system does not
+  refer to, such as U-Boot, to the SBOM and the scan. Its provenance and sources
+  go to `parts/`. **`--merge`** adds the components of a CycloneDX document, for
+  firmware that Nix does not build.
+* **A warning** names boot loaders and firmware that an image takes in and the
+  SBOM lacks, unless a statement of `--vex` names them. It goes by the names of
+  the packages that the scripts of the image take as inputs, so it can miss some.
 
 ### An SBOM by BSI TR-03183-2
 

@@ -12,10 +12,8 @@ use cranix_store::binary_cache::{BinaryCache, read_signers};
 use cranix_store::substitute::{open_cache, trusted_keys};
 use serde_json::Value;
 
-use crate::{
-    Cli, build_options, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error,
-    sbom_cmd,
-};
+use crate::sbom_cmd::{self, Evaluated};
+use crate::{Cli, build_options, flake_cmd};
 
 const USAGE: &str = "usage: cranix provenance [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o FILE] [--sign] [--to URL]
        cranix provenance verify [FILE | --from URL PATH...] [--public-key KEY]...";
@@ -37,32 +35,7 @@ pub fn cmd_provenance(cli: &Cli, args: &[String]) -> Result<(), String> {
             _ => rest.push(a),
         }
     }
-    let flags = flake_cmd::take_flake_flags(&mut rest)?;
-    let t = parse_target(&rest, &[])?;
-    if let Some(f) = t.flags.iter().next() {
-        return Err(format!("provenance: unknown flag '{f}'\n{USAGE}"));
-    }
-    let installable = t
-        .file
-        .clone()
-        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
-    let ev = match &installable {
-        Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
-        None => new_eval(cli)?,
-    };
-    let value = match &installable {
-        Some(spec) => flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
-            .map(|s| s.value),
-        None => eval_target(&ev, cli, &t),
-    }
-    .map_err(|e| render_error(&ev, cli, &e))?;
-    // A NixOS configuration stands for its system.
-    let (value, _) = sbom_cmd::nixos_parts(&ev, &value).unwrap_or((value, Vec::new()));
-    let mut drvs = Vec::new();
-    collect_drvs(&ev, cli, &value, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
-    if drvs.is_empty() {
-        return Err("provenance: the expression names no derivation".into());
-    }
+    let Evaluated { ev, drvs, .. } = sbom_cmd::evaluate(cli, "provenance", USAGE, rest)?;
     flake_cmd::realise(&ev, cli, &drvs)?;
 
     let keys = if sign || to.is_some() {

@@ -11,6 +11,7 @@ use cranix_core::hash::{Hash, HashAlgo, HashSink};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::artifact::Artifact;
 use crate::provenance::STATEMENT_TYPE;
 use crate::spdx::rfc3339;
 use crate::vuln::{Finding, Severity};
@@ -27,6 +28,9 @@ pub const COMPILED: &str = "compiled-sources.json";
 pub const SCAN: &str = "scan.json";
 pub const NOT_COMPILED: &str = "not-compiled.vex.json";
 pub const SOURCES: &str = "sources.tar.gz";
+/// The directory with the provenance and the sources of the parts that were
+/// included.
+pub const PARTS: &str = "parts";
 /// The directory with the assessments of people.
 pub const VEX: &str = "vex";
 
@@ -149,6 +153,8 @@ pub struct Release {
     pub digest: String,
     /// The findings that were open, by identifier and component.
     pub findings: BTreeMap<String, BTreeMap<String, Seen>>,
+    /// The files that are shipped.
+    pub artifacts: Vec<Artifact>,
     subject: Vec<(String, String)>,
 }
 
@@ -203,6 +209,12 @@ impl Release {
             support_until: time("supportUntil")?,
             digest: Hash::sha256(data).to_base16(),
             findings,
+            artifacts: p["artifacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Artifact::read)
+                .collect::<Result<_>>()?,
             subject,
         })
     }

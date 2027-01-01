@@ -10,8 +10,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use cranix_core::StorePath;
 use cranix_core::signing::PublicKey;
 use cranix_sbom::affected::{self, Evidence};
+use cranix_sbom::artifact::{self, Artifact, Digest, unlisted_boot_parts};
 use cranix_sbom::cra::{self, Case, Effect, News, Release, parts};
 use cranix_sbom::dsse;
 use cranix_sbom::spdx::rfc3339;
@@ -20,18 +22,21 @@ use cranix_store::binary_cache::read_signers;
 use cranix_store::substitute::trusted_keys;
 use serde_json::{Value, json};
 
+use crate::sbom_cmd::Evaluated;
 use crate::vuln_cmd::{self, Outcome, Scanner, describe, exit, now};
-use crate::{Cli, compiled_cmd, provenance_cmd, sbom_cmd, source_archive_cmd};
+use crate::{Cli, compiled_cmd, flake_cmd, provenance_cmd, sbom_cmd, source_archive_cmd};
 
 const USAGE: &str = "usage: cranix cra release [FILE | --expr E | INSTALLABLE] [-A ATTR] -o DIR [--product NAME] [--product-version V]
                           [--support-until DATE] [--vex FILE]... [--sources FILE|DIR]... [--source-archive] [--sign]
+                          [--artifact FILE|INSTALLABLE]... [--part FILE|INSTALLABLE]... [--merge DOC]...
                           [--scan-binaries] [--scan-sources] [--profile bsi --creator EMAIL|URL]
                           [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra watch DIR [--vex FILE]... [--all] [--dry-run] [--report FILE]
                           [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra report CVE DIR [--aware TIME] [--fix-available TIME] [--vex FILE]... [--json] [-o FILE]
                           [--db DIR] [--max-db-age DURATION] [--fetch-fixes]
-       cranix cra verify RELEASE-DIR... [--public-key KEY]...";
+       cranix cra find FILE DIR
+       cranix cra verify RELEASE-DIR... [--artifact FILE]... [--public-key KEY]...";
 
 /// The file in the directory of the releases with what `watch` has seen.
 const STATE: &str = "watch.json";
@@ -41,6 +46,7 @@ pub fn cmd_cra(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some((c, rest)) if c == "release" => release(cli, rest),
         Some((c, rest)) if c == "watch" => watch(cli, rest),
         Some((c, rest)) if c == "report" => report(cli, rest),
+        Some((c, rest)) if c == "find" => find(rest),
         Some((c, rest)) if c == "verify" => verify(cli, rest),
         _ => Err(USAGE.into()),
     }
@@ -163,6 +169,10 @@ struct Wanted {
     package: Vec<String>,
     /// The options of `sbom`.
     scans: Vec<String>,
+    /// What is shipped: files, and installables that make some.
+    artifacts: Vec<String>,
+    /// Parts of the product that the package does not refer to.
+    parts: Vec<String>,
 }
 
 /// The start of the names of directories that are not complete yet.
@@ -232,7 +242,11 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--source-archive" => w.source_archive = true,
             "--sign" => sign = true,
             "--scan-binaries" | "--scan-sources" => w.scans.push(a.clone()),
-            "--profile" | "--creator" => w.scans.extend([a.clone(), value(&mut it, a)?]),
+            "--artifact" => w.artifacts.push(value(&mut it, a)?),
+            "--part" => w.parts.push(value(&mut it, a)?),
+            "--merge" | "--profile" | "--creator" => {
+                w.scans.extend([a.clone(), value(&mut it, a)?])
+            }
             _ => w.package.push(a.clone()),
         }
     }
@@ -331,10 +345,30 @@ fn collect(
         args.extend_from_slice(more);
         args
     };
-    sbom_cmd::cmd_sbom(cli, &to("-o", cra::SBOM, &w.scans))?;
+    let mut scans = w.scans.clone();
+    for i in &w.parts {
+        scans.extend(["--part".to_string(), i.clone()]);
+    }
+    sbom_cmd::cmd_sbom(cli, &to("-o", cra::SBOM, &scans))?;
     provenance_cmd::cmd_provenance(cli, &to("-o", cra::PROVENANCE, &[]))?;
     if w.source_archive {
         source_archive_cmd::cmd_source_archive(cli, &to("--tarball", cra::SOURCES, &[]))?;
+    }
+    let for_parts = sbom_cmd::flake_args(&w.package)?;
+    for (i, spec) in w.parts.iter().enumerate() {
+        let of = |flag: &str, file: String| {
+            let to = dir.join(file).to_string_lossy().into_owned();
+            [vec![spec.clone(), flag.to_string(), to], for_parts.clone()].concat()
+        };
+        let parts = dir.join(cra::PARTS);
+        std::fs::create_dir_all(&parts)
+            .map_err(|e| format!("creating '{}': {e}", parts.display()))?;
+        let name = format!("{}/{:02}", cra::PARTS, i + 1);
+        provenance_cmd::cmd_provenance(cli, &of("-o", format!("{name}.{}", cra::PROVENANCE)))?;
+        if w.source_archive {
+            let args = of("--tarball", format!("{name}.{}", cra::SOURCES));
+            source_archive_cmd::cmd_source_archive(cli, &args)?;
+        }
     }
     let path = dir.join(cra::SBOM);
     let sbom = parse(&read(&path)?, &path)?;
@@ -344,7 +378,7 @@ fn collect(
     // have changed between them.
     let root = &sbom["metadata"]["component"];
     let path = dir.join(cra::PROVENANCE);
-    let mut built = BTreeSet::new();
+    let (mut built, mut derivations) = (BTreeSet::new(), BTreeSet::new());
     for st in serde_json::Deserializer::from_slice(&read(&path)?).into_iter::<Value>() {
         let st = st.map_err(|e| format!("parsing '{}': {e}", path.display()))?;
         let drv = &st["predicate"]["buildDefinition"]["externalParameters"]["derivation"];
@@ -356,6 +390,7 @@ fn collect(
             return Err("cra release: the package changed while its documents were made".into());
         }
         built.insert(out.to_string());
+        derivations.extend(drv.as_str().map(str::to_string));
     }
 
     let sources = match w.sources.is_empty() {
@@ -390,6 +425,27 @@ fn collect(
             .and_then(|()| std::fs::write(&to, data))
             .map_err(|e| format!("writing '{}': {e}", to.display()))?;
     }
+    let listed = |drv: &str| {
+        let of = targets.iter().find(|t| t.bom_ref == drv);
+        derivations.contains(drv) || of.is_some()
+    };
+    let assessed = |name: &str| {
+        let products = statements.iter().flat_map(|s| &s.products);
+        products
+            .filter_map(|p| vuln::parse_purl(p))
+            .any(|p| p.1 == name)
+    };
+    let mut artifacts = Vec::new();
+    for a in &w.artifacts {
+        artifacts.extend(shipped(
+            cli,
+            a,
+            &for_parts,
+            &derivations,
+            &listed,
+            &assessed,
+        )?);
+    }
     let scanner = common.scanner(cli, db);
     let o = scanner
         .run(&targets, &statements, &evidence)
@@ -417,6 +473,7 @@ fn collect(
         "supportUntil": w.support_until,
         "component": root["bom-ref"],
         "outputs": built,
+        "artifacts": artifacts.iter().map(Artifact::json).collect::<Vec<_>>(),
         "recordedBuilds": evidence.len(),
         "components": targets.len(),
         "database": rfc3339(db.updated),
@@ -429,6 +486,70 @@ fn collect(
         })).collect::<Vec<_>>(),
     });
     Ok((predicate, o))
+}
+
+/// The files that `spec` names: itself, or those of the outputs of an
+/// installable, which has to be built from one of the `released`
+/// derivations.
+fn shipped(
+    cli: &Cli,
+    spec: &str,
+    flake_args: &[String],
+    released: &BTreeSet<String>,
+    listed: &dyn Fn(&str) -> bool,
+    assessed: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Artifact>, String> {
+    let path = Path::new(spec);
+    if !flake_cmd::is_installable(spec) && path.is_file() && !spec.ends_with(".nix") {
+        let name = path.file_name().unwrap_or_default();
+        return Ok(vec![Artifact {
+            name: name.to_string_lossy().into_owned(),
+            digest: Digest::of(path)?,
+            derivation: None,
+        }]);
+    }
+    let args = [vec![spec.to_string()], flake_args.to_vec()].concat();
+    let Evaluated { ev, drvs, .. } = sbom_cmd::evaluate(cli, "cra release", USAGE, args)?;
+    let store = &ev.store;
+    let mut out = Vec::new();
+    for (drv, output) in drvs {
+        let key = store.dir.print(&drv);
+        let graph = cranix_sbom::release::graph(store, std::slice::from_ref(&drv))?;
+        if !graph.keys().any(|d| released.contains(&store.dir.print(d))) {
+            return Err(format!(
+                "cra release: '{spec}' is not built from what is released: {key} does not need it"
+            ));
+        }
+        let is_listed = |d: &StorePath| listed(&store.dir.print(d));
+        for d in unlisted_boot_parts(&graph, std::slice::from_ref(&drv), &is_listed) {
+            let (name, version) = cranix_sbom::name_version(&graph[&d]);
+            if !assessed(&name) {
+                eprintln!(
+                    "warning: '{spec}' takes in {name} {}, which is not in the SBOM; --part adds it",
+                    version.unwrap_or_default()
+                );
+            }
+        }
+        for made in flake_cmd::realise(&ev, cli, &[(drv.clone(), output)])? {
+            let path = store.dir.parse(&made)?;
+            let mut files = artifact::files(&store.resolve(&made))?;
+            if files.is_empty() {
+                return Err(format!("cra release: '{made}' has no files to ship"));
+            }
+            for (name, file) in files.drain(..) {
+                let name = match name.is_empty() {
+                    true => path.name().to_string(),
+                    false => name,
+                };
+                out.push(Artifact {
+                    name,
+                    digest: Digest::of(&file)?,
+                    derivation: Some(key.clone()),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 // ---- kept releases ----
@@ -753,12 +874,46 @@ fn report(cli: &Cli, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Names the releases that have a file.
+fn find(args: &[String]) -> Result<(), String> {
+    let [file, top] = args else {
+        return Err(format!(
+            "cra find needs a file and the directory of the releases\n{USAGE}"
+        ));
+    };
+    let want = Digest::of(Path::new(file))?;
+    let mut found = 0;
+    for r in releases(Path::new(top))? {
+        for a in r.artifacts.iter().filter(|a| a.digest == want) {
+            println!(
+                "{} {}: {} ({})",
+                r.product,
+                r.version,
+                a.name,
+                Path::new(top).join(&r.dir).display()
+            );
+            found += 1;
+        }
+    }
+    match found {
+        0 => Err(format!(
+            "no release in '{top}' has '{file}', with the SHA-256 digest {}",
+            want.sha256
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut keys: Vec<PublicKey> = trusted_keys(&cli.settings.trusted_public_keys);
-    let mut dirs = Vec::new();
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--artifact" => {
+                let f = value(&mut it, a)?;
+                files.push((Digest::of(Path::new(&f))?, f));
+            }
             "--public-key" => keys.push(provenance_cmd::read_key(&value(&mut it, a)?)?),
             f if f.starts_with('-') => {
                 return Err(format!("cra verify: unknown flag '{f}'\n{USAGE}"));
@@ -773,7 +928,7 @@ fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
     let mut failed = 0;
     for d in &dirs {
-        match verify_one(d, &keys) {
+        match verify_one(d, &keys, &files) {
             Ok(line) => println!("{line}"),
             Err(e) => {
                 eprintln!("error: '{}': {e}", d.display());
@@ -790,7 +945,11 @@ fn verify(cli: &Cli, args: &[String]) -> Result<(), String> {
     }
 }
 
-fn verify_one(dir: &Path, keys: &[PublicKey]) -> Result<String, String> {
+fn verify_one(
+    dir: &Path,
+    keys: &[PublicKey],
+    files: &[(Digest, String)],
+) -> Result<String, String> {
     let (plain, signed) = (dir.join(cra::MANIFEST), dir.join(cra::ENVELOPE));
     let data = read(&plain)?;
     let st = parse(&data, &plain)?;
@@ -803,6 +962,11 @@ fn verify_one(dir: &Path, keys: &[PublicKey]) -> Result<String, String> {
     }
     let r = Release::parse("", &data)?;
     r.check(dir)?;
+    for (digest, name) in files {
+        if !r.artifacts.iter().any(|a| a.digest == *digest) {
+            return Err(format!("'{name}' is no file of this release"));
+        }
+    }
     Ok(format!(
         "{} {} of {}: signed by {}",
         r.product,

@@ -291,6 +291,16 @@ const CREATOR: Opt = o!(
     &[Any],
     "the email address or URL of who makes the SBOM, default the setting sbom-creator"
 );
+const MERGE: Opt = o!(
+    &["--merge"],
+    &[File],
+    "merge the components of another SBOM document"
+);
+const PART: Opt = o!(
+    &["--part"],
+    &[Installable],
+    "add a package that is shipped and that the other does not refer to, such as a boot loader"
+);
 const EXPR: Opt = o!(
     &["-E", "--expr"],
     &[Any],
@@ -1441,11 +1451,8 @@ pub const COMMANDS: &[Cmd] = &[
                 &[],
                 "do not fetch the vendored dependencies of fixed-output derivations"
             ),
-            o!(
-                &["--merge"],
-                &[File],
-                "merge the components of another SBOM document"
-            ),
+            MERGE,
+            PART,
             SBOM_PROFILE,
             CREATOR,
             o!(
@@ -1674,6 +1681,13 @@ pub const COMMANDS: &[Cmd] = &[
                         &[File],
                         "the builds' compiled source files, as a statement of compiled-sources or a directory of records"
                     ),
+                    o!(
+                        &["--artifact"],
+                        &[Installable],
+                        "a file that is shipped, or a package that makes some"
+                    ),
+                    PART,
+                    MERGE,
                     o!(&["--source-archive"], &[], "keep the sources as well"),
                     o!(
                         &["--sign"],
@@ -1764,6 +1778,7 @@ pub const COMMANDS: &[Cmd] = &[
                 ],
                 Some(File)
             ),
+            c!("find", &[], Some(File)),
             c!(
                 "report",
                 &[
@@ -1800,11 +1815,18 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             c!(
                 "verify",
-                &[o!(
-                    &["--public-key"],
-                    &[Any],
-                    "a public key or a file with one, to trust as well"
-                )],
+                &[
+                    o!(
+                        &["--artifact"],
+                        &[File],
+                        "a file that the releases have to name"
+                    ),
+                    o!(
+                        &["--public-key"],
+                        &[Any],
+                        "a public key or a file with one, to trust as well"
+                    )
+                ],
                 Some(File)
             ),
         ],

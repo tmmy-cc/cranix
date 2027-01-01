@@ -14,10 +14,8 @@ use cranix_store::binary_cache::redact_url;
 use cranix_store::select::{Filter, Selector};
 use cranix_store::substitute::open_cache;
 
-use crate::{
-    Cli, collect_drvs, copy_cmd, eval_target, flake_cmd, new_eval, parse_target, render_error,
-    sbom_cmd,
-};
+use crate::sbom_cmd::{self, Evaluated};
+use crate::{Cli, copy_cmd, flake_cmd};
 
 const USAGE: &str = "usage: cranix source-archive [FILE | --expr E | INSTALLABLE] [-A ATTR]
                              (-o DIR | --tarball FILE | --to URL) [--drvs] [--no-fetch]
@@ -62,34 +60,7 @@ pub fn cmd_source_archive(cli: &Cli, args: &[String]) -> Result<(), String> {
             ));
         }
     };
-    let flags = flake_cmd::take_flake_flags(&mut rest)?;
-    let t = parse_target(&rest, &[])?;
-    if let Some(f) = t.flags.iter().next() {
-        return Err(format!("source-archive: unknown flag '{f}'\n{USAGE}"));
-    }
-    let installable = t
-        .file
-        .clone()
-        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
-    let ev = match &installable {
-        Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
-        None => new_eval(cli)?,
-    };
-    let value = match &installable {
-        Some(spec) => flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
-            .map(|s| s.value),
-        None => eval_target(&ev, cli, &t),
-    }
-    .map_err(|e| render_error(&ev, cli, &e))?;
-    // A NixOS configuration stands for its system.
-    let system = sbom_cmd::nixos_parts(&ev, &value).map(|(top, _)| top);
-    let target = system.as_ref().unwrap_or(&value);
-    let mut drvs = Vec::new();
-    collect_drvs(&ev, cli, target, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
-    if drvs.is_empty() {
-        return Err("source-archive: the expression names no derivation".into());
-    }
-    let meta = sbom_cmd::package_meta(&ev, &value);
+    let Evaluated { ev, drvs, meta } = sbom_cmd::evaluate(cli, "source-archive", USAGE, rest)?;
     let roots: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
     let graph = release::graph(&ev.store, &roots)?;
     let failed = if fetch {

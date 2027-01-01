@@ -9,6 +9,7 @@
 //! [`cyclonedx`], [`spdx`] and [`spdx3`] write the result; all are deterministic.
 
 pub mod affected;
+pub mod artifact;
 pub mod binaries;
 pub mod bsi;
 pub mod compiled;
@@ -342,6 +343,9 @@ pub struct Options {
     pub scan_binaries: bool,
     /// Read lock files in the unpacked sources of packages.
     pub scan_sources: bool,
+    /// Outputs of parts that are shipped beside the roots, whose closures
+    /// the root depends on as well.
+    pub parts: Vec<StorePath>,
 }
 
 /// The derivations of vendored dependencies (`cargoDeps`, `goModules`)
@@ -671,7 +675,7 @@ pub fn collect(
     let (cands, by_output) = build_graph(store, drvs);
     // The runtime closure, with references.
     let mut refs: BTreeMap<StorePath, BTreeSet<StorePath>> = BTreeMap::new();
-    let mut todo: Vec<StorePath> = roots.to_vec();
+    let mut todo: Vec<StorePath> = roots.iter().chain(&opts.parts).cloned().collect();
     while let Some(p) = todo.pop() {
         if refs.contains_key(&p) {
             continue;
@@ -806,6 +810,14 @@ pub fn collect(
             }
         }
         deps.insert("root".into(), d);
+    }
+    for p in &opts.parts {
+        let on = match comp_of(p) {
+            Some(k) => BTreeSet::from([k]),
+            None => reach(p, &refs, &comp_of, &mut reach_memo, &mut BTreeSet::new()),
+        };
+        let on = on.into_iter().filter(|k| *k != root.key);
+        deps.entry(root.key.clone()).or_default().extend(on);
     }
     let loose = refs
         .keys()

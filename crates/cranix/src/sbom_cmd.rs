@@ -15,7 +15,7 @@ use cranix_sbom::{
 use crate::{Cli, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error};
 
 const USAGE: &str = "usage: cranix sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx|spdx3] [-o FILE]
-                   [--build-time] [--scan-binaries] [--scan-sources] [--no-fetch-deps] [--merge DOC]...
+                   [--build-time] [--scan-binaries] [--scan-sources] [--no-fetch-deps] [--merge DOC]... [--part FILE|INSTALLABLE]...
                    [--profile bsi --creator EMAIL|URL] [--write-vex FILE] [--sources FILE|DIR]...
        cranix sbom lock Cargo.lock|package-lock.json [--format cyclonedx|spdx|spdx3] [-o FILE]
        cranix sbom check FILE [--profile bsi] [--json]";
@@ -134,7 +134,7 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
         sources: Vec::new(),
     };
     let mut opts = Options::default();
-    let mut merge = Vec::new();
+    let (mut merge, mut parts) = (Vec::new(), Vec::new());
     let mut fetch_deps = true;
     let mut build_time = false;
     let (mut bsi, mut creator, mut vex) = (false, None, None);
@@ -164,6 +164,7 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
                 profile(it.next().as_deref())?;
                 bsi = true;
             }
+            "--part" => parts.push(it.next().ok_or("--part requires an argument")?),
             "--sources" => out
                 .sources
                 .push(it.next().ok_or("--sources requires an argument")?.into()),
@@ -217,45 +218,21 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
         };
         return write(&lock::from_file(std::path::Path::new(file))?, &out);
     }
-    let mut args = rest;
-    let flags = flake_cmd::take_flake_flags(&mut args)?;
-    let t = parse_target(&args, &[])?;
-    if let Some(f) = t.flags.iter().next() {
-        return Err(format!("sbom: unknown flag '{f}'\n{USAGE}"));
+    let for_parts = flake_args(&rest)?;
+    let Evaluated { ev, drvs, mut meta } = evaluate(cli, "sbom", USAGE, rest)?;
+    let mut drv_paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
+    if build_time && !parts.is_empty() {
+        return Err("sbom: --part adds built files, and --build-time lists none".into());
     }
-    let installable = t
-        .file
-        .clone()
-        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
-    let ev = match &installable {
-        Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
-        None => new_eval(cli)?,
-    };
-    let value = match &installable {
-        Some(spec) => flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
-            .map(|s| s.value),
-        None => eval_target(&ev, cli, &t),
+    for spec in parts {
+        let args = [vec![spec], for_parts.clone()].concat();
+        let part = evaluate(cli, "sbom", USAGE, args)?;
+        drv_paths.extend(part.drvs.iter().map(|(d, _)| d.clone()));
+        for p in flake_cmd::realise(&part.ev, cli, &part.drvs)? {
+            opts.parts.push(ev.store.dir.parse(&p)?);
+        }
+        meta.extend(part.meta);
     }
-    .map_err(|e| render_error(&ev, cli, &e))?;
-    // A NixOS configuration stands for its system, and its packages carry
-    // the metadata.
-    let (target, extra) = nixos_parts(&ev, &value).unwrap_or((value.clone(), Vec::new()));
-    let mut drvs = Vec::new();
-    collect_drvs(&ev, cli, &target, &mut drvs).map_err(|e| render_error(&ev, cli, &e))?;
-    if drvs.is_empty() {
-        return Err("sbom: the expression names no derivation".into());
-    }
-    let mut meta = HashMap::new();
-    let mut walker = Walker {
-        ev: &ev,
-        meta: &mut meta,
-        seen: BTreeSet::new(),
-    };
-    walker.walk(&target, 0);
-    for v in &extra {
-        walker.walk(v, 0);
-    }
-    let drv_paths: Vec<StorePath> = drvs.iter().map(|(d, _)| d.clone()).collect();
     let mut sbom = if build_time {
         cranix_sbom::collect_build_time(&ev.store, &drv_paths, &meta, &opts)?
     } else {
@@ -307,6 +284,62 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
         Some(c) => write_cyclonedx(bsi::document(&ev.store, &sbom, &c, now())?, &out),
         None => write(&sbom, &out),
     }
+}
+
+/// The options for flakes among `args`, such as `--impure`, which count for
+/// the other installables of a command as well.
+pub(crate) fn flake_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut others = args.to_vec();
+    flake_cmd::take_flake_flags(&mut others)?;
+    let mut others = others.iter().peekable();
+    let is_option = |a: &&String| others.next_if_eq(a).is_none();
+    Ok(args.iter().filter(is_option).cloned().collect())
+}
+
+/// What the arguments of a command that name a package stand for.
+pub(crate) struct Evaluated {
+    pub ev: std::rc::Rc<Eval>,
+    /// The derivations with the output each names.
+    pub drvs: Vec<(StorePath, String)>,
+    pub meta: HashMap<StorePath, Meta>,
+}
+
+/// Evaluates a file, an expression or an installable. A NixOS configuration
+/// stands for its system, and its packages carry the metadata.
+pub(crate) fn evaluate(
+    cli: &Cli,
+    command: &str,
+    usage: &str,
+    mut args: Vec<String>,
+) -> Result<Evaluated, String> {
+    let flags = flake_cmd::take_flake_flags(&mut args)?;
+    let t = parse_target(&args, &[])?;
+    if let Some(f) = t.flags.iter().next() {
+        return Err(format!("{command}: unknown flag '{f}'\n{usage}"));
+    }
+    let installable = t
+        .file
+        .clone()
+        .filter(|f| t.expr.is_none() && flake_cmd::is_installable(f));
+    let ev = match &installable {
+        Some(_) => flake_cmd::new_eval(cli, flags.impure)?,
+        None => new_eval(cli)?,
+    };
+    let value = match &installable {
+        Some(spec) => flake_cmd::eval_installable(&ev, cli, &flags, spec, flake_cmd::Kind::Build)
+            .map(|s| s.value),
+        None => eval_target(&ev, cli, &t),
+    }
+    .map_err(|e| render_error(&ev, cli, &e))?;
+    let system = nixos_parts(&ev, &value).map(|(top, _)| top);
+    let mut drvs = Vec::new();
+    collect_drvs(&ev, cli, system.as_ref().unwrap_or(&value), &mut drvs)
+        .map_err(|e| render_error(&ev, cli, &e))?;
+    if drvs.is_empty() {
+        return Err(format!("{command}: the expression names no derivation"));
+    }
+    let meta = package_meta(&ev, &value);
+    Ok(Evaluated { ev, drvs, meta })
 }
 
 fn attr(ev: &Eval, v: &Value, path: &[&str]) -> Option<Value> {

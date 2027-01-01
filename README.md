@@ -440,7 +440,8 @@ store, the references come from a scan for the hashes of the build graph.
 * `cranix sbom lock Cargo.lock|package-lock.json` writes the SBOM of a lock
   file, and `--merge DOC` adds the components of CycloneDX documents to an
   SBOM, with their licences, creators, hashes and the components inside them.
-  Of several with the same `bom-ref`, the first stays.
+  Of several with the same `bom-ref`, the first stays. `--part PACKAGE` adds a
+  package that is shipped as well, such as a boot loader.
 * SPDX 3.0.1 has a `build_Build` for each derivation. `--sources FILE|DIR`, with
   the records of `cranix compiled-sources`, lists the source files that the
   compilers read as inputs of the build, which `sbom-cve-check` uses to leave

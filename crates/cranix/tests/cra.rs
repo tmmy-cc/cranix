@@ -507,3 +507,104 @@ fn another_product_is_named() {
     let want = "not affected: the scan took it for another product than openssl 3 (generated, and named after openssl 3.0.20); check it";
     assert!(draft.contains(want), "{draft}");
 }
+
+#[test]
+fn shipped_files_lead_to_their_release() {
+    let env = Env::new("artifact");
+    env.db(&[], &[]);
+    // The helper functions and the package are those of `Env::release`.
+    let image = |name: &str, of: &str| {
+        let text = format!(
+            r#"let
+              sh = name: text: derivation {{
+                inherit name; system = builtins.currentSystem; builder = "/bin/sh";
+                args = [ "-c" text ];
+              }};
+              dep = sh "openssl-3.0.14" "echo openssl > $out";
+              gateway = sh "gateway-1.0" "echo ${{dep}} > $out";
+              uboot = derivation {{
+                name = "uboot-board-2026.10"; system = builtins.currentSystem;
+                builder = "/bin/sh"; src = "x"; args = [ "-c" "echo boot > $out" ];
+              }};
+            in {of}"#
+        );
+        fs::write(env.root.join(name), text).unwrap();
+        env.path(name)
+    };
+    let disk = image(
+        "disk.nix",
+        r#"sh "disk.raw" "echo ${gateway} ${uboot} > $out""#,
+    );
+    let uboot = image("uboot.nix", "uboot");
+    let other = image("other.nix", r#"sh "other.raw" "echo ${uboot} > $out""#);
+    fs::write(env.root.join("manual.pdf"), "read me").unwrap();
+    let manual = env.path("manual.pdf");
+
+    let (code, _, err) = env.release("3.0.14", "1.0", &["--artifact", &other]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("is not built from what is released"), "{err}");
+    assert!(env.kept().is_empty());
+
+    let files = ["--sign", "--artifact", &disk, "--artifact", &manual];
+    let (code, _, err) = env.release("3.0.14", "1.0", &files);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("takes in uboot-board 2026.10"), "{err}");
+    let p = env.json("kept/gateway-1.0/release.json")["predicate"].clone();
+    assert_eq!(p["artifacts"][0]["name"], "disk.raw");
+    assert_eq!(p["artifacts"][0]["builtFromRelease"], true);
+    assert_eq!(p["artifacts"][1]["name"], "manual.pdf");
+    assert_eq!(p["artifacts"][1]["size"], 7);
+    assert_eq!(p["artifacts"][1]["builtFromRelease"], Value::Null);
+
+    // The part that the package does not refer to becomes a component, and
+    // its build is recorded.
+    let more = [
+        &files[..],
+        &["--product", "box", "--part", &uboot, "--source-archive"],
+    ]
+    .concat();
+    let (code, _, err) = env.release("3.0.14", "1.0", &more);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("takes in uboot"), "{err}");
+    let dir = env.root.join("kept/box-1.0");
+    assert!(dir.join("parts/01.provenance.json").exists());
+    assert!(dir.join("parts/01.sources.tar.gz").exists());
+    let sbom = env.json("kept/box-1.0/sbom.cdx.json");
+    let root = &sbom["metadata"]["component"]["bom-ref"];
+    let of = |r: &Value| {
+        let all = sbom["dependencies"].as_array().unwrap();
+        all.iter().find(|d| d["ref"] == *r).unwrap()["dependsOn"].clone()
+    };
+    let on = of(root).to_string();
+    assert!(on.contains("uboot-board") && on.contains("openssl"), "{on}");
+
+    // From the file back to the releases.
+    let built = p["artifacts"][0]["derivation"].as_str().unwrap();
+    assert!(built.ends_with("-disk.raw.drv"), "{built}");
+    let out = env.ok(&["build", "-f", &disk, "--no-link", "--print-out-paths"]);
+    // The store directory is /nix/store below the store's root on Linux.
+    let real = match std::path::Path::new(out.trim()).exists() {
+        true => out.trim().to_string(),
+        false => format!("{}{}", env.path("store"), out.trim()),
+    };
+    let kept = env.path("kept");
+    let found = env.ok(&["cra", "find", &real, &kept]);
+    assert_eq!(found.lines().count(), 2, "{found}");
+    assert!(found.contains("gateway 1.0: disk.raw"), "{found}");
+    let (code, _, err) = env.run(&["cra", "find", &disk, &kept]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no release in"), "{err}");
+
+    let o = Command::new(CRANIX)
+        .args(["key", "convert-secret-to-public"])
+        .stdin(fs::File::open(env.root.join("key.sec")).unwrap())
+        .output()
+        .unwrap();
+    let key = String::from_utf8(o.stdout).unwrap();
+    let dir = env.path("kept/gateway-1.0");
+    let verify = ["cra", "verify", &dir, "--public-key", key.trim()];
+    env.ok(&[&verify[..], &["--artifact", &real]].concat());
+    let (code, _, err) = env.run(&[&verify[..], &["--artifact", &disk]].concat());
+    assert_eq!(code, 1);
+    assert!(err.contains("is no file of this release"), "{err}");
+}
