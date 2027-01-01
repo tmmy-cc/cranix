@@ -280,6 +280,17 @@ pub const FLAKE_OPTS: &[Opt] = &[
     ),
 ];
 
+/// The profile of an SBOM.
+const SBOM_PROFILE: Opt = o!(
+    &["--profile"],
+    &[OneOf(&["bsi"])],
+    "the guideline whose fields an SBOM has to have: BSI TR-03183-2"
+);
+const CREATOR: Opt = o!(
+    &["--creator"],
+    &[Any],
+    "the email address or URL of who makes the SBOM, default the setting sbom-creator"
+);
 const EXPR: Opt = o!(
     &["-E", "--expr"],
     &[Any],
@@ -1386,11 +1397,21 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     Cmd {
         name: "sbom",
-        subs: &[c!(
-            "lock",
-            &[o!(&["-o", "--output"], &[File], "write the SBOM to PATH")],
-            Some(File)
-        )],
+        subs: &[
+            c!(
+                "lock",
+                &[o!(&["-o", "--output"], &[File], "write the SBOM to PATH")],
+                Some(File)
+            ),
+            c!(
+                "check",
+                &[
+                    SBOM_PROFILE,
+                    o!(&["--json"], &[], "print the missing fields as JSON")
+                ],
+                Some(File)
+            ),
+        ],
         opts: &[
             EXPR,
             ATTR,
@@ -1424,6 +1445,13 @@ pub const COMMANDS: &[Cmd] = &[
                 &["--merge"],
                 &[File],
                 "merge the components of another SBOM document"
+            ),
+            SBOM_PROFILE,
+            CREATOR,
+            o!(
+                &["--write-vex"],
+                &[File],
+                "write the vulnerabilities that patches fix, as OpenVEX"
             ),
         ],
         args: Some(Installable),
@@ -1657,6 +1685,8 @@ pub const COMMANDS: &[Cmd] = &[
                         &[],
                         "list the dependencies in lock files of the sources"
                     ),
+                    SBOM_PROFILE,
+                    CREATOR,
                     o!(
                         &["--db"],
                         &[File],

@@ -25,7 +25,8 @@ use crate::{Cli, compiled_cmd, provenance_cmd, sbom_cmd, source_archive_cmd};
 
 const USAGE: &str = "usage: cranix cra release [FILE | --expr E | INSTALLABLE] [-A ATTR] -o DIR [--product NAME] [--product-version V]
                           [--support-until DATE] [--vex FILE]... [--sources FILE|DIR]... [--source-archive] [--sign]
-                          [--scan-binaries] [--scan-sources] [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
+                          [--scan-binaries] [--scan-sources] [--profile bsi --creator EMAIL|URL]
+                          [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra watch DIR [--vex FILE]... [--all] [--dry-run] [--report FILE]
                           [--db DIR] [--fail-on LEVEL] [--max-db-age DURATION] [--fetch-fixes]
        cranix cra report CVE DIR [--aware TIME] [--fix-available TIME] [--vex FILE]... [--json] [-o FILE]
@@ -231,6 +232,7 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
             "--source-archive" => w.source_archive = true,
             "--sign" => sign = true,
             "--scan-binaries" | "--scan-sources" => w.scans.push(a.clone()),
+            "--profile" | "--creator" => w.scans.extend([a.clone(), value(&mut it, a)?]),
             _ => w.package.push(a.clone()),
         }
     }

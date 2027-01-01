@@ -65,11 +65,12 @@ def generated():
         ' builder = "/bin/sh"; args = [ "-c" "echo > $out" ]; }; in p // { meta.license = { spdxId = "MIT"; }; }'
     )
     out = []
-    for fmt in ("cyclonedx", "spdx"):
-        f = os.path.join(tmp, f"demo.{fmt}.json")
+    bsi = ("--profile", "bsi", "--creator", "sbom@example.org")
+    for name, fmt, extra in (("cyclonedx", "cyclonedx", ()), ("spdx", "spdx", ()), ("bsi", "cyclonedx", bsi)):
+        f = os.path.join(tmp, f"demo.{name}.json")
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(tmp, "data"))
         subprocess.run([cranix, "--store", os.path.join(tmp, "store"), "--option", "substituters", "",
-                        "sbom", "--expr", expr, "--format", fmt, "-o", f], check=True, env=env)
+                        "sbom", "--expr", expr, "--format", fmt, *extra, "-o", f], check=True, env=env)
         out.append(f)
     return out
 

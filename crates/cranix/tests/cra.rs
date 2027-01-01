@@ -244,6 +244,25 @@ fn a_release_is_kept_once_its_findings_are_assessed() {
     assert!(err.contains("there already"), "{err}");
     assert_eq!(env.kept(), ["gateway-1.0", "watch.json"]);
 
+    // The scan has the same result with an SBOM that lists the files.
+    let bsi = [
+        "--vex",
+        &vex,
+        "--profile",
+        "bsi",
+        "--creator",
+        "a@example.org",
+    ];
+    let (code, _, err) = env.release("3.0.13", "1.1", &bsi);
+    assert_eq!(code, 0, "{err}");
+    let sbom = env.json("kept/gateway-1.1/sbom.cdx.json");
+    assert!(sbom["compositions"].is_array() && sbom["metadata"]["timestamp"].is_string());
+    let [old, new] = ["1.0", "1.1"].map(|v| {
+        env.json(&format!("kept/gateway-{v}/release.json"))["predicate"]["components"].clone()
+    });
+    assert_eq!(old, new);
+    fs::remove_dir_all(env.root.join("kept/gateway-1.1")).unwrap();
+
     let dir = env.path("kept/gateway-1.0");
     let (code, _, err) = env.run(&["cra", "verify", &dir]);
     assert_eq!(code, 1, "{err}");

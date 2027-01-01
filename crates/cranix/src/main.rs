@@ -197,6 +197,9 @@ commands:
   signer serve (--stdio | --socket PATH) [-k KEY]   sign paths for build machines (signer = ssh://…)
   sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
         [--build-time] [--scan-binaries] [--scan-sources] [--merge DOC]   SBOM of a package or NixOS system
+        [--profile bsi --creator EMAIL|URL]      with the fields that BSI TR-03183-2 asks for
+        [--write-vex FILE]                       the CVEs that patches fix, as OpenVEX
+  sbom check FILE [--profile bsi] [--json]      what an SBOM lacks for BSI TR-03183-2
   sbom lock Cargo.lock|package-lock.json        SBOM of a lock file
   provenance [FILE | --expr E | INSTALLABLE] [-A ATTR] [-o FILE] [--sign] [--to URL]
                                                  SLSA provenance of the outputs, optionally signed

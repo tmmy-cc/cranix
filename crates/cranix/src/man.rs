@@ -217,6 +217,7 @@ const ABOUT: &[(&str, &str)] = &[
     ),
     ("sbom", "write the SBOM of a package or NixOS system"),
     ("sbom lock", "write the SBOM of a lock file"),
+    ("sbom check", "name the fields that an SBOM lacks"),
     (
         "provenance",
         "write SLSA provenance of the outputs, optionally signed",
@@ -405,6 +406,13 @@ const DETAILS: &[(&str, &[&str])] = &[
         "sbom",
         &[
             "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX or SPDX format, on standard output or in the file of --output.",
+            "With --profile bsi, the document has the data fields that version 2.1.0 of the guideline BSI TR-03183-2 requires, as far as they are known: the executable files and archives of each package with their SHA-512, the creators, licence expressions, a timestamp, and whether the dependencies are complete. The CVEs that patches fix are left out; --write-vex writes them as OpenVEX.",
+        ],
+    ),
+    (
+        "sbom check",
+        &[
+            "The argument is a CycloneDX document of any tool. Each line names a component, or the document, and the required fields of BSI TR-03183-2 that it lacks. The exit status is 2 when there are any. Whether the values are right, and whether components are missing, is not checked.",
         ],
     ),
     (

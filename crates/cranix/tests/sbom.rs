@@ -412,3 +412,130 @@ in sh "system-1" [ modules shrunk compiled both extra file newer other ] { }
         assert_eq!(of, expected.into(), "{args:?}");
     }
 }
+
+/// The profile of BSI TR-03183-2: what the document has, what the check
+/// finds in it and in others, and that a scan sees the same components.
+#[test]
+fn bsi_profile() {
+    let env = Env::new("bsi");
+    fs::write(
+        env.root.join("app.nix"),
+        r#"
+let
+  drv = name: script: extra: meta: derivation ({
+    inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ];
+  } // extra) // { inherit meta; };
+  mit = { license = { spdxId = "MIT"; }; homepage = "https://example.org/lib"; };
+  script = drv "start" "printf '#!/bin/sh\n' > $out" { } { };
+  lib = drv "lib-1.0" "/bin/mkdir $out; printf '!<arch>\n' > $out/lib.a; echo text > $out/README" {
+    patches = [ (builtins.toFile "CVE-2026-1234.patch" "fix") ]; patchPhase = "x"; src = builtins.toFile "src" "";
+  } mit;
+in drv "app-2.0" "/bin/mkdir -p $out/bin; printf '#!/bin/sh\n${lib} ${script}\n' > $out/bin/app" { buildInputs = [ lib ]; } { }
+  // { buildInputs = [ lib ]; }
+"#,
+    )
+    .unwrap();
+    let vex = env.root.join("vex.json");
+    let bsi = ["--profile", "bsi", "--creator", "sbom@example.org"];
+    let doc = env.sbom(&[&bsi[..], &["--write-vex", vex.to_str().unwrap()]].concat());
+    let root = &doc["metadata"]["component"];
+    let own = serde_json::json!({ "contact": [{ "email": "sbom@example.org" }] });
+    assert_eq!(doc["metadata"]["manufacturer"], own);
+    assert!(doc["metadata"]["timestamp"].is_string());
+    // The script of no package belongs to the product.
+    let of_root = names(&root["components"]);
+    assert_eq!(of_root.len(), 2, "{root:#}");
+    assert!(of_root.contains(&"app".to_string()));
+    assert!(of_root.iter().any(|n| n.ends_with("-start")));
+    // The product has no licence, and is the only one that lacks a field.
+    assert_eq!(root["manufacturer"], own);
+    let lib = &doc["components"][0];
+    assert_eq!(lib["licenses"][0]["expression"], "MIT");
+    assert_eq!(names(&lib["components"]), ["lib.a"]);
+    let text = lib.to_string();
+    for part in ["no archive", "non-executable", "\"structured\"", "SHA-512"] {
+        assert_eq!(text.contains(part), part != "no archive", "{part}: {text}");
+    }
+    assert!(!doc.to_string().contains("resolves"));
+    assert!(!root.to_string().contains("source-distribution"));
+    let vex: serde_json::Value = serde_json::from_slice(&fs::read(&vex).unwrap()).unwrap();
+    assert_eq!(
+        vex["statements"][0]["vulnerability"]["name"],
+        "CVE-2026-1234"
+    );
+    assert_eq!(vex["statements"][0]["status"], "fixed");
+
+    let run = |args: &[&str], epoch: &str| {
+        let out = Command::new(CRANIX)
+            .env("XDG_DATA_HOME", env.root.join("data"))
+            .env("NIX_CONF_DIR", env.root.join("etc"))
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .env_remove("NIX_CONFIG")
+            .arg("--store")
+            .arg(env.root.join("store"))
+            .args(["--option", "substituters", ""])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].map(|t| String::from_utf8(t).unwrap());
+        (out.status.code(), text)
+    };
+    let file = env.root.join("app.nix");
+    let file = file.to_str().unwrap();
+    let with = [
+        "--option",
+        "sbom-creator",
+        "https://example.org",
+        "sbom",
+        file,
+        "--profile",
+        "bsi",
+    ];
+    let first = run(&with, "86400");
+    assert_eq!(first.0, Some(0), "{first:?}");
+    assert!(first.1[0].contains("1970-01-02T00:00:00Z"));
+    assert_eq!(first, run(&with, "86400"));
+
+    let check = |doc: &serde_json::Value| {
+        let f = env.root.join("check.json");
+        fs::write(&f, doc.to_string()).unwrap();
+        run(&["sbom", "check", f.to_str().unwrap()], "0")
+    };
+    let (code, [out, _]) = check(&doc);
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        out,
+        "app 2.0 lacks: licence\napp 2.0, 2 files lacks: licence\n"
+    );
+    let (code, [out, _]) = check(&env.sbom(&[]));
+    assert_eq!(code, Some(2));
+    assert!(
+        out.starts_with("document lacks: creator of the SBOM, timestamp, executable files"),
+        "{out}"
+    );
+
+    for (args, want) in [
+        (&["sbom", file, "--profile", "bsi"][..], "sbom-creator"),
+        (
+            &["sbom", file, "--profile", "bsi", "--creator", "me"],
+            "neither an email",
+        ),
+        (&["sbom", file, "--profile", "x"], "--profile takes 'bsi'"),
+        (&["sbom", file, "--creator", "a@b"], "needs --profile"),
+        (
+            &[
+                "sbom",
+                file,
+                "--profile",
+                "bsi",
+                "--creator",
+                "a@b",
+                "--build-time",
+            ],
+            "built files",
+        ),
+    ] {
+        let (code, [_, err]) = run(args, "0");
+        assert!(code != Some(0) && err.contains(want), "{args:?}: {err}");
+    }
+}
