@@ -134,9 +134,9 @@ Nix's single-process, single-machine shape:
 * The evaluator compiles the syntax tree to an IR with resolved slots and
   leaked `&'static` nodes, so thunks are two words and need no reference
   counting of code. It walks that IR directly instead of interpreting
-  bytecode, which keeps the implementation short (7.8k lines for parser,
-  compiler, evaluator and builtins) and the call stack readable in error
-  traces.
+  bytecode, which keeps the implementation short (about 20k lines
+  for parser, compiler, evaluator, builtins and their unit tests) and the
+  call stack readable in error traces.
 * Values are reference counted and 16 bytes wide; a thunk is 40 bytes.
   There is no tracing GC and no global evaluator state; cycles created by
   `rec`/`let` stay alive until the process exits.

@@ -7,9 +7,24 @@ names the Nix release it is compatible with.
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+cranix 0.5.0 targets Nix 2.35.6, as 0.4.0 does. It fixes security problems
+of all earlier releases, so an upgrade is advised.
+
+**Upgrade with the installer of this release.** The one of 0.4.0 and before
+asks for an uninstall first. Do not do that: after a fresh install it deletes
+`/nix` with every package and profile in it. Run
+`curl -sSfL https://cranix.cc/install.sh | sh -s -- upgrade` instead, which
+keeps them.
+
 ### Security
 
 - A path from a cache that needs no signature because of its content address is compared with that address, also by `store repair`. A cache could replace the contents of sources and other content-addressed paths without a trusted key. 0.4.0 is affected
+- Evaluating or building a flake in a local Git repository no longer runs programs that the configuration of the repository names, as monitor, filter, pager or hook, and the same goes for Mercurial. An unpacked archive could have brought such a configuration. All releases up to 0.4.0 are affected. As in Nix, filters that the configuration of the repository or an `includeIf` for its place names, such as those of `git-crypt`, do not take part, so a changed file of theirs makes the tree dirty. A partial clone no longer downloads what it lacks
+- Archives of `github`, `gitlab` and `sourcehut` inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash
+- Damaged or hostile tar archives and NAR listings end in an error, where they could crash cranix
+- A builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix. All releases up to 0.4.0 are affected
 
 ### Added
 
@@ -26,7 +41,6 @@ names the Nix release it is compatible with.
 - `cranix-installer` copies a store path again when an earlier copy was cut off. It used to register the incomplete one
 - `cranix-installer uninstall` refuses when the generation of the Nix it goes back to was deleted, and changes nothing then
 - A garbage collection removes what downloads, additions, imports and sandboxed builds left in the store directory when they were killed, once it is a day old
-- Security: a builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix
 - Builds of root are sandboxed where the kernel refuses user namespaces, as in a chroot. `nixos-enter` could not build
 - `flake init` and `flake new` lay out the welcome text of a template, which is Markdown, as Nix does
 - `vuln-scan` leaves out products of the same name for something else: extensions of systems such as WordPress, and packages of another language than that of the component. A directory such as `dbus-1` that NixOS generates no longer counts as an old version of the package. Update the database with `vuln-db update` for this. The SBOM names Perl modules by their `pkg:cpan` purl and marks generated components with `cranix:generated`, and the report lists what was left out under `otherProducts`
@@ -47,12 +61,6 @@ names the Nix release it is compatible with.
 - A garbage collector root that is registered again is there all the time
 - The garbage collector works on a full disk, where opening the database failed and the space kept for this was freed too late
 - When a cache fails to deliver a path, the next one that has it is asked. A repair then builds the path if none delivers it
-
-### Security
-
-- Evaluating or building a flake in a local Git repository no longer runs programs that the configuration of the repository names, as monitor, filter, pager or hook, and the same goes for Mercurial. An unpacked archive could have brought such a configuration. All releases up to 0.4.0 are affected. As in Nix, filters that the configuration of the repository or an `includeIf` for its place names, such as those of `git-crypt`, do not take part, so a changed file of theirs makes the tree dirty. A partial clone no longer downloads what it lacks
-- Archives of `github`, `gitlab` and `sourcehut` inputs are cached per host. One from another host could stand in for the archive of the same revision, unless a lock file had its hash
-- Damaged or hostile tar archives and NAR listings end in an error, where they could crash cranix
 
 ## [0.4.0] - 2026-12-30
 
@@ -539,7 +547,8 @@ to 1.37, and it reads and writes Nix's store database.
 - Profile environments built by a Nix daemon now get a `manifest.json`
   (#25).
 
-[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/tmmy-cc/cranix/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/tmmy-cc/cranix/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tmmy-cc/cranix/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/tmmy-cc/cranix/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/tmmy-cc/cranix/compare/v0.2.0...v0.3.0
