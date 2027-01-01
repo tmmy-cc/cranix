@@ -400,8 +400,9 @@ Keys and session tokens go to curl on its standard input and never appear
 in messages, which show cache URLs with their secrets redacted.
 
 **SBOMs.** `cranix sbom INSTALLABLE` (or a file, `--expr`, `-A`) writes a
-software bill of materials as CycloneDX 1.6 JSON, or SPDX 2.3 JSON with
-`--format spdx`, to standard output or `-o FILE`. It builds or substitutes
+software bill of materials as CycloneDX 1.6 JSON, as SPDX 2.3 JSON with
+`--format spdx` or as SPDX 3.0.1 JSON-LD with `--format spdx3`, to standard
+output or `-o FILE`. It builds or substitutes
 the outputs and follows their runtime references; for a path from the host
 store, the references come from a scan for the hashes of the build graph.
 `--build-time` takes the build graph instead and needs no outputs.
@@ -438,8 +439,13 @@ store, the references come from a scan for the hashes of the build graph.
   `Cargo.lock` and `package-lock.json` files in unpacked sources.
 * `cranix sbom lock Cargo.lock|package-lock.json` writes the SBOM of a lock
   file, and `--merge DOC` adds the components of CycloneDX documents to an
-  SBOM.
-* `--profile bsi` writes a CycloneDX document with the data fields that the
+  SBOM, with their licences, creators, hashes and the components inside them.
+  Of several with the same `bom-ref`, the first stays.
+* SPDX 3.0.1 has a `build_Build` for each derivation. `--sources FILE|DIR`, with
+  the records of `cranix compiled-sources`, lists the source files that the
+  compilers read as inputs of the build, which `sbom-cve-check` uses to leave
+  out CVEs in code that was not compiled. Name such a file `*.spdx.json` for it.
+* `--profile bsi` writes a CycloneDX or SPDX 3.0.1 document with the data fields that the
   guideline [BSI TR-03183-2](https://www.bsi.bund.de/dok/TR-03183-en), version
   2.1.0, requires. Each package contains its executable files and archives with
   their SHA-512. Creators are homepages or project pages, licences are SPDX
@@ -448,8 +454,8 @@ store, the references come from a scan for the hashes of the build graph.
   SBOM. The timestamp is `SOURCE_DATE_EPOCH`, else the current time. The CVEs
   that patches fix are left out, and `--write-vex FILE` writes them as OpenVEX;
   `vuln-scan` still takes them from the names of the patches.
-* `cranix sbom check FILE` names the required fields that a CycloneDX document
-  of any tool lacks, by component, and exits with 2 if there are any.
+* `cranix sbom check FILE` names the required fields that a CycloneDX or SPDX 3
+  document of any tool lacks, by component, and exits with 2 if there are any.
 * Without a profile the output is deterministic: no timestamp, components and
   dependencies sorted, and the serial number (SPDX: the namespace) a UUID made
   from the content. SPDX requires a creation time; it is `SOURCE_DATE_EPOCH`, else

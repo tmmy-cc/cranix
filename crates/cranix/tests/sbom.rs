@@ -507,6 +507,14 @@ in drv "app-2.0" "/bin/mkdir -p $out/bin; printf '#!/bin/sh\n${lib} ${script}\n'
         out,
         "app 2.0 lacks: licence\napp 2.0, 2 files lacks: licence\n"
     );
+    // SPDX 3 has the same fields.
+    let spdx = env.sbom(&[&bsi[..], &["--format", "spdx3"]].concat());
+    let (code, [out, _]) = check(&spdx);
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        out,
+        "app 2.0 lacks: licence\napp 2.0, 2 files lacks: licence\n"
+    );
     let (code, [out, _]) = check(&env.sbom(&[]));
     assert_eq!(code, Some(2));
     assert!(

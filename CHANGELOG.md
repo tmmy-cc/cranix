@@ -20,6 +20,8 @@ names the Nix release it is compatible with.
 - A CycloneDX SBOM names the package whose outputs another one only arranges anew, as the kernel modules of a NixOS system do, in the property `cranix:repackages`. The record of the kernel's build counts for these too: in the example system it dismisses 42 of 335 findings
 - `cranix cra` supports duties that the EU Cyber Resilience Act gives to manufacturers. `cra release` keeps the SBOM, provenance, compiled source files, assessments and scan of a release in one signed directory, `cra watch` scans the kept releases and tells what is new, `cra report` drafts the notifications about an exploited vulnerability with their deadlines and the digests of the releases, and `cra verify` checks a kept release. `docs/cra.md` tells which requirement each part supports and what stays with the manufacturer
 - `cranix sbom --profile bsi` writes the data fields that the guideline BSI TR-03183-2 requires, among them the executable files and archives of each package with their SHA-512. `cranix sbom check` names the fields that an SBOM of any tool lacks, `--write-vex` writes the vulnerabilities that patches fix as OpenVEX, and `cranix cra release` takes the profile too
+- `cranix sbom --format spdx3` writes SPDX 3.0.1, also with `--profile bsi`, and `cranix sbom check` reads it. With `--sources`, the document lists the source files that the compilers read, which `sbom-cve-check` uses to leave out vulnerabilities in code that was not compiled
+- `cranix sbom --merge` keeps the licences, creators, hashes and inner components of the merged documents. It kept only names, versions and identifiers
 
 ### Fixed
 

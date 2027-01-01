@@ -1417,7 +1417,7 @@ pub const COMMANDS: &[Cmd] = &[
             ATTR,
             o!(
                 &["--format"],
-                &[OneOf(&["cyclonedx", "spdx"])],
+                &[OneOf(&["cyclonedx", "spdx", "spdx3"])],
                 "the SBOM format, default cyclonedx"
             ),
             o!(&["-o", "--output"], &[File], "write the SBOM to PATH"),
@@ -1448,6 +1448,11 @@ pub const COMMANDS: &[Cmd] = &[
             ),
             SBOM_PROFILE,
             CREATOR,
+            o!(
+                &["--sources"],
+                &[File],
+                "list the source files that the compilers read, with --format spdx3"
+            ),
             o!(
                 &["--write-vex"],
                 &[File],

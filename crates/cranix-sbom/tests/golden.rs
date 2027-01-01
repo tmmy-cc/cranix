@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use cranix_sbom::binaries::Embedded;
-use cranix_sbom::{Component, License, Meta, Sbom, Source, cpe, cyclonedx, spdx};
+use cranix_sbom::{Component, License, Meta, Sbom, Source, cpe, cyclonedx, spdx, spdx3};
 
 fn component(key: &str, name: &str, version: &str) -> Component {
     Component {
@@ -99,9 +99,72 @@ fn spdx_golden() {
 }
 
 #[test]
+fn spdx3_golden() {
+    let sbom = sbom();
+    let files = ["app-2.0/src/main.c", "app-2.0/src/main.h"].map(String::from);
+    let sources = spdx3::Sources::from([(sbom.root.key.clone(), BTreeSet::from(files))]);
+    let cdx = cyclonedx::document(&sbom);
+    let doc = spdx3::document(&cdx, &sources, 0).unwrap();
+    assert_eq!(doc, spdx3::document(&cdx, &sources, 0).unwrap());
+    check("app.spdx3.json", &doc);
+}
+
+#[test]
 fn merged_documents_read_back() {
     let doc = cyclonedx::document(&sbom());
     let (comps, deps) = cyclonedx::read(&doc).unwrap();
     assert_eq!(comps.len(), 2);
     assert_eq!(deps.len(), 2);
+}
+
+/// A merged component keeps what its document says of it.
+#[test]
+fn merged_documents_keep_their_data() {
+    let blob = serde_json::json!({
+        "type": "firmware", "bom-ref": "blob", "name": "wifi-firmware", "version": "7",
+        "manufacturer": { "url": ["https://chips.example.org"] },
+        "licenses": [{ "expression": "MIT OR LicenseRef-vendor" }],
+        "hashes": [{ "alg": "SHA-256", "content": "ab".repeat(32) }],
+        "components": [
+            { "type": "library", "bom-ref": "part", "name": "zlib", "version": "1.3", "purl": "pkg:generic/zlib@1.3" },
+            { "type": "library", "bom-ref": "blob", "name": "twice" },
+        ],
+    });
+    let doc = serde_json::json!({
+        "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [blob.clone()],
+        "dependencies": [
+            { "ref": "blob", "dependsOn": ["part", "gone"] },
+            { "ref": "part", "dependsOn": [] },
+        ],
+    });
+    let mut s = sbom();
+    cyclonedx::merge(&mut s, &doc).unwrap();
+    cyclonedx::merge(&mut s, &doc).unwrap();
+    assert_eq!(s.merged.len(), 1);
+    let mut want = blob;
+    want["components"].as_array_mut().unwrap().pop();
+    let out = cyclonedx::document(&s);
+    let all = out["components"].as_array().unwrap();
+    assert!(all.contains(&want), "{out:#}");
+    let deps = out["dependencies"].as_array().unwrap();
+    for (of, on) in [("blob", &["part"][..]), ("part", &[])] {
+        let want = serde_json::json!({ "ref": of, "dependsOn": on });
+        assert!(deps.contains(&want), "{out:#}");
+    }
+
+    let spdx = spdx::document(&s, 0);
+    let named = |n: &str| {
+        let all = spdx["packages"].as_array().unwrap();
+        all.iter().find(|p| p["name"] == n).unwrap().clone()
+    };
+    assert_eq!(
+        named("wifi-firmware")["licenseDeclared"],
+        "(MIT OR LicenseRef-vendor)"
+    );
+    assert_eq!(named("zlib")["versionInfo"], "1.3");
+    assert!(
+        spdx["hasExtractedLicensingInfos"]
+            .to_string()
+            .contains("LicenseRef-vendor")
+    );
 }

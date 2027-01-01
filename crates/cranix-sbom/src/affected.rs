@@ -273,6 +273,21 @@ impl Evidence {
     }
 }
 
+/// The files that the builds of the components of a CycloneDX document
+/// read, by `bom-ref`. Modules that are linked in have those of the package.
+pub fn sources(targets: &[Target], evidence: &[(Evidence, Value)]) -> crate::spdx3::Sources {
+    let mut out = crate::spdx3::Sources::new();
+    for t in targets.iter().filter(|t| !t.bom_ref.contains('#')) {
+        for (_, st) in evidence.iter().filter(|(e, _)| e.is_about(t)) {
+            let read = ["compiled", "readByOthers"].iter();
+            let read = read.flat_map(|k| st["predicate"][k].as_array().into_iter().flatten());
+            let read = read.filter_map(|f| f["path"].as_str().map(str::to_string));
+            out.entry(t.bom_ref.clone()).or_default().extend(read);
+        }
+    }
+    out
+}
+
 /// A directory of the module cache or of `vendor` by the import path: the
 /// cache writes `golang.org/x/net@v0.1.0` and `github.com/!azure`.
 fn go_dir(dir: &str) -> String {

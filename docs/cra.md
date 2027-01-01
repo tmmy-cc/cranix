@@ -62,8 +62,9 @@ the required fields that are still missing. These cannot always be filled:
   `LicenseRef-nixpkgs-…`.
 * **Files of no package**, such as generated scripts, belong to the product and
   have its version, creator and licence.
-* **Merged documents** (`--merge` of `cranix sbom`) keep only the names,
-  versions and identifiers of their components.
+* **Merged documents** (`--merge` of `cranix sbom`) give what they have. A
+  component without a creator gets its website as one, and the completeness of
+  its dependencies is `unknown`.
 
 Files count as executable or as archives by their first bytes, mode and ending.
 Libraries that were copied into the source of a package are not found, so

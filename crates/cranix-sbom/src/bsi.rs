@@ -20,13 +20,13 @@ use crate::patches::Patch;
 use crate::spdx::rfc3339;
 use crate::{Component, License, Result, Sbom, binaries, content_uuid, walk_files};
 
-const FILENAME: &str = "bsi:component:filename";
+pub(crate) const FILENAME: &str = "bsi:component:filename";
 const EXECUTABLE: &str = "bsi:component:executable";
 const ARCHIVE: &str = "bsi:component:archive";
 const STRUCTURED: &str = "bsi:component:structured";
 
 /// The properties of a file with the values that each can have.
-const FLAGS: [(&str, [&str; 2]); 3] = [
+pub(crate) const FLAGS: [(&str, [&str; 2]); 3] = [
     (EXECUTABLE, ["executable", "non-executable"]),
     (ARCHIVE, ["archive", "no archive"]),
     (STRUCTURED, ["structured", "unstructured"]),
@@ -120,12 +120,19 @@ fn license_ref(name: &str) -> String {
     format!("LicenseRef-nixpkgs-{}", id.trim_matches('-'))
 }
 
+/// The licence references in an SPDX expression.
+pub(crate) fn license_refs(expression: &str) -> impl Iterator<Item = &str> {
+    let words = expression.split(|c: char| c.is_whitespace() || "()".contains(c));
+    words.filter(|w| w.starts_with("LicenseRef-"))
+}
+
 /// The SPDX expression for the licences of a package. nixpkgs does not say
 /// whether several apply together or as a choice, so that all are
 /// required. An exception belongs to the licence where there is only one.
 fn expression(licenses: &[License]) -> Option<String> {
     let mut ids = BTreeSet::new();
     let mut exceptions = BTreeSet::new();
+    let mut expressions = BTreeSet::new();
     for l in licenses {
         match l {
             // `GPL-2.0-with-classpath-exception` and its like are licences.
@@ -135,17 +142,24 @@ fn expression(licenses: &[License]) -> Option<String> {
             License::Id(id) if crate::known_license(id) => {
                 ids.insert(id.clone());
             }
+            License::Expression(e) => {
+                expressions.insert(e.clone());
+            }
             License::Id(n) | License::Name(n) if n.chars().any(|c| c.is_ascii_alphanumeric()) => {
                 ids.insert(license_ref(n));
             }
             _ => {}
         }
     }
-    if ids.len() == 1 && exceptions.len() == 1 {
+    if ids.is_empty() && exceptions.is_empty() && expressions.len() == 1 {
+        return expressions.pop_first();
+    }
+    if ids.len() == 1 && exceptions.len() == 1 && expressions.is_empty() {
         let (id, e) = (ids.first()?, exceptions.first()?);
         return Some(format!("{id} WITH {e}"));
     }
     ids.extend(exceptions.iter().map(|e| license_ref(e)));
+    ids.extend(expressions.iter().map(|e| format!("({e})")));
     (!ids.is_empty()).then(|| ids.into_iter().collect::<Vec<_>>().join(" AND "))
 }
 
@@ -370,6 +384,33 @@ fn leave_out_cves(m: &mut Map<String, Value>, patches: &[Patch]) {
     }
 }
 
+/// Gives a component of a merged document, and those inside it, the fields
+/// that follow from its other ones.
+fn fill_merged(v: &mut Value) {
+    if !has_creator(v)
+        && let Some(page) = crate::cyclonedx::website(v).filter(|p| is_url(p))
+    {
+        v["manufacturer"] = Creator::Url(page.into()).json();
+    }
+    if !has_license(v)
+        && let Some(e) = expression(&crate::cyclonedx::read_licenses(v))
+    {
+        v["licenses"] = concluded(&e);
+    }
+    if property(v, CVES_LEFT_OUT).is_none() {
+        let patches = crate::cyclonedx::read_patches(v);
+        leave_out_cves(v.as_object_mut().unwrap(), &patches);
+    }
+    for n in v
+        .get_mut("components")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        fill_merged(n);
+    }
+}
+
 /// The CycloneDX document for `sbom` with the data fields of the
 /// guideline, made by `own` at `epoch` seconds.
 pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result<Value> {
@@ -398,8 +439,12 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
             .get(&key)
             .or_else(|| root.then_some(&sbom.root));
         let Some(c) = own_component else {
-            // A component of a merged document.
+            // A component of a merged document, which keeps its data.
             unknown.push(key);
+            crate::cyclonedx::nested_refs(&Value::Object(m.clone()), &mut |r| {
+                unknown.push(r.to_string())
+            });
+            fill_merged(v);
             return;
         };
         match c.unlisted.is_empty() {
@@ -449,7 +494,16 @@ pub fn document(store: &Store, sbom: &Sbom, own: &Creator, epoch: i64) -> Result
     }
 
     let deps = doc["dependencies"].as_array_mut().unwrap();
-    deps.extend(inner.iter().map(|r| json!({ "ref": r, "dependsOn": [] })));
+    let known: BTreeSet<String> = deps
+        .iter()
+        .filter_map(|d| d["ref"].as_str().map(str::to_string))
+        .collect();
+    let without = inner.iter().chain(&unknown);
+    deps.extend(
+        without
+            .filter(|r| !known.contains(*r))
+            .map(|r| json!({ "ref": r, "dependsOn": [] })),
+    );
     let mut compositions = Vec::new();
     for (aggregate, refs) in [("complete", complete), ("incomplete", incomplete)] {
         if !refs.is_empty() {
@@ -646,8 +700,8 @@ pub fn check(doc: &Value) -> Result<Vec<Gap>> {
             missing: vec![format!("SPDX 3.0.1 or higher; this is {v}")],
         }]);
     }
-    if doc["@context"].to_string().contains("spdx.org") {
-        return Err("SPDX 3 documents cannot be checked yet".into());
+    if crate::spdx3::is_spdx3(doc) {
+        return check(&crate::spdx3::read(doc)?);
     }
     if doc["bomFormat"] != "CycloneDX" {
         return Err("neither a CycloneDX nor an SPDX document".into());
@@ -656,7 +710,9 @@ pub fn check(doc: &Value) -> Result<Vec<Gap>> {
     let mut missing: Vec<String> = Vec::new();
     let version = doc["specVersion"].as_str().unwrap_or("unknown");
     if !at_least(version, (1, 6)) {
-        missing.push(format!("CycloneDX 1.6 or higher; this is {version}"));
+        missing.push(format!(
+            "CycloneDX 1.6, SPDX 3.0.1 or higher; this is {version}"
+        ));
     }
     let meta = &doc["metadata"];
     if !has_creator(meta) {
@@ -946,6 +1002,31 @@ mod tests {
         assert!(spdx[0].missing[0].contains("3.0.1"));
         assert!(check(&json!({ "@context": "https://spdx.org/rdf/3.0.1/x" })).is_err());
         assert!(check(&json!({})).is_err());
+    }
+
+    /// An SPDX 3 document has the same gaps as the one it is made from.
+    #[test]
+    fn the_fields_in_spdx3() {
+        let gaps = |doc: &Value| {
+            let spdx = crate::spdx3::document(doc, &Default::default(), 0).unwrap();
+            check(&spdx).unwrap()
+        };
+        assert_eq!(gaps(&complete()), []);
+        let app = "/metadata/component";
+        let file = "/metadata/component/components/0";
+        for (at, key, value) in [
+            ("/metadata", "manufacturer", Value::Null),
+            (app, "manufacturer", Value::Null),
+            (app, "version", Value::Null),
+            (app, "licenses", json!([{ "license": { "id": "MIT" } }])),
+            (app, "components", json!([])),
+            (file, "externalReferences", json!([])),
+            ("", "compositions", json!([])),
+        ] {
+            let mut doc = complete();
+            doc.pointer_mut(at).unwrap()[key] = value;
+            assert!(!gaps(&doc).is_empty(), "{at}/{key}");
+        }
     }
 
     #[test]

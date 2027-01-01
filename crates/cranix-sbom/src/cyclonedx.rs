@@ -1,13 +1,13 @@
 //! CycloneDX 1.6 JSON. The document has no timestamp, and its serial
 //! number is a UUID made from the rest of its content.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
 use crate::binaries::Embedded;
 use crate::patches::Patch;
-use crate::{Component, License, Sbom, content_uuid};
+use crate::{Component, License, Meta, Sbom, content_uuid};
 
 fn prop(name: &str, value: &str) -> Value {
     json!({ "name": name, "value": value })
@@ -30,6 +30,7 @@ fn licenses(ls: &[License]) -> Value {
                 License::Id(id) if crate::known_license(id) => json!({ "license": { "id": id } }),
                 License::Id(n) => json!({ "license": { "name": n } }),
                 License::Name(n) => json!({ "license": { "name": n } }),
+                License::Expression(e) => json!({ "expression": e }),
             })
             .collect(),
     )
@@ -167,6 +168,11 @@ pub fn property<'a>(c: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 fn component(c: &Component, kind: &str) -> Value {
+    if let Some(raw) = &c.raw {
+        let mut v = raw.clone();
+        v["bom-ref"] = c.key.clone().into();
+        return v;
+    }
     let mut m = Map::new();
     m.insert("type".into(), kind.into());
     m.insert("bom-ref".into(), c.key.clone().into());
@@ -261,6 +267,13 @@ pub fn document(sbom: &Sbom) -> Value {
         keys.push(&sbom.root.key);
     }
     keys.extend(sbom.merged.iter().map(|c| &c.key));
+    let mut inner = BTreeSet::new();
+    for raw in sbom.merged.iter().filter_map(|c| c.raw.as_ref()) {
+        nested_refs(raw, &mut |r| {
+            inner.insert(r.to_string());
+        });
+    }
+    keys.extend(sbom.deps.keys().filter(|k| inner.contains(*k)));
     keys.sort();
     keys.dedup();
     for k in keys {
@@ -290,8 +303,138 @@ pub fn document(sbom: &Sbom) -> Value {
     doc
 }
 
+/// The values of the properties `name` of a component.
+fn properties(c: &Value, name: &str) -> Vec<String> {
+    let all = c["properties"].as_array().into_iter().flatten();
+    all.filter(|p| p["name"] == name)
+        .filter_map(|p| p["value"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The homepage of a component.
+pub(crate) fn website(c: &Value) -> Option<&str> {
+    let refs = c["externalReferences"].as_array()?;
+    refs.iter().find(|r| r["type"] == "website")?["url"].as_str()
+}
+
+/// The licences of a component of any tool.
+pub(crate) fn read_licenses(c: &Value) -> Vec<License> {
+    let all = c["licenses"].as_array().into_iter().flatten();
+    all.filter_map(|l| {
+        let of = |k: &str| l[k].as_str().or(l["license"][k].as_str());
+        let of = |k: &str| of(k).map(str::to_string);
+        of("expression")
+            .map(License::Expression)
+            .or_else(|| of("id").map(License::Id))
+            .or_else(|| of("name").map(License::Name))
+    })
+    .collect()
+}
+
+/// Calls `f` with the references of the components inside `c`.
+pub(crate) fn nested_refs(c: &Value, f: &mut dyn FnMut(&str)) {
+    for n in c["components"].as_array().into_iter().flatten() {
+        if let Some(r) = n["bom-ref"].as_str() {
+            f(r);
+        }
+        nested_refs(n, f);
+    }
+}
+
+/// Takes the components out of `c` whose references are in `seen`, and adds
+/// the others to it.
+fn drop_seen(c: &mut Value, seen: &mut BTreeSet<String>) {
+    let Some(inner) = c.get_mut("components").and_then(Value::as_array_mut) else {
+        return;
+    };
+    inner.retain_mut(|n| {
+        let is_new = n["bom-ref"]
+            .as_str()
+            .is_none_or(|r| seen.insert(r.to_string()));
+        if is_new {
+            drop_seen(n, seen);
+        }
+        is_new
+    });
+}
+
+/// Adds the components of the CycloneDX document `doc` to `sbom`. Of several
+/// with the same reference, the first stays.
+pub fn merge(sbom: &mut Sbom, doc: &Value) -> crate::Result<()> {
+    let (components, deps) = read(doc)?;
+    let mut seen = BTreeSet::from([sbom.root.key.clone()]);
+    for c in sbom.components.values() {
+        seen.insert(c.key.clone());
+        let inner = c.embedded.iter();
+        seen.extend(inner.map(|e| format!("{}#{}", c.key, e.purl())));
+    }
+    for c in &sbom.merged {
+        seen.insert(c.key.clone());
+        nested_refs(c.raw.as_ref().unwrap_or(&Value::Null), &mut |r| {
+            seen.insert(r.to_string());
+        });
+    }
+    for mut c in components {
+        if seen.insert(c.key.clone()) {
+            if let Some(raw) = &mut c.raw {
+                drop_seen(raw, &mut seen);
+            }
+            sbom.merged.push(c);
+        }
+    }
+    sbom.merged.sort_by(|a, b| a.key.cmp(&b.key));
+    for (k, on) in deps {
+        if seen.contains(&k) {
+            let on = on.into_iter().filter(|r| seen.contains(r));
+            sbom.deps.entry(k).or_default().extend(on);
+        }
+    }
+    Ok(())
+}
+
 /// Each component's reference with the references it depends on.
 pub type Dependencies = Vec<(String, Vec<String>)>;
+
+/// A component of a document of any tool.
+fn read_component(v: &Value) -> Option<Component> {
+    Some(Component {
+        key: v["bom-ref"]
+            .as_str()
+            .or(v["purl"].as_str())
+            .or(v["name"].as_str())?
+            .to_string(),
+        name: v["name"].as_str()?.to_string(),
+        version: v["version"].as_str().unwrap_or("").to_string(),
+        purls: v["purl"]
+            .as_str()
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_default(),
+        cpe: v["cpe"].as_str().unwrap_or("").to_string(),
+        meta: Meta {
+            licenses: read_licenses(v),
+            description: v["description"].as_str().map(str::to_string),
+            homepage: website(v).map(str::to_string),
+            cpe: None,
+        },
+        paths: properties(v, "nix:store_path"),
+        patches: read_patches(v),
+        unlisted: properties(v, "cranix:unlisted-binary"),
+        generated: property(v, GENERATED).is_some(),
+        repackages: property(v, REPACKAGES).map(str::to_string),
+        raw: v["type"].is_string().then(|| v.clone()),
+        ..Default::default()
+    })
+}
+
+/// The components inside `c`, at any depth.
+pub(crate) fn inner(c: &Value) -> Vec<Component> {
+    let mut out = Vec::new();
+    for n in c["components"].as_array().into_iter().flatten() {
+        out.extend(read_component(n));
+        out.extend(inner(n));
+    }
+    out
+}
 
 /// Reads the components of a CycloneDX document, to merge it into another:
 /// its root and components, with their dependencies.
@@ -299,29 +442,9 @@ pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Dependencies)> {
     if doc["bomFormat"].as_str() != Some("CycloneDX") {
         return Err("not a CycloneDX document".into());
     }
-    let to_comp = |v: &Value| -> Option<Component> {
-        Some(Component {
-            key: v["bom-ref"]
-                .as_str()
-                .or(v["purl"].as_str())
-                .or(v["name"].as_str())?
-                .to_string(),
-            name: v["name"].as_str()?.to_string(),
-            version: v["version"].as_str().unwrap_or("").to_string(),
-            purls: v["purl"]
-                .as_str()
-                .map(|p| vec![p.to_string()])
-                .unwrap_or_default(),
-            cpe: v["cpe"].as_str().unwrap_or("").to_string(),
-            patches: read_patches(v),
-            generated: property(v, GENERATED).is_some(),
-            repackages: property(v, REPACKAGES).map(str::to_string),
-            ..Default::default()
-        })
-    };
     let mut out: Vec<Component> = doc["metadata"]["component"]
         .as_object()
-        .and_then(|_| to_comp(&doc["metadata"]["component"]))
+        .and_then(|_| read_component(&doc["metadata"]["component"]))
         .into_iter()
         .collect();
     out.extend(
@@ -329,7 +452,7 @@ pub fn read(doc: &Value) -> crate::Result<(Vec<Component>, Dependencies)> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(to_comp),
+            .filter_map(read_component),
     );
     let deps = doc["dependencies"]
         .as_array()

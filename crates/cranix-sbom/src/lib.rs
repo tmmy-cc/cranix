@@ -6,7 +6,7 @@
 //! Paths without a version (sources, generated files) are no components;
 //! the dependencies of components pass through them. [`Meta`] from the
 //! evaluated packages adds licences, descriptions, homepages and CPEs.
-//! [`cyclonedx`] and [`spdx`] write the result; both are deterministic.
+//! [`cyclonedx`], [`spdx`] and [`spdx3`] write the result; all are deterministic.
 
 pub mod affected;
 pub mod binaries;
@@ -20,6 +20,7 @@ pub mod patches;
 pub mod provenance;
 pub mod release;
 pub mod spdx;
+pub mod spdx3;
 pub mod vuln;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -32,11 +33,13 @@ use binaries::Embedded;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-/// A licence: an SPDX identifier, or a name when there is none.
+/// A licence: an SPDX identifier, a name when there is none, or several.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum License {
     Id(String),
     Name(String),
+    /// An SPDX licence expression, from a merged document.
+    Expression(String),
 }
 
 /// What the evaluated package says about a derivation (`meta`).
@@ -81,6 +84,8 @@ pub struct Component {
     /// The derivation whose outputs it only arranges anew, as the modules
     /// of a kernel are.
     pub repackages: Option<String>,
+    /// The component as the merged CycloneDX document has it.
+    pub raw: Option<serde_json::Value>,
 }
 
 impl Component {

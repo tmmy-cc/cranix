@@ -405,14 +405,14 @@ const DETAILS: &[(&str, &[&str])] = &[
     (
         "sbom",
         &[
-            "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX or SPDX format, on standard output or in the file of --output.",
+            "The argument is a Nix file or a flake installable, as for build. The SBOM lists the runtime closure of the outputs, in CycloneDX 1.6, SPDX 2.3 or SPDX 3.0.1 format, on standard output or in the file of --output. With --format spdx3, --sources names records of cranix compiled-sources, or a directory with them, and the document lists the source files that the compilers read.",
             "With --profile bsi, the document has the data fields that version 2.1.0 of the guideline BSI TR-03183-2 requires, as far as they are known: the executable files and archives of each package with their SHA-512, the creators, licence expressions, a timestamp, and whether the dependencies are complete. The CVEs that patches fix are left out; --write-vex writes them as OpenVEX.",
         ],
     ),
     (
         "sbom check",
         &[
-            "The argument is a CycloneDX document of any tool. Each line names a component, or the document, and the required fields of BSI TR-03183-2 that it lacks. The exit status is 2 when there are any. Whether the values are right, and whether components are missing, is not checked.",
+            "The argument is a CycloneDX or SPDX 3 document of any tool. Each line names a component, or the document, and the required fields of BSI TR-03183-2 that it lacks. The exit status is 2 when there are any. Whether the values are right, and whether components are missing, is not checked.",
         ],
     ),
     (

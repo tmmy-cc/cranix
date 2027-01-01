@@ -249,6 +249,7 @@ pub fn index(store: &Store, entries: &[Entry]) -> Value {
                     .map(|l| match l {
                         License::Id(id) => json!({ "id": id }),
                         License::Name(n) => json!({ "name": n }),
+                        License::Expression(e) => json!({ "expression": e }),
                     })
                     .collect();
                 o.insert("licenses".into(), Value::Array(l));

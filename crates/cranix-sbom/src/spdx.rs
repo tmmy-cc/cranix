@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::{Component, License, Sbom, content_uuid};
+use crate::{Component, License, Sbom, content_uuid, cyclonedx};
 
 fn spdx_id(key: &str) -> String {
     let h = cranix_core::hash::Hash::sha256(key.as_bytes()).to_base16();
@@ -36,7 +36,7 @@ pub fn rfc3339(secs: i64) -> String {
     )
 }
 
-fn license_ref(name: &str) -> String {
+pub(crate) fn license_ref(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| {
@@ -74,6 +74,12 @@ fn package(c: &Component, extracted: &mut BTreeMap<String, String>) -> Value {
             .iter()
             .map(|l| match l {
                 License::Id(id) if crate::known_license(id) => id.clone(),
+                License::Expression(e) => {
+                    for r in crate::bsi::license_refs(e) {
+                        extracted.insert(r.to_string(), r.to_string());
+                    }
+                    format!("({e})")
+                }
                 License::Id(n) | License::Name(n) => {
                     let r = license_ref(n);
                     extracted.insert(r.clone(), n.clone());
@@ -163,6 +169,12 @@ pub fn document(sbom: &Sbom, epoch: i64) -> Value {
         packages.push(package(c, &mut extracted));
     }
     for c in std::iter::once(&sbom.root).chain(all.iter().copied()) {
+        // The files among them are part of the package.
+        let raw = c.raw.as_ref().map(cyclonedx::inner);
+        for i in raw.into_iter().flatten().filter(|i| !i.purls.is_empty()) {
+            packages.push(package(&i, &mut extracted));
+            rels.push(json!({ "spdxElementId": spdx_id(&c.key), "relationshipType": "CONTAINS", "relatedSpdxElement": spdx_id(&i.key) }));
+        }
         for e in &c.embedded {
             let (key, p) = embedded_package(c, e);
             packages.push(p);

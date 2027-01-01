@@ -8,33 +8,51 @@ use std::path::PathBuf;
 use cranix_core::StorePath;
 use cranix_eval::value::Sym;
 use cranix_eval::{Eval, Value};
-use cranix_sbom::{License, Meta, Options, Sbom, bsi, cyclonedx, lock, spdx};
+use cranix_sbom::{
+    License, Meta, Options, Sbom, affected, bsi, cyclonedx, lock, spdx, spdx3, vuln,
+};
 
 use crate::{Cli, collect_drvs, eval_target, flake_cmd, new_eval, parse_target, render_error};
 
-const USAGE: &str = "usage: cranix sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx] [-o FILE]
+const USAGE: &str = "usage: cranix sbom [FILE | --expr E | INSTALLABLE] [-A ATTR] [--format cyclonedx|spdx|spdx3] [-o FILE]
                    [--build-time] [--scan-binaries] [--scan-sources] [--no-fetch-deps] [--merge DOC]...
-                   [--profile bsi --creator EMAIL|URL] [--write-vex FILE]
-       cranix sbom lock Cargo.lock|package-lock.json [--format cyclonedx|spdx] [-o FILE]
+                   [--profile bsi --creator EMAIL|URL] [--write-vex FILE] [--sources FILE|DIR]...
+       cranix sbom lock Cargo.lock|package-lock.json [--format cyclonedx|spdx|spdx3] [-o FILE]
        cranix sbom check FILE [--profile bsi] [--json]";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
     CycloneDx,
     Spdx,
+    Spdx3,
 }
 
 struct Out {
     format: Format,
     file: Option<PathBuf>,
+    /// Records of the source files that the compilers read.
+    sources: Vec<PathBuf>,
 }
 
 fn write(sbom: &Sbom, out: &Out) -> Result<(), String> {
     let doc = match out.format {
         Format::CycloneDx => cyclonedx::document(sbom),
         Format::Spdx => spdx::document(sbom, source_date_epoch().unwrap_or(0)),
+        Format::Spdx3 => return write_cyclonedx(cyclonedx::document(sbom), out),
     };
     write_json(&doc, out)
+}
+
+/// Writes a CycloneDX document, or the SPDX 3 one that is made from it.
+fn write_cyclonedx(doc: serde_json::Value, out: &Out) -> Result<(), String> {
+    if out.format != Format::Spdx3 {
+        return write_json(&doc, out);
+    }
+    let targets = vuln::targets(&doc)?;
+    let evidence = crate::vuln_cmd::read_evidence(&out.sources, &targets)?;
+    let sources = affected::sources(&targets, &evidence);
+    let epoch = source_date_epoch().unwrap_or(0);
+    write_json(&spdx3::document(&doc, &sources, epoch)?, out)
 }
 
 fn source_date_epoch() -> Option<i64> {
@@ -113,6 +131,7 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
     let mut out = Out {
         format: Format::CycloneDx,
         file: None,
+        sources: Vec::new(),
     };
     let mut opts = Options::default();
     let mut merge = Vec::new();
@@ -130,7 +149,12 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
                 out.format = match it.next().as_deref() {
                     Some("cyclonedx") => Format::CycloneDx,
                     Some("spdx") => Format::Spdx,
-                    _ => return Err(format!("--format takes 'cyclonedx' or 'spdx'\n{USAGE}")),
+                    Some("spdx3") => Format::Spdx3,
+                    _ => {
+                        return Err(format!(
+                            "--format takes 'cyclonedx', 'spdx' or 'spdx3'\n{USAGE}"
+                        ));
+                    }
                 }
             }
             "-o" | "--output" => {
@@ -140,6 +164,9 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
                 profile(it.next().as_deref())?;
                 bsi = true;
             }
+            "--sources" => out
+                .sources
+                .push(it.next().ok_or("--sources requires an argument")?.into()),
             "--creator" => creator = Some(it.next().ok_or("--creator requires an argument")?),
             "--write-vex" => {
                 let f = it.next().ok_or("--write-vex requires an argument")?;
@@ -156,11 +183,14 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
         }
     }
     let lock_file = rest.first().map(String::as_str) == Some("lock");
-    if bsi && (build_time || lock_file || out.format != Format::CycloneDx) {
+    if bsi && (build_time || lock_file || out.format == Format::Spdx) {
         return Err(
-            "sbom: --profile bsi describes the built files of a package, in CycloneDX format"
+            "sbom: --profile bsi describes the built files of a package, in the format cyclonedx or spdx3"
                 .into(),
         );
+    }
+    if !out.sources.is_empty() && out.format != Format::Spdx3 {
+        return Err("sbom: --sources needs --format spdx3".into());
     }
     if creator.is_some() && !bsi {
         return Err("sbom: --creator needs --profile bsi".into());
@@ -262,29 +292,19 @@ pub fn cmd_sbom(cli: &Cli, args: &[String]) -> Result<(), String> {
             std::fs::read_to_string(m).map_err(|e| format!("reading '{}': {e}", m.display()))?;
         let doc: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| format!("parsing '{}': {e}", m.display()))?;
-        let (comps, deps) =
-            cyclonedx::read(&doc).map_err(|e| format!("merging '{}': {e}", m.display()))?;
-        for (k, d) in deps {
-            sbom.deps.entry(k).or_default().extend(d);
-        }
-        for c in comps {
-            if !sbom.components.contains_key(&c.key) && !sbom.merged.iter().any(|x| x.key == c.key)
-            {
-                sbom.merged.push(c);
-            }
-        }
+        cyclonedx::merge(&mut sbom, &doc).map_err(|e| format!("merging '{}': {e}", m.display()))?;
     }
-    sbom.merged.sort_by(|a, b| a.key.cmp(&b.key));
     let now = || source_date_epoch().unwrap_or_else(crate::vuln_cmd::now);
     if let Some(f) = vex {
         let vex = Out {
             format: out.format,
             file: Some(f),
+            sources: Vec::new(),
         };
         write_json(&bsi::patches_vex(&sbom, now()), &vex)?;
     }
     match creator {
-        Some(c) => write_json(&bsi::document(&ev.store, &sbom, &c, now())?, &out),
+        Some(c) => write_cyclonedx(bsi::document(&ev.store, &sbom, &c, now())?, &out),
         None => write(&sbom, &out),
     }
 }

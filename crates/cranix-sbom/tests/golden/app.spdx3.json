@@ -1,0 +1,321 @@
+{
+  "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+  "@graph": [
+    {
+      "@id": "_:creationinfo",
+      "created": "1970-01-01T00:00:00Z",
+      "createdBy": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#agent-ba104d155875e7430fe92fe0"
+      ],
+      "createdUsing": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#tool-ba104d155875e7430fe92fe0"
+      ],
+      "specVersion": "3.0.1",
+      "type": "CreationInfo"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "name": "cranix 0.4.0",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#agent-ba104d155875e7430fe92fe0",
+      "type": "SoftwareAgent"
+    },
+    {
+      "build_buildId": "/nix/store/0c6kzph7l0dcbfmjap64i0y8wd3fq1fz-app-2.0.drv",
+      "build_buildType": "https://github.com/tmmy-cc/cranix/blob/main/docs/provenance.md#build-type",
+      "creationInfo": "_:creationinfo",
+      "name": "app",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-035fb4feeeb9a807a7f64293",
+      "type": "build_Build"
+    },
+    {
+      "build_buildId": "/nix/store/1b9p07z77phvv2hf6qhvhd9rcmmr9n1i-libfoo-1.2.3.drv",
+      "build_buildType": "https://github.com/tmmy-cc/cranix/blob/main/docs/provenance.md#build-type",
+      "creationInfo": "_:creationinfo",
+      "name": "libfoo",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-e1a4d01826d02ca41e8aac7a",
+      "type": "build_Build"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "name": "app-2.0/src/main.h",
+      "software_primaryPurpose": "source",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#compiled-35416598260d2bea03b812e8",
+      "type": "software_File"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "name": "app-2.0/src/main.c",
+      "software_primaryPurpose": "source",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#compiled-739dd6d4a733e808151192a5",
+      "type": "software_File"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "element": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#sbom-e3b0c44298fc1c149afbf4c8"
+      ],
+      "name": "app-2.0",
+      "profileConformance": [
+        "build",
+        "core",
+        "simpleLicensing",
+        "software"
+      ],
+      "rootElement": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#sbom-e3b0c44298fc1c149afbf4c8"
+      ],
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#document-e3b0c44298fc1c149afbf4c8",
+      "type": "SpdxDocument"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "simplelicensing_licenseExpression": "BSD-3-Clause",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-118dbcd2d5c9f9b296a9ede9",
+      "type": "simplelicensing_LicenseExpression"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "simplelicensing_customIdToUri": [
+        {
+          "key": "LicenseRef-Custom-Licence",
+          "type": "DictionaryEntry",
+          "value": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-text-b6d38b55c3dd5cc304c9696b"
+        }
+      ],
+      "simplelicensing_licenseExpression": "MIT AND LicenseRef-Custom-Licence",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-75241e91a2364cd3d4991962",
+      "type": "simplelicensing_LicenseExpression"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "name": "Custom Licence",
+      "simplelicensing_licenseText": "Custom Licence",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-text-b6d38b55c3dd5cc304c9696b",
+      "type": "simplelicensing_SimpleLicensingText"
+    },
+    {
+      "comment": "store path: /nix/store/0c6kzph7l0dcbfmjap64i0y8wd3fq1fz-app-2.0\nbinary without a list of its linked code: /nix/store/0c6kzph7l0dcbfmjap64i0y8wd3fq1fz-app-2.0/bin/static-tool",
+      "creationInfo": "_:creationinfo",
+      "description": "An application",
+      "externalIdentifier": [
+        {
+          "externalIdentifierType": "cpe23",
+          "identifier": "cpe:2.3:a:*:app:2.0:*:*:*:*:*:*:*",
+          "type": "ExternalIdentifier"
+        },
+        {
+          "externalIdentifierType": "packageUrl",
+          "identifier": "pkg:nix/app@2.0",
+          "type": "ExternalIdentifier"
+        }
+      ],
+      "name": "app",
+      "software_downloadLocation": "https://example.org/app-2.0.tar.gz",
+      "software_homePage": "https://example.org/app",
+      "software_packageUrl": "pkg:cargo/app@2.0",
+      "software_packageVersion": "2.0",
+      "software_primaryPurpose": "install",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293",
+      "type": "software_Package"
+    },
+    {
+      "comment": "found in: binary",
+      "creationInfo": "_:creationinfo",
+      "name": "golang.org/x/sys",
+      "software_packageUrl": "pkg:golang/golang.org/x/sys@v0.1.0",
+      "software_packageVersion": "v0.1.0",
+      "software_primaryPurpose": "library",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-5f36574185022a5173167a1e",
+      "type": "software_Package"
+    },
+    {
+      "comment": "store path: /nix/store/1b9p07z77phvv2hf6qhvhd9rcmmr9n1i-libfoo-1.2.3\nstore path: /nix/store/2whrxfwbq2c3s7x5tjm2cplxlr6p4c6d-libfoo-1.2.3-dev",
+      "creationInfo": "_:creationinfo",
+      "externalIdentifier": [
+        {
+          "externalIdentifierType": "cpe23",
+          "identifier": "cpe:2.3:a:*:libfoo:1.2.3:*:*:*:*:*:*:*",
+          "type": "ExternalIdentifier"
+        }
+      ],
+      "name": "libfoo",
+      "software_packageUrl": "pkg:nix/libfoo@1.2.3",
+      "software_packageVersion": "1.2.3",
+      "software_primaryPurpose": "install",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-e1a4d01826d02ca41e8aac7a",
+      "type": "software_Package"
+    },
+    {
+      "comment": "found in: derivation",
+      "creationInfo": "_:creationinfo",
+      "name": "serde",
+      "software_packageUrl": "pkg:cargo/serde@1.0.200",
+      "software_packageVersion": "1.0.200",
+      "software_primaryPurpose": "library",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-fccd9b318be87c8418600370",
+      "type": "software_Package",
+      "verifiedUsing": [
+        {
+          "algorithm": "sha256",
+          "hashValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "type": "Hash"
+        }
+      ]
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-035fb4feeeb9a807a7f64293",
+      "relationshipType": "hasInput",
+      "scope": "build",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-019970dfa9152065cbfb7d80",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#compiled-739dd6d4a733e808151192a5",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#compiled-35416598260d2bea03b812e8"
+      ],
+      "type": "LifecycleScopedRelationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293",
+      "relationshipType": "contains",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-09a8bbd0f37be5cd06303604",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-fccd9b318be87c8418600370",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-5f36574185022a5173167a1e"
+      ],
+      "type": "Relationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-e1a4d01826d02ca41e8aac7a",
+      "relationshipType": "hasOutput",
+      "scope": "build",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-95bbd7d35b8d39b36871e196",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-e1a4d01826d02ca41e8aac7a"
+      ],
+      "type": "LifecycleScopedRelationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#source-a6c43b054697cfeef9bce9d8",
+      "relationshipType": "generates",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-a2c0788c2f2eaf8f3e3da637",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293"
+      ],
+      "type": "Relationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-e1a4d01826d02ca41e8aac7a",
+      "relationshipType": "hasDeclaredLicense",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-abf3d31ba6fe178283a344fc",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-118dbcd2d5c9f9b296a9ede9"
+      ],
+      "type": "Relationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-035fb4feeeb9a807a7f64293",
+      "relationshipType": "hasOutput",
+      "scope": "build",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-bb7be7218e716cacd4374a1f",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293"
+      ],
+      "type": "LifecycleScopedRelationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293",
+      "relationshipType": "dependsOn",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-c0c26572574434ff2432ce21",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-e1a4d01826d02ca41e8aac7a"
+      ],
+      "type": "Relationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "from": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293",
+      "relationshipType": "hasDeclaredLicense",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-f5653d5d6b261e5fd0e2cb53",
+      "to": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-75241e91a2364cd3d4991962"
+      ],
+      "type": "Relationship"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "element": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#agent-ba104d155875e7430fe92fe0",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-035fb4feeeb9a807a7f64293",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#build-e1a4d01826d02ca41e8aac7a",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#compiled-35416598260d2bea03b812e8",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#compiled-739dd6d4a733e808151192a5",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-118dbcd2d5c9f9b296a9ede9",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-75241e91a2364cd3d4991962",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#licence-text-b6d38b55c3dd5cc304c9696b",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-5f36574185022a5173167a1e",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-e1a4d01826d02ca41e8aac7a",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-fccd9b318be87c8418600370",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-019970dfa9152065cbfb7d80",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-09a8bbd0f37be5cd06303604",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-95bbd7d35b8d39b36871e196",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-a2c0788c2f2eaf8f3e3da637",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-abf3d31ba6fe178283a344fc",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-bb7be7218e716cacd4374a1f",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-c0c26572574434ff2432ce21",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#relationship-f5653d5d6b261e5fd0e2cb53",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#source-a6c43b054697cfeef9bce9d8",
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#tool-ba104d155875e7430fe92fe0"
+      ],
+      "profileConformance": [
+        "build",
+        "core",
+        "simpleLicensing",
+        "software"
+      ],
+      "rootElement": [
+        "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#package-035fb4feeeb9a807a7f64293"
+      ],
+      "software_sbomType": [
+        "build"
+      ],
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#sbom-e3b0c44298fc1c149afbf4c8",
+      "type": "software_Sbom"
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "externalRef": [
+        {
+          "externalRefType": "sourceArtifact",
+          "locator": [
+            "https://example.org/app-2.0.tar.gz"
+          ],
+          "type": "ExternalRef"
+        }
+      ],
+      "name": "app-2.0.tar.gz",
+      "software_primaryPurpose": "source",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#source-a6c43b054697cfeef9bce9d8",
+      "type": "software_File",
+      "verifiedUsing": [
+        {
+          "algorithm": "sha256",
+          "hashValue": "abababababababababababababababababababababababababababababababab",
+          "type": "Hash"
+        }
+      ]
+    },
+    {
+      "creationInfo": "_:creationinfo",
+      "name": "cranix 0.4.0",
+      "spdxId": "https://cranix.cc/spdx3/7884e7f2-0f56-56ca-9d2f-a108933dd0f3#tool-ba104d155875e7430fe92fe0",
+      "type": "Tool"
+    }
+  ]
+}
