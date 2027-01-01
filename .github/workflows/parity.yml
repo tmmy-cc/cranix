@@ -71,15 +71,15 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           cache-key: output-parity
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: cargo build --release
-        run: .github/dev cargo build --release --locked --bin cranix
+      # The package has the shell that the sandbox shows as /bin/sh.
+      - name: nix build .#cranix
+        run: nix build .#cranix --print-build-logs -o cranix
       - name: build with both and compare
         run: |
           # Both build in user namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           nixpkgs=$(nix eval --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath')
-          python3 tests/output-parity.py --cranix target/release/cranix \
+          python3 tests/output-parity.py --cranix cranix/bin/cranix \
             --nixpkgs "$nixpkgs" --system tests/parity/container.nix \
             --system tests/parity/server.nix \
             --report outputs.json --summary "$GITHUB_STEP_SUMMARY"

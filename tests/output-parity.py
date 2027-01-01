@@ -17,7 +17,8 @@ Such a path does not fail the run, and is listed for a person to look at.
       [--system FILE]... [--report FILE] [--summary FILE] [--work DIR]
 
 It needs Linux, a user that can create user namespaces or root, the network,
-and the reference Nix on PATH.
+and the reference Nix on PATH. BIN has to have the shell that the sandbox shows
+as /bin/sh, as the package does.
 """
 
 import argparse

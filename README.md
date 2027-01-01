@@ -776,6 +776,11 @@ local builder when it can run the derivation.
 cargo build --release
 ```
 
+On Linux, set `CRANIX_SANDBOX_SHELL` to a static shell, such as busybox, when
+you build cranix this way. The sandbox shows it as `/bin/sh`, which many
+packages need to build. The package in `nix/` has one. With a binary that was
+built without it, `sandbox-paths = /bin/sh=/path/to/busybox` does the same.
+
 ```bash
 target/release/cranix eval --expr '(import <nixpkgs> {}).hello.drvPath' -I nixpkgs=/path/to/nixpkgs
 ```
