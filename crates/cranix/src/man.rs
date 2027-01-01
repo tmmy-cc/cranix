@@ -758,6 +758,8 @@ shell hook that puts the default profile on PATH.
 switches a multi-user Nix or Lix install to cranix in place. The store, its
 database, the profiles, GC roots, build users and nix.conf stay; the default
 profile gets a generation with cranix and the daemon is restarted from it.
+An older cranix that cranix-installer set up is moved to this version in the
+same way.
 .PP
 .B uninstall
 reverts every change recorded in the receipt,

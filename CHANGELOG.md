@@ -22,6 +22,9 @@ names the Nix release it is compatible with.
 
 ### Fixed
 
+- `cranix-installer upgrade` moves an installed cranix to the version of the installer and keeps the store, the profiles and `nix.conf`. It used to ask for an uninstall first, which deletes the store
+- `cranix-installer` copies a store path again when an earlier copy was cut off. It used to register the incomplete one
+- `cranix-installer uninstall` refuses when the generation of the Nix it goes back to was deleted, and changes nothing then
 - A garbage collection removes what downloads, additions, imports and sandboxed builds left in the store directory when they were killed, once it is a day old
 - Security: a builder has no longer the terminal of the caller, from which it could read and to which it could write. It runs in a session of its own, as in Nix
 - Builds of root are sandboxed where the kernel refuses user namespaces, as in a chroot. `nixos-enter` could not build
