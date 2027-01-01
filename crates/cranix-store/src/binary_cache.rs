@@ -1005,8 +1005,8 @@ impl BinaryCache {
         Ok(Some(out))
     }
 
-    /// Downloads the NAR of `ni`, unpacks it to `dest` and checks the file
-    /// and NAR hashes and sizes while streaming. The files are read-only as
+    /// Downloads the NAR of `ni`, unpacks it to `dest` and checks the
+    /// hash and the size of the NAR while streaming. The files are read-only as
     /// in a store, except for a directory `dest`. `dest` is removed again
     /// when anything does not match.
     pub fn fetch_nar(&self, dir: &StoreDir, ni: &NarInfo, dest: &Path) -> Result<()> {
@@ -1038,11 +1038,7 @@ impl BinaryCache {
     ) -> Result<()> {
         let what = dir.print(&ni.path);
         let compression = Compression::parse(&ni.compression)?;
-        let file_algo = ni.file_hash.as_ref().map_or(HashAlgo::Sha256, |h| h.algo);
-        let mut file_r = HashingReader {
-            inner: Watched::new(self.open_file(&ni.url)?, of_file),
-            sink: HashSink::new(file_algo),
-        };
+        let mut file_r = Watched::new(self.open_file(&ni.url)?, of_file);
         let err = |e: io::Error| format!("unpacking '{what}' from '{}': {e}", self.shown());
         let (nar_hash, nar_size) = {
             let dec = compression.decoder(&mut file_r).map_err(err)?;
@@ -1054,24 +1050,9 @@ impl BinaryCache {
             nar_r.sink.finish()
         };
         io::copy(&mut file_r, &mut io::sink()).map_err(err)?;
-        let (file_hash, file_size) = file_r.sink.finish();
-        if let Some(want) = &ni.file_hash
-            && *want != file_hash
-        {
-            return Err(format!(
-                "hash mismatch in '{}' of '{what}':\n  specified: {}\n  got:       {}",
-                ni.url,
-                want.to_sri(),
-                file_hash.to_sri()
-            ));
-        }
-        if ni.file_size.is_some_and(|n| n != file_size) {
-            return Err(format!(
-                "size mismatch in '{}' of '{what}': expected {}, got {file_size}",
-                ni.url,
-                ni.file_size.unwrap()
-            ));
-        }
+        // `FileHash` and `FileSize` are not signed, and cache.nixos.org has
+        // entries whose file was compressed anew since. As in Nix, only the
+        // NAR has to be the right one.
         if nar_hash != ni.nar_hash || nar_size != ni.nar_size {
             return Err(format!(
                 "NAR hash mismatch in '{what}' from '{}':\n  specified: {} ({} bytes)\n  got:       {} ({nar_size} bytes)",
@@ -1236,8 +1217,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    use cranix_core::StorePath;
     use cranix_core::signing::PublicKey;
+    use cranix_core::{Hash, StorePath};
 
     #[test]
     fn redacts_secrets_in_urls() {
@@ -1326,6 +1307,18 @@ mod tests {
             let dest = root.join(format!("out-{comp}"));
             cache.fetch_nar(&dir, &back, &dest).unwrap();
             assert_eq!(fs::read(dest.join("sub/file")).unwrap(), b"contents");
+            // The file of a cache can be compressed anew, the NAR stays.
+            let mut anew = back.clone();
+            anew.file_hash = Some(Hash::sha256(b"older file"));
+            anew.file_size = Some(1);
+            let dest = root.join(format!("anew-{comp}"));
+            cache.fetch_nar(&dir, &anew, &dest).unwrap();
+            assert_eq!(fs::read(dest.join("sub/file")).unwrap(), b"contents");
+            anew.nar_hash = Hash::sha256(b"other contents");
+            let dest = root.join(format!("other-{comp}"));
+            let e = cache.fetch_nar(&dir, &anew, &dest).unwrap_err();
+            assert!(e.contains("NAR hash mismatch"), "{e}");
+            assert!(!dest.exists());
             let mut bad = back.clone();
             bad.nar_size += 1;
             let dest2 = root.join(format!("bad-{comp}"));
