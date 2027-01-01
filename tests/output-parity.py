@@ -13,8 +13,12 @@ built. A path whose contents differ is built up to eight times more by Nix. It
 counts as unreproducible when the files that differ vary between these builds too.
 Such a path does not fail the run, and is listed for a person to look at.
 
+A build that fails is repeated once, as the tests of some packages fail now and
+then. The report lists it under `repeated` with the tool and the error.
+
   tests/output-parity.py --cranix BIN --nixpkgs DIR [--packages A,B] \\
-      [--system FILE]... [--report FILE] [--summary FILE] [--work DIR]
+      [--system FILE]... [--report FILE] [--summary FILE] [--work DIR] \\
+      [--part I/N]
 
 It needs Linux, a user that can create user namespaces or root, the network,
 and the reference Nix on PATH. BIN has to have the shell that the sandbox shows
@@ -135,8 +139,12 @@ def main():
         with open(a.summary, "a") as f:
             f.write(f"### Outputs of Nix and cranix\n\n{text}\n")
             for k in ["unreproducible", "different", "failed", "repeated"]:
-                f.writelines(f"\n* {k}: `{x['name']}` {x.get('path', '')}" for x in report[k])
-    sys.exit(1 if report["different"] or report["failed"] or not report["same"] else 0)
+                for x in report[k]:
+                    f.write(f"\n* {k}: `{x['name']}` {x.get('tool', '')} {x.get('path', '')}")
+                    if k in ["failed", "repeated"]:
+                        end = " ".join(x["error"].split())[-300:].replace("`", "'")
+                        f.write(f" `{end}`")
+    sys.exit(1 if report["different"] or report["failed"] or not (report["same"] or report["unreproducible"]) else 0)
 
 
 class Failed(Exception):
@@ -175,12 +183,13 @@ class Tool:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
             start_new_session=True,
         ) as p:
             try:
                 out, err = p.communicate(timeout=TIMEOUT)
             except subprocess.TimeoutExpired:
-                # With its builders, which would hold on to their locks.
+                # It ends its builders, which would hold on to their locks.
                 os.killpg(p.pid, signal.SIGTERM)
                 try:
                     out, err = p.communicate(timeout=60)
@@ -249,7 +258,7 @@ def build(tool, name, report, *args):
     except TimedOut:
         raise
     except Failed as e:
-        report["repeated"].append({"name": name, "error": str(e)})
+        report["repeated"].append({"name": name, "tool": tool.name, "error": str(e)})
         print(f"REPEATING  {name}: {e}", flush=True)
         tool.run("nix-store", "-r", *args)
 
@@ -287,7 +296,7 @@ def compare(kind, name, both, nixpkgs, report):
                 for i, o in inputs.items()
             ]
             if wanted:
-                build(t, name, report, *wanted)
+                t.run("nix-store", "-r", *wanted)
             build(t, name, report, drv, "--option", "substitute", "false")
         else:
             build(t, name, report, drv)

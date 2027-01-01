@@ -78,7 +78,7 @@ fn dry_run_builds_nothing() {
     for how in ["--check", "--repair"] {
         let (out, _) = run("nix-store", &["--realise", how, &one]);
         assert!(
-            built.contains(out.trim()) && !out.is_empty(),
+            built.contains(out.trim()) && !out.trim().is_empty(),
             "{how}: {out}"
         );
     }
