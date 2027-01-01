@@ -157,9 +157,14 @@ jobs:
           cache-key: example-sbom
       - name: build cranix
         run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
-      - name: the tools, of the nixpkgs in flake.lock
+      - name: sbom-cve-check
         run: |
-          nix profile add --inputs-from . nixpkgs#grype nixpkgs#syft nixpkgs#sbom-cve-check
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r tests/sbom-tools/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: grype and syft, of the nixpkgs in flake.lock
+        run: |
+          nix profile add --inputs-from . nixpkgs#grype nixpkgs#syft
           grype version; syft version; sbom-cve-check --version
       - name: databases
         env:
@@ -224,11 +229,15 @@ jobs:
           cache-key: example-sbom
       - name: build cranix
         run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
+      - name: sbom-cve-check
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r tests/sbom-tools/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: databases
         env:
           SBOM_CVE_CHECK_DATABASES_DIR: ${{ runner.temp }}/databases
         run: |
-          nix profile add --inputs-from . nixpkgs#sbom-cve-check
           ./cranix/bin/cranix vuln-db update --cve-list &
           tests/sbom-tools/databases.sh
           wait $!
@@ -264,6 +273,8 @@ jobs:
         run: nix build ".#packages.x86_64-linux.cranix" --print-build-logs -o cranix
       - name: keep a release and find it from the image
         run: |
+          # systemd-repart makes the image in a user namespace.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           ./cranix/bin/cranix vuln-db update
           rc=0
           CRANIX=./cranix/bin/cranix tests/sbom-tools/image.sh out || rc=$?
