@@ -74,6 +74,7 @@ target release and are updated together when it changes.
 | Drop-in for `nix`      | —                           | yes                          | no (toolkit)                           | yes for the commands it has: one binary under the `nix`, `nix-*` names |
 | Installer              | multi-user, Linux and macOS | multi-user, Linux and macOS  | no                                     | multi-user, Linux and macOS; upgrades Nix or Lix in place; uninstall from a receipt |
 | nixpkgs `drvPath` parity | reference                 | yes                          | yes for large parts of nixpkgs         | yes: all of `release.nix` on four systems, compared every night |
+| Outputs equal to Nix's  | reference                 | not tested here              | not tested here                        | for a sample: 30 packages built from source by both, and what two NixOS systems add to the packages of the cache, compared every night on Linux |
 
 ## Nix
 
