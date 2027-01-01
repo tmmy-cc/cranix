@@ -341,8 +341,8 @@ pub(crate) fn nested_refs(c: &Value, f: &mut dyn FnMut(&str)) {
     }
 }
 
-/// What a reference stands for: the name and the version, and the components
-/// inside if it is only a word of its document, as `1` is. A store path or a
+/// What a reference stands for: the name and the version, and the package URL,
+/// the group and the components inside if it is only a word of its document, as `1` is. A store path or a
 /// package URL stands for the same everywhere.
 type What = (String, String, Vec<String>);
 type Known = BTreeMap<String, What>;
@@ -354,7 +354,13 @@ fn what(c: &Component) -> What {
     let mut keys = BTreeSet::from([c.key.clone()]);
     let of = of.unwrap_or_default().into_iter();
     let of = of.filter(|c| keys.insert(c.key.clone()));
-    let of = of.map(|c| format!("{}@{}", c.name, c.version)).collect();
+    let text = |c: &Component| {
+        let group = c.raw.as_ref().and_then(|r| r["group"].as_str());
+        let (group, purl) = (group.unwrap_or_default(), main_purl(c).unwrap_or_default());
+        format!("{group} {} {} {purl}", c.name, c.version)
+    };
+    let own = is_word.then(|| text(c)).into_iter();
+    let of = own.chain(of.map(|c| text(&c))).collect();
     (c.name.clone(), c.version.clone(), of)
 }
 

@@ -1063,10 +1063,17 @@ fn verify_records(
         return Err("it has no records".into());
     }
     let kept = releases(top)?;
-    for (digest, name) in files {
-        let mut of = kept.iter().flat_map(|r| &r.artifacts);
-        if !of.any(|a| a.digest == *digest) {
-            return Err(format!("'{name}' is no file of these releases"));
+    for f in files {
+        let has = |r: &&Release| r.artifacts.iter().any(|a| a.digest == f.0);
+        let of: Vec<&Release> = kept.iter().filter(has).collect();
+        if of.is_empty() {
+            return Err(format!("'{}' is no file of these releases", f.1));
+        }
+        // One counts only with its signature.
+        for r in of {
+            let line = verify_one(&top.join(&r.dir), keys, std::slice::from_ref(f))
+                .map_err(|e| format!("{}, which has '{}': {e}", r.dir, f.1))?;
+            println!("'{}' is a file of {line}", f.1);
         }
     }
     let named = log.records.iter().flat_map(|r| &r.releases);

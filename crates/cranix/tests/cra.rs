@@ -803,6 +803,19 @@ fn records_give_the_times_of_the_drafts() {
     );
     fs::write(&sbom, was).unwrap();
     env.ok(&verify);
+    // Somebody else adds a release with a file of theirs.
+    let (kept, pdf) = (env.root.join("kept"), env.path("warning.pdf"));
+    fs::create_dir(kept.join("evil-1")).unwrap();
+    let mut evil = env.json("kept/gateway-1.0/release.json");
+    let size = fs::metadata(&pdf).unwrap().len();
+    let sum = |algo: &str| env.ok(&["hash", "file", "--type", algo, "--base16", &pdf]);
+    evil["predicate"]["artifacts"] = json!([{
+        "name": "x", "size": size, "sha256": sum("sha256").trim(), "sha512": sum("sha512").trim(),
+    }]);
+    fs::write(kept.join("evil-1/release.json"), evil.to_string()).unwrap();
+    let (code, _, err) = env.run(&[&verify[..], &["--artifact", &pdf]].concat());
+    assert!(code == 1 && err.contains("it is not signed"), "{err}");
+    fs::remove_dir_all(kept.join("evil-1")).unwrap();
     // The directory of the records is no release.
     assert!(!env.watch(&[]).2.contains("records'"));
 
@@ -986,13 +999,22 @@ fn advisories_for_users() {
         "category": "vendor_fix", "url": "https://example.org/update",
         "details": "Ask for the update.", "group_ids": ["g"],
     });
-    v["remediations"].as_array_mut().unwrap().push(fix.clone());
+    let fixes = v["remediations"].as_array_mut().unwrap();
+    fixes.push(fix);
+    let ours = fixes
+        .iter_mut()
+        .find(|r| r["category"] == "vendor_fix")
+        .unwrap();
+    ours["details"] = "Update to gateway 1.1 and replace all keys.".into();
+    v["threats"].as_array_mut().unwrap().push(json!({
+        "category": "target_set", "details": "Gateways.", "product_ids": ["gone-1.0"],
+    }));
     v["product_status"] = json!({ "known_affected": ["gateway-1.0", "gateway-1.1"] });
-    v["scores"][0]["cvss_v3"]["environmentalScore"] = 5.0.into();
+    v["scores"][0]["cvss_v3"]["environmentalScore"] = 9.8.into();
     edited["product_tree"]["product_groups"] =
         json!([{ "group_id": "g", "product_ids": ["gateway-1.0", "gateway-1.1"] }]);
     edited["vulnerabilities"][1]["threats"] = json!([{
-        "category": "impact", "details": "Nothing calls it.", "product_ids": ["gateway-1.0"],
+        "category": "impact", "details": "Nothing calls it.", "group_ids": ["g"],
     }]);
     edited["document"]["tracking"]["revision_history"][0]["date"] =
         "2026-12-01T00:00:00.123Z".into();
@@ -1006,13 +1028,37 @@ fn advisories_for_users() {
     );
     let d = env.json("three.json");
     let v = &d["vulnerabilities"][0];
-    assert!(v["remediations"].as_array().unwrap().contains(&fix), "{v}");
-    assert_eq!(v["remediations"].as_array().unwrap().len(), 2, "{v}");
-    assert_eq!(v["scores"][0]["cvss_v3"]["environmentalScore"], 5.0);
+    let fixes = v["remediations"].as_array().unwrap();
+    let details: Vec<&str> = fixes
+        .iter()
+        .map(|r| r["details"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        details,
+        [
+            "Close port 443.",
+            "Update to gateway 1.1 and replace all keys.",
+            "Ask for the update."
+        ]
+    );
+    assert_eq!(fixes[2]["product_ids"], json!(["gateway-1.0"]));
+    assert!(!v.to_string().contains("gone-1.0"), "{v}");
+    assert_eq!(v["scores"][0]["cvss_v3"]["environmentalScore"], 9.8);
     assert_eq!(v["product_status"]["fixed"], json!(["gateway-1.1"]));
     assert_eq!(d["product_tree"]["product_groups"][0]["group_id"], "g");
     let threat = &d["vulnerabilities"][1]["threats"][0];
     assert_eq!(threat["details"], "Nothing calls it.");
+
+    // A reason in words replaces the flag of the earlier one.
+    let words = fs::read_to_string(&vex).unwrap();
+    let words = words.replace("vulnerable_code_not_in_execute_path", "It is switched off.");
+    fs::write(env.root.join("words.json"), words).unwrap();
+    let words = env.path("words.json");
+    let (code, _, err) = advisory("five.json", &["--revise", &one, "--vex", &words]);
+    assert_eq!(code, 0, "{err}");
+    let v = &env.json("five.json")["vulnerabilities"][1];
+    assert_eq!(v["flags"], Value::Null, "{v}");
+    assert_eq!(v["threats"][0]["details"], "It is switched off.");
 
     edited["document"]["tracking"]["revision_history"][0]["date"] = "yesterday".into();
     fs::write(env.root.join("edited.json"), edited.to_string()).unwrap();
@@ -1041,7 +1087,7 @@ fn advisories_for_users() {
 
     // `tests/csaf/run.sh` has them checked by the validator of the standard.
     if let Ok(dir) = std::env::var("CRANIX_KEEP_CSAF") {
-        for f in ["draft", "one", "next", "two", "three", "four"] {
+        for f in ["draft", "one", "next", "two", "three", "four", "five"] {
             let name = format!("{f}.json");
             fs::copy(env.root.join(&name), std::path::Path::new(&dir).join(&name)).unwrap();
         }

@@ -474,12 +474,9 @@ fn vulnerability(id: &str, sides: &[Side]) -> Result<Value> {
     }
     let mut remediations = Vec::new();
     for (to, of) in fixes.values() {
-        remediations.push(json!({
-            "category": "vendor_fix",
-            "date": rfc3339(to.release.released),
-            "details": format!("Update to {} {}.", to.release.product, to.release.version),
-            "product_ids": of,
-        }));
+        let mut r = vendor_fix(to);
+        r["product_ids"] = json!(of);
+        remediations.push(r);
     }
     if !without.is_empty() {
         remediations.push(json!({
@@ -551,21 +548,43 @@ fn by_product(first: &Value, second: &Value, key: &str, scope: &BTreeSet<&str>) 
     out
 }
 
-/// The products that a remediation is for, those of its groups as well.
-fn remedied<'a>(r: &'a Value, groups: &BTreeMap<&str, BTreeSet<&'a str>>) -> BTreeSet<&'a str> {
-    let of = texts(&r["group_ids"]);
-    let of = of.iter().filter_map(|g| groups.get(g)).flatten().copied();
-    of.chain(texts(&r["product_ids"])).collect()
+/// Names the products of the entries in `v` one by one in place of their
+/// groups, without those that are in none of the `releases`.
+fn resolve_groups(
+    v: &mut Value,
+    groups: &BTreeMap<&str, BTreeSet<&str>>,
+    releases: &BTreeSet<&str>,
+) {
+    for k in ["flags", "remediations", "threats"] {
+        let Some(list) = v.get_mut(k).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        list.retain_mut(|e| {
+            let of = texts(&e["group_ids"]);
+            let of = of.iter().filter_map(|g| groups.get(g)).flatten().copied();
+            let of: BTreeSet<&str> = of.chain(texts(&e["product_ids"])).collect();
+            let of: Vec<String> = (&of & releases).iter().map(|p| p.to_string()).collect();
+            let Some(o) = e.as_object_mut() else {
+                return false;
+            };
+            // One without products is about the vulnerability itself.
+            let is_general = !o.contains_key("group_ids") && !o.contains_key("product_ids");
+            o.remove("group_ids");
+            if !is_general {
+                o.insert("product_ids".into(), json!(of));
+            }
+            is_general || !of.is_empty()
+        });
+    }
 }
 
-/// Whether a person wrote or changed a remediation of the earlier document.
-fn is_written(r: &Value) -> bool {
-    let known = ["category", "date", "details", "product_ids"];
-    let details = r["details"].as_str().unwrap_or_default();
-    r["category"] != "vendor_fix"
-        || !details.starts_with("Update to ")
-        || r.as_object()
-            .is_some_and(|o| o.keys().any(|k| !known.contains(&k.as_str())))
+/// The remediation that tells to update to a release.
+fn vendor_fix(to: &Side) -> Value {
+    json!({
+        "category": "vendor_fix",
+        "date": rfc3339(to.release.released),
+        "details": format!("Update to {} {}.", to.release.product, to.release.version),
+    })
 }
 
 /// Takes over from `old` what people wrote about a vulnerability. Which
@@ -575,7 +594,12 @@ fn keep_vulnerability(
     new: &mut Value,
     old: &Value,
     groups: &BTreeMap<&str, BTreeSet<&str>>,
+    sides: &[Side],
 ) -> Vec<String> {
+    let releases: BTreeSet<&str> = sides.iter().map(product_id).collect();
+    let mut old = old.clone();
+    resolve_groups(&mut old, groups, &releases);
+    let old = &old;
     let id = id_of(new).unwrap_or_default().to_string();
     let mut differs = Vec::new();
     for (k, v) in old.as_object().into_iter().flatten() {
@@ -615,9 +639,8 @@ fn keep_vulnerability(
         ("recommended", None),
     ] {
         let was = texts(&old["product_status"][k]);
-        let kept = was
-            .into_iter()
-            .filter(|p| within.is_none_or(|s| of(s).contains(p)));
+        let fits = |p: &&str| within.map_or(releases.contains(p), |s| of(s).contains(p));
+        let kept = was.into_iter().filter(fits);
         let kept: Vec<&str> = kept.collect();
         if !kept.is_empty() {
             new["product_status"][k] = json!(kept);
@@ -626,21 +649,21 @@ fn keep_vulnerability(
 
     let mut remediations: Vec<Value> = Vec::new();
     let (mut answered, mut updated) = (BTreeSet::new(), BTreeSet::new());
-    for r in items(&old["remediations"]).filter(|r| is_written(r)) {
-        let all = remedied(r, groups);
+    let is_ours = |r: &Value| {
+        let mut r = r.clone();
+        r.as_object_mut().and_then(|o| o.remove("product_ids"));
+        sides.iter().any(|s| vendor_fix(s) == r)
+    };
+    for r in items(&old["remediations"]).filter(|r| !is_ours(r)) {
+        let all = texts(&r["product_ids"]);
         let still: BTreeSet<&str> = all.intersection(&affected).copied().collect();
         let is_open = r["details"].as_str().is_some_and(|d| d.contains(MARK));
         if is_open || (still.is_empty() && !all.is_empty()) {
             continue;
         }
         let mut r = r.clone();
-        if r["product_ids"].is_array() {
-            let of = texts(&r["product_ids"]);
-            let of: Vec<String> = of.intersection(&affected).map(|p| p.to_string()).collect();
-            match of.is_empty() {
-                true => drop(r.as_object_mut().and_then(|o| o.remove("product_ids"))),
-                false => r["product_ids"] = json!(of),
-            }
+        if !still.is_empty() {
+            r["product_ids"] = json!(still);
         }
         match r["category"] == "vendor_fix" {
             true => updated.extend(still),
@@ -698,7 +721,16 @@ fn keep_vulnerability(
 
     // The flags come from the assessments, and the scores can be adapted to
     // the product.
-    let flags = by_product(&new["flags"], &old["flags"], "product_ids", &unaffected);
+    let mut flags: Vec<Value> = items(&new["flags"]).cloned().collect();
+    let reasons = items(&new["flags"]).chain(items(&is));
+    let explained: BTreeSet<&str> = reasons.flat_map(|e| texts(&e["product_ids"])).collect();
+    let bare = &unaffected - &explained;
+    flags.extend(by_product(
+        &old["flags"],
+        &Value::Null,
+        "product_ids",
+        &bare,
+    ));
     let scores = by_product(&old["scores"], &new["scores"], "products", &affected);
     for (k, v) in [
         ("flags", flags),
@@ -830,7 +862,7 @@ pub fn document(r: &Request) -> Result<(Value, Vec<String>)> {
     for id in r.ids {
         let mut v = vulnerability(id, r.sides)?;
         if let Some(old) = about.clone().find(|v| id_of(v) == Some(id)) {
-            differs.extend(keep_vulnerability(&mut v, old, &groups));
+            differs.extend(keep_vulnerability(&mut v, old, &groups, r.sides));
         }
         vulnerabilities.push(v);
     }

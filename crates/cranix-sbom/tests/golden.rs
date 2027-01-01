@@ -155,6 +155,20 @@ fn merged_documents_with_the_same_references() {
     assert!(text.contains(&format!(r#""bom-ref":"{}""#, on("b"))));
 }
 
+/// Packages of two ecosystems can have the same name and version.
+#[test]
+fn merged_documents_of_other_ecosystems() {
+    let mut s = sbom();
+    for kind in ["cargo", "npm"] {
+        let doc = serde_json::json!({ "bomFormat": "CycloneDX", "components": [{
+            "type": "library", "bom-ref": "1", "name": "log", "version": "0.4",
+            "purl": format!("pkg:{kind}/log@0.4"),
+        }] });
+        cyclonedx::merge(&mut s, &doc).unwrap();
+    }
+    assert_eq!(s.merged.len(), 2);
+}
+
 #[test]
 fn spdx3_roots_in_a_circle() {
     let doc = serde_json::json!({
