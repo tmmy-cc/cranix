@@ -40,7 +40,7 @@ suite() {
 python3 tests/langtest.py --fetch
 suite python3 tests/langtest.py
 suite env CRANIX_EVAL=vm python3 tests/langtest.py
-for t in difftest jsontest flaketest catest profiles profile-defaults git-hashing store-query develop commands; do
+for t in difftest jsontest flaketest catest profiles profile-defaults git-hashing store-query commands; do
   suite python3 "tests/$t.py"
 done
 for t in http-cache s3-cache registry-cache upload-while-building nix-db pkcs11 remote-signer log-format remote-builder dropin; do
@@ -55,6 +55,7 @@ if [ "$(uname)" = Linux ] && sudo -n true 2> /dev/null; then
   # tests above run their builds without a sandbox then.
   userns=kernel.apparmor_restrict_unprivileged_userns
   sudo sysctl -w $userns=0 || true
+  suite python3 tests/develop.py
   suite cargo test --release --locked -p cranix --test sandbox
   suite cargo test --release --locked -p cranix-store --lib
   sudo sysctl -w $userns=1 || true
