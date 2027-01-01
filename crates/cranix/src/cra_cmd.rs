@@ -305,7 +305,7 @@ fn release(cli: &Cli, args: &[String]) -> Result<(), String> {
         "kept {product} {version} in '{}': {} open findings, {} dismissed since their code was not compiled, {} about other products",
         dir.display(),
         outcome.findings.len(),
-        outcome.dismissed.len(),
+        outcome.dismissed_ids(),
         outcome.scan.others.len()
     );
     Ok(())

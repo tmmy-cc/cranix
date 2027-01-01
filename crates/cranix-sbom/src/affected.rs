@@ -191,8 +191,11 @@ impl Evidence {
     }
 
     /// Whether it is about the build of a component, or of the package that
-    /// the component is in.
+    /// the component is in, or whose outputs it arranges anew.
     pub fn is_about(&self, t: &Target) -> bool {
+        if t.repackages.as_ref() == Some(&self.derivation) {
+            return true;
+        }
         let of = t.bom_ref.split('#').next().unwrap_or(&t.bom_ref);
         of == self.derivation || self.outputs.contains(of) || {
             t.paths.iter().any(|p| self.outputs.contains(p))
@@ -535,6 +538,21 @@ mod tests {
         ] {
             assert_eq!(not(keeps), None, "{keeps:?}");
         }
+    }
+
+    #[test]
+    fn evidence_of_repackaged_outputs() {
+        let e = Evidence::read(&evidence(&[], &[], &["p-1/lib/b.c"])).unwrap();
+        let about = |repackages: Option<&str>| {
+            let mut c = json!({ "bom-ref": "/nix/store/z-p-modules.drv", "name": "p" });
+            if let Some(d) = repackages {
+                c["properties"] = json!([{ "name": "cranix:repackages", "value": d }]);
+            }
+            let doc = json!({ "bomFormat": "CycloneDX", "components": [c] });
+            e.is_about(&crate::vuln::targets(&doc).unwrap()[0])
+        };
+        assert!(about(Some("/nix/store/x-p.drv")));
+        assert!(!about(Some("/nix/store/w-p.drv")) && !about(None));
     }
 
     #[test]

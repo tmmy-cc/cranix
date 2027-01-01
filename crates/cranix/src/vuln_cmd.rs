@@ -485,6 +485,13 @@ pub(crate) struct Outcome {
     pub scan: Scan,
 }
 
+impl Outcome {
+    /// How many vulnerabilities were dismissed for at least one package.
+    pub fn dismissed_ids(&self) -> usize {
+        BTreeSet::from_iter(self.dismissed.iter().map(|d| &d.id)).len()
+    }
+}
+
 /// Scans with a database, and downloads fixes with `http`.
 pub(crate) struct Scanner<'a> {
     pub db: &'a Db,
@@ -671,7 +678,7 @@ pub fn cmd_vuln_scan(cli: &Cli, args: &[String]) -> Result<(), String> {
     if !source_files.is_empty() {
         eprintln!(
             "{} dismissed, since no compiler read their code; the affected files of {} findings are not known",
-            o.dismissed.len(),
+            o.dismissed_ids(),
             o.findings.iter().filter(|f| f.affected.is_none()).count()
         );
     }
