@@ -97,6 +97,9 @@ pub struct Sbom {
     pub deps: BTreeMap<String, BTreeSet<String>>,
     /// Components of merged documents, by key, depended on by the root.
     pub merged: Vec<Component>,
+    /// Paths with a version in their name whose derivation the store does
+    /// not have, so that they are no components.
+    pub unresolved: Vec<String>,
 }
 
 /// Whether `id` is an SPDX licence identifier, by the list in the
@@ -622,7 +625,7 @@ fn deriver(
 ) -> Option<StorePath> {
     let registered = store.query_info(p).ok().flatten().and_then(|i| i.deriver);
     // A cache can name a derivation that only its builder had.
-    let here = |d: &StorePath| store.resolve(&store.dir.print(d)).exists();
+    let here = |d: &StorePath| store.read_derivation(d).is_ok();
     match registered {
         Some(d) if here(&d) => Some(d),
         d => by_output.get(p).cloned().or(d),
@@ -694,7 +697,13 @@ pub fn collect(
             .or_insert_with(|| store.read_derivation(&d).ok())
             .clone();
         let Some(drv) = drv else {
-            unresolved.push(store.dir.print(p));
+            let name = p.name().as_bytes();
+            if name
+                .windows(2)
+                .any(|w| w[0] == b'-' && w[1].is_ascii_digit())
+            {
+                unresolved.push(store.dir.print(p));
+            }
             continue;
         };
         let (name, Some(version)) = name_version(&drv) else {
@@ -735,12 +744,7 @@ pub fn collect(
         c.paths.push(store.dir.print(p));
         drv_of.insert(p.clone(), d);
     }
-    if let Some(first) = unresolved.first() {
-        eprintln!(
-            "warning: the SBOM lacks {} paths whose derivation the store does not have, such as '{first}'",
-            unresolved.len()
-        );
-    }
+    unresolved.sort();
     if opts.scan_binaries {
         for c in comps.values_mut() {
             scan_component(store, c);
@@ -819,6 +823,7 @@ pub fn collect(
         components: comps,
         deps,
         merged: Vec::new(),
+        unresolved,
     })
 }
 
@@ -961,6 +966,7 @@ pub fn collect_build_time(
         components: comps,
         deps,
         merged: Vec::new(),
+        unresolved: Vec::new(),
     })
 }
 
