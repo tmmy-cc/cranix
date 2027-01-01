@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -160,24 +161,33 @@ class Tool:
         return os.path.join(self.bindir, n)
 
     def run(self, prog, *args, check=True, root=None):
-        try:
-            r = subprocess.run(
-                [self.bin(prog), "--store", root or self.root, *args],
-                timeout=TIMEOUT,
-                env=self.env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-            )
-        except subprocess.TimeoutExpired as e:
-            # These are bytes, whatever `text` says. The start tells what is
-            # built, the end what it is busy with.
-            said = masked((e.stderr or b"").decode(errors="replace"))
-            errors = [l for l in said.splitlines() if l.startswith(("error", "warning"))]
-            raise Failed(
-                f"{self.name}: {prog} {' '.join(args)[:200]}: no end after {TIMEOUT} s:"
-                f" {said[:1000]} ... {' '.join(errors)[:1000]} ... {said[-500:]}"
-            ) from e
+        with subprocess.Popen(
+            [self.bin(prog), "--store", root or self.root, *args],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as p:
+            try:
+                out, err = p.communicate(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                # With its builders, which would hold on to their locks.
+                os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    out, err = p.communicate(timeout=60)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    out, err = p.communicate()
+                # The start tells what is built, the end what it is busy with.
+                said = masked(err)
+                errors = [l for l in said.splitlines() if l.startswith(("error", "warning"))]
+                raise Failed(
+                    f"{self.name}: {prog} {' '.join(args)[:200]}: no end after {TIMEOUT} s:"
+                    f" {said[:1000]} ... {' '.join(errors)[:1000]} ... {said[-500:]}"
+                ) from None
+        r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
         if check and r.returncode:
             raise Failed(f"{self.name}: {prog} {' '.join(args)[:200]}: {masked(r.stderr)[-1500:]}")
         return r

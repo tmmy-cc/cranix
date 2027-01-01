@@ -74,6 +74,15 @@ fn dry_run_builds_nothing() {
     let (_, err) = run("nix-build", &["--dry-run", "x.nix", "-A", "plain"]);
     assert_eq!(err, "");
 
+    let one = format!("{}!out", drv.trim());
+    for how in ["--check", "--repair"] {
+        let (out, _) = run("nix-store", &["--realise", how, &one]);
+        assert!(
+            built.contains(out.trim()) && !out.is_empty(),
+            "{how}: {out}"
+        );
+    }
+
     // A path that is there needs nothing, and the link stays as it is.
     fs::remove_file(root.join("result")).unwrap();
     let path = built.split('"').rev().nth(1).unwrap();
